@@ -2,6 +2,21 @@
 
 File-based memory store with two-layer sync.
 
+## Scope
+
+This module handles **one specific layer**: curated markdown files with YAML frontmatter, organized as a directory of named memories and a generated `MEMORY.md` index. It is the source-of-truth layer for human-curated memory.
+
+It does **not** handle:
+
+- Session transcripts or input history (JSONL) — separate module.
+- Configuration files (JSON, TOML) — separate module.
+- Runtime state databases (SQLite) — separate module.
+- Semantic search indexes (vector DB) — derived index, separate module.
+
+See `docs/architecture.md` "Multi-layer memory architecture" for the full layer map and the source-of-truth policy that governs how derived indexes relate to this layer.
+
+## What it does
+
 This module reads and writes memory documents in a directory, generates a `MEMORY.md` index from them, and computes the difference between two stores so a host can decide how to reconcile them.
 
 It does not decide where the directories live (shared vs. local), and it does not perform the sync itself — it only reports what is different. Hosts wire that up based on their own trust and update policies.
