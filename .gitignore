@@ -34,6 +34,7 @@ dist/
 build/
 out/
 *.log
+*.tsbuildinfo
 
 # Local-only agent state (per-PC, never committed)
 .agent/local_*

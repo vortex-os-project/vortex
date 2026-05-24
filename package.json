@@ -1,0 +1,25 @@
+{
+  "name": "vortex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-Agent Personal AI Work OS (monorepo root)",
+  "workspaces": [
+    "core",
+    "modules/*",
+    "plugins/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "clean": "npm exec --workspaces --if-present -- rimraf dist *.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

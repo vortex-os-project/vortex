@@ -3,7 +3,7 @@ type: agent-entry
 version: 0.0.1
 created: 2026-05-24
 updated: 2026-05-25
-status: bootstrap
+status: active
 ---
 
 # VortEX — Multi-Agent Personal AI Work OS
@@ -96,17 +96,66 @@ When a module graduates, extract with `git subtree split --prefix=modules/<name>
 
 A module is split-ready when its `README.md` makes sense to a reader who has never seen the rest of VortEX, and the only `from vortex` imports left are from `core/`.
 
+## Development
+
+### Stack
+
+- **Runtime**: Node.js >= 22.
+- **Language**: TypeScript (ES2022, ESM, `"type": "module"`).
+- **Repository layout**: npm workspaces. `core/` and every `modules/<name>/` is its own workspace.
+- **Compiler**: `tsc` per workspace; each workspace emits to its own `dist/`.
+
+### Commands
+
+Run from the repository root:
+
+```
+npm install            install all workspace dependencies
+npm run build          build every workspace that defines a build script
+npm run typecheck      run tsc --noEmit on every workspace
+npm run test           run tests on every workspace (when defined)
+```
+
+### Adding a module
+
+Every new module under `modules/<name>/` is created as a workspace and must:
+
+1. Have its own `package.json` declaring `vortex-core` as a dependency:
+   `"vortex-core": "workspace:*"`.
+2. Have its own `tsconfig.json` extending `../../tsconfig.base.json`.
+3. Expose its public API through `src/index.ts`.
+4. Provide a top-level `README.md` written as if the rest of VortEX did not exist.
+5. Import from `vortex-core` only — never from another module directly.
+
+### `vortex-core` API surface (Phase 1)
+
+| Export | Kind | Purpose |
+|---|---|---|
+| `Privacy` | value + type | Three-tier privacy enum (`public` / `internal` / `personal`) |
+| `FrontmatterDoc` | type | Parsed markdown document (frontmatter + body) |
+| `ModuleContext` | type | Resolved repository paths handed to modules |
+| `parseFrontmatter`, `serializeFrontmatter` | function | YAML frontmatter parser and serializer (round-trip safe) |
+| `isVisibleAt`, `maxPrivacy`, `normalizePrivacy` | function | Privacy filter helpers |
+| `makeContext`, `moduleDir` | function | Path resolution by convention |
+
+The surface expands only when a downstream module requires it. No speculative API.
+
 ## Current Phase
+
+**Phase 1 — `core/` + unified entry point.** Completed 2026-05-25.
+
+- [x] npm workspace root (`package.json`, `tsconfig.base.json`).
+- [x] `vortex-core` package (types, frontmatter parser, privacy filter, path conventions).
+- [x] Build pipeline (`npm run build` / `typecheck` across workspaces).
+- [x] AGENT.md expanded with Development and Module Contract sections.
 
 **Phase 0 — Bootstrap.** Completed 2026-05-24.
 
 - [x] Directory layout.
-- [x] Entry files (AGENT.md, CLAUDE.md, CODEX.md, .cursorrules, README.md).
-- [x] `.gitignore`.
-- [x] git init + first commit (`65431d9`).
-- [x] GitHub private repo wired ([dydan77/vortex](https://github.com/dydan77/vortex)).
+- [x] Entry files and `.gitignore`.
+- [x] git init + GitHub private repo wired.
 
-Next: Phase 1 — `core/` + full implementation of the unified entry point.
+Next: Phase 2 — `modules/slash-commands`.
 
 ## Roadmap
 
