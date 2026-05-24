@@ -44,6 +44,42 @@ When a module graduates, extract with `git subtree split --prefix=modules/<name>
 
 A module is split-ready when its `README.md` makes sense to a reader who has never seen the rest of VortEX, and the only intra-workspace imports remaining are from `vortex-core`.
 
+## Framework ↔ Instance update flow
+
+The framework repo (`dydan77/vortex`) is a GitHub Template. Instances (`dydan77/vortex-instance` and any future siblings) are created from this template and have **no shared git history** with it. Updates do not flow automatically in either direction.
+
+### Forward flow — framework to instance (well-supported)
+
+1. Develop in the framework repo, commit, push.
+2. In the instance: `git fetch upstream && git cherry-pick <commit>`.
+3. Rebuild and verify; commit conflict resolutions if any.
+
+This is the path taken for every framework change (new modules, bug fixes, schema updates).
+
+### Reverse flow — instance discoveries to framework (manual)
+
+Sometimes an instance produces something that turns out to be generic — useful in any instance. Examples encountered so far:
+
+- A `scripts/verify-*.mjs` validator written ad-hoc in the instance.
+- A `MemoryFrontmatter` schema mismatch discovered while migrating real data.
+
+For each candidate, follow this loop:
+
+1. **Notice** — when adding a file outside `data/`, ask: "would another instance also want this exact thing?" If yes, it is a candidate.
+2. **Promote** — write the same change in the framework repo (cleaning up any instance-specific paths or assumptions), commit, push.
+3. **Backport to the originating instance** — replace the local ad-hoc copy with a `git fetch upstream && git cherry-pick` of the framework commit so the instance and framework agree on a single source.
+4. **Notify other instances** — they will pick up the change on their next cherry-pick cycle.
+
+Until this loop runs, the framework lags behind the instance and other instances do not benefit.
+
+### Why no automation yet
+
+Two reasons. First, "is this generic?" is a judgment call — automation that promotes everything would pull instance-specific noise into the framework. Second, the architectural fix is **Phase 10** itself: once each module is a published npm package, instances consume them as dependencies and the reverse-flow problem dissolves (instances have no framework code to promote because they never held a copy).
+
+### Linting candidates (planned)
+
+`vortex-vault-lint` may eventually add a rule that flags changes to instance files outside `data/` and prompts the operator to consider framework promotion. This would catch missed reverse-flow opportunities at commit time rather than after the fact.
+
 ## Multi-layer memory architecture
 
 Agent memory is not a single thing — it spans multiple file layers in different formats. Each layer is handled by a dedicated module so any combination can be enabled and any single layer can be swapped without affecting the others.
