@@ -1,0 +1,62 @@
+# Roadmap and Design Principles
+
+> Phase timeline, planned modules, and design principles that guide structural decisions.
+> Load this document when planning the next phase or deciding what to build.
+
+## Current Phase
+
+**Phase 1 — `core/` + unified entry point.** Completed 2026-05-25.
+
+- [x] npm workspace root (`package.json`, `tsconfig.base.json`).
+- [x] `vortex-core` package (types, frontmatter parser, privacy filter, path conventions).
+- [x] Build pipeline (`npm run build` / `typecheck` across workspaces).
+- [x] AGENT.md expanded with Development and Module Contract sections.
+
+**Phase 0 — Bootstrap.** Completed 2026-05-24.
+
+- [x] Directory layout.
+- [x] Entry files and `.gitignore`.
+- [x] git init + GitHub private repo wired.
+
+**Next**: Phase 2 — `modules/slash-commands`.
+
+## Roadmap
+
+| Phase | Content | Est. |
+|---|---|---|
+| **0** | Bootstrap | 1-2h |
+| **1** | `core/` + unified entry point | 2-4h |
+| 2 | `modules/slash-commands` | 2h |
+| 3 | `modules/memory-system` | 2-4h |
+| 4 | `modules/vault-lint` | 2h |
+| 5 | `modules/ai-coding-pitfalls` + `tool-rules` | 2h |
+| 6 | `modules/report-generator` | 4h |
+| 7 | `data/` + gradual migration | gradual |
+| 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h |
+| 9 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle |
+| 10 | Split into per-module repositories | gradual |
+
+## Planned Modules and Plugins
+
+### Modules (Phase 2-6)
+
+- `modules/slash-commands/` — user slash commands.
+- `modules/memory-system/` — two-layer memory.
+- `modules/vault-lint/` — vault lint.
+- `modules/ai-coding-pitfalls/` — AI coding pitfalls guide.
+- `modules/tool-rules/` — agent tool rules.
+- `modules/report-generator/` — report generator (md → html/docx/pdf).
+
+### Plugins (Phase 8+)
+
+- `modules/memory-extended/` — optional SQLite/Vector backend.
+- `modules/programming-toolkit/`, `qa-pipeline/`, `cicd-integration/`, `auto-merge/`.
+
+## Design Principles
+
+1. **Modular & shareable** — each module must be independently extractable.
+2. **Agent-neutral** — every agent uses the same SoT.
+3. **Human readability first** — automation is secondary; preserve direct markdown editability.
+4. **Gradual migration** — keep existing systems intact; migrate into `data/` incrementally.
+5. **Three-tier privacy** — public/internal/personal frontmatter for automatic filtering.
+6. **Progressive context loading** — agents read only what the current task requires. AGENT.md stays small; details live in `docs/` and module-local `README.md` files, loaded on demand.
