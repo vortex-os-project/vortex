@@ -66,12 +66,14 @@ VortEX prizes **module separability and shareability**. Each `modules/<name>/` s
 
 ## 📍 현재 단계 / Current Phase
 
-**Phase 0 — 프로젝트 골격 / Bootstrap** ✅ 시작 (2026-05-24)
+**Phase 0 — 프로젝트 골격 / Bootstrap** ✅ 완료 (2026-05-24)
 - [x] 디렉토리 구조 생성 / directory layout
 - [x] 진입 파일 작성 / entry files (AGENT.md·CLAUDE.md·CODEX.md·.cursorrules·README.md)
 - [x] `.gitignore` 작성
-- [ ] git init + 첫 commit / first commit
-- [ ] GitHub private repo 생성 + 연결 / GitHub private repo wired
+- [x] git init + 첫 commit / first commit (`65431d9`)
+- [x] GitHub private repo 생성 + 연결 / GitHub private repo wired ([dydan77/vortex](https://github.com/dydan77/vortex))
+
+**다음 / Next: Phase 1 — `core/` + AGENT.md 통합 진입점 본격화**
 
 ## 🛣️ 로드맵 / Roadmap
 
