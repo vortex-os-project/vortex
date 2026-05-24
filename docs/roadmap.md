@@ -5,6 +5,15 @@
 
 ## Current Phase
 
+**Phase 6 — `modules/report-generator`.** Completed 2026-05-25.
+
+- [x] `vortex-report-generator` workspace (depends on `vortex-core` and `marked`).
+- [x] `RenderOptions`, `RenderResult`, `RenderWarning`, `WarningKind` types.
+- [x] `stripPrivateSections` — section-level filter via `<!-- vortex:privacy LEVEL -->...<!-- /vortex:privacy -->` markers.
+- [x] `applyTemplate` + `DEFAULT_TEMPLATE` — `{{title}}` / `{{content}}` placeholder substitution.
+- [x] `renderHtml` — document-level privacy check, section filter, `marked` HTML conversion, template wrap.
+- [x] Smoke test: 5 cases pass (public render, blocked document, mixed-section stripping with kept-body, default template title, custom template).
+
 **Phase 5 — `modules/ai-coding-pitfalls` + `modules/tool-rules`.** Completed 2026-05-25.
 
 - [x] `vortex-ai-coding-pitfalls` workspace — `Pitfall` type, `PitfallCatalog` (list, get, filterByCategory).
@@ -52,7 +61,7 @@
 - [x] Entry files and `.gitignore`.
 - [x] git init + GitHub private repo wired.
 
-**Next**: Phase 6 — `modules/report-generator`.
+**Next**: Phase 7 — `data/` + gradual migration.
 
 ## Roadmap
 
@@ -64,7 +73,7 @@
 | **3** | `modules/memory-system` | 2-4h |
 | **4** | `modules/vault-lint` | 2h |
 | **5** | `modules/ai-coding-pitfalls` + `tool-rules` | 2h |
-| 6 | `modules/report-generator` | 4h |
+| **6** | `modules/report-generator` | 4h |
 | 7 | `data/` + gradual migration | gradual |
 | 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h |
 | 9 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle |
