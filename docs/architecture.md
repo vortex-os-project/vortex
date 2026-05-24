@@ -13,7 +13,7 @@ Every `modules/<name>/` must be self-contained:
 
 ```
 modules/<name>/
-├── README.md            standalone description (assumes no knowledge of vortex)
+├── README.md            standalone description (assumes no knowledge of VortEX)
 ├── .claude-plugin/      marketplace.json + plugin.json (if Claude Code plugin)
 │   ├── marketplace.json
 │   └── plugin.json
@@ -42,7 +42,7 @@ When a module graduates, extract with `git subtree split --prefix=modules/<name>
 
 ## Acceptance test for "ready to split"
 
-A module is split-ready when its `README.md` makes sense to a reader who has never seen the rest of VortEX, and the only `from vortex` imports left are from `vortex-core`.
+A module is split-ready when its `README.md` makes sense to a reader who has never seen the rest of VortEX, and the only intra-workspace imports remaining are from `vortex-core`.
 
 ## Multi-layer memory architecture
 
