@@ -21,15 +21,16 @@ export type MemoryType = (typeof MemoryType)[keyof typeof MemoryType];
  * Frontmatter required on every memory file.
  *
  * `name` should match the file id (filename without `.md`). `description`
- * is a single-line summary used in the generated index. `metadata.type`
- * places the memory in one of the canonical categories.
+ * is a single-line summary used in the generated index. `type` places the
+ * memory in one of the canonical categories. Additional keys (e.g.
+ * `originSessionId`, `created`, custom tags) are tolerated and preserved
+ * on round-trip but are not required.
  */
 export interface MemoryFrontmatter {
   name: string;
   description: string;
-  metadata: {
-    type: MemoryType;
-  };
+  type: MemoryType;
+  [key: string]: unknown;
 }
 
 /**
