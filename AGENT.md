@@ -57,7 +57,7 @@ Per-agent files contain only agent-specific supplements. System-wide rules belon
 
 ## Current Phase
 
-Phase 1 (vortex-core + workspace) completed 2026-05-25. Next: Phase 2 (`modules/slash-commands`). Full timeline in `docs/roadmap.md`.
+Phase 2 (`modules/slash-commands`) completed 2026-05-25. Next: Phase 3 (`modules/memory-system`). Full timeline in `docs/roadmap.md`.
 
 ## Quick Start
 

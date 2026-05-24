@@ -5,12 +5,21 @@
 
 ## Current Phase
 
+**Phase 2 — `modules/slash-commands`.** Completed 2026-05-25.
+
+- [x] `vortex-slash-commands` workspace (package.json, tsconfig, README).
+- [x] `Command`, `CommandArg`, `CommandInput` types (with `ModuleContext` from `vortex-core`).
+- [x] `CommandRegistry` (register, unregister, has, get, list).
+- [x] `runSlash` runner with leading-`/` tolerance and positional arg parsing.
+- [x] `CommandNotFoundError` typed error.
+- [x] Smoke test: 6 cases pass (registration, dispatch, arg pass-through, context pass-through, unknown command error, empty input rejection).
+
 **Phase 1 — `core/` + unified entry point.** Completed 2026-05-25.
 
 - [x] npm workspace root (`package.json`, `tsconfig.base.json`).
 - [x] `vortex-core` package (types, frontmatter parser, privacy filter, path conventions).
 - [x] Build pipeline (`npm run build` / `typecheck` across workspaces).
-- [x] AGENT.md expanded with Development and Module Contract sections.
+- [x] AGENT.md split into entry + `docs/` for progressive context loading.
 
 **Phase 0 — Bootstrap.** Completed 2026-05-24.
 
@@ -18,7 +27,7 @@
 - [x] Entry files and `.gitignore`.
 - [x] git init + GitHub private repo wired.
 
-**Next**: Phase 2 — `modules/slash-commands`.
+**Next**: Phase 3 — `modules/memory-system`.
 
 ## Roadmap
 
@@ -26,7 +35,7 @@
 |---|---|---|
 | **0** | Bootstrap | 1-2h |
 | **1** | `core/` + unified entry point | 2-4h |
-| 2 | `modules/slash-commands` | 2h |
+| **2** | `modules/slash-commands` | 2h |
 | 3 | `modules/memory-system` | 2-4h |
 | 4 | `modules/vault-lint` | 2h |
 | 5 | `modules/ai-coding-pitfalls` + `tool-rules` | 2h |

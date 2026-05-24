@@ -1,0 +1,68 @@
+# vortex-slash-commands
+
+Slash command registry and dispatcher.
+
+This module provides the infrastructure for declaring, registering, and invoking slash commands. It does not ship any specific commands — those are declared by individual feature modules (or by user code) and registered against the registry exposed here.
+
+## Concepts
+
+- **Command** — a named, callable unit with an optional argument list and a handler function.
+- **CommandRegistry** — a collection that holds registered commands and looks them up by name.
+- **runSlash** — parses an input string of the form `name [arg1 arg2 ...]` (leading `/` is optional) and dispatches to the matching command.
+
+## Usage
+
+```ts
+import {
+  CommandRegistry,
+  runSlash,
+  type Command,
+} from "vortex-slash-commands";
+import { makeContext } from "vortex-core";
+
+const registry = new CommandRegistry();
+
+const hello: Command<string> = {
+  name: "hello",
+  description: "Greet someone by name",
+  args: [{ name: "who", description: "Name to greet", required: true }],
+  handler: ({ args }) => `Hello, ${args["who"] ?? "world"}!`,
+};
+
+registry.register(hello);
+
+const ctx = makeContext(process.cwd());
+const result = await runSlash("/hello Alice", { registry, context: ctx });
+// → "Hello, Alice!"
+```
+
+## Module-authored commands
+
+A feature module declares its commands by exporting them and asking a host (CLI runner, Claude Code plugin entry, test harness) to register them:
+
+```ts
+// in modules/your-module/src/commands.ts
+import type { Command } from "vortex-slash-commands";
+
+export const commands: Command[] = [
+  { name: "your-cmd", description: "...", handler: () => { /* ... */ } },
+];
+```
+
+The host wires the registry up:
+
+```ts
+import { CommandRegistry } from "vortex-slash-commands";
+import { commands as yourCommands } from "vortex-your-module";
+
+const registry = new CommandRegistry();
+for (const c of yourCommands) registry.register(c);
+```
+
+This keeps every command's implementation owned by the module it belongs to.
+
+## What this module does not do
+
+- It does not interpret natural language. Commands are dispatched by exact name match.
+- It does not handle interactive prompting. Argument parsing is positional and minimal; rich UX belongs to the host.
+- It does not auto-sync with `.claude-plugin/` manifests. That bridge will be added later.
