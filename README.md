@@ -3,9 +3,9 @@
 > Multi-Agent Personal AI Work OS.
 > 컨텍스트와 에이전트를 흡수하는 Vortex, 이를 실행으로 옮기는 Vort-EX.
 
-VortEX는 모듈식 멀티 에이전트 개인 AI 작업 OS입니다. Claude Code, Codex, Cursor 등 모든 에이전트가 동일한 단일 진입점(`AGENT.md`)을 공유하며, 각 에이전트의 특성을 살리는 분기 구조를 가집니다.
+VortEX는 모듈식 멀티 에이전트 개인 AI 작업 OS입니다. Claude Code, Codex, Gemini, Cursor 등 모든 에이전트가 동일한 단일 진입점(`AGENT.md`)을 공유하며, 각 에이전트의 특성을 살리는 분기 구조를 가집니다.
 
-VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Codex, Cursor) share a single source of truth (`AGENT.md`) while branching for per-agent specialization.
+VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Codex, Gemini, Cursor) share a single source of truth (`AGENT.md`) while branching for per-agent specialization.
 
 ## Name
 
@@ -28,10 +28,10 @@ Package lineup: `vortex-core`, `vortex-hub`, `vortex-memory`.
 ```
 vortex/
 ├── AGENT.md                            unified entry / 통합 진입점
-├── CLAUDE.md  CODEX.md  .cursorrules   per-agent routers / 에이전트별 라우터
+├── CLAUDE.md  CODEX.md  GEMINI.md  .cursorrules   per-agent routers / 에이전트별 라우터
 ├── README.md                           project overview / 프로젝트 개요
 ├── .agent/                             shared agent config / 공통 에이전트 설정
-├── .claude/  .codex/  .cursor/         per-agent config / 에이전트 전용 설정
+├── .claude/  .codex/  .gemini/  .cursor/   per-agent config / 에이전트 전용 설정
 ├── core/                               shared logic / 공통 로직
 ├── modules/                            pluggable feature modules / 플러그형 기능 모듈
 ├── plugins/                            external plugin integration / 외부 플러그인 통합

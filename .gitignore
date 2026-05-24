@@ -40,6 +40,7 @@ out/
 .agent/local_*
 .claude/local_*
 .codex/local_*
+.gemini/local_*
 .cursor/local_*
 
 # Secrets / personal data

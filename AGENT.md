@@ -33,7 +33,7 @@ Read only what the current task needs. Do not preload everything.
 vortex/
 ├── AGENT.md                            this file — entry point
 ├── README.md                           human-facing overview
-├── CLAUDE.md  CODEX.md  .cursorrules   per-agent routers
+├── CLAUDE.md  CODEX.md  GEMINI.md  .cursorrules   per-agent routers
 ├── docs/                               detailed docs (loaded on demand)
 │   ├── architecture.md                 module discipline, dependency rules
 │   ├── development.md                  stack, commands, module authoring
@@ -51,6 +51,7 @@ vortex/
 |---|---|---|---|
 | Claude Code | `CLAUDE.md` → `AGENT.md` | `.agent/` | `.claude/` |
 | Codex CLI | `CODEX.md` → `AGENT.md` | `.agent/` | `.codex/` |
+| Gemini CLI | `GEMINI.md` → `AGENT.md` | `.agent/` | `.gemini/` |
 | Cursor | `.cursorrules` → `AGENT.md` | `.agent/` | `.cursor/` |
 
 Per-agent files contain only agent-specific supplements. System-wide rules belong in this file or `docs/`.
