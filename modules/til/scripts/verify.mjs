@@ -46,16 +46,17 @@ for (const [ym, count] of [...byMonth.entries()].sort()) {
 
 const missingType = [];
 for (const e of all) {
-  if (e.frontmatter.type !== "til") {
+  const t = String(e.frontmatter.type ?? "").toLowerCase();
+  if (t !== "til") {
     missingType.push(`${e.date}-${e.keyword}`);
   }
 }
 if (missingType.length > 0) {
   log(
-    `WARNING ${missingType.length} entries without type:til — ${missingType.slice(0, 5).join(", ")}${missingType.length > 5 ? " …" : ""}`,
+    `WARNING ${missingType.length} entries without type:til (case-insensitive) — ${missingType.slice(0, 5).join(", ")}${missingType.length > 5 ? " …" : ""}`,
   );
 } else {
-  log("all entries have frontmatter type:til");
+  log("all entries have frontmatter type:til (case-insensitive)");
 }
 
 const latest = await store.getLatest();
