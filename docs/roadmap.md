@@ -5,6 +5,14 @@
 
 ## Current Phase
 
+**Phase 5 — `modules/ai-coding-pitfalls` + `modules/tool-rules`.** Completed 2026-05-25.
+
+- [x] `vortex-ai-coding-pitfalls` workspace — `Pitfall` type, `PitfallCatalog` (list, get, filterByCategory).
+- [x] `vortex-tool-rules` workspace — `ToolRule` type, `ToolRuleCatalog` (list, get, filterByScope, filterBySeverity).
+- [x] Both use directory-of-`.md` storage with id fallback to filename stem.
+- [x] Both parse via `vortex-core.parseFrontmatter`.
+- [x] Smoke tests: 2 fixture files each — id derivation (explicit and from filename), severity extraction, filtering by category/scope/severity.
+
 **Phase 4 — `modules/vault-lint`.** Completed 2026-05-25.
 
 - [x] `vortex-vault-lint` workspace.
@@ -44,7 +52,7 @@
 - [x] Entry files and `.gitignore`.
 - [x] git init + GitHub private repo wired.
 
-**Next**: Phase 5 — `modules/ai-coding-pitfalls` + `tool-rules`.
+**Next**: Phase 6 — `modules/report-generator`.
 
 ## Roadmap
 
@@ -55,7 +63,7 @@
 | **2** | `modules/slash-commands` | 2h |
 | **3** | `modules/memory-system` | 2-4h |
 | **4** | `modules/vault-lint` | 2h |
-| 5 | `modules/ai-coding-pitfalls` + `tool-rules` | 2h |
+| **5** | `modules/ai-coding-pitfalls` + `tool-rules` | 2h |
 | 6 | `modules/report-generator` | 4h |
 | 7 | `data/` + gradual migration | gradual |
 | 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h |

@@ -58,7 +58,7 @@ Per-agent files contain only agent-specific supplements. System-wide rules belon
 
 ## Current Phase
 
-Phase 4 (`modules/vault-lint`) completed 2026-05-25. Next: Phase 5 (`modules/ai-coding-pitfalls` + `tool-rules`). Full timeline in `docs/roadmap.md`.
+Phase 5 (`modules/ai-coding-pitfalls` + `tool-rules`) completed 2026-05-25. Next: Phase 6 (`modules/report-generator`). Full timeline in `docs/roadmap.md`.
 
 ## Quick Start
 
