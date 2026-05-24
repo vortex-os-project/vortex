@@ -1,0 +1,52 @@
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Obsidian (per-user editor state; VortEX is not an Obsidian vault)
+.obsidian/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Build outputs
+dist/
+build/
+out/
+*.log
+
+# Local-only agent state (per-PC, never committed)
+.agent/local_*
+.claude/local_*
+.codex/local_*
+.cursor/local_*
+
+# Secrets / personal data
+**/secrets/
+**/credentials/
+**/*.secret
+**/*.key
+**/*.pem
+
+# Phase 7+ private vault data — re-evaluate at that phase
+# data/
