@@ -37,6 +37,7 @@ npm install            install all workspace dependencies
 npm run build          build every workspace that defines a build script
 npm run typecheck      run tsc --noEmit on every workspace
 npm run test           run tests on every workspace (when defined)
+npm run verify         run each workspace's `verify` script (data validators)
 ```
 
 ## Adding a module
@@ -52,11 +53,15 @@ Every new module under `modules/<name>/` is created as a workspace and must:
 
 For the underlying rules behind these requirements, see `architecture.md`.
 
-## Repository-level scripts
+## Scripts — per-module ownership
 
-The `scripts/` directory at the repository root holds small ESM utility scripts that consume modules to validate or operate on `data/`. These ship with the template and are inherited by every instance. See `scripts/README.md` for the convention (where things belong, how to tolerate empty stores, exit-code policy).
+Each module owns the scripts that operate on its data, under `modules/<name>/scripts/`. A `verify.mjs` per module is the conventional validator; it is exposed via the module's `package.json` as `npm run verify` and aggregated at the root via `npm run verify` (which delegates to `npm run verify --workspaces --if-present`).
 
-Generic data validators belong in `scripts/`. Instance-specific one-shot scripts (e.g. a migration from a prior system) belong only in that instance's `scripts/` and are not promoted upstream.
+This module-owned pattern keeps scripts traveling with their module when modules graduate into their own repositories at Phase 10. See `modules/memory-system/scripts/verify.mjs` and `modules/til/scripts/verify.mjs` for reference implementations.
+
+Repository-root `scripts/` is reserved for **cross-cutting** scripts that span multiple modules or operate on the repo as a whole (releases, audits, one-shot imports). See `scripts/README.md` for that convention.
+
+Instance-specific one-shot scripts (e.g. a migration from a prior system) belong only in that instance's `scripts/` and are not promoted upstream.
 
 ## `vortex-core` API surface (Phase 1)
 

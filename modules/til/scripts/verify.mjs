@@ -1,18 +1,20 @@
 // Verify the TIL store: parse every entry, check frontmatter, demonstrate the
 // session-bridge API. General-purpose validator — does not assume any specific
-// year/month range, so it stays useful as the store grows.
+// year/month range.
 //
-// Safe to run on an empty store (e.g. a fresh template clone with no data
-// yet) — exits cleanly with an informational message.
+// Safe to run on an empty store — exits cleanly with an informational message.
 //
-// Run from repo root:  node scripts/verify-til.mjs
+// Run from the repository root:
+//   npm run verify --workspace=vortex-til
+// Or directly:
+//   node modules/til/scripts/verify.mjs
 
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TilStore } from "vortex-til";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(here, "..");
+const repoRoot = resolve(here, "..", "..", "..");
 const tilDir = join(repoRoot, "data", "til");
 
 let failed = false;
@@ -33,17 +35,15 @@ if (all.length === 0) {
   process.exit(0);
 }
 
-// Per-month breakdown — informational, no hardcoded range.
 const byMonth = new Map();
 for (const e of all) {
-  const ym = e.date.slice(0, 7); // YYYY-MM
+  const ym = e.date.slice(0, 7);
   byMonth.set(ym, (byMonth.get(ym) ?? 0) + 1);
 }
 for (const [ym, count] of [...byMonth.entries()].sort()) {
   log(`  ${ym}: ${count}`);
 }
 
-// Verify every entry has type:til in frontmatter.
 const missingType = [];
 for (const e of all) {
   if (e.frontmatter.type !== "til") {
@@ -58,7 +58,6 @@ if (missingType.length > 0) {
   log("all entries have frontmatter type:til");
 }
 
-// Session-bridge demonstration: most recent entry.
 const latest = await store.getLatest();
 if (!latest) {
   fail("getLatest returned nothing");
@@ -67,7 +66,6 @@ if (!latest) {
   log(`latest body length: ${latest.body.length} chars`);
 }
 
-// Spot-check get(date) round-trip on the middle entry.
 if (all.length > 0) {
   const sample = all[Math.floor(all.length / 2)];
   const fetched = await store.get(sample.date);
@@ -78,7 +76,6 @@ if (all.length > 0) {
   }
 }
 
-// pathFor sanity (future date so it never collides with real entries).
 const newPath = store.pathFor("2099-01-01", "test-keyword");
 log(`pathFor sample: ...${newPath.slice(-50)}`);
 

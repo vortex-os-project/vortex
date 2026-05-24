@@ -1,18 +1,20 @@
 // Verify a memory store: load every file via vortex-memory-system, confirm
 // each parses, regenerate MEMORY.md, and check entry counts match.
 //
-// Safe to run on an empty store (e.g. a fresh template clone with no data
-// yet) — exits cleanly with an informational message.
+// Safe to run on an empty store — exits cleanly with an informational message.
 //
-// Run from repo root:  node scripts/verify-memory.mjs
+// Run from the repository root:
+//   npm run verify --workspace=vortex-memory-system
+// Or directly:
+//   node modules/memory-system/scripts/verify.mjs
 
 import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MemoryStore, writeMemoryIndex } from "vortex-memory-system";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(here, "..");
+const repoRoot = resolve(here, "..", "..", "..");
 const memoryDir = join(repoRoot, "data", "memory");
 
 let failed = false;
@@ -33,12 +35,10 @@ if (ids.length === 0) {
   process.exit(0);
 }
 
-// Snapshot original MEMORY.md entry count before any regeneration.
 const originalIndex = await readFile(join(memoryDir, "MEMORY.md"), "utf8").catch(() => "");
 const originalEntryCount = (originalIndex.match(/^- \[/gm) ?? []).length;
 log(`original MEMORY.md entries: ${originalEntryCount}`);
 
-// Read every memory file end-to-end to confirm parse correctness.
 const memories = [];
 for (const id of ids) {
   try {
@@ -49,7 +49,6 @@ for (const id of ids) {
 }
 log(`all ${memories.length} memories parse successfully`);
 
-// Check required frontmatter fields on each memory.
 const missing = [];
 for (const m of memories) {
   const fm = m.frontmatter;
@@ -63,7 +62,6 @@ if (missing.length > 0) {
   log("all memories have required frontmatter (name, description, type)");
 }
 
-// Regenerate MEMORY.md and verify the entry count matches the file count.
 await writeMemoryIndex(store, {
   title: "Memory Index",
   preamble:
