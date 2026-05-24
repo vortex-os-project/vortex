@@ -24,8 +24,8 @@ modules/<name>/
 
 ## Dependency rules
 
-- A module may depend on `vortex-core` (the only shared API surface).
-- A module **must not** import from another module directly. Inter-module communication goes through `vortex-core` interfaces or events.
+- A module may depend on `@vortex-os/core` (the only shared API surface).
+- A module **must not** import from another module directly. Inter-module communication goes through `@vortex-os/core` interfaces or events.
 - A module **must not** depend on the surrounding `vortex/` directory layout or on `data/` content. It must work when extracted in isolation.
 
 ## Distribution depths (post-Phase 10)
@@ -42,7 +42,7 @@ When a module graduates, extract with `git subtree split --prefix=modules/<name>
 
 ## Acceptance test for "ready to split"
 
-A module is split-ready when its `README.md` makes sense to a reader who has never seen the rest of VortEX, and the only intra-workspace imports remaining are from `vortex-core`.
+A module is split-ready when its `README.md` makes sense to a reader who has never seen the rest of VortEX, and the only intra-workspace imports remaining are from `@vortex-os/core`.
 
 ## Framework ↔ Instance update flow
 
@@ -78,7 +78,7 @@ Two reasons. First, "is this generic?" is a judgment call — automation that pr
 
 ### Linting candidates (planned)
 
-`vortex-vault-lint` may eventually add a rule that flags changes to instance files outside `data/` and prompts the operator to consider framework promotion. This would catch missed reverse-flow opportunities at commit time rather than after the fact.
+`@vortex-os/vault-lint` may eventually add a rule that flags changes to instance files outside `data/` and prompts the operator to consider framework promotion. This would catch missed reverse-flow opportunities at commit time rather than after the fact.
 
 ## Multi-layer memory architecture
 

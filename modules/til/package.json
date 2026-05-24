@@ -1,5 +1,5 @@
 {
-  "name": "vortex-til",
+  "name": "@vortex-os/til",
   "version": "0.1.0",
   "description": "Daily work-log (TIL) store with year/month directory layout and session-bridge helpers.",
   "type": "module",
@@ -23,6 +23,6 @@
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
-    "vortex-core": "*"
+    "@vortex-os/core": "*"
   }
 }

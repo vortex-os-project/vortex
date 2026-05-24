@@ -1,5 +1,5 @@
 {
-  "name": "vortex-tool-rules",
+  "name": "@vortex-os/tool-rules",
   "version": "0.1.0",
   "description": "Typed catalog of agent tool-usage rules.",
   "type": "module",
@@ -21,6 +21,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "vortex-core": "*"
+    "@vortex-os/core": "*"
   }
 }

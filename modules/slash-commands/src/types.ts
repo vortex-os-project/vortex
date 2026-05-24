@@ -1,4 +1,4 @@
-import type { ModuleContext } from "vortex-core";
+import type { ModuleContext } from "@vortex-os/core";
 
 /**
  * Declaration of a single argument expected by a command.
@@ -23,7 +23,7 @@ export interface CommandArg {
  * - `rest` — the unparsed trailing portion of the input (everything after
  *   the command name), provided as-is for commands that prefer to handle
  *   their own parsing.
- * - `context` — resolved repository paths from `vortex-core.makeContext`.
+ * - `context` — resolved repository paths from `@vortex-os/core.makeContext`.
  */
 export interface CommandInput {
   readonly raw: string;

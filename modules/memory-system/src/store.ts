@@ -1,6 +1,6 @@
 import { readdir, readFile, writeFile, mkdir, unlink, stat } from "node:fs/promises";
 import { join, basename, extname } from "node:path";
-import { parseFrontmatter, serializeFrontmatter } from "vortex-core";
+import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import type { Memory, MemoryFrontmatter } from "./types.js";
 
 /**

@@ -5,13 +5,13 @@
 // Safe to run on an empty store — exits cleanly with an informational message.
 //
 // Run from the repository root:
-//   npm run verify --workspace=vortex-til
+//   npm run verify --workspace=@vortex-os/til
 // Or directly:
 //   node modules/til/scripts/verify.mjs
 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TilStore } from "vortex-til";
+import { TilStore } from "@vortex-os/til";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..");

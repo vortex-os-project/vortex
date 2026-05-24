@@ -1,4 +1,4 @@
-# vortex-slash-commands
+# @vortex-os/slash-commands
 
 Slash command registry and dispatcher.
 
@@ -17,8 +17,8 @@ import {
   CommandRegistry,
   runSlash,
   type Command,
-} from "vortex-slash-commands";
-import { makeContext } from "vortex-core";
+} from "@vortex-os/slash-commands";
+import { makeContext } from "@vortex-os/core";
 
 const registry = new CommandRegistry();
 
@@ -42,7 +42,7 @@ A feature module declares its commands by exporting them and asking a host (CLI 
 
 ```ts
 // in modules/your-module/src/commands.ts
-import type { Command } from "vortex-slash-commands";
+import type { Command } from "@vortex-os/slash-commands";
 
 export const commands: Command[] = [
   { name: "your-cmd", description: "...", handler: () => { /* ... */ } },
@@ -52,7 +52,7 @@ export const commands: Command[] = [
 The host wires the registry up:
 
 ```ts
-import { CommandRegistry } from "vortex-slash-commands";
+import { CommandRegistry } from "@vortex-os/slash-commands";
 import { commands as yourCommands } from "vortex-your-module";
 
 const registry = new CommandRegistry();

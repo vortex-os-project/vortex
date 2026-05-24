@@ -23,7 +23,7 @@ Read only what the current task needs. Do not preload everything.
 | See current phase and what's next | `docs/roadmap.md` |
 | Add a new module | `docs/development.md` (Adding a module) |
 | Evaluate if a module is ready to split | `docs/architecture.md` |
-| Use `vortex-core` utilities | `core/README.md` and `docs/development.md` |
+| Use `@vortex-os/core` utilities | `core/README.md` and `docs/development.md` |
 | Work inside an existing module | That module's own `README.md` first; this file only for cross-module context |
 | Run builds, type checks, tests | This file, "Quick Start" section below |
 
@@ -38,7 +38,7 @@ vortex/
 │   ├── architecture.md                 module discipline, dependency rules
 │   ├── development.md                  stack, commands, module authoring
 │   └── roadmap.md                      phases, planned modules, design principles
-├── core/                               shared library (vortex-core)
+├── core/                               shared library (@vortex-os/core)
 ├── modules/                            pluggable feature modules
 ├── plugins/                            external plugin integration
 ├── data/                               instance content (Phase 7+, instance repo only)

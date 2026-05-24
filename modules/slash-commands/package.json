@@ -1,5 +1,5 @@
 {
-  "name": "vortex-slash-commands",
+  "name": "@vortex-os/slash-commands",
   "version": "0.1.0",
   "description": "Slash command registry and dispatcher for VortEX modules.",
   "type": "module",
@@ -21,6 +21,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "vortex-core": "*"
+    "@vortex-os/core": "*"
   }
 }

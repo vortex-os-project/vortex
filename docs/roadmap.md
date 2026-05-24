@@ -7,7 +7,7 @@
 
 **Phase 6 — `modules/report-generator`.** Completed 2026-05-25.
 
-- [x] `vortex-report-generator` workspace (depends on `vortex-core` and `marked`).
+- [x] `@vortex-os/report-generator` workspace (depends on `@vortex-os/core` and `marked`).
 - [x] `RenderOptions`, `RenderResult`, `RenderWarning`, `WarningKind` types.
 - [x] `stripPrivateSections` — section-level filter via `<!-- vortex:privacy LEVEL -->...<!-- /vortex:privacy -->` markers.
 - [x] `applyTemplate` + `DEFAULT_TEMPLATE` — `{{title}}` / `{{content}}` placeholder substitution.
@@ -16,15 +16,15 @@
 
 **Phase 5 — `modules/ai-coding-pitfalls` + `modules/tool-rules`.** Completed 2026-05-25.
 
-- [x] `vortex-ai-coding-pitfalls` workspace — `Pitfall` type, `PitfallCatalog` (list, get, filterByCategory).
-- [x] `vortex-tool-rules` workspace — `ToolRule` type, `ToolRuleCatalog` (list, get, filterByScope, filterBySeverity).
+- [x] `@vortex-os/ai-coding-pitfalls` workspace — `Pitfall` type, `PitfallCatalog` (list, get, filterByCategory).
+- [x] `@vortex-os/tool-rules` workspace — `ToolRule` type, `ToolRuleCatalog` (list, get, filterByScope, filterBySeverity).
 - [x] Both use directory-of-`.md` storage with id fallback to filename stem.
-- [x] Both parse via `vortex-core.parseFrontmatter`.
+- [x] Both parse via `@vortex-os/core.parseFrontmatter`.
 - [x] Smoke tests: 2 fixture files each — id derivation (explicit and from filename), severity extraction, filtering by category/scope/severity.
 
 **Phase 4 — `modules/vault-lint`.** Completed 2026-05-25.
 
-- [x] `vortex-vault-lint` workspace.
+- [x] `@vortex-os/vault-lint` workspace.
 - [x] Core types — `LintRule`, `LintFinding`, `LintInput`, `LintReport`, `Severity`.
 - [x] `lintDirectory` runner — recursive scan, configurable extensions, applies all rules to every file.
 - [x] Built-in rules — `requireFrontmatter`, `privacyValid`, `wikiLinkResolves` (with lazy cached target index).
@@ -32,7 +32,7 @@
 
 **Phase 3 — `modules/memory-system`.** Completed 2026-05-25.
 
-- [x] `vortex-memory-system` workspace.
+- [x] `@vortex-os/memory-system` workspace.
 - [x] Memory data model — `Memory`, `MemoryFrontmatter`, `MemoryType` (user/feedback/project/reference).
 - [x] `MemoryStore` — directory-backed CRUD (ensure, list, read, write, delete, has).
 - [x] `writeMemoryIndex` — generates `MEMORY.md` index from store contents.
@@ -41,8 +41,8 @@
 
 **Phase 2 — `modules/slash-commands`.** Completed 2026-05-25.
 
-- [x] `vortex-slash-commands` workspace (package.json, tsconfig, README).
-- [x] `Command`, `CommandArg`, `CommandInput` types (with `ModuleContext` from `vortex-core`).
+- [x] `@vortex-os/slash-commands` workspace (package.json, tsconfig, README).
+- [x] `Command`, `CommandArg`, `CommandInput` types (with `ModuleContext` from `@vortex-os/core`).
 - [x] `CommandRegistry` (register, unregister, has, get, list).
 - [x] `runSlash` runner with leading-`/` tolerance and positional arg parsing.
 - [x] `CommandNotFoundError` typed error.
@@ -51,7 +51,7 @@
 **Phase 1 — `core/` + unified entry point.** Completed 2026-05-25.
 
 - [x] npm workspace root (`package.json`, `tsconfig.base.json`).
-- [x] `vortex-core` package (types, frontmatter parser, privacy filter, path conventions).
+- [x] `@vortex-os/core` package (types, frontmatter parser, privacy filter, path conventions).
 - [x] Build pipeline (`npm run build` / `typecheck` across workspaces).
 - [x] AGENT.md split into entry + `docs/` for progressive context loading.
 

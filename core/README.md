@@ -1,8 +1,8 @@
-# vortex-core
+# @vortex-os/core
 
 Shared types, utilities, and conventions used by all VortEX modules.
 
-This package is the **only allowed dependency** for VortEX modules. Modules must not import from each other directly — all inter-module communication flows through `vortex-core`.
+This package is the **only allowed dependency** for VortEX modules. Modules must not import from each other directly — all inter-module communication flows through `@vortex-os/core`.
 
 ## What's here
 
@@ -18,7 +18,7 @@ import {
   parseFrontmatter,
   isVisibleAt,
   makeContext,
-} from "vortex-core";
+} from "@vortex-os/core";
 
 const { frontmatter, body } = parseFrontmatter(rawMarkdown);
 const docPrivacy = frontmatter.privacy ?? "internal";

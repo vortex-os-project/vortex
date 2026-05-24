@@ -1,5 +1,5 @@
-import { isVisibleAt, normalizePrivacy } from "vortex-core";
-import type { Privacy } from "vortex-core";
+import { isVisibleAt, normalizePrivacy } from "@vortex-os/core";
+import type { Privacy } from "@vortex-os/core";
 import type { RenderWarning } from "./types.js";
 
 const SECTION_PATTERN =

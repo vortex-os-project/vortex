@@ -1,4 +1,4 @@
-# vortex-til
+# @vortex-os/til
 
 Daily work-log (TIL — "Today I Learned/Logged") store.
 
@@ -35,7 +35,7 @@ related:
 ## Usage
 
 ```ts
-import { TilStore } from "vortex-til";
+import { TilStore } from "@vortex-os/til";
 
 const store = new TilStore("/path/to/til");
 

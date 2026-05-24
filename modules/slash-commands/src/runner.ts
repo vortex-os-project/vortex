@@ -1,4 +1,4 @@
-import type { ModuleContext } from "vortex-core";
+import type { ModuleContext } from "@vortex-os/core";
 import type { CommandRegistry } from "./registry.js";
 import type { CommandArg, CommandInput } from "./types.js";
 

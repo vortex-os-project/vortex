@@ -1,5 +1,5 @@
 {
-  "name": "vortex-memory-system",
+  "name": "@vortex-os/memory-system",
   "version": "0.1.0",
   "description": "File-based memory store with two-layer sync for VortEX.",
   "type": "module",
@@ -23,6 +23,6 @@
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
-    "vortex-core": "*"
+    "@vortex-os/core": "*"
   }
 }

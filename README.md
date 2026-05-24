@@ -13,8 +13,8 @@ VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Co
 - **EX (Executable)** — 단순 문서 저장소를 넘어 실제 실행되는 런타임 / an executable runtime, beyond a static document store.
 - **EX (Extension / Ecosystem)** — 확장되는 모듈형 생태계 / an extensible modular ecosystem.
 
-패키지 라인업은 `vortex-core`, `vortex-hub`, `vortex-memory`로 이어집니다.
-Package lineup: `vortex-core`, `vortex-hub`, `vortex-memory`.
+패키지 라인업은 `@vortex-os/core`, `vortex-hub`, `vortex-memory`로 이어집니다.
+Package lineup: `@vortex-os/core`, `vortex-hub`, `vortex-memory`.
 
 ## Features
 

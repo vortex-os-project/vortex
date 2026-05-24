@@ -1,6 +1,6 @@
 # Development
 
-> Stack, commands, module-authoring contract, and the `vortex-core` API surface.
+> Stack, commands, module-authoring contract, and the `@vortex-os/core` API surface.
 > Load this document when actively writing or modifying code in the repository.
 > For module structural rules (dependency policy, split criteria), load `architecture.md` instead.
 
@@ -10,9 +10,9 @@ The repository uses two coordinated naming styles depending on scope:
 
 | Context | Style | Example |
 |---|---|---|
-| npm package name | brand prefix | `vortex-core`, `vortex-memory-system` |
+| npm package name | brand prefix | `@vortex-os/core`, `@vortex-os/memory-system` |
 | Workspace directory | bare concept | `core/`, `modules/memory-system/` |
-| Future split repository (Phase 10) | brand prefix | `dydan77/vortex-memory-system` |
+| Future split repository (Phase 10) | brand prefix | `dydan77/@vortex-os/memory-system` |
 
 **Rule** — brand prefix where the namespace is global (npm registry, GitHub), bare concept where the brand is implicit (already inside `vortex/`). This matches the pattern used by Vue, pnpm, and Astro monorepos.
 
@@ -44,12 +44,12 @@ npm run verify         run each workspace's `verify` script (data validators)
 
 Every new module under `modules/<name>/` is created as a workspace and must:
 
-1. Have its own `package.json` declaring `vortex-core` as a dependency:
-   `"vortex-core": "workspace:*"`.
+1. Have its own `package.json` declaring `@vortex-os/core` as a dependency:
+   `"@vortex-os/core": "workspace:*"`.
 2. Have its own `tsconfig.json` extending `../../tsconfig.base.json`.
 3. Expose its public API through `src/index.ts`.
 4. Provide a top-level `README.md` written as if the rest of VortEX did not exist.
-5. Import from `vortex-core` only — never from another module directly.
+5. Import from `@vortex-os/core` only — never from another module directly.
 
 For the underlying rules behind these requirements, see `architecture.md`.
 
@@ -63,7 +63,7 @@ Repository-root `scripts/` is reserved for **cross-cutting** scripts that span m
 
 Instance-specific one-shot scripts (e.g. a migration from a prior system) belong only in that instance's `scripts/` and are not promoted upstream.
 
-## `vortex-core` API surface (Phase 1)
+## `@vortex-os/core` API surface (Phase 1)
 
 | Export | Kind | Purpose |
 |---|---|---|

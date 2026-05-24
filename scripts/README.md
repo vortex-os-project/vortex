@@ -17,7 +17,7 @@ Per-module scripts belong inside that module: `modules/<name>/scripts/`. The mod
 For example, the memory store validator lives at `modules/memory-system/scripts/verify.mjs` and is invoked via:
 
 ```
-npm run verify --workspace=vortex-memory-system
+npm run verify --workspace=@vortex-os/memory-system
 ```
 
 Or to run every workspace's `verify` in sequence:

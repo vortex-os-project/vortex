@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
-import { parseFrontmatter } from "vortex-core";
+import { parseFrontmatter } from "@vortex-os/core";
 import type { ToolRule, ToolRuleFrontmatter, ToolRuleSeverity } from "./types.js";
 
 /**

@@ -1,6 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { parseFrontmatter } from "vortex-core";
+import { parseFrontmatter } from "@vortex-os/core";
 import type { TilEntry, TilFrontmatter } from "./types.js";
 
 const FILENAME_PATTERN = /^(\d{4}-\d{2}-\d{2})-(.+)\.md$/;

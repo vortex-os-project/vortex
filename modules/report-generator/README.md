@@ -1,4 +1,4 @@
-# vortex-report-generator
+# @vortex-os/report-generator
 
 Privacy-aware markdown to HTML report generator.
 
@@ -29,7 +29,7 @@ The opening marker takes one argument: `public`, `internal`, or `personal`. Sect
 ## Usage
 
 ```ts
-import { renderHtml } from "vortex-report-generator";
+import { renderHtml } from "@vortex-os/report-generator";
 
 const source = `---
 title: Quarterly Update

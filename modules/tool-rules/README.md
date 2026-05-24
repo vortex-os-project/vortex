@@ -1,4 +1,4 @@
-# vortex-tool-rules
+# @vortex-os/tool-rules
 
 Typed catalog of agent tool-usage rules.
 
@@ -24,7 +24,7 @@ action: 사용자에게 경로 확인 + 양쪽 에디터·sync 도구 종료 안
 ## Usage
 
 ```ts
-import { ToolRuleCatalog } from "vortex-tool-rules";
+import { ToolRuleCatalog } from "@vortex-os/tool-rules";
 
 const catalog = new ToolRuleCatalog("/path/to/tool-rules");
 const all = await catalog.list();

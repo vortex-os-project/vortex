@@ -1,4 +1,4 @@
-# vortex-vault-lint
+# @vortex-os/vault-lint
 
 Pluggable linter for markdown directories.
 
@@ -20,7 +20,7 @@ import {
   requireFrontmatter,
   privacyValid,
   wikiLinkResolves,
-} from "vortex-vault-lint";
+} from "@vortex-os/vault-lint";
 
 const report = await lintDirectory({
   dir: "/path/to/content",
@@ -43,7 +43,7 @@ for (const f of report.findings) {
 ## Writing a custom rule
 
 ```ts
-import type { LintRule } from "vortex-vault-lint";
+import type { LintRule } from "@vortex-os/vault-lint";
 
 const myRule: LintRule = {
   id: "my-rule",

@@ -1,4 +1,4 @@
-# vortex-ai-coding-pitfalls
+# @vortex-os/ai-coding-pitfalls
 
 Typed catalog of AI coding pitfalls and their mitigations.
 
@@ -25,7 +25,7 @@ mitigation: 작업 시작 시 한 셸을 고정하고, 도구 호출도 그것�
 ## Usage
 
 ```ts
-import { PitfallCatalog } from "vortex-ai-coding-pitfalls";
+import { PitfallCatalog } from "@vortex-os/ai-coding-pitfalls";
 
 const catalog = new PitfallCatalog("/path/to/pitfalls");
 const all = await catalog.list();

@@ -1,5 +1,5 @@
 {
-  "name": "vortex-vault-lint",
+  "name": "@vortex-os/vault-lint",
   "version": "0.1.0",
   "description": "Pluggable linter for markdown directories.",
   "type": "module",
@@ -21,6 +21,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "vortex-core": "*"
+    "@vortex-os/core": "*"
   }
 }

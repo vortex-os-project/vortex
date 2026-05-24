@@ -1,4 +1,4 @@
-import type { Privacy } from "vortex-core";
+import type { Privacy } from "@vortex-os/core";
 
 export interface RenderOptions {
   /** Target viewer privacy level. Content above this is stripped. */

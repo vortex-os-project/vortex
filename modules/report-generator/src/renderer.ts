@@ -1,6 +1,6 @@
 import { marked } from "marked";
-import { isVisibleAt, normalizePrivacy, parseFrontmatter } from "vortex-core";
-import type { Privacy } from "vortex-core";
+import { isVisibleAt, normalizePrivacy, parseFrontmatter } from "@vortex-os/core";
+import type { Privacy } from "@vortex-os/core";
 import { stripPrivateSections } from "./filter.js";
 import { applyTemplate, DEFAULT_TEMPLATE } from "./template.js";
 import type { RenderOptions, RenderResult } from "./types.js";

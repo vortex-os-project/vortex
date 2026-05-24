@@ -1,4 +1,4 @@
-import { parseFrontmatter } from "vortex-core";
+import { parseFrontmatter } from "@vortex-os/core";
 import type { LintFinding, LintRule } from "../types.js";
 
 export interface RequireFrontmatterOptions {

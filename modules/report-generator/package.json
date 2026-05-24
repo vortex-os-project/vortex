@@ -1,5 +1,5 @@
 {
-  "name": "vortex-report-generator",
+  "name": "@vortex-os/report-generator",
   "version": "0.1.0",
   "description": "Privacy-aware markdown to HTML report generator.",
   "type": "module",
@@ -21,7 +21,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "vortex-core": "*",
+    "@vortex-os/core": "*",
     "marked": "^16.0.0"
   }
 }

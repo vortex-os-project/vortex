@@ -1,5 +1,5 @@
 {
-  "name": "vortex-core",
+  "name": "@vortex-os/core",
   "version": "0.1.0",
   "description": "Shared types, utilities, and conventions used by all VortEX modules.",
   "type": "module",

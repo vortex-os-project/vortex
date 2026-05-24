@@ -1,4 +1,4 @@
-# vortex-memory-system
+# @vortex-os/memory-system
 
 File-based memory store with two-layer sync.
 
@@ -50,7 +50,7 @@ import {
   MemoryStore,
   writeMemoryIndex,
   diffStores,
-} from "vortex-memory-system";
+} from "@vortex-os/memory-system";
 
 // Single store
 const store = new MemoryStore("/path/to/memory");
