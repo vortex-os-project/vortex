@@ -52,6 +52,12 @@ Every new module under `modules/<name>/` is created as a workspace and must:
 
 For the underlying rules behind these requirements, see `architecture.md`.
 
+## Repository-level scripts
+
+The `scripts/` directory at the repository root holds small ESM utility scripts that consume modules to validate or operate on `data/`. These ship with the template and are inherited by every instance. See `scripts/README.md` for the convention (where things belong, how to tolerate empty stores, exit-code policy).
+
+Generic data validators belong in `scripts/`. Instance-specific one-shot scripts (e.g. a migration from a prior system) belong only in that instance's `scripts/` and are not promoted upstream.
+
 ## `vortex-core` API surface (Phase 1)
 
 | Export | Kind | Purpose |
