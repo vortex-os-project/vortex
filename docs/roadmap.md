@@ -5,6 +5,14 @@
 
 ## Current Phase
 
+**Phase 4 — `modules/vault-lint`.** Completed 2026-05-25.
+
+- [x] `vortex-vault-lint` workspace.
+- [x] Core types — `LintRule`, `LintFinding`, `LintInput`, `LintReport`, `Severity`.
+- [x] `lintDirectory` runner — recursive scan, configurable extensions, applies all rules to every file.
+- [x] Built-in rules — `requireFrontmatter`, `privacyValid`, `wikiLinkResolves` (with lazy cached target index).
+- [x] Smoke test: 5 fixture files × 3 rules produce 4 expected findings (privacy-valid, require-frontmatter, two wiki-link-resolves).
+
 **Phase 3 — `modules/memory-system`.** Completed 2026-05-25.
 
 - [x] `vortex-memory-system` workspace.
@@ -36,7 +44,7 @@
 - [x] Entry files and `.gitignore`.
 - [x] git init + GitHub private repo wired.
 
-**Next**: Phase 4 — `modules/vault-lint`.
+**Next**: Phase 5 — `modules/ai-coding-pitfalls` + `tool-rules`.
 
 ## Roadmap
 
@@ -46,7 +54,7 @@
 | **1** | `core/` + unified entry point | 2-4h |
 | **2** | `modules/slash-commands` | 2h |
 | **3** | `modules/memory-system` | 2-4h |
-| 4 | `modules/vault-lint` | 2h |
+| **4** | `modules/vault-lint` | 2h |
 | 5 | `modules/ai-coding-pitfalls` + `tool-rules` | 2h |
 | 6 | `modules/report-generator` | 4h |
 | 7 | `data/` + gradual migration | gradual |
