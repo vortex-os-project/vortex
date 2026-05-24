@@ -5,6 +5,15 @@
 
 ## Current Phase
 
+**Phase 3 — `modules/memory-system`.** Completed 2026-05-25.
+
+- [x] `vortex-memory-system` workspace.
+- [x] Memory data model — `Memory`, `MemoryFrontmatter`, `MemoryType` (user/feedback/project/reference).
+- [x] `MemoryStore` — directory-backed CRUD (ensure, list, read, write, delete, has).
+- [x] `writeMemoryIndex` — generates `MEMORY.md` index from store contents.
+- [x] `diffStores` — computes `SyncDiff` (onlyInA, onlyInB, changed) between two stores.
+- [x] Smoke test: 11 cases pass (write·read·list·index·diff empty/copy/mutated·has·delete).
+
 **Phase 2 — `modules/slash-commands`.** Completed 2026-05-25.
 
 - [x] `vortex-slash-commands` workspace (package.json, tsconfig, README).
@@ -27,7 +36,7 @@
 - [x] Entry files and `.gitignore`.
 - [x] git init + GitHub private repo wired.
 
-**Next**: Phase 3 — `modules/memory-system`.
+**Next**: Phase 4 — `modules/vault-lint`.
 
 ## Roadmap
 
@@ -36,7 +45,7 @@
 | **0** | Bootstrap | 1-2h |
 | **1** | `core/` + unified entry point | 2-4h |
 | **2** | `modules/slash-commands` | 2h |
-| 3 | `modules/memory-system` | 2-4h |
+| **3** | `modules/memory-system` | 2-4h |
 | 4 | `modules/vault-lint` | 2h |
 | 5 | `modules/ai-coding-pitfalls` + `tool-rules` | 2h |
 | 6 | `modules/report-generator` | 4h |

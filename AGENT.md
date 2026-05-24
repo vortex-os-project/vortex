@@ -58,7 +58,7 @@ Per-agent files contain only agent-specific supplements. System-wide rules belon
 
 ## Current Phase
 
-Phase 2 (`modules/slash-commands`) completed 2026-05-25. Next: Phase 3 (`modules/memory-system`). Full timeline in `docs/roadmap.md`.
+Phase 3 (`modules/memory-system`) completed 2026-05-25. Next: Phase 4 (`modules/vault-lint`). Full timeline in `docs/roadmap.md`.
 
 ## Quick Start
 
