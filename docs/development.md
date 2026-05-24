@@ -4,6 +4,23 @@
 > Load this document when actively writing or modifying code in the repository.
 > For module structural rules (dependency policy, split criteria), load `architecture.md` instead.
 
+## Naming convention
+
+The repository uses two coordinated naming styles depending on scope:
+
+| Context | Style | Example |
+|---|---|---|
+| npm package name | brand prefix | `vortex-core`, `vortex-memory-system` |
+| Workspace directory | bare concept | `core/`, `modules/memory-system/` |
+| Future split repository (Phase 10) | brand prefix | `dydan77/vortex-memory-system` |
+
+**Rule** — brand prefix where the namespace is global (npm registry, GitHub), bare concept where the brand is implicit (already inside `vortex/`). This matches the pattern used by Vue, pnpm, and Astro monorepos.
+
+When creating a new module:
+- Directory: `modules/<concept-name>/` (no `vortex-` prefix).
+- `package.json` `name`: `"vortex-<concept-name>"`.
+- README title: matches the package name, `# vortex-<concept-name>`.
+
 ## Stack
 
 - **Runtime**: Node.js >= 22.
