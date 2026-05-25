@@ -1,0 +1,36 @@
+{
+  "name": "vortex",
+  "displayName": "VortEX",
+  "description": "Multi-Agent Personal AI Work OS — modules and plugins for daily knowledge work, session rituals, and personal decision tracking.",
+  "version": "0.1.0",
+  "owner": {
+    "name": "dydan77",
+    "homepage": "https://github.com/dydan77"
+  },
+  "homepage": "https://github.com/dydan77/vortex",
+  "license": "TBD",
+  "plugins": [
+    {
+      "name": "@vortex-os/session-rituals",
+      "displayName": "Session Rituals",
+      "description": "Daily session loop commands: /session-start, /reindex, /decision, /til.",
+      "path": "plugins/session-rituals",
+      "version": "0.1.0",
+      "commands": ["/session-start", "/reindex", "/decision", "/til"]
+    }
+  ],
+  "modules": [
+    { "name": "@vortex-os/core", "path": "core", "version": "0.1.0", "description": "Frontmatter parser (BOM-safe), three-tier privacy, ModuleContext paths." },
+    { "name": "@vortex-os/slash-commands", "path": "modules/slash-commands", "version": "0.1.0", "description": "Command + CommandRegistry + runSlash primitives." },
+    { "name": "@vortex-os/memory-system", "path": "modules/memory-system", "version": "0.1.0", "description": "Markdown-frontmatter memory layer with MEMORY.md index." },
+    { "name": "@vortex-os/vault-lint", "path": "modules/vault-lint", "version": "0.1.0", "description": "Directory linter with rule-based checks (frontmatter, privacy, wiki links)." },
+    { "name": "@vortex-os/ai-coding-pitfalls", "path": "modules/ai-coding-pitfalls", "version": "0.1.0", "description": "Typed catalog of AI coding pitfall patterns." },
+    { "name": "@vortex-os/tool-rules", "path": "modules/tool-rules", "version": "0.1.0", "description": "Typed catalog of tool usage rules." },
+    { "name": "@vortex-os/report-generator", "path": "modules/report-generator", "version": "0.1.0", "description": "Render HTML reports with frontmatter-based privacy filtering." },
+    { "name": "@vortex-os/til", "path": "modules/til", "version": "0.1.0", "description": "Daily work-log store with year/month layout and session-bridge helpers." },
+    { "name": "@vortex-os/decision-log", "path": "modules/decision-log", "version": "0.1.0", "description": "Personal decision-log store with template-driven entry creation." },
+    { "name": "@vortex-os/index-generator", "path": "modules/index-generator", "version": "0.1.0", "description": "Generate _INDEX.md for directories of markdown notes (read-only scan + render + generate.mjs caller)." },
+    { "name": "@vortex-os/runbooks", "path": "modules/runbooks", "version": "0.1.0", "description": "Runbook store with last_tested-based stale detection for periodic reverification." }
+  ],
+  "notes": "본 매니페스트의 정확한 스키마는 Claude Code의 향후 공식 plugin marketplace 스펙에 맞춰 Phase 10 시점에 재검증합니다. 본 시점은 합리적 골격으로 모듈/플러그인 목록을 노출하는 데 의의가 있습니다."
+}

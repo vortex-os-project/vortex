@@ -66,3 +66,21 @@ This keeps every command's implementation owned by the module it belongs to.
 - It does not interpret natural language. Commands are dispatched by exact name match.
 - It does not handle interactive prompting. Argument parsing is positional and minimal; rich UX belongs to the host.
 - It does not auto-sync with `.claude-plugin/` manifests. That bridge will be added later.
+
+
+## Install
+
+```bash
+npm install @vortex-os/slash-commands
+```
+
+> 2026-05-25 현재 npm registry에는 `@vortex-os/placeholder@0.0.1` 한 패키지만 publish된 상태입니다 (scope 점유 marker). 본 패키지의 본격 publish는 Phase 10 시점에 진행됩니다. 그 전까지는 framework monorepo 워크스페이스로 사용합니다.
+>
+> As of 2026-05-25, only `@vortex-os/placeholder@0.0.1` is on the npm registry (scope marker). This package will be published from Phase 10 onward; until then it is used as a workspace inside the framework monorepo.
+
+framework 저장소를 Claude Code plugin marketplace로 등록하면 단독 설치도 가능합니다 (Phase 10부터):
+
+```
+/plugin marketplace add https://github.com/dydan77/vortex
+/plugin install @vortex-os/slash-commands
+```

@@ -40,9 +40,55 @@ vortex/
 
 ## Status
 
-현재 단계는 Phase 0 (Bootstrap)입니다. 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)를 참조하시기 바랍니다.
+현재 Phase 7f 시점입니다 (2026-05-25). 11개 모듈 + 1개 플러그인이 active이며, instance 사이드(`vortex-instance`)에 419개 마크다운 콘텐츠가 이관되어 운영 가능 상태입니다. 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
 
-Currently in Phase 0 (Bootstrap). See [`AGENT.md`](./AGENT.md) for the full structure and roadmap.
+Currently at Phase 7f (2026-05-25): 11 modules + 1 plugin active, 419 markdown notes migrated to the instance side. See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
+
+## Install
+
+### Claude Code plugin marketplace
+
+```
+/plugin marketplace add https://github.com/dydan77/vortex
+```
+
+이후 개별 플러그인을 설치합니다:
+
+```
+/plugin install @vortex-os/session-rituals
+```
+
+After registering the marketplace, install individual plugins as shown above.
+
+### npm (Phase 10부터)
+
+```bash
+npm install @vortex-os/<package-name>
+```
+
+> 2026-05-25 현재 npm registry에는 `@vortex-os/placeholder@0.0.1` 한 패키지만 publish된 상태입니다 (scope 점유 marker). 각 모듈의 본격 publish는 Phase 10 시점에 안정성이 확보된 모듈부터 순차 진행됩니다.
+>
+> As of 2026-05-25, only `@vortex-os/placeholder@0.0.1` is published (scope marker). Individual modules will be published from Phase 10 onward, stabilized modules first.
+
+### Update
+
+```
+/plugin update @vortex-os/<package-name>
+```
+
+## Quick Start
+
+`@vortex-os/session-rituals` 플러그인을 설치하면 일상 세션 루프 명령 4종을 사용할 수 있습니다.
+
+```
+/session-start              # 시각 + data/{memory,til,decision-log,runbooks,hubs} 카운트 보고
+/reindex                    # 모든 _INDEX.md 재생성 (10 카테고리)
+/reindex memory             # 특정 카테고리만 재생성
+/decision <slug> <title>    # Decision Log 신규 항목 (renderTemplate 자동)
+/til <section-title>        # 오늘자 TIL에 ## 섹션 append
+```
+
+자세한 명령 동작은 [`plugins/session-rituals/README.md`](./plugins/session-rituals/README.md)를 참조하시기 바랍니다.
 
 ## License
 
