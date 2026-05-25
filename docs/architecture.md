@@ -111,18 +111,21 @@ Modules that write back to memory (e.g. an automatic fact-extractor) must write 
 
 ## Instance `data/` directory conventions
 
-The instance repo's `data/` directory holds 14 categories — 4 meta areas (all `_`-prefixed) and 10 content areas. The `_` prefix mirrors the source vault's `_Meta/` convention and gives operators a visual cue that the directory carries operational/meta content rather than user-facing material.
+The instance repo's `data/` directory is organized into two kinds of areas — **meta directories** (operational artifacts about how the instance is run) and **content directories** (the actual material the operator works with). Meta directories carry a leading underscore so the visual distinction is immediate. Per Design Principle #10 (see `roadmap.md`).
 
-| Meta directory | Purpose |
-|---|---|
-| `_memory` | Curated persistent memories (markdown + frontmatter). `MEMORY.md` is generated; `_INDEX.md` is human-curated. |
-| `_templates` | Shared templates (TIL, decision-log, sharing artifacts, etc.). |
-| `_shared-output` | Per-cycle compiled outputs prepared for sharing (reports, briefs). |
-| `_vortex-framework-maintenance` | Maintenance manuals (numbered 00–07) for any future agent continuing framework evolution. |
+### Meta directories (all `_`-prefixed)
 
-Content directories (`til`, `decision-log`, `runbooks`, `hubs`, `projects`, `reference`, `reports`, `inbox`, `personal-records`, `secrets`, `_meta`) carry the user's actual material. Each that has a module owner (the first four) follows that module's storage schema; the rest are data-only and rely on directory-walking tooling (link-rewriter, index-generator) for traversal.
+| Directory | Purpose | Owner |
+|---|---|---|
+| `_memory` | Curated persistent memories. `MEMORY.md` is generated; `_INDEX.md` is a human-curated companion. | `@vortex-os/memory-system` |
+| `_templates` | Shared templates (TIL frontmatter, decision-log template, sharing-artifact skeletons, etc.). | data-only |
+| `_shared-output` | Compiled outputs prepared for sharing (reports, briefs). Per-cycle scratch. | data-only |
+| `_vortex-framework-maintenance` | Maintenance manuals so any future agent can continue framework evolution in the same direction. | data-only |
+| `_meta` | Other meta material that does not fit one of the above. | data-only |
 
-Counts shift over time — see `docs/roadmap.md` "Migration Progress" for current state.
+The exact set of content directories (`til`, `decision-log`, `runbooks`, `hubs`, `projects`, `reference`, `reports`, `inbox`, `personal-records`, `secrets`, ...) is **instance-specific** — each instance shapes this layer to match the source material being brought in. Directories that have a module owner (`til`, `decision-log`, `runbooks`) follow that module's storage schema; the rest are data-only and are traversed by tooling such as `link-rewriter` and `index-generator`.
+
+For one worked example of how an existing knowledge base ended up partitioned, see `roadmap.md` "Reference — First instance migration case study".
 
 ## Memory conventions (`_memory/`)
 

@@ -59,7 +59,7 @@ Per-agent files contain only agent-specific supplements. System-wide rules belon
 
 ## Current Phase
 
-Phase 7n G completed 2026-05-25 — final cleanup of the 7n sub-cycle (`_memory` verify WARNING resolution + naming-convention spec alignment). All of Phase 7 (instance bootstrap, content migration, link-rewriter, redirection applies, meta-directory consolidation) is done. Next: **Phase 8** — `modules/memory-extended` (multi-layer memory backends; SQLite/Vector candidates). Full timeline in `docs/roadmap.md`.
+Phase 7i (`modules/link-rewriter` rewriter API) is the last numbered framework phase completed (2026-05-25). Phases 0–7i delivered `core/` plus 12 modules and the first plugin; instance-side migration patterns (redirections, content reshaping) are documented as a reference case in `docs/roadmap.md` rather than as framework phases. Next: **Phase 8** — `modules/memory-extended` (multi-layer memory backends; SQLite/Vector candidates). Full timeline in `docs/roadmap.md`.
 
 ## Quick Start
 
