@@ -36,7 +36,7 @@ try {
   await mkdir(join(dataDir, "_memory"), { recursive: true });
   await writeFile(
     join(dataDir, "_memory", "test-memory.md"),
-    "---\nname: test\ndescription: test memory\nmetadata:\n  type: feedback\n---\n\nbody\n",
+    "---\nname: test\ndescription: test memory\ntype: feedback\n---\n\nbody\n",
     "utf8",
   );
   await writeFile(
