@@ -33,14 +33,14 @@ try {
   const today = todayIso();
   const [year, month] = today.split("-");
 
-  await mkdir(join(dataDir, "memory"), { recursive: true });
+  await mkdir(join(dataDir, "_memory"), { recursive: true });
   await writeFile(
-    join(dataDir, "memory", "test-memory.md"),
+    join(dataDir, "_memory", "test-memory.md"),
     "---\nname: test\ndescription: test memory\nmetadata:\n  type: feedback\n---\n\nbody\n",
     "utf8",
   );
   await writeFile(
-    join(dataDir, "memory", "MEMORY.md"),
+    join(dataDir, "_memory", "MEMORY.md"),
     "# Memory Index\n- test\n",
     "utf8",
   );
@@ -91,9 +91,9 @@ try {
     fail("session-start did not return a report object");
   } else {
     log(
-      `session-start counts: memory=${startReport.counts.memory} til=${startReport.counts.til} decision-log=${startReport.counts["decision-log"]}`,
+      `session-start counts: _memory=${startReport.counts._memory} til=${startReport.counts.til} decision-log=${startReport.counts["decision-log"]}`,
     );
-    if (startReport.counts.memory !== 1) fail(`memory count expected 1, got ${startReport.counts.memory}`);
+    if (startReport.counts._memory !== 1) fail(`_memory count expected 1, got ${startReport.counts._memory}`);
     if (startReport.counts.til !== 1) fail(`til count expected 1, got ${startReport.counts.til}`);
     if (startReport.counts["decision-log"] !== 1) {
       fail(`decision-log count expected 1, got ${startReport.counts["decision-log"]}`);
@@ -105,7 +105,7 @@ try {
   if (!Array.isArray(reindexResults) || reindexResults.length !== 10) {
     fail(`reindex expected 10 results, got ${reindexResults?.length}`);
   } else {
-    const seeded = new Set(["memory", "til", "decision-log", "runbooks", "hubs"]);
+    const seeded = new Set(["_memory", "til", "decision-log", "runbooks", "hubs"]);
     for (const r of reindexResults) {
       log(`reindex ${r.dir}: ${r.status} (${r.entries} entries, ${r.bytes} bytes)`);
       const expected = seeded.has(r.dir) ? "written" : "missing";
@@ -124,10 +124,10 @@ try {
     log("reindex idempotent OK (seeded=unchanged, missing=missing)");
   }
 
-  // /reindex memory (single target)
-  const single = await runSlash("/reindex memory", { registry, context });
-  if (!Array.isArray(single) || single.length !== 1 || single[0].dir !== "memory") {
-    fail(`reindex memory expected 1 result with dir=memory, got ${JSON.stringify(single)}`);
+  // /reindex _memory (single target)
+  const single = await runSlash("/reindex _memory", { registry, context });
+  if (!Array.isArray(single) || single.length !== 1 || single[0].dir !== "_memory") {
+    fail(`reindex _memory expected 1 result with dir=_memory, got ${JSON.stringify(single)}`);
   } else {
     log(`reindex single target: dir=${single[0].dir} status=${single[0].status}`);
   }

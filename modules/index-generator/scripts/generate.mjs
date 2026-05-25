@@ -29,7 +29,7 @@ const log = (...a) => console.log("[generate-index]", ...a);
 
 const targets = [
   {
-    dir: "memory",
+    dir: "_memory",
     title: "Memory",
     description: "세션 간 공유되는 영속 메모리 항목들. MEMORY.md는 본 디렉토리의 원본 인덱스이며, 본 _INDEX.md는 사람·Obsidian 친화 양식의 파생물입니다.",
     privacy: "internal",
@@ -110,7 +110,7 @@ const targets = [
     skipFilenames: [],
   },
   {
-    dir: "templates",
+    dir: "_templates",
     title: "Templates",
     description: "보고용·공유용 자료 템플릿 모음 (Sharing 등).",
     privacy: "internal",

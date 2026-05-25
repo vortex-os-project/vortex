@@ -72,7 +72,7 @@ When `entries` is empty the table is replaced with `(비어 있음)` so the inde
 npm run verify --workspace=@vortex-os/index-generator
 ```
 
-Scans `data/memory`, `data/til`, `data/decision-log` (whichever exist), renders sample indexes in memory, asserts the output contains the expected frontmatter and entry count. Safe on an empty repo — exits cleanly when no data dirs exist.
+Scans `data/_memory`, `data/til`, `data/decision-log` (whichever exist), renders sample indexes in memory, asserts the output contains the expected frontmatter and entry count. Safe on an empty repo — exits cleanly when no data dirs exist.
 
 
 ## Install

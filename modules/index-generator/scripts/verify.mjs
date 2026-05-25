@@ -31,7 +31,7 @@ log("data root:", dataRoot);
 
 const targets = [
   {
-    dir: "memory",
+    dir: "_memory",
     title: "Memory",
     description: "Persistent memory entries surfaced across sessions.",
     privacy: "internal",

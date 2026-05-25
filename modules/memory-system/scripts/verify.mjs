@@ -15,7 +15,7 @@ import { MemoryStore, writeMemoryIndex } from "@vortex-os/memory-system";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..");
-const memoryDir = join(repoRoot, "data", "memory");
+const memoryDir = join(repoRoot, "data", "_memory");
 
 let failed = false;
 const log = (...a) => console.log("[verify-memory]", ...a);

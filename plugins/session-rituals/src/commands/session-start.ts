@@ -16,7 +16,7 @@ export interface SessionStartReport {
   readonly missing: readonly string[];
 }
 
-const COUNTED_DIRS: readonly string[] = ["memory", "til", "decision-log"];
+const COUNTED_DIRS: readonly string[] = ["_memory", "til", "decision-log"];
 
 /**
  * `/session-start` — Emit a small report that anchors a new session.
