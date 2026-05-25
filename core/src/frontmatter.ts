@@ -25,7 +25,16 @@ export function parseFrontmatter<T = Record<string, unknown>>(
   }
   const yaml = match[1] ?? "";
   const body = cleaned.slice(match[0].length);
-  const parsed = (parseYaml(yaml) ?? {}) as T & { privacy?: Privacy };
+  let parsed: T & { privacy?: Privacy };
+  try {
+    parsed = (parseYaml(yaml) ?? {}) as T & { privacy?: Privacy };
+  } catch {
+    // The fence was present but its YAML body did not parse — often the
+    // result of copy/paste artifacts (a stray `---` mid-document, headings
+    // accidentally pasted inside the fence). Treat as no frontmatter so
+    // callers can still read the body; the fence content is discarded.
+    parsed = {} as T & { privacy?: Privacy };
+  }
   return { frontmatter: parsed, body };
 }
 
