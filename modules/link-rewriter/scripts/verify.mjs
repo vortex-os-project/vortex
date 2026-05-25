@@ -118,6 +118,31 @@ if (parsed.length !== expected.length) {
     if (ciHit.kind !== "unique")
       fail(`case-insensitive 'A/Shared' expected unique, got ${ciHit.kind}`);
     else log(`path-aware: case-insensitive 'A/Shared' → unique OK (fallback active)`);
+
+    // additionalExtensions: a sibling non-md file becomes resolvable when
+    // the link uses the full filename, while bare `[[asset]]` is unaffected.
+    await mkdir(join(tmp, "ext"), { recursive: true });
+    await writeFile(join(tmp, "ext", "asset.hwp"), "binary-stub", "utf8");
+    await writeFile(join(tmp, "ext", "asset.md"), "# md asset\n", "utf8");
+
+    const noExt = await buildFileIndex(tmp);
+    const noExtHit = resolveLink("ext/asset.hwp", noExt);
+    if (noExtHit.kind !== "not-found")
+      fail(`default index should not resolve .hwp, got ${noExtHit.kind}`);
+    else log(`additionalExtensions: default index ignores .hwp OK`);
+
+    const extIdx = await buildFileIndex(tmp, { additionalExtensions: [".hwp"] });
+    const extHit = resolveLink("ext/asset.hwp", extIdx);
+    if (extHit.kind !== "unique")
+      fail(`'ext/asset.hwp' expected unique with additionalExtensions, got ${extHit.kind}`);
+    else log(`additionalExtensions: '.hwp' resolved via full filename OK`);
+
+    const bareAsset = resolveLink("asset", extIdx);
+    if (bareAsset.kind !== "unique")
+      fail(`bare 'asset' expected unique → asset.md, got ${bareAsset.kind}`);
+    else if (!bareAsset.path.endsWith("asset.md"))
+      fail(`bare 'asset' resolved to non-md target ${bareAsset.path}`);
+    else log(`additionalExtensions: bare 'asset' still hits asset.md (no .hwp leakage) OK`);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

@@ -7,6 +7,13 @@ VortEX is a template framework. The phases below describe **what was built in th
 
 ## Current Phase
 
+**Phase 7n K — `link-rewriter` `additionalExtensions` option.** Completed 2026-05-25.
+
+- [x] `BuildIndexOptions.additionalExtensions: readonly string[]` added (default `[]`). When set, the index also captures files with the listed extensions (e.g. `.hwp`, `.docx`, `.pdf`).
+- [x] Key handling — `.md` keeps the v1 behavior (extension stripped from key). Non-md files keep the extension in their key so a bare `[[Foo]]` cannot suddenly collide with a non-markdown sibling; only `[[Foo.hwp]]`-style links resolve to them.
+- [x] `checkDirectory` and `rewriteDirectory` filter the scan loop to `.md` files — non-md entries are *resolution targets*, not *scan sources*. Wiki-link extraction and rewriting still apply only to markdown.
+- [x] Verify scenarios: 3 new cases (default index ignores non-md; full-filename resolves with the option; bare-name lookup still prefers `.md` and never leaks to non-md).
+
 **Phase 7i — `modules/link-rewriter` rewriter API.** Completed 2026-05-25.
 
 - [x] `RedirectionMap`, `RewriteOptions`, `RewriteResult`, `FileRewrite` types.
@@ -140,6 +147,7 @@ VortEX is a template framework. The phases below describe **what was built in th
 | **7g** | `modules/link-rewriter` (detector v1) + `data/secrets/` + core BOM/YAML hardening | done | ✅ |
 | **7h** | link-rewriter detector v3 (path-aware + case-insensitive) + nested-index mode | done | ✅ |
 | **7i** | link-rewriter rewriter API (RedirectionMap + dryRun) | done | ✅ |
+| **7n K** | link-rewriter `additionalExtensions` option (non-md resolution targets) | done | ✅ |
 | 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h | next |
 | 9 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 | 10 | Split into per-module repositories + npm publish | gradual | planned |
@@ -234,15 +242,15 @@ After Phase 7i, the originating instance ran the following ad-hoc sub-phases. Th
 | `_meta` | 11 | data-only |
 | **Total** | **~460 files** | — |
 
-### Link Health (first instance, end of sub-phase 7n I)
+### Link Health (first instance, end of sub-phase 7n I + framework Phase 7n K)
 
 ```
-Detector v1 (7g)         →  Detector v3 + rewriter + multiple apply rounds (7n I)
-  broken     1105            387         -65.0% (-718 links)
-  resolved   50.4%           79.1%       +28.7pp
+Detector v1 (7g)         →  After 7n I (instance side) + 7n K (additionalExtensions)
+  broken     1105            365         -66.9% (-740 links)
+  resolved   50.4%           79.9%       +29.5pp
   ambiguous  236             182         -23%
   scanned    444 files       534 files
   total      2580 links      2727 links
 ```
 
-The remaining 387 broken links in this instance fall outside the framework's purview — retired vault-only operations docs and instance-absent content that the source vault still references.
+The remaining 365 broken links in this instance fall outside the framework's purview — retired vault-only operations docs and instance-absent content that the source vault still references.

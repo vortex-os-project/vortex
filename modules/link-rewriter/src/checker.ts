@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { extname } from "node:path";
 import { parseFrontmatter } from "@vortex-os/core";
 import { extractWikiLinks } from "./extract.js";
 import { buildFileIndex, resolveLink } from "./resolve.js";
@@ -36,6 +37,10 @@ export async function checkDirectory(
 
   for (const paths of index.byBasename.values()) {
     for (const path of paths) {
+      // Only markdown files carry wiki-link text. Non-md entries in the
+      // index (when `additionalExtensions` is set) are resolution targets,
+      // not scan sources.
+      if (extname(path) !== ".md") continue;
       filesScanned++;
       const raw = await readFile(path, "utf8");
       const { body } = parseFrontmatter(raw);

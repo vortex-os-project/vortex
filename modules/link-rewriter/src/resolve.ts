@@ -54,10 +54,31 @@ export interface BuildIndexOptions {
    * treats bare names case-sensitively, and we keep that.
    */
   caseInsensitive?: boolean;
+  /**
+   * Extra file extensions (besides `.md`) to include in the index. Each
+   * extension must include the leading dot, e.g. `[".hwp", ".docx", ".pdf"]`.
+   *
+   * `.md` files are always indexed with the extension stripped from their
+   * key — `[[Foo]]` matches `Foo.md`. Files with one of the additional
+   * extensions are indexed with the extension *kept*, so they only match
+   * when the operator writes the full filename — `[[Foo.hwp]]` matches
+   * `Foo.hwp`. This avoids surprise collisions where `[[Foo]]` would
+   * suddenly match a non-markdown file.
+   *
+   * Default: `[]` (only `.md` is indexed; preserves v1 behavior).
+   *
+   * Note: only `.md` files are scanned for wiki links by
+   * {@link import("./checker.js").checkDirectory} and rewritten by
+   * {@link import("./rewrite.js").rewriteDirectory}. Additional extensions
+   * affect *resolution targets* (what a wiki link can point at), not
+   * *scan sources* (what a wiki link can appear in).
+   */
+  additionalExtensions?: readonly string[];
 }
 
 /**
- * Walk `rootDir` recursively and build a {@link FileIndex} of every `.md` file.
+ * Walk `rootDir` recursively and build a {@link FileIndex} of every `.md`
+ * file (plus any `additionalExtensions` requested).
  *
  * Hidden directories (`.foo`) are skipped. `_foo` directories ARE indexed —
  * Obsidian wiki links can target any markdown file regardless of underscore
@@ -69,7 +90,8 @@ export async function buildFileIndex(
 ): Promise<FileIndex> {
   const byBasename = new Map<string, string[]>();
   const byRelPath = new Map<string, string>();
-  await walk(rootDir, rootDir, byBasename, byRelPath);
+  const additional = new Set(options.additionalExtensions ?? []);
+  await walk(rootDir, rootDir, byBasename, byRelPath, additional);
   if (options.caseInsensitive) {
     const byRelPathLower = new Map<string, string>();
     for (const [rel, abs] of byRelPath) {
@@ -86,6 +108,7 @@ async function walk(
   dir: string,
   byBasename: Map<string, string[]>,
   byRelPath: Map<string, string>,
+  additionalExts: ReadonlySet<string>,
 ): Promise<void> {
   let entries;
   try {
@@ -98,11 +121,13 @@ async function walk(
     const name = dirent.name;
     if (dirent.isDirectory()) {
       if (name.startsWith(".")) continue;
-      await walk(rootDir, join(dir, name), byBasename, byRelPath);
+      await walk(rootDir, join(dir, name), byBasename, byRelPath, additionalExts);
       continue;
     }
     if (!dirent.isFile()) continue;
-    if (extname(name) !== ".md") continue;
+    const ext = extname(name);
+    const isMd = ext === ".md";
+    if (!isMd && !additionalExts.has(ext)) continue;
     const path = join(dir, name);
     try {
       const info = await stat(path);
@@ -110,17 +135,17 @@ async function walk(
     } catch {
       continue;
     }
-    const key = basename(name, ".md");
+    // `.md` strips its extension from keys; non-md files keep it so a
+    // bare `[[Foo]]` cannot accidentally resolve to `Foo.hwp`.
+    const key = isMd ? basename(name, ".md") : name;
     const list = byBasename.get(key);
     if (list) {
       list.push(path);
     } else {
       byBasename.set(key, [path]);
     }
-    const rel = relative(rootDir, path)
-      .split(/[\\/]/)
-      .join("/")
-      .replace(/\.md$/, "");
+    const relRaw = relative(rootDir, path).split(/[\\/]/).join("/");
+    const rel = isMd ? relRaw.replace(/\.md$/, "") : relRaw;
     byRelPath.set(rel, path);
   }
 }

@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { extname } from "node:path";
 import { extractWikiLinks } from "./extract.js";
 import { buildFileIndex } from "./resolve.js";
 
@@ -89,6 +90,10 @@ export async function rewriteDirectory(
 
   for (const paths of index.byBasename.values()) {
     for (const path of paths) {
+      // Only markdown files have rewritable wiki-link bodies. Non-md
+      // entries in the index (when callers asked for `additionalExtensions`
+      // upstream) are resolution targets, not rewrite sources.
+      if (extname(path) !== ".md") continue;
       filesScanned++;
       const raw = await readFile(path, "utf8");
       const { newBody, fileRewrites } = rewriteBody(raw, redirections);
