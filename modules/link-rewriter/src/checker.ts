@@ -1,0 +1,68 @@
+import { readFile } from "node:fs/promises";
+import { parseFrontmatter } from "@vortex-os/core";
+import { extractWikiLinks } from "./extract.js";
+import { buildFileIndex, resolveLink } from "./resolve.js";
+import type { BrokenLink, LinkCheckResult } from "./types.js";
+
+/**
+ * Scan every `.md` file under `rootDir`, extract wiki links, and
+ * report which ones cannot be resolved (or resolve to multiple files).
+ *
+ * This is read-only — it does not modify any file. The function returns
+ * a structured result so hosts can decide whether to log, fail a build,
+ * propose rewrites, etc.
+ */
+export async function checkDirectory(rootDir: string): Promise<LinkCheckResult> {
+  const index = await buildFileIndex(rootDir);
+  const broken: BrokenLink[] = [];
+  const ambiguous: BrokenLink[] = [];
+
+  let filesScanned = 0;
+  let totalLinks = 0;
+  let resolved = 0;
+
+  for (const paths of index.values()) {
+    for (const path of paths) {
+      filesScanned++;
+      const raw = await readFile(path, "utf8");
+      const { body } = parseFrontmatter(raw);
+      const links = extractWikiLinks(body);
+      totalLinks += links.length;
+      for (const link of links) {
+        const outcome = resolveLink(link.name, index);
+        if (outcome.kind === "unique") {
+          resolved++;
+        } else if (outcome.kind === "not-found") {
+          broken.push({ sourcePath: path, link, reason: "not-found" });
+        } else {
+          ambiguous.push({
+            sourcePath: path,
+            link,
+            reason: "ambiguous",
+            candidates: outcome.candidates,
+          });
+        }
+      }
+    }
+  }
+
+  return { filesScanned, totalLinks, resolved, broken, ambiguous };
+}
+
+/**
+ * Group broken links by target name and return counts in descending order.
+ * Useful for quickly identifying the most-cited missing pages.
+ */
+export function topBrokenTargets(
+  broken: readonly BrokenLink[],
+  limit = 20,
+): readonly { readonly name: string; readonly count: number }[] {
+  const counts = new Map<string, number>();
+  for (const b of broken) {
+    counts.set(b.link.name, (counts.get(b.link.name) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, limit);
+}
