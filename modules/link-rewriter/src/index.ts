@@ -9,5 +9,5 @@ export {
   resolveLink,
   toRel,
 } from "./resolve.js";
-export type { FileIndex, ResolveOutcome } from "./resolve.js";
+export type { FileIndex, ResolveOpts, ResolveOutcome } from "./resolve.js";
 export { checkDirectory, topBrokenTargets } from "./checker.js";

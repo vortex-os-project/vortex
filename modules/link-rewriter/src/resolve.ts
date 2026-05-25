@@ -1,33 +1,55 @@
 import { readdir, stat } from "node:fs/promises";
-import { basename, extname, join, relative } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  resolve as pathResolve,
+} from "node:path";
 
 /**
- * Filesystem index keyed by basename (without `.md`).
+ * Filesystem index of every `.md` file under a root.
  *
- * Each name maps to all absolute paths that share that name, mirroring
- * Obsidian's wiki-link resolution: a link `[[Foo]]` matches any
- * `Foo.md` anywhere in the vault. When multiple files share a name,
- * the link is ambiguous.
+ * Provides two lookup paths:
+ *
+ * - `byBasename` — `name` (no `.md`) → list of absolute paths. Used for
+ *   bare wiki links like `[[Foo]]`, which Obsidian resolves by filename
+ *   anywhere in the vault.
+ * - `byRelPath` — forward-slash relative path (no `.md`) → absolute path.
+ *   Used for path-aware wiki links like `[[Projects/Home/Foo]]` or
+ *   `[[../Foo]]`, where the operator wrote a path on purpose to
+ *   disambiguate.
+ *
+ * `rootDir` is retained so resolvers can interpret root-relative paths.
  */
-export type FileIndex = ReadonlyMap<string, readonly string[]>;
-
-/**
- * Walk `rootDir` recursively and build an index of every `.md` file.
- *
- * Hidden directories (`.foo`) are skipped. `_foo` directories (and
- * specifically `_INDEX.md` / `README.md` filenames) ARE indexed —
- * an Obsidian wiki link can target any markdown file regardless of
- * underscore prefix, so we mirror that behavior.
- *
- * A missing root directory returns an empty index rather than throwing.
- */
-export async function buildFileIndex(rootDir: string): Promise<FileIndex> {
-  const acc = new Map<string, string[]>();
-  await walk(rootDir, acc);
-  return acc;
+export interface FileIndex {
+  readonly byBasename: ReadonlyMap<string, readonly string[]>;
+  readonly byRelPath: ReadonlyMap<string, string>;
+  readonly rootDir: string;
 }
 
-async function walk(dir: string, acc: Map<string, string[]>): Promise<void> {
+/**
+ * Walk `rootDir` recursively and build a {@link FileIndex} of every `.md` file.
+ *
+ * Hidden directories (`.foo`) are skipped. `_foo` directories ARE indexed —
+ * Obsidian wiki links can target any markdown file regardless of underscore
+ * prefix, so we mirror that. A missing root returns an empty index.
+ */
+export async function buildFileIndex(rootDir: string): Promise<FileIndex> {
+  const byBasename = new Map<string, string[]>();
+  const byRelPath = new Map<string, string>();
+  await walk(rootDir, rootDir, byBasename, byRelPath);
+  return { byBasename, byRelPath, rootDir };
+}
+
+async function walk(
+  rootDir: string,
+  dir: string,
+  byBasename: Map<string, string[]>,
+  byRelPath: Map<string, string>,
+): Promise<void> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -39,7 +61,7 @@ async function walk(dir: string, acc: Map<string, string[]>): Promise<void> {
     const name = dirent.name;
     if (dirent.isDirectory()) {
       if (name.startsWith(".")) continue;
-      await walk(join(dir, name), acc);
+      await walk(rootDir, join(dir, name), byBasename, byRelPath);
       continue;
     }
     if (!dirent.isFile()) continue;
@@ -52,22 +74,27 @@ async function walk(dir: string, acc: Map<string, string[]>): Promise<void> {
       continue;
     }
     const key = basename(name, ".md");
-    const list = acc.get(key);
+    const list = byBasename.get(key);
     if (list) {
       list.push(path);
     } else {
-      acc.set(key, [path]);
+      byBasename.set(key, [path]);
     }
+    const rel = relative(rootDir, path)
+      .split(/[\\/]/)
+      .join("/")
+      .replace(/\.md$/, "");
+    byRelPath.set(rel, path);
   }
 }
 
 /**
- * Resolution outcome for a single wiki link name (anchors/aliases are
- * irrelevant for resolution — only the target file matters).
+ * Resolution outcome for a single wiki link.
  *
  * - `unique`: one and only one file matched.
  * - `not-found`: no file matched.
- * - `ambiguous`: multiple files share the name.
+ * - `ambiguous`: multiple files share the basename (only possible for
+ *   bare-name links; path-aware links always resolve uniquely or fail).
  */
 export type ResolveOutcome =
   | { kind: "unique"; path: string }
@@ -75,15 +102,72 @@ export type ResolveOutcome =
   | { kind: "ambiguous"; candidates: readonly string[] };
 
 /**
- * Look up a wiki link name in the index. The match is exact and
- * case-sensitive — Obsidian by default treats wiki links case-sensitively
- * on case-sensitive filesystems, and we mirror that.
+ * Optional hints that turn on path-aware resolution.
+ *
+ * - `sourcePath` — absolute path of the file the link was found in.
+ *   Required to resolve `../foo`-style relative links.
+ *
+ * When neither hint is set, behavior collapses to bare-name lookup
+ * (basename only), matching the original v1 semantics.
  */
-export function resolveLink(name: string, index: FileIndex): ResolveOutcome {
-  const list = index.get(name);
-  if (!list || list.length === 0) return { kind: "not-found" };
-  if (list.length === 1) return { kind: "unique", path: list[0]! };
-  return { kind: "ambiguous", candidates: list };
+export interface ResolveOpts {
+  sourcePath?: string;
+}
+
+/**
+ * Look up a wiki link in the index. Three cases:
+ *
+ * 1. **Bare name** (`[[Foo]]`) — basename lookup only. Returns `unique`
+ *    if exactly one `Foo.md` exists, `ambiguous` if multiple, `not-found`
+ *    otherwise.
+ * 2. **Root-relative path** (`[[Projects/Foo]]`) — exact rel-path lookup
+ *    against the index. Always `unique` or `not-found`.
+ * 3. **Source-relative path** (`[[../Foo]]`, `[[./Foo]]`) — resolved
+ *    against `dirname(sourcePath)` first, then looked up by rel-path.
+ *    Requires `opts.sourcePath`; without it, returns `not-found`.
+ *
+ * Trailing `.md` in the link name is stripped before matching.
+ */
+export function resolveLink(
+  name: string,
+  index: FileIndex,
+  opts: ResolveOpts = {},
+): ResolveOutcome {
+  // Strip any explicit .md extension the operator may have typed.
+  const stripped = name.replace(/\.md$/u, "");
+
+  if (!stripped.includes("/") && !stripped.includes("\\")) {
+    // Case 1: bare name → basename lookup.
+    const list = index.byBasename.get(stripped);
+    if (!list || list.length === 0) return { kind: "not-found" };
+    if (list.length === 1) return { kind: "unique", path: list[0]! };
+    return { kind: "ambiguous", candidates: list };
+  }
+
+  const normalized = stripped.replace(/\\/g, "/");
+
+  if (normalized.startsWith("../") || normalized.startsWith("./")) {
+    // Case 3: source-relative path. Need a base to resolve from.
+    if (!opts.sourcePath) return { kind: "not-found" };
+    const baseDir = dirname(opts.sourcePath);
+    const absolute = pathResolve(baseDir, normalized);
+    const rel = relative(index.rootDir, absolute)
+      .split(/[\\/]/)
+      .join("/");
+    // Guard: if the relative path climbs above rootDir, the link cannot
+    // resolve within this index.
+    if (rel.startsWith("..") || isAbsolute(rel)) {
+      return { kind: "not-found" };
+    }
+    const hit = index.byRelPath.get(rel);
+    if (hit) return { kind: "unique", path: hit };
+    return { kind: "not-found" };
+  }
+
+  // Case 2: root-relative path.
+  const hit = index.byRelPath.get(normalized);
+  if (hit) return { kind: "unique", path: hit };
+  return { kind: "not-found" };
 }
 
 /**

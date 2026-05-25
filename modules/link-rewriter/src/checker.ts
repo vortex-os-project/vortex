@@ -21,7 +21,7 @@ export async function checkDirectory(rootDir: string): Promise<LinkCheckResult> 
   let totalLinks = 0;
   let resolved = 0;
 
-  for (const paths of index.values()) {
+  for (const paths of index.byBasename.values()) {
     for (const path of paths) {
       filesScanned++;
       const raw = await readFile(path, "utf8");
@@ -29,7 +29,7 @@ export async function checkDirectory(rootDir: string): Promise<LinkCheckResult> 
       const links = extractWikiLinks(body);
       totalLinks += links.length;
       for (const link of links) {
-        const outcome = resolveLink(link.name, index);
+        const outcome = resolveLink(link.name, index, { sourcePath: path });
         if (outcome.kind === "unique") {
           resolved++;
         } else if (outcome.kind === "not-found") {
