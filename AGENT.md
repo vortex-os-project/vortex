@@ -21,12 +21,15 @@ Read only what the current task needs. Do not preload everything.
 | Find your way around the repo | This file, "Layout" section below |
 | Know which agent reads what | This file, "Agent Routing" section below |
 | See current phase and what's next | `docs/roadmap.md` |
+| Decide which modules an instance should enable | `docs/roadmap.md` "Adoption — pick the subset you need" |
 | Add a new module | `docs/development.md` (Adding a module) |
 | Evaluate if a module is ready to split | `docs/architecture.md` |
 | Understand `data/` layout, meta `_`-prefix convention, or `_memory/` frontmatter standard | `docs/architecture.md` (Instance `data/` conventions + Memory conventions) |
 | Use `@vortex-os/core` utilities | `core/README.md` and `docs/development.md` |
 | Work inside an existing module | That module's own `README.md` first; this file only for cross-module context |
 | Run builds, type checks, tests | This file, "Quick Start" section below |
+
+All modules and plugins are optional. The shipped set reflects one curator's workflow; trim it freely (delete the folder under `modules/`, remove its workspace entry from `package.json`, rebuild).
 
 ## Layout
 
@@ -59,7 +62,7 @@ Per-agent files contain only agent-specific supplements. System-wide rules belon
 
 ## Current Phase
 
-Phase 7i (`modules/link-rewriter` rewriter API) is the last numbered framework phase completed (2026-05-25). Phases 0–7i delivered `core/` plus 12 modules and the first plugin; instance-side migration patterns (redirections, content reshaping) are documented as a reference case in `docs/roadmap.md` rather than as framework phases. Next: **Phase 8** — `modules/memory-extended` (multi-layer memory backends; SQLite/Vector candidates). Full timeline in `docs/roadmap.md`.
+Phases 0 through 7i delivered `core/` plus 12 modules and the first plugin (the `link-rewriter` module continued through a small follow-up, Phase 7n K, to add an `additionalExtensions` option). Next: **Phase 8** — `modules/memory-extended` (multi-layer memory backends; SQLite/Vector candidates). Full timeline in `docs/roadmap.md`.
 
 ## Quick Start
 

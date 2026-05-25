@@ -123,24 +123,24 @@ The instance repo's `data/` directory is organized into two kinds of areas — *
 | `_vortex-framework-maintenance` | Maintenance manuals so any future agent can continue framework evolution in the same direction. | data-only |
 | `_meta` | Other meta material that does not fit one of the above. | data-only |
 
-The exact set of content directories (`til`, `decision-log`, `runbooks`, `hubs`, `projects`, `reference`, `reports`, `inbox`, `personal-records`, `secrets`, ...) is **instance-specific** — each instance shapes this layer to match the source material being brought in. Directories that have a module owner (`til`, `decision-log`, `runbooks`) follow that module's storage schema; the rest are data-only and are traversed by tooling such as `link-rewriter` and `index-generator`.
+The exact set of content directories (`til`, `decision-log`, `runbooks`, `hubs`, `projects`, `reference`, `reports`, `inbox`, ...) is **instance-specific** — each instance shapes this layer to match the source material being brought in. Directories that have a module owner (`til`, `decision-log`, `runbooks`) follow that module's storage schema; the rest are data-only and are traversed by tooling such as `link-rewriter` and `index-generator`.
 
-For one worked example of how an existing knowledge base ended up partitioned, see `roadmap.md` "Reference — First instance migration case study".
+Instances may keep their own running log of migration sub-phases, content reshaping rounds, and link-health measurements in a separate document (e.g. `docs/instance-cycle-log.md`). The framework does not prescribe a format for that; it is purely an instance artifact.
 
 ## Memory conventions (`_memory/`)
 
-The `memory-system` module reads `data/_memory/*.md` and produces `MEMORY.md`. Each memory file must declare three top-level frontmatter fields:
+If an instance uses the `memory-system` module, it reads `data/_memory/*.md` and produces `MEMORY.md`. Each memory file must declare three top-level frontmatter fields:
 
 ```yaml
 ---
-name: 한국어 자연어 라벨           # rendered as the link label in MEMORY.md and _INDEX.md
-description: 한 줄 요약            # one-line summary
-type: <user|feedback|project|reference|infra|work>
+name: Natural-language label       # rendered as the link label in MEMORY.md
+description: One-line summary      # surfaces in the index entry
+type: <user|feedback|project|reference>
 ---
 ```
 
-- `type` is top-level — not nested under `metadata`. `verify.mjs` checks `frontmatter.type` directly.
-- `name` is a natural-language label, not a kebab-case slug. The filename carries the slug (snake_case, English); the `name` field carries the display label and is allowed to be Korean.
+- `type` is top-level — not nested under `metadata`. `verify.mjs` checks `frontmatter.type` directly. Instances may extend the set (e.g. add `infra`, `work`) by typing their own `MemoryType` union; the built-in module accepts any string.
+- `name` is a natural-language label, not a kebab-case slug. The filename carries the slug (snake_case); the `name` field carries the display label and may be in any language.
 - Two files in `_memory/` are excluded from the memory set by `MemoryStore.list()`: `MEMORY.md` (generated index) and `_INDEX.md` (Obsidian-friendly manual index). Both are derived views of the memory directory, not memories themselves.
 
-When promoting a memory from `feedback_*` to `project_*` or vice versa, prefer **retire-then-recreate** over rename — the old slug may already be referenced from wiki-links in other content and `apply-redirections.mjs` rules.
+When promoting a memory from `feedback_*` to `project_*` or vice versa, prefer **retire-then-recreate** over rename — the old slug may already be referenced from wiki-links elsewhere in the instance content.
