@@ -100,23 +100,28 @@ try {
     }
   }
 
-  // /reindex (all)
+  // /reindex (all) — 5 seeded + 5 missing (projects/reference/reports/inbox/templates).
   const reindexResults = await runSlash("/reindex", { registry, context });
-  if (!Array.isArray(reindexResults) || reindexResults.length !== 5) {
-    fail(`reindex expected 5 results, got ${reindexResults?.length}`);
+  if (!Array.isArray(reindexResults) || reindexResults.length !== 10) {
+    fail(`reindex expected 10 results, got ${reindexResults?.length}`);
   } else {
+    const seeded = new Set(["memory", "til", "decision-log", "runbooks", "hubs"]);
     for (const r of reindexResults) {
       log(`reindex ${r.dir}: ${r.status} (${r.entries} entries, ${r.bytes} bytes)`);
-      if (r.status !== "written") fail(`reindex ${r.dir} expected "written", got "${r.status}"`);
-    }
-    // Re-run: should now be unchanged.
-    const second = await runSlash("/reindex", { registry, context });
-    for (const r of second) {
-      if (r.status !== "unchanged") {
-        fail(`reindex ${r.dir} second run expected "unchanged", got "${r.status}"`);
+      const expected = seeded.has(r.dir) ? "written" : "missing";
+      if (r.status !== expected) {
+        fail(`reindex ${r.dir} expected "${expected}", got "${r.status}"`);
       }
     }
-    log("reindex idempotent OK (second run all unchanged)");
+    // Re-run: seeded targets should be unchanged, missing ones stay missing.
+    const second = await runSlash("/reindex", { registry, context });
+    for (const r of second) {
+      const expected = seeded.has(r.dir) ? "unchanged" : "missing";
+      if (r.status !== expected) {
+        fail(`reindex ${r.dir} second run expected "${expected}", got "${r.status}"`);
+      }
+    }
+    log("reindex idempotent OK (seeded=unchanged, missing=missing)");
   }
 
   // /reindex memory (single target)
