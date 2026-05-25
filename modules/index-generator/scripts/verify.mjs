@@ -37,6 +37,9 @@ const targets = [
     privacy: "internal",
     recursive: false,
     skipPrefixes: [],
+    // MEMORY.md is the generated index of this directory — skip it so
+    // the scan does not count the index alongside the entries it indexes.
+    skipFilenames: ["MEMORY.md"],
   },
   {
     dir: "til",
@@ -67,6 +70,7 @@ for (const t of targets) {
   const entries = await scanDirectory(dir, {
     recursive: t.recursive,
     skipPrefixes: t.skipPrefixes,
+    skipFilenames: t.skipFilenames,
   });
   log(`  ${t.dir}: ${entries.length} entries scanned`);
   scanned++;
