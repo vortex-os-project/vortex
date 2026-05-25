@@ -6,8 +6,9 @@ import type { Memory, MemoryFrontmatter } from "./types.js";
 /**
  * A directory-backed memory store.
  *
- * Each memory lives in a single `.md` file. The `MEMORY.md` index file is
- * excluded from listings — it is generated output, not a memory itself.
+ * Each memory lives in a single `.md` file. The `MEMORY.md` (generated index)
+ * and `_INDEX.md` (Obsidian-friendly index) files are excluded — they are
+ * derived views, not memories themselves.
  */
 export class MemoryStore {
   constructor(readonly dir: string) {}
@@ -22,7 +23,7 @@ export class MemoryStore {
     try {
       const entries = await readdir(this.dir);
       return entries
-        .filter((e) => e.endsWith(".md") && e !== "MEMORY.md")
+        .filter((e) => e.endsWith(".md") && e !== "MEMORY.md" && e !== "_INDEX.md")
         .map((e) => basename(e, extname(e)))
         .sort();
     } catch (e) {
