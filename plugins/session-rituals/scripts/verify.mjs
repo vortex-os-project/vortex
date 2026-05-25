@@ -61,6 +61,20 @@ try {
     "utf8",
   );
 
+  await mkdir(join(dataDir, "runbooks"), { recursive: true });
+  await writeFile(
+    join(dataDir, "runbooks", "verify-test-runbook.md"),
+    "---\ntype: runbook\nstatus: active\nlast_tested: 2026-04-01\n---\n\n# Verify runbook\n",
+    "utf8",
+  );
+
+  await mkdir(join(dataDir, "hubs"), { recursive: true });
+  await writeFile(
+    join(dataDir, "hubs", "_HUB-verify-test.md"),
+    "---\ntype: hub\nstatus: active\n---\n\n# Verify hub\n",
+    "utf8",
+  );
+
   const registry = createRitualRegistry();
   const context = makeContext(tmp);
 
@@ -88,8 +102,8 @@ try {
 
   // /reindex (all)
   const reindexResults = await runSlash("/reindex", { registry, context });
-  if (!Array.isArray(reindexResults) || reindexResults.length !== 3) {
-    fail(`reindex expected 3 results, got ${reindexResults?.length}`);
+  if (!Array.isArray(reindexResults) || reindexResults.length !== 5) {
+    fail(`reindex expected 5 results, got ${reindexResults?.length}`);
   } else {
     for (const r of reindexResults) {
       log(`reindex ${r.dir}: ${r.status} (${r.entries} entries, ${r.bytes} bytes)`);

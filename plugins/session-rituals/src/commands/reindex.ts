@@ -43,6 +43,24 @@ const TARGETS: readonly ReindexTarget[] = [
     skipPrefixes: ["_TEMPLATE"],
     skipFilenames: [],
   },
+  {
+    dir: "runbooks",
+    title: "Runbooks",
+    description: "장애 대응·정기 정비 절차. `last_tested`로 갱신 기한 추적.",
+    privacy: "internal",
+    recursive: false,
+    skipPrefixes: [],
+    skipFilenames: [],
+  },
+  {
+    dir: "hubs",
+    title: "Hubs",
+    description: "주제별 진입점 — 관련 자료를 한 곳에서 묶는 인덱스 페이지 모음.",
+    privacy: "internal",
+    recursive: false,
+    skipPrefixes: [],
+    skipFilenames: [],
+  },
 ];
 
 export interface ReindexResult {
