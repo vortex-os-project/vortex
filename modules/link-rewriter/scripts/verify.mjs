@@ -102,6 +102,19 @@ if (parsed.length !== expected.length) {
     const mdExt = resolveLink("a/shared.md", idx);
     if (mdExt.kind !== "unique") fail(`'a/shared.md' (with .md) expected unique, got ${mdExt.kind}`);
     else log(`path-aware: trailing .md stripped OK`);
+
+    // Case-insensitive fallback: index without flag should NOT match
+    // mismatched-case paths; with flag, it should.
+    const exactCase = resolveLink("A/Shared", idx);
+    if (exactCase.kind !== "not-found")
+      fail(`case-sensitive 'A/Shared' expected not-found, got ${exactCase.kind}`);
+    else log(`path-aware: case-sensitive 'A/Shared' → not-found OK (no fallback flag)`);
+
+    const ciIdx = await buildFileIndex(tmp, { caseInsensitive: true });
+    const ciHit = resolveLink("A/Shared", ciIdx);
+    if (ciHit.kind !== "unique")
+      fail(`case-insensitive 'A/Shared' expected unique, got ${ciHit.kind}`);
+    else log(`path-aware: case-insensitive 'A/Shared' → unique OK (fallback active)`);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -115,8 +128,8 @@ if (!existsSync(dataDir)) {
   process.exit(0);
 }
 
-log(`scanning: ${dataDir}`);
-const result = await checkDirectory(dataDir);
+log(`scanning: ${dataDir} (caseInsensitive=true)`);
+const result = await checkDirectory(dataDir, { caseInsensitive: true });
 log(`files scanned: ${result.filesScanned}`);
 log(`total wiki links: ${result.totalLinks}`);
 if (result.totalLinks === 0) {

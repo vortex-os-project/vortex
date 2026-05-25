@@ -2,7 +2,13 @@ import { readFile } from "node:fs/promises";
 import { parseFrontmatter } from "@vortex-os/core";
 import { extractWikiLinks } from "./extract.js";
 import { buildFileIndex, resolveLink } from "./resolve.js";
+import type { BuildIndexOptions } from "./resolve.js";
 import type { BrokenLink, LinkCheckResult } from "./types.js";
+
+/**
+ * Options for {@link checkDirectory}.
+ */
+export interface CheckDirectoryOptions extends BuildIndexOptions {}
 
 /**
  * Scan every `.md` file under `rootDir`, extract wiki links, and
@@ -11,9 +17,16 @@ import type { BrokenLink, LinkCheckResult } from "./types.js";
  * This is read-only — it does not modify any file. The function returns
  * a structured result so hosts can decide whether to log, fail a build,
  * propose rewrites, etc.
+ *
+ * Pass `caseInsensitive: true` when wiki-link casing may differ from
+ * the on-disk path (e.g. content migrated from a vault with different
+ * directory naming conventions).
  */
-export async function checkDirectory(rootDir: string): Promise<LinkCheckResult> {
-  const index = await buildFileIndex(rootDir);
+export async function checkDirectory(
+  rootDir: string,
+  options: CheckDirectoryOptions = {},
+): Promise<LinkCheckResult> {
+  const index = await buildFileIndex(rootDir, options);
   const broken: BrokenLink[] = [];
   const ambiguous: BrokenLink[] = [];
 

@@ -27,7 +27,33 @@ import {
 export interface FileIndex {
   readonly byBasename: ReadonlyMap<string, readonly string[]>;
   readonly byRelPath: ReadonlyMap<string, string>;
+  /**
+   * Optional lowercase rel-path → absolute-path map for case-insensitive
+   * fallback. Present only when {@link buildFileIndex} was called with
+   * `caseInsensitive: true`. If two rel-paths collide after lowercasing,
+   * the first walker-visited path wins; the conflict is silent (rare in
+   * a well-organized tree).
+   */
+  readonly byRelPathLower?: ReadonlyMap<string, string>;
   readonly rootDir: string;
+}
+
+/**
+ * Options for {@link buildFileIndex}.
+ */
+export interface BuildIndexOptions {
+  /**
+   * Build an additional lowercase `byRelPathLower` map so {@link resolveLink}
+   * can fall back to case-insensitive matching when the exact-case path
+   * lookup fails. Useful when the operator's wiki-link convention uses
+   * different casing than the on-disk layout (a frequent situation when
+   * content is migrated from one vault into another with renamed roots,
+   * e.g. `[[Projects/Home/foo]]` vs `data/projects/home/foo.md`).
+   *
+   * Default: false. Bare-name lookup is unaffected — Obsidian historically
+   * treats bare names case-sensitively, and we keep that.
+   */
+  caseInsensitive?: boolean;
 }
 
 /**
@@ -37,10 +63,21 @@ export interface FileIndex {
  * Obsidian wiki links can target any markdown file regardless of underscore
  * prefix, so we mirror that. A missing root returns an empty index.
  */
-export async function buildFileIndex(rootDir: string): Promise<FileIndex> {
+export async function buildFileIndex(
+  rootDir: string,
+  options: BuildIndexOptions = {},
+): Promise<FileIndex> {
   const byBasename = new Map<string, string[]>();
   const byRelPath = new Map<string, string>();
   await walk(rootDir, rootDir, byBasename, byRelPath);
+  if (options.caseInsensitive) {
+    const byRelPathLower = new Map<string, string>();
+    for (const [rel, abs] of byRelPath) {
+      const lower = rel.toLowerCase();
+      if (!byRelPathLower.has(lower)) byRelPathLower.set(lower, abs);
+    }
+    return { byBasename, byRelPath, byRelPathLower, rootDir };
+  }
   return { byBasename, byRelPath, rootDir };
 }
 
@@ -159,14 +196,23 @@ export function resolveLink(
     if (rel.startsWith("..") || isAbsolute(rel)) {
       return { kind: "not-found" };
     }
-    const hit = index.byRelPath.get(rel);
-    if (hit) return { kind: "unique", path: hit };
-    return { kind: "not-found" };
+    return lookupRelPath(rel, index);
   }
 
   // Case 2: root-relative path.
-  const hit = index.byRelPath.get(normalized);
-  if (hit) return { kind: "unique", path: hit };
+  return lookupRelPath(normalized, index);
+}
+
+/**
+ * Look up a rel-path with optional case-insensitive fallback.
+ */
+function lookupRelPath(rel: string, index: FileIndex): ResolveOutcome {
+  const exact = index.byRelPath.get(rel);
+  if (exact) return { kind: "unique", path: exact };
+  if (index.byRelPathLower) {
+    const fallback = index.byRelPathLower.get(rel.toLowerCase());
+    if (fallback) return { kind: "unique", path: fallback };
+  }
   return { kind: "not-found" };
 }
 
