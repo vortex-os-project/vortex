@@ -1,0 +1,28 @@
+{
+  "name": "@vortex-os/index-generator",
+  "version": "0.1.0",
+  "description": "Generate `_INDEX.md` files for directories of markdown notes — scans frontmatter and titles, emits a consistent index page per directory.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "scripts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "@vortex-os/core": "*"
+  }
+}
