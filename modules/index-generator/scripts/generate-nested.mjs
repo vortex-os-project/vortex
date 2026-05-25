@@ -52,6 +52,39 @@ const TARGETS = [
         ? "진행 중·완료 프로젝트 모음. 본 _INDEX는 최상위 진입점만 나열 — 각 하위 폴더에 별도 _INDEX.md가 있다."
         : `프로젝트 \`${relPath}\` 산하 문서 모음.`,
   },
+  {
+    name: "reference",
+    privacy: "internal",
+    skipPrefixes: [],
+    titleFor: (relPath) =>
+      relPath === "" ? "Reference" : `Reference · ${relPath}`,
+    descriptionFor: (relPath) =>
+      relPath === ""
+        ? "AI 규칙·기술 치트시트·장비·스킬 등 레퍼런스 자료 (AI-Rules·Games·Gear·Infra·Org·Skills·Tech)."
+        : `\`${relPath}\` 영역의 레퍼런스 자료.`,
+  },
+  {
+    name: "til",
+    privacy: "internal",
+    skipPrefixes: [],
+    titleFor: (relPath) =>
+      relPath === "" ? "TIL" : `TIL · ${relPath}`,
+    descriptionFor: (relPath) =>
+      relPath === ""
+        ? "날짜별 작업 기록. 하위 연·월 폴더에 별도 _INDEX.md가 있다."
+        : `\`${relPath}\` 기간의 TIL 항목.`,
+  },
+  {
+    name: "personal-records",
+    privacy: "personal",
+    skipPrefixes: [],
+    titleFor: (relPath) =>
+      relPath === "" ? "Personal Records" : `Personal Records · ${relPath}`,
+    descriptionFor: (relPath) =>
+      relPath === ""
+        ? "개인 기록 (Employment·Equity·Certificates·Digital-Self/Life-Archive 등). 모두 personal privacy."
+        : `\`${relPath}\` 영역의 개인 기록.`,
+  },
 ];
 
 log("data root:", dataRoot, dryRun ? "(dry-run)" : "");
