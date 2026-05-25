@@ -23,6 +23,7 @@ Read only what the current task needs. Do not preload everything.
 | See current phase and what's next | `docs/roadmap.md` |
 | Add a new module | `docs/development.md` (Adding a module) |
 | Evaluate if a module is ready to split | `docs/architecture.md` |
+| Understand `data/` layout, meta `_`-prefix convention, or `_memory/` frontmatter standard | `docs/architecture.md` (Instance `data/` conventions + Memory conventions) |
 | Use `@vortex-os/core` utilities | `core/README.md` and `docs/development.md` |
 | Work inside an existing module | That module's own `README.md` first; this file only for cross-module context |
 | Run builds, type checks, tests | This file, "Quick Start" section below |
@@ -41,7 +42,7 @@ vortex/
 ├── core/                               shared library (@vortex-os/core)
 ├── modules/                            pluggable feature modules
 ├── plugins/                            external plugin integration
-├── data/                               instance content (Phase 7+, instance repo only)
+├── data/                               instance content (Phase 7+, instance repo only; meta dirs `_`-prefixed)
 └── .agent/  .claude/  .codex/  .cursor/    agent configuration
 ```
 
@@ -58,7 +59,7 @@ Per-agent files contain only agent-specific supplements. System-wide rules belon
 
 ## Current Phase
 
-Phase 6 (`modules/report-generator`) completed 2026-05-25. Next: Phase 7 — `data/` + gradual migration. Full timeline in `docs/roadmap.md`.
+Phase 7n G completed 2026-05-25 — final cleanup of the 7n sub-cycle (`_memory` verify WARNING resolution + naming-convention spec alignment). All of Phase 7 (instance bootstrap, content migration, link-rewriter, redirection applies, meta-directory consolidation) is done. Next: **Phase 8** — `modules/memory-extended` (multi-layer memory backends; SQLite/Vector candidates). Full timeline in `docs/roadmap.md`.
 
 ## Quick Start
 

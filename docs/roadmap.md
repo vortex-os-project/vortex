@@ -5,6 +5,59 @@
 
 ## Current Phase
 
+**Phase 7n G — `_memory` verify WARNING resolution + spec alignment.** Completed 2026-05-25.
+
+- [x] `memory-system.MemoryStore.list()` filter — `_INDEX.md` excluded alongside `MEMORY.md` (was previously memory-counted, producing a spurious missing-fields WARNING). Both framework and instance copies patched.
+- [x] `feedback_vortex_repos_trusted_dirs` frontmatter flattened — `metadata.type: feedback` → top-level `type: feedback`. The other 20 memories already used top-level form; this one entry was the lone holdout.
+- [x] `project_*` memory `name` fields unified to natural-language Korean labels (had been kebab-case in two entries while the rest used natural-language form).
+- [x] `MEMORY.md` regenerated at 21 entries; `_INDEX.md` rewritten (instance manual index) at 21 entries with updated labels.
+- [x] `_vortex-framework-maintenance/07-memory-naming-convention.md` aligned to the code's actual form — top-level `type`, natural-language `name`. The earlier spec (`metadata.type` nested, kebab-case `name`) was prescriptive guesswork that did not match the implemented module or any of the migrated memories; the spec now follows the data.
+- [x] Verify result: 21 memory files, **WARNING 0, ALL CHECKS PASSED**.
+
+**Phase 7n F — `_memory` curation + naming-convention doc.** Completed 2026-05-25.
+
+- [x] Reviewed 27 memory entries; classified into 6 buckets (user, generic policy, VortEX-itself, work/homelab assets, work-cycle policy, **vault-only operations**).
+- [x] Retired the 7 vault-only memories from the instance (`feedback_operational`, `feedback_lint_apply_explicit`, `feedback_master_push_user_command`, `feedback_session_ritual_no_skip_on_trivial_input`, `feedback_decision_log_auto_trigger`, `feedback_natural_language_command_trigger`, `feedback_vault_secrets_intentional`). The source vault retains the SoT copies — these are vault-operations memories with no meaning inside the VortEX instance.
+- [x] Synchronization gap closed — `feedback_vortex_repos_trusted_dirs` (created in Phase 7g) had never been mirrored into the instance memory store; added now.
+- [x] New maintenance doc — `_vortex-framework-maintenance/07-memory-naming-convention.md` (filename convention, 6-prefix decision tree, frontmatter standard, update/retirement policy). Convention left intact (rename cost > benefit); only the spec was formalized.
+
+**Phase 7n E — `data/memory`·`data/templates` → `_memory`·`_templates` rename.** Completed 2026-05-25.
+
+- [x] Both renamed to align with the vault's `_Meta/` underscore-prefix convention for meta directories.
+- [x] Framework code updated at 12 sites (`generate.mjs`, `reindex.ts`, `session-start.ts`, `verify.mjs`, `memory-system/verify.mjs`).
+- [x] Instance file rename (46 files) + `apply-redirections.mjs` Phase 7n E pattern (`META_ROOTS` consolidation across 4 roots: `_memory`, `_templates`, `_meta`, `_shared-output`).
+- [x] data/ now has 14 categories with all 4 meta areas using the `_` prefix consistently.
+
+**Phase 7n D — `data/_meta/` retirement of 18 vault-only docs + `external-refs` move.** Completed 2026-05-25.
+
+- [x] Removed 18 vault-operations docs from `data/_meta/` (instance only; vault retains SoT) — Vault-Lint, Vault-Rituals, Vault-Architecture, etc. have no meaning inside the VortEX instance.
+- [x] Moved `external-refs/` (11 md) into the `7월보안대응` project (the policy/audit content it was tracking).
+- [x] `apply-redirections.mjs` Phase 7n D pattern — `_meta/external-refs/<rest>` → project location.
+- [x] Final link-rewriter measurement: broken 1105 → 412 (-62.7%, resolved **78.2%**).
+
+**Phase 7n C — `data/` meta directories underscore-prefix consistency.** Completed 2026-05-25.
+
+- [x] `data/meta` → `data/_meta`; `data/shared-output` → `data/_shared-output`.
+- [x] Three empty placeholders removed (`docs/`, `pitfalls/`, `tool-rules/`).
+- [x] `apply-redirections.mjs` Phase 7n C pattern added — auto-collected 83 in-body wiki-link rewrites.
+
+**Phase 7n B — Framework maintenance manual.** Completed 2026-05-25.
+
+- [x] New `data/_vortex-framework-maintenance/` area — 7 docs (`00-overview`, `01-module-vs-plugin`, `02-design-principles`, `03-workflow-migration`, `04-workflow-rewriter`, `05-ai-agent-guide`, `06-known-pitfalls`).
+- [x] Purpose — any future AI agent can read these and continue framework evolution in the same direction without re-deriving the principles. Treated as a first-class framework asset.
+- [x] (7n F later added `07-memory-naming-convention.md`, bringing the count to 8.)
+
+**Phase 7n A — Auto-collected redirection patterns (Sharing/CCM/HUB/API-Tokens).** Completed 2026-05-25.
+
+- [x] Four pattern groups added to `apply-redirections.mjs`. 21 files · 54 rewrites.
+- [x] Broken 407 → 367; resolved 80.5% → 81.8%.
+
+**Phase 7m — Remaining-broken triage and policy registration.** Completed 2026-05-25.
+
+- [x] `roadmap.md` bulk-updated for Phase 7a~7l (Migration Progress table, Link Health table, Design Principles +3).
+- [x] Remaining 407 broken links classified by root cause: `CLAUDE` policy (vault-side), format errors, placeholders. All belong to vault-side cleanup (out of framework scope).
+- [x] `inspect-broken.mjs` tooling stabilized for future triage rounds.
+
 **Phase 7l — vault `_Meta/` migration + `_Meta`→`meta` redirection.** Completed 2026-05-25.
 
 - [x] Bulk-migrated 29 markdown notes from the source vault's `_Meta/` directory into `data/meta/` (excluding `Sharing/` and `claude-code-memory/`, already migrated in Phase 7f and 7a respectively). Includes the `external-refs/` subtree.
@@ -147,7 +200,7 @@
 - [x] Entry files and `.gitignore`.
 - [x] git init + GitHub private repo wired.
 
-**Next**: Phase 7m — remaining broken link triage (CLAUDE 31 vault-only, format errors ~31), then Phase 8 (memory-extended layers).
+**Next**: Phase 8 — `modules/memory-extended` (multi-layer memory backends). Remaining broken links (412) are classified as vault-side cleanup (CLAUDE policy + format errors + placeholders); not on the framework roadmap.
 
 ## Roadmap
 
@@ -172,38 +225,53 @@
 | **7j** | First redirection-map apply (auto-collected) | done | ✅ |
 | **7k** | Hand-curated redirections (high-confidence only) | done | ✅ |
 | **7l** | vault `_Meta/` migration + `_Meta` pattern redirection | done | ✅ |
-| 7m | Remaining broken triage (CLAUDE policy, format errors) | small | next |
-| 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h | planned |
+| **7m** | Remaining broken triage + roadmap bulk update + `inspect-broken.mjs` | done | ✅ |
+| **7n A** | Auto-collected redirection patterns (Sharing/CCM/HUB/API-Tokens) | done | ✅ |
+| **7n B** | Framework maintenance manual (`_vortex-framework-maintenance/`) | done | ✅ |
+| **7n C** | `data/` meta directories `_` underscore-prefix consistency | done | ✅ |
+| **7n D** | `data/_meta/` vault-only docs retirement + `external-refs` move | done | ✅ |
+| **7n E** | `data/memory`·`data/templates` → `_memory`·`_templates` rename | done | ✅ |
+| **7n F** | `_memory` curation + naming-convention doc | done | ✅ |
+| **7n G** | `_memory` verify WARNING resolution + spec alignment | done | ✅ |
+| 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h | next |
 | 9 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 | 10 | Split into per-module repositories + npm publish | gradual | planned |
 
-## Migration Progress (as of 2026-05-25)
+## Migration Progress (as of 2026-05-25, end of Phase 7n G)
+
+`data/` has **14 categories** — 4 meta areas (all `_`-prefixed for vault `_Meta/` consistency) plus 10 content areas.
 
 | Category | Count | Module owner | `_INDEX.md` |
 |---|---|---|---|
-| memory | 27 | `@vortex-os/memory-system` | flat |
+| `_memory` | 21 | `@vortex-os/memory-system` | manual (`_INDEX.md`) + generated (`MEMORY.md`) |
+| `_templates` | (small) | data-only | flat |
+| `_shared-output` | (per-cycle) | data-only | flat |
+| `_vortex-framework-maintenance` | 8 docs | data-only | flat |
 | til | 71 | `@vortex-os/til` | flat |
 | decision-log | 33 | `@vortex-os/decision-log` | flat |
 | runbooks | 6 | `@vortex-os/runbooks` | flat |
-| hubs | 5 | data-only | flat |
+| hubs | 5 (deduped) | data-only | flat |
 | projects | ~173 | data-only | flat root (small) + 77 nested |
 | reference | 76 | data-only | flat + 9 nested |
 | reports | 8 | data-only | flat |
 | inbox | 11 | data-only | flat |
-| templates/sharing | 4 | data-only | flat |
 | personal-records | 47 (12 md + 35 images) | data-only | 3 nested |
 | secrets | 1 | data-only | — |
-| meta | 29 (vault `_Meta/`) | data-only | flat + nested via `_Meta/_INDEX` |
-| **Total** | **~491 files** | — | **~100 `_INDEX.md`** |
+| `_meta` | 11 (post 7n D retirement) | data-only | flat + nested |
+| **Total** | **~460 files** | — | **~100 `_INDEX.md`** |
 
-## Link Health (as of 2026-05-25)
+Counts reflect the post-Phase-7n G state — Phase 7n F retired 7 vault-only memories (27 → 21) and Phase 7n D retired 18 vault-only meta docs + moved `external-refs/` into the `7월보안대응` project (29 → 11).
+
+## Link Health (as of 2026-05-25, end of Phase 7n G)
 
 ```
-Phase 7g (detector v1)  →  Phase 7l (detector v3 + rewriter + 3 apply rounds)
-  broken    1105            407         -63% (-698 links)
-  resolved  50.4%           80.5%       +30.1pp (+801 links)
-  scanned   444 files       549 files   (+105, includes data/meta/ + nested indexes)
+Phase 7g (detector v1)  →  Phase 7n G (detector v3 + rewriter + multiple apply rounds)
+  broken    1105            412         -62.7% (-693 links)
+  resolved  50.4%           78.2%       +27.8pp
+  scanned   444 files       ~549 files
 ```
+
+Cumulative apply rounds across Phase 7j → 7n A applied redirection maps for Decision-Log, API-Tokens, `_Meta`, Sharing, claude-code-memory, HUB, `_meta/external-refs/*`, `_meta/templates/*`. The remaining 412 broken links are classified as vault-side cleanup (CLAUDE wiki-link policy, format errors, placeholders); they are not framework-actionable.
 
 ## Planned Modules and Plugins
 
@@ -242,3 +310,5 @@ Phase 7g (detector v1)  →  Phase 7l (detector v3 + rewriter + 3 apply rounds)
 7. **Safety-first transformations** — `link-rewriter`'s rewriter API and the redirection-apply script default to dry-run, refuse low-confidence mappings, preserve aliases/anchors, and require explicit `--apply`. Same principle scales to future migration/repair tools: measure first, transform deliberately, never auto-infer destructive changes.
 8. **Detector before rewriter** — when adding a content-transforming module, build the measurement half first (`checkDirectory`, `verify`, statistics). The repair half is informed by the data, not by guesswork.
 9. **Core hardening over per-caller patches** — when the same kind of input edge case (BOM, malformed frontmatter, case differences in paths) shows up at two callers, fix it in `core/` or the relevant base module so future callers inherit the fix automatically.
+10. **Underscore-prefixed meta directories** — meta subdirectories of `data/` carry a leading underscore (`_meta`, `_memory`, `_templates`, `_shared-output`, `_vortex-framework-maintenance`) to keep operational/meta content visually grouped and distinct from content categories. Mirrors the source vault's `_Meta/` convention.
+11. **Spec follows data, not the other way around** — when an external spec or convention doc disagrees with the implemented module and existing data (as `07-memory-naming-convention.md` did in Phase 7n F vs the actual `memory-system` module), revise the spec to match the data rather than churning the data to match a freshly written spec. The data has paid the migration cost; the spec is the cheap artifact.

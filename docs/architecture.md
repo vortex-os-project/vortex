@@ -108,3 +108,36 @@ Modules that write back to memory (e.g. an automatic fact-extractor) must write 
 2. A module may **consume** another layer's data (e.g. `memory-sqlite` reads from `memory-system`) but never mutates it.
 3. Cross-layer orchestration — which layers to sync, which to exclude, how to resolve conflicts — belongs in `agent-profile`, not in any single layer module.
 4. Layers containing secrets (e.g. `~/.claude/.credentials.json`) are declared by their handling module and excluded from sync by default. `agent-profile` may not override this without an explicit opt-in flag.
+
+## Instance `data/` directory conventions
+
+The instance repo's `data/` directory holds 14 categories — 4 meta areas (all `_`-prefixed) and 10 content areas. The `_` prefix mirrors the source vault's `_Meta/` convention and gives operators a visual cue that the directory carries operational/meta content rather than user-facing material.
+
+| Meta directory | Purpose |
+|---|---|
+| `_memory` | Curated persistent memories (markdown + frontmatter). `MEMORY.md` is generated; `_INDEX.md` is human-curated. |
+| `_templates` | Shared templates (TIL, decision-log, sharing artifacts, etc.). |
+| `_shared-output` | Per-cycle compiled outputs prepared for sharing (reports, briefs). |
+| `_vortex-framework-maintenance` | Maintenance manuals (numbered 00–07) for any future agent continuing framework evolution. |
+
+Content directories (`til`, `decision-log`, `runbooks`, `hubs`, `projects`, `reference`, `reports`, `inbox`, `personal-records`, `secrets`, `_meta`) carry the user's actual material. Each that has a module owner (the first four) follows that module's storage schema; the rest are data-only and rely on directory-walking tooling (link-rewriter, index-generator) for traversal.
+
+Counts shift over time — see `docs/roadmap.md` "Migration Progress" for current state.
+
+## Memory conventions (`_memory/`)
+
+The `memory-system` module reads `data/_memory/*.md` and produces `MEMORY.md`. Each memory file must declare three top-level frontmatter fields:
+
+```yaml
+---
+name: 한국어 자연어 라벨           # rendered as the link label in MEMORY.md and _INDEX.md
+description: 한 줄 요약            # one-line summary
+type: <user|feedback|project|reference|infra|work>
+---
+```
+
+- `type` is top-level — not nested under `metadata`. `verify.mjs` checks `frontmatter.type` directly.
+- `name` is a natural-language label, not a kebab-case slug. The filename carries the slug (snake_case, English); the `name` field carries the display label and is allowed to be Korean.
+- Two files in `_memory/` are excluded from the memory set by `MemoryStore.list()`: `MEMORY.md` (generated index) and `_INDEX.md` (Obsidian-friendly manual index). Both are derived views of the memory directory, not memories themselves.
+
+When promoting a memory from `feedback_*` to `project_*` or vice versa, prefer **retire-then-recreate** over rename — the old slug may already be referenced from wiki-links in other content and `apply-redirections.mjs` rules.
