@@ -1,0 +1,56 @@
+---
+type: decision
+status: active
+privacy: internal
+created: 2026-05-26
+updated: 2026-05-26
+area: <module-name | architecture | ops | content>
+tags: [decision]
+related: []
+---
+
+<!--
+Decision skeleton for @vortex-os/decision-log.
+
+VortEX 컨벤션 위치: data/decision-log/YYYY-MM-DD-<slug>.md
+  · 모듈 README의 `<rootDir>` = data/decision-log/ (VortEX instance default)
+  · 모듈 자체는 임의 rootDir로 동작; 본 컨벤션은 instance 측 정착
+  · flat layout — nested directories 안 씀
+  · slug: kebab-case, 짧고 명료. 예) "memory-store-list-filter-_index"
+  · `renderTemplate({date, slug, title, area?, tags?})`이 본 양식을 생성
+
+Frontmatter:
+  · type: decision  (required)
+  · area: which subsystem the decision affects
+  · status: active | superseded | reverted
+  · related: links to prior or successor decisions
+-->
+
+# Title of the decision
+
+## Context
+
+What was the situation that forced a choice. What constraints applied. What was already known and ruled out.
+
+## Decision
+
+The chosen direction, stated as a complete sentence. Be specific — file paths, function names, config keys.
+
+## Alternatives considered
+
+Brief one-line each, with the reason they were not chosen.
+
+- **Alternative A** — rejected because …
+- **Alternative B** — rejected because …
+
+## Consequences
+
+What this enables, what it forecloses, what monitoring is needed if the decision turns out wrong.
+
+## Follow-ups
+
+- [ ] Concrete tasks that fall out of this decision.
+
+## Revisit triggers
+
+When should this decision be re-evaluated? (e.g. "if instance count exceeds 3", "if scan time exceeds 30s")

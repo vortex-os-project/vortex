@@ -19,6 +19,13 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
+**Phase 7n M — `data/` skeleton + content-type templates.** Completed 2026-05-26.
+
+- [x] `data/_templates/` — five starter skeletons (`til.md`, `decision.md`, `memory.md`, `runbook.md`, `hub.md`) plus a `_INDEX.md`. Each carries module-expected frontmatter, the VortEX-default location, and a body skeleton appropriate to the category. English body with Korean comments explaining naming / placement rules.
+- [x] `data/README.md` — operating-model overview. Documents the typical promotion path (TIL → decision-log → memory; TIL → runbook; topic → hub), what each category answers, how `plugins/session-rituals` commands map onto categories, and the new-entry workflow (copy from `_templates/` → rename → fill → reindex).
+- [x] `.gitkeep` skeletons added for `_memory/`, `til/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`, `secrets/`. A fresh-cloned instance can now run `npm run verify --workspaces` against the shipped modules without "no directory found" failures.
+- [x] Each skeleton's HTML comment names the VortEX convention location (`data/til/...`, `data/decision-log/...`, etc.) explicitly, so the reader does not have to back-translate the per-module README's abstract `<rootDir>` notation.
+
 **Phase 7n K — `link-rewriter` `additionalExtensions` option.** Completed 2026-05-25.
 
 - [x] `BuildIndexOptions.additionalExtensions: readonly string[]` added (default `[]`). When set, the index also captures files with the listed extensions (e.g. `.hwp`, `.docx`, `.pdf`).
@@ -157,6 +164,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | **7h** | link-rewriter detector v3 (path-aware + case-insensitive + nested-index mode) | done | ✅ |
 | **7i** | link-rewriter rewriter API (RedirectionMap + dryRun) | done | ✅ |
 | **7n K** | link-rewriter `additionalExtensions` option (non-md resolution targets) | done | ✅ |
+| **7n M** | `data/` skeleton + content-type templates + operating-model README | done | ✅ |
 | 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h | next |
 | 9 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 | 10 | Split into per-module repositories + npm publish | gradual | planned |
