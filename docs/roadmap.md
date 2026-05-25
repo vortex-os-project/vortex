@@ -5,6 +5,15 @@
 
 ## Current Phase
 
+**Phase 7n I — Source-aware broken triage + redirection map round.** Completed 2026-05-25.
+
+- [x] `scripts/inspect-broken-sources.mjs` (instance) — prints source paths for a given list of broken target names. Replaces the rougher inspection-by-name workflow with one that tells the operator *who* references a broken target. Used to distinguish path-aware false positives from genuine rename/dedup misses.
+- [x] Added `MANUAL_7N_I` block to `apply-redirections.mjs` (7 entries) — nested `_INDEX`/`_README` source-relative references the path-aware detector cannot resolve from arbitrary source files (verified each against on-disk targets).
+- [x] Added `SECURITY_REF_PATTERN` to `apply-redirections.mjs` — auto-collects `../../Reference/Skills/security/<name>` references from `7월보안대응/external-refs/*.md` (vault used capitalized `Reference`; instance lowercased the root during migration). 8 destinations resolved.
+- [x] Applied: 22 redirection entries · 19 files · 39 rewrites.
+- [x] Link Health: **broken 412 → 387** (-25, -1.0pp), **resolved 78.2% → 79.1%** (+0.9pp), ambiguous 182 (≈ unchanged).
+- [x] Remaining 387 broken classified as vault-side: retired `_Meta/` docs (`Vault-Architecture`, `Vault-Philosophy`, `Vault-History`, `Vault-Lint`, `Vault-Rituals`, `Obsidian-설정-스냅샷`, `Loading-Chain`, ...) and content that exists in the source vault but not the instance (`이미지-지문-차단-PoC`, `Claude-Code-실전-활용-패턴`, `Claude-Code-Memory-체계`, `feedback-master-push-user-command`).
+
 **Phase 7n G — `_memory` verify WARNING resolution + spec alignment.** Completed 2026-05-25.
 
 - [x] `memory-system.MemoryStore.list()` filter — `_INDEX.md` excluded alongside `MEMORY.md` (was previously memory-counted, producing a spurious missing-fields WARNING). Both framework and instance copies patched.
@@ -233,6 +242,7 @@
 | **7n E** | `data/memory`·`data/templates` → `_memory`·`_templates` rename | done | ✅ |
 | **7n F** | `_memory` curation + naming-convention doc | done | ✅ |
 | **7n G** | `_memory` verify WARNING resolution + spec alignment | done | ✅ |
+| **7n I** | Source-aware broken triage + redirection round (security pattern + nested _INDEX/_README) | done | ✅ |
 | 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h | next |
 | 9 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 | 10 | Split into per-module repositories + npm publish | gradual | planned |
@@ -262,16 +272,18 @@
 
 Counts reflect the post-Phase-7n G state — Phase 7n F retired 7 vault-only memories (27 → 21) and Phase 7n D retired 18 vault-only meta docs + moved `external-refs/` into the `7월보안대응` project (29 → 11).
 
-## Link Health (as of 2026-05-25, end of Phase 7n G)
+## Link Health (as of 2026-05-25, end of Phase 7n I)
 
 ```
-Phase 7g (detector v1)  →  Phase 7n G (detector v3 + rewriter + multiple apply rounds)
-  broken    1105            412         -62.7% (-693 links)
-  resolved  50.4%           78.2%       +27.8pp
-  scanned   444 files       ~549 files
+Phase 7g (detector v1)  →  Phase 7n I (detector v3 + rewriter + multiple apply rounds)
+  broken     1105            387         -65.0% (-718 links)
+  resolved   50.4%           79.1%       +28.7pp
+  ambiguous  236             182         -23%
+  scanned    444 files       534 files
+  total      2580 links      2727 links
 ```
 
-Cumulative apply rounds across Phase 7j → 7n A applied redirection maps for Decision-Log, API-Tokens, `_Meta`, Sharing, claude-code-memory, HUB, `_meta/external-refs/*`, `_meta/templates/*`. The remaining 412 broken links are classified as vault-side cleanup (CLAUDE wiki-link policy, format errors, placeholders); they are not framework-actionable.
+Cumulative apply rounds across Phase 7j → 7n I applied redirection maps for Decision-Log, API-Tokens, `_Meta`, Sharing, claude-code-memory, HUB, `_meta/external-refs/*`, `_meta/templates/*`, nested `_INDEX`/`_README` source-relative refs, and `Reference/Skills/security/*` (auto-collected via pattern). The remaining 387 broken links are classified as vault-side cleanup — retired `_Meta/` docs (`Vault-*`, `Obsidian-설정-스냅샷`, `Loading-Chain`) and instance-absent content (`이미지-지문-차단-PoC`, `Claude-Code-*`, `feedback-master-push-user-command`). Not framework-actionable.
 
 ## Planned Modules and Plugins
 
