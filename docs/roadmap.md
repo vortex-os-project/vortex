@@ -19,6 +19,18 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
+**Phase 7n O — Roadmap reorder + Phase 11 design doc.** Completed 2026-05-26.
+
+- [x] Roadmap reordered — Phase 10 (per-module repo split + npm publish) is now the **1st-release milestone**. Memory-extended (was Phase 8) becomes Phase 11; development-toolkit cluster (was Phase 9) becomes Phase 12.
+- [x] Rationale: shipping a publicly consumable framework before adding more modules. Memory-extended and development-toolkit are extension surfaces; they ride on top of a published framework, not inside the pre-publish monorepo.
+- [x] `docs/memory-extended-design.md` authored as the design reference for Phase 11 — captures four cooperating assets (memory-sqlite, memory-vector, session-archive, recall plugin) with industry-pattern alignment notes (Letta hierarchical memory, Mem0 consolidation, Zep temporal awareness, LangChain hybrid retrieval), per-module sketches, sub-phase breakdown (11a–11d), and open questions to resolve before construction.
+
+**Phase 7n N — session-rituals regression fix.** Completed 2026-05-26.
+
+- [x] First instance-side `npm run verify` ran. 6/7 modules passed; `session-rituals` failed on two stale assets — `dist/` not rebuilt after Phase 7n E (`memory` → `_memory`, `templates` → `_templates`) and `scripts/verify.mjs` memory sample frontmatter still using the pre-7n G nested form (`metadata.type`).
+- [x] Fix: flatten the verify sample to top-level `type`, rebuild dist, both copies (framework and instance) re-verified to ALL CHECKS PASSED.
+- [x] Confirmed the self-check mechanism behaves as intended — `npm run verify` is now an end-of-cycle checkpoint candidate.
+
 **Phase 7n M — `data/` skeleton + content-type templates.** Completed 2026-05-26.
 
 - [x] `data/_templates/` — five starter skeletons (`til.md`, `decision.md`, `memory.md`, `runbook.md`, `hub.md`) plus a `_INDEX.md`. Each carries module-expected frontmatter, the VortEX-default location, and a body skeleton appropriate to the category. English body with Korean comments explaining naming / placement rules.
@@ -141,7 +153,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 **Framework maintenance manual.** Separate from the numbered phase line — `data/_vortex-framework-maintenance/` was introduced with 8 docs (`00-overview`, `01-module-vs-plugin`, `02-design-principles`, `03-workflow-migration`, `04-workflow-rewriter`, `05-ai-agent-guide`, `06-known-pitfalls`, `07-memory-naming-convention`). Purpose — any future AI agent can read these and continue framework evolution in the same direction without re-deriving the principles.
 
-**Next**: Phase 8 — `modules/memory-extended` (multi-layer memory backends).
+**Next**: Phase 10 — split into per-module repositories + first npm publish (**1st-release milestone**). Phase 11 (memory-extended) and Phase 12 (development-toolkit) follow after the framework is publicly consumable.
 
 ## Roadmap
 
@@ -165,9 +177,11 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | **7i** | link-rewriter rewriter API (RedirectionMap + dryRun) | done | ✅ |
 | **7n K** | link-rewriter `additionalExtensions` option (non-md resolution targets) | done | ✅ |
 | **7n M** | `data/` skeleton + content-type templates + operating-model README | done | ✅ |
-| 8 | `modules/memory-extended` (optional SQLite/Vector) | 4h | next |
-| 9 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
-| 10 | Split into per-module repositories + npm publish | gradual | planned |
+| **7n N** | session-rituals regression fix (verify.mjs frontmatter + dist rebuild) | done | ✅ |
+| **7n O** | Roadmap reorder + Phase 11 design doc (`docs/memory-extended-design.md`) | done | ✅ |
+| 10 | **1st-release milestone** — split into per-module repos + `@vortex-os/*` npm publish | gradual | next |
+| 11 | `modules/memory-extended` (multi-layer: sqlite + vector + session-archive + recall plugin) — see `docs/memory-extended-design.md` | per-cycle | planned |
+| 12 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 
 ## Planned Modules and Plugins
 
@@ -190,10 +204,26 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 - `plugins/session-rituals/` — `/session-start`, `/reindex`, `/decision`, `/til`. Requires the corresponding modules; remove the plugin or its individual commands if not all modules are present.
 
-### Planned (Phase 8+)
+### Planned (Phase 11+)
 
-- `modules/memory-extended/` — optional SQLite/Vector backend (one of the seven multi-layer memory candidates: session-archive, config-sync, state-mirror, agent-profile, memory-sqlite, memory-vector, ...).
-- `modules/programming-toolkit/`, `qa-pipeline/`, `cicd-integration/`, `auto-merge/`.
+**Phase 11 — memory-extended cluster.** Detailed design in `docs/memory-extended-design.md`. Four cooperating assets:
+
+- `modules/memory-sqlite/` — structured store derived from markdown memories (hard filters, fast lookup, drift detection).
+- `modules/memory-vector/` — dense retrieval index (default backend: `sqlite-vec`; swappable to Qdrant/Chroma/etc. via interface).
+- `modules/session-archive/` — append-only JSONL conversation log with SQLite metadata table.
+- `plugins/recall/` — hybrid search command (`/recall <query>`): SQLite hard-filter → vector similarity → reranker.
+- (optional) `plugins/consolidate/` — post-session fact extraction proposer; operator confirms before write-back.
+
+Sub-phase order: 11a (sqlite) → 11b (session-archive) → 11c (vector + recall) → 11d (consolidate, optional).
+
+**Phase 12 — development-toolkit cluster.**
+
+- `modules/programming-toolkit/` — lint/format/codegen/test-runner integration.
+- `modules/qa-pipeline/` — quality-assurance orchestration (likely a `plugins/` candidate).
+- `modules/cicd-integration/` — CI/CD provider abstractions (GitHub Actions / GitLab CI / etc.).
+- `modules/auto-merge/` — pull-request auto-merge logic conditioned on CI signals.
+
+Order between Phase 11 and Phase 12 is intentionally **memory-first**: extending the agent's effective memory unblocks every other workflow, while development-toolkit is additive ergonomics.
 
 ## Design Principles
 

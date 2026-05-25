@@ -89,12 +89,14 @@ Agent memory is not a single thing — it spans multiple file layers in differen
 | Module | Layer | Format | Status |
 |---|---|---|---|
 | `memory-system` | Curated memory (human-authored or agent-written facts) | Markdown + YAML frontmatter | Implemented |
-| `session-archive` | Session transcripts and input history | JSONL | Planned |
+| `memory-sqlite` | Structured store derived from `memory-system` (hard filters, fast lookup) | SQLite | Phase 11a |
+| `memory-vector` | Semantic search index derived from `memory-system` | Vector DB (default: `sqlite-vec`) | Phase 11c |
+| `session-archive` | Session transcripts and input history | JSONL + SQLite metadata | Phase 11b |
 | `config-sync` | Static configuration | JSON / TOML | Planned |
 | `state-mirror` | Runtime state databases (read-only snapshots) | SQLite (WAL) | Planned |
 | `agent-profile` | Per-agent declaration of layers to sync and exclude | Internal | Planned |
-| `memory-sqlite` | Fast lookup index derived from `memory-system` | SQLite | Future |
-| `memory-vector` | Semantic search index derived from `memory-system` | Vector DB | Future (Phase 8+) |
+
+Phase 11 detailed design — including per-module schema, sub-phase order, and industry-pattern alignment notes — lives in `docs/memory-extended-design.md`.
 
 ### Source-of-truth policy
 
