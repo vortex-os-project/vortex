@@ -19,8 +19,11 @@ import {
   checkDirectory,
   extractWikiLinks,
   resolveLink,
+  rewriteBody,
+  rewriteDirectory,
   topBrokenTargets,
 } from "@vortex-os/link-rewriter";
+import { readFile } from "node:fs/promises";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..");
@@ -120,7 +123,78 @@ if (parsed.length !== expected.length) {
   }
 }
 
-// 3. checkDirectory on the real data/ if present.
+// 3. rewriter sanity — pure body transform.
+{
+  const body = "See [[Foo]] and [[Foo|alias]] and [[Foo#Sec]] and [[Foo#Sec|alt]]. Also [[Bar]] (unmapped). End.";
+  const redirections = new Map([["Foo", "new/foo"]]);
+  const { newBody, fileRewrites } = rewriteBody(body, redirections);
+  if (fileRewrites.length !== 4) {
+    fail(`rewriteBody expected 4 rewrites, got ${fileRewrites.length}`);
+  } else if (
+    !newBody.includes("[[new/foo]]") ||
+    !newBody.includes("[[new/foo|alias]]") ||
+    !newBody.includes("[[new/foo#Sec]]") ||
+    !newBody.includes("[[new/foo#Sec|alt]]")
+  ) {
+    fail(`rewriteBody output missing expected replacements: ${newBody}`);
+  } else if (!newBody.includes("[[Bar]]")) {
+    fail(`rewriteBody touched unmapped [[Bar]]`);
+  } else {
+    log("rewriter: body transform 4 forms (plain·alias·anchor·anchor+alias) + unmapped untouched OK");
+  }
+}
+
+// 4. rewriteDirectory dry-run + apply round-trip in a temp tree.
+{
+  const tmp = await mkdtemp(join(tmpdir(), "vortex-rewrite-"));
+  try {
+    const a = join(tmp, "a.md");
+    const b = join(tmp, "b.md");
+    await writeFile(a, "# A\n\nSee [[Old]] for context.\n", "utf8");
+    await writeFile(b, "# B\n\nNo links here.\n", "utf8");
+    await writeFile(join(tmp, "Old.md"), "# Old\n", "utf8");
+    await writeFile(join(tmp, "New.md"), "# New\n", "utf8");
+
+    const redirections = new Map([["Old", "New"]]);
+
+    const dry = await rewriteDirectory(tmp, { redirections, dryRun: true });
+    if (dry.filesChanged !== 1 || dry.rewritesApplied !== 1) {
+      fail(`dry-run expected 1/1, got ${dry.filesChanged}/${dry.rewritesApplied}`);
+    } else {
+      log(`rewriter: dry-run filesChanged=${dry.filesChanged} rewritesApplied=${dry.rewritesApplied} OK`);
+    }
+    const aAfterDry = await readFile(a, "utf8");
+    if (!aAfterDry.includes("[[Old]]")) {
+      fail("dry-run modified the file on disk");
+    } else {
+      log("rewriter: dry-run did not touch disk OK");
+    }
+
+    const wet = await rewriteDirectory(tmp, { redirections });
+    if (wet.filesChanged !== 1 || wet.rewritesApplied !== 1) {
+      fail(`apply expected 1/1, got ${wet.filesChanged}/${wet.rewritesApplied}`);
+    }
+    const aAfterWet = await readFile(a, "utf8");
+    if (aAfterWet.includes("[[Old]]")) {
+      fail("apply did not replace [[Old]]");
+    } else if (!aAfterWet.includes("[[New]]")) {
+      fail("apply did not introduce [[New]]");
+    } else {
+      log("rewriter: apply replaced [[Old]] → [[New]] on disk OK");
+    }
+
+    const wet2 = await rewriteDirectory(tmp, { redirections });
+    if (wet2.filesChanged !== 0) {
+      fail(`idempotent second apply expected filesChanged=0, got ${wet2.filesChanged}`);
+    } else {
+      log("rewriter: second apply idempotent OK");
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+// 5. checkDirectory on the real data/ if present.
 if (!existsSync(dataDir)) {
   log(`data dir missing (${dataDir}) — nothing to scan; that is normal in a fresh template clone`);
   if (failed) process.exit(1);

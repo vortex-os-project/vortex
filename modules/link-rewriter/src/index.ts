@@ -17,3 +17,10 @@ export type {
 } from "./resolve.js";
 export { checkDirectory, topBrokenTargets } from "./checker.js";
 export type { CheckDirectoryOptions } from "./checker.js";
+export { rewriteBody, rewriteDirectory } from "./rewrite.js";
+export type {
+  FileRewrite,
+  RedirectionMap,
+  RewriteOptions,
+  RewriteResult,
+} from "./rewrite.js";
