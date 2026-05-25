@@ -50,5 +50,12 @@ out/
 **/*.key
 **/*.pem
 
+# Exception: data/secrets/ is intentionally tracked.
+# The instance repo is private and protected (Cloudflare Zero Trust);
+# operating secrets are kept under version control there by policy
+# rather than in a separate vault tool. See feedback_vault_secrets_intentional.
+!data/secrets/
+!data/secrets/**
+
 # Phase 7+ private vault data — re-evaluate at that phase
 # data/
