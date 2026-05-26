@@ -19,6 +19,11 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
+**Phase 10 design — Split plan authored.** 2026-05-27.
+
+- [x] `docs/phase-10-split-plan.md` authored as the design reference for Phase 10. Captures workspace inventory (12 publishable units), dependency graph (every module depends on `core` only; plugin depends on `core` + orchestrated modules), 4 decision areas (split unit, npm scope ownership, license, repo naming) with recommendations, per-repo skeleton, cross-reference transition (workspace `*` → registry pin), migration order (10a `core` → 10b modules in parallel → 10c `session-rituals` last), per-module split workflow template, post-split monorepo role (discoverability hub + template seed), and 7 open questions (OQ1-OQ7) to resolve before 10a executes.
+- [x] No code change yet — design only. 10a execution waits on operator answers to OQ1-OQ4 (npm org, license, repo naming, history extraction method).
+
 **Phase 8 — Onboarding (`/vortex init` wizard).** Completed 2026-05-26.
 
 - [x] Lower the entry barrier for fresh-cloned instances. User feedback: "installed but had no idea what to do" — `data/` skeletons exist, `_templates/` ship, but no command turns those into a first-touch experience.
@@ -189,7 +194,11 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | **7n N** | session-rituals regression fix (verify.mjs frontmatter + dist rebuild) | done | ✅ |
 | **7n O** | Roadmap reorder + Phase 11 design doc (`docs/memory-extended-design.md`) | done | ✅ |
 | **8** | Onboarding — `/vortex <sub>` root command + `init` wizard (lowers entry barrier for fresh instances) | done | ✅ |
-| 10 | **1st-release milestone** — split into per-module repos + `@vortex-os/*` npm publish | gradual | next |
+| 10 design | Split plan authored — `docs/phase-10-split-plan.md` (12 unit inventory + 4 decisions + sub-phase order + 7 open questions) | done | ✅ |
+| 10a | `@vortex-os/core` extract + publish (first; gates all other splits) | next | — |
+| 10b | Independent modules (11 packages) split + publish (1 per cycle initially, then batches) | per-cycle | planned |
+| 10c | `@vortex-os/session-rituals` split + publish (last; widest dependency surface) | small | planned |
+| 10d | Monorepo cleanup (discoverability-hub role) | optional | planned |
 | 11 | `modules/memory-extended` (multi-layer: sqlite + vector + session-archive + recall plugin) — see `docs/memory-extended-design.md` | per-cycle | planned |
 | 12 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 
