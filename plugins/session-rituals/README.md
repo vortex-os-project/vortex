@@ -10,6 +10,27 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 | `/reindex [dir]` | Regenerate `_INDEX.md` for one or all known data directories. Unchanged indexes are skipped. |
 | `/decision <slug> <title...>` | Create a new Decision Log entry from the template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite. |
 | `/til <section-title>` | Append a `## <section-title>` section to today's TIL entry. Errors if no entry exists for today (entry creation is the host's job). |
+| `/vortex <sub>` | Root command with subcommands. `init` = first-time setup wizard. `help` = list subcommands. `status`/`import`/`doctor` reserved (planned). |
+
+### `/vortex init` — first-time setup wizard
+
+Lowers the entry barrier for fresh instances. Creates three files in one shot:
+
+- `data/_memory/user_profile.md` — operator profile memory (name, role, current focus)
+- `data/til/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` — first TIL seeded with the user's current focus
+- `data/hubs/_HUB-<role>.md` — first topic hub keyed off the user's role
+
+Two call shapes:
+
+```
+/vortex init                                                   # returns needs-input with 3 prompts (host asks user, re-calls)
+/vortex init --name "Alex" --role "engineer" --task "..."      # runs to completion immediately
+/vortex init --name ... --role ... --task ... --force          # overwrite an already-initialized instance
+```
+
+When called with no input args, the command returns `status: "needs-input"` and a list of prompts. The host (Claude Code or another agent) is expected to ask the user those prompts and re-invoke `/vortex init` with the answers as flags. Hosts that already have the information can supply all three flags up front.
+
+A repeat call without `--force` returns `already-initialized` instead of overwriting.
 
 ## Usage
 
@@ -25,6 +46,7 @@ await runSlash("/session-start", { registry, context });
 await runSlash("/reindex", { registry, context });
 await runSlash("/decision longhorn-도입 Longhorn 도입 확정", { registry, context });
 await runSlash("/til Phase 8 진입", { registry, context });
+await runSlash('/vortex init --name "Alex" --role "engineer" --task "초기 셋업"', { registry, context });
 ```
 
 To register only a subset, import the individual command exports and add them to your own registry.

@@ -78,12 +78,12 @@ try {
   const registry = createRitualRegistry();
   const context = makeContext(tmp);
 
-  // Assert all 4 commands are registered.
-  const expected = ["session-start", "reindex", "decision", "til"];
+  // Assert all 5 commands are registered.
+  const expected = ["session-start", "reindex", "decision", "til", "vortex"];
   for (const name of expected) {
     if (!registry.has(name)) fail(`command "${name}" not registered`);
   }
-  log(`registry size: ${registry.list().length} (expected 4)`);
+  log(`registry size: ${registry.list().length} (expected 5)`);
 
   // /session-start
   const startReport = await runSlash("/session-start", { registry, context });
@@ -163,6 +163,10 @@ try {
       log(`til appended section to ${tilResult.date}-${tilResult.keyword}`);
     }
   }
+
+  // /vortex — root command with subcommands. Use a fresh temp tree so
+  // init runs against a clean slate without colliding with seeded data.
+  await verifyVortex(log, fail);
 } finally {
   await rm(tmp, { recursive: true, force: true });
   log("temp repo cleaned up");
@@ -180,4 +184,107 @@ function todayIso() {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+async function verifyVortex(log, fail) {
+  // Isolated temp tree so /vortex init runs against a clean slate.
+  const vortexTmp = await mkdtemp(join(tmpdir(), "vortex-init-"));
+  log(`vortex temp root: ${vortexTmp}`);
+  try {
+    // Seed data/ skeleton so init's mkdir does not need to create everything
+    // (mirrors what data/_templates ships).
+    await mkdir(join(vortexTmp, "data"), { recursive: true });
+
+    const registry = createRitualRegistry();
+    const context = makeContext(vortexTmp);
+
+    // 1) /vortex help — should list 5 subcommands.
+    const help = await runSlash("/vortex help", { registry, context });
+    if (!help || help.subcommand !== "help") {
+      fail(`/vortex help returned ${JSON.stringify(help)?.slice(0, 60)}`);
+    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 5) {
+      fail(`/vortex help expected 5 subcommands, got ${help.subcommands?.length}`);
+    } else {
+      log(`/vortex help OK (${help.subcommands.length} subcommands listed)`);
+    }
+
+    // 2) /vortex init (no args) — needs-input with 3 prompts.
+    const needsInput = await runSlash("/vortex init", { registry, context });
+    if (!needsInput || needsInput.status !== "needs-input") {
+      fail(`/vortex init (no args) expected needs-input, got ${needsInput?.status}`);
+    } else if (needsInput.missingInputs?.length !== 3) {
+      fail(`needs-input expected 3 missing prompts, got ${needsInput.missingInputs?.length}`);
+    } else {
+      log(`/vortex init (no args) OK (3 missingInputs)`);
+    }
+
+    // 3) /vortex init --name "Alex" --role "engineer" --task "..."
+    const full = await runSlash(
+      '/vortex init --name "Alex" --role "engineer" --task "초기 셋업 검증"',
+      { registry, context },
+    );
+    if (!full || full.status !== "completed") {
+      fail(`/vortex init (full args) expected completed, got ${full?.status}`);
+    } else if (!Array.isArray(full.created) || full.created.length !== 3) {
+      fail(`/vortex init (full args) expected 3 created files, got ${full.created?.length}`);
+    } else {
+      // Verify files exist with expected content.
+      const profile = await readFile(full.created[0], "utf8");
+      if (!profile.includes("Alex") || !profile.includes("engineer")) {
+        fail(`user_profile.md missing name/role: ${profile.slice(0, 80)}`);
+      }
+      const til = await readFile(full.created[1], "utf8");
+      if (!til.includes("초기 셋업 검증")) {
+        fail(`first TIL missing task seed`);
+      }
+      const hub = await readFile(full.created[2], "utf8");
+      if (!hub.includes("engineer Hub")) {
+        fail(`first hub missing role-based H1`);
+      }
+      log(`/vortex init (full args) OK (3 files written + content verified)`);
+    }
+
+    // 4) /vortex init again — already-initialized.
+    const again = await runSlash("/vortex init", { registry, context });
+    if (!again || again.status !== "already-initialized") {
+      fail(`/vortex init (re-run) expected already-initialized, got ${again?.status}`);
+    } else {
+      log(`/vortex init (re-run) OK (already-initialized)`);
+    }
+
+    // 5) /vortex init --force ... — overwrite.
+    const forced = await runSlash(
+      '/vortex init --name "Bob" --role "writer" --task "재초기화" --force',
+      { registry, context },
+    );
+    if (!forced || forced.status !== "completed") {
+      fail(`/vortex init --force expected completed, got ${forced?.status}`);
+    } else {
+      const profile = await readFile(forced.created[0], "utf8");
+      if (!profile.includes("Bob") || !profile.includes("writer")) {
+        fail(`--force did not overwrite profile (got: ${profile.slice(0, 80)})`);
+      } else {
+        log(`/vortex init --force OK (profile overwritten to Bob/writer)`);
+      }
+    }
+
+    // 6) /vortex status — planned stub.
+    const status = await runSlash("/vortex status", { registry, context });
+    if (!status || status.status !== "not-implemented" || status.subcommand !== "status") {
+      fail(`/vortex status expected not-implemented stub, got ${JSON.stringify(status)?.slice(0, 80)}`);
+    } else {
+      log(`/vortex status OK (not-implemented stub)`);
+    }
+
+    // 7) /vortex unknown-xyz — unknown stub.
+    const unknown = await runSlash("/vortex unknown-xyz", { registry, context });
+    if (!unknown || unknown.status !== "not-implemented" || unknown.subcommand !== "unknown") {
+      fail(`/vortex unknown-xyz expected unknown stub, got ${JSON.stringify(unknown)?.slice(0, 80)}`);
+    } else {
+      log(`/vortex unknown-xyz OK (unknown stub)`);
+    }
+  } finally {
+    await rm(vortexTmp, { recursive: true, force: true });
+    log("vortex temp cleaned up");
+  }
 }

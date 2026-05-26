@@ -13,10 +13,10 @@
     {
       "name": "@vortex-os/session-rituals",
       "displayName": "Session Rituals",
-      "description": "Daily session loop commands: /session-start, /reindex, /decision, /til.",
+      "description": "Daily session loop commands: /session-start, /reindex, /decision, /til, /vortex.",
       "path": "plugins/session-rituals",
       "version": "0.1.0",
-      "commands": ["/session-start", "/reindex", "/decision", "/til"]
+      "commands": ["/session-start", "/reindex", "/decision", "/til", "/vortex"]
     }
   ],
   "modules": [

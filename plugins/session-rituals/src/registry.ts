@@ -3,6 +3,7 @@ import { decisionCommand } from "./commands/decision.js";
 import { reindexCommand } from "./commands/reindex.js";
 import { sessionStartCommand } from "./commands/session-start.js";
 import { tilCommand } from "./commands/til.js";
+import { vortexCommand } from "./commands/vortex.js";
 
 /**
  * Build a {@link CommandRegistry} with all ritual commands registered.
@@ -16,5 +17,6 @@ export function createRitualRegistry(): CommandRegistry {
   registry.register(reindexCommand);
   registry.register(decisionCommand);
   registry.register(tilCommand);
+  registry.register(vortexCommand);
   return registry;
 }
