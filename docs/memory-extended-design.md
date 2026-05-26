@@ -1,22 +1,76 @@
 # Memory-Extended — Design Notes
 
-> Design reference for **Phase 11** (`modules/memory-extended` + companion modules and plugin). Captured before construction so the implementing cycle has a stable target to build against. Not a spec — design choices made during construction may revise this document.
+> Design reference for **Phase 11** (`@vortex-os/memory-extended` add-on cluster). Captured before construction so the implementing cycle has a stable target to build against. Not a spec — design choices made during construction may revise this document.
 >
 > Loaded only when planning or starting Phase 11. Routine framework work does not need this.
 
+## Packaging shape (v2 — capability-cluster)
+
+> **Revised 2026-05-27 — capability-cluster packaging.** The v1 plan envisioned `modules/memory-sqlite`, `modules/memory-vector`, `modules/session-archive`, `plugins/recall`, `plugins/consolidate` as five independently published npm packages. Per the Phase 10 split-plan v2 reshape, the entire memory-extended cluster ships as **one npm package** — `@vortex-os/memory-extended` — with the sub-assets exposed as **namespaces** within that package. Sub-phase numbering (11a-11d) is preserved as the *construction* order; the *publish* artifact is singular.
+
+| Layer | What it is | Namespace in `@vortex-os/memory-extended` |
+|---|---|---|
+| Markdown SoT (already in base) | `@vortex-os/base` exports `memorySystem` — markdown + frontmatter store | n/a (lives in base) |
+| Structured index | SQLite store derived from markdown, hard-filter queries, drift detection | `sqlite` |
+| Semantic index | Vector store derived from markdown, semantic similarity search | `vector` |
+| Conversation log | Append-only JSONL session archive + SQLite metadata table | `sessionArchive` |
+| User-facing | Hybrid `/recall` command + optional `/consolidate` proposer | `recall`, `consolidate` |
+
+Import surface:
+
+```ts
+import { sqlite, vector, sessionArchive, recall } from "@vortex-os/memory-extended";
+// or selectively
+import { sqlite } from "@vortex-os/memory-extended/sqlite";
+```
+
+(The per-subpath export uses Node's `package.json` `exports` map; consumers may pick either form.)
+
+`peerDependencies`:
+
+```json
+{
+  "peerDependencies": {
+    "@vortex-os/base": "^0.1.0"
+  }
+}
+```
+
+The add-on never bundles its own copy of the base; it relies on the operator's installed base. Version range is the standard plugin/extension pattern.
+
+### Add-on discovery (resolves OQ-v2-2)
+
+The base package detects this add-on at runtime via `require.resolve`. Pseudo-code in `@vortex-os/base`:
+
+```ts
+function detectAddons(): Set<string> {
+  const known = ["memory-extended", "dev-toolkit", "vision"];
+  const installed = new Set<string>();
+  for (const name of known) {
+    try {
+      require.resolve(`@vortex-os/${name}`);
+      installed.add(name);
+    } catch { /* not installed */ }
+  }
+  return installed;
+}
+```
+
+When the operator runs `/session-start`, the base reports which add-ons are present so they know the active capability set. No registration step; install + import is the entire activation surface.
+
 ## Why a memory-extended layer at all
 
-The shipped `modules/memory-system` stores curated memories as markdown + YAML frontmatter. That works because:
+The base's `memorySystem` stores curated memories as markdown + YAML frontmatter. That works because:
 
 - **Human-readable first** — the operator can edit any memory directly in any text editor.
 - **Source of truth in plain text** — no proprietary store, no migration risk, no schema versioning headaches.
-- **Linear scan is fast at small N** — at ~20 memories, `MemoryStore.list()` reads every file in milliseconds.
+- **Linear scan is fast at small N** — at ~20 memories, the store reads every file in milliseconds.
 
-The shipped layer **does not** address four things, however:
+The base layer **does not** address four things:
 
 | Limit | Becomes a problem when... |
 |---|---|
-| Lookup cost is O(N) over file reads | A vault grows past a few hundred memories and every session-start spends seconds reloading. |
+| Lookup cost is O(N) over file reads | Memory count grows past a few hundred and every session-start spends seconds reloading. |
 | Only exact keyword matching | The operator asks "what memories are about *X*?" where *X* is a concept, not a literal substring. |
 | Multi-condition queries require ad-hoc code | "All `feedback_*` memories tagged Korean, added after 2026-05" — every such query is a hand-written loop. |
 | No conversation context | Past chat sessions vanish unless the operator manually distills them into a TIL or memory. The reasoning behind a decision lives in transcripts that the next session cannot see. |
@@ -25,37 +79,16 @@ Memory-extended addresses all four by introducing **derived indexes** (SQLite fo
 
 The markdown layer remains the single source of truth; the derived layers are rebuildable at any time and may be deleted with no data loss.
 
-## Source-of-truth policy (carried forward, not changed)
+## Source-of-truth policy (carried forward, unchanged)
 
 Per `docs/architecture.md` "Multi-layer memory architecture":
 
 1. The markdown files in `_memory/` are the SoT for curated memory.
-2. SQLite, Vector, and any other index modules are **derived** — rebuildable from markdown.
-3. Modules that *write* memory must write through the markdown layer. They must not mutate derived indexes directly.
+2. SQLite, Vector, and any other index namespaces are **derived** — rebuildable from markdown.
+3. Code that *writes* memory must write through the markdown layer. It must not mutate derived indexes directly.
 4. Layers containing secrets are excluded from sync by default.
 
-This policy stays intact under memory-extended. A `consolidate` plugin may *propose* a new memory based on a conversation excerpt, but the operator (or the operator's agent acting on explicit instruction) writes the markdown file. The agent does not silently rewrite memory.
-
-## The four layers (concrete decomposition)
-
-```
-modules/memory-system           markdown SoT, curated facts                       (shipped)
-    ↓ derived
-modules/memory-sqlite           structured store: hard filters, fast lookup       (Phase 11)
-    ↓ derived
-modules/memory-vector           dense retrieval: semantic similarity search       (Phase 11)
-    ↑ consumer
-modules/session-archive         conversation JSONL log + temporal metadata        (Phase 11)
-    ↑ orchestrates
-plugins/recall                  hybrid search across all layers                   (Phase 11)
-    │                           (SQLite hard-filter → Vector similarity → reranker)
-    └── /recall <query>
-plugins/consolidate             post-session fact extraction proposer             (Phase 11, optional)
-    │                           (LLM proposes memory candidates; operator writes)
-    └── /consolidate
-```
-
-Each module is `core/`-only at the import layer. Inter-module communication goes through the markdown layer or through structured outputs returned to the host.
+This policy stays intact under memory-extended. The `consolidate` namespace may *propose* a new memory based on a conversation excerpt, but the operator (or the operator's agent acting on explicit instruction) writes the markdown file. The agent does not silently rewrite memory.
 
 ## Industry pattern alignment
 
@@ -70,9 +103,9 @@ The design above is a deliberately small subset of well-traveled patterns. Refer
 
 The deliberate non-goal is "agent that fully manages its own memory." VortEX's principle is that the operator stays in the loop. Memory-extended adds machinery; it does not remove human curation.
 
-## Per-module sketches
+## Per-namespace sketches
 
-### `modules/memory-sqlite`
+### `sqlite` namespace
 
 **Purpose**: structured store derived from markdown. Answers queries like `type=feedback AND tag IN (korean, response-tone) AND created > 2026-05`.
 
@@ -80,7 +113,7 @@ The deliberate non-goal is "agent that fully manages its own memory." VortEX's p
 
 ```sql
 CREATE TABLE memories (
-  id TEXT PRIMARY KEY,           -- filename slug (matches MemoryStore.list)
+  id TEXT PRIMARY KEY,           -- filename slug (matches base memorySystem store)
   name TEXT NOT NULL,            -- frontmatter name
   description TEXT,              -- frontmatter description
   type TEXT NOT NULL,            -- user|feedback|project|reference|...
@@ -104,9 +137,11 @@ CREATE INDEX idx_memory_tags_tag ON memory_tags(tag);
 **API sketch**:
 
 ```ts
-import { MemorySqliteStore } from "@vortex-os/memory-sqlite";
-const store = new MemorySqliteStore("./data/_memory/.sqlite");
-await store.rebuild(markdownStore);        // full re-derive
+import { sqlite } from "@vortex-os/memory-extended";
+import { memorySystem } from "@vortex-os/base";
+
+const store = new sqlite.MemorySqliteStore("./data/_memory/.sqlite");
+await store.rebuild(memorySystem.store);    // full re-derive
 await store.upsert(memory);                 // single-memory update
 await store.delete(id);
 await store.query({                         // structured query
@@ -114,12 +149,12 @@ await store.query({                         // structured query
   tags: ["korean"],
   createdAfter: "2026-05-01",
 });
-await store.driftCheck(markdownStore);     // body_hash compare; flags out-of-sync entries
+await store.driftCheck(memorySystem.store); // body_hash compare; flags out-of-sync entries
 ```
 
 **Rebuild semantics**: SQLite file is gitignored. Rebuilt on first run or on demand. Drift check warns if markdown changed without SQLite catching up.
 
-### `modules/memory-vector`
+### `vector` namespace
 
 **Purpose**: semantic similarity. Answers queries like "find memories conceptually close to this paragraph."
 
@@ -132,16 +167,18 @@ await store.driftCheck(markdownStore);     // body_hash compare; flags out-of-sy
 **API sketch**:
 
 ```ts
-import { MemoryVectorStore } from "@vortex-os/memory-vector";
-const store = new MemoryVectorStore({ backend: "sqlite-vec", path: "./data/_memory/.vector" });
-await store.rebuild(markdownStore, embedFn);   // embedFn = OpenAI/local/etc.
+import { vector } from "@vortex-os/memory-extended";
+import { memorySystem } from "@vortex-os/base";
+
+const store = new vector.MemoryVectorStore({ backend: "sqlite-vec", path: "./data/_memory/.vector" });
+await store.rebuild(memorySystem.store, embedFn);   // embedFn = OpenAI/local/etc.
 await store.upsert(memory, embedFn);
-await store.search(queryText, { k: 10 });      // returns [{id, score}]
+await store.search(queryText, { k: 10 });           // returns [{id, score}]
 ```
 
 **Embedding source**: the implementing cycle picks one default and leaves the rest as adapter slots. The default should run locally so the framework does not impose a paid API on first-time users. `sentence-transformers/all-MiniLM-L6-v2` via `@xenova/transformers` (browser-and-node WASM) is a reasonable default.
 
-### `modules/session-archive`
+### `sessionArchive` namespace
 
 **Purpose**: append-only JSONL log of every agent session. Indexed and queryable; original transcripts preserved.
 
@@ -158,12 +195,12 @@ Each line is one structured event: `{ts, role: user|assistant|tool, content, met
 
 **Index strategy**:
 
-- Per-session structured metadata (start/end timestamps, message count, summary) → SQLite table
-- Message content → memory-vector store with a different namespace so search can target "memories" or "conversations" or both
+- Per-session structured metadata (start/end timestamps, message count, summary) → SQLite table (shares the `sqlite` namespace's DB file, separate table)
+- Message content → `vector` namespace store with a different namespace so search can target "memories" or "conversations" or both
 
 **Why JSONL** — line-delimited so a partially written file is still readable, and `tail -f` works for live debugging. The format is not the operator-facing artifact; the markdown layer remains the human-readable representation.
 
-### `plugins/recall`
+### `recall` namespace (slash command)
 
 **Purpose**: hybrid search exposed as a slash command. Composes the three layers above.
 
@@ -176,48 +213,64 @@ Each line is one structured event: `{ts, role: user|assistant|tool, content, met
 3. **Semantic rerank** the filtered set with vector similarity to the query embedding.
 4. **Return** top-k entries with origin tag (memory / session-archive / both) and similarity score.
 
-**Configuration** — single config object with sensible defaults. Operators can swap the embedding backend, the reranker, or the search pipeline order without touching the plugin code.
+**Configuration** — single config object with sensible defaults. Operators can swap the embedding backend, the reranker, or the search pipeline order without touching the namespace code.
 
-### `plugins/consolidate` (optional, Phase 11d)
+**Registration**: the namespace exports a `recall.command` that conforms to base's `Command` interface. The host registers it alongside base commands:
 
-**Purpose**: at session end, propose new memory candidates extracted from the conversation. The operator confirms; the plugin writes the markdown.
+```ts
+import { CommandRegistry } from "@vortex-os/base/slash-commands";
+import { recall } from "@vortex-os/memory-extended";
+
+registry.register(recall.command);
+```
+
+### `consolidate` namespace (optional, Phase 11d)
+
+**Purpose**: at session end, propose new memory candidates extracted from the conversation. The operator confirms; the namespace writes the markdown via base's memorySystem store.
 
 **Flow**:
 
-1. Plugin scans the most recent session JSONL.
+1. Namespace scans the most recent session JSONL.
 2. Sends excerpts to an LLM with a prompt that asks for "rules, facts, or decisions worth remembering across sessions."
 3. Returns a list of candidate `{name, description, type, body, source_excerpt_ids}` proposals.
-4. Operator reviews. Accepted proposals are written as `_memory/<slug>.md` files. Rejected proposals are logged to a `consolidate-rejected/` directory so the same proposal does not keep recurring.
+4. Operator reviews. Accepted proposals are written as `_memory/<slug>.md` files via base. Rejected proposals are logged to a `consolidate-rejected/` directory so the same proposal does not keep recurring.
 
-**Non-goal**: this plugin never writes memory without operator review on the first cycle. Auto-write may be reconsidered after operators report on first-cycle usage.
+**Non-goal**: this namespace never writes memory without operator review on the first cycle. Auto-write may be reconsidered after operators report on first-cycle usage.
 
-## Sub-phase breakdown (Phase 11)
+## Sub-phase breakdown (Phase 11 construction)
 
-A single 4-hour cycle cannot deliver all five assets. Suggested order:
+A single 4-hour cycle cannot deliver all five namespaces. Suggested order (construction order; all four ship inside one published `@vortex-os/memory-extended@0.1.0`):
 
 | Sub-phase | Scope | Estimate | Unblocks |
 |---|---|---|---|
-| **11a** | `memory-sqlite` + rebuild script + drift detection | 3–4h | Structured queries; foundation for hybrid retrieval |
-| **11b** | `session-archive` + JSONL writer + SQLite metadata table | 2–3h | Conversation persistence; vector ingestion source |
-| **11c** | `memory-vector` (sqlite-vec backend) + `plugins/recall` two-stage hybrid | 5–7h | Semantic search; the user-facing payoff |
-| **11d** | `plugins/consolidate` proposer + acceptance loop | 4–5h | Conversation → memory promotion path |
+| **11a** | `sqlite` namespace + rebuild script + drift detection | 3-4h | Structured queries; foundation for hybrid retrieval |
+| **11b** | `sessionArchive` namespace + JSONL writer + SQLite metadata table | 2-3h | Conversation persistence; vector ingestion source |
+| **11c** | `vector` namespace (sqlite-vec backend) + `recall` namespace two-stage hybrid | 5-7h | Semantic search; the user-facing payoff |
+| **11d** | `consolidate` namespace proposer + acceptance loop | 4-5h | Conversation → memory promotion path |
 
-11a–11c can ship in either order, but 11c benefits from 11a being in place first. 11d is optional and only useful after 11a–c are running.
+11a-11c can ship in either order, but 11c benefits from 11a being in place first. 11d is optional and only useful after 11a-c are running. The npm publish happens once at the end of 11c (minimum) or 11d (full), not per sub-phase.
 
 ## Open questions to resolve before construction
 
 - **Embedding default** — local (`@xenova/transformers`) vs paid API (OpenAI/Voyage)? Local removes cost barrier; paid is higher quality. Suggest local as default, swap-in API as opt-in via config.
 - **Vector backend** — `sqlite-vec` (in-process, zero extra deps) vs Qdrant (separate service, better at scale). Suggest sqlite-vec as default; expose backend interface so operators can change.
-- **Conversation source** — session-archive needs the host (Claude Code · Codex CLI · etc.) to write transcript events somewhere. What is the integration surface? MCP server? Filesystem watcher? Manual export? Decide before starting 11b.
+- **Conversation source** — `sessionArchive` needs the host (Claude Code · Codex CLI · etc.) to write transcript events somewhere. What is the integration surface? MCP server? Filesystem watcher? Manual export? Decide before starting 11b.
 - **Forgetting strategy** — never-delete vs TTL on session-archive vs LLM-driven summarization? Suggest never-delete on first cycle; revisit when archive size becomes a real problem (likely ≥1 GB).
+- **Bundler choice** (inherited from base 0.1.0) — whichever bundler the base picks, the add-on uses the same. Default candidate: `tsup`.
 
 ## What this design does *not* do
 
-- Does not change `modules/memory-system`. Memory-extended consumes the existing module; it does not replace it.
+- Does not change base's `memorySystem`. Memory-extended consumes the existing namespace; it does not replace it.
 - Does not introduce a new SoT. Markdown remains canonical.
-- Does not require any of the four extension modules to be installed for the framework to work. A fresh instance still operates with just `memory-system` (Phase 3).
+- Does not require any of the four namespaces to be present for the framework to work. A fresh instance still operates with just base.
 - Does not commit to a vector backend. The `VectorBackend` interface is the commitment; the default implementation is a starting point.
+- Does not split into five npm packages (the v1 plan). One package, multiple namespaces.
 
 ## When to revisit this document
 
-After Phase 11a or 11b ships, return here and update the per-module sketches to reflect what was actually built. The schema, embedding choice, and pipeline ordering will likely refine in contact with real data. Treat this document as a starting point that earns the right to be revised once the cycle hits running code.
+After Phase 11a or 11b ships, return here and update the per-namespace sketches to reflect what was actually built. The schema, embedding choice, and pipeline ordering will likely refine in contact with real data. Treat this document as a starting point that earns the right to be revised once the cycle hits running code.
+
+## Revision history
+
+- **2026-05-27 (v2 — current)** — Reshaped to capability-cluster packaging. `modules/memory-sqlite` etc. → namespaces inside `@vortex-os/memory-extended`. Peer-dependency on `@vortex-os/base` (`^0.1.0`). Add-on discovery via `require.resolve` from base. The construction-order sub-phases (11a-d) are unchanged; the publish artifact is now singular.
+- **2026-05-26 (v1)** — Original design assuming per-workspace publish (one npm package per layer). Superseded.
