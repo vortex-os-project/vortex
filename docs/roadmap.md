@@ -19,6 +19,13 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
+**Phase 10a (v2) — `@vortex-os/base@0.0.1` initial release.** 2026-05-27.
+
+- [x] First publish under the v2 (capability-cluster) packaging. `vortex-os-project/base` GitHub repo + `@vortex-os/base@0.0.1` on the npm registry (public, MIT). 8 files / 3.2 kB tarball.
+- [x] 0.0.1 scope — exposes framework metadata only (`VORTEX_BASE_VERSION`, `FRAMEWORK_META`). Claims the `@vortex-os/base` name on the registry; the full v0.1.0 (module aggregation + add-on discovery) ships in a follow-up cycle once the bundling approach is decided (OQ-v2-1).
+- [x] Standalone shape — `~/Documents/vortex-modules/base/` work folder, single-package `package.json`, single-file `tsconfig.json` (no monorepo base extension), MIT LICENSE, README documenting the v0.0.1 → v0.1.0 contract.
+- [x] Replaces the v1 trial `@vortex-os/placeholder@0.0.1` scope marker — the marker is no longer needed because `@vortex-os/base` itself now anchors the scope.
+
 **Phase 10 design v2 — Capability-cluster packaging adopted; v1 per-workspace trial unwound.** 2026-05-27.
 
 - [x] `docs/phase-10-split-plan.md` reshaped to capability-cluster packaging (base + add-on clusters). Rationale: per-workspace splitting was too fine-grained for a single operator, core / slash-commands / catalog modules have no standalone value, and the industry shape (VSCode / Obsidian / Vim / Claude Code marketplace) is base + capability add-ons.
@@ -210,8 +217,9 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | 10 design v1 | Split plan v1 (per-workspace, 12 units) authored | done | ✅ (superseded) |
 | 10a (v1 trial) | `@vortex-os/core` extracted + published — learnings captured, shape reverted | done | ✅ (unwound) |
 | **10 design v2** | Split plan v2 (capability-cluster: base + add-ons) authored + `vault-lint` → `data-lint` rename | done | ✅ |
-| **10 unwind** | Operator-driven `npm unpublish` of v1 trial + framework `core/` workspace restoration | in-progress | — |
-| 10a (v2) | `@vortex-os/base` single-package publish (base framework) — next 1st-release target | next | — |
+| **10 unwind** | Operator-driven `npm unpublish` of v1 trial + framework `core/` workspace restoration | done | ✅ |
+| **10a (v2) — 0.0.1** | `@vortex-os/base@0.0.1` initial release (metadata only — `vortex-os-project/base` + npm registry) | done | ✅ |
+| 10a (v2) — 0.1.0 | `@vortex-os/base@0.1.0` full aggregation (modules + add-on discovery) | next | — |
 | 10b (v2) | `@vortex-os/memory-extended` add-on publish (= Phase 11 production) | planned | — |
 | 10c (v2) | `@vortex-os/dev-toolkit` add-on publish (= Phase 12 production) | planned | — |
 | 10d (v2) | `@vortex-os/vision` add-on publish (= Phase 14 production) | planned | — |
