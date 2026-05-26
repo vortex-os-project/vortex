@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Multi-Agent Personal AI Work OS (monorepo root)",
   "workspaces": [
+    "core",
     "modules/*",
     "plugins/*"
   ],

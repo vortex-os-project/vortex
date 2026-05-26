@@ -21,7 +21,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@vortex-os/core": "^0.1.0",
+    "@vortex-os/core": "*",
     "marked": "^16.0.0"
   }
 }
