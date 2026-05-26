@@ -23,7 +23,7 @@
     { "name": "@vortex-os/core", "path": "core", "version": "0.1.0", "description": "Frontmatter parser (BOM-safe), three-tier privacy, ModuleContext paths." },
     { "name": "@vortex-os/slash-commands", "path": "modules/slash-commands", "version": "0.1.0", "description": "Command + CommandRegistry + runSlash primitives." },
     { "name": "@vortex-os/memory-system", "path": "modules/memory-system", "version": "0.1.0", "description": "Markdown-frontmatter memory layer with MEMORY.md index." },
-    { "name": "@vortex-os/vault-lint", "path": "modules/vault-lint", "version": "0.1.0", "description": "Directory linter with rule-based checks (frontmatter, privacy, wiki links)." },
+    { "name": "@vortex-os/data-lint", "path": "modules/data-lint", "version": "0.1.0", "description": "Directory linter with rule-based checks (frontmatter, privacy, wiki links)." },
     { "name": "@vortex-os/ai-coding-pitfalls", "path": "modules/ai-coding-pitfalls", "version": "0.1.0", "description": "Typed catalog of AI coding pitfall patterns." },
     { "name": "@vortex-os/tool-rules", "path": "modules/tool-rules", "version": "0.1.0", "description": "Typed catalog of tool usage rules." },
     { "name": "@vortex-os/report-generator", "path": "modules/report-generator", "version": "0.1.0", "description": "Render HTML reports with frontmatter-based privacy filtering." },

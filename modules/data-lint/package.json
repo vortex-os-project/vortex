@@ -1,5 +1,5 @@
 {
-  "name": "@vortex-os/vault-lint",
+  "name": "@vortex-os/data-lint",
   "version": "0.1.0",
   "description": "Pluggable linter for markdown directories.",
   "type": "module",

@@ -35,7 +35,7 @@ vortex/
 ├── core/                               shared logic / 공통 로직
 ├── modules/                            pluggable feature modules / 플러그형 기능 모듈
 ├── plugins/                            external plugin integration / 외부 플러그인 통합
-└── data/                               vault content (Phase 7+)
+└── data/                               instance content (Phase 7+)
 ```
 
 ## Status

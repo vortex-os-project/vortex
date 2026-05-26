@@ -1,10 +1,12 @@
-# @vortex-os/vault-lint
+# @vortex-os/data-lint
 
 Pluggable linter for markdown directories.
 
 This module provides a rule engine and a small set of built-in rules for checking markdown content. Hosts assemble rules to fit their conventions and run the linter against any directory. Rules are pure functions over a file's content; new rules are easy to add.
 
 This module **detects** issues — it does not fix them. Auto-fix and report-formatting belong to separate modules.
+
+> Renamed from `@vortex-os/vault-lint` in Phase 10 (2026-05-27). "vault" was Obsidian-specific terminology; "data" matches the framework's `data/` directory convention and is the conventional term in this category.
 
 ## Built-in rules
 
@@ -20,7 +22,7 @@ import {
   requireFrontmatter,
   privacyValid,
   wikiLinkResolves,
-} from "@vortex-os/vault-lint";
+} from "@vortex-os/data-lint";
 
 const report = await lintDirectory({
   dir: "/path/to/content",
@@ -43,7 +45,7 @@ for (const f of report.findings) {
 ## Writing a custom rule
 
 ```ts
-import type { LintRule } from "@vortex-os/vault-lint";
+import type { LintRule } from "@vortex-os/data-lint";
 
 const myRule: LintRule = {
   id: "my-rule",
@@ -63,20 +65,6 @@ Rules are pure: same input produces the same findings, no side effects. Rules ma
 - It does not format reports (plain text, HTML, etc.) — that belongs to a separate report-generator module.
 - It does not enforce file naming conventions out of the box — write a custom rule.
 
-
 ## Install
 
-```bash
-npm install @vortex-os/vault-lint
-```
-
-> 2026-05-25 현재 npm registry에는 `@vortex-os/placeholder@0.0.1` 한 패키지만 publish된 상태입니다 (scope 점유 marker). 본 패키지의 본격 publish는 Phase 10 시점에 진행됩니다. 그 전까지는 framework monorepo 워크스페이스로 사용합니다.
->
-> As of 2026-05-25, only `@vortex-os/placeholder@0.0.1` is on the npm registry (scope marker). This package will be published from Phase 10 onward; until then it is used as a workspace inside the framework monorepo.
-
-framework 저장소를 Claude Code plugin marketplace로 등록하면 단독 설치도 가능합니다 (Phase 10부터):
-
-```
-/plugin marketplace add https://github.com/dydan77/vortex
-/plugin install @vortex-os/vault-lint
-```
+Currently bundled inside the VortEX framework monorepo. Will be published as part of the planned `@vortex-os/base` package (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).

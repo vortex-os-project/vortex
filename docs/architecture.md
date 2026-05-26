@@ -78,7 +78,7 @@ Two reasons. First, "is this generic?" is a judgment call — automation that pr
 
 ### Linting candidates (planned)
 
-`@vortex-os/vault-lint` may eventually add a rule that flags changes to instance files outside `data/` and prompts the operator to consider framework promotion. This would catch missed reverse-flow opportunities at commit time rather than after the fact.
+`@vortex-os/data-lint` may eventually add a rule that flags changes to instance files outside `data/` and prompts the operator to consider framework promotion. This would catch missed reverse-flow opportunities at commit time rather than after the fact.
 
 ## Multi-layer memory architecture
 

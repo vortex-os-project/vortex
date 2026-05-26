@@ -40,7 +40,7 @@ const shellOnly = await catalog.filterByCategory("shell");
 ## What this module does not do
 
 - It does not detect occurrences of pitfalls in code or logs. It is the catalog only.
-- It does not enforce; integration with a runner (e.g. `vault-lint`) is the host's responsibility.
+- It does not enforce; integration with a runner (e.g. `data-lint`) is the host's responsibility.
 - It does not curate content. Pitfall files come from the operator's repository.
 
 
