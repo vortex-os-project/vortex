@@ -1,18 +1,18 @@
 import type { DecisionTemplateInput } from "./types.js";
 
 /**
- * Render a new Decision-Log entry body from the convention used in the
- * obsidian-vault `_TEMPLATE.md`. Caller is responsible for writing the
- * result to disk via {@link DecisionStore.pathFor}.
+ * Render a new Decision-Log entry body using an obsidian-style template
+ * convention. Caller is responsible for writing the result to disk via
+ * {@link DecisionStore.pathFor}.
  *
- * The output deliberately mirrors the human-authored template so the
+ * The output deliberately mirrors a human-authored template so the
  * shape stays consistent whether the entry was created by hand or by
  * this helper.
  */
 export function renderTemplate(input: DecisionTemplateInput): string {
   const tags = ["decision-log", ...(input.tags ?? [])];
   const tagsLine = tags.map((t) => `"${t}"`).join(", ");
-  const area = input.area ?? "홈랩 / 회사 / 개인";
+  const area = input.area ?? "work / personal / other";
 
   return [
     "---",
@@ -26,35 +26,35 @@ export function renderTemplate(input: DecisionTemplateInput): string {
     "",
     `# ${input.title}`,
     "",
-    `- **날짜**: ${input.date}`,
-    `- **영역**: ${area}`,
-    "- **태그**: #decision-log",
+    `- **Date**: ${input.date}`,
+    `- **Area**: ${area}`,
+    "- **Tag**: #decision-log",
     "",
-    "## 상황",
+    "## Context",
     "",
-    "{무슨 문제가 있었는지, 왜 판단이 필요했는지. 2~3문장이면 충분}",
+    "{What problem prompted this decision? Why was a choice required? 2-3 sentences.}",
     "",
-    "## 선택지",
+    "## Options",
     "",
-    "| 안 | 내용 | 장점 | 단점 |",
-    "|----|------|------|------|",
+    "| Option | Content | Pros | Cons |",
+    "|--------|---------|------|------|",
     "| A | | | |",
     "| B | | | |",
     "| C | | | |",
     "",
-    "## 내 선택: {A/B/C}",
+    "## Chosen: {A/B/C}",
     "",
-    "## 왜 이걸 골랐나",
+    "## Why this one",
     "",
-    "{여기가 핵심. 판단의 진짜 근거를 솔직하게.}",
+    "{The core section. The real reasoning behind the choice, candidly.}",
     "",
-    "## 원칙 (반복되면 패턴이 보인다)",
+    "## Principle (patterns emerge when this repeats)",
     "",
-    "> {이 결정에서 드러난 판단 기준을 한 문장으로.}",
+    "> {One sentence: the judgment criterion this decision exposed.}",
     "",
-    "## 결과 (선택사항)",
+    "## Result (optional)",
     "",
-    "{검증 가능한 결정에 한해 작성. 성격·취향 기록은 이 섹션을 삭제해도 된다.}",
+    "{Fill in only for verifiable decisions. Delete the section for taste/preference records.}",
     "",
   ].join("\n");
 }

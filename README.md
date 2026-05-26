@@ -44,21 +44,83 @@ vortex/
 
 Currently at Phase 8 (2026-05-26): 11 modules + 1 plugin active, 462 markdown notes migrated to the instance side. Phase 8 added `/vortex init` onboarding wizard to flatten the first-5-minute entry curve. See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
 
-## Install
+## How to use VortEX — pick the shape that fits
 
-### Claude Code plugin marketplace
+본인 환경에 맞는 사용 양식을 골라 시작하면 됩니다. 5 양식 중 어느 것을 골라도 `/vortex init` 한 줄로 시작 가능합니다.
+Pick whichever shape matches your environment. All five shapes let you start with a single `/vortex init` command.
+
+| # | 양식 / Shape | git 사용 | data/ 위치 | framework update 양식 | 적합한 상황 |
+|---|---|---|---|---|---|
+| **A** | GitHub instance (권장 / recommended) | ✅ | instance repo 내 `data/` | `git fetch upstream && git cherry-pick` | 본인 데이터를 본인 GitHub에 두고 framework 변경도 추적하고 싶을 때 |
+| **B** | 로컬 clone (GitHub 미사용) | ✅ | clone 폴더 내 `data/` | `git pull origin main` | GitHub에 본인 데이터를 push하기 싫거나 단독 PC 운용 |
+| **C** | ZIP 다운로드 | ❌ | 압축 푼 폴더 내 `data/` | 수동 재다운로드 | git을 안 쓰거나 한 번만 받아 시도해 보고 싶을 때 |
+| **D** | USB 휴대 (A·B·C의 변형) | 양식에 따름 | USB 내 `data/` | 폴더 가져간 환경에 따름 | 회사·집 등 여러 환경을 USB 하나로 오가며 사용 |
+| **E** | Claude Code plugin install (Phase 10 이후) | ❌ (plugin 코드) | 사용자가 직접 지정하는 별도 폴더 | `/plugin update @vortex-os/<name>` | Claude Code 안에서 framework code만 받고 data/는 본인이 원하는 위치에 따로 두고 싶을 때 |
+
+> 양식 **E**는 instance 화하지 않습니다. plugin install은 framework code만 가져오고, `data/`는 본인이 원하는 위치(예: `~/Documents/my-vortex-data/`)에 직접 둡니다. 본 폴더가 사실상의 lightweight instance 역할을 합니다.
+>
+> Shape **E** is *not* a full instance. Plugin install only fetches the framework code; you place `data/` wherever you like (e.g. `~/Documents/my-vortex-data/`). That folder is effectively a lightweight instance.
+
+### A. GitHub instance (권장)
+
+```bash
+# 1) framework template을 본인 GitHub 새 저장소로 복사 (GitHub UI "Use this template")
+# 2) 본인 instance를 로컬에 clone
+git clone https://github.com/<your-handle>/<your-instance>.git
+cd <your-instance>
+
+# 3) framework을 upstream remote로 등록 (변경 추적용)
+git remote add upstream https://github.com/dydan77/vortex.git
+
+# 4) 의존성 설치 + 빌드
+npm install && npm run build
+
+# 5) wizard로 첫 진입
+# Claude Code 안에서:
+#   /vortex init
+```
+
+framework 신기능을 instance에 가져올 때:
+
+```bash
+git fetch upstream
+git cherry-pick <commit-sha>     # 원하는 framework commit만 골라서 적용
+npm run build && npm run verify --workspaces
+```
+
+### B. 로컬 clone (GitHub 미사용)
+
+```bash
+git clone https://github.com/dydan77/vortex.git my-vortex
+cd my-vortex
+npm install && npm run build
+# Claude Code 안에서: /vortex init
+```
+
+framework 신기능 받기: `git pull origin main && npm run build`.
+
+본인 data/는 본인 로컬에만 존재합니다. GitHub에 push 안 함.
+
+### C. ZIP 다운로드 (git 미사용)
+
+GitHub `https://github.com/dydan77/vortex` 페이지의 **Code → Download ZIP** 또는 release tarball 다운로드. 압축 푼 폴더에서 `npm install && npm run build` 후 사용. framework update는 새 ZIP을 다시 받아 본인 `data/` 폴더만 옮겨 붙이는 양식.
+
+### D. USB 휴대
+
+양식 A·B·C 중 하나로 폴더를 만든 뒤 통째로 USB에 복사. 회사·집·다른 환경에서 USB를 꽂고 `node_modules` 새로 깔거나 USB에 포함시킨 상태로 그대로 사용.
+
+권장: A 양식 + USB. 본인 GitHub에 백업까지 자동으로 가게 됩니다.
+
+### E. Claude Code plugin install (Phase 10 이후 정식)
 
 ```
 /plugin marketplace add https://github.com/dydan77/vortex
-```
-
-이후 개별 플러그인을 설치합니다:
-
-```
 /plugin install @vortex-os/session-rituals
 ```
 
-After registering the marketplace, install individual plugins as shown above.
+이후 본인이 원하는 폴더를 만들어 `data/_memory`, `data/til` 등 골격을 두고 그 폴더에서 Claude Code 세션을 시작합니다 (`ModuleContext.dataDir`이 본 폴더를 가리킴). 골격 작성은 framework template `data/` 영역을 참고하거나 `/vortex init`이 자동으로 만들어 줍니다.
+
+framework update: `/plugin update @vortex-os/session-rituals`.
 
 ### npm (Phase 10부터)
 
@@ -69,12 +131,6 @@ npm install @vortex-os/<package-name>
 > 2026-05-25 현재 npm registry에는 `@vortex-os/placeholder@0.0.1` 한 패키지만 publish된 상태입니다 (scope 점유 marker). 각 모듈의 본격 publish는 Phase 10 시점에 안정성이 확보된 모듈부터 순차 진행됩니다.
 >
 > As of 2026-05-25, only `@vortex-os/placeholder@0.0.1` is published (scope marker). Individual modules will be published from Phase 10 onward, stabilized modules first.
-
-### Update
-
-```
-/plugin update @vortex-os/<package-name>
-```
 
 ## Quick Start
 

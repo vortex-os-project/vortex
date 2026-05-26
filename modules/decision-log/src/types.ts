@@ -51,7 +51,7 @@ export interface DecisionTemplateInput {
   slug: string;
   /** One-line decision title shown as the H1. */
   title: string;
-  /** Free-form area label (e.g. `홈랩`, `회사`, `개인`). */
+  /** Free-form area label (e.g. `work`, `personal`, `home-lab`). */
   area?: string;
   /** Extra tags appended after the default `decision-log` tag. */
   tags?: readonly string[];
