@@ -40,9 +40,9 @@ vortex/
 
 ## Status
 
-현재 Phase 7f 시점입니다 (2026-05-25). 11개 모듈 + 1개 플러그인이 active이며, instance 사이드(`vortex-instance`)에 419개 마크다운 콘텐츠가 이관되어 운영 가능 상태입니다. 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
+현재 Phase 8 시점입니다 (2026-05-26). 11개 모듈 + 1개 플러그인이 active이며, instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠가 이관되어 운영 가능 상태입니다. Phase 8에서 `/vortex init` 진입 wizard가 추가되어 fresh-cloned instance의 첫 5분 진입장벽을 해소했습니다. 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
 
-Currently at Phase 7f (2026-05-25): 11 modules + 1 plugin active, 419 markdown notes migrated to the instance side. See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
+Currently at Phase 8 (2026-05-26): 11 modules + 1 plugin active, 462 markdown notes migrated to the instance side. Phase 8 added `/vortex init` onboarding wizard to flatten the first-5-minute entry curve. See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
 
 ## Install
 
@@ -78,15 +78,19 @@ npm install @vortex-os/<package-name>
 
 ## Quick Start
 
-`@vortex-os/session-rituals` 플러그인을 설치하면 일상 세션 루프 명령 4종을 사용할 수 있습니다.
+`@vortex-os/session-rituals` 플러그인을 설치하면 일상 세션 루프 명령 5종을 사용할 수 있습니다.
 
 ```
+/vortex init                # 첫 진입 wizard — user_profile/첫 TIL/첫 hub 자동 생성
+/vortex help                # 서브명령 목록 (init/status/import/doctor/help)
 /session-start              # 시각 + data/{memory,til,decision-log,runbooks,hubs} 카운트 보고
 /reindex                    # 모든 _INDEX.md 재생성 (10 카테고리)
 /reindex memory             # 특정 카테고리만 재생성
 /decision <slug> <title>    # Decision Log 신규 항목 (renderTemplate 자동)
 /til <section-title>        # 오늘자 TIL에 ## 섹션 append
 ```
+
+처음 instance를 clone한 직후라면 `/vortex init` 한 줄로 시작합니다. wizard가 이름·역할·현재 작업을 물어 첫 TIL과 첫 hub를 자동 생성합니다.
 
 자세한 명령 동작은 [`plugins/session-rituals/README.md`](./plugins/session-rituals/README.md)를 참조하시기 바랍니다.
 

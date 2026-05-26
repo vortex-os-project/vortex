@@ -19,6 +19,15 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
+**Phase 8 — Onboarding (`/vortex init` wizard).** Completed 2026-05-26.
+
+- [x] Lower the entry barrier for fresh-cloned instances. User feedback: "installed but had no idea what to do" — `data/` skeletons exist, `_templates/` ship, but no command turns those into a first-touch experience.
+- [x] New command `/vortex <sub>` routed in `plugins/session-rituals`. Active subs: `init`, `help`. Stub subs (reserved for future phases): `status`, `import`, `doctor`.
+- [x] `/vortex init` two call shapes — (1) no-arg returns `needs-input` with 3 prompts (name / role / current focus); host asks the user and re-invokes with flags. (2) full-arg (`--name`, `--role`, `--task`) runs to completion. `--force` overwrites an already-initialized instance.
+- [x] On success, creates three files: `data/_memory/user_profile.md`, today's `data/til/.../<date>-vortex-init.md` seeded with the user's stated focus, `data/hubs/_HUB-<role>.md` keyed off their role. Next-action message points the user at `/til`, `/decision`, `/session-start`.
+- [x] 7 verify scenarios in `plugins/session-rituals/scripts/verify.mjs` — help, no-args needs-input, full-args completed, re-run already-initialized, --force overwrite, status stub, unknown-sub stub. ALL CHECKS PASSED.
+- [x] Single-command root (`/vortex`) chosen over flat (`/vortex-init`) so future subs (`status`/`import`/`doctor`) share one entry point — mirrors `git`/`docker`/`gh`/`npm` convention.
+
 **Phase 7n O — Roadmap reorder + Phase 11 design doc.** Completed 2026-05-26.
 
 - [x] Roadmap reordered — Phase 10 (per-module repo split + npm publish) is now the **1st-release milestone**. Memory-extended (was Phase 8) becomes Phase 11; development-toolkit cluster (was Phase 9) becomes Phase 12.
@@ -179,6 +188,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | **7n M** | `data/` skeleton + content-type templates + operating-model README | done | ✅ |
 | **7n N** | session-rituals regression fix (verify.mjs frontmatter + dist rebuild) | done | ✅ |
 | **7n O** | Roadmap reorder + Phase 11 design doc (`docs/memory-extended-design.md`) | done | ✅ |
+| **8** | Onboarding — `/vortex <sub>` root command + `init` wizard (lowers entry barrier for fresh instances) | done | ✅ |
 | 10 | **1st-release milestone** — split into per-module repos + `@vortex-os/*` npm publish | gradual | next |
 | 11 | `modules/memory-extended` (multi-layer: sqlite + vector + session-archive + recall plugin) — see `docs/memory-extended-design.md` | per-cycle | planned |
 | 12 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
