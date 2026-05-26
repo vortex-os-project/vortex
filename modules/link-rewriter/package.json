@@ -23,6 +23,6 @@
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
-    "@vortex-os/core": "*"
+    "@vortex-os/core": "^0.1.0"
   }
 }

@@ -19,6 +19,14 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
+**Phase 10a — `@vortex-os/core` extracted and published.** 2026-05-27.
+
+- [x] First standalone publish under the Phase 10 split plan. `vortex-os-project/core` GitHub repo created in the new `vortex-os-project` organization; `@vortex-os/core@0.1.0` published to the npm registry (public access, MIT license). 28 files / 6.4 kB tarball / 22.5 kB unpacked.
+- [x] Standalone shape — `package.json` single-package form (license, repository, author, keywords, devDependencies, publishConfig, prepublishOnly hook). `tsconfig.json` inlined what `tsconfig.base.json` provided in the monorepo. `LICENSE` (MIT) added. `README.md` cleaned of monorepo-era references.
+- [x] Framework monorepo cleanup — `core/` workspace removed from `package.json`, `core/` folder deleted, all 12 dependent packages (11 modules + 1 plugin) updated from `"@vortex-os/core": "*"` to `"@vortex-os/core": "^0.1.0"`. `npm install` now pulls core from the registry. Build + verify all green; no regression on existing 4 commands or the new `/vortex` family.
+- [x] Cross-reference transition validated end-to-end — the workspace-`*` → registry-pin flip works without code changes in dependent packages because the public API surface is identical.
+- [x] Decision answers from the split plan resolved: D2b (npm org `@vortex-os` retained, owned by personal account), D3a (MIT uniform), D4b (GitHub org `vortex-os-project` since `vortex-os` was taken on GitHub; npm scope `@vortex-os` kept), OQ4 (direct file copy rather than `git subtree split` — operator does not anticipate needing the per-line history in the new repo).
+
 **Phase 10 design — Split plan authored.** 2026-05-27.
 
 - [x] `docs/phase-10-split-plan.md` authored as the design reference for Phase 10. Captures workspace inventory (12 publishable units), dependency graph (every module depends on `core` only; plugin depends on `core` + orchestrated modules), 4 decision areas (split unit, npm scope ownership, license, repo naming) with recommendations, per-repo skeleton, cross-reference transition (workspace `*` → registry pin), migration order (10a `core` → 10b modules in parallel → 10c `session-rituals` last), per-module split workflow template, post-split monorepo role (discoverability hub + template seed), and 7 open questions (OQ1-OQ7) to resolve before 10a executes.
@@ -195,7 +203,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | **7n O** | Roadmap reorder + Phase 11 design doc (`docs/memory-extended-design.md`) | done | ✅ |
 | **8** | Onboarding — `/vortex <sub>` root command + `init` wizard (lowers entry barrier for fresh instances) | done | ✅ |
 | 10 design | Split plan authored — `docs/phase-10-split-plan.md` (12 unit inventory + 4 decisions + sub-phase order + 7 open questions) | done | ✅ |
-| 10a | `@vortex-os/core` extract + publish (first; gates all other splits) | next | — |
+| **10a** | `@vortex-os/core` extract + publish (gates all other splits) — `vortex-os-project/core` + `@vortex-os/core@0.1.0` on npm | done | ✅ |
 | 10b | Independent modules (11 packages) split + publish (1 per cycle initially, then batches) | per-cycle | planned |
 | 10c | `@vortex-os/session-rituals` split + publish (last; widest dependency surface) | small | planned |
 | 10d | Monorepo cleanup (discoverability-hub role) | optional | planned |
