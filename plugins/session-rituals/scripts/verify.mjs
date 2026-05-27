@@ -205,7 +205,12 @@ async function verifyVortex(log, fail) {
     } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 5) {
       fail(`/vortex help expected 5 subcommands, got ${help.subcommands?.length}`);
     } else {
-      log(`/vortex help OK (${help.subcommands.length} subcommands listed)`);
+      const statusEntry = help.subcommands.find((s) => s.name === "status");
+      if (!statusEntry || statusEntry.state !== "active") {
+        fail(`/vortex help: status entry expected state=active, got ${JSON.stringify(statusEntry)}`);
+      } else {
+        log(`/vortex help OK (${help.subcommands.length} subcommands listed, status=active)`);
+      }
     }
 
     // 2) /vortex init (no args) — needs-input with 3 prompts.
@@ -268,12 +273,48 @@ async function verifyVortex(log, fail) {
       }
     }
 
-    // 6) /vortex status — planned stub.
-    const status = await runSlash("/vortex status", { registry, context });
-    if (!status || status.status !== "not-implemented" || status.subcommand !== "status") {
-      fail(`/vortex status expected not-implemented stub, got ${JSON.stringify(status)?.slice(0, 80)}`);
+    // 6a) /vortex status — uninitialized (fresh temp tree, no user_profile).
+    const uninitTmp = await mkdtemp(join(tmpdir(), "vortex-status-uninit-"));
+    try {
+      await mkdir(join(uninitTmp, "data"), { recursive: true });
+      const uninitContext = makeContext(uninitTmp);
+      const uninit = await runSlash("/vortex status", {
+        registry,
+        context: uninitContext,
+      });
+      if (!uninit || uninit.subcommand !== "status" || uninit.status !== "uninitialized") {
+        fail(`/vortex status (uninit) expected uninitialized, got ${JSON.stringify(uninit)?.slice(0, 80)}`);
+      } else if (uninit.instance?.initialized !== false) {
+        fail(`/vortex status (uninit) expected instance.initialized=false`);
+      } else if (uninit.counts?.memory !== 0 || uninit.counts?.worklog !== 0) {
+        fail(`/vortex status (uninit) expected zero counts, got ${JSON.stringify(uninit.counts)}`);
+      } else if (!Array.isArray(uninit.missing) || uninit.missing.length === 0) {
+        fail(`/vortex status (uninit) expected non-empty missing[]`);
+      } else if (!uninit.missing.some((m) => m.includes("user_profile.md"))) {
+        fail(`/vortex status (uninit) missing should flag user_profile.md, got ${JSON.stringify(uninit.missing)}`);
+      } else {
+        log(`/vortex status (uninit) OK (status=uninitialized, missing flagged user_profile)`);
+      }
+    } finally {
+      await rm(uninitTmp, { recursive: true, force: true });
+    }
+
+    // 6b) /vortex status — initialized (current context after init --force ran with Bob/writer).
+    const init = await runSlash("/vortex status", { registry, context });
+    if (!init || init.subcommand !== "status" || init.status !== "ok") {
+      fail(`/vortex status (init) expected ok, got ${JSON.stringify(init)?.slice(0, 80)}`);
+    } else if (init.instance?.initialized !== true) {
+      fail(`/vortex status (init) expected instance.initialized=true`);
+    } else if (init.instance?.profile?.name !== "Bob" || init.instance?.profile?.role !== "writer") {
+      fail(`/vortex status (init) expected profile Bob/writer, got ${JSON.stringify(init.instance?.profile)}`);
+    } else if (init.counts?.memory !== 1 || init.counts?.worklog !== 1 || init.counts?.hubs !== 2) {
+      // init ran twice above (engineer + writer --force) — profile/worklog overwritten,
+      // but hubs are per-role so we accumulate _HUB-engineer.md + _HUB-writer.md.
+      fail(`/vortex status (init) expected memory=1 worklog=1 hubs=2, got ${JSON.stringify(init.counts)}`);
+    } else if (!init.latestWorklog || init.latestWorklog.keyword !== "vortex-init") {
+      fail(`/vortex status (init) expected latestWorklog.keyword=vortex-init, got ${JSON.stringify(init.latestWorklog)}`);
     } else {
-      log(`/vortex status OK (not-implemented stub)`);
+      log(`/vortex status (init) OK (profile=Bob/writer, counts memory=1 worklog=1 hubs=2, latest=vortex-init)`);
     }
 
     // 7) /vortex unknown-xyz — unknown stub.

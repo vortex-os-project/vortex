@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parseFrontmatter } from "@vortex-os/core";
+import { WorklogStore } from "@vortex-os/worklog";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 
 /**
@@ -17,7 +19,7 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
  * advertise their planned name so users can discover them.
  */
 
-const PLANNED_SUBS = ["status", "import", "doctor"] as const;
+const PLANNED_SUBS = ["import", "doctor"] as const;
 type PlannedSub = (typeof PLANNED_SUBS)[number];
 
 export interface VortexInitResult {
@@ -44,7 +46,35 @@ export interface VortexHelpResult {
   }[];
 }
 
-export type VortexResult = VortexInitResult | VortexPlannedResult | VortexHelpResult;
+export interface VortexStatusResult {
+  readonly subcommand: "status";
+  readonly status: "ok" | "uninitialized";
+  readonly instance: {
+    readonly dataDir: string;
+    readonly initialized: boolean;
+    readonly profile?: { readonly name?: string; readonly role?: string };
+  };
+  readonly counts: {
+    readonly memory: number;
+    readonly worklog: number;
+    readonly decisionLog: number;
+    readonly runbooks: number;
+    readonly hubs: number;
+  };
+  readonly latestWorklog?: {
+    readonly date: string;
+    readonly keyword: string;
+    readonly path: string;
+  };
+  readonly missing: readonly string[];
+  readonly nextActions: readonly string[];
+}
+
+export type VortexResult =
+  | VortexInitResult
+  | VortexStatusResult
+  | VortexPlannedResult
+  | VortexHelpResult;
 
 export const vortexCommand: Command<VortexResult> = {
   name: "vortex",
@@ -63,6 +93,7 @@ export const vortexCommand: Command<VortexResult> = {
     const restAfterSub = tokens.slice(1);
 
     if (sub === "init") return runInit(input, restAfterSub);
+    if (sub === "status") return runStatus(input);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
       return {
@@ -96,7 +127,7 @@ function runHelp(): VortexHelpResult {
         name: "status",
         description:
           "Show instance state (memory count, latest worklog, missing skeletons).",
-        state: "planned",
+        state: "active",
       },
       {
         name: "import",
@@ -388,4 +419,134 @@ function todayIso(): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+const COUNT_KEY_TO_DIR: Record<keyof VortexStatusResult["counts"], string> = {
+  memory: "_memory",
+  worklog: "worklog",
+  decisionLog: "decision-log",
+  runbooks: "runbooks",
+  hubs: "hubs",
+};
+
+async function runStatus(input: CommandInput): Promise<VortexStatusResult> {
+  const { dataDir } = input.context;
+  const profilePath = join(dataDir, "_memory", "user_profile.md");
+  const initialized = existsSync(profilePath);
+
+  const counts = {
+    memory: await safeCount(join(dataDir, "_memory"), false),
+    worklog: await safeCount(join(dataDir, "worklog"), true),
+    decisionLog: await safeCount(join(dataDir, "decision-log"), false),
+    runbooks: await safeCount(join(dataDir, "runbooks"), false),
+    hubs: await safeCount(join(dataDir, "hubs"), false),
+  };
+
+  let latestWorklog: VortexStatusResult["latestWorklog"];
+  try {
+    const store = new WorklogStore(join(dataDir, "worklog"));
+    const latest = await store.getLatest();
+    if (latest) {
+      latestWorklog = {
+        date: latest.date,
+        keyword: latest.keyword,
+        path: latest.path,
+      };
+    }
+  } catch {
+    // worklog dir missing or unreadable — leave undefined
+  }
+
+  let profile: VortexStatusResult["instance"]["profile"];
+  if (initialized) {
+    try {
+      const raw = await readFile(profilePath, "utf8");
+      const { body } = parseFrontmatter<Record<string, unknown>>(raw);
+      profile = extractProfile(body);
+    } catch {
+      // unreadable — leave undefined
+    }
+  }
+
+  const missing: string[] = [];
+  if (!initialized) {
+    missing.push("_memory/user_profile.md — run `/vortex init`");
+  }
+  for (const [key, count] of Object.entries(counts) as [
+    keyof typeof counts,
+    number,
+  ][]) {
+    if (count === 0) {
+      const dirName = COUNT_KEY_TO_DIR[key];
+      const dirPath = join(dataDir, dirName);
+      missing.push(
+        existsSync(dirPath)
+          ? `${dirName}/ is empty`
+          : `${dirName}/ does not exist`,
+      );
+    }
+  }
+
+  const nextActions: string[] = [];
+  if (!initialized) {
+    nextActions.push("Run `/vortex init --name <name> --role <role> --task <task>` to set up this instance.");
+  } else {
+    nextActions.push(
+      "Run `/session-start` for a fuller session-opening report.",
+      "Run `/log <section-title>` to append a section to today's worklog.",
+    );
+    if (counts.decisionLog === 0) {
+      nextActions.push("Try `/decision <slug> <title>` to record your first decision.");
+    }
+  }
+
+  return {
+    subcommand: "status",
+    status: initialized ? "ok" : "uninitialized",
+    instance: { dataDir, initialized, profile },
+    counts,
+    latestWorklog,
+    missing,
+    nextActions,
+  };
+}
+
+function extractProfile(
+  body: string,
+): { name?: string; role?: string } | undefined {
+  const nameMatch = body.match(/^- \*\*Name\/handle\*\*:\s*(.+)$/m);
+  const roleMatch = body.match(/^- \*\*Role\*\*:\s*(.+)$/m);
+  if (!nameMatch && !roleMatch) return undefined;
+  const out: { name?: string; role?: string } = {};
+  if (nameMatch) out.name = nameMatch[1]!.trim();
+  if (roleMatch) out.role = roleMatch[1]!.trim();
+  return out;
+}
+
+async function safeCount(dir: string, recursive: boolean): Promise<number> {
+  if (!existsSync(dir)) return 0;
+  try {
+    return await countMarkdown(dir, recursive);
+  } catch {
+    return 0;
+  }
+}
+
+async function countMarkdown(dir: string, recursive: boolean): Promise<number> {
+  let total = 0;
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const e of entries) {
+    if (e.isFile()) {
+      if (!e.name.endsWith(".md")) continue;
+      if (e.name === "README.md" || e.name === "_INDEX.md" || e.name === "MEMORY.md") {
+        continue;
+      }
+      if (e.name.startsWith("_TEMPLATE")) continue;
+      total++;
+    } else if (e.isDirectory() && recursive) {
+      if (e.name.startsWith(".") || e.name.startsWith("_")) continue;
+      total += await countMarkdown(join(dir, e.name), recursive);
+    }
+  }
+  return total;
 }
