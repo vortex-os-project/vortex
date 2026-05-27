@@ -54,14 +54,16 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 - [x] `docs/phase-10-split-plan.md` authored as the design reference for Phase 10. Captures workspace inventory (12 publishable units), dependency graph (every module depends on `core` only; plugin depends on `core` + orchestrated modules), 4 decision areas (split unit, npm scope ownership, license, repo naming) with recommendations, per-repo skeleton, cross-reference transition (workspace `*` → registry pin), migration order (10a `core` → 10b modules in parallel → 10c `session-rituals` last), per-module split workflow template, post-split monorepo role (discoverability hub + template seed), and 7 open questions (OQ1-OQ7) to resolve before 10a executes.
 - [x] No code change yet — design only. 10a execution waits on operator answers to OQ1-OQ4 (npm org, license, repo naming, history extraction method).
 
-**Phase 8 — Onboarding (`/vortex init` wizard).** Completed 2026-05-26.
+**Phase 8 — Onboarding (`/vortex init` wizard).** Completed 2026-05-26 (init only; status/import/doctor promoted to active in Phase 9 — see below).
 
 - [x] Lower the entry barrier for fresh-cloned instances. User feedback: "installed but had no idea what to do" — `data/` skeletons exist, `_templates/` ship, but no command turns those into a first-touch experience.
-- [x] New command `/vortex <sub>` routed in `plugins/session-rituals`. Active subs: `init`, `help`. Stub subs (reserved for future phases): `status`, `import`, `doctor`.
-- [x] `/vortex init` two call shapes — (1) no-arg returns `needs-input` with 3 prompts (name / role / current focus); host asks the user and re-invokes with flags. (2) full-arg (`--name`, `--role`, `--task`) runs to completion. `--force` overwrites an already-initialized instance.
-- [x] On success, creates three files: `data/_memory/user_profile.md`, today's `data/til/.../<date>-vortex-init.md` seeded with the user's stated focus, `data/hubs/_HUB-<role>.md` keyed off their role. Next-action message points the user at `/til`, `/decision`, `/session-start`.
-- [x] 7 verify scenarios in `plugins/session-rituals/scripts/verify.mjs` — help, no-args needs-input, full-args completed, re-run already-initialized, --force overwrite, status stub, unknown-sub stub. ALL CHECKS PASSED.
+- [x] New command `/vortex <sub>` routed in `plugins/session-rituals`. Phase 8 ships `init` + `help` as active; `status` / `import` / `doctor` reserved as named stubs so future phases can promote them without API churn.
+- [x] `/vortex init` two call shapes — (1) no-arg returns `needs-input` with 3 prompts (name / role / current focus); host asks the user and re-invokes with flags. (2) full-arg (`--name`, `--role`, `--task`) runs to completion. `--force` overwrites an already-initialized instance (profile + worklog only).
+- [x] On success, creates two files: `data/_memory/user_profile.md` and today's `data/worklog/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` seeded with the user's stated focus. Hubs are **not seeded** — they grow organically once 3+ categories accumulate on the same topic (per `data/README.md` definition of `_HUB-<topic>.md` as a hand-curated cross-cut landing page). Next-action message points the user at `/log`, `/decision`, `/session-start`.
+- [x] verify scenarios in `plugins/session-rituals/scripts/verify.mjs` — help, no-args needs-input, full-args completed, re-run already-initialized, --force overwrite, unknown-sub stub. ALL CHECKS PASSED.
 - [x] Single-command root (`/vortex`) chosen over flat (`/vortex-init`) so future subs (`status`/`import`/`doctor`) share one entry point — mirrors `git`/`docker`/`gh`/`npm` convention.
+
+> **Phase 9 follow-ups** (see Phase 9 entry below) — `/vortex init` no-hub policy adopted 2026-05-28 after a definition↔code audit revealed the original `_HUB-<role>` seeding contradicted `data/README.md`'s topic-based hub definition. `/til` command renamed to `/log` during 5/27 til→worklog framework-wide rename. `status` / `import` / `doctor` all promoted to active by 5/28; PLANNED_SUBS is now empty.
 
 **Phase 7n O — Roadmap reorder + Phase 11 design doc.** Completed 2026-05-26.
 
