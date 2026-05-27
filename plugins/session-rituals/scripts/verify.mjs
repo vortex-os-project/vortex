@@ -9,6 +9,7 @@
 // Or directly:
 //   node plugins/session-rituals/scripts/verify.mjs
 
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -206,10 +207,13 @@ async function verifyVortex(log, fail) {
       fail(`/vortex help expected 5 subcommands, got ${help.subcommands?.length}`);
     } else {
       const statusEntry = help.subcommands.find((s) => s.name === "status");
+      const importEntry = help.subcommands.find((s) => s.name === "import");
       if (!statusEntry || statusEntry.state !== "active") {
         fail(`/vortex help: status entry expected state=active, got ${JSON.stringify(statusEntry)}`);
+      } else if (!importEntry || importEntry.state !== "active") {
+        fail(`/vortex help: import entry expected state=active, got ${JSON.stringify(importEntry)}`);
       } else {
-        log(`/vortex help OK (${help.subcommands.length} subcommands listed, status=active)`);
+        log(`/vortex help OK (${help.subcommands.length} subcommands listed, status=active, import=active)`);
       }
     }
 
@@ -312,7 +316,147 @@ async function verifyVortex(log, fail) {
       log(`/vortex status (init) OK (profile=Bob/writer, counts memory=1 worklog=1 hubs=0, latest=vortex-init)`);
     }
 
-    // 7) /vortex unknown-xyz — unknown stub.
+    // 7) /vortex import (no args) — needs-input.
+    const importNoArgs = await runSlash("/vortex import", { registry, context });
+    if (!importNoArgs || importNoArgs.subcommand !== "import" || importNoArgs.status !== "needs-input") {
+      fail(`/vortex import (no args) expected needs-input, got ${JSON.stringify(importNoArgs)?.slice(0, 80)}`);
+    } else if (!importNoArgs.missingInputs?.some((m) => m.name === "from")) {
+      fail(`/vortex import (no args) expected missingInputs with name=from`);
+    } else {
+      log(`/vortex import (no args) OK (needs-input, missing from)`);
+    }
+
+    // 8) /vortex import --from <nonexistent> — source-missing.
+    const importMissing = await runSlash(
+      '/vortex import --from "/nonexistent-import-source-xyz123"',
+      { registry, context },
+    );
+    if (!importMissing || importMissing.status !== "source-missing") {
+      fail(`/vortex import (source-missing) expected source-missing, got ${importMissing?.status}`);
+    } else {
+      log(`/vortex import (source-missing) OK`);
+    }
+
+    // 9·10) /vortex import — dry-run + actual against a mock source tree.
+    const importSrc = await mkdtemp(join(tmpdir(), "vortex-import-src-"));
+    const importDst = await mkdtemp(join(tmpdir(), "vortex-import-dst-"));
+    try {
+      await mkdir(join(importDst, "data"), { recursive: true });
+
+      // Seed 7 mock source files exercising all 6 categories + a SKIP dir.
+      await mkdir(join(importSrc, "Projects", "work"), { recursive: true });
+      await writeFile(
+        join(importSrc, "Projects", "work", "foo.md"),
+        "# Foo project\n\nBody only — no frontmatter.\n",
+        "utf8",
+      ); // preserved (no frontmatter, no special folder)
+      await mkdir(join(importSrc, "TIL", "2026", "05"), { recursive: true });
+      await writeFile(
+        join(importSrc, "TIL", "2026", "05", "2026-05-01-bar.md"),
+        "---\ntype: til\ntags: [til, network]\n---\n\n# Bar log\n",
+        "utf8",
+      ); // worklog (type: til + folder TIL + filename date prefix)
+      await mkdir(join(importSrc, "decision-log"), { recursive: true });
+      await writeFile(
+        join(importSrc, "decision-log", "2026-decision.md"),
+        "---\ntype: decision\n---\n\n# Decision\n",
+        "utf8",
+      ); // decisionLog
+      await mkdir(join(importSrc, "runbooks"), { recursive: true });
+      await writeFile(
+        join(importSrc, "runbooks", "incident-x.md"),
+        "---\ntype: runbook\nlast_tested: 2026-04-01\n---\n\n# Incident X\n",
+        "utf8",
+      ); // runbooks
+      await writeFile(
+        join(importSrc, "_HUB-network.md"),
+        "---\ntype: hub\n---\n\n# Network hub\n",
+        "utf8",
+      ); // hubs (filename _HUB- prefix at root)
+      await mkdir(join(importSrc, "memory"), { recursive: true });
+      await writeFile(
+        join(importSrc, "memory", "key-fact.md"),
+        "---\ntype: memory\n---\n\n# Key fact\n",
+        "utf8",
+      ); // memory
+      await mkdir(join(importSrc, "notes"), { recursive: true });
+      await writeFile(
+        join(importSrc, "notes", "random.md"),
+        "Just a note.\n",
+        "utf8",
+      ); // preserved (no frontmatter, no special folder)
+      // SKIP_DIR — should be ignored entirely, neither copied nor counted.
+      await mkdir(join(importSrc, ".git"), { recursive: true });
+      await writeFile(join(importSrc, ".git", "config"), "[core]\n", "utf8");
+
+      const importContext = makeContext(importDst);
+
+      // 9) dry-run
+      const dryRun = await runSlash(
+        `/vortex import --from "${importSrc}" --dry-run`,
+        { registry, context: importContext },
+      );
+      if (!dryRun || dryRun.status !== "dry-run") {
+        fail(`/vortex import --dry-run expected dry-run, got ${dryRun?.status}`);
+      } else if (dryRun.copied !== 0) {
+        fail(`/vortex import --dry-run expected copied=0, got ${dryRun.copied}`);
+      } else if (dryRun.totalFiles !== 7) {
+        fail(`/vortex import --dry-run expected totalFiles=7, got ${dryRun.totalFiles}`);
+      } else if (existsSync(join(importDst, "data", "worklog", "2026", "05", "2026-05-01-bar.md"))) {
+        fail(`/vortex import --dry-run should not write any files`);
+      } else {
+        log(`/vortex import --dry-run OK (totalFiles=7, copied=0, no writes)`);
+      }
+
+      // 10) actual import
+      const actual = await runSlash(`/vortex import --from "${importSrc}"`, {
+        registry,
+        context: importContext,
+      });
+      if (!actual || actual.status !== "completed") {
+        fail(`/vortex import expected completed, got ${actual?.status}`);
+      } else if (actual.totalFiles !== 7 || actual.copied !== 7) {
+        fail(`/vortex import expected totalFiles=7 copied=7, got total=${actual.totalFiles} copied=${actual.copied}`);
+      } else {
+        const c = actual.classified;
+        const expected = { worklog: 1, decisionLog: 1, runbooks: 1, hubs: 1, memory: 1, preserved: 2 };
+        const mismatch = Object.entries(expected).find(([k, v]) => c[k] !== v);
+        if (mismatch) {
+          fail(`/vortex import classified mismatch — expected ${JSON.stringify(expected)}, got ${JSON.stringify(c)}`);
+        } else {
+          const worklogTarget = join(importDst, "data", "worklog", "2026", "05", "2026-05-01-bar.md");
+          const decisionTarget = join(importDst, "data", "decision-log", "2026-decision.md");
+          const hubTarget = join(importDst, "data", "hubs", "_HUB-network.md");
+          const preservedTarget = join(importDst, "data", "Projects", "work", "foo.md");
+          if (!existsSync(worklogTarget)) {
+            fail(`worklog target missing: ${worklogTarget}`);
+          } else if (!existsSync(decisionTarget)) {
+            fail(`decision target missing: ${decisionTarget}`);
+          } else if (!existsSync(hubTarget)) {
+            fail(`hub target missing: ${hubTarget}`);
+          } else if (!existsSync(preservedTarget)) {
+            fail(`preserved target missing: ${preservedTarget}`);
+          } else {
+            const worklogContent = await readFile(worklogTarget, "utf8");
+            const preservedContent = await readFile(preservedTarget, "utf8");
+            if (!worklogContent.includes("type: worklog")) {
+              fail(`worklog target should have type: worklog after til→worklog conversion, got: ${worklogContent.slice(0, 120)}`);
+            } else if (!preservedContent.includes("type: note")) {
+              fail(`preserved target should have type: note injected, got: ${preservedContent.slice(0, 120)}`);
+            } else if (!preservedContent.includes("privacy: internal")) {
+              fail(`preserved target should have privacy: internal injected, got: ${preservedContent.slice(0, 120)}`);
+            } else {
+              log(`/vortex import OK (totalFiles=7 copied=7, classified=${JSON.stringify(c)}, til→worklog converted, frontmatter injected)`);
+            }
+          }
+        }
+      }
+    } finally {
+      await rm(importSrc, { recursive: true, force: true });
+      await rm(importDst, { recursive: true, force: true });
+    }
+
+    // 11) /vortex unknown-xyz — unknown stub.
     const unknown = await runSlash("/vortex unknown-xyz", { registry, context });
     if (!unknown || unknown.status !== "not-implemented" || unknown.subcommand !== "unknown") {
       fail(`/vortex unknown-xyz expected unknown stub, got ${JSON.stringify(unknown)?.slice(0, 80)}`);

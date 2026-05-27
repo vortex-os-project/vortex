@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { parseFrontmatter } from "@vortex-os/core";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import { WorklogStore } from "@vortex-os/worklog";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 
@@ -19,7 +19,7 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
  * advertise their planned name so users can discover them.
  */
 
-const PLANNED_SUBS = ["import", "doctor"] as const;
+const PLANNED_SUBS = ["doctor"] as const;
 type PlannedSub = (typeof PLANNED_SUBS)[number];
 
 export interface VortexInitResult {
@@ -70,9 +70,32 @@ export interface VortexStatusResult {
   readonly nextActions: readonly string[];
 }
 
+export interface VortexImportResult {
+  readonly subcommand: "import";
+  readonly status: "completed" | "dry-run" | "needs-input" | "source-missing";
+  readonly source?: string;
+  readonly totalFiles: number;
+  readonly copied: number;
+  readonly classified: {
+    readonly worklog: number;
+    readonly decisionLog: number;
+    readonly runbooks: number;
+    readonly hubs: number;
+    readonly memory: number;
+    readonly preserved: number;
+  };
+  readonly frontmatterInjected: number;
+  readonly frontmatterPreserved: number;
+  readonly systemDirsCreated: readonly string[];
+  readonly skipped: number;
+  readonly missingInputs?: readonly { name: string; prompt: string }[];
+  readonly nextActions: readonly string[];
+}
+
 export type VortexResult =
   | VortexInitResult
   | VortexStatusResult
+  | VortexImportResult
   | VortexPlannedResult
   | VortexHelpResult;
 
@@ -94,6 +117,7 @@ export const vortexCommand: Command<VortexResult> = {
 
     if (sub === "init") return runInit(input, restAfterSub);
     if (sub === "status") return runStatus(input);
+    if (sub === "import") return runImport(input, restAfterSub);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
       return {
@@ -132,8 +156,8 @@ function runHelp(): VortexHelpResult {
       {
         name: "import",
         description:
-          "Bring an existing folder into data/imported/ for gradual sorting.",
-        state: "planned",
+          "Bring an existing folder into data/ — preserves your folder structure, auto-classifies worklog/decision-log/runbooks/hubs/_memory files, injects missing frontmatter.",
+        state: "active",
       },
       {
         name: "doctor",
@@ -500,4 +524,412 @@ async function countMarkdown(dir: string, recursive: boolean): Promise<number> {
     }
   }
   return total;
+}
+
+type ImportCategory =
+  | "worklog"
+  | "decisionLog"
+  | "runbooks"
+  | "hubs"
+  | "memory"
+  | "preserved";
+
+interface ImportArgs {
+  from?: string;
+  dryRun?: boolean;
+}
+
+interface ImportStats {
+  totalFiles: number;
+  copied: number;
+  classified: Record<ImportCategory, number>;
+  frontmatterInjected: number;
+  frontmatterPreserved: number;
+  skipped: number;
+}
+
+const IMPORT_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".vscode",
+  ".idea",
+  "dist",
+  "build",
+  ".obsidian",
+  ".trash",
+]);
+const IMPORT_SKIP_FILES = new Set([".DS_Store", "Thumbs.db", ".gitkeep"]);
+
+const WORKLOG_FOLDER_NAMES = new Set([
+  "worklog",
+  "til",
+  "daily",
+  "journal",
+  "diary",
+  "daily-notes",
+  "logs",
+  "log",
+  "일지",
+  "날짜별",
+]);
+const DECISION_FOLDER_NAMES = new Set([
+  "decision-log",
+  "decisions",
+  "decision",
+]);
+const RUNBOOK_FOLDER_NAMES = new Set(["runbooks", "runbook", "sop"]);
+const HUB_FOLDER_NAMES = new Set(["hubs", "hub", "_hub"]);
+const MEMORY_FOLDER_NAMES = new Set(["_memory", "memory", "memories"]);
+
+const LEGACY_WORKLOG_TYPES = new Set([
+  "til",
+  "daily",
+  "journal",
+  "diary",
+  "log",
+]);
+
+const FILENAME_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}-/;
+
+function parseImportArgs(tokens: readonly string[]): ImportArgs {
+  const args: ImportArgs = {};
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (t === "--dry-run") {
+      args.dryRun = true;
+      continue;
+    }
+    if (t === "--from" && i + 1 < tokens.length) {
+      args.from = tokens[++i];
+      continue;
+    }
+  }
+  return args;
+}
+
+async function runImport(
+  input: CommandInput,
+  tokens: readonly string[],
+): Promise<VortexImportResult> {
+  const args = parseImportArgs(tokens);
+  const { dataDir } = input.context;
+
+  const emptyClassified: Record<ImportCategory, number> = {
+    worklog: 0,
+    decisionLog: 0,
+    runbooks: 0,
+    hubs: 0,
+    memory: 0,
+    preserved: 0,
+  };
+
+  if (!args.from) {
+    return {
+      subcommand: "import",
+      status: "needs-input",
+      totalFiles: 0,
+      copied: 0,
+      classified: emptyClassified,
+      frontmatterInjected: 0,
+      frontmatterPreserved: 0,
+      systemDirsCreated: [],
+      skipped: 0,
+      missingInputs: [
+        {
+          name: "from",
+          prompt:
+            "Where is the folder you want to import? (absolute path, e.g. C:/Users/me/notes)",
+        },
+      ],
+      nextActions: [
+        "Re-run with the path:",
+        '  /vortex import --from "<absolute path>"',
+        "Optional: append --dry-run to preview without copying.",
+      ],
+    };
+  }
+
+  if (!existsSync(args.from)) {
+    return {
+      subcommand: "import",
+      status: "source-missing",
+      source: args.from,
+      totalFiles: 0,
+      copied: 0,
+      classified: emptyClassified,
+      frontmatterInjected: 0,
+      frontmatterPreserved: 0,
+      systemDirsCreated: [],
+      skipped: 0,
+      nextActions: [
+        `Source folder does not exist: ${args.from}`,
+        "Check the path and re-run.",
+      ],
+    };
+  }
+
+  const systemDirs = [
+    "_memory",
+    "worklog",
+    "decision-log",
+    "runbooks",
+    "hubs",
+    "inbox",
+  ];
+  const systemDirsCreated: string[] = [];
+  if (!args.dryRun) {
+    for (const d of systemDirs) {
+      const p = join(dataDir, d);
+      if (!existsSync(p)) {
+        await mkdir(p, { recursive: true });
+        systemDirsCreated.push(d);
+      }
+    }
+  }
+
+  const stats: ImportStats = {
+    totalFiles: 0,
+    copied: 0,
+    classified: { ...emptyClassified },
+    frontmatterInjected: 0,
+    frontmatterPreserved: 0,
+    skipped: 0,
+  };
+
+  await walkAndImport(args.from, args.from, dataDir, args.dryRun ?? false, stats);
+
+  const nextActions: string[] = [];
+  if (args.dryRun) {
+    nextActions.push(
+      "This was a dry-run — no files were copied. Re-run without --dry-run to apply.",
+    );
+  } else {
+    nextActions.push("Run `/vortex status` to see the new counts.");
+    if (stats.classified.preserved > 0) {
+      nextActions.push(
+        `${stats.classified.preserved} files preserved your original folder structure (under <dataDir>/<same-paths>).`,
+      );
+    }
+    const autoClassified =
+      stats.classified.worklog +
+      stats.classified.decisionLog +
+      stats.classified.runbooks +
+      stats.classified.hubs +
+      stats.classified.memory;
+    if (autoClassified > 0) {
+      nextActions.push(
+        `${autoClassified} files auto-classified into vortex categories (worklog/decision-log/runbooks/hubs/_memory).`,
+      );
+    }
+  }
+
+  return {
+    subcommand: "import",
+    status: args.dryRun ? "dry-run" : "completed",
+    source: args.from,
+    totalFiles: stats.totalFiles,
+    copied: stats.copied,
+    classified: stats.classified,
+    frontmatterInjected: stats.frontmatterInjected,
+    frontmatterPreserved: stats.frontmatterPreserved,
+    systemDirsCreated,
+    skipped: stats.skipped,
+    nextActions,
+  };
+}
+
+async function walkAndImport(
+  rootSource: string,
+  currentDir: string,
+  dataDir: string,
+  dryRun: boolean,
+  stats: ImportStats,
+): Promise<void> {
+  const entries = await readdir(currentDir, { withFileTypes: true });
+  for (const e of entries) {
+    const sourcePath = join(currentDir, e.name);
+    if (e.isDirectory()) {
+      if (IMPORT_SKIP_DIRS.has(e.name.toLowerCase())) continue;
+      await walkAndImport(rootSource, sourcePath, dataDir, dryRun, stats);
+    } else if (e.isFile()) {
+      if (IMPORT_SKIP_FILES.has(e.name)) {
+        stats.skipped++;
+        continue;
+      }
+      if (!e.name.endsWith(".md")) {
+        stats.skipped++;
+        continue;
+      }
+      stats.totalFiles++;
+
+      const raw = await readFile(sourcePath, "utf8");
+      const parsed = parseFrontmatter<Record<string, unknown>>(raw);
+      const hasFrontmatter = Object.keys(parsed.frontmatter).length > 0;
+
+      const category = classifyFile(
+        sourcePath,
+        rootSource,
+        e.name,
+        parsed.frontmatter,
+      );
+      stats.classified[category]++;
+
+      if (hasFrontmatter) {
+        stats.frontmatterPreserved++;
+      } else {
+        stats.frontmatterInjected++;
+      }
+
+      if (!dryRun) {
+        const fileStat = await stat(sourcePath);
+        const enhanced = enhanceFrontmatter(
+          parsed.frontmatter,
+          category,
+          fileStat.birthtime,
+          fileStat.mtime,
+          sourcePath,
+          rootSource,
+        );
+        const targetPath = computeTargetPath(
+          category,
+          sourcePath,
+          rootSource,
+          dataDir,
+          e.name,
+        );
+        await mkdir(dirname(targetPath), { recursive: true });
+        const out = serializeFrontmatter({
+          frontmatter: enhanced,
+          body: parsed.body,
+        });
+        await writeFile(targetPath, out, "utf8");
+        stats.copied++;
+      }
+    }
+  }
+}
+
+function classifyFile(
+  sourcePath: string,
+  rootSource: string,
+  filename: string,
+  frontmatter: Record<string, unknown>,
+): ImportCategory {
+  const type = String(frontmatter.type ?? "").toLowerCase();
+  if (type === "worklog" || LEGACY_WORKLOG_TYPES.has(type)) return "worklog";
+  if (type === "decision") return "decisionLog";
+  if (type === "runbook") return "runbooks";
+  if (type === "hub") return "hubs";
+  if (type === "memory" || type === "user") return "memory";
+
+  if (filename.startsWith("_HUB-")) return "hubs";
+  if (FILENAME_DATE_PATTERN.test(filename)) return "worklog";
+
+  const relPath = sourcePath
+    .substring(rootSource.length)
+    .replace(/^[/\\]/, "");
+  const parts = relPath.split(/[/\\]/).map((p) => p.toLowerCase());
+  for (const part of parts) {
+    if (WORKLOG_FOLDER_NAMES.has(part)) return "worklog";
+    if (DECISION_FOLDER_NAMES.has(part)) return "decisionLog";
+    if (RUNBOOK_FOLDER_NAMES.has(part)) return "runbooks";
+    if (HUB_FOLDER_NAMES.has(part)) return "hubs";
+    if (MEMORY_FOLDER_NAMES.has(part)) return "memory";
+  }
+
+  return "preserved";
+}
+
+function computeTargetPath(
+  category: ImportCategory,
+  sourcePath: string,
+  rootSource: string,
+  dataDir: string,
+  filename: string,
+): string {
+  if (category === "preserved") {
+    const relPath = sourcePath
+      .substring(rootSource.length)
+      .replace(/^[/\\]/, "");
+    return join(dataDir, relPath);
+  }
+  if (category === "worklog") {
+    const match = filename.match(/^(\d{4})-(\d{2})-/);
+    if (match) {
+      return join(dataDir, "worklog", match[1]!, match[2]!, filename);
+    }
+    const d = new Date();
+    const y = String(d.getFullYear());
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    return join(dataDir, "worklog", y, m, filename);
+  }
+  if (category === "decisionLog") return join(dataDir, "decision-log", filename);
+  if (category === "runbooks") return join(dataDir, "runbooks", filename);
+  if (category === "hubs") return join(dataDir, "hubs", filename);
+  if (category === "memory") return join(dataDir, "_memory", filename);
+  return join(dataDir, filename);
+}
+
+function enhanceFrontmatter(
+  frontmatter: Record<string, unknown>,
+  category: ImportCategory,
+  birthtime: Date,
+  mtime: Date,
+  sourcePath: string,
+  rootSource: string,
+): Record<string, unknown> {
+  const enhanced: Record<string, unknown> = { ...frontmatter };
+
+  const existingType = String(enhanced.type ?? "").toLowerCase();
+  if (!existingType) {
+    const typeMap: Record<ImportCategory, string> = {
+      worklog: "worklog",
+      decisionLog: "decision",
+      runbooks: "runbook",
+      hubs: "hub",
+      memory: "memory",
+      preserved: "note",
+    };
+    enhanced.type = typeMap[category];
+  } else if (LEGACY_WORKLOG_TYPES.has(existingType)) {
+    enhanced.type = "worklog";
+  }
+
+  if (Array.isArray(enhanced.tags)) {
+    enhanced.tags = enhanced.tags.map((t) => {
+      const s = String(t).toLowerCase();
+      if (LEGACY_WORKLOG_TYPES.has(s)) return "worklog";
+      return t;
+    });
+  }
+
+  if (!enhanced.created) {
+    enhanced.created = formatYmd(birthtime);
+  }
+  if (!enhanced.updated) {
+    enhanced.updated = formatYmd(mtime);
+  }
+
+  if (!enhanced.privacy) {
+    const relLower = sourcePath
+      .substring(rootSource.length)
+      .toLowerCase();
+    if (
+      relLower.includes("personal-records") ||
+      relLower.includes("personal_records")
+    ) {
+      enhanced.privacy = "personal";
+    } else {
+      enhanced.privacy = "internal";
+    }
+  }
+
+  return enhanced;
+}
+
+function formatYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
