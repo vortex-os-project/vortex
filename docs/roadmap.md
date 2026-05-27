@@ -258,6 +258,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 ### Plugins (Phase 7e+)
 
 - `plugins/session-rituals/` — `/session-start`, `/reindex`, `/decision`, `/log`. Requires the corresponding modules; remove the plugin or its individual commands if not all modules are present.
+  - **Planned enhancement (UX, no phase pin)** — cosmetic boot sequence for `/session-start`: VortEX banner + 8-line ritual checkpoint readout, two-tier delivery (Tier 1 markdown-streamed, Tier 2 terminal-hooked with full color), config flag `vortex.cosmetics.boot: auto | full | minimal | off` (`auto` = full on first N sessions of a fresh instance, minimal afterward). Detailed design in [session-start-cosmetics-design.md](./session-start-cosmetics-design.md). Tier 1 is the next implementation target; Tier 2 hook surface deferred.
 
 ### Planned (Phase 11+)
 
