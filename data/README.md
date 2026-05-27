@@ -19,6 +19,8 @@ A typical day flows from short-lived capture into longer-lived artifacts. Each c
                                                        hub  ◀────────────┘
 ```
 
+> These arrows represent **common promotion patterns, not required flows**. Nothing in the framework forces an entry to move along an arrow — promotion is always the operator's call. Skip the path entirely when a category fits directly (a one-off decision recorded as a decision-log without a worklog entry, a hub built from scratch when a topic is obviously cross-cutting, etc.).
+
 | Category | Question it answers | Module owner |
 |---|---|---|
 | `worklog/` | "What happened today?" — chronological scratchpad, one entry per day. | `@vortex-os/worklog` |

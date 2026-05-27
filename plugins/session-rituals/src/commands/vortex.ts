@@ -32,6 +32,11 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
  * unknown-subcommand branch below for fallback handling.
  */
 
+// Deliberately empty as of Phase 9 (2026-05-28). The shape is preserved as a
+// named extension point: adding a future stub-then-promoted subcommand
+// (e.g. /vortex sync, /vortex export, /vortex link-rewrite) only needs an
+// entry here + the `not-implemented` advertisement branch below. The unknown-
+// subcommand branch handles user typos either way.
 const PLANNED_SUBS = [] as const;
 type PlannedSub = (typeof PLANNED_SUBS)[number];
 
