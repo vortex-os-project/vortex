@@ -259,22 +259,22 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ### Planned (Phase 11+)
 
-**Phase 11 — memory-extended cluster.** Detailed design in `docs/memory-extended-design.md`. Four cooperating assets:
+**Phase 11 — memory-extended cluster.** Detailed design in `docs/memory-extended-design.md`. Ships as a **single add-on package** `@vortex-os/memory-extended` (separate repo, peer-depends on `@vortex-os/base`), exposing five cooperating **namespaces** rather than separate packages:
 
-- `modules/memory-sqlite/` — structured store derived from markdown memories (hard filters, fast lookup, drift detection).
-- `modules/memory-vector/` — dense retrieval index (default backend: `sqlite-vec`; swappable to Qdrant/Chroma/etc. via interface).
-- `modules/session-archive/` — append-only JSONL conversation log with SQLite metadata table.
-- `plugins/recall/` — hybrid search command (`/recall <query>`): SQLite hard-filter → vector similarity → reranker.
-- (optional) `plugins/consolidate/` — post-session fact extraction proposer; operator confirms before write-back.
+- `sqlite` namespace — structured store derived from markdown memories (hard filters, fast lookup, drift detection).
+- `vector` namespace — dense retrieval index (default backend: `sqlite-vec`; swappable to Qdrant/Chroma/etc. via interface).
+- `sessionArchive` namespace — append-only JSONL conversation log with SQLite metadata table.
+- `recall` namespace — hybrid search command (`/recall <query>`): SQLite hard-filter → vector similarity → reranker.
+- (optional) `consolidate` namespace — post-session fact extraction proposer; operator confirms before write-back.
 
-Sub-phase order: 11a (sqlite) → 11b (session-archive) → 11c (vector + recall) → 11d (consolidate, optional).
+Sub-phase order (construction): 11a (sqlite) → 11b (sessionArchive) → 11c (vector + recall) → 11d (consolidate, optional). The npm publish is singular — one `@vortex-os/memory-extended` package at the end of 11c (min) or 11d (full).
 
-**Phase 12 — development-toolkit cluster.**
+**Phase 12 — dev-toolkit cluster.** Like Phase 11, ships as a **single add-on package** `@vortex-os/dev-toolkit` (separate repo, peer-depends on base), exposing namespaces rather than separate packages. Tentative internal breakdown:
 
-- `modules/programming-toolkit/` — lint/format/codegen/test-runner integration.
-- `modules/qa-pipeline/` — quality-assurance orchestration (likely a `plugins/` candidate).
-- `modules/cicd-integration/` — CI/CD provider abstractions (GitHub Actions / GitLab CI / etc.).
-- `modules/auto-merge/` — pull-request auto-merge logic conditioned on CI signals.
+- `programming` namespace — lint/format/codegen/test-runner integration.
+- `qa` namespace — quality-assurance orchestration.
+- `cicd` namespace — CI/CD provider abstractions (GitHub Actions / GitLab CI / etc.).
+- `autoMerge` namespace — pull-request auto-merge logic conditioned on CI signals.
 
 Order between Phase 11 and Phase 12 is intentionally **memory-first**: extending the agent's effective memory unblocks every other workflow, while development-toolkit is additive ergonomics.
 

@@ -13,13 +13,13 @@ VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Co
 - **EX (Executable)** — 단순 문서 저장소를 넘어 실제 실행되는 런타임 / an executable runtime, beyond a static document store.
 - **EX (Extension / Ecosystem)** — 확장되는 모듈형 생태계 / an extensible modular ecosystem.
 
-패키지 라인업은 `@vortex-os/core`, `vortex-hub`, `vortex-memory`로 이어집니다.
-Package lineup: `@vortex-os/core`, `vortex-hub`, `vortex-memory`.
+패키지는 단일 base(`@vortex-os/base`)와 capability add-on(`@vortex-os/memory-extended`, `@vortex-os/dev-toolkit`, `@vortex-os/vision`)으로 구성됩니다.
+Packaging: a single base (`@vortex-os/base`) plus capability add-ons (`@vortex-os/memory-extended`, `@vortex-os/dev-toolkit`, `@vortex-os/vision`).
 
 ## Features
 
 - **Single SoT, multiple agents** — `AGENT.md` 하나가 모든 에이전트의 진입점 역할을 합니다.
-- **Modular** — 각 모듈은 독립적으로 추출되어 별도 저장소로 공유될 수 있습니다.
+- **Modular (capability-cluster)** — 기본 골격은 `@vortex-os/base` 한 패키지로 묶이고, 능력을 더하는 add-on만 별도 패키지·저장소로 분리됩니다.
 - **Human-readable first** — 자동화는 보조 수단이며, 마크다운 직접 편집 자유도를 보존합니다.
 - **Three-tier privacy** — public, internal, personal frontmatter로 공유 자료를 자동 필터링합니다.
 
@@ -40,9 +40,9 @@ vortex/
 
 ## Status
 
-현재 Phase 8 시점입니다 (2026-05-26). 11개 모듈 + 1개 플러그인이 active이며, instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠가 이관되어 운영 가능 상태입니다. Phase 8에서 `/vortex init` 진입 wizard가 추가되어 fresh-cloned instance의 첫 5분 진입장벽을 해소했습니다. 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
+현재 Phase 10a(v2) 완료 시점입니다 (2026-05-27). 기본 골격 13개 workspace를 하나로 묶은 `@vortex-os/base@0.1.0`이 npm에 publish되었고, packaging은 capability-cluster 양식(base + add-on)으로 정착했습니다. instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠가 이관되어 운영 가능 상태입니다. 다음은 Phase 11(`@vortex-os/memory-extended` add-on)입니다. 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
 
-Currently at Phase 8 (2026-05-26): 11 modules + 1 plugin active, 462 markdown notes migrated to the instance side. Phase 8 added `/vortex init` onboarding wizard to flatten the first-5-minute entry curve. See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
+Currently at Phase 10a(v2), complete (2026-05-27): `@vortex-os/base@0.1.0` (13 workspaces bundled into one package) is published to npm, and packaging has settled on the capability-cluster shape (base + add-ons). 462 markdown notes migrated to the instance side. Next is Phase 11 (`@vortex-os/memory-extended` add-on). See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
 
 ## How to use VortEX — pick the shape that fits
 
@@ -70,7 +70,7 @@ git clone https://github.com/<your-handle>/<your-instance>.git
 cd <your-instance>
 
 # 3) framework을 upstream remote로 등록 (변경 추적용)
-git remote add upstream https://github.com/dydan77/vortex.git
+git remote add upstream https://github.com/vortex-os-project/vortex.git
 
 # 4) 의존성 설치 + 빌드
 npm install && npm run build
@@ -91,7 +91,7 @@ npm run build && npm run verify --workspaces
 ### B. 로컬 clone (GitHub 미사용)
 
 ```bash
-git clone https://github.com/dydan77/vortex.git my-vortex
+git clone https://github.com/vortex-os-project/vortex.git my-vortex
 cd my-vortex
 npm install && npm run build
 # Claude Code 안에서: /vortex init
@@ -103,7 +103,7 @@ framework 신기능 받기: `git pull origin main && npm run build`.
 
 ### C. ZIP 다운로드 (git 미사용)
 
-GitHub `https://github.com/dydan77/vortex` 페이지의 **Code → Download ZIP** 또는 release tarball 다운로드. 압축 푼 폴더에서 `npm install && npm run build` 후 사용. framework update는 새 ZIP을 다시 받아 본인 `data/` 폴더만 옮겨 붙이는 양식.
+GitHub `https://github.com/vortex-os-project/vortex` 페이지의 **Code → Download ZIP** 또는 release tarball 다운로드. 압축 푼 폴더에서 `npm install && npm run build` 후 사용. framework update는 새 ZIP을 다시 받아 본인 `data/` 폴더만 옮겨 붙이는 양식.
 
 ### D. USB 휴대
 
@@ -114,7 +114,7 @@ GitHub `https://github.com/dydan77/vortex` 페이지의 **Code → Download ZIP*
 ### E. Claude Code plugin install (Phase 10 이후 정식)
 
 ```
-/plugin marketplace add https://github.com/dydan77/vortex
+/plugin marketplace add https://github.com/vortex-os-project/vortex
 /plugin install @vortex-os/session-rituals
 ```
 
@@ -122,15 +122,15 @@ GitHub `https://github.com/dydan77/vortex` 페이지의 **Code → Download ZIP*
 
 framework update: `/plugin update @vortex-os/session-rituals`.
 
-### npm (Phase 10부터)
+### npm
 
 ```bash
-npm install @vortex-os/<package-name>
+npm install @vortex-os/base
 ```
 
-> 2026-05-25 현재 npm registry에는 `@vortex-os/placeholder@0.0.1` 한 패키지만 publish된 상태입니다 (scope 점유 marker). 각 모듈의 본격 publish는 Phase 10 시점에 안정성이 확보된 모듈부터 순차 진행됩니다.
+> `@vortex-os/base@0.1.0`이 npm에 publish되어 있습니다 (13개 내부 모듈을 하나로 묶은 단일 패키지). 개별 모듈은 따로 publish되지 않고 base에 번들됩니다. 능력을 더하는 add-on(`@vortex-os/memory-extended` 등)은 별도 패키지로 Phase 11부터 순차 publish됩니다.
 >
-> As of 2026-05-25, only `@vortex-os/placeholder@0.0.1` is published (scope marker). Individual modules will be published from Phase 10 onward, stabilized modules first.
+> `@vortex-os/base@0.1.0` is published to npm (a single package bundling the 13 internal modules). Individual modules are not published separately — they ship inside base. Capability add-ons (`@vortex-os/memory-extended`, etc.) publish as separate packages from Phase 11 onward.
 
 ## Quick Start
 
@@ -152,5 +152,5 @@ npm install @vortex-os/<package-name>
 
 ## License
 
-미정입니다. Phase 10에서 각 모듈을 별도 저장소로 분리하는 시점에 모듈별로 결정합니다.
-TBD — per-module decision when modules are split into separate repositories at Phase 10.
+MIT. base와 모든 capability add-on에 일괄 적용됩니다.
+MIT — applied uniformly to base and every capability add-on.

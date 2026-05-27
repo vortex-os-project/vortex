@@ -4,10 +4,10 @@
   "description": "Multi-Agent Personal AI Work OS — modules and plugins for daily knowledge work, session rituals, and personal decision tracking.",
   "version": "0.1.0",
   "owner": {
-    "name": "dydan77",
-    "homepage": "https://github.com/dydan77"
+    "name": "vortex-os-project",
+    "homepage": "https://github.com/vortex-os-project"
   },
-  "homepage": "https://github.com/dydan77/vortex",
+  "homepage": "https://github.com/vortex-os-project/vortex",
   "license": "TBD",
   "plugins": [
     {

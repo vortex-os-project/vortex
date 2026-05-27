@@ -10,16 +10,16 @@ The repository uses two coordinated naming styles depending on scope:
 
 | Context | Style | Example |
 |---|---|---|
-| npm package name | brand prefix | `@vortex-os/core`, `@vortex-os/memory-system` |
+| npm package name | brand prefix | `@vortex-os/base`, `@vortex-os/memory-extended` |
 | Workspace directory | bare concept | `core/`, `modules/memory-system/` |
-| Future split repository (Phase 10) | brand prefix | `dydan77/@vortex-os/memory-system` |
+| Capability add-on repo (Phase 11+) | org + name | `vortex-os-project/memory-extended` |
 
 **Rule** — brand prefix where the namespace is global (npm registry, GitHub), bare concept where the brand is implicit (already inside `vortex/`). This matches the pattern used by Vue, pnpm, and Astro monorepos.
 
-When creating a new module:
+When creating a new module (a workspace bundled into `@vortex-os/base`):
 - Directory: `modules/<concept-name>/` (no `vortex-` prefix).
-- `package.json` `name`: `"vortex-<concept-name>"`.
-- README title: matches the package name, `# vortex-<concept-name>`.
+- `package.json` `name`: `"@vortex-os/<concept-name>"`.
+- README title: matches the package name, `# @vortex-os/<concept-name>`.
 
 ## Stack
 

@@ -53,7 +53,7 @@ Each internal workspace is exposed as a top-level namespace on the package:
 
 Future capability clusters publish as siblings under the `@vortex-os` scope and install alongside the base. The base auto-detects installed add-ons at session-start:
 
-- `@vortex-os/memory-extended` (Phase 11) — sqlite + vector + recall for scale and semantic search. Peer-depends on this base. See [memory-extended-design.md](https://github.com/dydan77/vortex/blob/main/docs/memory-extended-design.md).
+- `@vortex-os/memory-extended` (Phase 11) — sqlite + vector + recall for scale and semantic search. Peer-depends on this base. See [memory-extended-design.md](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md).
 - `@vortex-os/dev-toolkit` (Phase 12) — vibe coding + self-QA + CI/CD assistance.
 - `@vortex-os/vision` (Phase 14, under review) — screen context + visual reasoning.
 
@@ -68,9 +68,9 @@ Each add-on installs alongside the base and extends what the agent can do withou
 
 ## Related
 
-- [VortEX framework repository](https://github.com/dydan77/vortex) — source, design docs, integration template for instances
-- [Phase 10 split plan v2](https://github.com/dydan77/vortex/blob/main/docs/phase-10-split-plan.md) — capability-cluster packaging design
-- [Memory-extended design](https://github.com/dydan77/vortex/blob/main/docs/memory-extended-design.md) — Phase 11 (memory-extended add-on) reference
+- [VortEX framework repository](https://github.com/vortex-os-project/vortex) — source, design docs, integration template for instances
+- [Phase 10 split plan v2](https://github.com/vortex-os-project/vortex/blob/main/docs/phase-10-split-plan.md) — capability-cluster packaging design
+- [Memory-extended design](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md) — Phase 11 (memory-extended add-on) reference
 
 ## License
 
