@@ -20,7 +20,7 @@ export interface NewDecisionResult {
  */
 export const decisionCommand: Command<NewDecisionResult> = {
   name: "decision",
-  description: "Create a new Decision Log entry from the template.",
+  description: "Create a new Decision Log entry from the canonical template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite an existing file.",
   args: [
     { name: "slug", description: "Kebab-style identifier used in the filename.", required: true },
     { name: "title", description: "One-line decision title (rest of the input).", required: true },

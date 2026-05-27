@@ -23,7 +23,7 @@ It does not decide where the directories live (shared vs. local), and it does no
 
 ## Concepts
 
-- **Memory** — a markdown file with frontmatter declaring `name`, `description`, and `metadata.type`.
+- **Memory** — a markdown file with frontmatter declaring top-level `name`, `description`, and `type`.
 - **MemoryStore** — a directory of memory files, addressed by `id` (filename without `.md`).
 - **Memory index** — a generated `MEMORY.md` listing all memories with their descriptions.
 - **Sync diff** — the difference between two stores: present only in A, present only in B, or present in both with different content.
@@ -34,8 +34,7 @@ It does not decide where the directories live (shared vs. local), and it does no
 ---
 name: user-profile
 description: Working context and preferences for the user.
-metadata:
-  type: user
+type: user
 ---
 
 (memory body here — free-form markdown)
@@ -61,7 +60,7 @@ await store.write({
   frontmatter: {
     name: "user-profile",
     description: "Working context and preferences.",
-    metadata: { type: "user" },
+    type: "user",
   },
   body: "User prefers concise, formal responses.",
 });

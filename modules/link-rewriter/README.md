@@ -9,7 +9,7 @@ Wiki links in a personal knowledge base often point to pages the operator wrote 
 1. **Measure**: how many links are broken, which targets are missed most often, are any names ambiguous (multiple files share a name).
 2. **Repair**: only after measurement can rewriting be safe — automatic rewriting without a redirection map could rename a link to the wrong target.
 
-This module gives you stage 1. Stage 2 will arrive as a separate `rewrite` API once the measurement informs a redirection policy.
+This module gives you stage 1 (`checkDirectory`, `extractWikiLinks`, `buildFileIndex`, `resolveLink`) **and** stage 2 (`rewriteDirectory`, `rewriteBody`) — see the rewrite API below. Stage 1 categorizes outcomes as `unique` / `not-found` / `ambiguous` (resolveLink return shape); the doc below sometimes uses the older labels `resolved` / `broken` / `ambiguous` for the same buckets — they refer to the same kinds.
 
 ## Resolution semantics
 
@@ -55,8 +55,7 @@ resolveLink("Missing", idx); // { kind: "not-found" }
 
 ## What this module does not do (yet)
 
-- It does not rewrite anything on disk. There is no `rewrite` API.
-- It does not infer redirection targets. A future stage will accept a `Map<oldName, newPath>` so the operator's redirection map drives changes.
+- It does not infer redirection targets. `rewriteDirectory` accepts an explicit `Map<oldName, newPath>` (the operator's redirection map drives changes); automated inference (e.g. "obvious renames") is intentionally not in scope here.
 - It does not parse anchors against actual file headings. `[[Foo#Bar]]` resolves to `Foo` regardless of whether `Bar` exists in `Foo.md`.
 - It does not strip code fences before extracting. Wiki links inside code blocks would be reported — pre-filter the body if that matters.
 

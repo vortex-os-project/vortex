@@ -18,7 +18,7 @@ Read only what the current task needs. Do not preload everything.
 
 | When you need to... | Read |
 |---|---|
-| **First session in a fresh instance** | If `data/_memory/user_profile.md` is missing, this is a fresh-cloned instance. Recommend the user run `/vortex init` first — it creates a user profile memory, today's first worklog, and a first topic hub in one command. See `plugins/session-rituals/README.md` for the call shape. |
+| **First session in a fresh instance** | If `data/_memory/user_profile.md` is missing, this is a fresh-cloned instance. Recommend the user run `/vortex init` first — it creates a user profile memory and today's first worklog. Hubs are **not** seeded; they grow organically once 3+ categories accumulate on the same topic (per `data/README.md` definition of `_HUB-<topic>.md`). `init` also scans `$HOME` for common note-folder locations and surfaces a `/vortex import` hint if any are found. See `plugins/session-rituals/README.md` for the call shape. |
 | Find your way around the repo | This file, "Layout" section below |
 | Know which agent reads what | This file, "Agent Routing" section below |
 | See current phase and what's next | `docs/roadmap.md` |

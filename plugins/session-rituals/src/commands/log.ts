@@ -20,7 +20,7 @@ export interface WorklogAppendResult {
  */
 export const logCommand: Command<WorklogAppendResult> = {
   name: "log",
-  description: "Append a section to today's worklog entry.",
+  description: "Append a `## <section-title>` section to today's worklog entry. Throws if today's worklog does not exist (run `/vortex init` once to bootstrap).",
   args: [
     {
       name: "section",

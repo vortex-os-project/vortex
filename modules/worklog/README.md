@@ -54,6 +54,14 @@ const everything = await store.list();
 
 // Path resolution for a new entry
 const path = store.pathFor("2026-05-25", "phase-7b-worklog-module");
+
+// Append a section to an existing entry — used by /log in plugins/session-rituals.
+// Reads the file, appends "\n\n## <sectionTitle>\n\n<bodyLines>\n", writes back.
+// Throws if the entry does not exist.
+import { appendSection } from "@vortex-os/worklog";
+if (latest) {
+  await appendSection(latest, "Afternoon work", "Wrapped up the refactor.");
+}
 ```
 
 ## API summary
@@ -65,6 +73,7 @@ const path = store.pathFor("2026-05-25", "phase-7b-worklog-module");
 | `store.get(date)` | Return the entry for `date` (`YYYY-MM-DD`), or `undefined` |
 | `store.list()` | Return every entry, sorted by date ascending |
 | `store.listByMonth(year, month)` | Return entries in one calendar month |
+| `appendSection(entry, sectionTitle, body)` | Standalone helper — append `## <sectionTitle>` + body to an entry file. Used by `/log` in `plugins/session-rituals`. |
 | `store.pathFor(date, keyword)` | Resolve the absolute file path for a (date, keyword) pair, creating no files |
 
 Each `WorklogEntry` exposes `date`, `keyword`, `path`, `frontmatter`, and `body`.

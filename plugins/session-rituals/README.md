@@ -58,6 +58,29 @@ To register only a subset, import the individual command exports and add them to
 - **No filesystem assumptions beyond `ModuleContext.dataDir`.** Hosts pass in the context; commands derive paths from it. No env-var reads, no `process.cwd()` calls inside handlers.
 - **Refuses to overwrite.** `/decision` errors rather than clobbering an existing entry. Reindexing writes only when content differs.
 
+## Error handling
+
+Commands throw a plain `Error` (or return a structured `status: "needs-input"` etc. — see `/vortex` subcommands) on the conditions below. Hosts should catch and surface the message to the user.
+
+### `/log <section-title>`
+
+- **No section title** — `\`/log\` requires a section title.` Pass any non-empty token after `/log`.
+- **No worklog for today** — `No worklog entry exists for <date>. Create one first; this command only appends sections.` Use `/vortex init` once (creates today's bootstrap worklog) or create a worklog file at `data/worklog/YYYY/MM/YYYY-MM-DD-<keyword>.md` manually.
+
+### `/decision <slug> <title>`
+
+- **No slug** — `\`/decision\` requires a slug argument.` Pass a kebab-case identifier (e.g. `memory-store-shape`).
+- **No title** — `\`/decision\` requires a title after the slug.` Title can be multi-word; everything after the slug becomes the title.
+- **Slug collision** — `Refusing to overwrite existing entry: <path>.` Pick a different slug or remove the existing file first.
+
+### `/reindex [dir]`
+
+- **Unknown target** — `Unknown reindex target: <name>. Configured targets: <list>.` Pass one of the configured target directory names, or omit the argument to regenerate all.
+
+### `/vortex <sub>`
+
+Returns structured `{ subcommand, status, ... }` shapes instead of throwing. See subcommand-specific descriptions above and the `VortexResult` union in `vortex.ts` for full type definitions. The unknown-subcommand path returns `{ status: "not-implemented", subcommand: "unknown", message }` rather than throwing, so the host can suggest `/vortex help`.
+
 ## Verification
 
 ```

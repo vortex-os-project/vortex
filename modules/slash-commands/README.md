@@ -67,6 +67,14 @@ This keeps every command's implementation owned by the module it belongs to.
 - It does not handle interactive prompting. Argument parsing is positional and minimal; rich UX belongs to the host.
 - It does not auto-sync with `.claude-plugin/` manifests. That bridge will be added later.
 
+## Error handling
+
+`runSlash` throws on two conditions; the host is expected to catch and surface the message:
+
+- **Unknown command** — `CommandNotFoundError` (subclass of `Error`) with `message: "Unknown command: <name>"` and `commandName: "<name>"` exposed for diagnostics. The host can suggest the closest registered name or invoke a `help` command.
+- **Empty input** — `Error("Empty command input")` when the input string is whitespace-only. The host should not dispatch an empty prompt.
+
+Command handlers themselves may throw — those errors propagate from `runSlash` unchanged. Inspect each command's README for its own throw contract.
 
 ## Install
 

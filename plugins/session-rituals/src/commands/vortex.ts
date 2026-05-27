@@ -923,7 +923,7 @@ function classifyFile(
 ): ImportCategory {
   const type = String(frontmatter.type ?? "").toLowerCase();
   if (type === "worklog" || LEGACY_WORKLOG_TYPES.has(type)) return "worklog";
-  if (type === "decision") return "decisionLog";
+  if (type === "decision-log" || type === "decision") return "decisionLog";
   if (type === "runbook") return "runbooks";
   if (type === "hub") return "hubs";
   if (type === "memory" || type === "user") return "memory";
@@ -990,7 +990,7 @@ function enhanceFrontmatter(
   if (!existingType) {
     const typeMap: Record<ImportCategory, string> = {
       worklog: "worklog",
-      decisionLog: "decision",
+      decisionLog: "decision-log",
       runbooks: "runbook",
       hubs: "hub",
       memory: "memory",

@@ -1,5 +1,5 @@
 ---
-type: decision
+type: decision-log
 status: active
 privacy: internal
 created: 2026-05-26
@@ -20,7 +20,7 @@ VortEX 컨벤션 위치: data/decision-log/YYYY-MM-DD-<slug>.md
   · `renderTemplate({date, slug, title, area?, tags?})`이 본 양식을 생성
 
 Frontmatter:
-  · type: decision  (required)
+  · type: decision-log  (required — must match the module schema; the module's verify rejects other values)
   · area: which subsystem the decision affects
   · status: active | superseded | reverted
   · related: links to prior or successor decisions
