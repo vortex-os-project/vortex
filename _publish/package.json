@@ -1,0 +1,61 @@
+{
+  "name": "@vortex-os/base",
+  "version": "0.1.0",
+  "description": "Base entry point for VortEX — a Multi-Agent Personal AI Work OS framework",
+  "license": "MIT",
+  "author": "dydan77 <1425544+dydan77@users.noreply.github.com>",
+  "homepage": "https://github.com/dydan77/vortex#readme",
+  "bugs": {
+    "url": "https://github.com/dydan77/vortex/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dydan77/vortex.git",
+    "directory": "_publish"
+  },
+  "keywords": [
+    "vortex",
+    "vortex-os",
+    "framework",
+    "agent",
+    "ai-os",
+    "multi-agent",
+    "personal-knowledge-base",
+    "claude-code",
+    "codex",
+    "gemini",
+    "cursor"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup --config tsup.config.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

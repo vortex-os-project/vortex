@@ -19,6 +19,16 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
+**Phase 10a (v2) 0.1.0 — `@vortex-os/base@0.1.0` full aggregation released.** 2026-05-27.
+
+- [x] Bundled all 13 framework workspaces (`core`, `slash-commands`, `memory-system`, `data-lint`, `ai-coding-pitfalls`, `tool-rules`, `report-generator`, `til`, `decision-log`, `index-generator`, `runbooks`, `link-rewriter`, `session-rituals`) into a single npm-publishable package via `tsup` (ESM-only, single bundle, single `.d.ts`).
+- [x] Bundle metrics: 123.2 kB tarball / 479.2 kB unpacked / 6 files / public access / MIT.
+- [x] tsup R1 sandbox cycle (in `_publish/` — formerly `_publish-test/`) resolved three config issues — CLI `--no-external` not supported (config file required), `moduleResolution: Bundler` not compatible with DTS-resolve (`NodeNext` required), `module` + `moduleResolution` strict-pair required by TS5110.
+- [x] `_publish/` folder lives under the framework monorepo root (workspaces glob does not match `_`-prefixed dirs, so it stays out of the workspace tree). `package.json` `repository.directory` points back at it.
+- [x] GitHub `vortex-os-project/base` repo deleted — the base now lives inside the framework repo. Single source of truth for both framework and base.
+- [x] `@vortex-os/base@0.0.1` placeholder superseded — version bumped to 0.1.0 with full aggregation surface. The 0.0.1 release stays on the registry as historical reference.
+- [x] Publish executed end-to-end by the assistant per the F2 policy (GitHub push and `npm publish` both delegated to the assistant; operator confirms the artifact afterward).
+
 **Phase 10a (v2) — `@vortex-os/base@0.0.1` initial release.** 2026-05-27.
 
 - [x] First publish under the v2 (capability-cluster) packaging. `vortex-os-project/base` GitHub repo + `@vortex-os/base@0.0.1` on the npm registry (public, MIT). 8 files / 3.2 kB tarball.
@@ -218,8 +228,8 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | 10a (v1 trial) | `@vortex-os/core` extracted + published — learnings captured, shape reverted | done | ✅ (unwound) |
 | **10 design v2** | Split plan v2 (capability-cluster: base + add-ons) authored + `vault-lint` → `data-lint` rename | done | ✅ |
 | **10 unwind** | Operator-driven `npm unpublish` of v1 trial + framework `core/` workspace restoration | done | ✅ |
-| **10a (v2) — 0.0.1** | `@vortex-os/base@0.0.1` initial release (metadata only — `vortex-os-project/base` + npm registry) | done | ✅ |
-| 10a (v2) — 0.1.0 | `@vortex-os/base@0.1.0` full aggregation (modules + add-on discovery) | next | — |
+| **10a (v2) — 0.0.1** | `@vortex-os/base@0.0.1` initial release (metadata only — `vortex-os-project/base` + npm registry) | done | ✅ (superseded) |
+| **10a (v2) — 0.1.0** | `@vortex-os/base@0.1.0` full aggregation — tsup bundle of all 13 workspaces, 123.2 kB tarball, MIT, public | done | ✅ |
 | 10b (v2) | `@vortex-os/memory-extended` add-on publish (= Phase 11 production) | planned | — |
 | 10c (v2) | `@vortex-os/dev-toolkit` add-on publish (= Phase 12 production) | planned | — |
 | 10d (v2) | `@vortex-os/vision` add-on publish (= Phase 14 production) | planned | — |
