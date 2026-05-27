@@ -17,7 +17,7 @@ import {
   core,
   slashCommands,
   memorySystem,
-  til,
+  worklog,
   decisionLog,
   sessionRituals,
 } from "@vortex-os/base";
@@ -42,12 +42,12 @@ Each internal workspace is exposed as a top-level namespace on the package:
 | `aiCodingPitfalls` | `@vortex-os/ai-coding-pitfalls` | Typed catalog of AI coding pitfall patterns |
 | `toolRules` | `@vortex-os/tool-rules` | Typed catalog of tool usage rules |
 | `reportGenerator` | `@vortex-os/report-generator` | HTML reports with privacy-marker section filtering |
-| `til` | `@vortex-os/til` | Daily work-log store with year/month layout |
+| `worklog` | `@vortex-os/worklog` | Daily work-log store with year/month layout |
 | `decisionLog` | `@vortex-os/decision-log` | Decision-log store with template-driven entry creation |
 | `indexGenerator` | `@vortex-os/index-generator` | `_INDEX.md` rendering (flat + nested modes) |
 | `runbooks` | `@vortex-os/runbooks` | Runbook store with `last_tested`-based stale detection |
 | `linkRewriter` | `@vortex-os/link-rewriter` | Wiki-link extract / resolve / check / rewrite |
-| `sessionRituals` | `@vortex-os/session-rituals` | Daily session-loop slash commands: `/session-start`, `/reindex`, `/decision`, `/til`, `/vortex` |
+| `sessionRituals` | `@vortex-os/session-rituals` | Daily session-loop slash commands: `/session-start`, `/reindex`, `/decision`, `/log`, `/vortex` |
 
 ## Capability add-ons (Phase 11+)
 

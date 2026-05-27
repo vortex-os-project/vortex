@@ -1,6 +1,6 @@
-# @vortex-os/til
+# @vortex-os/worklog
 
-Daily work-log (TIL — "Today I Learned/Logged") store.
+Daily work-log store.
 
 This module manages a directory of daily markdown logs organized by year and month, with helpers for session continuity (loading the most recent entry, appending follow-up sections to today's entry, recording cross-day continuations).
 
@@ -19,7 +19,7 @@ One entry per day is the default. Same-day additional topics go into a `## 🔄 
 
 ```markdown
 ---
-type: til
+type: worklog
 status: active
 privacy: internal
 created: 2026-05-25
@@ -30,14 +30,14 @@ related:
 ---
 ```
 
-`type: til` is required. The other fields are conventional.
+`type: worklog` is required. The other fields are conventional.
 
 ## Usage
 
 ```ts
-import { TilStore } from "@vortex-os/til";
+import { WorklogStore } from "@vortex-os/worklog";
 
-const store = new TilStore("/path/to/til");
+const store = new WorklogStore("/path/to/worklog");
 
 // Most recent entry — used at session start to restore context
 const latest = await store.getLatest();
@@ -53,21 +53,21 @@ const allInMay = await store.listByMonth(2026, 5);
 const everything = await store.list();
 
 // Path resolution for a new entry
-const path = store.pathFor("2026-05-25", "phase-7b-til-module");
+const path = store.pathFor("2026-05-25", "phase-7b-worklog-module");
 ```
 
 ## API summary
 
 | Member | Purpose |
 |---|---|
-| `new TilStore(rootDir)` | Construct a store rooted at a directory holding `YYYY/MM/` subtrees |
+| `new WorklogStore(rootDir)` | Construct a store rooted at a directory holding `YYYY/MM/` subtrees |
 | `store.getLatest()` | Return the most recent entry by date+keyword, or `undefined` if none |
 | `store.get(date)` | Return the entry for `date` (`YYYY-MM-DD`), or `undefined` |
 | `store.list()` | Return every entry, sorted by date ascending |
 | `store.listByMonth(year, month)` | Return entries in one calendar month |
 | `store.pathFor(date, keyword)` | Resolve the absolute file path for a (date, keyword) pair, creating no files |
 
-Each `TilEntry` exposes `date`, `keyword`, `path`, `frontmatter`, and `body`.
+Each `WorklogEntry` exposes `date`, `keyword`, `path`, `frontmatter`, and `body`.
 
 ## What this module does not do
 

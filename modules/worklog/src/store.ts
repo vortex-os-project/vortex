@@ -1,25 +1,25 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { parseFrontmatter } from "@vortex-os/core";
-import type { TilEntry, TilFrontmatter } from "./types.js";
+import type { WorklogEntry, WorklogFrontmatter } from "./types.js";
 
 const FILENAME_PATTERN = /^(\d{4}-\d{2}-\d{2})-(.+)\.md$/;
 const MONTH_PATTERN = /^\d{2}$/;
 const YEAR_PATTERN = /^\d{4}$/;
 
 /**
- * Directory-backed TIL store. Expected layout: `<rootDir>/YYYY/MM/YYYY-MM-DD-keyword.md`.
+ * Directory-backed worklog store. Expected layout: `<rootDir>/YYYY/MM/YYYY-MM-DD-keyword.md`.
  *
  * The store treats missing subdirectories as empty, never as errors —
  * a brand-new month with no entries returns an empty list, not a throw.
  */
-export class TilStore {
+export class WorklogStore {
   constructor(readonly rootDir: string) {}
 
   /** All entries across all years and months, sorted by date ascending. */
-  async list(): Promise<readonly TilEntry[]> {
+  async list(): Promise<readonly WorklogEntry[]> {
     const years = await this.listSubdirs(this.rootDir, YEAR_PATTERN);
-    const entries: TilEntry[] = [];
+    const entries: WorklogEntry[] = [];
     for (const year of years) {
       const yearDir = join(this.rootDir, year);
       const months = await this.listSubdirs(yearDir, MONTH_PATTERN);
@@ -33,7 +33,7 @@ export class TilStore {
   }
 
   /** Entries within one calendar month. */
-  async listByMonth(year: number, month: number): Promise<readonly TilEntry[]> {
+  async listByMonth(year: number, month: number): Promise<readonly WorklogEntry[]> {
     const monthDir = join(
       this.rootDir,
       String(year).padStart(4, "0"),
@@ -50,7 +50,7 @@ export class TilStore {
    * for that date with different keywords, the lexicographically-first one
    * is returned. Use `list()` when all are needed.
    */
-  async get(date: string): Promise<TilEntry | undefined> {
+  async get(date: string): Promise<WorklogEntry | undefined> {
     const [year, month] = date.split("-");
     if (!year || !month) return undefined;
     const monthDir = join(this.rootDir, year, month);
@@ -61,7 +61,7 @@ export class TilStore {
   }
 
   /** Most recent entry by date (descending), then keyword (descending). */
-  async getLatest(): Promise<TilEntry | undefined> {
+  async getLatest(): Promise<WorklogEntry | undefined> {
     const all = await this.list();
     if (all.length === 0) return undefined;
     return all[all.length - 1];
@@ -89,7 +89,7 @@ export class TilStore {
     }
   }
 
-  private async entriesIn(monthDir: string): Promise<TilEntry[]> {
+  private async entriesIn(monthDir: string): Promise<WorklogEntry[]> {
     let names: string[];
     try {
       names = await readdir(monthDir);
@@ -97,7 +97,7 @@ export class TilStore {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw e;
     }
-    const out: TilEntry[] = [];
+    const out: WorklogEntry[] = [];
     for (const name of names) {
       const match = name.match(FILENAME_PATTERN);
       if (!match) continue;
@@ -109,7 +109,7 @@ export class TilStore {
         continue;
       }
       const raw = await readFile(path, "utf8");
-      const { frontmatter, body } = parseFrontmatter<TilFrontmatter>(raw);
+      const { frontmatter, body } = parseFrontmatter<WorklogFrontmatter>(raw);
       const date = match[1] ?? "";
       const keyword = match[2] ?? "";
       out.push({ date, keyword, path, frontmatter, body });

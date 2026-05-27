@@ -34,10 +34,10 @@ const body = renderIndex({
 // caller writes `body` to `<dir>/_INDEX.md`
 ```
 
-For trees with year/month subdirectories (TIL), pass `recursive: true`:
+For trees with year/month subdirectories (worklog), pass `recursive: true`:
 
 ```ts
-const all = await scanDirectory("/path/to/til", { recursive: true });
+const all = await scanDirectory("/path/to/worklog", { recursive: true });
 // entries' relPath includes the subdirs, e.g. "2026/05/2026-05-25-vortex.md"
 ```
 
@@ -72,7 +72,7 @@ When `entries` is empty the table is replaced with `(비어 있음)` so the inde
 npm run verify --workspace=@vortex-os/index-generator
 ```
 
-Scans `data/_memory`, `data/til`, `data/decision-log` (whichever exist), renders sample indexes in memory, asserts the output contains the expected frontmatter and entry count. Safe on an empty repo — exits cleanly when no data dirs exist.
+Scans `data/_memory`, `data/worklog`, `data/decision-log` (whichever exist), renders sample indexes in memory, asserts the output contains the expected frontmatter and entry count. Safe on an empty repo — exits cleanly when no data dirs exist.
 
 
 ## Install

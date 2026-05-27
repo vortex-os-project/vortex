@@ -16,7 +16,7 @@ export interface SessionStartReport {
   readonly missing: readonly string[];
 }
 
-const COUNTED_DIRS: readonly string[] = ["_memory", "til", "decision-log"];
+const COUNTED_DIRS: readonly string[] = ["_memory", "worklog", "decision-log"];
 
 /**
  * `/session-start` — Emit a small report that anchors a new session.
@@ -41,7 +41,7 @@ export const sessionStartCommand: Command<SessionStartReport> = {
         counts[name] = 0;
         continue;
       }
-      counts[name] = await countMarkdown(dir, name === "til");
+      counts[name] = await countMarkdown(dir, name === "worklog");
     }
 
     return {

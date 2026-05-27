@@ -57,7 +57,7 @@ For the underlying rules behind these requirements, see `architecture.md`.
 
 Each module owns the scripts that operate on its data, under `modules/<name>/scripts/`. A `verify.mjs` per module is the conventional validator; it is exposed via the module's `package.json` as `npm run verify` and aggregated at the root via `npm run verify` (which delegates to `npm run verify --workspaces --if-present`).
 
-This module-owned pattern keeps scripts traveling with their module when modules graduate into their own repositories at Phase 10. See `modules/memory-system/scripts/verify.mjs` and `modules/til/scripts/verify.mjs` for reference implementations.
+This module-owned pattern keeps scripts traveling with their module when modules graduate into their own repositories at Phase 10. See `modules/memory-system/scripts/verify.mjs` and `modules/worklog/scripts/verify.mjs` for reference implementations.
 
 Repository-root `scripts/` is reserved for **cross-cutting** scripts that span multiple modules or operate on the repo as a whole (releases, audits, one-shot imports). See `scripts/README.md` for that convention.
 

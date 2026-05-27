@@ -28,7 +28,7 @@ log("temp repo root:", tmp);
 
 try {
   // Seed a minimal data tree: 2 memory files (one is MEMORY.md, ignored),
-  // 1 TIL for today, 1 decision-log entry.
+  // 1 worklog for today, 1 decision-log entry.
   const dataDir = join(tmp, "data");
   const today = todayIso();
   const [year, month] = today.split("-");
@@ -45,12 +45,12 @@ try {
     "utf8",
   );
 
-  await mkdir(join(dataDir, "til", year, month), { recursive: true });
+  await mkdir(join(dataDir, "worklog", year, month), { recursive: true });
   await writeFile(
-    join(dataDir, "til", year, month, `${today}-verify-test.md`),
-    "---\ntype: til\ncreated: " +
+    join(dataDir, "worklog", year, month, `${today}-verify-test.md`),
+    "---\ntype: worklog\ncreated: " +
       today +
-      "\n---\n\n# Today's TIL\n\nbody\n",
+      "\n---\n\n# Today's worklog\n\nbody\n",
     "utf8",
   );
 
@@ -79,7 +79,7 @@ try {
   const context = makeContext(tmp);
 
   // Assert all 5 commands are registered.
-  const expected = ["session-start", "reindex", "decision", "til", "vortex"];
+  const expected = ["session-start", "reindex", "decision", "log", "vortex"];
   for (const name of expected) {
     if (!registry.has(name)) fail(`command "${name}" not registered`);
   }
@@ -91,10 +91,10 @@ try {
     fail("session-start did not return a report object");
   } else {
     log(
-      `session-start counts: _memory=${startReport.counts._memory} til=${startReport.counts.til} decision-log=${startReport.counts["decision-log"]}`,
+      `session-start counts: _memory=${startReport.counts._memory} worklog=${startReport.counts.worklog} decision-log=${startReport.counts["decision-log"]}`,
     );
     if (startReport.counts._memory !== 1) fail(`_memory count expected 1, got ${startReport.counts._memory}`);
-    if (startReport.counts.til !== 1) fail(`til count expected 1, got ${startReport.counts.til}`);
+    if (startReport.counts.worklog !== 1) fail(`worklog count expected 1, got ${startReport.counts.worklog}`);
     if (startReport.counts["decision-log"] !== 1) {
       fail(`decision-log count expected 1, got ${startReport.counts["decision-log"]}`);
     }
@@ -105,7 +105,7 @@ try {
   if (!Array.isArray(reindexResults) || reindexResults.length !== 10) {
     fail(`reindex expected 10 results, got ${reindexResults?.length}`);
   } else {
-    const seeded = new Set(["_memory", "til", "decision-log", "runbooks", "hubs"]);
+    const seeded = new Set(["_memory", "worklog", "decision-log", "runbooks", "hubs"]);
     for (const r of reindexResults) {
       log(`reindex ${r.dir}: ${r.status} (${r.entries} entries, ${r.bytes} bytes)`);
       const expected = seeded.has(r.dir) ? "written" : "missing";
@@ -151,16 +151,16 @@ try {
     }
   }
 
-  // /til — append a section to today's entry.
-  const tilResult = await runSlash("/til Appended by verify", { registry, context });
-  if (!tilResult || !tilResult.path) {
-    fail("til did not return a path");
+  // /log — append a section to today's entry.
+  const logResult = await runSlash("/log Appended by verify", { registry, context });
+  if (!logResult || !logResult.path) {
+    fail("log did not return a path");
   } else {
-    const updated = await readFile(tilResult.path, "utf8");
+    const updated = await readFile(logResult.path, "utf8");
     if (!updated.includes("## Appended by verify")) {
-      fail("til file missing appended section header");
+      fail("worklog file missing appended section header");
     } else {
-      log(`til appended section to ${tilResult.date}-${tilResult.keyword}`);
+      log(`log appended section to ${logResult.date}-${logResult.keyword}`);
     }
   }
 
@@ -233,9 +233,9 @@ async function verifyVortex(log, fail) {
       if (!profile.includes("Alex") || !profile.includes("engineer")) {
         fail(`user_profile.md missing name/role: ${profile.slice(0, 80)}`);
       }
-      const til = await readFile(full.created[1], "utf8");
-      if (!til.includes("초기 셋업 검증")) {
-        fail(`first TIL missing task seed`);
+      const worklog = await readFile(full.created[1], "utf8");
+      if (!worklog.includes("초기 셋업 검증")) {
+        fail(`first worklog missing task seed`);
       }
       const hub = await readFile(full.created[2], "utf8");
       if (!hub.includes("engineer Hub")) {

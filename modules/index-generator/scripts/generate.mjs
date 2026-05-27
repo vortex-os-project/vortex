@@ -1,5 +1,5 @@
 // Generate _INDEX.md files for the canonical data directories
-// (memory, til, decision-log) by writing them to disk.
+// (memory, worklog, decision-log) by writing them to disk.
 //
 // This is the side-effectful counterpart to verify.mjs. The generator
 // module itself is read-only by design; this script is a thin caller that
@@ -38,8 +38,8 @@ const targets = [
     skipFilenames: ["MEMORY.md"],
   },
   {
-    dir: "til",
-    title: "TIL",
+    dir: "worklog",
+    title: "Worklog",
     description: "날짜별 작업 기록. `YYYY/MM/YYYY-MM-DD-keyword.md` 구조.",
     privacy: "internal",
     recursive: true,

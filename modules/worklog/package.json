@@ -1,7 +1,7 @@
 {
-  "name": "@vortex-os/til",
+  "name": "@vortex-os/worklog",
   "version": "0.1.0",
-  "description": "Daily work-log (TIL) store with year/month directory layout and session-bridge helpers.",
+  "description": "Daily work-log store with year/month directory layout and session-bridge helpers.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

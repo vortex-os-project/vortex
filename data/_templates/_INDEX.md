@@ -14,7 +14,7 @@ tags: [index, templates]
 
 | Skeleton | For | Module |
 |---|---|---|
-| [[til]] | Daily work log | `@vortex-os/til` |
+| [[worklog]] | Daily work log | `@vortex-os/worklog` |
 | [[decision]] | Per-decision record | `@vortex-os/decision-log` |
 | [[memory]] | Curated persistent memory | `@vortex-os/memory-system` |
 | [[runbook]] | Incident-response or maintenance procedure | `@vortex-os/runbooks` |

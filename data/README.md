@@ -10,7 +10,7 @@ A typical day flows from short-lived capture into longer-lived artifacts. Each c
 
 ```
             (today's work)              (one-time choice)         (durable rule)
-                TIL    ─ promotes →    decision-log    ─ promotes →    memory
+              worklog  ─ promotes →    decision-log    ─ promotes →    memory
                  │                                                       │
                  │   (repeatable procedure)                              │
                  └─── promotes →     runbook                             │
@@ -21,7 +21,7 @@ A typical day flows from short-lived capture into longer-lived artifacts. Each c
 
 | Category | Question it answers | Module owner |
 |---|---|---|
-| `til/` | "What happened today?" — chronological scratchpad, one entry per day. | `@vortex-os/til` |
+| `worklog/` | "What happened today?" — chronological scratchpad, one entry per day. | `@vortex-os/worklog` |
 | `decision-log/` | "Why did we choose X over Y?" — per-decision record with context + alternatives. | `@vortex-os/decision-log` |
 | `_memory/` | "What rule or fact must survive every session?" — curated facts the agent reloads on session start. | `@vortex-os/memory-system` |
 | `runbooks/` | "What is the procedure when X breaks?" — repeatable incident-response or maintenance steps with `last_tested` aging. | `@vortex-os/runbooks` |
@@ -38,8 +38,8 @@ Other directories an instance might add (`projects/`, `reference/`, `reports/`, 
 
 The arrows in the diagram above are the typical promotion path:
 
-- **TIL → decision-log** — when a TIL entry contains a non-trivial choice that you will want to cite later, extract the choice as a decision-log entry. The TIL still records the day; the decision-log records *why* the decision was made.
-- **TIL → runbook** — when a TIL entry contains a procedure you ran (incident response, periodic maintenance) and you suspect you'll run it again, lift the steps into a runbook. Set `last_tested` to today.
+- **worklog → decision-log** — when a worklog entry contains a non-trivial choice that you will want to cite later, extract the choice as a decision-log entry. The worklog still records the day; the decision-log records *why* the decision was made.
+- **worklog → runbook** — when a worklog entry contains a procedure you ran (incident response, periodic maintenance) and you suspect you'll run it again, lift the steps into a runbook. Set `last_tested` to today.
 - **decision-log → memory** — when a decision encodes a rule that should change agent behavior every session (not just inform a one-time action), add a memory. Memories are the smallest, most durable layer; promote only when the rule is stable.
 - **topic → hub** — when three or more categories accumulate entries about the same topic and you start losing track of them, create a hub under `hubs/_HUB-<topic>.md` to cross-link them.
 
@@ -59,10 +59,10 @@ If you have the `plugins/session-rituals` plugin enabled, four commands map dire
 
 | Command | Acts on | What it does |
 |---|---|---|
-| `/session-start` | `_memory/`, `til/` | Read-only report — most recent TIL, current memory count, suggested context for the new session. |
+| `/session-start` | `_memory/`, `worklog/` | Read-only report — most recent worklog, current memory count, suggested context for the new session. |
 | `/reindex [dir]` | Any indexable category | Regenerate `_INDEX.md` for one directory (or all configured `TARGETS` if no arg). Idempotent. |
 | `/decision <slug> <title>` | `decision-log/` | Create a new decision entry from the template; refuses to overwrite an existing slug. |
-| `/til <section-title>` | `til/` (today's file) | Append a `## <section>` section to today's TIL entry, creating the file if needed. |
+| `/log <section-title>` | `worklog/` (today's file) | Append a `## <section>` section to today's worklog entry, creating the file if needed. |
 
 If you do not enable `session-rituals`, you can still use the modules directly — these commands are conveniences, not requirements.
 
@@ -73,7 +73,7 @@ data/                                  (this directory)
 ├── README.md                          this file — overview + workflows
 ├── _templates/                        starter skeletons (framework-shipped)
 │   ├── _INDEX.md
-│   ├── til.md
+│   ├── worklog.md
 │   ├── decision.md
 │   ├── memory.md
 │   ├── runbook.md
@@ -81,7 +81,7 @@ data/                                  (this directory)
 ├── _vortex-framework-maintenance/     framework asset (instance fills its own docs)
 │   └── README.md
 ├── _memory/                .gitkeep   filled by you as memories accumulate
-├── til/                    .gitkeep   filled by you (YYYY/MM/YYYY-MM-DD-keyword.md)
+├── worklog/                .gitkeep   filled by you (YYYY/MM/YYYY-MM-DD-keyword.md)
 ├── decision-log/           .gitkeep   filled by you (YYYY-MM-DD-<slug>.md)
 ├── runbooks/               .gitkeep   filled by you
 ├── hubs/                   .gitkeep   filled by you when topics cross 3+ categories

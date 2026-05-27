@@ -1,7 +1,7 @@
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
-import { TilStore, appendSection } from "@vortex-os/til";
+import { WorklogStore, appendSection } from "@vortex-os/worklog";
 
-export interface TilAppendResult {
+export interface WorklogAppendResult {
   readonly path: string;
   readonly date: string;
   readonly keyword: string;
@@ -9,18 +9,18 @@ export interface TilAppendResult {
 }
 
 /**
- * `/til <section-title>` — Append a `## <section-title>` section to today's
- * TIL entry. If no TIL exists for today, the command errors (entry creation
- * with frontmatter is left to the host so it can apply project-specific
- * conventions). The body of the new section is left empty for the caller
- * to fill in.
+ * `/log <section-title>` — Append a `## <section-title>` section to today's
+ * worklog entry. If no worklog exists for today, the command errors (entry
+ * creation with frontmatter is left to the host so it can apply
+ * project-specific conventions). The body of the new section is left empty
+ * for the caller to fill in.
  *
  * This is a deliberately small command — the goal is to make "add a quick
- * note to today's TIL" a one-liner, not to replace a real editor.
+ * note to today's worklog" a one-liner, not to replace a real editor.
  */
-export const tilCommand: Command<TilAppendResult> = {
-  name: "til",
-  description: "Append a section to today's TIL entry.",
+export const logCommand: Command<WorklogAppendResult> = {
+  name: "log",
+  description: "Append a section to today's worklog entry.",
   args: [
     {
       name: "section",
@@ -28,18 +28,18 @@ export const tilCommand: Command<TilAppendResult> = {
       required: true,
     },
   ],
-  handler: async (input: CommandInput): Promise<TilAppendResult> => {
+  handler: async (input: CommandInput): Promise<WorklogAppendResult> => {
     const sectionTitle = input.rest.trim();
     if (!sectionTitle) {
-      throw new Error("`/til` requires a section title.");
+      throw new Error("`/log` requires a section title.");
     }
 
     const date = todayIso();
-    const store = new TilStore(`${input.context.dataDir}/til`);
+    const store = new WorklogStore(`${input.context.dataDir}/worklog`);
     const todayEntry = await store.get(date);
     if (!todayEntry) {
       throw new Error(
-        `No TIL entry exists for ${date}. Create one first; this command only appends sections.`,
+        `No worklog entry exists for ${date}. Create one first; this command only appends sections.`,
       );
     }
 

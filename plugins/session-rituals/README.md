@@ -1,15 +1,15 @@
 # @vortex-os/session-rituals
 
-Slash commands for the daily session loop. This is a **plugin**, not a module — it composes several `@vortex-os/*` modules (`slash-commands`, `til`, `decision-log`, `index-generator`, `memory-system`) into a small set of user-facing commands. Plugins are allowed to depend on multiple modules; modules themselves stay single-purpose.
+Slash commands for the daily session loop. This is a **plugin**, not a module — it composes several `@vortex-os/*` modules (`slash-commands`, `worklog`, `decision-log`, `index-generator`, `memory-system`) into a small set of user-facing commands. Plugins are allowed to depend on multiple modules; modules themselves stay single-purpose.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{memory,til,decision-log}`. Pure read; no side effects. |
+| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{memory,worklog,decision-log}`. Pure read; no side effects. |
 | `/reindex [dir]` | Regenerate `_INDEX.md` for one or all known data directories. Unchanged indexes are skipped. |
 | `/decision <slug> <title...>` | Create a new Decision Log entry from the template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite. |
-| `/til <section-title>` | Append a `## <section-title>` section to today's TIL entry. Errors if no entry exists for today (entry creation is the host's job). |
+| `/log <section-title>` | Append a `## <section-title>` section to today's worklog entry. Errors if no entry exists for today (entry creation is the host's job). |
 | `/vortex <sub>` | Root command with subcommands. `init` = first-time setup wizard. `help` = list subcommands. `status`/`import`/`doctor` reserved (planned). |
 
 ### `/vortex init` — first-time setup wizard
@@ -17,7 +17,7 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 Lowers the entry barrier for fresh instances. Creates three files in one shot:
 
 - `data/_memory/user_profile.md` — operator profile memory (name, role, current focus)
-- `data/til/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` — first TIL seeded with the user's current focus
+- `data/worklog/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` — first worklog seeded with the user's current focus
 - `data/hubs/_HUB-<role>.md` — first topic hub keyed off the user's role
 
 Two call shapes:
@@ -45,7 +45,7 @@ const context = makeContext(process.cwd());
 await runSlash("/session-start", { registry, context });
 await runSlash("/reindex", { registry, context });
 await runSlash("/decision longhorn-도입 Longhorn 도입 확정", { registry, context });
-await runSlash("/til Phase 8 진입", { registry, context });
+await runSlash("/log Phase 8 진입", { registry, context });
 await runSlash('/vortex init --name "Alex" --role "engineer" --task "초기 셋업"', { registry, context });
 ```
 

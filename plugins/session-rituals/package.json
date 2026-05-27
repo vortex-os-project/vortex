@@ -1,7 +1,7 @@
 {
   "name": "@vortex-os/session-rituals",
   "version": "0.1.0",
-  "description": "Slash commands for the daily session loop — start-of-session report, append TIL, create a Decision Log entry, regenerate directory indexes.",
+  "description": "Slash commands for the daily session loop — start-of-session report, append worklog, create a Decision Log entry, regenerate directory indexes.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -25,7 +25,7 @@
   "dependencies": {
     "@vortex-os/core": "*",
     "@vortex-os/slash-commands": "*",
-    "@vortex-os/til": "*",
+    "@vortex-os/worklog": "*",
     "@vortex-os/decision-log": "*",
     "@vortex-os/index-generator": "*",
     "@vortex-os/memory-system": "*"

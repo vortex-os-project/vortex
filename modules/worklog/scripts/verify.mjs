@@ -1,32 +1,32 @@
-// Verify the TIL store: parse every entry, check frontmatter, demonstrate the
+// Verify the worklog store: parse every entry, check frontmatter, demonstrate the
 // session-bridge API. General-purpose validator — does not assume any specific
 // year/month range.
 //
 // Safe to run on an empty store — exits cleanly with an informational message.
 //
 // Run from the repository root:
-//   npm run verify --workspace=@vortex-os/til
+//   npm run verify --workspace=@vortex-os/worklog
 // Or directly:
-//   node modules/til/scripts/verify.mjs
+//   node modules/worklog/scripts/verify.mjs
 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TilStore } from "@vortex-os/til";
+import { WorklogStore } from "@vortex-os/worklog";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..");
-const tilDir = join(repoRoot, "data", "til");
+const worklogDir = join(repoRoot, "data", "worklog");
 
 let failed = false;
-const log = (...a) => console.log("[verify-til]", ...a);
+const log = (...a) => console.log("[verify-worklog]", ...a);
 const fail = (...a) => {
-  console.error("[verify-til] FAIL —", ...a);
+  console.error("[verify-worklog] FAIL —", ...a);
   failed = true;
 };
 
-log("til dir:", tilDir);
+log("worklog dir:", worklogDir);
 
-const store = new TilStore(tilDir);
+const store = new WorklogStore(worklogDir);
 
 const all = await store.list();
 log(`total entries: ${all.length}`);
@@ -47,16 +47,16 @@ for (const [ym, count] of [...byMonth.entries()].sort()) {
 const missingType = [];
 for (const e of all) {
   const t = String(e.frontmatter.type ?? "").toLowerCase();
-  if (t !== "til") {
+  if (t !== "worklog") {
     missingType.push(`${e.date}-${e.keyword}`);
   }
 }
 if (missingType.length > 0) {
   log(
-    `WARNING ${missingType.length} entries without type:til (case-insensitive) — ${missingType.slice(0, 5).join(", ")}${missingType.length > 5 ? " …" : ""}`,
+    `WARNING ${missingType.length} entries without type:worklog (case-insensitive) — ${missingType.slice(0, 5).join(", ")}${missingType.length > 5 ? " …" : ""}`,
   );
 } else {
-  log("all entries have frontmatter type:til (case-insensitive)");
+  log("all entries have frontmatter type:worklog (case-insensitive)");
 }
 
 const latest = await store.getLatest();

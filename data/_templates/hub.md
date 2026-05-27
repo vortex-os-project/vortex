@@ -19,7 +19,7 @@ VortEX 컨벤션 위치: data/hubs/_HUB-<topic>.md
 
 언제 만드나:
   · 한 주제에 대해 3종 이상의 콘텐츠 카테고리에서 문서가 누적되기 시작할 때
-  · 같은 주제로 TIL·decision·runbook이 흩어져서 탐색 비용이 커질 때
+  · 같은 주제로 worklog·decision·runbook이 흩어져서 탐색 비용이 커질 때
 -->
 
 # Hub — Topic name
@@ -44,7 +44,7 @@ Cross-category index. Newest first within each section.
 
 - [[runbook-name]] — when it applies
 
-### TILs
+### Worklogs
 
 - [[2026-MM-DD-<keyword>]] — what was learned
 

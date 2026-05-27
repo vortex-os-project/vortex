@@ -5,8 +5,8 @@ export { reindexCommand } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";
 export type { NewDecisionResult } from "./commands/decision.js";
-export { tilCommand } from "./commands/til.js";
-export type { TilAppendResult } from "./commands/til.js";
+export { logCommand } from "./commands/log.js";
+export type { WorklogAppendResult } from "./commands/log.js";
 export { vortexCommand } from "./commands/vortex.js";
 export type {
   VortexResult,

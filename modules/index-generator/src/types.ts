@@ -10,7 +10,7 @@ export interface IndexEntry {
   readonly title: string;
   /** Short description — frontmatter `description`, or first body paragraph fallback. */
   readonly description?: string;
-  /** Frontmatter `type` value, if present (e.g. `til`, `decision-log`, `memory`). */
+  /** Frontmatter `type` value, if present (e.g. `worklog`, `decision-log`, `memory`). */
   readonly type?: string;
   /** Frontmatter `updated` or `created` value, ISO `YYYY-MM-DD` when parseable. */
   readonly updated?: string;
@@ -44,7 +44,7 @@ export interface ScanOptions {
  * Input for {@link renderIndex}.
  */
 export interface RenderIndexInput {
-  /** Page H1 — typically the directory's human name (e.g. "Memory", "TIL"). */
+  /** Page H1 — typically the directory's human name (e.g. "Memory", "Worklog"). */
   title: string;
   /**
    * One-line blockquote shown beneath the H1. Pass an empty string to omit

@@ -1,8 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
-import type { TilEntry } from "./types.js";
+import type { WorklogEntry } from "./types.js";
 
 /**
- * Append a new section to the end of an existing TIL entry's file.
+ * Append a new section to the end of an existing worklog entry's file.
  *
  * The resulting markdown adds two leading blank lines, then `## <title>`,
  * then a blank line, then the body. The entry's frontmatter is not touched.
@@ -10,7 +10,7 @@ import type { TilEntry } from "./types.js";
  * Returns the updated raw markdown that was written.
  */
 export async function appendSection(
-  entry: TilEntry,
+  entry: WorklogEntry,
   title: string,
   body: string,
 ): Promise<string> {

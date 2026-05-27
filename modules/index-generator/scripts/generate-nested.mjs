@@ -64,15 +64,15 @@ const TARGETS = [
         : `\`${relPath}\` 영역의 레퍼런스 자료.`,
   },
   {
-    name: "til",
+    name: "worklog",
     privacy: "internal",
     skipPrefixes: [],
     titleFor: (relPath) =>
-      relPath === "" ? "TIL" : `TIL · ${relPath}`,
+      relPath === "" ? "Worklog" : `Worklog · ${relPath}`,
     descriptionFor: (relPath) =>
       relPath === ""
         ? "날짜별 작업 기록. 하위 연·월 폴더에 별도 _INDEX.md가 있다."
-        : `\`${relPath}\` 기간의 TIL 항목.`,
+        : `\`${relPath}\` 기간의 worklog 항목.`,
   },
   {
     name: "personal-records",

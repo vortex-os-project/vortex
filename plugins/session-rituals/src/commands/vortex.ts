@@ -7,7 +7,7 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
  * `/vortex <sub>` — Root command for VortEX instance operations.
  *
  * Subcommands:
- *   init    — first-time setup wizard (creates user profile memory, first TIL, first topic hub)
+ *   init    — first-time setup wizard (creates user profile memory, first worklog, first topic hub)
  *   status  — (planned) instance state report
  *   import  — (planned) bring an existing folder into data/imported/
  *   doctor  — (planned) diagnose common setup issues
@@ -89,13 +89,13 @@ function runHelp(): VortexHelpResult {
       {
         name: "init",
         description:
-          "First-time setup wizard. Creates user profile memory, first TIL, first topic hub.",
+          "First-time setup wizard. Creates user profile memory, first worklog, first topic hub.",
         state: "active",
       },
       {
         name: "status",
         description:
-          "Show instance state (memory count, latest TIL, missing skeletons).",
+          "Show instance state (memory count, latest worklog, missing skeletons).",
         state: "planned",
       },
       {
@@ -129,7 +129,7 @@ async function runInit(
   const args = parseInitArgs(tokens);
   const { dataDir } = input.context;
 
-  const requiredDirs = ["_memory", "til", "decision-log", "hubs", "inbox"];
+  const requiredDirs = ["_memory", "worklog", "decision-log", "hubs", "inbox"];
   for (const d of requiredDirs) {
     const p = join(dataDir, d);
     if (!existsSync(p)) await mkdir(p, { recursive: true });
@@ -143,7 +143,7 @@ async function runInit(
       created: [],
       nextActions: [
         `VortEX instance is already initialized (${profilePath} exists).`,
-        "To re-run, pass `--force` (existing user_profile / first TIL / first hub will be overwritten).",
+        "To re-run, pass `--force` (existing user_profile / first worklog / first hub will be overwritten).",
         "To check current state, try `/session-start`.",
       ],
     };
@@ -168,7 +168,7 @@ async function runInit(
     missing.push({
       name: "task",
       prompt:
-        "What is one thing you're working on right now? (one sentence — this becomes your first TIL seed)",
+        "What is one thing you're working on right now? (one sentence — this becomes your first worklog seed)",
     });
   }
 
@@ -197,15 +197,15 @@ async function runInit(
   created.push(profilePath);
 
   const [year, month] = today.split("-");
-  const tilDir = join(dataDir, "til", year!, month!);
-  await mkdir(tilDir, { recursive: true });
-  const tilPath = join(tilDir, `${today}-vortex-init.md`);
+  const worklogDir = join(dataDir, "worklog", year!, month!);
+  await mkdir(worklogDir, { recursive: true });
+  const worklogPath = join(worklogDir, `${today}-vortex-init.md`);
   await writeFile(
-    tilPath,
-    renderFirstTil(args.name!, args.role!, args.task!, today),
+    worklogPath,
+    renderFirstWorklog(args.name!, args.role!, args.task!, today),
     "utf8",
   );
-  created.push(tilPath);
+  created.push(worklogPath);
 
   const hubSlug = slugify(args.role!);
   const hubPath = join(dataDir, "hubs", `_HUB-${hubSlug}.md`);
@@ -223,10 +223,10 @@ async function runInit(
     nextActions: [
       `Done. Created ${created.length} files.`,
       "Next 3 things you can try right now:",
-      "  /til <one-line update>       — append a section to today's TIL",
+      "  /log <one-line update>       — append a section to today's worklog",
       "  /decision <slug> <title>     — record a decision",
       "  /session-start               — daily start-of-session report",
-      `Open ${tilPath} to see your first TIL — it already names "${args.task!}".`,
+      `Open ${worklogPath} to see your first worklog — it already names "${args.task!}".`,
     ],
   };
 }
@@ -309,23 +309,23 @@ Linked: [[_HUB-${slugify(role)}]] — primary topic hub.
 `;
 }
 
-function renderFirstTil(
+function renderFirstWorklog(
   name: string,
   role: string,
   task: string,
   date: string,
 ): string {
   return `---
-type: til
+type: worklog
 status: active
 created: ${date}
 updated: ${date}
-tags: [til, onboarding]
+tags: [worklog, onboarding]
 ---
 
 # ${date} — VortEX 시작
 
-> First TIL, created by \`/vortex init\`. ${name} (${role}). Today's focus: ${task}
+> First worklog, created by \`/vortex init\`. ${name} (${role}). Today's focus: ${task}
 
 ## What I'm working on
 
@@ -333,7 +333,7 @@ ${task}
 
 ## Notes
 
-(append more with \`/til <section-title>\`)
+(append more with \`/log <section-title>\`)
 
 ## Next
 
@@ -357,9 +357,9 @@ tags: [hub, ${slugify(role)}]
 
 > Topic hub for everything related to ${role}. Auto-created by \`/vortex init\`. Edit freely.
 
-## Active TILs
+## Active worklogs
 
-- (link your ${role}-related TILs here as you accumulate them)
+- (link your ${role}-related worklogs here as you accumulate them)
 
 ## Decisions
 

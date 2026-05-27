@@ -26,8 +26,8 @@ const TARGETS: readonly ReindexTarget[] = [
     skipFilenames: ["MEMORY.md"],
   },
   {
-    dir: "til",
-    title: "TIL",
+    dir: "worklog",
+    title: "Worklog",
     description: "날짜별 작업 기록. `YYYY/MM/YYYY-MM-DD-keyword.md` 구조.",
     privacy: "internal",
     recursive: true,
@@ -131,7 +131,7 @@ export interface ReindexResult {
 export const reindexCommand: Command<readonly ReindexResult[]> = {
   name: "reindex",
   description:
-    "Regenerate _INDEX.md for one or all data directories (memory, til, decision-log).",
+    "Regenerate _INDEX.md for one or all data directories (memory, worklog, decision-log).",
   args: [
     {
       name: "dir",

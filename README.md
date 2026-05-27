@@ -118,7 +118,7 @@ GitHub `https://github.com/vortex-os-project/vortex` 페이지의 **Code → Dow
 /plugin install @vortex-os/session-rituals
 ```
 
-이후 본인이 원하는 폴더를 만들어 `data/_memory`, `data/til` 등 골격을 두고 그 폴더에서 Claude Code 세션을 시작합니다 (`ModuleContext.dataDir`이 본 폴더를 가리킴). 골격 작성은 framework template `data/` 영역을 참고하거나 `/vortex init`이 자동으로 만들어 줍니다.
+이후 본인이 원하는 폴더를 만들어 `data/_memory`, `data/worklog` 등 골격을 두고 그 폴더에서 Claude Code 세션을 시작합니다 (`ModuleContext.dataDir`이 본 폴더를 가리킴). 골격 작성은 framework template `data/` 영역을 참고하거나 `/vortex init`이 자동으로 만들어 줍니다.
 
 framework update: `/plugin update @vortex-os/session-rituals`.
 
@@ -137,16 +137,16 @@ npm install @vortex-os/base
 `@vortex-os/session-rituals` 플러그인을 설치하면 일상 세션 루프 명령 5종을 사용할 수 있습니다.
 
 ```
-/vortex init                # 첫 진입 wizard — user_profile/첫 TIL/첫 hub 자동 생성
+/vortex init                # 첫 진입 wizard — user_profile/첫 worklog/첫 hub 자동 생성
 /vortex help                # 서브명령 목록 (init/status/import/doctor/help)
-/session-start              # 시각 + data/{memory,til,decision-log,runbooks,hubs} 카운트 보고
+/session-start              # 시각 + data/{memory,worklog,decision-log,runbooks,hubs} 카운트 보고
 /reindex                    # 모든 _INDEX.md 재생성 (10 카테고리)
 /reindex memory             # 특정 카테고리만 재생성
 /decision <slug> <title>    # Decision Log 신규 항목 (renderTemplate 자동)
-/til <section-title>        # 오늘자 TIL에 ## 섹션 append
+/log <section-title>        # 오늘자 worklog에 ## 섹션 append
 ```
 
-처음 instance를 clone한 직후라면 `/vortex init` 한 줄로 시작합니다. wizard가 이름·역할·현재 작업을 물어 첫 TIL과 첫 hub를 자동 생성합니다.
+처음 instance를 clone한 직후라면 `/vortex init` 한 줄로 시작합니다. wizard가 이름·역할·현재 작업을 물어 첫 worklog와 첫 hub를 자동 생성합니다.
 
 자세한 명령 동작은 [`plugins/session-rituals/README.md`](./plugins/session-rituals/README.md)를 참조하시기 바랍니다.
 

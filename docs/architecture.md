@@ -125,12 +125,12 @@ The instance repo's `data/` directory is organized into two kinds of areas — *
 | Directory | Purpose | Owner |
 |---|---|---|
 | `_memory` | Curated persistent memories. `MEMORY.md` is generated; `_INDEX.md` is a human-curated companion. | `@vortex-os/base` (`memory-system`) |
-| `_templates` | Shared templates (TIL frontmatter, decision-log template, sharing-artifact skeletons, etc.). | data-only |
+| `_templates` | Shared templates (worklog frontmatter, decision-log template, sharing-artifact skeletons, etc.). | data-only |
 | `_shared-output` | Compiled outputs prepared for sharing (reports, briefs). Per-cycle scratch. | data-only |
 | `_vortex-framework-maintenance` | Maintenance manuals so any future agent can continue framework evolution in the same direction. | data-only |
 | `_meta` | Other meta material that does not fit one of the above. | data-only |
 
-The exact set of content directories (`til`, `decision-log`, `runbooks`, `hubs`, `projects`, `reference`, `reports`, `inbox`, ...) is **instance-specific** — each instance shapes this layer to match the source material being brought in. Directories that have a module owner (`til`, `decision-log`, `runbooks`) follow that module's storage schema; the rest are data-only and are traversed by tooling such as `link-rewriter` and `index-generator`.
+The exact set of content directories (`worklog`, `decision-log`, `runbooks`, `hubs`, `projects`, `reference`, `reports`, `inbox`, ...) is **instance-specific** — each instance shapes this layer to match the source material being brought in. Directories that have a module owner (`worklog`, `decision-log`, `runbooks`) follow that module's storage schema; the rest are data-only and are traversed by tooling such as `link-rewriter` and `index-generator`.
 
 Instances may keep their own running log of migration sub-phases, content reshaping rounds, and link-health measurements in a separate document (e.g. `docs/instance-cycle-log.md`). The framework does not prescribe a format for that; it is purely an instance artifact.
 

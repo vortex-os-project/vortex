@@ -10,10 +10,10 @@ VortEX is a **template framework**. This document records the phases through whi
 Every module is optional. The shipped set covers the workflows the framework's first author found useful, but there is no requirement to keep them all:
 
 - **Always useful**: `core/`, `modules/index-generator/`, `modules/link-rewriter/`. These provide the shared types, the `_INDEX.md` rendering used by other tooling, and wiki-link health checking.
-- **Knowledge-base-shape modules** (use if your content fits): `modules/til/` (daily logs), `modules/decision-log/` (per-decision records), `modules/runbooks/` (incident-response procedures with `last_tested` aging), `modules/memory-system/` (curated agent memory).
+- **Knowledge-base-shape modules** (use if your content fits): `modules/worklog/` (daily logs), `modules/decision-log/` (per-decision records), `modules/runbooks/` (incident-response procedures with `last_tested` aging), `modules/memory-system/` (curated agent memory).
 - **Linting and reporting** (use if you compile or share content): `modules/data-lint/`, `modules/report-generator/`.
 - **Catalog modules**: `modules/ai-coding-pitfalls/`, `modules/tool-rules/`. Useful if you maintain rule catalogs; safe to ignore otherwise.
-- **Plugins** (cross-cutting orchestrators): `plugins/session-rituals/` exposes `/session-start`, `/reindex`, `/decision`, `/til` and assumes the corresponding modules are present. Disable the plugin or its individual commands if you do not use the underlying modules.
+- **Plugins** (cross-cutting orchestrators): `plugins/session-rituals/` exposes `/session-start`, `/reindex`, `/decision`, `/log` and assumes the corresponding modules are present. Disable the plugin or its individual commands if you do not use the underlying modules.
 
 To trim the surface area: delete the module folder under `modules/`, remove the corresponding workspace from `package.json`, and rebuild. No other code depends on it (modules only consume `@vortex-os/core`, never each other directly).
 
@@ -247,7 +247,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 - `modules/ai-coding-pitfalls/` — typed catalog of AI coding pitfall patterns.
 - `modules/tool-rules/` — typed catalog of tool usage rules.
 - `modules/report-generator/` — HTML reports with privacy-marker section filtering.
-- `modules/til/` — daily work-log store with year/month layout and session-bridge helpers.
+- `modules/worklog/` — daily work-log store with year/month layout and session-bridge helpers.
 - `modules/decision-log/` — personal decision-log store with template-driven creation.
 - `modules/index-generator/` — `_INDEX.md` rendering, flat and nested modes.
 - `modules/runbooks/` — runbook store with `last_tested`-based stale detection.
@@ -255,7 +255,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ### Plugins (Phase 7e+)
 
-- `plugins/session-rituals/` — `/session-start`, `/reindex`, `/decision`, `/til`. Requires the corresponding modules; remove the plugin or its individual commands if not all modules are present.
+- `plugins/session-rituals/` — `/session-start`, `/reindex`, `/decision`, `/log`. Requires the corresponding modules; remove the plugin or its individual commands if not all modules are present.
 
 ### Planned (Phase 11+)
 

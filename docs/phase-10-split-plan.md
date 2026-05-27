@@ -25,7 +25,7 @@ Everything currently in the framework monorepo except future capability clusters
 - `core` — frontmatter, privacy, types, ModuleContext
 - `slash-commands` — Command, CommandRegistry, runSlash
 - `memory-system` — markdown-frontmatter memory layer (the basic shape; the extended layer is an add-on)
-- `til` — daily work-log store
+- `worklog` — daily work-log store
 - `decision-log` — decision-log store
 - `runbooks` — runbook store with `last_tested` aging
 - `index-generator` — `_INDEX.md` rendering
@@ -34,7 +34,7 @@ Everything currently in the framework monorepo except future capability clusters
 - `report-generator` — HTML reports with privacy-marker section filtering
 - `ai-coding-pitfalls` — typed catalog of coding pitfall patterns
 - `tool-rules` — typed catalog of tool usage rules
-- `session-rituals` plugin — `/session-start`, `/reindex`, `/decision`, `/til`, `/vortex`
+- `session-rituals` plugin — `/session-start`, `/reindex`, `/decision`, `/log`, `/vortex`
 
 → One package. One README. One LICENSE. One CI workflow. Built as a monorepo internally (workspaces stay for development convenience) but **published as one tarball**.
 

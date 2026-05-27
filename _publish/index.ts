@@ -8,7 +8,7 @@ export * as dataLint from "@vortex-os/data-lint";
 export * as aiCodingPitfalls from "@vortex-os/ai-coding-pitfalls";
 export * as toolRules from "@vortex-os/tool-rules";
 export * as reportGenerator from "@vortex-os/report-generator";
-export * as til from "@vortex-os/til";
+export * as worklog from "@vortex-os/worklog";
 export * as decisionLog from "@vortex-os/decision-log";
 export * as indexGenerator from "@vortex-os/index-generator";
 export * as runbooks from "@vortex-os/runbooks";

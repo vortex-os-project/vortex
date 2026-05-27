@@ -42,8 +42,8 @@ const targets = [
     skipFilenames: ["MEMORY.md"],
   },
   {
-    dir: "til",
-    title: "TIL",
+    dir: "worklog",
+    title: "Worklog",
     description: "Daily work-log entries by date.",
     privacy: "internal",
     recursive: true,

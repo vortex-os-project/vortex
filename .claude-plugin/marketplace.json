@@ -13,10 +13,10 @@
     {
       "name": "@vortex-os/session-rituals",
       "displayName": "Session Rituals",
-      "description": "Daily session loop commands: /session-start, /reindex, /decision, /til, /vortex.",
+      "description": "Daily session loop commands: /session-start, /reindex, /decision, /log, /vortex.",
       "path": "plugins/session-rituals",
       "version": "0.1.0",
-      "commands": ["/session-start", "/reindex", "/decision", "/til", "/vortex"]
+      "commands": ["/session-start", "/reindex", "/decision", "/log", "/vortex"]
     }
   ],
   "modules": [
@@ -27,7 +27,7 @@
     { "name": "@vortex-os/ai-coding-pitfalls", "path": "modules/ai-coding-pitfalls", "version": "0.1.0", "description": "Typed catalog of AI coding pitfall patterns." },
     { "name": "@vortex-os/tool-rules", "path": "modules/tool-rules", "version": "0.1.0", "description": "Typed catalog of tool usage rules." },
     { "name": "@vortex-os/report-generator", "path": "modules/report-generator", "version": "0.1.0", "description": "Render HTML reports with frontmatter-based privacy filtering." },
-    { "name": "@vortex-os/til", "path": "modules/til", "version": "0.1.0", "description": "Daily work-log store with year/month layout and session-bridge helpers." },
+    { "name": "@vortex-os/worklog", "path": "modules/worklog", "version": "0.1.0", "description": "Daily work-log store with year/month layout and session-bridge helpers." },
     { "name": "@vortex-os/decision-log", "path": "modules/decision-log", "version": "0.1.0", "description": "Personal decision-log store with template-driven entry creation." },
     { "name": "@vortex-os/index-generator", "path": "modules/index-generator", "version": "0.1.0", "description": "Generate _INDEX.md for directories of markdown notes (read-only scan + render + generate.mjs caller)." },
     { "name": "@vortex-os/runbooks", "path": "modules/runbooks", "version": "0.1.0", "description": "Runbook store with last_tested-based stale detection for periodic reverification." }

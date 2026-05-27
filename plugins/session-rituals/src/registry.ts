@@ -2,7 +2,7 @@ import { CommandRegistry } from "@vortex-os/slash-commands";
 import { decisionCommand } from "./commands/decision.js";
 import { reindexCommand } from "./commands/reindex.js";
 import { sessionStartCommand } from "./commands/session-start.js";
-import { tilCommand } from "./commands/til.js";
+import { logCommand } from "./commands/log.js";
 import { vortexCommand } from "./commands/vortex.js";
 
 /**
@@ -16,7 +16,7 @@ export function createRitualRegistry(): CommandRegistry {
   registry.register(sessionStartCommand);
   registry.register(reindexCommand);
   registry.register(decisionCommand);
-  registry.register(tilCommand);
+  registry.register(logCommand);
   registry.register(vortexCommand);
   return registry;
 }
