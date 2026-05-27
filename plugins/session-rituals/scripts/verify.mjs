@@ -191,6 +191,17 @@ async function verifyVortex(log, fail) {
   // Isolated temp tree so /vortex init runs against a clean slate.
   const vortexTmp = await mkdtemp(join(tmpdir(), "vortex-init-"));
   log(`vortex temp root: ${vortexTmp}`);
+
+  // Isolate HOME/USERPROFILE so detectExternalFolders does not pick up real
+  // notes folders on the developer machine during verify. The candidate paths
+  // are joined against $HOME/$USERPROFILE — pointing them at an empty tmpdir
+  // guarantees no matches.
+  const origHome = process.env.HOME;
+  const origUserProfile = process.env.USERPROFILE;
+  const fakeHome = await mkdtemp(join(tmpdir(), "vortex-fake-home-"));
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
+
   try {
     // Seed data/ skeleton so init's mkdir does not need to create everything
     // (mirrors what data/_templates ships).
@@ -246,7 +257,11 @@ async function verifyVortex(log, fail) {
       if (!worklog.includes("초기 셋업 검증")) {
         fail(`first worklog missing task seed`);
       }
-      log(`/vortex init (full args) OK (2 files written + content verified — no hub seeding)`);
+      if (full.externalFolders !== undefined) {
+        fail(`/vortex init (full args) should have externalFolders=undefined in isolated fake-home, got: ${JSON.stringify(full.externalFolders)}`);
+      } else {
+        log(`/vortex init (full args) OK (2 files written + content verified — no hub seeding, no external folders in isolated env)`);
+      }
     }
 
     // 4) /vortex init again — already-initialized.
@@ -347,9 +362,9 @@ async function verifyVortex(log, fail) {
       await mkdir(join(importSrc, "Projects", "work"), { recursive: true });
       await writeFile(
         join(importSrc, "Projects", "work", "foo.md"),
-        "# Foo project\n\nBody only — no frontmatter.\n",
+        "# Foo project\n\nSee [[2026-05-01-bar]] for the daily log.\n",
         "utf8",
-      ); // preserved (no frontmatter, no special folder)
+      ); // preserved (no frontmatter, no special folder) + 1 wiki link → worklog
       await mkdir(join(importSrc, "TIL", "2026", "05"), { recursive: true });
       await writeFile(
         join(importSrc, "TIL", "2026", "05", "2026-05-01-bar.md"),
@@ -445,8 +460,14 @@ async function verifyVortex(log, fail) {
               fail(`preserved target should have type: note injected, got: ${preservedContent.slice(0, 120)}`);
             } else if (!preservedContent.includes("privacy: internal")) {
               fail(`preserved target should have privacy: internal injected, got: ${preservedContent.slice(0, 120)}`);
+            } else if (!actual.links) {
+              fail(`/vortex import expected links report after copy, got undefined`);
+            } else if (actual.links.total !== 1 || actual.links.resolved !== 1) {
+              fail(`/vortex import expected links {total:1, resolved:1}, got ${JSON.stringify(actual.links)}`);
+            } else if (actual.links.broken !== 0 || actual.links.ambiguous !== 0) {
+              fail(`/vortex import expected 0 broken + 0 ambiguous, got ${JSON.stringify(actual.links)}`);
             } else {
-              log(`/vortex import OK (totalFiles=7 copied=7, classified=${JSON.stringify(c)}, til→worklog converted, frontmatter injected)`);
+              log(`/vortex import OK (totalFiles=7 copied=7, classified=${JSON.stringify(c)}, til→worklog converted, frontmatter injected, links resolved=1/1)`);
             }
           }
         }
@@ -454,6 +475,46 @@ async function verifyVortex(log, fail) {
     } finally {
       await rm(importSrc, { recursive: true, force: true });
       await rm(importDst, { recursive: true, force: true });
+    }
+
+    // 12) /vortex init — externalFolders detection (seed a mock obsidian-vault
+    // in a separate fake-home and verify that init surfaces it in the hint).
+    const detectTmp = await mkdtemp(join(tmpdir(), "vortex-init-detect-"));
+    const detectFakeHome = await mkdtemp(join(tmpdir(), "vortex-init-detect-home-"));
+    const savedHome = process.env.HOME;
+    const savedUserProfile = process.env.USERPROFILE;
+    process.env.HOME = detectFakeHome;
+    process.env.USERPROFILE = detectFakeHome;
+    try {
+      const mockVault = join(detectFakeHome, "Documents", "obsidian-vault");
+      await mkdir(mockVault, { recursive: true });
+      await writeFile(join(mockVault, "note1.md"), "# Note 1\n", "utf8");
+      await writeFile(join(mockVault, "note2.md"), "# Note 2\n", "utf8");
+
+      await mkdir(join(detectTmp, "data"), { recursive: true });
+      const detectContext = makeContext(detectTmp);
+      const detect = await runSlash(
+        '/vortex init --name "Carol" --role "researcher" --task "탐지 검증"',
+        { registry, context: detectContext },
+      );
+      if (!detect || detect.status !== "completed") {
+        fail(`/vortex init (detect) expected completed, got ${detect?.status}`);
+      } else if (!Array.isArray(detect.externalFolders) || detect.externalFolders.length === 0) {
+        fail(`/vortex init (detect) should have detected mock obsidian-vault, got externalFolders=${JSON.stringify(detect.externalFolders)}`);
+      } else if (!detect.externalFolders.some((f) => f.basename === "obsidian-vault" && f.mdCount === 2)) {
+        fail(`/vortex init (detect) expected obsidian-vault with mdCount=2, got: ${JSON.stringify(detect.externalFolders)}`);
+      } else if (!detect.nextActions.some((a) => a.includes("/vortex import --from"))) {
+        fail(`/vortex init (detect) nextActions should include /vortex import hint`);
+      } else {
+        log(`/vortex init (detect) OK (detected obsidian-vault with 2 .md files, import hint present)`);
+      }
+    } finally {
+      await rm(detectTmp, { recursive: true, force: true });
+      await rm(detectFakeHome, { recursive: true, force: true });
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = savedUserProfile;
     }
 
     // 11) /vortex unknown-xyz — unknown stub.
@@ -465,6 +526,11 @@ async function verifyVortex(log, fail) {
     }
   } finally {
     await rm(vortexTmp, { recursive: true, force: true });
+    await rm(fakeHome, { recursive: true, force: true });
+    if (origHome === undefined) delete process.env.HOME;
+    else process.env.HOME = origHome;
+    if (origUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = origUserProfile;
     log("vortex temp cleaned up");
   }
 }

@@ -28,6 +28,7 @@
     "@vortex-os/worklog": "*",
     "@vortex-os/decision-log": "*",
     "@vortex-os/index-generator": "*",
+    "@vortex-os/link-rewriter": "*",
     "@vortex-os/memory-system": "*"
   }
 }

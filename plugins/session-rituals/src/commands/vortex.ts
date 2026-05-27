@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
+import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 
@@ -28,6 +29,11 @@ export interface VortexInitResult {
   readonly created: readonly string[];
   readonly nextActions: readonly string[];
   readonly missingInputs?: readonly { name: string; prompt: string }[];
+  readonly externalFolders?: readonly {
+    readonly path: string;
+    readonly basename: string;
+    readonly mdCount: number;
+  }[];
 }
 
 export interface VortexPlannedResult {
@@ -88,6 +94,13 @@ export interface VortexImportResult {
   readonly frontmatterPreserved: number;
   readonly systemDirsCreated: readonly string[];
   readonly skipped: number;
+  readonly links?: {
+    readonly filesScanned: number;
+    readonly total: number;
+    readonly resolved: number;
+    readonly broken: number;
+    readonly ambiguous: number;
+  };
   readonly missingInputs?: readonly { name: string; prompt: string }[];
   readonly nextActions: readonly string[];
 }
@@ -262,19 +275,42 @@ async function runInit(
   );
   created.push(worklogPath);
 
+  const externalFolders = await detectExternalFolders(input.context.repoRoot);
+
+  const baseNext = [
+    `Done. Created ${created.length} files.`,
+    "Next 3 things you can try right now:",
+    "  /log <one-line update>       — append a section to today's worklog",
+    "  /decision <slug> <title>     — record a decision",
+    "  /session-start               — daily start-of-session report",
+    `Open ${worklogPath} to see your first worklog — it already names "${args.task!}".`,
+    "Hubs grow organically: once 3+ categories accumulate on the same topic, create `hubs/_HUB-<topic>.md` to cross-link them.",
+  ];
+
+  const importPrompt: string[] = [];
+  if (externalFolders && externalFolders.length > 0) {
+    importPrompt.push("");
+    importPrompt.push(
+      "📁 Detected existing folders that look like notes/vaults you may want to import:",
+    );
+    for (const f of externalFolders) {
+      importPrompt.push(`  - ${f.path} (${f.mdCount} .md files)`);
+    }
+    importPrompt.push("  Import any of them now with:");
+    for (const f of externalFolders) {
+      importPrompt.push(`    /vortex import --from "${f.path}"`);
+    }
+    importPrompt.push(
+      "  (Append --dry-run first to preview without copying. You can also do this later — these folders are not modified.)",
+    );
+  }
+
   return {
     subcommand: "init",
     status: "completed",
     created,
-    nextActions: [
-      `Done. Created ${created.length} files.`,
-      "Next 3 things you can try right now:",
-      "  /log <one-line update>       — append a section to today's worklog",
-      "  /decision <slug> <title>     — record a decision",
-      "  /session-start               — daily start-of-session report",
-      `Open ${worklogPath} to see your first worklog — it already names "${args.task!}".`,
-      "Hubs grow organically: once 3+ categories accumulate on the same topic, create `hubs/_HUB-<topic>.md` to cross-link them.",
-    ],
+    externalFolders,
+    nextActions: [...baseNext, ...importPrompt],
   };
 }
 
@@ -698,6 +734,25 @@ async function runImport(
 
   await walkAndImport(args.from, args.from, dataDir, args.dryRun ?? false, stats);
 
+  // After copying, scan the whole dataDir for wiki-link health. Read-only —
+  // does not rewrite any links. Case-insensitive because imported content may
+  // come from vaults with different filename casing conventions.
+  let links: VortexImportResult["links"];
+  if (!args.dryRun && stats.copied > 0) {
+    try {
+      const check = await checkDirectory(dataDir, { caseInsensitive: true });
+      links = {
+        filesScanned: check.filesScanned,
+        total: check.totalLinks,
+        resolved: check.resolved,
+        broken: check.broken.length,
+        ambiguous: check.ambiguous.length,
+      };
+    } catch {
+      // Link check is informational only — never let it fail the import.
+    }
+  }
+
   const nextActions: string[] = [];
   if (args.dryRun) {
     nextActions.push(
@@ -721,6 +776,15 @@ async function runImport(
         `${autoClassified} files auto-classified into vortex categories (worklog/decision-log/runbooks/hubs/_memory).`,
       );
     }
+    if (links && (links.broken > 0 || links.ambiguous > 0)) {
+      nextActions.push(
+        `Wiki-link health: ${links.resolved}/${links.total} resolved across ${links.filesScanned} files; ${links.broken} broken, ${links.ambiguous} ambiguous. Review and curate links over time.`,
+      );
+    } else if (links && links.total > 0) {
+      nextActions.push(
+        `Wiki-link health: ${links.resolved}/${links.total} resolved across ${links.filesScanned} files — all clean.`,
+      );
+    }
   }
 
   return {
@@ -734,6 +798,7 @@ async function runImport(
     frontmatterPreserved: stats.frontmatterPreserved,
     systemDirsCreated,
     skipped: stats.skipped,
+    links,
     nextActions,
   };
 }
@@ -932,4 +997,44 @@ function formatYmd(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+async function detectExternalFolders(
+  excludePath: string,
+): Promise<VortexInitResult["externalFolders"]> {
+  const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
+  if (!home) return undefined;
+  const candidates = [
+    join(home, "Documents", "obsidian-vault"),
+    join(home, "Documents", "notes"),
+    join(home, "Documents", "Notebook"),
+    join(home, "notes"),
+    join(home, "Notes"),
+  ];
+  const excludeNorm = excludePath.replace(/[/\\]+$/, "");
+  const found: { path: string; basename: string; mdCount: number }[] = [];
+  for (const candidate of candidates) {
+    const candNorm = candidate.replace(/[/\\]+$/, "");
+    // Skip if the candidate is the same as, contains, or is contained by the
+    // instance — avoid suggesting self-import.
+    if (
+      candNorm === excludeNorm ||
+      candNorm.startsWith(excludeNorm + "/") ||
+      candNorm.startsWith(excludeNorm + "\\") ||
+      excludeNorm.startsWith(candNorm + "/") ||
+      excludeNorm.startsWith(candNorm + "\\")
+    ) {
+      continue;
+    }
+    if (!existsSync(candidate)) continue;
+    let mdCount = 0;
+    try {
+      mdCount = await countMarkdown(candidate, true);
+    } catch {
+      continue;
+    }
+    if (mdCount === 0) continue;
+    found.push({ path: candidate, basename: basename(candidate), mdCount });
+  }
+  return found.length > 0 ? found : undefined;
 }
