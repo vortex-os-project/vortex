@@ -210,24 +210,35 @@ async function verifyVortex(log, fail) {
     const registry = createRitualRegistry();
     const context = makeContext(vortexTmp);
 
-    // 1) /vortex help — should list 5 subcommands.
+    // 1) /vortex help — 5 subcommands + 4 sibling commands.
     const help = await runSlash("/vortex help", { registry, context });
     if (!help || help.subcommand !== "help") {
       fail(`/vortex help returned ${JSON.stringify(help)?.slice(0, 60)}`);
     } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 5) {
       fail(`/vortex help expected 5 subcommands, got ${help.subcommands?.length}`);
+    } else if (!Array.isArray(help.siblingCommands) || help.siblingCommands.length !== 4) {
+      fail(`/vortex help expected 4 siblingCommands (session-start/log/decision/reindex), got ${help.siblingCommands?.length}`);
     } else {
       const statusEntry = help.subcommands.find((s) => s.name === "status");
       const importEntry = help.subcommands.find((s) => s.name === "import");
       const doctorEntry = help.subcommands.find((s) => s.name === "doctor");
+      const expectedSiblings = ["session-start", "log", "decision", "reindex"];
+      const siblingNames = help.siblingCommands.map((s) => s.name).sort();
+      const expectedSorted = [...expectedSiblings].sort();
+      const siblingsMatch = siblingNames.length === expectedSorted.length
+        && siblingNames.every((n, i) => n === expectedSorted[i]);
       if (!statusEntry || statusEntry.state !== "active") {
         fail(`/vortex help: status entry expected state=active, got ${JSON.stringify(statusEntry)}`);
       } else if (!importEntry || importEntry.state !== "active") {
         fail(`/vortex help: import entry expected state=active, got ${JSON.stringify(importEntry)}`);
       } else if (!doctorEntry || doctorEntry.state !== "active") {
         fail(`/vortex help: doctor entry expected state=active, got ${JSON.stringify(doctorEntry)}`);
+      } else if (!siblingsMatch) {
+        fail(`/vortex help siblingCommands mismatch — expected ${expectedSorted.join(",")}, got ${siblingNames.join(",")}`);
+      } else if (help.siblingCommands.some((s) => !s.description || s.description.length < 10)) {
+        fail(`/vortex help siblingCommands should each carry a non-trivial description`);
       } else {
-        log(`/vortex help OK (${help.subcommands.length} subcommands listed; status/import/doctor=active)`);
+        log(`/vortex help OK (5 subcommands + 4 siblingCommands; status/import/doctor=active)`);
       }
     }
 

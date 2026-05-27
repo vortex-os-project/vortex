@@ -62,10 +62,21 @@ export interface VortexPlannedResult {
 export interface VortexHelpResult {
   readonly subcommand: "help";
   readonly status: "ok";
+  /** `/vortex <sub>` subcommands routed inside this command. */
   readonly subcommands: readonly {
     readonly name: string;
     readonly description: string;
     readonly state: "active" | "planned";
+  }[];
+  /**
+   * Other top-level slash commands shipped by the same plugin
+   * (`session-rituals`). Independent commands, not `/vortex` subcommands —
+   * surfaced here so users discover the full plugin surface from a single
+   * `/vortex help` call instead of needing to know they exist separately.
+   */
+  readonly siblingCommands: readonly {
+    readonly name: string;
+    readonly description: string;
   }[];
 }
 
@@ -220,6 +231,28 @@ function runHelp(): VortexHelpResult {
         state: "active",
       },
       { name: "help", description: "Show this list.", state: "active" },
+    ],
+    siblingCommands: [
+      {
+        name: "session-start",
+        description:
+          "Emit a start-of-session report (time + data directory counts + missing dirs).",
+      },
+      {
+        name: "log",
+        description:
+          "Append a `## <section-title>` section to today's worklog entry. Throws if today's worklog does not exist (run `/vortex init` once to bootstrap).",
+      },
+      {
+        name: "decision",
+        description:
+          "Create a new Decision Log entry from the canonical template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite an existing file.",
+      },
+      {
+        name: "reindex",
+        description:
+          "Regenerate _INDEX.md for any configured target directory (or all targets when called with no argument). Idempotent — unchanged indexes are not rewritten.",
+      },
     ],
   };
 }
