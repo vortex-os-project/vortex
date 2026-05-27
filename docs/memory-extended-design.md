@@ -254,7 +254,7 @@ A single 4-hour cycle cannot deliver all five namespaces. Suggested order (const
 
 - **Embedding default** — local (`@xenova/transformers`) vs paid API (OpenAI/Voyage)? Local removes cost barrier; paid is higher quality. Suggest local as default, swap-in API as opt-in via config.
 - **Vector backend** — `sqlite-vec` (in-process, zero extra deps) vs Qdrant (separate service, better at scale). Suggest sqlite-vec as default; expose backend interface so operators can change.
-- **Conversation source** — `sessionArchive` needs the host (Claude Code · Codex CLI · etc.) to write transcript events somewhere. What is the integration surface? MCP server? Filesystem watcher? Manual export? Decide before starting 11b.
+- ~~**Conversation source** — `sessionArchive` needs the host (Claude Code · Codex CLI · etc.) to write transcript events somewhere. What is the integration surface? MCP server? Filesystem watcher? Manual export? Decide before starting 11b.~~ **Resolved 2026-05-28** — filesystem watcher with per-host JSONL adapters. First-party adapters: Claude Code CLI, Codex CLI, Gemini CLI. Claude Desktop deferred (LevelDB binary + cloud SoT). See [transcript-adapter-design.md](./transcript-adapter-design.md) for the interface and per-host schema mapping.
 - **Forgetting strategy** — never-delete vs TTL on session-archive vs LLM-driven summarization? Suggest never-delete on first cycle; revisit when archive size becomes a real problem (likely ≥1 GB).
 - **Bundler choice** (inherited from base 0.1.0) — whichever bundler the base picks, the add-on uses the same. Default candidate: `tsup`.
 
