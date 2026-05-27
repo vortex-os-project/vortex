@@ -82,32 +82,37 @@ Two reasons. First, "is this generic?" is a judgment call — automation that pr
 
 ## Multi-layer memory architecture
 
-Agent memory is not a single thing — it spans multiple file layers in different formats. Each layer is handled by a dedicated module so any combination can be enabled and any single layer can be swapped without affecting the others.
+Agent memory is not a single thing — it spans multiple file layers in different formats. The layers are split across two packages by a **base-vs-capability** boundary, so the basic layer ships with every instance while the heavier indexes are opt-in.
+
+- **`memory-system`** — the base memory layer, shipped *inside* `@vortex-os/base`. Curated facts as Markdown + YAML frontmatter; the source of truth. Present in every instance.
+- **`memory-extended`** — a separate add-on package (`@vortex-os/memory-extended`, Phase 11) that layers derived indexes and search *on top of* the base. It declares `@vortex-os/base` as a `peerDependency` and exposes its sub-assets as namespaces (`sqlite`, `vector`, `sessionArchive`, `recall`, `consolidate`) — not as separate packages. Optional; nothing breaks if it is absent.
 
 ### Layer overview
 
-| Module | Layer | Format | Status |
+| Layer | Format | Package | Status |
 |---|---|---|---|
-| `memory-system` | Curated memory (human-authored or agent-written facts) | Markdown + YAML frontmatter | Implemented |
-| `memory-sqlite` | Structured store derived from `memory-system` (hard filters, fast lookup) | SQLite | Phase 11a |
-| `memory-vector` | Semantic search index derived from `memory-system` | Vector DB (default: `sqlite-vec`) | Phase 11c |
-| `session-archive` | Session transcripts and input history | JSONL + SQLite metadata | Phase 11b |
-| `config-sync` | Static configuration | JSON / TOML | Planned |
-| `state-mirror` | Runtime state databases (read-only snapshots) | SQLite (WAL) | Planned |
-| `agent-profile` | Per-agent declaration of layers to sync and exclude | Internal | Planned |
+| Curated memory (`memory-system`) | Markdown + YAML frontmatter | `@vortex-os/base` | Implemented |
+| Structured store (`sqlite` namespace, derived — hard filters, fast lookup) | SQLite | `@vortex-os/memory-extended` | Phase 11a |
+| Semantic index (`vector` namespace, derived) | Vector DB (default: `sqlite-vec`) | `@vortex-os/memory-extended` | Phase 11c |
+| Session archive (`sessionArchive` namespace — transcripts, input history) | JSONL + SQLite metadata | `@vortex-os/memory-extended` | Phase 11b |
+| Static configuration (`config-sync`) | JSON / TOML | TBD | Planned |
+| Runtime state snapshots (`state-mirror`, read-only) | SQLite (WAL) | TBD | Planned |
+| Per-agent sync/exclude declaration (`agent-profile`) | Internal | TBD | Planned |
 
-Phase 11 detailed design — including per-module schema, sub-phase order, and industry-pattern alignment notes — lives in `docs/memory-extended-design.md`.
+> **`memory-system` ≠ `memory-extended`.** They are different layers, not two names for one thing. `memory-system` is the *basic* layer inside the base package; `memory-extended` is an *add-on* that increases what the agent can recall and search. The add-on peer-depends on the base and never replaces it. Packaging model: `docs/phase-10-split-plan.md` (capability-cluster).
+
+Phase 11 detailed design — per-namespace schema, sub-phase order, and industry-pattern alignment — lives in `docs/memory-extended-design.md`.
 
 ### Source-of-truth policy
 
-The markdown files in the `memory-system` layer are the **single source of truth** for curated memory. SQLite, vector, and other index modules are **derived**: they are rebuildable from the markdown files and may be deleted and regenerated at any time.
+The markdown files in the `memory-system` layer are the **single source of truth** for curated memory. The `sqlite`, `vector`, and other namespaces in `memory-extended` are **derived**: they are rebuildable from the markdown files and may be deleted and regenerated at any time.
 
 Modules that write back to memory (e.g. an automatic fact-extractor) must write through the `memory-system` markdown layer. They must not mutate derived indexes directly. This keeps text — the most portable and human-editable format — as the durable representation, and lets the index system be replaced without data loss.
 
 ### Layer separation rules
 
 1. Each layer module owns exactly one format.
-2. A module may **consume** another layer's data (e.g. `memory-sqlite` reads from `memory-system`) but never mutates it.
+2. A layer may **consume** another layer's data (e.g. `memory-extended`'s `sqlite` namespace reads from `memory-system`) but never mutates it.
 3. Cross-layer orchestration — which layers to sync, which to exclude, how to resolve conflicts — belongs in `agent-profile`, not in any single layer module.
 4. Layers containing secrets (e.g. `~/.claude/.credentials.json`) are declared by their handling module and excluded from sync by default. `agent-profile` may not override this without an explicit opt-in flag.
 
@@ -119,7 +124,7 @@ The instance repo's `data/` directory is organized into two kinds of areas — *
 
 | Directory | Purpose | Owner |
 |---|---|---|
-| `_memory` | Curated persistent memories. `MEMORY.md` is generated; `_INDEX.md` is a human-curated companion. | `@vortex-os/memory-system` |
+| `_memory` | Curated persistent memories. `MEMORY.md` is generated; `_INDEX.md` is a human-curated companion. | `@vortex-os/base` (`memory-system`) |
 | `_templates` | Shared templates (TIL frontmatter, decision-log template, sharing-artifact skeletons, etc.). | data-only |
 | `_shared-output` | Compiled outputs prepared for sharing (reports, briefs). Per-cycle scratch. | data-only |
 | `_vortex-framework-maintenance` | Maintenance manuals so any future agent can continue framework evolution in the same direction. | data-only |
