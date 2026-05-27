@@ -230,8 +230,8 @@ async function verifyVortex(log, fail) {
     );
     if (!full || full.status !== "completed") {
       fail(`/vortex init (full args) expected completed, got ${full?.status}`);
-    } else if (!Array.isArray(full.created) || full.created.length !== 3) {
-      fail(`/vortex init (full args) expected 3 created files, got ${full.created?.length}`);
+    } else if (!Array.isArray(full.created) || full.created.length !== 2) {
+      fail(`/vortex init (full args) expected 2 created files (profile + worklog), got ${full.created?.length}`);
     } else {
       // Verify files exist with expected content.
       const profile = await readFile(full.created[0], "utf8");
@@ -242,11 +242,7 @@ async function verifyVortex(log, fail) {
       if (!worklog.includes("초기 셋업 검증")) {
         fail(`first worklog missing task seed`);
       }
-      const hub = await readFile(full.created[2], "utf8");
-      if (!hub.includes("engineer Hub")) {
-        fail(`first hub missing role-based H1`);
-      }
-      log(`/vortex init (full args) OK (3 files written + content verified)`);
+      log(`/vortex init (full args) OK (2 files written + content verified — no hub seeding)`);
     }
 
     // 4) /vortex init again — already-initialized.
@@ -307,14 +303,13 @@ async function verifyVortex(log, fail) {
       fail(`/vortex status (init) expected instance.initialized=true`);
     } else if (init.instance?.profile?.name !== "Bob" || init.instance?.profile?.role !== "writer") {
       fail(`/vortex status (init) expected profile Bob/writer, got ${JSON.stringify(init.instance?.profile)}`);
-    } else if (init.counts?.memory !== 1 || init.counts?.worklog !== 1 || init.counts?.hubs !== 2) {
-      // init ran twice above (engineer + writer --force) — profile/worklog overwritten,
-      // but hubs are per-role so we accumulate _HUB-engineer.md + _HUB-writer.md.
-      fail(`/vortex status (init) expected memory=1 worklog=1 hubs=2, got ${JSON.stringify(init.counts)}`);
+    } else if (init.counts?.memory !== 1 || init.counts?.worklog !== 1 || init.counts?.hubs !== 0) {
+      // init seeds profile + worklog only; hubs grow organically (3+ topic accumulation).
+      fail(`/vortex status (init) expected memory=1 worklog=1 hubs=0, got ${JSON.stringify(init.counts)}`);
     } else if (!init.latestWorklog || init.latestWorklog.keyword !== "vortex-init") {
       fail(`/vortex status (init) expected latestWorklog.keyword=vortex-init, got ${JSON.stringify(init.latestWorklog)}`);
     } else {
-      log(`/vortex status (init) OK (profile=Bob/writer, counts memory=1 worklog=1 hubs=2, latest=vortex-init)`);
+      log(`/vortex status (init) OK (profile=Bob/writer, counts memory=1 worklog=1 hubs=0, latest=vortex-init)`);
     }
 
     // 7) /vortex unknown-xyz — unknown stub.

@@ -9,7 +9,7 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
  * `/vortex <sub>` — Root command for VortEX instance operations.
  *
  * Subcommands:
- *   init    — first-time setup wizard (creates user profile memory, first worklog, first topic hub)
+ *   init    — first-time setup wizard (creates user profile memory + first worklog; hubs are added organically as topics accumulate, not seeded here)
  *   status  — (planned) instance state report
  *   import  — (planned) bring an existing folder into data/imported/
  *   doctor  — (planned) diagnose common setup issues
@@ -120,7 +120,7 @@ function runHelp(): VortexHelpResult {
       {
         name: "init",
         description:
-          "First-time setup wizard. Creates user profile memory, first worklog, first topic hub.",
+          "First-time setup wizard. Creates user profile memory and first worklog (hubs grow organically — not seeded here).",
         state: "active",
       },
       {
@@ -160,7 +160,7 @@ async function runInit(
   const args = parseInitArgs(tokens);
   const { dataDir } = input.context;
 
-  const requiredDirs = ["_memory", "worklog", "decision-log", "hubs", "inbox"];
+  const requiredDirs = ["_memory", "worklog", "decision-log", "hubs", "inbox", "runbooks"];
   for (const d of requiredDirs) {
     const p = join(dataDir, d);
     if (!existsSync(p)) await mkdir(p, { recursive: true });
@@ -238,15 +238,6 @@ async function runInit(
   );
   created.push(worklogPath);
 
-  const hubSlug = slugify(args.role!);
-  const hubPath = join(dataDir, "hubs", `_HUB-${hubSlug}.md`);
-  await writeFile(
-    hubPath,
-    renderFirstHub(args.role!, today),
-    "utf8",
-  );
-  created.push(hubPath);
-
   return {
     subcommand: "init",
     status: "completed",
@@ -258,6 +249,7 @@ async function runInit(
       "  /decision <slug> <title>     — record a decision",
       "  /session-start               — daily start-of-session report",
       `Open ${worklogPath} to see your first worklog — it already names "${args.task!}".`,
+      "Hubs grow organically: once 3+ categories accumulate on the same topic, create `hubs/_HUB-<topic>.md` to cross-link them.",
     ],
   };
 }
@@ -335,8 +327,6 @@ updated: ${date}
 - **Initial focus**: ${task}
 
 This memory was created by \`/vortex init\` on ${date}. Edit freely as your role evolves.
-
-Linked: [[_HUB-${slugify(role)}]] — primary topic hub.
 `;
 }
 
@@ -372,45 +362,6 @@ ${task}
 - [ ] Add a memory by editing \`data/_memory/user_profile.md\` or creating new ones
 - [ ] Run \`/session-start\` tomorrow to see your accumulated state
 `;
-}
-
-function renderFirstHub(role: string, date: string): string {
-  return `---
-type: hub
-status: active
-privacy: internal
-created: ${date}
-updated: ${date}
-tags: [hub, ${slugify(role)}]
----
-
-# ${role} Hub
-
-> Topic hub for everything related to ${role}. Auto-created by \`/vortex init\`. Edit freely.
-
-## Active worklogs
-
-- (link your ${role}-related worklogs here as you accumulate them)
-
-## Decisions
-
-- (link Decision Log entries here)
-
-## Memories
-
-- (link \`_memory/*.md\` entries here)
-
-## External references
-
-- (links, dashboards, repos, etc.)
-`;
-}
-
-function slugify(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[^a-z0-9가-힣]+/g, "-")
-    .replace(/^-+|-+$/g, "");
 }
 
 function todayIso(): string {
