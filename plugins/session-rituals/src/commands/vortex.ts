@@ -2,6 +2,12 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
+import {
+  lintDirectory,
+  privacyValid,
+  requireFrontmatter,
+  wikiLinkResolves,
+} from "@vortex-os/data-lint";
 import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
@@ -20,7 +26,7 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
  * advertise their planned name so users can discover them.
  */
 
-const PLANNED_SUBS = ["doctor"] as const;
+const PLANNED_SUBS = [] as const;
 type PlannedSub = (typeof PLANNED_SUBS)[number];
 
 export interface VortexInitResult {
@@ -105,10 +111,33 @@ export interface VortexImportResult {
   readonly nextActions: readonly string[];
 }
 
+export type DoctorCheckStatus = "pass" | "warn" | "fail" | "info";
+
+export interface DoctorCheck {
+  readonly id: string;
+  readonly label: string;
+  readonly status: DoctorCheckStatus;
+  readonly detail?: string;
+}
+
+export interface VortexDoctorResult {
+  readonly subcommand: "doctor";
+  readonly status: "ok" | "warnings" | "errors";
+  readonly checks: readonly DoctorCheck[];
+  readonly summary: {
+    readonly pass: number;
+    readonly warn: number;
+    readonly fail: number;
+    readonly info: number;
+  };
+  readonly nextActions: readonly string[];
+}
+
 export type VortexResult =
   | VortexInitResult
   | VortexStatusResult
   | VortexImportResult
+  | VortexDoctorResult
   | VortexPlannedResult
   | VortexHelpResult;
 
@@ -131,6 +160,7 @@ export const vortexCommand: Command<VortexResult> = {
     if (sub === "init") return runInit(input, restAfterSub);
     if (sub === "status") return runStatus(input);
     if (sub === "import") return runImport(input, restAfterSub);
+    if (sub === "doctor") return runDoctor(input);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
       return {
@@ -175,8 +205,8 @@ function runHelp(): VortexHelpResult {
       {
         name: "doctor",
         description:
-          "Diagnose common setup issues (missing modules, broken links).",
-        state: "planned",
+          "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote).",
+        state: "active",
       },
       { name: "help", description: "Show this list.", state: "active" },
     ],
@@ -997,6 +1027,329 @@ function formatYmd(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+const DOCTOR_SYSTEM_DIRS = [
+  "_memory",
+  "worklog",
+  "decision-log",
+  "runbooks",
+  "hubs",
+] as const;
+
+const RUNBOOK_AGING_DAYS = 90;
+const NODE_MIN_MAJOR = 18;
+
+async function runDoctor(input: CommandInput): Promise<VortexDoctorResult> {
+  const { dataDir, repoRoot } = input.context;
+  const checks: DoctorCheck[] = [];
+
+  checks.push(checkSystemDirs(dataDir));
+  checks.push(checkUserProfile(dataDir));
+  checks.push(await checkIndexes(dataDir));
+  checks.push(await checkWikilinks(dataDir));
+  checks.push(await checkFrontmatterLint(dataDir));
+  checks.push(await checkRunbookAging(dataDir));
+  checks.push(checkNodeVersion());
+  checks.push(await checkGitRemote(repoRoot));
+
+  const summary = { pass: 0, warn: 0, fail: 0, info: 0 };
+  for (const c of checks) summary[c.status]++;
+
+  const status: VortexDoctorResult["status"] =
+    summary.fail > 0 ? "errors" : summary.warn > 0 ? "warnings" : "ok";
+
+  const nextActions: string[] = [];
+  if (summary.fail > 0) {
+    nextActions.push(
+      `${summary.fail} check(s) failed. Address them before relying on the instance.`,
+    );
+  }
+  if (summary.warn > 0) {
+    nextActions.push(
+      `${summary.warn} warning(s). Review the detail lines — most are recoverable in one command.`,
+    );
+  }
+  if (status === "ok") {
+    nextActions.push(
+      "All checks pass. Run `/vortex status` for activity counts or `/log <section>` to keep working.",
+    );
+  }
+
+  return { subcommand: "doctor", status, checks, summary, nextActions };
+}
+
+function checkSystemDirs(dataDir: string): DoctorCheck {
+  const missing = DOCTOR_SYSTEM_DIRS.filter(
+    (d) => !existsSync(join(dataDir, d)),
+  );
+  if (missing.length === 0) {
+    return {
+      id: "system-dirs",
+      label: "vortex system directories present",
+      status: "pass",
+    };
+  }
+  return {
+    id: "system-dirs",
+    label: "vortex system directories present",
+    status: "fail",
+    detail: `Missing: ${missing.join(", ")}. Run \`/vortex init\` or create them manually.`,
+  };
+}
+
+function checkUserProfile(dataDir: string): DoctorCheck {
+  const profilePath = join(dataDir, "_memory", "user_profile.md");
+  if (existsSync(profilePath)) {
+    return {
+      id: "user-profile",
+      label: "user_profile.md exists",
+      status: "pass",
+    };
+  }
+  return {
+    id: "user-profile",
+    label: "user_profile.md exists",
+    status: "fail",
+    detail:
+      "Missing _memory/user_profile.md. Run `/vortex init` to bootstrap the instance.",
+  };
+}
+
+async function checkIndexes(dataDir: string): Promise<DoctorCheck> {
+  const missing: string[] = [];
+  for (const d of DOCTOR_SYSTEM_DIRS) {
+    const dirPath = join(dataDir, d);
+    if (!existsSync(dirPath)) continue;
+    const indexPath = join(dirPath, "_INDEX.md");
+    if (!existsSync(indexPath)) missing.push(`${d}/_INDEX.md`);
+  }
+  if (missing.length === 0) {
+    return {
+      id: "indexes",
+      label: "_INDEX.md present in each system directory",
+      status: "pass",
+    };
+  }
+  return {
+    id: "indexes",
+    label: "_INDEX.md present in each system directory",
+    status: "warn",
+    detail: `Missing: ${missing.join(", ")}. Run \`/reindex\` to generate them.`,
+  };
+}
+
+async function checkWikilinks(dataDir: string): Promise<DoctorCheck> {
+  try {
+    const result = await checkDirectory(dataDir, { caseInsensitive: true });
+    if (result.totalLinks === 0) {
+      return {
+        id: "wikilinks",
+        label: "wiki links resolve",
+        status: "pass",
+        detail: "No wiki links found.",
+      };
+    }
+    const broken = result.broken.length;
+    const ambiguous = result.ambiguous.length;
+    if (broken === 0 && ambiguous === 0) {
+      return {
+        id: "wikilinks",
+        label: "wiki links resolve",
+        status: "pass",
+        detail: `${result.resolved}/${result.totalLinks} resolved across ${result.filesScanned} files.`,
+      };
+    }
+    return {
+      id: "wikilinks",
+      label: "wiki links resolve",
+      status: "warn",
+      detail: `${broken} broken, ${ambiguous} ambiguous out of ${result.totalLinks} total. Curate or run a rewrite pass.`,
+    };
+  } catch (e) {
+    return {
+      id: "wikilinks",
+      label: "wiki links resolve",
+      status: "warn",
+      detail: `Could not scan: ${(e as Error).message}`,
+    };
+  }
+}
+
+async function checkFrontmatterLint(dataDir: string): Promise<DoctorCheck> {
+  try {
+    const report = await lintDirectory({
+      dir: dataDir,
+      rules: [
+        requireFrontmatter({ required: ["type"] }),
+        privacyValid(),
+        wikiLinkResolves({ searchRoot: dataDir }),
+      ],
+    });
+    const errors = report.findings.filter((f) => f.severity === "error").length;
+    const warnings = report.findings.filter(
+      (f) => f.severity === "warning",
+    ).length;
+    if (errors === 0 && warnings === 0) {
+      return {
+        id: "frontmatter-lint",
+        label: "frontmatter / privacy / wiki-link rules",
+        status: "pass",
+        detail: `${report.filesScanned} files scanned, 0 findings.`,
+      };
+    }
+    if (errors > 0) {
+      return {
+        id: "frontmatter-lint",
+        label: "frontmatter / privacy / wiki-link rules",
+        status: "fail",
+        detail: `${errors} error(s), ${warnings} warning(s) across ${report.filesScanned} files.`,
+      };
+    }
+    return {
+      id: "frontmatter-lint",
+      label: "frontmatter / privacy / wiki-link rules",
+      status: "warn",
+      detail: `${warnings} warning(s) across ${report.filesScanned} files.`,
+    };
+  } catch (e) {
+    return {
+      id: "frontmatter-lint",
+      label: "frontmatter / privacy / wiki-link rules",
+      status: "warn",
+      detail: `Could not lint: ${(e as Error).message}`,
+    };
+  }
+}
+
+async function checkRunbookAging(dataDir: string): Promise<DoctorCheck> {
+  const runbooksDir = join(dataDir, "runbooks");
+  if (!existsSync(runbooksDir)) {
+    return {
+      id: "runbook-aging",
+      label: `runbooks tested within ${RUNBOOK_AGING_DAYS} days`,
+      status: "pass",
+      detail: "No runbooks directory.",
+    };
+  }
+  const stale: string[] = [];
+  let total = 0;
+  const cutoff = Date.now() - RUNBOOK_AGING_DAYS * 24 * 60 * 60 * 1000;
+  try {
+    const entries = await readdir(runbooksDir, { withFileTypes: true });
+    for (const e of entries) {
+      if (!e.isFile() || !e.name.endsWith(".md")) continue;
+      if (
+        e.name === "README.md" ||
+        e.name === "_INDEX.md" ||
+        e.name.startsWith("_TEMPLATE")
+      ) {
+        continue;
+      }
+      total++;
+      const filePath = join(runbooksDir, e.name);
+      const raw = await readFile(filePath, "utf8");
+      const { frontmatter } = parseFrontmatter<{ last_tested?: string }>(raw);
+      if (!frontmatter.last_tested) {
+        stale.push(`${e.name} (no last_tested)`);
+        continue;
+      }
+      const testedAt = new Date(String(frontmatter.last_tested)).getTime();
+      if (Number.isNaN(testedAt) || testedAt < cutoff) {
+        stale.push(`${e.name} (${String(frontmatter.last_tested)})`);
+      }
+    }
+  } catch (e) {
+    return {
+      id: "runbook-aging",
+      label: `runbooks tested within ${RUNBOOK_AGING_DAYS} days`,
+      status: "warn",
+      detail: `Could not scan: ${(e as Error).message}`,
+    };
+  }
+  if (total === 0 || stale.length === 0) {
+    return {
+      id: "runbook-aging",
+      label: `runbooks tested within ${RUNBOOK_AGING_DAYS} days`,
+      status: "pass",
+      detail: total === 0 ? "No runbooks." : `${total} runbook(s), all fresh.`,
+    };
+  }
+  return {
+    id: "runbook-aging",
+    label: `runbooks tested within ${RUNBOOK_AGING_DAYS} days`,
+    status: "warn",
+    detail:
+      `${stale.length}/${total} runbook(s) stale or untested: ${stale.slice(0, 3).join("; ")}${stale.length > 3 ? "…" : ""}. ` +
+      `Even rarely-used runbooks stay valuable — re-verify when the environment changes, do not delete.`,
+  };
+}
+
+function checkNodeVersion(): DoctorCheck {
+  const raw = process.version; // e.g. "v22.17.0"
+  const match = raw.match(/^v?(\d+)\./);
+  if (!match) {
+    return {
+      id: "node-version",
+      label: `node >= ${NODE_MIN_MAJOR}`,
+      status: "warn",
+      detail: `Could not parse node version "${raw}".`,
+    };
+  }
+  const major = Number.parseInt(match[1]!, 10);
+  if (major >= NODE_MIN_MAJOR) {
+    return {
+      id: "node-version",
+      label: `node >= ${NODE_MIN_MAJOR}`,
+      status: "pass",
+      detail: `Running ${raw}.`,
+    };
+  }
+  return {
+    id: "node-version",
+    label: `node >= ${NODE_MIN_MAJOR}`,
+    status: "fail",
+    detail: `Found ${raw}. TypeScript modules require node ${NODE_MIN_MAJOR} or later. Upgrade node.`,
+  };
+}
+
+async function checkGitRemote(repoRoot: string): Promise<DoctorCheck> {
+  const gitConfig = join(repoRoot, ".git", "config");
+  if (!existsSync(gitConfig)) {
+    return {
+      id: "git-remote",
+      label: "git remote for sync",
+      status: "info",
+      detail:
+        "Not a git repository. VortEX works fine without git, but git + a hosted remote (GitHub, Gitea, GitLab) is recommended if you want to sync across machines (work / home / USB).",
+    };
+  }
+  try {
+    const raw = await readFile(gitConfig, "utf8");
+    const match = raw.match(/\[remote "origin"\][\s\S]*?url\s*=\s*(.+)/);
+    if (!match) {
+      return {
+        id: "git-remote",
+        label: "git remote for sync",
+        status: "info",
+        detail:
+          "Git repo present but no `origin` remote configured. Add one (`git remote add origin <url>`) if you want cross-machine sync.",
+      };
+    }
+    return {
+      id: "git-remote",
+      label: "git remote for sync",
+      status: "pass",
+      detail: `origin = ${match[1]!.trim()}`,
+    };
+  } catch (e) {
+    return {
+      id: "git-remote",
+      label: "git remote for sync",
+      status: "info",
+      detail: `Could not read .git/config: ${(e as Error).message}`,
+    };
+  }
 }
 
 async function detectExternalFolders(

@@ -219,12 +219,15 @@ async function verifyVortex(log, fail) {
     } else {
       const statusEntry = help.subcommands.find((s) => s.name === "status");
       const importEntry = help.subcommands.find((s) => s.name === "import");
+      const doctorEntry = help.subcommands.find((s) => s.name === "doctor");
       if (!statusEntry || statusEntry.state !== "active") {
         fail(`/vortex help: status entry expected state=active, got ${JSON.stringify(statusEntry)}`);
       } else if (!importEntry || importEntry.state !== "active") {
         fail(`/vortex help: import entry expected state=active, got ${JSON.stringify(importEntry)}`);
+      } else if (!doctorEntry || doctorEntry.state !== "active") {
+        fail(`/vortex help: doctor entry expected state=active, got ${JSON.stringify(doctorEntry)}`);
       } else {
-        log(`/vortex help OK (${help.subcommands.length} subcommands listed, status=active, import=active)`);
+        log(`/vortex help OK (${help.subcommands.length} subcommands listed; status/import/doctor=active)`);
       }
     }
 
@@ -515,6 +518,64 @@ async function verifyVortex(log, fail) {
       else process.env.HOME = savedHome;
       if (savedUserProfile === undefined) delete process.env.USERPROFILE;
       else process.env.USERPROFILE = savedUserProfile;
+    }
+
+    // 13a) /vortex doctor — uninitialized fresh tree → status: errors
+    // (system-dirs missing + user-profile missing).
+    const doctorUninitTmp = await mkdtemp(join(tmpdir(), "vortex-doctor-uninit-"));
+    try {
+      await mkdir(join(doctorUninitTmp, "data"), { recursive: true });
+      const doctorUninitContext = makeContext(doctorUninitTmp);
+      const docUninit = await runSlash("/vortex doctor", {
+        registry,
+        context: doctorUninitContext,
+      });
+      if (!docUninit || docUninit.subcommand !== "doctor") {
+        fail(`/vortex doctor (uninit) wrong shape: ${JSON.stringify(docUninit)?.slice(0, 80)}`);
+      } else if (docUninit.status !== "errors") {
+        fail(`/vortex doctor (uninit) expected status=errors, got ${docUninit.status}`);
+      } else if (docUninit.summary.fail < 2) {
+        fail(`/vortex doctor (uninit) expected fail >= 2 (system-dirs + user-profile), got summary=${JSON.stringify(docUninit.summary)}`);
+      } else {
+        const sysDirCheck = docUninit.checks.find((c) => c.id === "system-dirs");
+        const profileCheck = docUninit.checks.find((c) => c.id === "user-profile");
+        if (!sysDirCheck || sysDirCheck.status !== "fail") {
+          fail(`/vortex doctor (uninit) system-dirs expected fail, got ${sysDirCheck?.status}`);
+        } else if (!profileCheck || profileCheck.status !== "fail") {
+          fail(`/vortex doctor (uninit) user-profile expected fail, got ${profileCheck?.status}`);
+        } else {
+          log(`/vortex doctor (uninit) OK (status=errors, fail=${docUninit.summary.fail}, system-dirs+user-profile flagged)`);
+        }
+      }
+    } finally {
+      await rm(doctorUninitTmp, { recursive: true, force: true });
+    }
+
+    // 13b) /vortex doctor — initialized (current context after init --force ran).
+    // Expect status warnings (indexes missing — /reindex was not run) and fail=0.
+    const docInit = await runSlash("/vortex doctor", { registry, context });
+    if (!docInit || docInit.subcommand !== "doctor") {
+      fail(`/vortex doctor (init) wrong shape: ${JSON.stringify(docInit)?.slice(0, 80)}`);
+    } else if (docInit.status === "errors" || docInit.summary.fail > 0) {
+      fail(`/vortex doctor (init) expected no fails, got summary=${JSON.stringify(docInit.summary)}`);
+    } else if (docInit.checks.length !== 8) {
+      fail(`/vortex doctor (init) expected 8 checks, got ${docInit.checks.length}`);
+    } else {
+      const sysDir = docInit.checks.find((c) => c.id === "system-dirs");
+      const profile = docInit.checks.find((c) => c.id === "user-profile");
+      const node = docInit.checks.find((c) => c.id === "node-version");
+      const git = docInit.checks.find((c) => c.id === "git-remote");
+      if (!sysDir || sysDir.status !== "pass") {
+        fail(`/vortex doctor (init) system-dirs expected pass, got ${sysDir?.status}`);
+      } else if (!profile || profile.status !== "pass") {
+        fail(`/vortex doctor (init) user-profile expected pass, got ${profile?.status}`);
+      } else if (!node || node.status !== "pass") {
+        fail(`/vortex doctor (init) node-version expected pass (verify runs on node>=18), got ${node?.status}`);
+      } else if (!git || git.status !== "info") {
+        fail(`/vortex doctor (init) git-remote expected info (tmp dir is not a git repo), got ${git?.status}`);
+      } else {
+        log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 8 checks present)`);
+      }
     }
 
     // 11) /vortex unknown-xyz — unknown stub.
