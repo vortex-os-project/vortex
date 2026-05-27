@@ -131,7 +131,7 @@ export interface ReindexResult {
 export const reindexCommand: Command<readonly ReindexResult[]> = {
   name: "reindex",
   description:
-    "Regenerate _INDEX.md for one or all data directories (memory, worklog, decision-log).",
+    "Regenerate _INDEX.md for any configured target directory (or all targets when called with no argument). Idempotent — unchanged indexes are not rewritten.",
   args: [
     {
       name: "dir",

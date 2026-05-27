@@ -15,15 +15,21 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
 /**
  * `/vortex <sub>` — Root command for VortEX instance operations.
  *
- * Subcommands:
- *   init    — first-time setup wizard (creates user profile memory + first worklog; hubs are added organically as topics accumulate, not seeded here)
- *   status  — (planned) instance state report
- *   import  — (planned) bring an existing folder into data/imported/
- *   doctor  — (planned) diagnose common setup issues
+ * Subcommands (all active as of Phase 9 completion, 2026-05-28):
+ *   init    — first-time setup wizard (user profile + first worklog; detects
+ *             external folders in $HOME and surfaces an import hint)
+ *   status  — instance state report (counts, profile, latestWorklog, missing)
+ *   import  — copy a folder into the instance, auto-classify into 5 categories
+ *             or preserve user folder structure, inject frontmatter, scan
+ *             wiki-link health via @vortex-os/link-rewriter
+ *   doctor  — 8-check health diagnosis (system dirs, profile, indexes,
+ *             wiki links, data-lint rules, runbook aging, node version,
+ *             git remote)
  *   help    — list available subcommands
  *
- * Phase 8 ships `init` and `help` as active; the rest are stubs that
- * advertise their planned name so users can discover them.
+ * Phase 8 (2026-05-26) shipped init + help; Phase 9 (2026-05-27 ~ 28) promoted
+ * status, import, doctor to active. PLANNED_SUBS is now empty — see the
+ * unknown-subcommand branch below for fallback handling.
  */
 
 const PLANNED_SUBS = [] as const;

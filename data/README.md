@@ -55,7 +55,7 @@ Demotion is allowed too: if a memory turns out to be situational rather than dur
 
 ## Plugin commands that act on `data/`
 
-If you have the `plugins/session-rituals` plugin enabled, four commands map directly onto the categories above:
+If you have the `plugins/session-rituals` plugin enabled, four data-focused commands map directly onto the categories above, plus the root `/vortex` command for instance-level operations (init / status / import / doctor / help):
 
 | Command | Acts on | What it does |
 |---|---|---|

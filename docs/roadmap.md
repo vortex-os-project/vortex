@@ -21,7 +21,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 **Phase 10a (v2) 0.1.0 — `@vortex-os/base@0.1.0` full aggregation released.** 2026-05-27.
 
-- [x] Bundled all 13 framework workspaces (`core`, `slash-commands`, `memory-system`, `data-lint`, `ai-coding-pitfalls`, `tool-rules`, `report-generator`, `til`, `decision-log`, `index-generator`, `runbooks`, `link-rewriter`, `session-rituals`) into a single npm-publishable package via `tsup` (ESM-only, single bundle, single `.d.ts`).
+- [x] Bundled all 13 framework workspaces (`core`, `slash-commands`, `memory-system`, `data-lint`, `ai-coding-pitfalls`, `tool-rules`, `report-generator`, `worklog`, `decision-log`, `index-generator`, `runbooks`, `link-rewriter`, `session-rituals`) into a single npm-publishable package via `tsup` (ESM-only, single bundle, single `.d.ts`).
 - [x] Bundle metrics: 123.2 kB tarball / 479.2 kB unpacked / 6 files / public access / MIT.
 - [x] tsup R1 sandbox cycle (in `_publish/` — formerly `_publish-test/`) resolved three config issues — CLI `--no-external` not supported (config file required), `moduleResolution: Bundler` not compatible with DTS-resolve (`NodeNext` required), `module` + `moduleResolution` strict-pair required by TS5110.
 - [x] `_publish/` folder lives under the framework monorepo root (workspaces glob does not match `_`-prefixed dirs, so it stays out of the workspace tree). `package.json` `repository.directory` points back at it.
@@ -79,10 +79,10 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 **Phase 7n M — `data/` skeleton + content-type templates.** Completed 2026-05-26.
 
-- [x] `data/_templates/` — five starter skeletons (`til.md`, `decision.md`, `memory.md`, `runbook.md`, `hub.md`) plus a `_INDEX.md`. Each carries module-expected frontmatter, the VortEX-default location, and a body skeleton appropriate to the category. English body with Korean comments explaining naming / placement rules.
-- [x] `data/README.md` — operating-model overview. Documents the typical promotion path (TIL → decision-log → memory; TIL → runbook; topic → hub), what each category answers, how `plugins/session-rituals` commands map onto categories, and the new-entry workflow (copy from `_templates/` → rename → fill → reindex).
-- [x] `.gitkeep` skeletons added for `_memory/`, `til/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`, `secrets/`. A fresh-cloned instance can now run `npm run verify --workspaces` against the shipped modules without "no directory found" failures.
-- [x] Each skeleton's HTML comment names the VortEX convention location (`data/til/...`, `data/decision-log/...`, etc.) explicitly, so the reader does not have to back-translate the per-module README's abstract `<rootDir>` notation.
+- [x] `data/_templates/` — five starter skeletons (originally `til.md`, `decision.md`, `memory.md`, `runbook.md`, `hub.md`; `til.md` renamed to `worklog.md` in Phase 9, 2026-05-27) plus a `_INDEX.md`. Each carries module-expected frontmatter, the VortEX-default location, and a body skeleton appropriate to the category. English body with Korean comments explaining naming / placement rules.
+- [x] `data/README.md` — operating-model overview. Documents the typical promotion path (worklog → decision-log → memory; worklog → runbook; topic → hub), what each category answers, how `plugins/session-rituals` commands map onto categories, and the new-entry workflow (copy from `_templates/` → rename → fill → reindex).
+- [x] `.gitkeep` skeletons added for `_memory/`, `worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`, `secrets/` (originally `til/`; renamed to `worklog/` in Phase 9). A fresh-cloned instance can now run `npm run verify --workspaces` against the shipped modules without "no directory found" failures.
+- [x] Each skeleton's HTML comment names the VortEX convention location (`data/worklog/...`, `data/decision-log/...`, etc.) explicitly, so the reader does not have to back-translate the per-module README's abstract `<rootDir>` notation.
 
 **Phase 7n K — `link-rewriter` `additionalExtensions` option.** Completed 2026-05-25.
 
@@ -118,8 +118,8 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 **Phase 7e — `plugins/session-rituals`.** Completed 2026-05-25.
 
-- [x] First entrant in `plugins/` — a cross-cutting orchestrator composing several modules (`slash-commands`, `til`, `decision-log`, `index-generator`, `memory-system`).
-- [x] Four commands: `/session-start` (read-only report), `/reindex [dir]` (regenerate `_INDEX.md`, idempotent, supports per-target invocation), `/decision <slug> <title>` (refuses to overwrite), `/til <section-title>` (appends `## section` to today's TIL).
+- [x] First entrant in `plugins/` — a cross-cutting orchestrator composing several modules (`slash-commands`, `worklog`, `decision-log`, `index-generator`, `memory-system`). Originally composed `til` instead of `worklog`; renamed in Phase 9 (2026-05-27).
+- [x] Four commands at Phase 7e ship: `/session-start` (read-only report), `/reindex [dir]` (regenerate `_INDEX.md`, idempotent, supports per-target invocation), `/decision <slug> <title>` (refuses to overwrite), `/til <section-title>` — renamed to `/log <section-title>` in Phase 9 (2026-05-27); appends `## section` to today's worklog. A fifth command `/vortex` was added in Phase 8.
 - [x] Returns structured results (host displays). No filesystem assumptions beyond `ModuleContext.dataDir`.
 
 **Phase 7d — `modules/index-generator`.** Completed 2026-05-25.
@@ -135,7 +135,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 - [x] Flat directory layout (`<rootDir>/YYYY-MM-DD-<slug>.md`). Read-only; entry creation is `renderTemplate` + caller-write.
 - [x] Side fix: `verify-til` type comparison now case-insensitive (`String(t).toLowerCase() === "til"`) — older entries may use `type: TIL`, newer use `type: til`; both should validate.
 
-**Phase 7b — `modules/til`.** Completed 2026-05-25.
+**Phase 7b — `modules/til` (renamed to `modules/worklog` in Phase 9, 2026-05-27).** Completed 2026-05-25.
 
 - [x] `@vortex-os/til` workspace — `TilStore` (list, listByMonth, get(date), getLatest, pathFor) + `appendSection`.
 - [x] Hierarchical layout: `<rootDir>/YYYY/MM/YYYY-MM-DD-keyword.md`. Tolerates missing year/month directories (returns empty).
@@ -213,7 +213,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | **5** | `modules/ai-coding-pitfalls` + `tool-rules` | 2h | ✅ |
 | **6** | `modules/report-generator` | 4h | ✅ |
 | **7a** | Instance bootstrap pattern (template → instance) | done | ✅ |
-| **7b** | `modules/til` | done | ✅ |
+| **7b** | `modules/til` → `modules/worklog` (renamed Phase 9) | done | ✅ |
 | **7c** | `modules/decision-log` | done | ✅ |
 | **7d** | `modules/index-generator` + on-disk `_INDEX.md` | done | ✅ |
 | **7e** | `plugins/session-rituals` (first plugin) | done | ✅ |

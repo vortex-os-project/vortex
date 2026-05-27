@@ -14,11 +14,12 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 
 ### `/vortex init` — first-time setup wizard
 
-Lowers the entry barrier for fresh instances. Creates three files in one shot:
+Lowers the entry barrier for fresh instances. Creates two files in one shot:
 
 - `data/_memory/user_profile.md` — operator profile memory (name, role, current focus)
 - `data/worklog/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` — first worklog seeded with the user's current focus
-- `data/hubs/_HUB-<role>.md` — first topic hub keyed off the user's role
+
+Hubs are **not** seeded. Per `data/README.md`, `_HUB-<topic>.md` is a hand-curated cross-cut landing page created once 3+ categories accumulate on the same topic. `init` keeps to onboarding essentials and leaves hub authorship to the operator.
 
 Two call shapes:
 
