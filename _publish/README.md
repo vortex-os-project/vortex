@@ -2,7 +2,7 @@
 
 Base entry point for **VortEX** — a Multi-Agent Personal AI Work OS framework.
 
-`@vortex-os/base` bundles the framework's 13 internal workspaces (core utilities, slash-command runtime, memory store, daily-log store, decision-log store, runbook store, link-rewriter, index-generator, data-linter, report-generator, two catalog modules, and the session-rituals plugin) into a single installable package. Install once, get the whole framework.
+`@vortex-os/base` bundles the framework's 14 internal workspaces (core utilities, slash-command runtime, memory store, daily-log store, decision-log store, runbook store, link-rewriter, index-generator, data-linter, report-generator, two catalog modules, the proactive-curator proposal engine, and the session-rituals plugin) into a single installable package. Install once, get the whole framework.
 
 ## Install
 
@@ -19,6 +19,7 @@ import {
   memorySystem,
   worklog,
   decisionLog,
+  proactiveCurator,
   sessionRituals,
 } from "@vortex-os/base";
 
@@ -28,6 +29,32 @@ const ctx = core.makeContext(process.cwd());
 
 await slashCommands.runSlash("/session-start", { registry, context: ctx });
 ```
+
+### Opt-in `/curate` surface
+
+The `/curate` command is opt-in because it needs a host-supplied LLM adapter. To enable it on Claude Code, wire a sub-agent invoker:
+
+```ts
+import { proactiveCurator, sessionRituals } from "@vortex-os/base";
+
+const llm = new proactiveCurator.ClaudeCodeLLMJudge(async ({ prompt }) => {
+  // Host-specific sub-agent invocation; return the sub-agent's raw answer.
+  return await invokeMySubAgent(prompt);
+});
+
+const registry = sessionRituals.createRitualRegistry({
+  curate: {
+    llm,
+    // Optional — supply the in-session insight surface with recent turns.
+    insightInputProvider: () => ({
+      recentTurns: myTurnBuffer.recent(20),
+      accumulatedTokens: myTurnBuffer.tokenCount(),
+    }),
+  },
+});
+```
+
+Without an `LLMJudge`, `/curate` is simply absent (graceful degradation); the rest of the rituals work unchanged.
 
 ## Exported namespaces
 
@@ -47,7 +74,8 @@ Each internal workspace is exposed as a top-level namespace on the package:
 | `indexGenerator` | `@vortex-os/index-generator` | `_INDEX.md` rendering (flat + nested modes) |
 | `runbooks` | `@vortex-os/runbooks` | Runbook store with `last_tested`-based stale detection |
 | `linkRewriter` | `@vortex-os/link-rewriter` | Wiki-link extract / resolve / check / rewrite |
-| `sessionRituals` | `@vortex-os/session-rituals` | Daily session-loop slash commands: `/session-start`, `/reindex`, `/decision`, `/log`, `/vortex` |
+| `proactiveCurator` | `@vortex-os/proactive-curator` | Topic-aware proposal engine — in-session insight capture + hub auto-curation with 4-action active placement (`create-folder` / `create-file` / `append-section` / `update-file`). Asymmetric LLM gate for hub thresholds (3 weak / 5 strong). Decline durability + Claude Code `LLMJudge` adapter. |
+| `sessionRituals` | `@vortex-os/session-rituals` | Daily session-loop slash commands: `/session-start`, `/reindex`, `/decision`, `/log`, `/vortex`, `/curate` |
 
 ## Capability add-ons (Phase 11+)
 
@@ -61,7 +89,7 @@ Each add-on installs alongside the base and extends what the agent can do withou
 
 ## Packaging notes
 
-- **Bundled**: all 13 workspaces are bundled into the published artifact via `tsup`. Consumers do not need to install workspace packages individually.
+- **Bundled**: all 14 workspaces are bundled into the published artifact via `tsup`. Consumers do not need to install workspace packages individually.
 - **External dependency**: `yaml` is left as a runtime dependency (npm resolves it on install).
 - **Format**: ESM only. `"type": "module"` in your consumer is required (or set up `.mjs`).
 - **Types**: a single `dist/index.d.ts` exposes all namespace types.

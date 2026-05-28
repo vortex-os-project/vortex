@@ -21,6 +21,8 @@
     "ai-os",
     "multi-agent",
     "personal-knowledge-base",
+    "proactive-curator",
+    "proactive-suggestion-first",
     "claude-code",
     "codex",
     "gemini",
