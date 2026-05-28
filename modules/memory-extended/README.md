@@ -10,7 +10,7 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 |---|---|---|
 | `sessionArchive` | Append-only JSONL log of agent sessions + SQLite metadata. Four first-party host adapters (Claude Code CLI, Codex CLI, Gemini CLI, Claude Desktop). | Phase 11b — **shipped (0.1.0)** |
 | `consolidate` | Post-session fact-extraction proposer — read past `sessionArchive` events, propose memory candidates, operator confirms. | Phase 11d — **shipped (0.1.0)** |
-| `sqlite` | Structured store derived from markdown memories — hard-filter queries, drift detection. | Phase 11a — planned |
+| `sqlite` | Structured store derived from markdown memories — hard-filter queries, drift detection. | Phase 11a — skeleton landed; awaiting design decisions (schema shape, drift policy, query surface, db location). See `src/sqlite/index.ts`. |
 | `vector` | Dense retrieval index over memories + transcripts (default backend: `sqlite-vec`). | Phase 11c — planned |
 | `recall` | Hybrid search command `/recall <query>` (SQLite filter → vector similarity → reranker). | Phase 11c — planned |
 

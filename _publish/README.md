@@ -81,7 +81,7 @@ Each internal workspace is exposed as a top-level namespace on the package:
 
 Future capability clusters publish as siblings under the `@vortex-os` scope and install alongside the base. The base auto-detects installed add-ons at session-start:
 
-- `@vortex-os/memory-extended` (Phase 11) — sqlite + vector + recall for scale and semantic search. Peer-depends on this base. See [memory-extended-design.md](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md).
+- **`@vortex-os/memory-extended@0.1.0` (Phase 11) — shipped** — currently ships the `sessionArchive` namespace (four first-party host adapters: Claude Code, Codex, Gemini, Claude Desktop) and the `consolidate` namespace (post-session memory-candidate proposer over the archive). `sqlite` (skeleton landed; design decisions pending) / `vector` / `recall` namespaces follow in later minors. Peer-depends on this base. See [memory-extended-design.md](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md).
 - `@vortex-os/dev-toolkit` (Phase 12) — vibe coding + self-QA + CI/CD assistance.
 - `@vortex-os/vision` (Phase 14, under review) — screen context + visual reasoning.
 
