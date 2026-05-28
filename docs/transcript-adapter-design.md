@@ -6,12 +6,12 @@
 
 ## Goal & non-goals
 
-**Goal.** Define a host-agnostic adapter interface that lets the `sessionArchive` namespace ingest conversation transcripts from multiple LLM CLI hosts using a single ingestion pipeline. Ship three first-party adapters: Claude Code CLI, Codex CLI, Gemini CLI.
+**Goal.** Define a host-agnostic adapter interface that lets the `sessionArchive` namespace ingest conversation transcripts from multiple LLM hosts using a single ingestion pipeline. Ship **four first-party adapters**: Claude Code CLI, Codex CLI, Gemini CLI, **Claude Desktop**.
 
 **Non-goals.**
 - Live mid-session reaction. The hook reads *previous* sessions at start time; tail-follow is a later optimization.
 - Multi-modal content (images, audio). Phase 11b text-only; binary attachments recorded as opaque references.
-- Cloud-only hosts (Claude Desktop, Claude on web). LevelDB / cloud-API path is acknowledged but deferred — see [Deferred hosts](#deferred-hosts).
+- Web / mobile clients (claude.ai web UI, ChatGPT Desktop, mobile apps). No local filesystem surface to parse. Out of scope until an MCP-based conversation-export surface emerges — see [Deferred hosts](#deferred-hosts).
 
 ## The standard event schema
 
@@ -19,7 +19,7 @@ All adapters normalize host-specific JSONL into a single `VortexTranscriptEvent`
 
 ```ts
 export interface VortexTranscriptSession {
-  readonly host: "claude-code" | "codex" | "gemini" | string;
+  readonly host: "claude-code" | "codex" | "gemini" | "claude-desktop" | string;
   readonly sessionId: string;          // host's session UUID, unmodified
   readonly cwd: string;                // absolute path the session ran in
   readonly startedAt: string;          // ISO-8601
@@ -156,17 +156,44 @@ Event mapping:
 
 Gemini has the richest schema (explicit `thoughts`, granular tokens). It is the best benchmark for what the standard schema should preserve.
 
+### Claude Desktop
+
+Promoted to 4th first-party adapter on 2026-05-28 (afternoon) to cover users who do not use CLI clients — a population framework adoption cannot ignore. Direct LevelDB parsing (B variant); the previously-considered semi-manual UI Export variant (C) was rejected because requiring the operator to click "Export Data" and wait 24~72h for an Anthropic email zip is exactly the friction we want to avoid.
+
+| Aspect | Value |
+|---|---|
+| Location (Windows) | `%APPDATA%\Claude\IndexedDB\https_claude.ai_0.indexeddb.leveldb\` (LevelDB store) + `%APPDATA%\Claude\IndexedDB\https_claude.ai_0.indexeddb.blob\` (binary attachments) |
+| Location (macOS) | `~/Library/Application Support/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb/` |
+| Location (Linux) | `~/.config/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb/` |
+| Parser | `level` npm package (or `classic-level`); open with `{ readOnly: true, createIfMissing: false }` |
+| Detect | LevelDB directory exists *and* contains at least one `*.ldb` or `MANIFEST-*` file (empty dir = Claude Desktop installed but never run) |
+| List | iterate all key-value pairs, group by conversation UUID embedded in keys |
+| Session boundary | each conversation UUID = one `VortexTranscriptSession`; `startedAt` from the earliest message timestamp, `endedAt` from the latest |
+
+Event mapping (subject to refinement once a live LevelDB dump is inspected — the schema is Anthropic-internal and undocumented):
+
+| Host content type | Vortex `kind` | Notes |
+|---|---|---|
+| message (role=`human` / `user`) | `user_message` | text content; attachments → separate `attachment` events |
+| message (role=`assistant`) | `assistant_message` | text content; `thinking` field if present in Desktop format |
+| tool use block (when present) | `tool_call` / `tool_result` | Desktop chat surfaces less tool activity than the agent CLIs, but parity with the schema is kept |
+| conversation metadata (model, title, settings) | session header fields + `meta` events for non-mapped fields | |
+
+**Lock handling.** Claude Desktop holds an exclusive lock on the LevelDB while running. The adapter:
+
+1. Attempts open with `{ readOnly: true }`. On most platforms this succeeds even with a writer attached, because LevelDB's read snapshot doesn't require the lock.
+2. If a `LOCK` / `IO error` surfaces, the adapter's `detect()` returns true (the host *is* present) but `list()` throws a typed `ClaudeDesktopRunningError`. The orchestrator surfaces a user-facing message: *"Claude Desktop is currently running. Close it (right-click the system tray icon → Quit) and re-run the sync to ingest its conversations."* — never a stack trace.
+3. The error is recoverable — no retry loop, no daemon. Sync resumes on next `/session-start` after the operator quits Desktop.
+
+This "close-then-sync" UX is explicitly the price of the B variant. It is acceptable because (a) `/session-start` runs at the *start* of a new session, and the operator who just opened a CLI is typically not also actively chatting in Desktop at that moment; (b) attempting to silently coordinate with a running writer (snapshot reads, COW copies of the LevelDB dir, etc.) was judged too brittle for the benefit.
+
+**Source-of-truth caveat.** The LevelDB on disk is a cache of claude.ai cloud state. Conversations deleted on the cloud propagate down and disappear locally; conversations deleted *only* locally may reappear after the next cloud sync. The adapter treats the local view at sync time as authoritative — `sessionArchive`'s append-only JSONL preserves whatever was ingested, even if it later vanishes from the source.
+
+**Future REST API path.** When Anthropic exposes a documented `claude.ai` REST API for conversation read (or an MCP equivalent), the adapter swaps its transport without changing the `TranscriptAdapter` interface — `read()` is a snapshot operation and the contract is identical regardless of where the bytes come from. The LevelDB path stays as the offline fallback.
+
 ### Deferred hosts
 
-**Claude Desktop.** Storage is LevelDB at `%APPDATA%\Claude\IndexedDB\https_claude.ai_0.indexeddb.leveldb\` plus a blob directory. Three blockers:
-
-1. Binary format requires a LevelDB parser (e.g., `level` / `leveldown` npm package).
-2. The schema is Anthropic's internal IndexedDB layout — undocumented, may change.
-3. Source of truth is the claude.ai cloud; the local LevelDB is a sync cache.
-
-When this host becomes relevant, the preferred path is the **claude.ai REST API** with an operator-supplied token, not the LevelDB. The adapter interface above admits either implementation transparently.
-
-**Web / mobile clients.** No filesystem access. Out of scope until/unless an MCP-based "conversation export" surface emerges.
+**Web claude.ai / ChatGPT Desktop / mobile clients.** No local filesystem surface to parse. Web claude.ai's IndexedDB lives in the browser profile (cross-vendor, browser-version-dependent, not a stable target). Other LLM clients have their own storage but no public schema. Out of scope until/unless an MCP-based "conversation export" surface emerges and stabilizes — at which point the same `TranscriptAdapter` interface accepts an MCP-backed implementation transparently.
 
 ## Detection & priority
 
@@ -176,16 +203,21 @@ Adapter registration is explicit:
 
 ```ts
 import { ingest } from "@vortex-os/memory-extended/sessionArchive";
-import { claudeCodeAdapter, codexAdapter, geminiAdapter } from "@vortex-os/memory-extended/sessionArchive/adapters";
+import {
+  claudeCodeAdapter,
+  codexAdapter,
+  geminiAdapter,
+  claudeDesktopAdapter,
+} from "@vortex-os/memory-extended/sessionArchive/adapters";
 
 await ingest({
-  adapters: [claudeCodeAdapter, codexAdapter, geminiAdapter],
+  adapters: [claudeCodeAdapter, codexAdapter, geminiAdapter, claudeDesktopAdapter],
   cwd: process.cwd(),
   since: "2026-05-01T00:00:00Z",
 });
 ```
 
-External adapters (Cursor, Zed, Cline, etc.) implement `TranscriptAdapter` and are added to the array. Framework ships only the three first-party adapters; everything else is opt-in.
+External adapters (Cursor, Zed, Cline, etc.) implement `TranscriptAdapter` and are added to the array. Framework ships only the four first-party adapters (Claude Code, Codex, Gemini, Claude Desktop); everything else is opt-in.
 
 ## Live streaming vs batch read
 
@@ -207,7 +239,8 @@ modules/memory-extended/sessionArchive/
   └── adapters/
       ├── claude-code.ts
       ├── codex.ts
-      └── gemini.ts
+      ├── gemini.ts
+      └── claude-desktop.ts
 ```
 
 The deeper reason this is right, not just convenient: **reading transcripts off disk is not a standalone capability**. It only becomes useful once a sessionArchive store + SQLite indexes + recall pipeline turn the events into something the operator can query later. A consumer who only wants "list me the JSONL files for this cwd" is not a real use case — they could shell out to `Get-ChildItem` themselves and skip the framework entirely.
@@ -258,6 +291,7 @@ No cross-host correlation. Each adapter sets `turnId` per its host's own concept
 | Claude Code | walk `parentUuid` chain; start a new turn at each `user` event |
 | Codex | `payload.turn_id` from `event_msg/task_started` |
 | Gemini | derive: turn starts at each `user` event; use that event's `id` |
+| Claude Desktop | derive from conversation UUID + message-order index; turn starts at each user message within the conversation |
 
 If cross-host workflows become interesting later (e.g., "I asked X in Claude Code, then continued in Codex"), the recall layer joins on `cwd + timestamp window`, not on `turnId`.
 
@@ -268,11 +302,12 @@ Two parallel layouts. Both are append-only (git-safe).
 ```
 data/_session-archive/
   raw/
-    claude-code/<session-uuid>.jsonl       ← byte-for-byte copy of host file
+    claude-code/<session-uuid>.jsonl            ← byte-for-byte copy of host file
     codex/<session-uuid>.jsonl
     gemini/<session-uuid>.jsonl
+    claude-desktop/<conversation-uuid>.json     ← extracted from LevelDB at sync time
   normalized/
-    2026/05/<session-uuid>.jsonl           ← vortex VortexTranscriptEvent JSONL
+    2026/05/<session-uuid>.jsonl                ← vortex VortexTranscriptEvent JSONL
 ```
 
 `raw/` exists for audit and for future re-normalization if the standard schema evolves. `normalized/` is what the indexes read. Both are checked into git; the SQLite indexes that derive from them are gitignored (consistent with the memory-extended-design storage strategy).
@@ -345,3 +380,4 @@ None known to block Phase 11b. Edges that will surface during construction will 
 
 - 2026-05-28 — initial draft. Schemas confirmed against live JSONL from Claude Code 2.1.x, Codex 0.134.0, Gemini CLI 0.43.0 on a Windows machine. Claude Desktop deferred. Three first-party adapters proposed; batch-read only for first cut.
 - 2026-05-28 — eight open questions resolved (5 from initial draft + 3 surfaced during resolution: on-disk storage layout, SQLite schema, redaction hook). Document moved from "design with open questions" to "Phase 11b ready-to-build".
+- 2026-05-28 (afternoon) — **Claude Desktop promoted to 4th first-party adapter (B variant: direct LevelDB parse via `level` npm).** Operator rationale: framework must cover users who don't use CLI clients. The C variant (UI Export semi-manual — operator clicks "Export Data", waits 24~72h for Anthropic email zip, drops zip into a watched folder) was considered and rejected; operator's own words: *"users actively pulling out conversations is not a process we want"*. Lock conflict with running Claude Desktop is absorbed by a typed `ClaudeDesktopRunningError` and a "close Desktop and retry" UX message — no silent failure, no daemon, no COW workarounds. Future REST API path (when Anthropic publishes one) replaces the LevelDB transport without changing the `TranscriptAdapter` interface. Three first-party adapters → four.

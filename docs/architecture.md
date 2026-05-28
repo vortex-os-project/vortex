@@ -80,6 +80,41 @@ Two reasons. First, "is this generic?" is a judgment call — automation that pr
 
 `@vortex-os/data-lint` may eventually add a rule that flags changes to instance files outside `data/` and prompts the operator to consider framework promotion. This would catch missed reverse-flow opportunities at commit time rather than after the fact.
 
+## Proactive-Suggestion-First (UX principle)
+
+Adopted 2026-05-28. VortEX's user-experience principle is that the agent **proposes structure into existence**, rather than the user discovering pre-installed structure on their own.
+
+**Anti-pattern.** A fresh `/vortex init` instance with empty `data/_memory/`, `data/worklog/`, `data/decision-log/`, `data/hubs/`, `data/runbooks/`, `data/inbox/` directories sitting on disk and no prompt for what to do with them. A first-time user — particularly one whose prior LLM usage was chat-only and who has never maintained a documentation habit — closes the terminal. *"Installed the framework, didn't know what to do"* is the most common failure mode of a knowledge-management tool, and it is a tool problem, not a user problem.
+
+**The principle.** The framework starts visibly empty and grows through **agent-initiated proposals the user accepts**. Concretely:
+
+- `/vortex init` creates only what the user explicitly named (profile + today's worklog seeded with the stated focus). It does **not** pre-seed `_HUB-*` hubs, sample worklogs, category placeholders, or example memories. Empty `.gitkeep` directories exist because modules need them, but they are not the user's signal to start filling things in.
+- As a session accumulates content (the live conversation produces an insight; multiple related docs land in the same category; a decision-shaped statement is made), the agent **detects the moment** and proposes the next structural step. Examples:
+  - *"This conversation has built up a worth-capturing insight — want me to write it up as `data/work/<topic>.md`?"*
+  - *"You now have 5 docs about `<topic>` across worklog and decision-log — make `_HUB-<topic>.md` to cross-link them?"*
+  - *"This looks like a decision, not a status update — save as `decision-log/` instead of `worklog/`?"*
+- **Detection is hybrid.** LLM in-conversation judgment is primary (no threshold needed — the model reads accumulation quality). Count thresholds are the safety net (3 docs = weak signal, 5 docs = strong signal) so quantitative accumulation is never missed. The threshold catches what the LLM misses; the LLM catches what counts miss (quality not quantity).
+- The user can always **decline, defer, or counter-propose**. Declined proposals drop, do not repeat next session.
+
+**Two-way effect on adoption.** This principle covers both ends of the user spectrum simultaneously:
+
+- *Chat-only users* (no prior documentation habit) learn — through declining and accepting prompts — that capturing decisions and topics is useful. The framework demonstrates value before requiring effort.
+- *Existing documentation users* see — through accepted prompts — that VortEX remembers prior conversations, links accumulating documents, and reduces the chore of keeping a knowledge base tidy. The framework augments an existing habit instead of imposing a new one.
+
+The same principle, the same code path, the same UX — both populations enter at the same level.
+
+**Where this principle lives in the code.**
+
+| Module | Surface |
+|---|---|
+| `proactive-curator` (forthcoming, **separate from memory-extended**) | In-session detection of capture-worthy moments + hub-auto-curation. Depends only on live LLM context — no `sessionArchive`, no vector store. Ships independently of Phase 11. |
+| `session-rituals` | `/session-start` surfaces deferred proposals (e.g. an unfinished hub from last session); ritual prompts during a session are also proposal surfaces. |
+| `memory-extended/consolidate` (Phase 11d) | Post-session counterpart — looks across past sessions in `sessionArchive` and proposes memory candidates from accumulated material. Depends on the full Phase 11 stack. |
+
+**What this is not — auto-write.** The agent proposes; the user accepts. The agent never silently creates structure beyond what is required to fulfill the explicit command the user just issued. The friction of a "yes/no" prompt is the cost of staying in the loop, and it is intentional.
+
+Module designs reference this section rather than restating the principle. Code-side conventions for authoring under this principle live in `docs/development.md` ("Authoring under Proactive-Suggestion-First").
+
 ## Multi-layer memory architecture
 
 Agent memory is not a single thing — it spans multiple file layers in different formats. The layers are split across two packages by a **base-vs-capability** boundary, so the basic layer ships with every instance while the heavier indexes are opt-in.

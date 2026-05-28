@@ -224,14 +224,18 @@ import { recall } from "@vortex-os/memory-extended";
 registry.register(recall.command);
 ```
 
-### `consolidate` namespace (optional, Phase 11d)
+### `consolidate` namespace (optional, Phase 11d — post-session only)
 
-**Purpose**: at session end, propose new memory candidates extracted from the conversation. The operator confirms; the namespace writes the markdown via base's memorySystem store.
+> **Scope clarification (2026-05-28 afternoon)** — this namespace covers **post-session consolidation only**: read accumulated `sessionArchive` JSONL from *past* sessions, propose memory candidates, operator reviews. The **in-session** counterpart — live "this conversation looks like a worth-capturing insight; want me to write `data/work/<topic>.md`?" prompts during an ongoing chat, plus hub auto-curation when 3+/5+ related docs accumulate — is a **separate forthcoming module** (`proactive-curator`, not under memory-extended). Both share the *Proactive-Suggestion-First* principle but depend on different data: in-session needs only the live LLM context; post-session needs sessionArchive + sqlite indexes.
+>
+> The operator's reasoning for splitting them (2026-05-28): in-session prompts deliver visible value to users who never used CLI agents before, and they should not wait for the whole 11a–c chain to land before that experience exists. See [proactive-curator-design.md](./proactive-curator-design.md) (forthcoming) for that module.
+
+**Purpose**: at the end of a session — or as an explicit batch job over the last N days — propose new memory candidates extracted from past `sessionArchive` JSONL. The operator confirms; the namespace writes the markdown via base's `memorySystem` store.
 
 **Flow**:
 
-1. Namespace scans the most recent session JSONL.
-2. Sends excerpts to an LLM with a prompt that asks for "rules, facts, or decisions worth remembering across sessions."
+1. Namespace scans recent session JSONL via `sessionArchive` queries (typically: sessions since last consolidate run).
+2. Sends excerpts to an LLM with a prompt asking for "rules, facts, or decisions worth remembering across sessions."
 3. Returns a list of candidate `{name, description, type, body, source_excerpt_ids}` proposals.
 4. Operator reviews. Accepted proposals are written as `_memory/<slug>.md` files via base. Rejected proposals are logged to a `consolidate-rejected/` directory so the same proposal does not keep recurring.
 
@@ -244,17 +248,19 @@ A single 4-hour cycle cannot deliver all five namespaces. Suggested order (const
 | Sub-phase | Scope | Estimate | Unblocks |
 |---|---|---|---|
 | **11a** | `sqlite` namespace + rebuild script + drift detection | 3-4h | Structured queries; foundation for hybrid retrieval |
-| **11b** | `sessionArchive` namespace + JSONL writer + SQLite metadata table | 2-3h | Conversation persistence; vector ingestion source |
+| **11b** | `sessionArchive` namespace + JSONL writer + SQLite metadata table + **4 first-party adapters** (Claude Code, Codex, Gemini, Claude Desktop / LevelDB) | 3-4h | Conversation persistence; vector ingestion source |
 | **11c** | `vector` namespace (sqlite-vec backend) + `recall` namespace two-stage hybrid | 5-7h | Semantic search; the user-facing payoff |
-| **11d** | `consolidate` namespace proposer + acceptance loop | 4-5h | Conversation → memory promotion path |
+| **11d** | `consolidate` namespace proposer + acceptance loop (**post-session only** — in-session curator lives in a separate `proactive-curator` module, see scope clarification above) | 4-5h | Past-conversation → memory promotion path |
 
 11a-11c can ship in either order, but 11c benefits from 11a being in place first. 11d is optional and only useful after 11a-c are running. The npm publish happens once at the end of 11c (minimum) or 11d (full), not per sub-phase.
+
+**Out-of-cluster: `proactive-curator`.** The in-session counterpart of consolidation (live "capture this conversation as a `data/work/<topic>.md`?" prompts + hub auto-curation when same-topic docs cross 3-/5-doc thresholds) is **not** in this cluster. It depends only on the live LLM context, not on `sessionArchive` or `sqlite`, so it can ship independently of Phase 11. The operator's 2026-05-28 decision was to ship it earlier than 11c for faster user-visible value — particularly for users coming from a chat-only background who have no documentation habit yet. See `docs/proactive-curator-design.md` (forthcoming) for the design.
 
 ## Open questions to resolve before construction
 
 - **Embedding default** — local (`@xenova/transformers`) vs paid API (OpenAI/Voyage)? Local removes cost barrier; paid is higher quality. Suggest local as default, swap-in API as opt-in via config.
 - **Vector backend** — `sqlite-vec` (in-process, zero extra deps) vs Qdrant (separate service, better at scale). Suggest sqlite-vec as default; expose backend interface so operators can change.
-- ~~**Conversation source** — `sessionArchive` needs the host (Claude Code · Codex CLI · etc.) to write transcript events somewhere. What is the integration surface? MCP server? Filesystem watcher? Manual export? Decide before starting 11b.~~ **Resolved 2026-05-28** — filesystem watcher with per-host JSONL adapters. First-party adapters: Claude Code CLI, Codex CLI, Gemini CLI. Claude Desktop deferred (LevelDB binary + cloud SoT). See [transcript-adapter-design.md](./transcript-adapter-design.md) for the interface and per-host schema mapping.
+- ~~**Conversation source** — `sessionArchive` needs the host (Claude Code · Codex CLI · etc.) to write transcript events somewhere. What is the integration surface? MCP server? Filesystem watcher? Manual export? Decide before starting 11b.~~ **Resolved 2026-05-28 (revised afternoon)** — filesystem watcher with per-host adapters. **Four first-party adapters**: Claude Code CLI (JSONL), Codex CLI (JSONL), Gemini CLI (JSONL), **Claude Desktop (LevelDB direct parse via `level` npm — promoted to first-class so non-CLI users are covered)**. Web / mobile / ChatGPT-Desktop remain deferred — no stable local filesystem surface to parse. See [transcript-adapter-design.md](./transcript-adapter-design.md) for the adapter interface, per-host schema mapping, on-disk storage layout, SQLite schema, and the Claude Desktop lock-handling UX.
 - **Forgetting strategy** — never-delete vs TTL on session-archive vs LLM-driven summarization? Suggest never-delete on first cycle; revisit when archive size becomes a real problem (likely ≥1 GB).
 - **Bundler choice** (inherited from base 0.1.0) — whichever bundler the base picks, the add-on uses the same. Default candidate: `tsup`.
 
@@ -272,5 +278,9 @@ After Phase 11a or 11b ships, return here and update the per-namespace sketches 
 
 ## Revision history
 
-- **2026-05-27 (v2 — current)** — Reshaped to capability-cluster packaging. `modules/memory-sqlite` etc. → namespaces inside `@vortex-os/memory-extended`. Peer-dependency on `@vortex-os/base` (`^0.1.0`). Add-on discovery via `require.resolve` from base. The construction-order sub-phases (11a-d) are unchanged; the publish artifact is now singular.
+- **2026-05-28 (afternoon)** — Three coordinated edits driven by the operator's "cover non-CLI users first" + "split in-session vs post-session consolidation" decisions:
+  1. **`sessionArchive` (11b) scope expanded** to four first-party adapters — Claude Desktop added as the fourth (B variant: direct LevelDB parse). 11b time estimate 2-3h → 3-4h.
+  2. **`consolidate` (11d) scope narrowed to post-session only.** The in-session "capture this?" prompts + hub auto-curation are split out into a separate forthcoming `proactive-curator` module that does not depend on `sessionArchive` or any other 11* sub-phase — it can ship independently and earlier.
+  3. **Open question "Conversation source" updated** to reflect the 4-adapter set.
+- **2026-05-27 (v2)** — Reshaped to capability-cluster packaging. `modules/memory-sqlite` etc. → namespaces inside `@vortex-os/memory-extended`. Peer-dependency on `@vortex-os/base` (`^0.1.0`). Add-on discovery via `require.resolve` from base. The construction-order sub-phases (11a-d) are unchanged; the publish artifact is now singular.
 - **2026-05-26 (v1)** — Original design assuming per-workspace publish (one npm package per layer). Superseded.

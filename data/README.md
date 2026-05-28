@@ -20,6 +20,8 @@ A typical day flows from short-lived capture into longer-lived artifacts. Each c
 ```
 
 > These arrows represent **common promotion patterns, not required flows**. Nothing in the framework forces an entry to move along an arrow — promotion is always the operator's call. Skip the path entirely when a category fits directly (a one-off decision recorded as a decision-log without a worklog entry, a hub built from scratch when a topic is obviously cross-cutting, etc.).
+>
+> When the optional `proactive-curator` module is enabled, it surfaces promotion proposals at the moment conditions look right — an in-session insight worth capturing as `data/work/<topic>.md`, or same-topic docs crossing the 3-/5-doc thresholds becoming a hub. The operator still accepts or declines each proposal; the curator never writes silently. See [`docs/proactive-curator-design.md`](../docs/proactive-curator-design.md).
 
 | Category | Question it answers | Module owner |
 |---|---|---|
@@ -27,7 +29,7 @@ A typical day flows from short-lived capture into longer-lived artifacts. Each c
 | `decision-log/` | "Why did we choose X over Y?" — per-decision record with context + alternatives. | `@vortex-os/decision-log` |
 | `_memory/` | "What rule or fact must survive every session?" — curated facts the agent reloads on session start. | `@vortex-os/memory-system` |
 | `runbooks/` | "What is the procedure when X breaks?" — repeatable incident-response or maintenance steps with `last_tested` aging. | `@vortex-os/runbooks` |
-| `hubs/` | "Where do I find everything about topic Z?" — hand-curated landing page that cross-cuts categories. | data-only |
+| `hubs/` | "Where do I find everything about topic Z?" — cross-cut landing page linking related entries across categories. Operator-authored, optionally surfaced by `proactive-curator` proposals when same-topic docs accumulate. | data-only |
 | `_templates/` | "What is the starting skeleton for a new entry?" | data-only |
 | `_shared-output/` | "What did I compile for external sharing this cycle?" | data-only |
 | `_meta/` | "Where do I keep instance-specific operational notes?" | data-only |
@@ -43,7 +45,7 @@ The arrows in the diagram above are the typical promotion path:
 - **worklog → decision-log** — when a worklog entry contains a non-trivial choice that you will want to cite later, extract the choice as a decision-log entry. The worklog still records the day; the decision-log records *why* the decision was made.
 - **worklog → runbook** — when a worklog entry contains a procedure you ran (incident response, periodic maintenance) and you suspect you'll run it again, lift the steps into a runbook. Set `last_tested` to today.
 - **decision-log → memory** — when a decision encodes a rule that should change agent behavior every session (not just inform a one-time action), add a memory. Memories are the smallest, most durable layer; promote only when the rule is stable.
-- **topic → hub** — when three or more categories accumulate entries about the same topic and you start losing track of them, create a hub under `hubs/_HUB-<topic>.md` to cross-link them.
+- **topic → hub** — when same-topic entries accumulate across categories and start being hard to track, create a hub under `hubs/_HUB-<topic>.md` to cross-link them. If `proactive-curator` is enabled, it proposes a hub at 3+ same-topic docs (weak signal — the LLM judges quality before surfacing) or 5+ docs (strong signal — proposed unless the LLM actively suppresses); the operator accepts or declines. Hubs can also be created directly when the topic is obviously cross-cutting and you want the index now.
 
 Demotion is allowed too: if a memory turns out to be situational rather than durable, retire it back to a decision-log entry that records "we tried this rule, it was too narrow, we are now doing X instead."
 
@@ -86,7 +88,7 @@ data/                                  (this directory)
 ├── worklog/                .gitkeep   filled by you (YYYY/MM/YYYY-MM-DD-keyword.md)
 ├── decision-log/           .gitkeep   filled by you (YYYY-MM-DD-<slug>.md)
 ├── runbooks/               .gitkeep   filled by you
-├── hubs/                   .gitkeep   filled by you when topics cross 3+ categories
+├── hubs/                   .gitkeep   filled when you accept a proactive-curator hub proposal, or directly when a topic is obviously cross-cutting
 ├── inbox/                  .gitkeep   unfiled notes; sort them out periodically
 └── secrets/                .gitkeep   private-by-policy (`!data/secrets/` in .gitignore)
 ```

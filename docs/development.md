@@ -63,6 +63,28 @@ Repository-root `scripts/` is reserved for **cross-cutting** scripts that span m
 
 Instance-specific one-shot scripts (e.g. a migration from a prior system) belong only in that instance's `scripts/` and are not promoted upstream.
 
+## Authoring under Proactive-Suggestion-First
+
+When writing a module or command that produces user-facing structure (a file, a directory, a memory entry, a hub, an index), the following code-side rules apply. They translate the **Proactive-Suggestion-First** UX principle from `architecture.md` into authoring conventions.
+
+1. **Propose, do not auto-create.** If a module decides *"this conversation looks like a worth-capturing insight"* or *"5 docs about topic X have accumulated"*, the code emits a **proposal object** — never silently writes the file. The host surfaces the proposal to the user; only on accept does the code write. A proposal carries enough preview content that the user can decide without further round-trips (e.g. the proposed filename, the first paragraph, the categories that will be cross-linked).
+
+2. **Threshold + judgment, not threshold alone.** When wiring an automatic trigger, expose two layers:
+   - A configurable count threshold (e.g. `hub.weakSignalAt = 3`, `hub.strongSignalAt = 5`) — the safety net so quantitative accumulation is never missed.
+   - An LLM-judgment gate above it — the model decides whether the *quality* of accumulation warrants the proposal, even when the count is met. Below the strong-signal threshold, the LLM may still propose if quality is high. Above the threshold, the LLM may suppress if quality is thin.
+
+   The threshold catches what the LLM misses; the LLM catches what counts miss. Neither is sufficient alone.
+
+3. **Decline is durable.** Track declined proposals (`consolidate-rejected/`, `hub-declined.json`, etc.) — the same proposal does not resurface on the next session. Re-surfacing requires a clear change in inputs: new docs added to the cluster, time window elapsed, user explicitly resets the decline list.
+
+4. **No pre-seeded structure.** `/vortex init` and any onboarding-path command must avoid creating files the user did not explicitly name in their request. Empty `.gitkeep` directories are acceptable (modules need them for bootstrapping); `_HUB-*`, sample worklogs, example decisions, "starter" memories are not. The user fills these directories through accepted proposals, not by stepping into pre-laid placeholders.
+
+5. **Surface the next action in plain language.** After a successful command, the next-step hint says what the *user* could do next, not what *the framework* offers. *"Try `/log` when you have something to record today"* — yes. *"Available commands: /log, /decision, /reindex, ..."* — no. The framework is invisible scaffolding; only the user's next move is named.
+
+These rules apply to: any command in `plugins/session-rituals` that creates files; the forthcoming `proactive-curator` module; the `consolidate` namespace in `memory-extended`; any external module that proposes structure.
+
+The reference implementation under this discipline is `docs/proactive-curator-design.md` (forthcoming) — the first module fully built proposal-first.
+
 ## `@vortex-os/core` API surface (Phase 1)
 
 | Export | Kind | Purpose |
