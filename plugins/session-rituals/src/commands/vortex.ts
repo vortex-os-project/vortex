@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -15,7 +16,7 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
 /**
  * `/vortex <sub>` — Root command for VortEX instance operations.
  *
- * Subcommands (all active as of Phase 9 completion, 2026-05-28):
+ * Subcommands:
  *   init    — first-time setup wizard (user profile + first worklog; detects
  *             external folders in $HOME and surfaces an import hint)
  *   status  — instance state report (counts, profile, latestWorklog, missing)
@@ -25,18 +26,17 @@ import type { Command, CommandInput } from "@vortex-os/slash-commands";
  *   doctor  — 8-check health diagnosis (system dirs, profile, indexes,
  *             wiki links, data-lint rules, runbook aging, node version,
  *             git remote)
+ *   sync    — framework-developer workflow: git pull → npm install → npm run
+ *             build → npm run verify. Stops on first failure with stdout/stderr
+ *             tail. End users who consume vortex from npm registry do not need
+ *             this — they get pre-built dist via `npm install @vortex-os/*`.
  *   help    — list available subcommands
- *
- * Phase 8 (2026-05-26) shipped init + help; Phase 9 (2026-05-27 ~ 28) promoted
- * status, import, doctor to active. PLANNED_SUBS is now empty — see the
- * unknown-subcommand branch below for fallback handling.
  */
 
-// Deliberately empty as of Phase 9 (2026-05-28). The shape is preserved as a
-// named extension point: adding a future stub-then-promoted subcommand
-// (e.g. /vortex sync, /vortex export, /vortex link-rewrite) only needs an
-// entry here + the `not-implemented` advertisement branch below. The unknown-
-// subcommand branch handles user typos either way.
+// Reserved subcommand slot. Adding a future stub-then-promoted subcommand
+// (e.g. /vortex export, /vortex link-rewrite) only needs an entry here + the
+// `not-implemented` advertisement branch below. The unknown-subcommand branch
+// handles user typos either way.
 const PLANNED_SUBS = [] as const;
 type PlannedSub = (typeof PLANNED_SUBS)[number];
 
@@ -155,22 +155,44 @@ export interface VortexDoctorResult {
   readonly nextActions: readonly string[];
 }
 
+export type VortexSyncStepId = "pull" | "install" | "build" | "verify";
+export type VortexSyncStepStatus = "ok" | "failed" | "skipped";
+
+export interface VortexSyncStep {
+  readonly id: VortexSyncStepId;
+  readonly label: string;
+  readonly status: VortexSyncStepStatus;
+  readonly exitCode?: number;
+  readonly durationMs?: number;
+  readonly stdoutTail?: string;
+  readonly stderrTail?: string;
+}
+
+export interface VortexSyncResult {
+  readonly subcommand: "sync";
+  readonly status: "completed" | "failed" | "dry-run";
+  readonly steps: readonly VortexSyncStep[];
+  readonly failedAt?: VortexSyncStepId;
+  readonly nextActions: readonly string[];
+}
+
 export type VortexResult =
   | VortexInitResult
   | VortexStatusResult
   | VortexImportResult
   | VortexDoctorResult
+  | VortexSyncResult
   | VortexPlannedResult
   | VortexHelpResult;
 
 export const vortexCommand: Command<VortexResult> = {
   name: "vortex",
   description:
-    "VortEX root command. Subcommands: init | status | import | doctor | help.",
+    "VortEX root command. Subcommands: init | status | import | doctor | sync | help.",
   args: [
     {
       name: "sub",
-      description: "Subcommand (init|status|import|doctor|help).",
+      description: "Subcommand (init|status|import|doctor|sync|help).",
       required: false,
     },
   ],
@@ -183,6 +205,7 @@ export const vortexCommand: Command<VortexResult> = {
     if (sub === "status") return runStatus(input);
     if (sub === "import") return runImport(input, restAfterSub);
     if (sub === "doctor") return runDoctor(input);
+    if (sub === "sync") return runSync(input, restAfterSub);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
       return {
@@ -228,6 +251,12 @@ function runHelp(): VortexHelpResult {
         name: "doctor",
         description:
           "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote).",
+        state: "active",
+      },
+      {
+        name: "sync",
+        description:
+          "Framework-developer workflow: git pull → npm install → npm run build → npm run verify. Stops on first failure. End users on npm registry do not need this.",
         state: "active",
       },
       { name: "help", description: "Show this list.", state: "active" },
@@ -1434,4 +1463,186 @@ async function detectExternalFolders(
     found.push({ path: candidate, basename: basename(candidate), mdCount });
   }
   return found.length > 0 ? found : undefined;
+}
+
+interface SyncArgs {
+  skipPull?: boolean;
+  skipInstall?: boolean;
+  skipBuild?: boolean;
+  skipVerify?: boolean;
+  dryRun?: boolean;
+}
+
+function parseSyncArgs(tokens: readonly string[]): SyncArgs {
+  const args: SyncArgs = {};
+  for (const t of tokens) {
+    if (t === "--skip-pull") args.skipPull = true;
+    else if (t === "--skip-install") args.skipInstall = true;
+    else if (t === "--skip-build") args.skipBuild = true;
+    else if (t === "--skip-verify") args.skipVerify = true;
+    else if (t === "--dry-run") args.dryRun = true;
+  }
+  return args;
+}
+
+interface SyncStepPlan {
+  readonly id: VortexSyncStepId;
+  readonly label: string;
+  readonly cmd: string;
+  readonly cmdArgs: readonly string[];
+  readonly skip: boolean;
+}
+
+async function runSync(
+  input: CommandInput,
+  tokens: readonly string[],
+): Promise<VortexSyncResult> {
+  const args = parseSyncArgs(tokens);
+  const { repoRoot } = input.context;
+
+  const plan: readonly SyncStepPlan[] = [
+    {
+      id: "pull",
+      label: "git pull",
+      cmd: "git",
+      cmdArgs: ["pull"],
+      skip: args.skipPull ?? false,
+    },
+    {
+      id: "install",
+      label: "npm install",
+      cmd: "npm",
+      cmdArgs: ["install"],
+      skip: args.skipInstall ?? false,
+    },
+    {
+      id: "build",
+      label: "npm run build",
+      cmd: "npm",
+      cmdArgs: ["run", "build"],
+      skip: args.skipBuild ?? false,
+    },
+    {
+      id: "verify",
+      label: "npm run verify",
+      cmd: "npm",
+      cmdArgs: ["run", "verify"],
+      skip: args.skipVerify ?? false,
+    },
+  ];
+
+  if (args.dryRun) {
+    const steps: VortexSyncStep[] = plan.map((p) => ({
+      id: p.id,
+      label: p.label,
+      status: p.skip ? "skipped" : "ok",
+    }));
+    return {
+      subcommand: "sync",
+      status: "dry-run",
+      steps,
+      nextActions: [
+        "Dry-run only — no commands executed.",
+        "Re-run without --dry-run to apply.",
+      ],
+    };
+  }
+
+  const steps: VortexSyncStep[] = [];
+  for (const p of plan) {
+    if (p.skip) {
+      steps.push({ id: p.id, label: p.label, status: "skipped" });
+      continue;
+    }
+    const result = await runShellCommand(p.cmd, p.cmdArgs, repoRoot);
+    const step: VortexSyncStep = {
+      id: p.id,
+      label: p.label,
+      status: result.exitCode === 0 ? "ok" : "failed",
+      exitCode: result.exitCode,
+      durationMs: result.durationMs,
+      stdoutTail: result.stdoutTail,
+      stderrTail: result.stderrTail,
+    };
+    steps.push(step);
+    if (step.status === "failed") {
+      return {
+        subcommand: "sync",
+        status: "failed",
+        steps,
+        failedAt: p.id,
+        nextActions: [
+          `\`${p.label}\` failed with exit code ${result.exitCode}.`,
+          "Review the stdoutTail / stderrTail and fix the underlying issue, then re-run.",
+          "You can skip already-passed earlier steps with --skip-pull / --skip-install / --skip-build / --skip-verify.",
+        ],
+      };
+    }
+  }
+
+  const ranCount = steps.filter((s) => s.status === "ok").length;
+  return {
+    subcommand: "sync",
+    status: "completed",
+    steps,
+    nextActions: [
+      `All ${ranCount} step(s) passed. Your framework checkout is up-to-date and verified.`,
+      "Run `/vortex status` for an instance-side snapshot.",
+    ],
+  };
+}
+
+interface ShellCommandResult {
+  exitCode: number;
+  durationMs: number;
+  stdoutTail: string;
+  stderrTail: string;
+}
+
+const SYNC_TAIL_LENGTH = 1000;
+
+async function runShellCommand(
+  cmd: string,
+  cmdArgs: readonly string[],
+  cwd: string,
+): Promise<ShellCommandResult> {
+  const start = Date.now();
+  return new Promise<ShellCommandResult>((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    // shell: true is required so that platform-native launchers find
+    // batch/cmd wrappers (e.g. npm.cmd on Windows). Inputs come from a
+    // hardcoded plan above — no user-supplied strings reach the shell.
+    const child = spawn(cmd, [...cmdArgs], { cwd, shell: true });
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("close", (code) => {
+      resolve({
+        exitCode: code ?? -1,
+        durationMs: Date.now() - start,
+        stdoutTail: tailString(stdout, SYNC_TAIL_LENGTH),
+        stderrTail: tailString(stderr, SYNC_TAIL_LENGTH),
+      });
+    });
+    child.on("error", (err) => {
+      resolve({
+        exitCode: -1,
+        durationMs: Date.now() - start,
+        stdoutTail: tailString(stdout, SYNC_TAIL_LENGTH),
+        stderrTail: tailString(
+          stderr + "\n[spawn error] " + err.message,
+          SYNC_TAIL_LENGTH,
+        ),
+      });
+    });
+  });
+}
+
+function tailString(s: string, n: number): string {
+  if (s.length <= n) return s;
+  return "..." + s.slice(-n);
 }

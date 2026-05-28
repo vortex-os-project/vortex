@@ -210,18 +210,19 @@ async function verifyVortex(log, fail) {
     const registry = createRitualRegistry();
     const context = makeContext(vortexTmp);
 
-    // 1) /vortex help — 5 subcommands + 4 sibling commands.
+    // 1) /vortex help — 6 subcommands + 4 sibling commands.
     const help = await runSlash("/vortex help", { registry, context });
     if (!help || help.subcommand !== "help") {
       fail(`/vortex help returned ${JSON.stringify(help)?.slice(0, 60)}`);
-    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 5) {
-      fail(`/vortex help expected 5 subcommands, got ${help.subcommands?.length}`);
+    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 6) {
+      fail(`/vortex help expected 6 subcommands, got ${help.subcommands?.length}`);
     } else if (!Array.isArray(help.siblingCommands) || help.siblingCommands.length !== 4) {
       fail(`/vortex help expected 4 siblingCommands (session-start/log/decision/reindex), got ${help.siblingCommands?.length}`);
     } else {
       const statusEntry = help.subcommands.find((s) => s.name === "status");
       const importEntry = help.subcommands.find((s) => s.name === "import");
       const doctorEntry = help.subcommands.find((s) => s.name === "doctor");
+      const syncEntry = help.subcommands.find((s) => s.name === "sync");
       const expectedSiblings = ["session-start", "log", "decision", "reindex"];
       const siblingNames = help.siblingCommands.map((s) => s.name).sort();
       const expectedSorted = [...expectedSiblings].sort();
@@ -233,12 +234,14 @@ async function verifyVortex(log, fail) {
         fail(`/vortex help: import entry expected state=active, got ${JSON.stringify(importEntry)}`);
       } else if (!doctorEntry || doctorEntry.state !== "active") {
         fail(`/vortex help: doctor entry expected state=active, got ${JSON.stringify(doctorEntry)}`);
+      } else if (!syncEntry || syncEntry.state !== "active") {
+        fail(`/vortex help: sync entry expected state=active, got ${JSON.stringify(syncEntry)}`);
       } else if (!siblingsMatch) {
         fail(`/vortex help siblingCommands mismatch — expected ${expectedSorted.join(",")}, got ${siblingNames.join(",")}`);
       } else if (help.siblingCommands.some((s) => !s.description || s.description.length < 10)) {
         fail(`/vortex help siblingCommands should each carry a non-trivial description`);
       } else {
-        log(`/vortex help OK (5 subcommands + 4 siblingCommands; status/import/doctor=active)`);
+        log(`/vortex help OK (6 subcommands + 4 siblingCommands; status/import/doctor/sync=active)`);
       }
     }
 
@@ -587,6 +590,64 @@ async function verifyVortex(log, fail) {
       } else {
         log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 8 checks present)`);
       }
+    }
+
+    // 14a) /vortex sync --dry-run — 4 planned steps, no commands executed.
+    const syncDry = await runSlash("/vortex sync --dry-run", {
+      registry,
+      context,
+    });
+    if (!syncDry || syncDry.subcommand !== "sync" || syncDry.status !== "dry-run") {
+      fail(`/vortex sync --dry-run expected status=dry-run, got ${syncDry?.status}`);
+    } else if (!Array.isArray(syncDry.steps) || syncDry.steps.length !== 4) {
+      fail(`/vortex sync --dry-run expected 4 steps, got ${syncDry.steps?.length}`);
+    } else {
+      const ids = syncDry.steps.map((s) => s.id);
+      const expected = ["pull", "install", "build", "verify"];
+      const idsMatch = ids.length === expected.length
+        && ids.every((id, i) => id === expected[i]);
+      if (!idsMatch) {
+        fail(`/vortex sync --dry-run step ids mismatch — expected ${expected.join(",")}, got ${ids.join(",")}`);
+      } else if (syncDry.steps.some((s) => s.exitCode !== undefined)) {
+        fail(`/vortex sync --dry-run should not record exitCode (no commands executed)`);
+      } else {
+        log(`/vortex sync --dry-run OK (4 steps planned: ${ids.join(", ")})`);
+      }
+    }
+
+    // 14b) /vortex sync --dry-run --skip-pull — skipped status surfaces in plan.
+    const syncDrySkip = await runSlash(
+      "/vortex sync --dry-run --skip-pull",
+      { registry, context },
+    );
+    if (!syncDrySkip || syncDrySkip.status !== "dry-run") {
+      fail(`/vortex sync --dry-run --skip-pull expected dry-run, got ${syncDrySkip?.status}`);
+    } else {
+      const pullStep = syncDrySkip.steps?.find((s) => s.id === "pull");
+      const buildStep = syncDrySkip.steps?.find((s) => s.id === "build");
+      if (!pullStep || pullStep.status !== "skipped") {
+        fail(`/vortex sync --skip-pull pull step expected skipped, got ${pullStep?.status}`);
+      } else if (!buildStep || buildStep.status !== "ok") {
+        fail(`/vortex sync --skip-pull build step expected ok in dry-run, got ${buildStep?.status}`);
+      } else {
+        log(`/vortex sync --dry-run --skip-pull OK (pull=skipped, build=ok)`);
+      }
+    }
+
+    // 14c) /vortex sync --skip-pull --skip-install --skip-build --skip-verify
+    // — all skipped → completed without spawning any process.
+    const syncAllSkip = await runSlash(
+      "/vortex sync --skip-pull --skip-install --skip-build --skip-verify",
+      { registry, context },
+    );
+    if (!syncAllSkip || syncAllSkip.status !== "completed") {
+      fail(`/vortex sync (all skipped) expected completed, got ${syncAllSkip?.status}`);
+    } else if (!syncAllSkip.steps.every((s) => s.status === "skipped")) {
+      fail(`/vortex sync (all skipped) expected every step skipped, got ${JSON.stringify(syncAllSkip.steps.map((s) => s.status))}`);
+    } else if (syncAllSkip.steps.some((s) => s.exitCode !== undefined)) {
+      fail(`/vortex sync (all skipped) should not record exitCode on any step`);
+    } else {
+      log(`/vortex sync (all skipped) OK (4 skipped, no spawn, status=completed)`);
     }
 
     // 11) /vortex unknown-xyz — unknown stub.

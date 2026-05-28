@@ -40,6 +40,30 @@ npm run test           run tests on every workspace (when defined)
 npm run verify         run each workspace's `verify` script (data validators)
 ```
 
+## `/vortex sync` — one-command developer pull-and-rebuild
+
+After `git pull` brings in upstream changes, the checkout is **not** ready to use until `npm install` (lock changes) + `npm run build` (compile TypeScript to `dist/`) have been re-run. `dist/` is gitignored, so an unrebuilt checkout produces stale-dist verify failures.
+
+`/vortex sync` chains the four steps and stops on the first failure:
+
+```
+git pull → npm install → npm run build → npm run verify
+```
+
+Flags:
+
+| Flag | Behavior |
+|---|---|
+| `--dry-run` | Print the plan; do not execute any step. |
+| `--skip-pull` | Skip `git pull` (already pulled by hand). |
+| `--skip-install` | Skip `npm install` (lock file unchanged). |
+| `--skip-build` | Skip `npm run build` (no source touched). |
+| `--skip-verify` | Skip `npm run verify` (you want a fast rebuild only). |
+
+On failure, the result carries `failedAt` (which step) plus `stdoutTail` / `stderrTail` so the host can surface the underlying error without re-running anything.
+
+End users who consume VortEX from the npm registry do not need `/vortex sync` — `npm install @vortex-os/*` ships the pre-built `dist/` from the published package. Sync is the framework-developer path only.
+
 ## Adding a module
 
 Every new module under `modules/<name>/` is created as a workspace and must:

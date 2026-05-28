@@ -13,4 +13,8 @@ export type {
   VortexInitResult,
   VortexHelpResult,
   VortexPlannedResult,
+  VortexSyncResult,
+  VortexSyncStep,
+  VortexSyncStepId,
+  VortexSyncStepStatus,
 } from "./commands/vortex.js";
