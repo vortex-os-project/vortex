@@ -1,8 +1,11 @@
-import type {
-  AcceptResult,
-  Proposal,
-  ProposalAction,
-} from "@vortex-os/proactive-curator";
+import type { proactiveCurator } from "@vortex-os/base";
+
+// Re-alias the proactive-curator types through the base aggregate so this
+// add-on does not depend on @vortex-os/proactive-curator directly (that
+// package is not published to npm; it ships inside @vortex-os/base).
+type AcceptResult = proactiveCurator.AcceptResult;
+type Proposal = proactiveCurator.Proposal;
+type ProposalAction = proactiveCurator.ProposalAction;
 
 /**
  * Memory candidate extracted from past sessions. Mirrors the `_memory/*.md`

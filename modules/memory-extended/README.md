@@ -8,13 +8,13 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 
 | Namespace | Purpose | Status |
 |---|---|---|
-| `sessionArchive` | Append-only JSONL log of agent sessions + SQLite metadata. Four first-party host adapters (Claude Code CLI, Codex CLI, Gemini CLI, Claude Desktop). | Phase 11b — in active development |
+| `sessionArchive` | Append-only JSONL log of agent sessions + SQLite metadata. Four first-party host adapters (Claude Code CLI, Codex CLI, Gemini CLI, Claude Desktop). | Phase 11b — **shipped (0.1.0)** |
+| `consolidate` | Post-session fact-extraction proposer — read past `sessionArchive` events, propose memory candidates, operator confirms. | Phase 11d — **shipped (0.1.0)** |
 | `sqlite` | Structured store derived from markdown memories — hard-filter queries, drift detection. | Phase 11a — planned |
 | `vector` | Dense retrieval index over memories + transcripts (default backend: `sqlite-vec`). | Phase 11c — planned |
 | `recall` | Hybrid search command `/recall <query>` (SQLite filter → vector similarity → reranker). | Phase 11c — planned |
-| `consolidate` | Post-session fact-extraction proposer — read past `sessionArchive` JSONL, propose memory candidates, operator confirms. | Phase 11d — planned |
 
-The companion module **`proactive-curator`** (separate workspace) handles the *in-session* counterpart to `consolidate` — live "this looks worth capturing" prompts during an ongoing conversation. It does not depend on `memory-extended` and can ship independently.
+The companion module **`proactive-curator`** (shipped inside `@vortex-os/base`) handles the *in-session* counterpart to `consolidate` — live "this looks worth capturing" prompts during an ongoing conversation. `memory-extended/consolidate` reuses its `Proposal` / `LLMJudge` types via the base aggregate, so a single host UX renders both surfaces.
 
 ## What it is not
 
@@ -22,26 +22,26 @@ The companion module **`proactive-curator`** (separate workspace) handles the *i
 - It does **not** write to `_memory/` directly. The `consolidate` namespace proposes; the operator confirms; writes go through `base`'s `memorySystem`.
 - It does **not** require all five namespaces to be present. Use what you need; drop the rest.
 
-## Installation (post-publish)
+## Installation
 
 ```sh
-npm install @vortex-os/memory-extended better-sqlite3
+npm install @vortex-os/memory-extended @vortex-os/base better-sqlite3
 # Optional — only needed if you ingest from Claude Desktop:
 npm install classic-level
 ```
 
-`better-sqlite3` is a required peer dependency. `classic-level` is optional — required only when the Claude Desktop adapter is registered.
+`@vortex-os/base` is a required peer dependency — `consolidate` reuses the `proactiveCurator` namespace it exposes for `Proposal` / `LLMJudge` types. `better-sqlite3` is required for the SQLite metadata layer. `classic-level` is optional — required only when the Claude Desktop adapter is registered.
 
 ## Quick usage — `sessionArchive`
 
 ```ts
-import { ingest } from "@vortex-os/memory-extended/sessionArchive";
 import {
+  ingest,
   claudeCodeAdapter,
   codexAdapter,
   geminiAdapter,
   claudeDesktopAdapter,
-} from "@vortex-os/memory-extended/sessionArchive/adapters";
+} from "@vortex-os/memory-extended/sessionArchive";
 
 await ingest({
   adapters: [claudeCodeAdapter, codexAdapter, geminiAdapter, claudeDesktopAdapter],
@@ -52,6 +52,32 @@ await ingest({
 ```
 
 The orchestrator runs each adapter's `detect()` in parallel, calls `list()` on the ones that resolve true, reads each session end-to-end, normalizes events to `VortexTranscriptEvent`, and writes raw + normalized JSONL into `data/_session-archive/` along with SQLite metadata for incremental re-scan.
+
+## Quick usage — `consolidate`
+
+```ts
+import { SessionArchiveStore } from "@vortex-os/memory-extended/sessionArchive";
+import { Consolidator } from "@vortex-os/memory-extended/consolidate";
+import { proactiveCurator } from "@vortex-os/base";
+
+const store = new SessionArchiveStore("./data");
+const consolidator = new Consolidator(store, process.cwd(), {
+  defaultLookbackDays: 7,
+});
+
+// Host-supplied LLM adapter — see @vortex-os/base "Opt-in /curate surface"
+// for the Claude Code wiring example.
+const llm = new proactiveCurator.ClaudeCodeLLMJudge(async ({ prompt }) => {
+  return await invokeMySubAgent(prompt);
+});
+
+const proposals = await consolidator.propose({}, { llm, now: new Date() });
+// Each proposal carries onAccept / onDecline thunks. Surface them to the
+// operator; on accept the memory file is written under data/_memory/<name>.md
+// via a single create-file action.
+```
+
+The consolidator queries recently-ingested sessions from `sessionArchive`, asks the LLM for memory candidates with explicit source-event citations, drops candidates whose fingerprint is on the rejected list (30-day expiry), and returns proposals shaped exactly like `proactive-curator` outputs — so a single `/curate`-style host UX renders both in-session capture and post-session consolidation.
 
 ## Design documents
 

@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type {
-  ExpectedShape,
-  LLMJudge,
-  ProposalAction,
-} from "@vortex-os/proactive-curator";
+import type { proactiveCurator } from "@vortex-os/base";
+
+// Re-alias the proactive-curator types through the base aggregate. The
+// proactive-curator workspace itself is not a published npm package — it
+// ships inside @vortex-os/base under the proactiveCurator namespace.
+type ExpectedShape = proactiveCurator.ExpectedShape;
+type LLMJudge = proactiveCurator.LLMJudge;
+type ProposalAction = proactiveCurator.ProposalAction;
 import {
   collectRecentSessions,
   renderSessionForPrompt,

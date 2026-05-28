@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/memory-extended",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Add-on cluster — extended memory namespaces (sqlite, vector, sessionArchive, recall, consolidate) layered on @vortex-os/base.",
   "type": "module",
   "main": "./dist/index.js",
@@ -31,14 +31,17 @@
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
-    "@vortex-os/core": "*",
-    "@vortex-os/proactive-curator": "*"
+    "@vortex-os/core": "*"
   },
   "peerDependencies": {
+    "@vortex-os/base": "^0.2.0",
     "better-sqlite3": "^11.0.0",
     "classic-level": "^2.0.0"
   },
   "peerDependenciesMeta": {
+    "@vortex-os/base": {
+      "optional": false
+    },
     "better-sqlite3": {
       "optional": false
     },
@@ -50,5 +53,8 @@
     "@types/better-sqlite3": "^7.6.13",
     "better-sqlite3": "^12.10.0",
     "classic-level": "^3.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
