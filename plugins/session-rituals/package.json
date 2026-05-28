@@ -30,6 +30,7 @@
     "@vortex-os/index-generator": "*",
     "@vortex-os/link-rewriter": "*",
     "@vortex-os/data-lint": "*",
-    "@vortex-os/memory-system": "*"
+    "@vortex-os/memory-system": "*",
+    "@vortex-os/proactive-curator": "*"
   }
 }

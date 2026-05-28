@@ -1,4 +1,11 @@
 export { createRitualRegistry } from "./registry.js";
+export type { RitualRegistryOptions } from "./registry.js";
+export { curateCommand } from "./commands/curate.js";
+export type {
+  CurateAnyProposal,
+  CurateOptions,
+  CurateResult,
+} from "./commands/curate.js";
 export { sessionStartCommand } from "./commands/session-start.js";
 export type { SessionStartReport } from "./commands/session-start.js";
 export { reindexCommand } from "./commands/reindex.js";

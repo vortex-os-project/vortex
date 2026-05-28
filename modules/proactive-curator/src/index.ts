@@ -34,3 +34,5 @@ export type {
   HubProposerOptions,
 } from "./hub-proposer.js";
 export { HubProposer } from "./hub-proposer.js";
+
+export { AmbientBackpressure, TurnBuffer } from "./ambient-tracker.js";

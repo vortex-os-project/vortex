@@ -168,6 +168,9 @@ try {
   // /vortex — root command with subcommands. Use a fresh temp tree so
   // init runs against a clean slate without colliding with seeded data.
   await verifyVortex(log, fail);
+
+  // /curate — opt-in command exposed only when an LLMJudge is supplied.
+  await verifyCurate(log, fail);
 } finally {
   await rm(tmp, { recursive: true, force: true });
   log("temp repo cleaned up");
@@ -665,5 +668,147 @@ async function verifyVortex(log, fail) {
     if (origUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = origUserProfile;
     log("vortex temp cleaned up");
+  }
+}
+
+async function verifyCurate(log, fail) {
+  // 1) LLMJudge 미공급 — curate 명령 미등록 (graceful degradation).
+  {
+    const registry = createRitualRegistry();
+    if (registry.has("curate")) {
+      fail(`/curate should not be registered without an LLMJudge`);
+    } else {
+      log(`/curate gracefully absent without LLMJudge OK`);
+    }
+  }
+
+  // 2) LLMJudge 공급 — curate 명령 등록 + reset-declined 동작.
+  const curateTmp = await mkdtemp(join(tmpdir(), "curate-verify-"));
+  try {
+    await mkdir(join(curateTmp, "data", "_proactive-curator"), { recursive: true });
+    // Pre-seed a decline entry so reset-declined has something to clear.
+    const futureExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    await writeFile(
+      join(curateTmp, "data", "_proactive-curator", "declined.json"),
+      JSON.stringify({
+        "capture-insight": {
+          "fp-test": {
+            declinedAt: new Date().toISOString(),
+            topic: "test",
+            expiresAt: futureExpiry,
+            actionKind: "create-file",
+            targetPath: "test/file.md",
+          },
+        },
+        "create-hub": {},
+      }),
+      "utf8",
+    );
+
+    const mockLlm = {
+      host: "mock-curate-verify",
+      async ask() {
+        // Default: capture says no, hub says no — nothing surfaces.
+        return { verdict: "no" };
+      },
+    };
+
+    const registry = createRitualRegistry({
+      curate: { llm: mockLlm },
+    });
+    if (!registry.has("curate")) {
+      fail(`/curate expected registered when LLMJudge supplied`);
+      return;
+    }
+    log(`/curate registered when LLMJudge supplied OK`);
+
+    const context = makeContext(curateTmp);
+
+    // 2a) --reset-declined clears the store and returns reset-declined status.
+    const reset = await runSlash("/curate --reset-declined", { registry, context });
+    if (!reset || reset.subcommand !== "curate" || reset.status !== "reset-declined") {
+      fail(`/curate --reset-declined expected status=reset-declined, got ${JSON.stringify(reset)?.slice(0, 80)}`);
+    } else {
+      // Verify the store is now empty.
+      const after = await readFile(
+        join(curateTmp, "data", "_proactive-curator", "declined.json"),
+        "utf8",
+      );
+      const parsed = JSON.parse(after);
+      if (Object.keys(parsed["capture-insight"]).length !== 0) {
+        fail(`/curate --reset-declined did not clear capture-insight entries`);
+      } else {
+        log(`/curate --reset-declined cleared decline store OK`);
+      }
+    }
+
+    // 2b) Default invocation (both proposers) with mock LLM saying no — empty proposals.
+    const empty = await runSlash("/curate", { registry, context });
+    if (!empty || empty.subcommand !== "curate" || empty.status !== "ok") {
+      fail(`/curate default expected status=ok, got ${empty?.status}`);
+    } else if (empty.proposals.length !== 0) {
+      fail(`/curate default expected 0 proposals (mock said no), got ${empty.proposals.length}`);
+    } else if (!empty.skipped.insight) {
+      fail(`/curate default: insight should be skipped without insightInputProvider, got skipped.insight=${empty.skipped.insight}`);
+    } else if (empty.skipped.hub) {
+      fail(`/curate default: hub should NOT be skipped, got skipped.hub=${empty.skipped.hub}`);
+    } else {
+      log(`/curate default OK (insight skipped without provider, hub ran, 0 proposals)`);
+    }
+
+    // 2c) --hub flag — insight is skipped by request.
+    const hubOnly = await runSlash("/curate --hub", { registry, context });
+    if (!hubOnly || !hubOnly.skipped.insight || hubOnly.skipped.hub) {
+      fail(`/curate --hub skip flags wrong: ${JSON.stringify(hubOnly?.skipped)}`);
+    } else {
+      log(`/curate --hub flag respected OK`);
+    }
+
+    // 2d) --insight flag — hub is skipped; insight skipped too because no provider.
+    const insightOnly = await runSlash("/curate --insight", { registry, context });
+    if (!insightOnly || !insightOnly.skipped.hub) {
+      fail(`/curate --insight: hub should be skipped, got skipped.hub=${insightOnly?.skipped?.hub}`);
+    } else {
+      log(`/curate --insight flag respected OK (insight provider absent so insight also skipped)`);
+    }
+  } finally {
+    await rm(curateTmp, { recursive: true, force: true });
+  }
+
+  // 3) curate with insightInputProvider supplying enough tokens — InsightProposer runs.
+  const provTmp = await mkdtemp(join(tmpdir(), "curate-provider-"));
+  try {
+    await mkdir(join(provTmp, "data"), { recursive: true });
+    const mockLlm = {
+      host: "mock-provider-verify",
+      async ask() {
+        return { verdict: "no" };
+      },
+    };
+    const turns = Array.from({ length: 6 }, (_, i) => ({
+      turnId: `prov-t${i + 1}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: "x".repeat(2000), // ensure token estimate > 2000
+    }));
+    const registry = createRitualRegistry({
+      curate: {
+        llm: mockLlm,
+        insightInputProvider: () => ({
+          recentTurns: turns,
+          accumulatedTokens: 3000,
+        }),
+      },
+    });
+    const context = makeContext(provTmp);
+    const result = await runSlash("/curate --insight", { registry, context });
+    if (!result || result.skipped.insight) {
+      fail(`/curate --insight with provider — insight should NOT be skipped, got skipped.insight=${result?.skipped?.insight}`);
+    } else if (result.proposals.length !== 0) {
+      fail(`/curate --insight with provider + LLM-no — expected 0 proposals, got ${result.proposals.length}`);
+    } else {
+      log(`/curate --insight runs when insightInputProvider supplied OK`);
+    }
+  } finally {
+    await rm(provTmp, { recursive: true, force: true });
   }
 }

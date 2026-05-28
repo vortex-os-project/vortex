@@ -17,8 +17,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AmbientBackpressure,
   HubProposer,
   InsightProposer,
+  TurnBuffer,
   computeFingerprint,
   loadDeclinedFingerprints,
   recordAcceptance,
@@ -531,6 +533,39 @@ class MockLLMJudge {
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+}
+
+// ---------- 5) AmbientTracker (TurnBuffer + AmbientBackpressure) ----------
+{
+  // TurnBuffer — sliding window + token estimate.
+  const buf = new TurnBuffer({ maxTurns: 3 });
+  buf.add({ turnId: "t1", role: "user", content: "first turn" });
+  buf.add({ turnId: "t2", role: "assistant", content: "second turn" });
+  buf.add({ turnId: "t3", role: "user", content: "third turn" });
+  buf.add({ turnId: "t4", role: "assistant", content: "fourth — evicts t1" });
+  if (buf.length !== 3) fail(`TurnBuffer length expected 3, got ${buf.length}`);
+  const recent = buf.recent(2);
+  if (recent.length !== 2 || recent[0].turnId !== "t3" || recent[1].turnId !== "t4") {
+    fail(`TurnBuffer recent(2) mismatch — got ${recent.map((r) => r.turnId).join(",")}`);
+  } else {
+    log(`TurnBuffer sliding cap OK (t1 evicted, recent=[t3,t4])`);
+  }
+  if (buf.tokenCount() <= 0) fail(`TurnBuffer tokenCount expected > 0, got ${buf.tokenCount()}`);
+  buf.clear();
+  if (buf.length !== 0) fail(`TurnBuffer clear() — expected length 0, got ${buf.length}`);
+  log(`TurnBuffer tokenCount + clear OK`);
+
+  // AmbientBackpressure — 3 consecutive declines flip isActive(); accept clears.
+  const bp = new AmbientBackpressure({ maxStreak: 3 });
+  if (bp.isActive()) fail(`AmbientBackpressure isActive at start should be false`);
+  bp.recordDecline();
+  bp.recordDecline();
+  if (bp.isActive()) fail(`AmbientBackpressure isActive after 2 declines expected false`);
+  bp.recordDecline();
+  if (!bp.isActive()) fail(`AmbientBackpressure isActive after 3 declines expected true`);
+  bp.recordAccept();
+  if (bp.isActive()) fail(`AmbientBackpressure isActive after accept expected false`);
+  log(`AmbientBackpressure 3-decline threshold + accept reset OK`);
 }
 
 if (failed) {
