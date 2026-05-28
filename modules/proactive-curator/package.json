@@ -1,0 +1,28 @@
+{
+  "name": "@vortex-os/proactive-curator",
+  "version": "0.0.1",
+  "description": "Topic-aware proposal engine — surfaces insight-capture and hub-creation proposals during a live session, with active placement decisions (create-folder / create-file / append-section / update-file). User accepts or declines; proposals never auto-write.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "scripts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "@vortex-os/core": "*"
+  }
+}
