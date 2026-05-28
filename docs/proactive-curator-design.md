@@ -10,17 +10,17 @@
 
 **Goal.** A single module that surfaces structural proposals to the user at the right moments. Two trigger surfaces in one module, sharing one proposal lifecycle:
 
-1. **In-session insight capture** — during an ongoing conversation, detect that accumulating exchanges have reached a *worth-capturing* threshold and propose creating a `data/work/<topic>.md` summary.
-2. **Hub auto-curation** — when same-topic documents accumulate across `worklog/`, `decision-log/`, `runbooks/`, and other content directories, propose creating `data/hubs/_HUB-<topic>.md` that cross-links them.
+1. **In-session insight capture** — during an ongoing conversation, detect that accumulating exchanges have reached a *worth-capturing* threshold and propose **a placement action** for the captured insight. Placement is **topic-aware and active**, not bucketed: the proposer scans the current `data/` tree (which is organized as topic folders, mirroring the user's mental model — see operator decision 2026-05-29), decides whether the insight belongs in a new topic folder, in an existing topic folder, appended to an existing topic doc, or as an update to an existing in-progress doc. There is **no single fixed bucket directory** (no `data/work/`, no `data/captures/`).
+2. **Hub auto-curation** — when same-topic documents accumulate across topic folders (or across designated content categories like `worklog/`, `decision-log/`, `runbooks/`), propose creating `data/hubs/_HUB-<topic>.md` that cross-links them. Hubs are the one structured target — `hubs/_HUB-*` stays a flat directory by convention.
 
-The user accepts or declines; the module writes only on accept; the decline is durable across sessions.
+The user accepts or declines; the module writes (or updates) only on accept; the decline is durable across sessions.
 
 **Non-goals.**
 
 - **Auto-write.** Proposals always require explicit user acceptance. The module never silently creates structure. The friction of a yes/no prompt is the cost of staying in the loop — and it is intentional.
 - **Cross-session consolidation.** Looking across many archived sessions to extract durable facts is `memory-extended/consolidate` (Phase 11d) — a different module with different data dependencies (sessionArchive + sqlite). The two modules cooperate but do not overlap.
-- **Pre-seeded structure.** No starter hubs, no example `data/work/` files, no placeholder proposals on `/vortex init`. The module is silent until conditions trigger it.
-- **Auto-discovery of arbitrary directories.** The module operates on a configured set of content categories (worklog, decision-log, runbooks, hubs, memory, work). It does not crawl unknown directories.
+- **Pre-seeded structure.** No starter hubs, no placeholder topic folders, no example files on `/vortex init`. The module is silent until conditions trigger it.
+- **Single fixed-bucket placement.** The insight-capture surface does **not** target one preset directory. Placement is decided per-proposal from a scan of the existing topic structure. The system-level meta directories — `worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `_memory/`, `_proactive-curator/` — are reserved for their respective modules and are **not** candidate targets for insight capture. Everything else under `data/` is user topic space.
 
 ## Why this is one module, not two
 
@@ -28,11 +28,11 @@ The two trigger surfaces look different at the user level — *"capture this con
 
 | Stage | Surface ① in-session insight | Surface ② hub auto-curate |
 |---|---|---|
-| Detection input | Live LLM context (recent N turns) | Filesystem scan over content directories |
-| Trigger logic | LLM judges *quality of accumulation* + token-count safety net | LLM judges *topic coherence* + doc-count thresholds (3 weak / 5 strong) |
-| Proposal object | `{ kind: "capture-insight", suggestedPath, preview, sourceTurns }` | `{ kind: "create-hub", suggestedPath, topic, sourceDocs, crossLinks }` |
-| User UX | *"Want me to write `data/work/<topic>.md` summarizing this?"* with preview | *"Want me to create `_HUB-<topic>.md` cross-linking these 7 docs?"* with preview |
-| On accept | Write markdown file; emit next-action hint | Write hub markdown with `[[wiki-link]]`s; trigger reindex |
+| Detection input | Live LLM context (recent N turns) **+ scan of existing topic folders** | Filesystem scan over content directories |
+| Trigger logic | LLM judges *quality of accumulation* + token-count safety net + **picks a placement action against the current topic tree** | LLM judges *topic coherence* + doc-count thresholds (3 weak / 5 strong) |
+| Proposal object | `{ kind: "capture-insight", action, preview, rationale, sourceTurns }` where `action` is one of: `create-folder` / `create-file` / `append-section` / `update-file` (see Interfaces) | `{ kind: "create-hub", action: "create-file", folderPath: "hubs", filename: "_HUB-<topic>.md", topic, sourceDocs, crossLinks }` |
+| User UX | *"This conversation produced an insight about <topic>. I propose <action>: <target path>. Preview attached. Accept?"* | *"<N> docs about <topic> have accumulated. Want me to create `_HUB-<topic>.md` cross-linking them?"* with preview |
+| On accept | Apply the action — create folder, write new file, append a section, or update an existing file. Emit next-action hint. | Write hub markdown with `[[wiki-link]]`s; trigger reindex |
 | On decline | Record in `data/_proactive-curator/declined.json` with input fingerprint | Same store, different fingerprint shape |
 
 A second module would duplicate the proposal lifecycle, the decline list, the threshold-vs-LLM gating logic, and the UX surface. Same `Proposer` interface, two input adapters.
@@ -86,17 +86,64 @@ export interface ProposerContext {
 export interface Proposal {
   readonly kind: string;
   readonly fingerprint: string;                        // input hash for decline tracking
-  readonly suggestedPath: string;                      // e.g. "data/work/transcript-adapter-design.md"
+  readonly action: ProposalAction;                     // placement decided by the proposer
   readonly preview: string;                            // markdown body shown to user before accept
-  readonly rationale: string;                          // one-line "why now" explanation
+  readonly rationale: string;                          // one-line "why now" explanation, including why this action
   readonly sourceRefs: readonly string[];              // source turn IDs or doc paths
   readonly onAccept: () => Promise<AcceptResult>;
   readonly onDecline: () => Promise<void>;
 }
 
+/**
+ * Placement action chosen by the proposer. The four kinds cover the full
+ * lifecycle of topic-aware capture:
+ *
+ *  - `create-folder` — topic is new; create the folder and seed the first
+ *    file inside it. `folderPath` is relative to `data/`.
+ *  - `create-file` — topic folder exists; create a new sibling file. The
+ *    proposer chose this because the content does not belong in any
+ *    existing file in the folder.
+ *  - `append-section` — an existing file under `data/` is the right home;
+ *    append a new `## <sectionHeader>` section to it. Use this for an
+ *    ongoing topic where the new content is an addition, not a rewrite.
+ *  - `update-file` — an existing file needs in-place revision (status
+ *    update, factual correction, summary refresh). Rare; prefer
+ *    `append-section` when the new content is additive.
+ *
+ * All paths are workspace-relative to `data/` so the proposer never embeds
+ * absolute paths in proposals (proposals can be serialized into
+ * `_proactive-curator/` and re-evaluated later).
+ */
+export type ProposalAction =
+  | {
+      readonly kind: "create-folder";
+      readonly folderPath: string;       // e.g. "Projects/Home/vortex-framework"
+      readonly filename: string;         // e.g. "proposer-active-placement.md"
+      readonly body: string;             // full file content (including frontmatter)
+    }
+  | {
+      readonly kind: "create-file";
+      readonly folderPath: string;       // e.g. "Projects/Home/vortex-framework"
+      readonly filename: string;
+      readonly body: string;
+    }
+  | {
+      readonly kind: "append-section";
+      readonly filePath: string;         // e.g. "Projects/Home/vortex-framework/proposer-design.md"
+      readonly sectionHeader: string;    // becomes `## <sectionHeader>` (no leading "## ")
+      readonly body: string;             // section content without the header line
+    }
+  | {
+      readonly kind: "update-file";
+      readonly filePath: string;
+      readonly body: string;             // full replacement content (rare)
+      readonly reason: string;           // why a rewrite is needed rather than an append
+    };
+
 export interface AcceptResult {
-  readonly writtenPath: string;
-  readonly nextActionHint?: string;                    // surfaced to the user in plain language
+  readonly writtenPath: string;          // the file actually written or updated
+  readonly actionApplied: ProposalAction["kind"];
+  readonly nextActionHint?: string;      // surfaced to the user in plain language
 }
 ```
 
@@ -122,11 +169,15 @@ const proposal = await proposer.evaluate(
 **Trigger logic.**
 
 1. **Token-count safety net.** Below `minTokensAccumulated`, return `null` — prevents proposals during short exchanges.
-2. **LLM judgment gate.** Above the safety net, ask the LLM:
-   > *"In the last N turns, has the conversation accumulated an insight, decision, or piece of structured thought that would be lost if the session ended right now? If yes, summarize it in 3-5 sentences and suggest a topic slug. If no, say 'no'."*
+2. **LLM judgment gate — capture decision.** Above the safety net, ask the LLM:
+   > *"In the last N turns, has the conversation accumulated an insight, decision, or piece of structured thought that would be lost if the session ended right now? If yes, summarize it in 3-5 sentences and identify the topic in 1-3 words. If no, say 'no'."*
    If the LLM says *no*, return `null`.
-3. **Decline check.** If the input fingerprint (hash of recent turn IDs + summarized topic) matches a previously declined proposal, return `null`.
-4. **Otherwise emit** the proposal with the LLM's summary as `preview` and the LLM's slug suggestion as `suggestedPath`.
+3. **Topic-tree scan.** Walk `data/` excluding the reserved system directories (`worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `_memory/`, `_templates/`, `_proactive-curator/`, and any other `_*` meta directories). Collect every topic folder and every existing file with their frontmatter `topic`/`tags` and filename keywords. This becomes the placement context.
+4. **LLM judgment gate — placement decision.** Pass the LLM (a) the summary from step 2, (b) the topic-tree snapshot from step 3, and ask:
+   > *"Given this insight and the existing topic tree, choose one placement action: (a) create a new topic folder, (b) create a new file in an existing folder, (c) append a section to an existing file, (d) update an existing file in place. Justify in one line. If multiple are reasonable, prefer in order: append > create-file > create-folder > update."*
+   The preference order biases the proposer toward minimal new structure — extend before creating, create-file before create-folder, update only when truly required.
+5. **Decline check.** Compute the fingerprint as a hash of `(recent turn IDs, topic slug, action kind, target path)`. If it matches a previously declined proposal, return `null`. Action-aware fingerprints let the system re-propose the same topic with a different action if the LLM's placement decision shifts.
+6. **Otherwise emit** the proposal with the LLM's summary as `preview`, the chosen action embedded in `action`, and the LLM's one-line justification as `rationale`.
 
 ### Surface ② — `HubProposer`
 
@@ -268,17 +319,18 @@ Independent of Phase 11 — `proactive-curator` and Phase 11b (sessionArchive + 
 - **LLMJudge call shape per host.** Each host has a different way to invoke an LLM judge call (sub-agent, inline prompt, MCP). First-host implementation (Claude Code) will set the pattern; subsequent hosts inherit.
 - **Topic detection accuracy.** Grouping docs by topic uses frontmatter `topic`, tag overlap, and filename keyword overlap. None is precise. Early instances will mis-group and propose nonsense hubs. The decline list absorbs misfires gracefully, but the first cycle should track decline rate as a quality signal and tune the grouping logic. Vector similarity is the obvious upgrade path but waits for Phase 11c.
 - **Concurrent proposals.** If both proposers fire in the same session-end run, surface both? Pick the higher-rationale one? Recommend: surface up to **N = 3** proposals per check, ordered by rationale strength. User addresses them one by one.
-- **`data/work/` naming convention.** Is `work/` the right name for the insight-capture target? Alternatives: `notes/`, `captures/`, `_drafts/`. Operator preference TBD; `work/` is the current placeholder.
+- **Placement-decision robustness for new topics.** The proposer's `create-folder` action means the LLM names a brand-new directory. Early instances may produce inconsistent naming styles (slug case, language mix). Mitigation: pass the LLM the existing top-level folder names as exemplars in step 4's prompt, and let an instance-side rule (frontmatter `proactive-curator.naming-convention`) override when the operator wants a stricter style. First cycle ships without the override; add it only if real misfires accumulate.
 - **First-time-onboarding visibility.** Should `/vortex init` mention this module ("I'll surface proposals as you work — accept or decline as they come up") or stay silent? Recommend silent — the principle is *show value through proposals, not through onboarding text*. The first surfaced proposal is the onboarding.
 
 ## What this design does *not* do
 
 - Does not depend on `memory-extended` or any Phase 11 sub-phase.
-- Does not write outside `data/work/`, `data/hubs/`, and `data/_proactive-curator/`.
-- Does not modify existing files. Hub creation produces new `_HUB-*.md`; insight capture produces new `data/work/*.md`. The source docs are untouched.
+- Does not touch the system-meta directories under `data/` (`worklog/`, `decision-log/`, `runbooks/`, `hubs/` modify only for hubs, `_memory/`, `_templates/`, and every other `_*` directory) as insight-capture targets. Those directories belong to other modules and have their own write paths.
+- Does not modify a source doc as a side effect of hub creation. Hub creation produces a new `_HUB-*.md` only; the docs cross-linked from the hub are untouched. Insight-capture's `update-file` action *does* modify an existing file, but only with explicit user acceptance for that specific update.
 - Does not surface proposals as terminal pop-ups or system notifications. Proposals are inline in the agent's conversation flow.
 - Does not auto-write under any circumstance — including *"the user is clearly going to accept"* heuristics. The proposal-accept round-trip is the principle, not a removable cost.
 
 ## Revision history
 
 - **2026-05-28 (afternoon)** — initial draft. Captures the operator's Proactive-Suggestion-First principle (decided same day, recorded in `architecture.md` and `development.md`) and the two trigger surfaces (in-session insight capture + hub auto-curation) into a single-module design. Module ships under `modules/proactive-curator/` inside the framework monorepo; bundled into `@vortex-os/base@0.2.0`. Independent of Phase 11 — can ship before, after, or alongside.
+- **2026-05-29 (early morning)** — insight-capture target restructured: the original single-bucket placeholder (`data/work/`, with alternatives `captures/`, `insights/`, `notes/`) was rejected by the operator. The reference model is the user's own topic-folder tree (Projects/Home/<topic>/, Projects/Work/<topic>/ in the existing obsidian-vault), where every folder is a topic and depth is content-driven. The proposer now decides among four placement actions (`create-folder` / `create-file` / `append-section` / `update-file`) by scanning the current topic tree, with a built-in preference for extending existing structure over adding new structure. `ProposalAction` union added to the Interfaces section. The open question on `data/work/` naming was retired and replaced with one on placement-decision robustness for new topics.
