@@ -13,8 +13,8 @@ VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Co
 - **EX (Executable)** — 단순 문서 저장소를 넘어 실제 실행되는 런타임 / an executable runtime, beyond a static document store.
 - **EX (Extension / Ecosystem)** — 확장되는 모듈형 생태계 / an extensible modular ecosystem.
 
-패키지는 단일 base(`@vortex-os/base`)와 capability add-on(`@vortex-os/memory-extended`, `@vortex-os/dev-toolkit`, `@vortex-os/vision`)으로 구성됩니다.
-Packaging: a single base (`@vortex-os/base`) plus capability add-ons (`@vortex-os/memory-extended`, `@vortex-os/dev-toolkit`, `@vortex-os/vision`).
+패키지는 단일 base(`@vortex-os/base` — 14 workspace 통합, proactive-curator 포함)와 capability add-on(`@vortex-os/memory-extended`, `@vortex-os/dev-toolkit`, `@vortex-os/vision`)으로 구성됩니다.
+Packaging: a single base (`@vortex-os/base` — 14 workspaces aggregated, proactive-curator included) plus capability add-ons (`@vortex-os/memory-extended`, `@vortex-os/dev-toolkit`, `@vortex-os/vision`).
 
 ## Features
 
@@ -40,9 +40,9 @@ vortex/
 
 ## Status
 
-현재 Phase 10a(v2) 완료 시점입니다 (2026-05-27). 기본 골격 13개 workspace를 하나로 묶은 `@vortex-os/base@0.1.0`이 npm에 publish되었고, packaging은 capability-cluster 양식(base + add-on)으로 정착했습니다. instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠가 이관되어 운영 가능 상태입니다. 다음은 Phase 11(`@vortex-os/memory-extended` add-on)입니다. 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
+`@vortex-os/base@0.2.0`이 npm에 publish되어 있습니다 (2026-05-29 갱신). 본 시점 framework 14 workspace 통합 — Phase 10a(v2) capability-cluster 골격에 **proactive-curator 모듈**(in-session insight capture + hub auto-curation + Claude Code LLMJudge 어댑터)과 **Phase 11b sessionArchive**(4 first-party host adapters — Claude Code · Codex · Gemini · Claude Desktop)가 본 사이클 본격 추가됐습니다. instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠 이관 + Proactive-Suggestion-First UX 원칙 정착. 개발자 워크플로용 `/vortex sync` 명령(git pull → npm install → npm run build → npm run verify 일괄)도 본 사이클 신설. 다음 진입 후보는 Phase 11d (post-session consolidate) · Phase 11a (sqlite) · Phase 11c (vector + recall). 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
 
-Currently at Phase 10a(v2), complete (2026-05-27): `@vortex-os/base@0.1.0` (13 workspaces bundled into one package) is published to npm, and packaging has settled on the capability-cluster shape (base + add-ons). 462 markdown notes migrated to the instance side. Next is Phase 11 (`@vortex-os/memory-extended` add-on). See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
+`@vortex-os/base@0.2.0` is on npm (updated 2026-05-29). The base now aggregates 14 workspaces — the Phase 10a(v2) capability-cluster shell plus the **proactive-curator** module (in-session insight capture + hub auto-curation + Claude Code `LLMJudge` adapter) and **Phase 11b sessionArchive** (four first-party host adapters: Claude Code, Codex, Gemini, Claude Desktop). 462 markdown notes migrated to the instance side, with the Proactive-Suggestion-First UX principle settled. A developer workflow command `/vortex sync` (chains git pull → npm install → npm run build → npm run verify) shipped in the same cycle. Next candidates: Phase 11d (post-session consolidate), Phase 11a (sqlite), Phase 11c (vector + recall). See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
 
 ## How to use VortEX — pick the shape that fits
 
@@ -128,27 +128,29 @@ framework update: `/plugin update @vortex-os/session-rituals`.
 npm install @vortex-os/base
 ```
 
-> `@vortex-os/base@0.1.0`이 npm에 publish되어 있습니다 (13개 내부 모듈을 하나로 묶은 단일 패키지). 개별 모듈은 따로 publish되지 않고 base에 번들됩니다. 능력을 더하는 add-on(`@vortex-os/memory-extended` 등)은 별도 패키지로 Phase 11부터 순차 publish됩니다.
+> `@vortex-os/base@0.2.0`이 npm에 publish되어 있습니다 (14개 내부 모듈을 하나로 묶은 단일 패키지 — proactive-curator 포함). 개별 모듈은 따로 publish되지 않고 base에 번들됩니다. 능력을 더하는 add-on(`@vortex-os/memory-extended` 등)은 별도 패키지로 Phase 11부터 순차 publish됩니다.
 >
-> `@vortex-os/base@0.1.0` is published to npm (a single package bundling the 13 internal modules). Individual modules are not published separately — they ship inside base. Capability add-ons (`@vortex-os/memory-extended`, etc.) publish as separate packages from Phase 11 onward.
+> `@vortex-os/base@0.2.0` is published to npm (a single package bundling the 14 internal modules, proactive-curator included). Individual modules are not published separately — they ship inside base. Capability add-ons (`@vortex-os/memory-extended`, etc.) publish as separate packages from Phase 11 onward.
 
 ## Quick Start
 
 `@vortex-os/session-rituals` 플러그인을 설치하면 일상 세션 루프 명령 5종을 사용할 수 있습니다.
 
 ```
-/vortex init                # 첫 진입 wizard — user_profile/첫 worklog/첫 hub 자동 생성
-/vortex help                # 서브명령 목록 (init/status/import/doctor/help)
-/session-start              # 시각 + data/{memory,worklog,decision-log,runbooks,hubs} 카운트 보고
+/vortex init                # 첫 진입 wizard — user_profile + 첫 worklog 자동 생성 (hub은 능동 제안 후 생성)
+/vortex help                # 서브명령 목록 (init/status/import/doctor/sync/help)
+/vortex sync                # 개발자 워크플로 — git pull → npm install → npm run build → npm run verify 일괄
+/session-start              # 시각 + data/{_memory,worklog,decision-log,runbooks,hubs} 카운트 보고
 /reindex                    # 모든 _INDEX.md 재생성 (10 카테고리)
-/reindex memory             # 특정 카테고리만 재생성
+/reindex _memory            # 특정 카테고리만 재생성
 /decision <slug> <title>    # Decision Log 신규 항목 (renderTemplate 자동)
 /log <section-title>        # 오늘자 worklog에 ## 섹션 append
+/curate [--insight|--hub|--reset-declined]   # proactive-curator 제안 surface (LLMJudge 어댑터 주입 시 등록)
 ```
 
-처음 instance를 clone한 직후라면 `/vortex init` 한 줄로 시작합니다. wizard가 이름·역할·현재 작업을 물어 첫 worklog와 첫 hub를 자동 생성합니다.
+처음 instance를 clone한 직후라면 `/vortex init` 한 줄로 시작합니다. wizard가 이름·역할·현재 작업을 물어 첫 worklog를 생성하고, 그 이후의 hub·정리물은 proactive-curator가 능동 제안 + 사용자 동의 양식으로 만들어집니다 (Proactive-Suggestion-First 원칙).
 
-자세한 명령 동작은 [`plugins/session-rituals/README.md`](./plugins/session-rituals/README.md)를 참조하시기 바랍니다.
+자세한 명령 동작은 [`plugins/session-rituals/README.md`](./plugins/session-rituals/README.md)를 참조하시기 바랍니다. `/curate` 명령 wiring 양식은 [`@vortex-os/base` npm 페이지](https://www.npmjs.com/package/@vortex-os/base) "Opt-in /curate surface" 섹션 참조.
 
 ## License
 
