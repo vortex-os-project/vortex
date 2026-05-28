@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import {
   stripAnsi,
   applyRedact,
@@ -17,6 +18,13 @@ import {
   geminiAdapter,
   claudeDesktopAdapter,
 } from "../dist/sessionArchive/index.js";
+import {
+  Consolidator,
+  collectRecentSessions,
+  loadRejectedFingerprints,
+  recordRejection,
+  resetRejected,
+} from "../dist/consolidate/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -301,6 +309,191 @@ await checkAsync("claudeDesktopAdapter.detect false when LevelDB dir missing", a
   // also exercises the win32-vs-other branch via APPDATA fallback
   assert.equal(await claudeDesktopAdapter.detect(fakeEnv), false);
 });
+
+// ─── consolidate namespace ─────────────────────────────────────
+console.log("");
+console.log("[memory-extended / consolidate] verify scenarios");
+console.log("=".repeat(64));
+
+const conTmp = mkdtempSync(join(tmpdir(), "memory-extended-consolidate-"));
+try {
+  const dataDir = join(conTmp, "data");
+  const archiveStore = new SessionArchiveStore(dataDir);
+
+  // Seed one session via the store directly (skipping ingest's adapter path
+  // so the test stays focused on consolidate, not the adapter pipeline).
+  const session = {
+    host: "claude-code",
+    sessionId: "verify-consolidate-session-1",
+    cwd: conTmp,
+    startedAt: "2026-05-29T01:00:00Z",
+    endedAt: "2026-05-29T01:30:00Z",
+    model: "test",
+    events: [
+      { idx: 0, turnId: "t1", kind: "user_message", at: "2026-05-29T01:00:00Z", text: "When we run /vortex sync, the order is pull -> install -> build -> verify, stop on first failure.", toolUseId: null },
+      { idx: 1, turnId: "t1", kind: "assistant_message", at: "2026-05-29T01:00:05Z", text: "Confirmed. That is the canonical chain for the developer workflow.", toolUseId: null },
+      { idx: 2, turnId: "t2", kind: "user_message", at: "2026-05-29T01:10:00Z", text: "Also: never silently auto-write a memory; always propose first.", toolUseId: null },
+    ],
+  };
+  archiveStore.writeSession(session, null, Date.now());
+
+  await checkAsync("collectRecentSessions returns seeded session", async () => {
+    const sessions = collectRecentSessions(archiveStore, {});
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].metadata.sessionId, "verify-consolidate-session-1");
+    assert.ok(sessions[0].events.some((e) => (e.text ?? "").includes("/vortex sync")));
+  });
+
+  const now = new Date("2026-05-29T02:00:00Z");
+
+  // Mock LLMJudge — returns two candidates.
+  const mockLlm = {
+    host: "mock",
+    async ask(prompt, expected) {
+      assert.ok(prompt.includes("Sessions:"), "prompt should embed transcript");
+      assert.equal(expected.shape, "json");
+      return {
+        candidates: [
+          {
+            name: "vortex-sync-chain",
+            description: "/vortex sync 4단계 chain order",
+            type: "feedback",
+            body: "When running /vortex sync, the canonical chain is pull -> install -> build -> verify, stopping on first failure.",
+            sourceExcerptIds: [
+              { host: "claude-code", sessionId: "verify-consolidate-session-1", eventIdx: 0 },
+              { host: "claude-code", sessionId: "verify-consolidate-session-1", eventIdx: 1 },
+            ],
+          },
+          {
+            name: "propose-not-auto-write",
+            description: "Propose-not-auto-write principle",
+            type: "feedback",
+            body: "Never silently auto-write a memory; always propose first.",
+            sourceExcerptIds: [
+              { host: "claude-code", sessionId: "verify-consolidate-session-1", eventIdx: 2 },
+            ],
+          },
+        ],
+      };
+    },
+  };
+
+  const consolidator = new Consolidator(archiveStore, conTmp, {
+    defaultLookbackDays: 30,
+  });
+
+  await checkAsync("Consolidator.propose returns 2 candidates from mock LLM", async () => {
+    const proposals = await consolidator.propose({}, { llm: mockLlm, now });
+    assert.equal(proposals.length, 2);
+    assert.equal(proposals[0].kind, "consolidate-memory");
+    assert.equal(proposals[0].action.kind, "create-file");
+    assert.equal(proposals[0].action.folderPath, "_memory");
+    assert.equal(proposals[0].action.filename, "vortex-sync-chain.md");
+  });
+
+  await checkAsync("Consolidator: onAccept writes memory file + accepted.log entry", async () => {
+    const proposals = await consolidator.propose({}, { llm: mockLlm, now });
+    const first = proposals[0];
+    const accept = await first.onAccept();
+    assert.equal(accept.actionApplied, "create-file");
+    const body = await readFile(accept.writtenPath, "utf8");
+    assert.ok(body.includes("name: vortex-sync-chain"), "frontmatter should carry name");
+    assert.ok(body.includes("## Sources"), "body should include Sources section");
+    const acceptedLog = await readFile(
+      join(conTmp, "data", "_session-archive", "consolidate", "accepted.log"),
+      "utf8",
+    );
+    const lastLine = JSON.parse(acceptedLog.trim().split("\n").pop());
+    assert.equal(lastLine.candidateName, "vortex-sync-chain");
+  });
+
+  await checkAsync("Consolidator: onDecline records rejection + short-circuits next run", async () => {
+    // Fresh run: decline the second candidate.
+    const proposals1 = await consolidator.propose({}, { llm: mockLlm, now });
+    const declineable = proposals1.find((p) => p.candidate.name === "propose-not-auto-write");
+    assert.ok(declineable, "second candidate should be present");
+    await declineable.onDecline();
+    const rejected = await loadRejectedFingerprints(conTmp, now);
+    assert.equal(rejected.size, 1, "one fingerprint in rejected set");
+
+    // Next run: the declined candidate is short-circuited.
+    const proposals2 = await consolidator.propose({}, { llm: mockLlm, now });
+    assert.ok(
+      !proposals2.some((p) => p.candidate.name === "propose-not-auto-write"),
+      "declined candidate should not re-surface",
+    );
+  });
+
+  await checkAsync("rejection expiry: 31-day later read returns empty set", async () => {
+    await resetRejected(conTmp);
+    await recordRejection(conTmp, {
+      fingerprint: "abc123",
+      candidateName: "test",
+      now,
+    });
+    const later = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
+    const expired = await loadRejectedFingerprints(conTmp, later);
+    assert.equal(expired.size, 0, "rejection should expire after 30 days");
+  });
+
+  await checkAsync("Consolidator returns [] when LLM produces no candidates", async () => {
+    const silentLlm = {
+      host: "mock-silent",
+      async ask() {
+        return { candidates: [] };
+      },
+    };
+    const proposals = await consolidator.propose({}, { llm: silentLlm, now });
+    assert.equal(proposals.length, 0);
+  });
+
+  await checkAsync("Consolidator drops invalid source IDs from LLM output", async () => {
+    const sloppyLlm = {
+      host: "mock-sloppy",
+      async ask() {
+        return {
+          candidates: [
+            {
+              name: "sloppy-one",
+              description: "candidate citing a session that does not exist",
+              type: "feedback",
+              body: "Body content.",
+              sourceExcerptIds: [
+                { host: "claude-code", sessionId: "ghost-session", eventIdx: 0 },
+              ],
+            },
+            {
+              name: "valid-one",
+              description: "candidate citing a real session",
+              type: "feedback",
+              body: "Body content.",
+              sourceExcerptIds: [
+                { host: "claude-code", sessionId: "verify-consolidate-session-1", eventIdx: 0 },
+              ],
+            },
+          ],
+        };
+      },
+    };
+    const proposals = await consolidator.propose({}, { llm: sloppyLlm, now });
+    assert.equal(proposals.length, 1, "ghost-session candidate should be filtered out");
+    assert.equal(proposals[0].candidate.name, "valid-one");
+  });
+} finally {
+  // Windows holds SQLite WAL files open until close() — without it,
+  // rmSync trips EPERM on the lock file. Wrap defensively because the
+  // verify run is already valuable even if temp cleanup fails.
+  try {
+    archiveStore.close();
+  } catch {
+    // ignore
+  }
+  try {
+    rmSync(conTmp, { recursive: true, force: true });
+  } catch (e) {
+    console.warn(`  WARN  temp cleanup skipped: ${e.message}`);
+  }
+}
 
 // ─── cleanup ───────────────────────────────────────────────────
 rmSync(tmp, { recursive: true, force: true });

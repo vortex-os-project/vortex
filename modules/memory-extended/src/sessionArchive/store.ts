@@ -60,6 +60,35 @@ export interface IngestedRow {
   readonly mtimeMs: number;
 }
 
+export interface SessionMetadataRow {
+  readonly host: HostId;
+  readonly sessionId: string;
+  readonly cwd: string | null;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+  readonly model: string | null;
+  readonly eventCount: number;
+  readonly ingestedAt: number;
+}
+
+export interface EventRow {
+  readonly idx: number;
+  readonly turnId: string | null;
+  readonly kind: string;
+  readonly at: string | null;
+  readonly text: string | null;
+  readonly toolUseId: string | null;
+}
+
+export interface ListSessionsOptions {
+  /** Only sessions ingested strictly after this epoch-ms cutoff. */
+  readonly sinceMs?: number;
+  /** Restrict to these hosts. Empty/undefined = all hosts. */
+  readonly hosts?: readonly HostId[];
+  /** Cap the result count. Newest-ingested first. */
+  readonly limit?: number;
+}
+
 /**
  * Append-only store backing the sessionArchive namespace.
  *
@@ -106,6 +135,89 @@ export class SessionArchiveStore {
       .prepare("SELECT host, session_id, source_mtime_ms FROM ingested_sessions")
       .all() as ReadonlyArray<{ host: string; session_id: string; source_mtime_ms: number }>;
     return rows.map((r) => ({ host: r.host, sessionId: r.session_id, mtimeMs: r.source_mtime_ms }));
+  }
+
+  /**
+   * Session metadata — used by consolidate (and any future analyzer) to
+   * filter recently-ingested sessions before pulling their event bodies.
+   *
+   * Ordered newest-ingested first. `sinceMs` is checked against
+   * `ingested_at`, not the session's own `started_at`, so a session that
+   * was ingested today but happened weeks ago still surfaces on a
+   * "consolidate since last run" query.
+   */
+  listSessions(options?: ListSessionsOptions): readonly SessionMetadataRow[] {
+    const wheres: string[] = [];
+    const params: unknown[] = [];
+    if (options?.sinceMs !== undefined) {
+      wheres.push("ingested_at > ?");
+      params.push(options.sinceMs);
+    }
+    if (options?.hosts && options.hosts.length > 0) {
+      wheres.push(`host IN (${options.hosts.map(() => "?").join(", ")})`);
+      params.push(...options.hosts);
+    }
+    let sql = `
+      SELECT host, session_id, cwd, started_at, ended_at, model, event_count, ingested_at
+      FROM ingested_sessions
+    `;
+    if (wheres.length > 0) sql += ` WHERE ${wheres.join(" AND ")}`;
+    sql += ` ORDER BY ingested_at DESC`;
+    if (options?.limit !== undefined) {
+      sql += ` LIMIT ?`;
+      params.push(options.limit);
+    }
+    const rows = this.db.prepare(sql).all(...params) as ReadonlyArray<{
+      host: string;
+      session_id: string;
+      cwd: string | null;
+      started_at: string | null;
+      ended_at: string | null;
+      model: string | null;
+      event_count: number;
+      ingested_at: number;
+    }>;
+    return rows.map((r) => ({
+      host: r.host,
+      sessionId: r.session_id,
+      cwd: r.cwd,
+      startedAt: r.started_at,
+      endedAt: r.ended_at,
+      model: r.model,
+      eventCount: r.event_count,
+      ingestedAt: r.ingested_at,
+    }));
+  }
+
+  /**
+   * Replay all events of one session, in original order. Useful for analyzers
+   * (consolidate, future LLM-driven tooling) that need the actual content,
+   * not just metadata.
+   */
+  readSessionEvents(host: HostId, sessionId: string): readonly EventRow[] {
+    const rows = this.db
+      .prepare(`
+        SELECT idx, turn_id, kind, at, text, tool_use_id
+        FROM events
+        WHERE host = ? AND session_id = ?
+        ORDER BY idx ASC
+      `)
+      .all(host, sessionId) as ReadonlyArray<{
+        idx: number;
+        turn_id: string | null;
+        kind: string;
+        at: string | null;
+        text: string | null;
+        tool_use_id: string | null;
+      }>;
+    return rows.map((r) => ({
+      idx: r.idx,
+      turnId: r.turn_id,
+      kind: r.kind,
+      at: r.at,
+      text: r.text,
+      toolUseId: r.tool_use_id,
+    }));
   }
 
   /**

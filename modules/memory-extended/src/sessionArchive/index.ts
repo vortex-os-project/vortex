@@ -19,7 +19,12 @@ export type {
 export { ClaudeDesktopRunningError } from "./types.js";
 
 export { SessionArchiveStore } from "./store.js";
-export type { IngestedRow } from "./store.js";
+export type {
+  EventRow,
+  IngestedRow,
+  ListSessionsOptions,
+  SessionMetadataRow,
+} from "./store.js";
 
 export { ingest } from "./ingest.js";
 export type { IngestParams, IngestResult, ProgressEvent } from "./ingest.js";

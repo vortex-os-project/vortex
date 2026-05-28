@@ -13,6 +13,10 @@
     "./sessionArchive": {
       "types": "./dist/sessionArchive/index.d.ts",
       "default": "./dist/sessionArchive/index.js"
+    },
+    "./consolidate": {
+      "types": "./dist/consolidate/index.d.ts",
+      "default": "./dist/consolidate/index.js"
     }
   },
   "files": [
@@ -27,7 +31,8 @@
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
-    "@vortex-os/core": "*"
+    "@vortex-os/core": "*",
+    "@vortex-os/proactive-curator": "*"
   },
   "peerDependencies": {
     "better-sqlite3": "^11.0.0",
