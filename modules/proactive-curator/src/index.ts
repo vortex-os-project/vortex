@@ -27,3 +27,10 @@ export type {
   TurnRecord,
 } from "./insight-proposer.js";
 export { InsightProposer } from "./insight-proposer.js";
+
+export type {
+  HubInput,
+  HubProposal,
+  HubProposerOptions,
+} from "./hub-proposer.js";
+export { HubProposer } from "./hub-proposer.js";

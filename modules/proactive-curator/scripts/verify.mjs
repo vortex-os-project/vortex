@@ -17,6 +17,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  HubProposer,
   InsightProposer,
   computeFingerprint,
   loadDeclinedFingerprints,
@@ -340,6 +341,192 @@ class MockLLMJudge {
       );
       if (result !== null) fail(`decline short-circuit — expected null, got proposal`);
       else log(`decline short-circuit OK (pre-declined fingerprint suppressed proposal)`);
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+// ---------- 4) HubProposer trigger logic ----------
+{
+  const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-hub-"));
+  try {
+    const now = new Date("2026-05-29T02:30:00Z");
+
+    // 4a) Threshold gate — only 2 docs in the cluster, LLM never called.
+    {
+      await mkdir(join(tmp, "data", "worklog", "2026", "05"), { recursive: true });
+      await writeFile(
+        join(tmp, "data", "worklog", "2026", "05", "2026-05-01-network-incident.md"),
+        "---\ntype: worklog\ntopic: network\ntags: [network, incident]\n---\n\n# Network incident\n",
+        "utf8",
+      );
+      await writeFile(
+        join(tmp, "data", "worklog", "2026", "05", "2026-05-02-network-followup.md"),
+        "---\ntype: worklog\ntopic: network\ntags: [network]\n---\n\n# Follow-up\n",
+        "utf8",
+      );
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set(), llm, now },
+      );
+      if (result !== null) fail(`hub threshold gate — expected null with 2 docs, got proposal for "${result.action.kind}"`);
+      else if (llm.calls.length !== 0) fail(`hub threshold gate — LLM should not be called, got ${llm.calls.length}`);
+      else log(`hub threshold gate OK (2 docs, below weak signal, no LLM call)`);
+    }
+
+    // Seed a third doc — now at the weak-signal floor.
+    await writeFile(
+      join(tmp, "data", "worklog", "2026", "05", "2026-05-03-network-resolution.md"),
+      "---\ntype: worklog\ntopic: network\ntags: [network, resolution]\n---\n\n# Resolution\n",
+      "utf8",
+    );
+
+    // 4b) Weak-signal propose-veto: LLM says no → null.
+    {
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      llm.enqueue({ verdict: "no" });
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set(), llm, now },
+      );
+      if (result !== null) fail(`hub weak-signal LLM-no — expected null`);
+      else if (llm.calls.length !== 1) fail(`hub weak-signal — expected 1 LLM call, got ${llm.calls.length}`);
+      else log(`hub weak-signal propose-veto (LLM no) OK`);
+    }
+
+    // 4c) Weak-signal propose-veto: LLM says yes WITHOUT context → suppressed.
+    // (Context paragraph is required at weak signal to surface.)
+    {
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      llm.enqueue({ verdict: "yes" }); // missing contextParagraph
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set(), llm, now },
+      );
+      if (result !== null) fail(`hub weak-signal LLM-yes-no-context — expected null (context required)`);
+      else log(`hub weak-signal requires contextParagraph at LLM yes OK`);
+    }
+
+    // 4d) Weak-signal propose-veto: LLM yes + context → proposal surfaces.
+    {
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      llm.enqueue({
+        verdict: "yes",
+        contextParagraph: "Three docs covering the same May network incident from detection through resolution.",
+      });
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set(), llm, now },
+      );
+      if (!result) fail(`hub weak-signal full path — expected proposal`);
+      else if (result.action.kind !== "create-file") fail(`hub action kind expected create-file, got ${result.action.kind}`);
+      else if (result.action.folderPath !== "hubs") fail(`hub folderPath expected hubs, got ${result.action.folderPath}`);
+      else if (!result.action.filename.startsWith("_HUB-")) fail(`hub filename should start with _HUB-, got ${result.action.filename}`);
+      else {
+        const accept = await result.onAccept();
+        const body = await readFile(accept.writtenPath, "utf8");
+        if (!body.includes("type: hub")) fail(`hub body missing type:hub frontmatter`);
+        else if (!body.includes("Cross-linked docs")) fail(`hub body missing cross-link section`);
+        else if (!body.includes("2026-05-01-network-incident")) fail(`hub body missing source doc link`);
+        else log(`hub weak-signal full path OK (file=${accept.writtenPath.split(/[\\\/]/).slice(-2).join("/")})`);
+        // Clean up so subsequent cases re-trigger the same cluster.
+        await rm(accept.writtenPath, { force: true });
+      }
+    }
+
+    // 4e) Strong-signal suppress-veto: bump cluster to 5 docs, LLM says yes (default propose).
+    await writeFile(
+      join(tmp, "data", "worklog", "2026", "05", "2026-05-04-network-postmortem.md"),
+      "---\ntype: worklog\ntopic: network\ntags: [network, postmortem]\n---\n\n# Postmortem\n",
+      "utf8",
+    );
+    await writeFile(
+      join(tmp, "data", "worklog", "2026", "05", "2026-05-05-network-runbook.md"),
+      "---\ntype: worklog\ntopic: network\ntags: [network, runbook]\n---\n\n# Runbook\n",
+      "utf8",
+    );
+    {
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      llm.enqueue({ verdict: "yes" }); // context optional at strong signal
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set(), llm, now },
+      );
+      if (!result) fail(`hub strong-signal LLM-yes — expected proposal (suppress-veto allows missing context)`);
+      else if (!result.rationale.includes("strong-signal")) fail(`hub strong-signal rationale should mention strong-signal, got: ${result.rationale}`);
+      else {
+        const accept = await result.onAccept();
+        await rm(accept.writtenPath, { force: true });
+        log(`hub strong-signal suppress-veto (LLM yes, default propose) OK`);
+      }
+    }
+
+    // 4f) Strong-signal suppress-veto: LLM says no → suppressed.
+    {
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      llm.enqueue({ verdict: "no" });
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set(), llm, now },
+      );
+      if (result !== null) fail(`hub strong-signal LLM-no — expected suppression`);
+      else log(`hub strong-signal suppress-veto (LLM no) OK`);
+    }
+
+    // 4g) Decline short-circuit.
+    {
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      // Compute the fingerprint the proposer will compute and pre-decline it.
+      const docs = [
+        "worklog/2026/05/2026-05-01-network-incident.md",
+        "worklog/2026/05/2026-05-02-network-followup.md",
+        "worklog/2026/05/2026-05-03-network-resolution.md",
+        "worklog/2026/05/2026-05-04-network-postmortem.md",
+        "worklog/2026/05/2026-05-05-network-runbook.md",
+      ];
+      const fp = computeFingerprint({
+        kind: "create-hub",
+        topic: "network",
+        sourceDocs: docs,
+        actionKind: "create-file",
+        targetPath: "hubs/_HUB-network.md",
+      });
+      llm.enqueue({ verdict: "yes" });
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set([fp]), llm, now },
+      );
+      if (result !== null) fail(`hub decline short-circuit — expected null, got proposal`);
+      else log(`hub decline short-circuit OK`);
+    }
+
+    // 4h) Existing hub on disk → skip that cluster.
+    {
+      const hubDir = join(tmp, "data", "hubs");
+      await mkdir(hubDir, { recursive: true });
+      await writeFile(join(hubDir, "_HUB-network.md"), "# pre-existing\n", "utf8");
+      const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+      const llm = new MockLLMJudge();
+      // pickCluster() will skip "network" because the hub file exists.
+      // Other candidate topics (incident, resolution, runbook, postmortem,
+      // followup) are 1-doc clusters; none meets the weak threshold of 3.
+      // So expect null with no LLM call.
+      const result = await proposer.evaluate(
+        {},
+        { cwd: tmp, declinedFingerprints: new Set(), llm, now },
+      );
+      if (result !== null) fail(`hub existing-hub skip — expected null, got proposal at ${result.action.filename}`);
+      else if (llm.calls.length !== 0) fail(`hub existing-hub skip — LLM should not be called (no other cluster meets threshold), got ${llm.calls.length}`);
+      else log(`hub existing-hub skip OK (no other cluster ≥ weakSignalAt)`);
     }
   } finally {
     await rm(tmp, { recursive: true, force: true });
