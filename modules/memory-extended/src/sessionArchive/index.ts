@@ -1,0 +1,34 @@
+export type {
+  HostId,
+  VortexTranscriptSession,
+  VortexTranscriptEvent,
+  UserMessageEvent,
+  AssistantMessageEvent,
+  ToolCallEvent,
+  ToolResultEvent,
+  AttachmentEvent,
+  UsageEvent,
+  MetaEvent,
+  SessionDescriptor,
+  AdapterEnv,
+  ListQuery,
+  TranscriptAdapter,
+  AdapterOptions,
+} from "./types.js";
+
+export { ClaudeDesktopRunningError } from "./types.js";
+
+export { SessionArchiveStore } from "./store.js";
+export type { IngestedRow } from "./store.js";
+
+export { ingest } from "./ingest.js";
+export type { IngestParams, IngestResult, ProgressEvent } from "./ingest.js";
+
+export { stripAnsi, applyRedact, deriveTurnIdsByUserBoundary } from "./normalize.js";
+
+export {
+  claudeCodeAdapter,
+  codexAdapter,
+  geminiAdapter,
+  claudeDesktopAdapter,
+} from "./adapters/index.js";
