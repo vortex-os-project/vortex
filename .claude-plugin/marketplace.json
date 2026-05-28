@@ -2,7 +2,7 @@
   "name": "vortex",
   "displayName": "VortEX",
   "description": "Multi-Agent Personal AI Work OS — modules and plugins for daily knowledge work, session rituals, and personal decision tracking.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "owner": {
     "name": "vortex-os-project",
     "homepage": "https://github.com/vortex-os-project"
@@ -13,10 +13,10 @@
     {
       "name": "@vortex-os/session-rituals",
       "displayName": "Session Rituals",
-      "description": "Daily session loop commands: /session-start, /reindex, /decision, /log, /vortex.",
+      "description": "Daily session loop commands: /session-start, /reindex, /decision, /log, /vortex, /curate.",
       "path": "plugins/session-rituals",
       "version": "0.1.0",
-      "commands": ["/session-start", "/reindex", "/decision", "/log", "/vortex"]
+      "commands": ["/session-start", "/reindex", "/decision", "/log", "/vortex", "/curate"]
     }
   ],
   "modules": [
@@ -31,7 +31,8 @@
     { "name": "@vortex-os/decision-log", "path": "modules/decision-log", "version": "0.1.0", "description": "Personal decision-log store with template-driven entry creation." },
     { "name": "@vortex-os/index-generator", "path": "modules/index-generator", "version": "0.1.0", "description": "Generate _INDEX.md for directories of markdown notes (read-only scan + render + generate.mjs caller)." },
     { "name": "@vortex-os/runbooks", "path": "modules/runbooks", "version": "0.1.0", "description": "Runbook store with last_tested-based stale detection for periodic reverification." },
-    { "name": "@vortex-os/link-rewriter", "path": "modules/link-rewriter", "version": "0.1.0", "description": "Wiki-link extraction, resolution, and rewrite — checkDirectory health scan + rewriteDirectory redirect application." }
+    { "name": "@vortex-os/link-rewriter", "path": "modules/link-rewriter", "version": "0.1.0", "description": "Wiki-link extraction, resolution, and rewrite — checkDirectory health scan + rewriteDirectory redirect application." },
+    { "name": "@vortex-os/proactive-curator", "path": "modules/proactive-curator", "version": "0.0.1", "description": "Topic-aware proposal engine — in-session insight capture + hub auto-curation with active 4-action placement (create-folder / create-file / append-section / update-file). Propose-not-auto-create lifecycle + 30-day decline durability + Claude Code LLMJudge adapter." }
   ],
   "notes": "본 매니페스트의 정확한 스키마는 Claude Code의 향후 공식 plugin marketplace 스펙에 맞춰 Phase 10 시점에 재검증합니다. 본 시점은 합리적 골격으로 모듈/플러그인 목록을 노출하는 데 의의가 있습니다."
 }

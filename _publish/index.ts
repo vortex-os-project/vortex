@@ -1,5 +1,6 @@
-// Prototype 2: bundle all 13 framework workspaces into a single dist via tsup
-// Mirrors the planned @vortex-os/base v0.1.0 aggregating surface.
+// Aggregate bundle — every framework workspace exposed under a namespace
+// so consumers can `import { sessionRituals, proactiveCurator } from "@vortex-os/base"`
+// in one go. Targets @vortex-os/base v0.2.0 (Phase 10a v2 + proactive-curator).
 
 export * as core from "@vortex-os/core";
 export * as slashCommands from "@vortex-os/slash-commands";
@@ -13,4 +14,5 @@ export * as decisionLog from "@vortex-os/decision-log";
 export * as indexGenerator from "@vortex-os/index-generator";
 export * as runbooks from "@vortex-os/runbooks";
 export * as linkRewriter from "@vortex-os/link-rewriter";
+export * as proactiveCurator from "@vortex-os/proactive-curator";
 export * as sessionRituals from "@vortex-os/session-rituals";

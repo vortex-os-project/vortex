@@ -36,3 +36,9 @@ export type {
 export { HubProposer } from "./hub-proposer.js";
 
 export { AmbientBackpressure, TurnBuffer } from "./ambient-tracker.js";
+
+export type { ClaudeCodeSubAgentInvoker } from "./adapters/claude-code.js";
+export {
+  ClaudeCodeLLMJudge,
+  ClaudeCodeLLMJudgeError,
+} from "./adapters/claude-code.js";

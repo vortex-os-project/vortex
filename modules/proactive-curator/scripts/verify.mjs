@@ -18,6 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AmbientBackpressure,
+  ClaudeCodeLLMJudge,
+  ClaudeCodeLLMJudgeError,
   HubProposer,
   InsightProposer,
   TurnBuffer,
@@ -566,6 +568,138 @@ class MockLLMJudge {
   bp.recordAccept();
   if (bp.isActive()) fail(`AmbientBackpressure isActive after accept expected false`);
   log(`AmbientBackpressure 3-decline threshold + accept reset OK`);
+}
+
+// ---------- 6) ClaudeCodeLLMJudge adapter ----------
+{
+  // 6a) Bare JSON object passes through.
+  const bareJudge = new ClaudeCodeLLMJudge(async ({ prompt }) => {
+    if (!prompt.includes("Return ONLY")) fail(`adapter prompt framing missing in bare-json case`);
+    return '{"verdict":"yes","summary":"sample","topic":"sample-topic"}';
+  });
+  const bare = await bareJudge.ask("test prompt", { shape: "json", schema: {} });
+  if (!bare || bare.verdict !== "yes" || bare.topic !== "sample-topic") {
+    fail(`adapter bare JSON parse — got ${JSON.stringify(bare)}`);
+  } else {
+    log(`ClaudeCodeLLMJudge bare JSON parse OK`);
+  }
+
+  // 6b) JSON inside ```json ... ``` fence is stripped.
+  const fencedJudge = new ClaudeCodeLLMJudge(async () =>
+    '```json\n{"verdict":"no"}\n```',
+  );
+  const fenced = await fencedJudge.ask("test", { shape: "json", schema: {} });
+  if (!fenced || fenced.verdict !== "no") {
+    fail(`adapter fenced JSON parse — got ${JSON.stringify(fenced)}`);
+  } else {
+    log(`ClaudeCodeLLMJudge fenced JSON parse OK`);
+  }
+
+  // 6c) JSON surrounded by prose is recovered (first { to last }).
+  const sloppyJudge = new ClaudeCodeLLMJudge(async () =>
+    'Here is the answer:\n{"verdict":"yes","summary":"x","topic":"y"}\nLet me know.',
+  );
+  const sloppy = await sloppyJudge.ask("test", { shape: "json", schema: {} });
+  if (!sloppy || sloppy.verdict !== "yes") {
+    fail(`adapter sloppy JSON recovery — got ${JSON.stringify(sloppy)}`);
+  } else {
+    log(`ClaudeCodeLLMJudge sloppy-surround JSON recovery OK`);
+  }
+
+  // 6d) String shape returns trimmed raw.
+  const stringJudge = new ClaudeCodeLLMJudge(async () => "  network-incident  \n");
+  const str = await stringJudge.ask("test", { shape: "string" });
+  if (str !== "network-incident") {
+    fail(`adapter string shape — expected "network-incident", got ${JSON.stringify(str)}`);
+  } else {
+    log(`ClaudeCodeLLMJudge string-shape trim OK`);
+  }
+
+  // 6e) Invalid JSON throws typed error.
+  const brokenJudge = new ClaudeCodeLLMJudge(async () => "this is not json at all");
+  let caught = null;
+  try {
+    await brokenJudge.ask("test", { shape: "json", schema: {} });
+  } catch (e) {
+    caught = e;
+  }
+  if (!(caught instanceof ClaudeCodeLLMJudgeError)) {
+    fail(`adapter invalid JSON — expected ClaudeCodeLLMJudgeError, got ${caught?.constructor?.name}`);
+  } else {
+    log(`ClaudeCodeLLMJudge invalid-JSON typed error OK`);
+  }
+}
+
+// ---------- 7) InsightProposer full lifecycle (evaluate -> accept) ----------
+{
+  const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-e2e-"));
+  try {
+    await mkdir(join(tmp, "data", "Projects", "Home", "vortex"), { recursive: true });
+    await writeFile(
+      join(tmp, "data", "Projects", "Home", "vortex", "design.md"),
+      "---\ntopic: vortex-design\n---\n\n# Design\n",
+      "utf8",
+    );
+
+    const now = new Date("2026-05-29T03:00:00Z");
+    const proposer = new InsightProposer({
+      minTokensAccumulated: 2000,
+      minTurnsBeforeFirstCheck: 6,
+    });
+    const turns = Array.from({ length: 6 }, (_, i) => ({
+      turnId: `e2e-t${i + 1}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `turn ${i + 1} content`,
+    }));
+
+    // Use the Claude Code adapter as the LLMJudge — exercises both the
+    // adapter and the proposer in the same path.
+    const judge = new ClaudeCodeLLMJudge(async ({ prompt }) => {
+      if (prompt.includes("placement action")) {
+        return JSON.stringify({
+          actionKind: "append-section",
+          rationale: "Existing Projects/Home/vortex/design.md is the right home.",
+          filePath: "Projects/Home/vortex/design.md",
+          sectionHeader: "End-to-end verification note",
+        });
+      }
+      return JSON.stringify({
+        verdict: "yes",
+        summary: "End-to-end test of the full proposal lifecycle.",
+        topic: "vortex-design",
+      });
+    });
+
+    const initial = await loadDeclinedFingerprints(tmp, now);
+    const result = await proposer.evaluate(
+      { recentTurns: turns, accumulatedTokens: 3000 },
+      { cwd: tmp, declinedFingerprints: initial, llm: judge, now },
+    );
+    if (!result) fail(`e2e — evaluate returned null unexpectedly`);
+    else if (result.action.kind !== "append-section") fail(`e2e — expected append-section, got ${result.action.kind}`);
+    else {
+      const accept = await result.onAccept();
+      if (accept.actionApplied !== "append-section") fail(`e2e — accept.actionApplied wrong: ${accept.actionApplied}`);
+      const body = await readFile(accept.writtenPath, "utf8");
+      if (!body.includes("## End-to-end verification note")) {
+        fail(`e2e — section not appended; got tail: ${body.slice(-200)}`);
+      } else {
+        // Confirm accepted.log received an entry.
+        const acceptedLog = await readFile(
+          join(tmp, "data", "_proactive-curator", "accepted.log"),
+          "utf8",
+        );
+        const line = JSON.parse(acceptedLog.trim().split("\n").pop());
+        if (line.kind !== "capture-insight" || line.actionKind !== "append-section") {
+          fail(`e2e — accepted.log entry mismatch: ${acceptedLog}`);
+        } else {
+          log(`InsightProposer end-to-end OK (adapter -> evaluate -> accept -> file written -> accepted.log appended)`);
+        }
+      }
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 }
 
 if (failed) {
