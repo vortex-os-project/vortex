@@ -11,8 +11,8 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 | `sessionArchive` | Append-only JSONL log of agent sessions + SQLite metadata. Four first-party host adapters (Claude Code CLI, Codex CLI, Gemini CLI, Claude Desktop). | Phase 11b — **shipped (0.1.0)** |
 | `consolidate` | Post-session fact-extraction proposer — read past `sessionArchive` events, propose memory candidates, operator confirms. | Phase 11d — **shipped (0.1.0)** |
 | `sqlite` | Structured store derived from markdown memories — hard-filter queries (`byType` / `byTag` / `byPrivacy` / `updatedSince`), drift detection (log + skip, non-destructive). | Phase 11a — **shipped (0.2.0)**. Five operator decisions recorded in `docs/memory-extended-design.md`. |
-| `vector` | Dense retrieval over memories. Default backend: **in-process brute-force cosine** (revised from `sqlite-vec`); vectors stored in the shared `memory.sqlite`. Host-injected `EmbedFn` with a bundled local default. | Phase 11c — **shipped (0.2.0)** |
-| `recall` | Two-stage hybrid retrieval **engine** (SQLite loose hard-filter → cosine rerank). Returns data, not a report. `/recall <query>` command lives in `session-rituals`. | Phase 11c — **shipped (0.2.0)** |
+| `vector` | Dense retrieval over memories **and conversation sessions**. Default backend: **in-process brute-force cosine**; vectors in the shared `memory.sqlite`. Host-injected `EmbedFn` (multilingual local default). Sessions are vectorized at topic-chunk granularity via embedding-similarity segmentation. | Phase 11c — **shipped (0.3.0+)** |
+| `recall` | Two-stage hybrid retrieval **engine** (SQLite loose hard-filter → cosine rerank). Returns data, not a report. Hits carry `source` = `memory` \| `session-archive`. `/recall <query>` command lives in `session-rituals`. | Phase 11c — **shipped (0.3.0+)** |
 
 The companion module **`proactive-curator`** (shipped inside `@vortex-os/base`) handles the *in-session* counterpart to `consolidate` — live "this looks worth capturing" prompts during an ongoing conversation. `memory-extended/consolidate` reuses its `Proposal` / `LLMJudge` types via the base aggregate, so a single host UX renders both surfaces.
 
@@ -117,6 +117,10 @@ sqlite.close();
 ```
 
 The vector index shares the same `memory.sqlite` (a `memory_vectors` table) — one file, one rebuild path. The `/recall <query>` slash command wraps this engine; register it via `createRitualRegistry({ recall: { embed } })` in `@vortex-os/session-rituals`. The engine returns structured hits rather than a report so the host can either render a list or weave a hit into conversation (operator decision 5). See [`docs/memory-extended-design.md`](../../docs/memory-extended-design.md#vector-namespace) for the backend/embedder rationale.
+
+**Conversation sessions** are searchable too. `vector.rebuildSessions(sessionArchiveStore, embed)` vectorizes each archived session and stores chunks under `source: "session-archive"` plus a `session_chunks` metadata row for hydration. Run `npx rebuild-memory-vector --sessions`. `recall` then returns session hits alongside memory hits (pass a `SessionChunkStore` as `sessionChunks` to hydrate them; without it session hits are skipped). Filter to one corpus with `/recall <q> --source session-archive`.
+
+Granularity is `"turn"` by default — one chunk per user+assistant exchange — which a real-data tuning run found equals or beats topic segmentation while staying simple (`"segment"` mode is available for coarser topic chunks). The bigger quality lever is the **content filter**: only user/assistant text is indexed; tool output (git/ls/npm dumps) and host system-reminder blocks are stripped so the index reflects what was discussed. Recall precision on short conversational turns is bounded by the embedder — the multilingual MiniLM default is "surface the relevant past turn" quality; swap in a stronger `EmbedFn` (e.g. `bge-m3`) for sharper retrieval.
 
 ## Quick usage — `consolidate`
 

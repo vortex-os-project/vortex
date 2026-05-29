@@ -1,44 +1,64 @@
 #!/usr/bin/env node
-// One-shot CLI — rebuild the memory vector index from the sqlite store.
+// One-shot CLI — rebuild the memory vector index (and optionally session vectors).
 // Usage from a vortex instance root:
-//   npx rebuild-memory-vector                        # default paths + local embedder
-//   npx rebuild-memory-vector --db <p>
+//   npx rebuild-memory-vector                    # memory vectors only
+//   npx rebuild-memory-vector --sessions         # memory + session-archive vectors
+//   npx rebuild-memory-vector --sessions-only    # session vectors only
+//   npx rebuild-memory-vector --data-dir <p> --db <p>
 //
-// Phase 11c (2026-05-29): vectors live in the same memory.sqlite as the
-// sqlite namespace (operator decision 3), so rebuilding vectors only needs
-// the DB path. The default local embedder downloads its model (~90 MB) on
-// first run and caches it — expect a one-time delay on a cold cache.
-//
-// Run `rebuild-memory-sqlite` first if the sqlite store is empty/stale;
-// the vector index is derived from it.
+// Phase 11c + follow-up (2026-05-29): memory and session vectors share the
+// same memory.sqlite (operator decision 3). Session vectors are topic chunks
+// found by embedding-similarity segmentation. The default local embedder
+// downloads its model (~470 MB multilingual) on first run and caches it.
+// Run `rebuild-memory-sqlite` first if the sqlite store is empty/stale.
 
-import { resolve } from "node:path";
+import { resolve, join } from "node:path";
 import { MemorySqliteStore } from "../dist/sqlite/index.js";
 import { MemoryVectorStore, createLocalEmbedder } from "../dist/vector/index.js";
+import { SessionArchiveStore } from "../dist/sessionArchive/index.js";
 
 const args = process.argv.slice(2);
-let dbPath = resolve(process.cwd(), "data/_indexes/memory.sqlite");
+let dataDir = resolve(process.cwd(), "data");
+let dbPath = null;
+let doSessions = false;
+let sessionsOnly = false;
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--db" && i + 1 < args.length) {
-    dbPath = resolve(args[++i]);
-  } else if (args[i] === "--help" || args[i] === "-h") {
-    console.log("Usage: rebuild-memory-vector [--db <p>]");
+  if (args[i] === "--data-dir" && i + 1 < args.length) dataDir = resolve(args[++i]);
+  else if (args[i] === "--db" && i + 1 < args.length) dbPath = resolve(args[++i]);
+  else if (args[i] === "--sessions") doSessions = true;
+  else if (args[i] === "--sessions-only") { doSessions = true; sessionsOnly = true; }
+  else if (args[i] === "--help" || args[i] === "-h") {
+    console.log("Usage: rebuild-memory-vector [--sessions | --sessions-only] [--data-dir <p>] [--db <p>]");
     process.exit(0);
   }
 }
+if (!dbPath) dbPath = join(dataDir, "_indexes", "memory.sqlite");
 
+console.log(`[rebuild-vector] data dir:  ${dataDir}`);
 console.log(`[rebuild-vector] sqlite db: ${dbPath}`);
 console.log(`[rebuild-vector] embedder:  local (downloads model on first run)`);
 
-const sqlite = new MemorySqliteStore(dbPath);
-const vector = new MemoryVectorStore({ db: dbPath });
 const embed = createLocalEmbedder();
+const vector = new MemoryVectorStore({ db: dbPath });
 try {
-  const result = await vector.rebuild(sqlite, embed);
-  console.log(
-    `[rebuild-vector] indexed=${result.indexed} skipped=${result.skipped} pruned=${result.pruned}`,
-  );
+  if (!sessionsOnly) {
+    const sqlite = new MemorySqliteStore(dbPath);
+    try {
+      const r = await vector.rebuild(sqlite, embed);
+      console.log(`[rebuild-vector] memory: indexed=${r.indexed} skipped=${r.skipped} pruned=${r.pruned}`);
+    } finally {
+      sqlite.close();
+    }
+  }
+  if (doSessions) {
+    const sessions = new SessionArchiveStore(dataDir);
+    try {
+      const r = await vector.rebuildSessions(sessions, embed);
+      console.log(`[rebuild-vector] sessions: sessions=${r.sessions} chunks=${r.chunks} pruned=${r.prunedSessions}`);
+    } finally {
+      sessions.close();
+    }
+  }
 } finally {
   vector.close();
-  sqlite.close();
 }

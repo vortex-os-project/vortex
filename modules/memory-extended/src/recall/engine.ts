@@ -2,6 +2,7 @@ import type { MemorySqliteStore } from "../sqlite/store.js";
 import type { MemoryRow, MemoryQuery } from "../sqlite/types.js";
 import type { MemoryVectorStore } from "../vector/store.js";
 import type { EmbedFn } from "../vector/types.js";
+import type { SessionChunkRow, SessionChunkStore } from "../vector/session.js";
 import { parseIntent } from "./intent.js";
 import type { RecallHit, RecallParams, RecallResult } from "./types.js";
 
@@ -10,6 +11,12 @@ export interface RecallDeps {
   readonly sqlite: MemorySqliteStore;
   readonly vector: MemoryVectorStore;
   readonly embed: EmbedFn;
+  /**
+   * Optional — hydrates `session-archive` hits with timestamp + excerpt.
+   * Without it, session hits are dropped (graceful degradation), so a host
+   * that has not vectorized sessions still gets memory recall.
+   */
+  readonly sessionChunks?: SessionChunkStore;
 }
 
 const DEFAULT_K = 5;
@@ -68,6 +75,12 @@ export async function recall(params: RecallParams, deps: RecallDeps): Promise<Re
 
   const hits: RecallHit[] = [];
   for (const vh of vectorHits) {
+    if (vh.source === "session-archive") {
+      const chunk = deps.sessionChunks?.getById(vh.id);
+      if (!chunk) continue; // no session-chunk metadata (not hydratable) — skip
+      hits.push(toSessionHit(chunk, vh.score));
+      continue;
+    }
     const row = sqlite.getById(vh.id);
     if (!row) continue; // vector exists but memory was deleted — drift; skip
     hits.push(toHit(row, vh.source, vh.score));
@@ -109,4 +122,20 @@ function excerpt(body: string): string {
   return collapsed.length <= EXCERPT_CHARS
     ? collapsed
     : `${collapsed.slice(0, EXCERPT_CHARS).trimEnd()}…`;
+}
+
+/** Hydrate a session-archive hit from its chunk metadata row. */
+function toSessionHit(chunk: SessionChunkRow, score: number): RecallHit {
+  const day = chunk.startedAt ? chunk.startedAt.slice(0, 10) : null;
+  return {
+    id: chunk.id,
+    source: "session-archive",
+    score,
+    name: `${chunk.host} session${day ? ` (${day})` : ""} · part ${chunk.chunkIdx + 1}`,
+    description: "",
+    type: "session",
+    updated: chunk.startedAt,
+    tags: [chunk.host],
+    excerpt: chunk.excerpt,
+  };
 }

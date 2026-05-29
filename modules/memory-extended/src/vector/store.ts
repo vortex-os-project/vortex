@@ -1,7 +1,14 @@
 import type { MemorySqliteStore } from "../sqlite/store.js";
 import type { MemoryRow } from "../sqlite/types.js";
+import type { SessionArchiveStore } from "../sessionArchive/index.js";
 import { BruteForceBackend } from "./backend-brute.js";
 import { normalize } from "./math.js";
+import {
+  SessionChunkStore,
+  rebuildSessionVectors,
+  type SessionRebuildOptions,
+  type SessionRebuildResult,
+} from "./session.js";
 import type {
   EmbedFn,
   VectorBackend,
@@ -36,12 +43,18 @@ export interface MemoryVectorStoreOptions {
  */
 export class MemoryVectorStore {
   private readonly backend: VectorBackend;
+  /** Shared DB path, when known — enables session-chunk metadata storage. */
+  private readonly dbPath?: string;
 
   constructor(options: MemoryVectorStoreOptions = {}) {
     if (options.backend) {
       this.backend = options.backend;
+      if ("dbPath" in options.backend && typeof (options.backend as { dbPath?: unknown }).dbPath === "string") {
+        this.dbPath = (options.backend as { dbPath: string }).dbPath;
+      }
     } else if (options.db) {
       this.backend = new BruteForceBackend(options.db);
+      this.dbPath = options.db;
     } else {
       throw new Error("MemoryVectorStore requires either { db } or { backend }.");
     }
@@ -93,6 +106,31 @@ export class MemoryVectorStore {
       }
     }
     return { indexed, skipped, pruned };
+  }
+
+  /**
+   * Rebuild the `session-archive` source: segment each archived session into
+   * topic chunks (embedding-similarity), embed each chunk, store the vector
+   * + a metadata row for hydration. Requires a db-backed store (construct
+   * with `{ db }`, or a backend exposing `dbPath`) so the `session_chunks`
+   * metadata table can live alongside the vectors.
+   */
+  async rebuildSessions(
+    sessions: SessionArchiveStore,
+    embed: EmbedFn,
+    options?: SessionRebuildOptions,
+  ): Promise<SessionRebuildResult> {
+    if (!this.dbPath) {
+      throw new Error(
+        "rebuildSessions requires a db-backed MemoryVectorStore (construct with { db }) so session-chunk metadata can be stored.",
+      );
+    }
+    const chunks = new SessionChunkStore(this.dbPath);
+    try {
+      return await rebuildSessionVectors(this.backend, chunks, sessions, embed, options);
+    } finally {
+      chunks.close();
+    }
   }
 
   /**

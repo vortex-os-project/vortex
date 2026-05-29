@@ -94,12 +94,14 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
 
       const sqlStore = new sqlite.MemorySqliteStore(dbPath);
       const vecStore = new vector.MemoryVectorStore({ db: dbPath });
+      const chunkStore = new vector.SessionChunkStore(dbPath);
       try {
         return await recallNs.recall(
           { query: args.query, k: args.k, source: args.source, noHardFilter: args.noHardFilter },
-          { sqlite: sqlStore, vector: vecStore, embed: options.embed },
+          { sqlite: sqlStore, vector: vecStore, embed: options.embed, sessionChunks: chunkStore },
         );
       } finally {
+        chunkStore.close();
         vecStore.close();
         sqlStore.close();
       }

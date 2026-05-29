@@ -34,6 +34,10 @@ import {
   MemoryVectorStore,
   BruteForceBackend,
   normalize,
+  segmentByEmbedding,
+  buildTurnUnits,
+  SessionChunkStore,
+  rebuildSessionVectors,
 } from "../dist/vector/index.js";
 import {
   recall,
@@ -845,6 +849,130 @@ try {
     rmSync(vecTmp, { recursive: true, force: true });
   } catch (e) {
     console.warn(`  WARN  vector temp cleanup skipped: ${e.message}`);
+  }
+}
+
+// ─── 7. session-archive vectorization (Phase 11c follow-up) ─────
+console.log("\n7. session-archive vectorization + segmentation");
+
+const sessTmp = mkdtempSync(join(tmpdir(), "memory-extended-session-"));
+let sArchive;
+let sVec;
+let sChunks;
+let sSql;
+try {
+  check("buildTurnUnits groups events by turn_id, skips empty/tool", () => {
+    const units = buildTurnUnits([
+      { idx: 0, turnId: "t1", kind: "user_message", at: "a", text: "hello", toolUseId: null },
+      { idx: 1, turnId: "t1", kind: "assistant_message", at: "b", text: "world", toolUseId: null },
+      { idx: 2, turnId: "t1", kind: "tool_call", at: "c", text: null, toolUseId: "x" },
+      { idx: 3, turnId: "t2", kind: "user_message", at: "d", text: "next topic", toolUseId: null },
+    ]);
+    assert.equal(units.length, 2);
+    assert.ok(units[0].text.includes("hello") && units[0].text.includes("world"));
+    assert.equal(units[1].text, "next topic");
+  });
+
+  await checkAsync("segmentByEmbedding splits at a topic shift", async () => {
+    const units = [
+      { text: "vector recall sqlite embeddings", at: null },
+      { text: "vector recall similarity cosine", at: null },
+      { text: "vector recall hybrid search", at: null },
+      { text: "grafana zabbix token dashboard", at: null },
+      { text: "grafana zabbix monitoring api", at: null },
+      { text: "grafana zabbix windterm alert", at: null },
+    ];
+    const segs = await segmentByEmbedding(units, fakeEmbed, { threshold: 0.5, minUnits: 2 });
+    assert.ok(segs.length >= 2, `expected >=2 segments, got ${segs.length}`);
+    assert.ok(segs[0].text.includes("vector"));
+    assert.ok(segs[segs.length - 1].text.includes("grafana"));
+  });
+
+  await checkAsync("segmentByEmbedding maxUnits forces a cut", async () => {
+    const units = Array.from({ length: 6 }, (_, i) => ({ text: `same topic vector recall ${i}`, at: null }));
+    const segs = await segmentByEmbedding(units, fakeEmbed, { maxUnits: 3, threshold: 0 });
+    assert.ok(segs.length >= 2);
+  });
+
+  sArchive = new SessionArchiveStore(sessTmp);
+  const mk = (turnId, kind, text) => ({ kind, turnId, at: "2026-05-20T10:00:00Z", text });
+  sArchive.writeSession(
+    {
+      host: "claude-code",
+      sessionId: "sess-1",
+      cwd: "/x",
+      startedAt: "2026-05-20T10:00:00Z",
+      endedAt: "2026-05-20T11:00:00Z",
+      model: "opus",
+      events: [
+        mk("t1", "user_message", "vector recall sqlite design question"),
+        mk("t1", "assistant_message", "vector recall sqlite answer with embeddings"),
+        mk("t2", "user_message", "vector recall similarity cosine more"),
+        mk("t2", "assistant_message", "vector recall cosine reranker"),
+        mk("t3", "user_message", "grafana zabbix token location windterm"),
+        mk("t3", "assistant_message", "grafana zabbix dashboard api monitoring"),
+        mk("t4", "user_message", "grafana zabbix alert youtube analyzer"),
+        mk("t4", "assistant_message", "grafana zabbix service health"),
+      ],
+    },
+    null,
+    1000,
+  );
+
+  const sDb = join(sessTmp, "_indexes", "memory.sqlite");
+  sVec = new MemoryVectorStore({ db: sDb });
+  sChunks = new SessionChunkStore(sDb);
+  sSql = new MemorySqliteStore(sDb); // empty memories → session-only recall
+
+  await checkAsync("rebuildSessions (turn default) stores one chunk per substantive turn", async () => {
+    const r = await sVec.rebuildSessions(sArchive, fakeEmbed); // default granularity = turn
+    assert.equal(r.sessions, 1);
+    assert.equal(r.chunks, 4); // 4 turns, all longer than minTurnChars
+    assert.equal(sVec.count("session-archive"), 4);
+    assert.ok(sChunks.getById("claude-code/sess-1#0") !== null);
+  });
+
+  await checkAsync("recall returns hydrated session-archive hits", async () => {
+    const res = await recall(
+      { query: "vector recall sqlite", k: 3 },
+      { sqlite: sSql, vector: sVec, embed: fakeEmbed, sessionChunks: sChunks },
+    );
+    assert.ok(res.hits.length > 0);
+    const top = res.hits[0];
+    assert.equal(top.source, "session-archive");
+    assert.equal(top.type, "session");
+    assert.ok(top.name.includes("claude-code"));
+    assert.ok(top.excerpt.length > 0);
+    assert.ok(top.tags.includes("claude-code"));
+  });
+
+  await checkAsync("recall drops session hits without sessionChunks dep (graceful)", async () => {
+    const res = await recall(
+      { query: "vector recall sqlite", k: 3 },
+      { sqlite: sSql, vector: sVec, embed: fakeEmbed }, // no sessionChunks
+    );
+    assert.ok(res.hits.every((h) => h.source !== "session-archive"));
+  });
+
+  await checkAsync("rebuildSessions granularity=segment merges turns into topic chunks", async () => {
+    const r = await sVec.rebuildSessions(sArchive, fakeEmbed, {
+      granularity: "segment",
+      segment: { threshold: 0.5, minUnits: 2 },
+    });
+    assert.equal(r.sessions, 1);
+    // vector-vocab turns merge, grafana-vocab turns merge → fewer chunks than the 4 turns.
+    assert.ok(r.chunks >= 2 && r.chunks < 4, `expected 2–3 segment chunks, got ${r.chunks}`);
+    assert.equal(sVec.count("session-archive"), r.chunks);
+  });
+} finally {
+  try { sChunks?.close(); } catch { /* ignore */ }
+  try { sVec?.close(); } catch { /* ignore */ }
+  try { sSql?.close(); } catch { /* ignore */ }
+  try { sArchive?.close(); } catch { /* ignore */ }
+  try {
+    rmSync(sessTmp, { recursive: true, force: true });
+  } catch (e) {
+    console.warn(`  WARN  session temp cleanup skipped: ${e.message}`);
   }
 }
 

@@ -26,3 +26,17 @@ export { BruteForceBackend } from "./backend-brute.js";
 export { createLocalEmbedder } from "./embedder.js";
 export type { LocalEmbedderOptions } from "./embedder.js";
 export { normalize, toFloat32, dot, l2norm } from "./math.js";
+export { segmentByEmbedding } from "./segment.js";
+export type { Segment, SegmentUnit, SegmentOptions } from "./segment.js";
+export {
+  SessionChunkStore,
+  rebuildSessionVectors,
+  buildTurnUnits,
+  sessionChunkId,
+  SESSION_CHUNK_SCHEMA,
+} from "./session.js";
+export type {
+  SessionChunkRow,
+  SessionRebuildOptions,
+  SessionRebuildResult,
+} from "./session.js";
