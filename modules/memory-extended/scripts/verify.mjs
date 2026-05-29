@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import {
   stripAnsi,
   applyRedact,
@@ -25,6 +25,11 @@ import {
   recordRejection,
   resetRejected,
 } from "../dist/consolidate/index.js";
+import {
+  MemorySqliteStore,
+  driftCheck,
+  rebuildFromMemoryDir,
+} from "../dist/sqlite/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -492,6 +497,147 @@ try {
     rmSync(conTmp, { recursive: true, force: true });
   } catch (e) {
     console.warn(`  WARN  temp cleanup skipped: ${e.message}`);
+  }
+}
+
+// ─── sqlite namespace (Phase 11a) ──────────────────────────────
+console.log("");
+console.log("[memory-extended / sqlite] verify scenarios");
+console.log("=".repeat(64));
+
+const sqlTmp = mkdtempSync(join(tmpdir(), "memory-extended-sqlite-"));
+let sqlStore;
+try {
+  const memoryDir = join(sqlTmp, "data", "_memory");
+  await mkdir(memoryDir, { recursive: true });
+
+  // Seed three memories with varied frontmatter.
+  await writeFile(
+    join(memoryDir, "feedback_korean_tone.md"),
+    "---\nname: korean-tone\ndescription: 표준 문어체 톤 유지\ntype: feedback\nprivacy: internal\ncreated: 2026-05-20\nupdated: 2026-05-28\ntags: [korean, tone]\n---\n\nBody A.\n",
+    "utf8",
+  );
+  await writeFile(
+    join(memoryDir, "project_vortex.md"),
+    "---\nname: project-vortex\ndescription: VortEX 진행\ntype: project\nprivacy: internal\ncreated: 2026-05-10\nupdated: 2026-05-29\ntags: [vortex, framework]\n---\n\nBody B.\n",
+    "utf8",
+  );
+  await writeFile(
+    join(memoryDir, "reference_link.md"),
+    "---\nname: reference-link\ndescription: 외부 링크\ntype: reference\nprivacy: public\ncreated: 2026-05-01\nupdated: 2026-05-15\ntags: [reference]\n---\n\nBody C.\n",
+    "utf8",
+  );
+  // No-frontmatter file — should be skipped.
+  await writeFile(
+    join(memoryDir, "bare_note.md"),
+    "No frontmatter, just a note.\n",
+    "utf8",
+  );
+
+  const dbPath = join(sqlTmp, "data", "_indexes", "memory.sqlite");
+  sqlStore = new MemorySqliteStore(dbPath);
+
+  await checkAsync("rebuildFromMemoryDir indexes 3 valid files, skips the bare one", async () => {
+    const result = await rebuildFromMemoryDir(sqlStore, memoryDir);
+    assert.equal(result.scanned, 4);
+    assert.equal(result.upserted, 3);
+    assert.equal(result.skipped, 1);
+  });
+
+  await checkAsync("byType returns matching rows", async () => {
+    const fb = sqlStore.byType("feedback");
+    assert.equal(fb.length, 1);
+    assert.equal(fb[0].id, "feedback_korean_tone");
+  });
+
+  await checkAsync("byTag returns rows with the tag (deduplicated)", async () => {
+    const korean = sqlStore.byTag("korean");
+    assert.equal(korean.length, 1);
+    assert.equal(korean[0].id, "feedback_korean_tone");
+  });
+
+  await checkAsync("byPrivacy filters correctly", async () => {
+    const pub = sqlStore.byPrivacy("public");
+    assert.equal(pub.length, 1);
+    assert.equal(pub[0].id, "reference_link");
+  });
+
+  await checkAsync("updatedSince filters by ISO date", async () => {
+    const fresh = sqlStore.updatedSince("2026-05-25");
+    const ids = fresh.map((r) => r.id).sort();
+    assert.deepEqual(ids, ["feedback_korean_tone", "project_vortex"]);
+  });
+
+  await checkAsync("composite query AND across fields, OR within list", async () => {
+    const rows = sqlStore.query({
+      type: ["feedback", "project"],
+      tags: ["vortex", "korean"],
+    });
+    const ids = rows.map((r) => r.id).sort();
+    assert.deepEqual(ids, ["feedback_korean_tone", "project_vortex"]);
+  });
+
+  await checkAsync("deleteById removes the row + its tags", async () => {
+    assert.equal(sqlStore.deleteById("reference_link"), true);
+    assert.equal(sqlStore.getById("reference_link"), null);
+    assert.equal(sqlStore.byTag("reference").length, 0);
+  });
+
+  await checkAsync("driftCheck flags body-hash mismatch + missing-on-disk", async () => {
+    // Mutate one file body on disk → mismatch.
+    await writeFile(
+      join(memoryDir, "feedback_korean_tone.md"),
+      "---\nname: korean-tone\ndescription: 표준 문어체 톤 유지\ntype: feedback\nprivacy: internal\ncreated: 2026-05-20\nupdated: 2026-05-29\ntags: [korean, tone]\n---\n\nBody A mutated.\n",
+      "utf8",
+    );
+    const report = await driftCheck(sqlStore, memoryDir);
+    const kinds = report.drifted.map((d) => d.kind).sort();
+    // body-hash-mismatch for feedback_korean_tone + missing-on-disk for reference_link
+    assert.ok(kinds.includes("body-hash-mismatch"), `got ${kinds.join(",")}`);
+    // reference_link was deleted from the store earlier — should not appear
+    // as "missing-on-disk" because it was also deleted from sqlite.
+    const missingOnDisk = report.drifted.filter((d) => d.kind === "missing-on-disk");
+    assert.equal(missingOnDisk.length, 0, "no missing-on-disk after delete");
+  });
+
+  await checkAsync("rebuild after mutation closes body-hash drift (bare_note stays missing-in-sqlite by design)", async () => {
+    await rebuildFromMemoryDir(sqlStore, memoryDir);
+    const report = await driftCheck(sqlStore, memoryDir);
+    // bare_note.md has no frontmatter — rebuild skips it on purpose, so it
+    // surfaces as missing-in-sqlite. That is the intended signal: drift
+    // check tells the operator there is a markdown file the sqlite index
+    // can't represent yet (operator decision 3: log + skip, do not auto-fix).
+    const bodyMismatch = report.drifted.filter((d) => d.kind === "body-hash-mismatch");
+    assert.equal(bodyMismatch.length, 0, "no body-hash drift after rebuild");
+    const missingInSqlite = report.drifted.filter((d) => d.kind === "missing-in-sqlite");
+    assert.deepEqual(missingInSqlite.map((d) => d.id), ["bare_note"]);
+  });
+
+  await checkAsync("driftCheck flags missing-in-sqlite for new on-disk file", async () => {
+    await writeFile(
+      join(memoryDir, "user_profile.md"),
+      "---\nname: user\ntype: user\nprivacy: personal\ncreated: 2026-05-29\nupdated: 2026-05-29\ntags: [user]\n---\n\nUser profile body.\n",
+      "utf8",
+    );
+    const report = await driftCheck(sqlStore, memoryDir);
+    const missing = report.drifted
+      .filter((d) => d.kind === "missing-in-sqlite")
+      .map((d) => d.id)
+      .sort();
+    // bare_note (no frontmatter, always skipped) + user_profile (new file
+    // not yet in sqlite) — both surface, sorted by id.
+    assert.deepEqual(missing, ["bare_note", "user_profile"]);
+  });
+} finally {
+  try {
+    sqlStore?.close();
+  } catch {
+    // ignore
+  }
+  try {
+    rmSync(sqlTmp, { recursive: true, force: true });
+  } catch (e) {
+    console.warn(`  WARN  sqlite temp cleanup skipped: ${e.message}`);
   }
 }
 

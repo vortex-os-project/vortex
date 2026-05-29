@@ -109,6 +109,16 @@ The deliberate non-goal is "agent that fully manages its own memory." VortEX's p
 
 **Purpose**: structured store derived from markdown. Answers queries like `type=feedback AND tag IN (korean, response-tone) AND created > 2026-05`.
 
+**Operator decisions (2026-05-29)** — the five questions reserved at skeleton time (Phase 11a slot):
+
+| # | Decision | Choice | Rationale |
+|---|---|---|---|
+| 1 | DB file location | `data/_indexes/memory.sqlite` | Groups all derived indexes (sqlite + vector in 11c) under one directory; keeps `_memory/` clean of operational files. |
+| 2 | Schema shape | Hybrid — frequently-queried fields as columns, full frontmatter as a JSON column | WHERE clauses stay fast without JSON extraction; the JSON column carries any frontmatter field not promoted to a column, so the schema does not need to migrate every time a new field is added. |
+| 3 | Drift policy | Log + skip (non-destructive) | Aligns with `propose-not-auto-create` — a drifted row is reported, not silently overwritten. Operator decides whether to rebuild or accept the markdown as new truth. |
+| 4 | Rebuild surface | One-shot script (`npm run rebuild-memory-sqlite`) | Filesystem watcher waits until 11c lands and we know whether reactive update is needed for recall. |
+| 5 | Initial query surface | `byType` / `byTag` / `byPrivacy` / `updatedSince` | Covers the common filters; 11c hybrid recall extends the surface from there. |
+
 **Schema (initial)**:
 
 ```sql
@@ -138,21 +148,22 @@ CREATE INDEX idx_memory_tags_tag ON memory_tags(tag);
 
 ```ts
 import { sqlite } from "@vortex-os/memory-extended";
-import { memorySystem } from "@vortex-os/base";
 
-const store = new sqlite.MemorySqliteStore("./data/_memory/.sqlite");
-await store.rebuild(memorySystem.store);    // full re-derive
-await store.upsert(memory);                 // single-memory update
-await store.delete(id);
-await store.query({                         // structured query
-  type: ["feedback"],
-  tags: ["korean"],
-  createdAfter: "2026-05-01",
-});
-await store.driftCheck(memorySystem.store); // body_hash compare; flags out-of-sync entries
+const store = new sqlite.MemorySqliteStore("./data/_indexes/memory.sqlite");
+await store.rebuildFromMemoryDir("./data/_memory");      // full re-derive
+store.upsert(row);                                       // single-row update
+store.deleteById(id);
+
+// Four initial query helpers — extends in Phase 11c hybrid recall.
+const feedback = store.byType("feedback");
+const koreanRules = store.byTag("korean");
+const visiblePublic = store.byPrivacy("public");
+const fresh = store.updatedSince("2026-05-01");
+
+const drift = await store.driftCheck("./data/_memory");  // returns drifted ids; never rewrites
 ```
 
-**Rebuild semantics**: SQLite file is gitignored. Rebuilt on first run or on demand. Drift check warns if markdown changed without SQLite catching up.
+**Rebuild semantics**: SQLite file is gitignored. Rebuilt on first run or on demand via `npm run rebuild-memory-sqlite` (one-shot CLI). `driftCheck` compares each row's `body_hash` against the current markdown file — it returns the list of drifted ids and logs them, but never auto-overwrites. Operator decides whether to rebuild or accept the markdown as the new truth.
 
 ### `vector` namespace
 

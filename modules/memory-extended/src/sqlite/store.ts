@@ -1,0 +1,193 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import Database from "better-sqlite3";
+import { SCHEMA } from "./schema.js";
+import type { MemoryQuery, MemoryRow } from "./types.js";
+
+/**
+ * SQLite-backed store mirroring `data/_memory/*.md`. The store is a
+ * derived index — markdown remains the source of truth (see
+ * `docs/memory-extended-design.md` §Non-goal). Delete the .sqlite file
+ * and re-run `npm run rebuild-memory-sqlite` to regenerate.
+ *
+ * Construction is open(path) — synchronous; better-sqlite3 is sync by
+ * design. Close with `close()` to release the file lock (matters on
+ * Windows; less so on POSIX).
+ *
+ * Query surface is the minimal four (operator decision 5 / 2026-05-29):
+ * `byType`, `byTag`, `byPrivacy`, `updatedSince`. They compose via the
+ * generic `query(q)` method when more than one filter is needed.
+ *
+ * Writes are `upsert` (INSERT OR REPLACE) + `deleteById`. The schema's
+ * ON DELETE CASCADE handles tag-table cleanup for free.
+ */
+export class MemorySqliteStore {
+  readonly dbPath: string;
+  private db: Database.Database;
+
+  constructor(dbPath: string) {
+    mkdirSync(dirname(dbPath), { recursive: true });
+    this.dbPath = dbPath;
+    this.db = new Database(dbPath);
+    this.db.pragma("journal_mode = WAL");
+    this.db.pragma("foreign_keys = ON");
+    this.db.exec(SCHEMA);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** Upsert a row + its tags. Atomic via SQLite transaction. */
+  upsert(row: MemoryRow): void {
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO memories
+           (id, name, description, type, privacy, created, updated, body, body_hash, frontmatter_json)
+           VALUES (@id, @name, @description, @type, @privacy, @created, @updated, @body, @bodyHash, @frontmatterJson)`,
+        )
+        .run({
+          id: row.id,
+          name: row.name,
+          description: row.description,
+          type: row.type,
+          privacy: row.privacy,
+          created: row.created,
+          updated: row.updated,
+          body: row.body,
+          bodyHash: row.bodyHash,
+          frontmatterJson: row.frontmatterJson,
+        });
+      this.db
+        .prepare(`DELETE FROM memory_tags WHERE memory_id = ?`)
+        .run(row.id);
+      const tagInsert = this.db.prepare(
+        `INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)`,
+      );
+      for (const tag of row.tags) tagInsert.run(row.id, tag);
+    });
+    tx();
+  }
+
+  /** Delete a row + its tags (cascade). */
+  deleteById(id: string): boolean {
+    const res = this.db
+      .prepare(`DELETE FROM memories WHERE id = ?`)
+      .run(id);
+    return res.changes > 0;
+  }
+
+  /** Return all rows. Use sparingly — primarily for rebuild + drift scans. */
+  listAll(): readonly MemoryRow[] {
+    const rows = this.db
+      .prepare(`SELECT id, name, description, type, privacy, created, updated, body, body_hash, frontmatter_json FROM memories`)
+      .all() as ReadonlyArray<RawRow>;
+    return rows.map((r) => this.hydrate(r));
+  }
+
+  /** Read a single row by id (or null if absent). */
+  getById(id: string): MemoryRow | null {
+    const row = this.db
+      .prepare(`SELECT id, name, description, type, privacy, created, updated, body, body_hash, frontmatter_json FROM memories WHERE id = ?`)
+      .get(id) as RawRow | undefined;
+    return row ? this.hydrate(row) : null;
+  }
+
+  byType(type: string): readonly MemoryRow[] {
+    return this.query({ type: [type] });
+  }
+
+  byTag(tag: string): readonly MemoryRow[] {
+    return this.query({ tags: [tag] });
+  }
+
+  byPrivacy(privacy: string): readonly MemoryRow[] {
+    return this.query({ privacy: [privacy] });
+  }
+
+  /**
+   * Memories with `updated` >= the given ISO date string (or epoch ms).
+   * Accepts ms because that's how the orchestrator typically tracks
+   * "since last consolidate run."
+   */
+  updatedSince(since: string | number): readonly MemoryRow[] {
+    const iso = typeof since === "number"
+      ? new Date(since).toISOString().slice(0, 10)
+      : since;
+    return this.query({ updatedSinceMs: new Date(iso).getTime() });
+  }
+
+  /**
+   * Composite query. All present fields AND together; list-valued fields
+   * OR within themselves. Use this when more than one filter applies; the
+   * single-field helpers above are thin wrappers.
+   */
+  query(q: MemoryQuery): readonly MemoryRow[] {
+    const wheres: string[] = [];
+    const params: unknown[] = [];
+    if (q.type && q.type.length > 0) {
+      wheres.push(`type IN (${q.type.map(() => "?").join(", ")})`);
+      params.push(...q.type);
+    }
+    if (q.privacy && q.privacy.length > 0) {
+      wheres.push(`privacy IN (${q.privacy.map(() => "?").join(", ")})`);
+      params.push(...q.privacy);
+    }
+    if (q.updatedSinceMs !== undefined) {
+      const iso = new Date(q.updatedSinceMs).toISOString().slice(0, 10);
+      wheres.push(`updated >= ?`);
+      params.push(iso);
+    }
+    let baseSql = `SELECT m.id, m.name, m.description, m.type, m.privacy, m.created, m.updated, m.body, m.body_hash, m.frontmatter_json FROM memories m`;
+    if (q.tags && q.tags.length > 0) {
+      baseSql += ` JOIN memory_tags t ON t.memory_id = m.id`;
+      wheres.push(`t.tag IN (${q.tags.map(() => "?").join(", ")})`);
+      params.push(...q.tags);
+    }
+    if (wheres.length > 0) baseSql += ` WHERE ${wheres.join(" AND ")}`;
+    baseSql += ` GROUP BY m.id ORDER BY m.updated DESC NULLS LAST`;
+
+    let rows: ReadonlyArray<RawRow>;
+    try {
+      rows = this.db.prepare(baseSql).all(...params) as ReadonlyArray<RawRow>;
+    } catch {
+      // SQLite versions older than 3.30 reject `NULLS LAST`. Fall back.
+      const safeSql = baseSql.replace(" NULLS LAST", "");
+      rows = this.db.prepare(safeSql).all(...params) as ReadonlyArray<RawRow>;
+    }
+    return rows.map((r) => this.hydrate(r));
+  }
+
+  private hydrate(r: RawRow): MemoryRow {
+    const tagRows = this.db
+      .prepare(`SELECT tag FROM memory_tags WHERE memory_id = ? ORDER BY tag ASC`)
+      .all(r.id) as ReadonlyArray<{ tag: string }>;
+    return {
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      type: r.type,
+      privacy: r.privacy,
+      created: r.created,
+      updated: r.updated,
+      body: r.body,
+      bodyHash: r.body_hash,
+      frontmatterJson: r.frontmatter_json,
+      tags: tagRows.map((t) => t.tag),
+    };
+  }
+}
+
+interface RawRow {
+  id: string;
+  name: string;
+  description: string;
+  type: string;
+  privacy: string;
+  created: string | null;
+  updated: string | null;
+  body: string;
+  body_hash: string;
+  frontmatter_json: string;
+}

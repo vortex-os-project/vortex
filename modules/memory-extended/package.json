@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/memory-extended",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Add-on cluster — extended memory namespaces (sqlite, vector, sessionArchive, recall, consolidate) layered on @vortex-os/base.",
   "type": "module",
   "main": "./dist/index.js",
@@ -17,6 +17,10 @@
     "./consolidate": {
       "types": "./dist/consolidate/index.d.ts",
       "default": "./dist/consolidate/index.js"
+    },
+    "./sqlite": {
+      "types": "./dist/sqlite/index.d.ts",
+      "default": "./dist/sqlite/index.js"
     }
   },
   "files": [
@@ -25,6 +29,9 @@
     "scripts",
     "README.md"
   ],
+  "bin": {
+    "rebuild-memory-sqlite": "./scripts/rebuild-memory-sqlite.mjs"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

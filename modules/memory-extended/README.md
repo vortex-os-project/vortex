@@ -10,7 +10,7 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 |---|---|---|
 | `sessionArchive` | Append-only JSONL log of agent sessions + SQLite metadata. Four first-party host adapters (Claude Code CLI, Codex CLI, Gemini CLI, Claude Desktop). | Phase 11b — **shipped (0.1.0)** |
 | `consolidate` | Post-session fact-extraction proposer — read past `sessionArchive` events, propose memory candidates, operator confirms. | Phase 11d — **shipped (0.1.0)** |
-| `sqlite` | Structured store derived from markdown memories — hard-filter queries, drift detection. | Phase 11a — skeleton landed; awaiting design decisions (schema shape, drift policy, query surface, db location). See `src/sqlite/index.ts`. |
+| `sqlite` | Structured store derived from markdown memories — hard-filter queries (`byType` / `byTag` / `byPrivacy` / `updatedSince`), drift detection (log + skip, non-destructive). | Phase 11a — **shipped (0.2.0)**. Five operator decisions recorded in `docs/memory-extended-design.md`. |
 | `vector` | Dense retrieval index over memories + transcripts (default backend: `sqlite-vec`). | Phase 11c — planned |
 | `recall` | Hybrid search command `/recall <query>` (SQLite filter → vector similarity → reranker). | Phase 11c — planned |
 
@@ -52,6 +52,39 @@ await ingest({
 ```
 
 The orchestrator runs each adapter's `detect()` in parallel, calls `list()` on the ones that resolve true, reads each session end-to-end, normalizes events to `VortexTranscriptEvent`, and writes raw + normalized JSONL into `data/_session-archive/` along with SQLite metadata for incremental re-scan.
+
+## Quick usage — `sqlite`
+
+```ts
+import { MemorySqliteStore, rebuildFromMemoryDir, driftCheck } from "@vortex-os/memory-extended/sqlite";
+
+const store = new MemorySqliteStore("./data/_indexes/memory.sqlite");
+
+// One-shot rebuild from data/_memory/*.md (or run `npx rebuild-memory-sqlite`).
+await rebuildFromMemoryDir(store, "./data/_memory");
+
+// Four hard-filter helpers.
+const rules = store.byType("feedback");
+const koreanRules = store.byTag("korean");
+const visiblePublic = store.byPrivacy("public");
+const fresh = store.updatedSince("2026-05-01");
+
+// Composite query (AND across fields, OR within a list).
+const recent = store.query({
+  type: ["feedback", "project"],
+  tags: ["vortex"],
+  updatedSinceMs: Date.parse("2026-05-20"),
+});
+
+// Drift check — non-destructive. Returns the drifted ids; the operator
+// decides whether to re-run rebuild or treat the markdown as new truth.
+const report = await driftCheck(store, "./data/_memory");
+console.log(`drifted ${report.drifted.length}/${report.rowsScanned}`);
+
+store.close();
+```
+
+The sqlite file lives under `data/_indexes/` (gitignored). Markdown remains the source of truth — the sqlite index is derived and rebuildable. See the operator decision table in [`docs/memory-extended-design.md`](../../docs/memory-extended-design.md#sqlite-namespace) for the rationale.
 
 ## Quick usage — `consolidate`
 
