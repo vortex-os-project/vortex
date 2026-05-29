@@ -10,7 +10,9 @@ Slash commands for the daily session loop. This is a **plugin**, not a module â€
 | `/reindex [dir]` | Regenerate `_INDEX.md` for one or all known data directories. Unchanged indexes are skipped. |
 | `/decision <slug> <title...>` | Create a new Decision Log entry from the template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite. |
 | `/log <section-title>` | Append a `## <section-title>` section to today's worklog entry. Errors if no entry exists for today (entry creation is the host's job). |
-| `/vortex <sub>` | Root command with subcommands. `init` = first-time setup wizard. `help` = list subcommands. `status`/`import`/`doctor` reserved (planned). |
+| `/vortex <sub>` | Root command with subcommands. `init` = first-time setup wizard. `help` = list subcommands. `status`/`import`/`doctor`/`sync`. |
+| `/curate [--insight\|--hub\|--reset-declined]` | Surface proactive-curator proposals (insight capture + hub curation). Opt-in: registered only when an `LLMJudge` is supplied to `createRitualRegistry`. |
+| `/recall <query> [--k N] [--source memory] [--no-filter]` | Hybrid semantic search over memories (`@vortex-os/memory-extended`). Returns structured hits, not a report. Opt-in: registered only when an embedder is supplied. |
 
 ### `/vortex init` â€” first-time setup wizard
 

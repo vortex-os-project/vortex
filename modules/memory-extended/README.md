@@ -11,8 +11,8 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 | `sessionArchive` | Append-only JSONL log of agent sessions + SQLite metadata. Four first-party host adapters (Claude Code CLI, Codex CLI, Gemini CLI, Claude Desktop). | Phase 11b — **shipped (0.1.0)** |
 | `consolidate` | Post-session fact-extraction proposer — read past `sessionArchive` events, propose memory candidates, operator confirms. | Phase 11d — **shipped (0.1.0)** |
 | `sqlite` | Structured store derived from markdown memories — hard-filter queries (`byType` / `byTag` / `byPrivacy` / `updatedSince`), drift detection (log + skip, non-destructive). | Phase 11a — **shipped (0.2.0)**. Five operator decisions recorded in `docs/memory-extended-design.md`. |
-| `vector` | Dense retrieval index over memories + transcripts (default backend: `sqlite-vec`). | Phase 11c — planned |
-| `recall` | Hybrid search command `/recall <query>` (SQLite filter → vector similarity → reranker). | Phase 11c — planned |
+| `vector` | Dense retrieval over memories. Default backend: **in-process brute-force cosine** (revised from `sqlite-vec`); vectors stored in the shared `memory.sqlite`. Host-injected `EmbedFn` with a bundled local default. | Phase 11c — **shipped (0.2.0)** |
+| `recall` | Two-stage hybrid retrieval **engine** (SQLite loose hard-filter → cosine rerank). Returns data, not a report. `/recall <query>` command lives in `session-rituals`. | Phase 11c — **shipped (0.2.0)** |
 
 The companion module **`proactive-curator`** (shipped inside `@vortex-os/base`) handles the *in-session* counterpart to `consolidate` — live "this looks worth capturing" prompts during an ongoing conversation. `memory-extended/consolidate` reuses its `Proposal` / `LLMJudge` types via the base aggregate, so a single host UX renders both surfaces.
 
@@ -31,6 +31,8 @@ npm install classic-level
 ```
 
 `@vortex-os/base` is a required peer dependency — `consolidate` reuses the `proactiveCurator` namespace it exposes for `Proposal` / `LLMJudge` types. `better-sqlite3` is required for the SQLite metadata layer. `classic-level` is optional — required only when the Claude Desktop adapter is registered.
+
+The local embedder (`@huggingface/transformers`) is an **optional dependency** — it installs automatically with this package; nothing to fetch by hand. The model weights (~90 MB MiniLM) download once on first `vector`/`recall` use and are cached thereafter. To skip the local model entirely, pass your own `EmbedFn` (e.g. an OpenAI/Voyage adapter) to `MemoryVectorStore` / the `/recall` command.
 
 ## Quick usage — `sessionArchive`
 
@@ -85,6 +87,34 @@ store.close();
 ```
 
 The sqlite file lives under `data/_indexes/` (gitignored). Markdown remains the source of truth — the sqlite index is derived and rebuildable. See the operator decision table in [`docs/memory-extended-design.md`](../../docs/memory-extended-design.md#sqlite-namespace) for the rationale.
+
+## Quick usage — `vector` + `recall`
+
+```ts
+import { MemorySqliteStore } from "@vortex-os/memory-extended/sqlite";
+import { MemoryVectorStore, createLocalEmbedder } from "@vortex-os/memory-extended/vector";
+import { recall, renderRecallHits } from "@vortex-os/memory-extended/recall";
+
+const dbPath = "./data/_indexes/memory.sqlite";
+const sqlite = new MemorySqliteStore(dbPath);
+const vector = new MemoryVectorStore({ db: dbPath }); // default brute-force cosine backend
+const embed = createLocalEmbedder();                  // or your own EmbedFn (OpenAI/Voyage)
+
+// One-shot rebuild from the sqlite store (or run `npx rebuild-memory-vector`).
+await vector.rebuild(sqlite, embed);                  // → { indexed, skipped, pruned }
+
+// The engine returns DATA — list it, or phrase one hit in conversation.
+const result = await recall(
+  { query: "tone feedback from 5월", k: 5 },          // intent: type/tag/Korean-month parsed loosely
+  { sqlite, vector, embed },
+);
+console.log(renderRecallHits(result));                // optional compact list render
+
+vector.close();
+sqlite.close();
+```
+
+The vector index shares the same `memory.sqlite` (a `memory_vectors` table) — one file, one rebuild path. The `/recall <query>` slash command wraps this engine; register it via `createRitualRegistry({ recall: { embed } })` in `@vortex-os/session-rituals`. The engine returns structured hits rather than a report so the host can either render a list or weave a hit into conversation (operator decision 5). See [`docs/memory-extended-design.md`](../../docs/memory-extended-design.md#vector-namespace) for the backend/embedder rationale.
 
 ## Quick usage — `consolidate`
 

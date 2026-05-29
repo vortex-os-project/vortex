@@ -167,27 +167,32 @@ const drift = await store.driftCheck("./data/_memory");  // returns drifted ids;
 
 ### `vector` namespace
 
+> **Phase 11c shipped (2026-05-29).** Built as described below, with two operator decisions that revise the original sketch — recorded inline. Five 11c decisions total (vector backend, embedder bundling, storage location, intent parsing, recall surface); see the revision-history entry and `Personal-Records/.../Decision-Log/2026-05-29-vortex-phase-11c-*` in the vault.
+
 **Purpose**: semantic similarity. Answers queries like "find memories conceptually close to this paragraph."
 
 **Embedding strategy**:
 
-- Embed `description + body` of each memory as one vector per memory.
-- Store vector + memory id in a vector backend.
-- Initial backend: `sqlite-vec` (no external service required, ships with SQLite). Swap to Qdrant/Chroma/Pinecone via a `VectorBackend` interface if the operator needs.
+- Embed `name + description + body` of each memory as one vector per memory.
+- Store the L2-normalized vector + memory id + `source` discriminator (`memory` / `session-archive`).
+- **Backend (revised) — default is in-process brute-force cosine, not `sqlite-vec`.** At the real corpus size (tens to low hundreds of memories) a full scan of unit vectors is sub-millisecond and needs *zero* native extensions — which sidesteps `sqlite-vec`'s loadable-extension friction on Windows. The `VectorBackend` interface keeps `sqlite-vec` / Qdrant / Chroma as drop-in upgrades for when the corpus reaches ~10k+ vectors. The original doc defaulted to `sqlite-vec`; this was revised once the cycle met the actual data scale (the doc explicitly licenses this — "earns the right to be revised once the cycle hits running code").
+- **Storage** — vectors live in the *same* `memory.sqlite` as the `sqlite` namespace, in a plain `memory_vectors(id, source, dim, vector BLOB)` table. One DB, one rebuild path; no second file, no extension.
 
-**API sketch**:
+**API sketch (as built)**:
 
 ```ts
-import { vector } from "@vortex-os/memory-extended";
-import { memorySystem } from "@vortex-os/base";
+import { vector, sqlite } from "@vortex-os/memory-extended";
 
-const store = new vector.MemoryVectorStore({ backend: "sqlite-vec", path: "./data/_memory/.vector" });
-await store.rebuild(memorySystem.store, embedFn);   // embedFn = OpenAI/local/etc.
-await store.upsert(memory, embedFn);
-await store.search(queryText, { k: 10 });           // returns [{id, score}]
+const sql = new sqlite.MemorySqliteStore("./data/_indexes/memory.sqlite");
+const store = new vector.MemoryVectorStore({ db: "./data/_indexes/memory.sqlite" }); // default brute-force backend
+const embed = vector.createLocalEmbedder();          // or your own EmbedFn (OpenAI/Voyage)
+
+await store.rebuild(sql, embed);                      // embed every memory, prune stale
+await store.upsert(memoryRow, embed);
+await store.search(queryText, embed, { k: 10 });      // → [{ id, source, score }]
 ```
 
-**Embedding source**: the implementing cycle picks one default and leaves the rest as adapter slots. The default should run locally so the framework does not impose a paid API on first-time users. `sentence-transformers/all-MiniLM-L6-v2` via `@xenova/transformers` (browser-and-node WASM) is a reasonable default.
+**Embedding source (decision — bundled default, host-swappable).** The embedder is a host-injected `EmbedFn`, matching the `LLMJudge` / `TranscriptAdapter` pattern. A working default ships with the package — `createLocalEmbedder()` wraps `@huggingface/transformers` (`Xenova/all-MiniLM-L6-v2`, 384-dim, local CPU). The operator's requirement (2026-05-29): installing `memory-extended` should *bring* the embedder, not tell the user to fetch it separately. Resolution: the library is declared in `optionalDependencies` (auto-installs with the package; degrades gracefully where the platform can't build it), and the ~90 MB model weights download once on first `/recall` use and are cached — no manual step. Hosts that prefer a paid API embedder pass their own `EmbedFn` and never load the local model. Verify uses a deterministic fake embedder (no model, no network).
 
 ### `sessionArchive` namespace
 
@@ -213,26 +218,36 @@ Each line is one structured event: `{ts, role: user|assistant|tool, content, met
 
 ### `recall` namespace (slash command)
 
-**Purpose**: hybrid search exposed as a slash command. Composes the three layers above.
+> **Phase 11c shipped (2026-05-29).** Two design revisions from operator review, recorded inline below: (a) the engine returns *data*, not a pre-rendered report; (b) the `/recall` command is defined in the host plugin (`session-rituals`), not in the module — mirroring how `/curate` is defined there over `proactive-curator`, so the module stays free of any slash-commands dependency. This cycle populates the `memory` source only; `session-archive` vectorization is plumbing (the `source` column + origin tagging exist) for a later cycle.
 
-**Command shape**: `/recall <query>`
+**Purpose**: hybrid search composing the sqlite + vector layers. Two surfaces over one engine.
+
+**Decision — engine returns data, host phrases it (not a report every time).** `recall(params, deps)` returns a structured `RecallResult` (hits with id, score, name, description, tags, excerpt — plus stage transparency). It never formats a report itself. That lets the *same* engine serve two very different surfaces:
+- **Explicit `/recall <query>`** — a deliberate search; the host may render a compact list (`renderRecallHits` is provided for this).
+- **Ambient, in-conversation** — when the user muses "didn't I design something like this a few days ago?", the host calls the engine and weaves the top hit into natural prose ("you did — project A's AA module on the 26th; reuse it?"). No SQL-result-style dump.
+
+The *engine + callable surface* ship in 11c. Making the ambient trigger *reliable* (the agent noticing the moment to call recall) is host-guidance territory that overlaps `proactive-curator`'s `ambient-tracker`; that polish is a connected follow-up, not part of 11c.
+
+**Command shape**: `/recall <query> [--k N] [--source memory] [--no-filter]`
 
 **Search pipeline (default)**:
 
-1. **Parse intent** — pull structured filters out of natural-language query if obvious (e.g. "feedback memories from May" → `type=feedback`, `created>2026-05-01`).
-2. **Hard filter** via SQLite using the structured filters.
-3. **Semantic rerank** the filtered set with vector similarity to the query embedding.
-4. **Return** top-k entries with origin tag (memory / session-archive / both) and similarity score.
+1. **Parse intent** — pull *obvious* structured filters out of the query (rule-based regex: `type:`/`tag:`/`#tag`, ISO dates, Korean `N월`). LLM-based intent parsing is a later slot. Bare English month words (`may`/`march`) are intentionally *not* parsed — they collide with the modal/imperative and a wrong date filter is the over-narrowing risk below.
+2. **Hard filter (loose)** via SQLite — *but* if the filter would leave fewer than `k` candidates, it is dropped and the semantic stage runs over the full corpus instead. This is the safeguard the operator flagged (2026-05-29): the "smart" comes from the semantic stage, so a guessed filter must never cost a relevant-but-unfiltered memory.
+3. **Semantic rerank** the candidate set with cosine similarity to the (filter-stripped) query embedding.
+4. **Return** structured hits with origin tag (`source`) and similarity score — as data, for the host to list or phrase.
 
-**Configuration** — single config object with sensible defaults. Operators can swap the embedding backend, the reranker, or the search pipeline order without touching the namespace code.
+**Configuration** — host supplies the `EmbedFn`; `k`, `source`, and `--no-filter` are per-call. The backend is swappable via `VectorBackend`.
 
-**Registration**: the namespace exports a `recall.command` that conforms to base's `Command` interface. The host registers it alongside base commands:
+**Registration (revised — command in plugin):** the module exports the **engine** (`recall.recall`) and helpers (`recall.renderRecallHits`, `recall.parseIntent`); it does *not* export a `Command`. The `/recall` command is defined in the host plugin (`session-rituals`) over the engine, exactly like `/curate` is defined there over `proactive-curator`. This keeps the module free of any slash-commands dependency.
 
 ```ts
-import { CommandRegistry } from "@vortex-os/base/slash-commands";
-import { recall } from "@vortex-os/memory-extended";
+// in the plugin:
+import { createRitualRegistry } from "@vortex-os/session-rituals";
+import { vector } from "@vortex-os/memory-extended";
 
-registry.register(recall.command);
+const registry = createRitualRegistry({ recall: { embed: vector.createLocalEmbedder() } });
+// /recall is registered only when an embedder is supplied (graceful degradation).
 ```
 
 ### `consolidate` namespace (optional, Phase 11d — post-session only)
@@ -260,7 +275,7 @@ A single 4-hour cycle cannot deliver all five namespaces. Suggested order (const
 |---|---|---|---|
 | **11a** | `sqlite` namespace + rebuild script + drift detection | 3-4h | Structured queries; foundation for hybrid retrieval |
 | **11b** | `sessionArchive` namespace + JSONL writer + SQLite metadata table + **4 first-party adapters** (Claude Code, Codex, Gemini, Claude Desktop / LevelDB) | 3-4h | Conversation persistence; vector ingestion source |
-| **11c** | `vector` namespace (sqlite-vec backend) + `recall` namespace two-stage hybrid | 5-7h | Semantic search; the user-facing payoff |
+| **11c** | `vector` namespace (brute-force backend, revised from sqlite-vec) + `recall` two-stage hybrid + `/recall` (in plugin) — **shipped 2026-05-29** | 5-7h | Semantic search; the user-facing payoff |
 | **11d** | `consolidate` namespace proposer + acceptance loop (**post-session only** — in-session curator lives in a separate `proactive-curator` module, see scope clarification above) | 4-5h | Past-conversation → memory promotion path |
 
 11a-11c can ship in either order, but 11c benefits from 11a being in place first. 11d is optional and only useful after 11a-c are running. The npm publish happens once at the end of 11c (minimum) or 11d (full), not per sub-phase.
@@ -269,8 +284,8 @@ A single 4-hour cycle cannot deliver all five namespaces. Suggested order (const
 
 ## Open questions to resolve before construction
 
-- **Embedding default** — local (`@xenova/transformers`) vs paid API (OpenAI/Voyage)? Local removes cost barrier; paid is higher quality. Suggest local as default, swap-in API as opt-in via config.
-- **Vector backend** — `sqlite-vec` (in-process, zero extra deps) vs Qdrant (separate service, better at scale). Suggest sqlite-vec as default; expose backend interface so operators can change.
+- ~~**Embedding default** — local vs paid API?~~ **Resolved 2026-05-29 (11c)** — host-injected `EmbedFn` with a bundled local default (`@huggingface/transformers` MiniLM, `optionalDependencies`, model downloads on first use). Paid API is opt-in by passing your own `EmbedFn`.
+- ~~**Vector backend** — `sqlite-vec` vs Qdrant?~~ **Resolved 2026-05-29 (11c) — revised to brute-force default.** In-process brute-force cosine is the default at this corpus size (no native extension, no Windows loading friction); `sqlite-vec`/Qdrant remain `VectorBackend` slots for ~10k+ vectors.
 - ~~**Conversation source** — `sessionArchive` needs the host (Claude Code · Codex CLI · etc.) to write transcript events somewhere. What is the integration surface? MCP server? Filesystem watcher? Manual export? Decide before starting 11b.~~ **Resolved 2026-05-28 (revised afternoon)** — filesystem watcher with per-host adapters. **Four first-party adapters**: Claude Code CLI (JSONL), Codex CLI (JSONL), Gemini CLI (JSONL), **Claude Desktop (LevelDB direct parse via `level` npm — promoted to first-class so non-CLI users are covered)**. Web / mobile / ChatGPT-Desktop remain deferred — no stable local filesystem surface to parse. See [transcript-adapter-design.md](./transcript-adapter-design.md) for the adapter interface, per-host schema mapping, on-disk storage layout, SQLite schema, and the Claude Desktop lock-handling UX.
 - **Forgetting strategy** — never-delete vs TTL on session-archive vs LLM-driven summarization? Suggest never-delete on first cycle; revisit when archive size becomes a real problem (likely ≥1 GB).
 - **Bundler choice** (inherited from base 0.1.0) — whichever bundler the base picks, the add-on uses the same. Default candidate: `tsup`.
@@ -289,6 +304,12 @@ After Phase 11a or 11b ships, return here and update the per-namespace sketches 
 
 ## Revision history
 
+- **2026-05-29 (Phase 11c shipped)** — `vector` + `recall` built; five operator decisions, two of which revise this doc:
+  1. **Embedder** — host-injected `EmbedFn` + bundled local default (`@huggingface/transformers` MiniLM, `optionalDependencies`, weights on first use). Operator intent: install brings the embedder, no manual fetch.
+  2. **Vector backend (revised)** — default is **in-process brute-force cosine**, not `sqlite-vec`. Justified by real corpus size + Windows native-loading risk; `VectorBackend` keeps sqlite-vec/Qdrant as upgrade slots.
+  3. **Storage** — vectors in the *same* `memory.sqlite` (`memory_vectors` table), not a second file/extension.
+  4. **Intent parsing** — conservative rule-based (type/tag/Korean-month/ISO); loose hard-filter that **drops itself** if it would leave < k candidates (operator-flagged over-narrowing safeguard).
+  5. **Recall surface (revised)** — engine returns *data, not a report*; `/recall` command defined in the `session-rituals` plugin (like `/curate`), not exported by the module. `memory` source only this cycle; `session-archive` vectorization is plumbing. Ambient "notice and offer" reliability deferred to a `proactive-curator`-connected follow-up.
 - **2026-05-28 (afternoon)** — Three coordinated edits driven by the operator's "cover non-CLI users first" + "split in-session vs post-session consolidation" decisions:
   1. **`sessionArchive` (11b) scope expanded** to four first-party adapters — Claude Desktop added as the fourth (B variant: direct LevelDB parse). 11b time estimate 2-3h → 3-4h.
   2. **`consolidate` (11d) scope narrowed to post-session only.** The in-session "capture this?" prompts + hub auto-curation are split out into a separate forthcoming `proactive-curator` module that does not depend on `sessionArchive` or any other 11* sub-phase — it can ship independently and earlier.

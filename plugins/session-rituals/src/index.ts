@@ -6,6 +6,8 @@ export type {
   CurateOptions,
   CurateResult,
 } from "./commands/curate.js";
+export { recallCommand } from "./commands/recall.js";
+export type { RecallOptions } from "./commands/recall.js";
 export { sessionStartCommand } from "./commands/session-start.js";
 export type { SessionStartReport } from "./commands/session-start.js";
 export { reindexCommand } from "./commands/reindex.js";

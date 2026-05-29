@@ -30,6 +30,16 @@ import {
   driftCheck,
   rebuildFromMemoryDir,
 } from "../dist/sqlite/index.js";
+import {
+  MemoryVectorStore,
+  BruteForceBackend,
+  normalize,
+} from "../dist/vector/index.js";
+import {
+  recall,
+  parseIntent,
+  renderRecallHits,
+} from "../dist/recall/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -638,6 +648,203 @@ try {
     rmSync(sqlTmp, { recursive: true, force: true });
   } catch (e) {
     console.warn(`  WARN  sqlite temp cleanup skipped: ${e.message}`);
+  }
+}
+
+// ─── 6. vector + recall (Phase 11c) ────────────────────────────
+console.log("\n6. vector namespace + recall hybrid (Phase 11c)");
+
+// Deterministic fake embedder: hashing-trick bag-of-words. No model, no
+// network. Texts sharing vocabulary get higher cosine — enough to test
+// ranking-by-similarity behavior reproducibly (operator decision 7).
+const EMBED_DIM = 64;
+function fakeEmbed(text) {
+  const v = new Float32Array(EMBED_DIM);
+  const tokens = String(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  for (const tok of tokens) {
+    let h = 2166136261;
+    for (let i = 0; i < tok.length; i++) {
+      h ^= tok.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    v[Math.abs(h) % EMBED_DIM] += 1;
+  }
+  return Promise.resolve(v);
+}
+
+const vecTmp = mkdtempSync(join(tmpdir(), "memory-extended-vector-"));
+let vSql;
+let vVec;
+try {
+  const memDir = join(vecTmp, "_memory");
+  await mkdir(memDir, { recursive: true });
+  const write = (id, type, tags, body) =>
+    writeFile(
+      join(memDir, `${id}.md`),
+      `---\nname: ${id}\ntype: ${type}\nprivacy: internal\ncreated: 2026-05-01\nupdated: 2026-05-20\ntags: [${tags.join(", ")}]\n---\n\n${body}\n`,
+      "utf8",
+    );
+  await write("feedback_tone", "feedback", ["priming", "tone"], "답변 말투 표준 문어체 사용 자의적 카피 회피 priming 차단");
+  await write("feedback_concise", "feedback", ["concise"], "답변 분량 축약 결론 먼저 부연 최소화");
+  await write("project_vortex", "project", ["vortex"], "VortEX multi-agent personal work OS sqlite vector recall semantic search");
+  await write("reference_tools", "reference", ["tools"], "grafana zabbix youtube analyzer token location windterm");
+
+  const dbPath = join(vecTmp, "_indexes", "memory.sqlite");
+  vSql = new MemorySqliteStore(dbPath);
+  await rebuildFromMemoryDir(vSql, memDir);
+  vVec = new MemoryVectorStore({ db: dbPath });
+
+  await checkAsync("normalize: unit length for non-zero, dot of identical = 1", async () => {
+    const u = normalize([3, 4]);
+    assert.ok(Math.abs(Math.hypot(u[0], u[1]) - 1) < 1e-6);
+    const v = await fakeEmbed("vector recall sqlite");
+    const n = normalize(v);
+    let dot = 0;
+    for (let i = 0; i < n.length; i++) dot += n[i] * n[i];
+    assert.ok(Math.abs(dot - 1) < 1e-6);
+  });
+
+  await checkAsync("normalize: zero vector stays zero (no NaN)", async () => {
+    const z = normalize(new Float32Array(4));
+    assert.deepEqual([...z], [0, 0, 0, 0]);
+  });
+
+  await checkAsync("vector rebuild indexes every memory", async () => {
+    const res = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(res.indexed, 4);
+    assert.equal(res.skipped, 0);
+    assert.equal(vVec.count("memory"), 4);
+  });
+
+  await checkAsync("vector search ranks lexically-similar memory first", async () => {
+    const hits = await vVec.search("vector recall sqlite semantic search", fakeEmbed, { k: 4 });
+    assert.equal(hits[0].id, "project_vortex");
+    assert.ok(hits[0].score >= hits[1].score); // sorted descending
+  });
+
+  await checkAsync("vector search honors id allowlist (hard-filter plumbing)", async () => {
+    const ids = new Set(["feedback_tone", "feedback_concise"]);
+    const hits = await vVec.search("vector recall sqlite", fakeEmbed, { k: 4, ids });
+    assert.ok(hits.every((h) => ids.has(h.id)));
+  });
+
+  check("brute-force backend skips dimension mismatch", () => {
+    // isolated DB so the dim-4 probe vector does not pollute the shared
+    // memory_vectors table used by the prune / recall tests below.
+    const b = new BruteForceBackend(join(vecTmp, "_indexes", "isolated.sqlite"));
+    try {
+      b.upsert({ id: "x", source: "memory", dim: 4, vector: normalize([1, 0, 0, 0]) });
+      const hits = b.search(normalize([1, 0, 0]), { k: 5 }); // dim 3 vs stored 4
+      assert.equal(hits.find((h) => h.id === "x"), undefined);
+    } finally {
+      b.close();
+    }
+  });
+
+  await checkAsync("vector rebuild prunes stale vectors", async () => {
+    vSql.deleteById("reference_tools");
+    const res = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(res.indexed, 3);
+    assert.equal(res.pruned, 1);
+    assert.equal(vVec.count("memory"), 3);
+    // restore for subsequent recall tests
+    await rebuildFromMemoryDir(vSql, memDir);
+    await vVec.rebuild(vSql, fakeEmbed);
+  });
+
+  check("parseIntent extracts type / tag / month, strips them from semantic text", () => {
+    const intent = parseIntent("type:feedback #priming 5월 말투 관련", new Date("2026-05-29"));
+    assert.deepEqual(intent.filters.type, ["feedback"]);
+    assert.ok(intent.filters.tags.includes("priming"));
+    assert.ok(intent.filters.updatedSinceMs !== undefined);
+    assert.ok(!/type:|#priming|5월/.test(intent.semanticText));
+    assert.ok(intent.semanticText.includes("말투"));
+  });
+
+  check("parseIntent leaves a plain query untouched", () => {
+    const intent = parseIntent("비슷한 설계를 재사용하고 싶다");
+    assert.deepEqual(intent.filters, {});
+    assert.equal(intent.semanticText, "비슷한 설계를 재사용하고 싶다");
+  });
+
+  check("parseIntent does not treat bare English 'may' as a month", () => {
+    const intent = parseIntent("how may I reuse this design");
+    assert.equal(intent.filters.updatedSinceMs, undefined);
+  });
+
+  await checkAsync("recall returns structured hits (data, not a report)", async () => {
+    const res = await recall(
+      { query: "vector recall sqlite design", k: 3 },
+      { sqlite: vSql, vector: vVec, embed: fakeEmbed },
+    );
+    assert.ok(Array.isArray(res.hits));
+    assert.ok(res.hits.length > 0);
+    const top = res.hits[0];
+    assert.equal(top.id, "project_vortex");
+    assert.equal(typeof top.score, "number");
+    assert.equal(typeof top.excerpt, "string");
+    assert.equal(top.type, "project");
+  });
+
+  await checkAsync("recall applies hard-filter when candidates >= k", async () => {
+    const res = await recall(
+      { query: "type:feedback 답변", k: 2 },
+      { sqlite: vSql, vector: vVec, embed: fakeEmbed },
+    );
+    assert.deepEqual(res.stage.appliedFilters.type, ["feedback"]);
+    assert.equal(res.stage.hardFilterDropped, false);
+    assert.ok(res.hits.every((h) => h.type === "feedback"));
+  });
+
+  await checkAsync("recall drops too-narrow filter and searches full corpus", async () => {
+    // only one reference memory exists; k=2 makes the filter too narrow
+    const res = await recall(
+      { query: "type:reference 답변 말투", k: 2 },
+      { sqlite: vSql, vector: vVec, embed: fakeEmbed },
+    );
+    assert.equal(res.stage.hardFilterDropped, true);
+    assert.deepEqual(res.stage.appliedFilters, {});
+    assert.ok(res.hits.length > 0);
+  });
+
+  await checkAsync("recall skips a drifted vector (vector present, memory gone)", async () => {
+    vSql.deleteById("project_vortex"); // remove memory but leave its vector
+    const res = await recall(
+      { query: "vector recall sqlite", k: 5 },
+      { sqlite: vSql, vector: vVec, embed: fakeEmbed },
+    );
+    assert.ok(res.hits.every((h) => h.id !== "project_vortex"));
+    // restore
+    await rebuildFromMemoryDir(vSql, memDir);
+    await vVec.rebuild(vSql, fakeEmbed);
+  });
+
+  check("renderRecallHits: empty + populated", () => {
+    const empty = renderRecallHits({
+      query: "nothing",
+      intent: { filters: {}, semanticText: "nothing", notes: [] },
+      stage: { appliedFilters: {}, hardFilterCandidates: 0, hardFilterDropped: false, corpusSize: 0 },
+      hits: [],
+    });
+    assert.ok(empty.includes("No memories matched"));
+    const populated = renderRecallHits({
+      query: "x",
+      intent: { filters: {}, semanticText: "x", notes: [] },
+      stage: { appliedFilters: {}, hardFilterCandidates: 1, hardFilterDropped: false, corpusSize: 1 },
+      hits: [
+        { id: "a", source: "memory", score: 0.91, name: "alpha", description: "desc", type: "feedback", updated: "2026-05-20", tags: ["x"], excerpt: "body" },
+      ],
+    });
+    assert.ok(populated.includes("alpha"));
+    assert.ok(populated.includes("91%"));
+  });
+} finally {
+  try { vVec?.close(); } catch { /* ignore */ }
+  try { vSql?.close(); } catch { /* ignore */ }
+  try {
+    rmSync(vecTmp, { recursive: true, force: true });
+  } catch (e) {
+    console.warn(`  WARN  vector temp cleanup skipped: ${e.message}`);
   }
 }
 

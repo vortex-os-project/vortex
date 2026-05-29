@@ -21,6 +21,14 @@
     "./sqlite": {
       "types": "./dist/sqlite/index.d.ts",
       "default": "./dist/sqlite/index.js"
+    },
+    "./vector": {
+      "types": "./dist/vector/index.d.ts",
+      "default": "./dist/vector/index.js"
+    },
+    "./recall": {
+      "types": "./dist/recall/index.d.ts",
+      "default": "./dist/recall/index.js"
     }
   },
   "files": [
@@ -30,7 +38,8 @@
     "README.md"
   ],
   "bin": {
-    "rebuild-memory-sqlite": "./scripts/rebuild-memory-sqlite.mjs"
+    "rebuild-memory-sqlite": "./scripts/rebuild-memory-sqlite.mjs",
+    "rebuild-memory-vector": "./scripts/rebuild-memory-vector.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -55,6 +64,9 @@
     "classic-level": {
       "optional": true
     }
+  },
+  "optionalDependencies": {
+    "@huggingface/transformers": "^3.0.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
