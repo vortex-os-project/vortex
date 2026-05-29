@@ -32,7 +32,9 @@ npm install classic-level
 
 `@vortex-os/base` is a required peer dependency — `consolidate` reuses the `proactiveCurator` namespace it exposes for `Proposal` / `LLMJudge` types. `better-sqlite3` is required for the SQLite metadata layer. `classic-level` is optional — required only when the Claude Desktop adapter is registered.
 
-The local embedder (`@huggingface/transformers`) is an **optional dependency** — it installs automatically with this package; nothing to fetch by hand. The model weights (~90 MB MiniLM) download once on first `vector`/`recall` use and are cached thereafter. To skip the local model entirely, pass your own `EmbedFn` (e.g. an OpenAI/Voyage adapter) to `MemoryVectorStore` / the `/recall` command.
+The local embedder (`@huggingface/transformers`) is an **optional dependency** — it installs automatically with this package; nothing to fetch by hand. The default model is **multilingual** — `Xenova/paraphrase-multilingual-MiniLM-L12-v2` (384-dim, 50+ languages incl. Korean) — so cross-lingual recall (e.g. an English query against a Korean memory) works well; its weights (~470 MB) download once on first `vector`/`recall` use and are cached. For an English-only corpus where download size matters, pass `{ model: "Xenova/all-MiniLM-L6-v2" }` (~90 MB). To skip the local model entirely, pass your own `EmbedFn` (e.g. an OpenAI/Voyage adapter).
+
+> **Changing the embedder requires a vector rebuild.** Vectors are model-specific; even when the dimension matches (both MiniLM variants are 384-dim) the embedding *spaces* differ, so run `npx rebuild-memory-vector` after switching models.
 
 ## Quick usage — `sessionArchive`
 

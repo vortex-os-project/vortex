@@ -6,20 +6,31 @@ import type { EmbedFn } from "./types.js";
  * Ships with `@vortex-os/memory-extended` so installing the package gives
  * you a working embedder with no separate manual step. The embedding
  * *library* (`@huggingface/transformers`) is a declared dependency and
- * installs with the package; the embedding *model weights* (~90 MB for
- * MiniLM) download once on first call and are cached by the library
- * thereafter. Nothing the operator has to fetch by hand.
+ * installs with the package; the embedding *model weights* download once on
+ * first call and are cached by the library thereafter. Nothing the operator
+ * has to fetch by hand.
  *
  * The heavy library is loaded lazily — and via a runtime-resolved
  * specifier so the TypeScript build does not require its types to be
  * present. Hosts that prefer an API embedder (OpenAI / Voyage) simply pass
  * their own `EmbedFn` and never trigger this code path.
  *
- * Default model: `Xenova/all-MiniLM-L6-v2` — 384-dim, runs locally on CPU,
- * no API key. Override via `options.model`.
+ * Default model: `Xenova/paraphrase-multilingual-MiniLM-L12-v2` — 384-dim,
+ * 50+ languages (incl. Korean), runs locally on CPU, no API key. Chosen as
+ * the default because real corpora are often multilingual; the older
+ * English-centric `all-MiniLM-L6-v2` scored poorly cross-lingual (e.g. an
+ * English query against a Korean memory). The multilingual model's weights
+ * are larger (~470 MB vs ~90 MB) — a one-time first-use download. For an
+ * English-only corpus where download size matters, pass
+ * `{ model: "Xenova/all-MiniLM-L6-v2" }`.
+ *
+ * NOTE: vectors are model-specific. Changing the model (default or not)
+ * requires rebuilding the vector index (`npx rebuild-memory-vector`); the
+ * dimension may match (both are 384) yet the embedding *spaces* differ, so
+ * stale vectors would produce meaningless similarities until rebuilt.
  */
 export interface LocalEmbedderOptions {
-  /** HF model id. Default `Xenova/all-MiniLM-L6-v2`. */
+  /** HF model id. Default `Xenova/paraphrase-multilingual-MiniLM-L12-v2`. */
   readonly model?: string;
   /**
    * Pooling strategy passed to the feature-extraction pipeline. MiniLM is
@@ -28,7 +39,7 @@ export interface LocalEmbedderOptions {
   readonly pooling?: "mean" | "cls";
 }
 
-const DEFAULT_MODEL = "Xenova/all-MiniLM-L6-v2";
+const DEFAULT_MODEL = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
 
 /**
  * Build an {@link EmbedFn} backed by a local transformers pipeline. The
