@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { parseFrontmatter } from "@vortex-os/core";
+import { parseFrontmatter } from "../internal/frontmatter.js";
 import type { MemorySqliteStore } from "./store.js";
 import type { MemoryRow } from "./types.js";
 
