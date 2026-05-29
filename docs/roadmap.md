@@ -232,10 +232,10 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | **10 unwind** | Operator-driven `npm unpublish` of v1 trial + framework `core/` workspace restoration | done | ✅ |
 | **10a (v2) — 0.0.1** | `@vortex-os/base@0.0.1` initial release (metadata only — `vortex-os-project/base` + npm registry) | done | ✅ (superseded) |
 | **10a (v2) — 0.1.0** | `@vortex-os/base@0.1.0` full aggregation — tsup bundle of all 13 workspaces, 123.2 kB tarball, MIT, public | done | ✅ |
-| 10b (v2) | `@vortex-os/memory-extended` add-on publish (= Phase 11 production) | planned | — |
+| 10b (v2) | `@vortex-os/memory-extended` add-on publish (= Phase 11 production) | done | ✅ (`@0.5.0`) |
 | 10c (v2) | `@vortex-os/dev-toolkit` add-on publish (= Phase 12 production) | planned | — |
 | 10d (v2) | `@vortex-os/vision` add-on publish (= Phase 14 production) | planned | — |
-| 11 | `modules/memory-extended` (multi-layer: sqlite + vector + session-archive + recall plugin) — see `docs/memory-extended-design.md` | per-cycle | planned |
+| 11 | `modules/memory-extended` — **all 5 namespaces shipped** (sqlite + vector + recall + sessionArchive + consolidate), `@vortex-os/memory-extended@0.5.0` published 2026-05-29~30. see `docs/memory-extended-design.md` | done | ✅ |
 | 12 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 
 ## Planned Modules and Plugins
@@ -260,17 +260,17 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 - `plugins/session-rituals/` — `/session-start`, `/reindex`, `/decision`, `/log`. Requires the corresponding modules; remove the plugin or its individual commands if not all modules are present.
   - **Planned enhancement (UX, no phase pin)** — cosmetic boot sequence for `/session-start`: VortEX banner + 8-line ritual checkpoint readout, two-tier delivery (Tier 1 markdown-streamed, Tier 2 terminal-hooked with full color), config flag `vortex.cosmetics.boot: auto | full | minimal | off` (`auto` = full on first N sessions of a fresh instance, minimal afterward). Detailed design in [session-start-cosmetics-design.md](./session-start-cosmetics-design.md). Tier 1 is the next implementation target; Tier 2 hook surface deferred.
 
-### Planned (Phase 11+)
+### Shipped (Phase 11 — `@vortex-os/memory-extended@0.5.0`, 2026-05-29~30)
 
-**Phase 11 — memory-extended cluster.** Detailed design in `docs/memory-extended-design.md`. Ships as a **single add-on package** `@vortex-os/memory-extended` (separate repo, peer-depends on `@vortex-os/base`), exposing five cooperating **namespaces** rather than separate packages:
+**Phase 11 — memory-extended cluster.** Detailed design + as-built notes in `docs/memory-extended-design.md`. Ships as a **single add-on package** `@vortex-os/memory-extended` (peer-depends on `@vortex-os/base`), exposing five cooperating **namespaces** rather than separate packages. All shipped:
 
-- `sqlite` namespace — structured store derived from markdown memories (hard filters, fast lookup, drift detection).
-- `vector` namespace — dense retrieval index (default backend: `sqlite-vec`; swappable to Qdrant/Chroma/etc. via interface).
-- `sessionArchive` namespace — append-only JSONL conversation log with SQLite metadata table.
-- `recall` namespace — hybrid search command (`/recall <query>`): SQLite hard-filter → vector similarity → reranker.
-- (optional) `consolidate` namespace — post-session fact extraction proposer; operator confirms before write-back.
+- `sqlite` namespace — structured store derived from markdown memories (hard filters, fast lookup, drift detection). **(11a)**
+- `vector` namespace — dense retrieval. **Default backend: in-process brute-force cosine** (revised from `sqlite-vec` — zero native deps at this corpus scale; swappable via `VectorBackend`). Local embedder: `multilingual-e5-small` (host-injected `EmbedFn`, swappable). **(11c)**
+- `sessionArchive` namespace — append-only JSONL conversation log + SQLite metadata, four host adapters. **(11b)**
+- `recall` namespace — two-stage hybrid `/recall <query>` (SQLite hard-filter → cosine rerank) over **memories *and* conversation sessions** (sessions vectorized at turn granularity with a content filter). **(11c)**
+- `consolidate` namespace — post-session fact-extraction proposer; operator confirms before write-back. **(11d)**
 
-Sub-phase order (construction): 11a (sqlite) → 11b (sessionArchive) → 11c (vector + recall) → 11d (consolidate, optional). The npm publish is singular — one `@vortex-os/memory-extended` package at the end of 11c (min) or 11d (full).
+Built order: 11a (sqlite) → 11b (sessionArchive) → 11d (consolidate) → 11c (vector + recall) → session vectorization + embedder upgrade. Published as one `@vortex-os/memory-extended` package (0.2.0 → 0.5.0 over the cycle). Remaining quality lever: a stronger embedder (`bge-m3`) via a remote GPU `EmbedFn` for sharper retrieval.
 
 **Phase 12 — dev-toolkit cluster.** Like Phase 11, ships as a **single add-on package** `@vortex-os/dev-toolkit` (separate repo, peer-depends on base), exposing namespaces rather than separate packages. Tentative internal breakdown:
 

@@ -128,7 +128,7 @@ Agent memory is not a single thing — it spans multiple file layers in differen
 |---|---|---|---|
 | Curated memory (`memory-system`) | Markdown + YAML frontmatter | `@vortex-os/base` | Implemented |
 | Structured store (`sqlite` namespace, derived — hard filters, fast lookup) | SQLite | `@vortex-os/memory-extended` | Phase 11a |
-| Semantic index (`vector` namespace, derived) | Vector DB (default: `sqlite-vec`) | `@vortex-os/memory-extended` | Phase 11c |
+| Semantic index (`vector` namespace, derived) | in-process brute-force cosine (default; `sqlite-vec`/Qdrant swappable), `multilingual-e5-small` embedder | `@vortex-os/memory-extended` | Phase 11c — shipped |
 | Session archive (`sessionArchive` namespace — transcripts, input history) | JSONL + SQLite metadata | `@vortex-os/memory-extended` | Phase 11b |
 | Static configuration (`config-sync`) | JSON / TOML | TBD | Planned |
 | Runtime state snapshots (`state-mirror`, read-only) | SQLite (WAL) | TBD | Planned |

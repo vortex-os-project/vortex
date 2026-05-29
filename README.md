@@ -42,17 +42,17 @@ vortex/
 
 두 패키지가 npm에 publish되어 있습니다 (2026-05-29 갱신):
 
-- **`@vortex-os/base@0.2.0`** — 14 workspace 통합 합본. Phase 10a(v2) capability-cluster 골격 + **proactive-curator 모듈** (in-session insight capture + hub auto-curation + Claude Code LLMJudge 어댑터) + **Phase 11b sessionArchive** (4 first-party host adapters: Claude Code · Codex · Gemini · Claude Desktop).
-- **`@vortex-os/memory-extended@0.1.0`** — base를 peer로 요구하는 add-on. `sessionArchive` namespace + **Phase 11d `consolidate` namespace** (sessionArchive 위 후-세션 LLM 분석 → memory 후보 제안). `sqlite`·`vector`·`recall` namespace는 후속 minor 예정.
+- **`@vortex-os/base@0.2.1`** — 14 workspace 통합 합본. Phase 10a(v2) capability-cluster 골격 + **proactive-curator 모듈** (in-session insight capture + hub auto-curation + Claude Code LLMJudge 어댑터).
+- **`@vortex-os/memory-extended@0.5.0`** — base를 peer로 요구하는 add-on. **5개 namespace 전부 shipped** — `sqlite`(구조 인덱스 + drift) · `vector`(brute-force 코사인, multilingual-e5-small 로컬 임베더) · `recall`(2단 하이브리드 + `/recall`) · `sessionArchive`(4 host adapters) · `consolidate`(후-세션 memory 제안). 대화 세션도 turn 단위로 벡터화돼 recall 검색 대상에 포함.
 
-instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠 이관 + Proactive-Suggestion-First UX 원칙 정착. 개발자 워크플로용 `/vortex sync` 명령(git pull → npm install → npm run build → npm run verify 일괄)도 5/29 신설. 다음 진입 후보는 Phase 11a (sqlite, skeleton 안착 + design 결정 대기) · Phase 11c (vector + recall). 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
+instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠 이관 + Proactive-Suggestion-First UX 원칙 정착. 개발자 워크플로용 `/vortex sync` 명령도 5/29 신설. Phase 11(a~d + 11c)는 2026-05-29~30에 전부 완료·publish됨. 다음 후보는 Phase 12(dev-toolkit) · 임베더 품질 업그레이드(bge-m3 GPU 원격). 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
 
-Two packages are on npm (updated 2026-05-29):
+Two packages are on npm (updated 2026-05-30):
 
-- **`@vortex-os/base@0.2.0`** — 14-workspace aggregate. Phase 10a(v2) capability-cluster shell + **proactive-curator** module (in-session insight capture + hub auto-curation + Claude Code `LLMJudge` adapter) + **Phase 11b sessionArchive** (four first-party host adapters: Claude Code, Codex, Gemini, Claude Desktop).
-- **`@vortex-os/memory-extended@0.1.0`** — add-on that peer-depends on base. Ships `sessionArchive` plus the **Phase 11d `consolidate` namespace** (post-session LLM analysis over the archive → memory-candidate proposals). `sqlite`/`vector`/`recall` follow in later minors.
+- **`@vortex-os/base@0.2.1`** — 14-workspace aggregate. Phase 10a(v2) capability-cluster shell + **proactive-curator** module (in-session insight capture + hub auto-curation + Claude Code `LLMJudge` adapter).
+- **`@vortex-os/memory-extended@0.5.0`** — add-on that peer-depends on base. **All five namespaces shipped** — `sqlite` (structured index + drift), `vector` (brute-force cosine, local `multilingual-e5-small` embedder), `recall` (two-stage hybrid + `/recall`), `sessionArchive` (four host adapters), `consolidate` (post-session memory proposer). Conversation sessions are vectorized at turn granularity and searchable via `recall`.
 
-462 markdown notes migrated to the instance side, with the Proactive-Suggestion-First UX principle settled. A developer workflow command `/vortex sync` (chains git pull → npm install → npm run build → npm run verify) shipped on 5/29 too. Next candidates: Phase 11a (sqlite — skeleton landed, design decisions pending), Phase 11c (vector + recall). See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
+462 markdown notes migrated to the instance side, with the Proactive-Suggestion-First UX principle settled. A developer workflow command `/vortex sync` shipped on 5/29 too. Phase 11 (11a–d + 11c) all landed and published over 2026-05-29~30. Next candidates: Phase 12 (dev-toolkit), embedder-quality upgrade (`bge-m3` via remote GPU `EmbedFn`). See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
 
 ## How to use VortEX — pick the shape that fits
 
@@ -142,9 +142,9 @@ npm install @vortex-os/base
 npm install @vortex-os/memory-extended @vortex-os/base better-sqlite3
 ```
 
-> `@vortex-os/base@0.2.0`이 npm에 publish되어 있습니다 (14개 내부 모듈을 하나로 묶은 단일 패키지 — core, slash-commands, proactive-curator, session-rituals 등 모두 포함). `@vortex-os/memory-extended@0.1.0`은 add-on으로 별도 publish — base를 peer-dep로 요구합니다. 사용자가 `npm install @vortex-os/memory-extended`만 입력해도 base가 자동으로 같이 install됩니다. 다른 능력 add-on(`@vortex-os/dev-toolkit` 등)은 후속 Phase에 publish 예정.
+> `@vortex-os/base@0.2.1`이 npm에 publish되어 있습니다 (14개 내부 모듈을 하나로 묶은 단일 패키지 — core, slash-commands, proactive-curator, session-rituals 등 모두 포함). `@vortex-os/memory-extended@0.5.0`은 add-on으로 별도 publish — base를 peer-dep로 요구합니다. 사용자가 `npm install @vortex-os/memory-extended`만 입력해도 base가 자동으로 같이 install됩니다. (의미 검색용 로컬 임베더 `multilingual-e5-small`는 optionalDependency로 함께 설치되고 첫 사용 시 모델만 1회 다운로드.) 다른 능력 add-on(`@vortex-os/dev-toolkit` 등)은 후속 Phase에 publish 예정.
 >
-> `@vortex-os/base@0.2.0` is on npm (a single package bundling 14 internal modules — core, slash-commands, proactive-curator, session-rituals, etc.). `@vortex-os/memory-extended@0.1.0` is a separately-published add-on that peer-depends on base; `npm install @vortex-os/memory-extended` brings base along automatically. Further capability add-ons (`@vortex-os/dev-toolkit`, etc.) follow in later phases.
+> `@vortex-os/base@0.2.1` is on npm (a single package bundling 14 internal modules — core, slash-commands, proactive-curator, session-rituals, etc.). `@vortex-os/memory-extended@0.5.0` is a separately-published add-on that peer-depends on base; `npm install @vortex-os/memory-extended` brings base along automatically (the local semantic-search embedder `multilingual-e5-small` installs as an optional dependency, downloading its model once on first use). Further capability add-ons (`@vortex-os/dev-toolkit`, etc.) follow in later phases.
 
 ## Quick Start
 

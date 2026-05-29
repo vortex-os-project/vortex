@@ -63,7 +63,7 @@ Per-agent files contain only agent-specific supplements. System-wide rules belon
 
 ## Current Phase
 
-Phases 0 through 7i delivered `core/` plus 12 modules and the first plugin; the 7n follow-up cycle hardened the framework for template release (Adoption guide, `data/` skeleton + content-type templates, regression-fixing `npm run verify`, and a Phase 11 design doc). Next: **Phase 10** — per-module repo split + first `@vortex-os/*` npm publish (the **1st-release milestone**). After 1st-release, **Phase 11** (memory-extended cluster — see `docs/memory-extended-design.md`) and **Phase 12** (development-toolkit cluster) follow. Full timeline in `docs/roadmap.md`.
+Phases 0 through 7i delivered `core/` plus 12 modules and the first plugin; the 7n follow-up cycle hardened the framework for template release. **Phase 10** (1st-release milestone) shipped — `@vortex-os/base@0.2.1` aggregate + the `proactive-curator` module on npm. **Phase 11** (memory-extended cluster) shipped too — `@vortex-os/memory-extended@0.5.0` with all five namespaces (sqlite, vector, recall, sessionArchive, consolidate); see `docs/memory-extended-design.md`. Next: **Phase 12** (development-toolkit cluster) and an embedder-quality upgrade (`bge-m3` via a remote GPU `EmbedFn`). Full timeline in `docs/roadmap.md`.
 
 ## Quick Start
 
