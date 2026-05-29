@@ -25,6 +25,14 @@
 export type EmbedVector = Float32Array | readonly number[];
 
 /**
+ * Whether a text is being embedded as an indexed document (`passage`) or as
+ * a search query (`query`). Most embedders ignore this, but asymmetric
+ * retrieval models (the e5 family) require a different instruction prefix
+ * for each side. `undefined` is treated as `passage` (the indexing path).
+ */
+export type EmbedKind = "query" | "passage";
+
+/**
  * Host-supplied embedding function: text in, dense vector out.
  *
  * Mirrors the `LLMJudge` / `TranscriptAdapter` host-injection pattern —
@@ -32,12 +40,16 @@ export type EmbedVector = Float32Array | readonly number[];
  * The default `createLocalEmbedder()` satisfies this signature; an OpenAI /
  * Voyage adapter would too.
  *
+ * The optional `kind` lets asymmetric models (e5) prefix query vs passage
+ * differently. Indexing call sites omit it (→ passage); only the recall
+ * query path passes `"query"`. Symmetric models ignore the argument.
+ *
  * Implementations should return a vector of stable dimensionality for a
  * given configuration. The store records each vector's `dim` and refuses
  * to compare across mismatched dimensions (a model change is surfaced as a
  * rebuild signal rather than silently producing garbage similarities).
  */
-export type EmbedFn = (text: string) => Promise<EmbedVector>;
+export type EmbedFn = (text: string, kind?: EmbedKind) => Promise<EmbedVector>;
 
 /** Which corpus a vector belongs to. `memory` is populated this cycle. */
 export type VectorSource = "memory" | "session-archive";

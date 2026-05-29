@@ -1,4 +1,4 @@
-import type { EmbedFn } from "./types.js";
+import type { EmbedFn, EmbedKind } from "./types.js";
 
 /**
  * Default local embedder (operator decision 1 / 2026-05-29).
@@ -15,31 +15,41 @@ import type { EmbedFn } from "./types.js";
  * present. Hosts that prefer an API embedder (OpenAI / Voyage) simply pass
  * their own `EmbedFn` and never trigger this code path.
  *
- * Default model: `Xenova/paraphrase-multilingual-MiniLM-L12-v2` — 384-dim,
- * 50+ languages (incl. Korean), runs locally on CPU, no API key. Chosen as
- * the default because real corpora are often multilingual; the older
- * English-centric `all-MiniLM-L6-v2` scored poorly cross-lingual (e.g. an
- * English query against a Korean memory). The multilingual model's weights
- * are larger (~470 MB vs ~90 MB) — a one-time first-use download. For an
- * English-only corpus where download size matters, pass
- * `{ model: "Xenova/all-MiniLM-L6-v2" }`.
+ * Default model: `Xenova/multilingual-e5-small` — 384-dim, 50+ languages
+ * (incl. Korean), 512-token input, runs locally on CPU, no API key. Same
+ * weight class as the older MiniLM default (~118M, ~470 MB) but it is a
+ * *retrieval-trained* model (better at query↔document matching than a
+ * paraphrase model) and accepts 512 tokens vs MiniLM's 128, easing the
+ * within-chunk truncation that hurt session recall.
  *
- * NOTE: vectors are model-specific. Changing the model (default or not)
- * requires rebuilding the vector index (`npx rebuild-memory-vector`); the
- * dimension may match (both are 384) yet the embedding *spaces* differ, so
- * stale vectors would produce meaningless similarities until rebuilt.
+ * **e5 prefixes (asymmetric):** e5 expects `"query: "` before a search query
+ * and `"passage: "` before an indexed document. This embedder applies them
+ * automatically from `kind` (passed by the store: indexing → passage,
+ * recall → query). If you override `model` to a *symmetric* model
+ * (MiniLM, all-MiniLM-L6-v2) pass `prefixes: null` to disable them.
+ *
+ * NOTE: vectors are model-specific. Changing the model requires rebuilding
+ * the vector index (`npx rebuild-memory-vector`); even when the dimension
+ * matches, the embedding *spaces* differ, so stale vectors would produce
+ * meaningless similarities until rebuilt.
  */
 export interface LocalEmbedderOptions {
-  /** HF model id. Default `Xenova/paraphrase-multilingual-MiniLM-L12-v2`. */
+  /** HF model id. Default `Xenova/multilingual-e5-small`. */
   readonly model?: string;
   /**
-   * Pooling strategy passed to the feature-extraction pipeline. MiniLM is
-   * trained for mean pooling; leave as default unless using another model.
+   * Pooling strategy passed to the feature-extraction pipeline. e5 and
+   * MiniLM both use mean pooling; leave as default unless using another model.
    */
   readonly pooling?: "mean" | "cls";
+  /**
+   * Instruction prefixes for asymmetric retrieval models. Default = e5's
+   * `query:` / `passage:`. Pass `null` for symmetric models (no prefix).
+   */
+  readonly prefixes?: { readonly query: string; readonly passage: string } | null;
 }
 
-const DEFAULT_MODEL = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
+const DEFAULT_MODEL = "Xenova/multilingual-e5-small";
+const E5_PREFIXES = { query: "query: ", passage: "passage: " } as const;
 
 /**
  * Build an {@link EmbedFn} backed by a local transformers pipeline. The
@@ -50,6 +60,8 @@ const DEFAULT_MODEL = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
 export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
   const model = options?.model ?? DEFAULT_MODEL;
   const pooling = options?.pooling ?? "mean";
+  // undefined → e5 defaults; null → disabled (symmetric models).
+  const prefixes = options?.prefixes === undefined ? E5_PREFIXES : options.prefixes;
 
   // Lazily-created, memoized pipeline promise. Typed loosely because the
   // dependency is optional-at-build-time and resolved at runtime.
@@ -82,9 +94,10 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
     return pipePromise;
   }
 
-  return async (text: string) => {
+  return async (text: string, kind?: EmbedKind) => {
     const extractor = await getPipe();
-    const output = await extractor(text, { pooling, normalize: true });
+    const prefix = prefixes ? (kind === "query" ? prefixes.query : prefixes.passage) : "";
+    const output = await extractor(prefix + text, { pooling, normalize: true });
     return Float32Array.from(output.data);
   };
 }

@@ -144,7 +144,7 @@ export class MemoryVectorStore {
     embed: EmbedFn,
     options?: VectorSearchOptions,
   ): Promise<readonly VectorSearchHit[]> {
-    const q = normalize(await embed(queryText));
+    const q = normalize(await embed(queryText, "query"));
     return this.backend.search(q, options);
   }
 
