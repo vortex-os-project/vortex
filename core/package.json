@@ -1,7 +1,15 @@
 {
   "name": "@vortex-os/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shared types, utilities, and conventions used by all VortEX modules.",
+  "license": "MIT",
+  "author": "dydan77 <1425544+dydan77@users.noreply.github.com>",
+  "homepage": "https://github.com/vortex-os-project/vortex#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vortex-os-project/vortex.git",
+    "directory": "core"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -22,5 +30,8 @@
   },
   "dependencies": {
     "yaml": "^2.6.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
