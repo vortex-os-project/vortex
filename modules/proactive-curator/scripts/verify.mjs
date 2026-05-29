@@ -18,13 +18,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AmbientBackpressure,
+  AmbientRecaller,
   ClaudeCodeLLMJudge,
   ClaudeCodeLLMJudgeError,
+  ClaudeDesktopLLMJudge,
+  ClaudeDesktopLLMJudgeError,
+  CodexLLMJudge,
+  CodexLLMJudgeError,
+  GeminiLLMJudge,
+  GeminiLLMJudgeError,
   HubProposer,
+  InjectedLLMJudge,
   InsightProposer,
+  LLMJudgeError,
   TurnBuffer,
   computeFingerprint,
+  deriveQueryFromTurns,
+  frameForJudge,
   loadDeclinedFingerprints,
+  parseJudgeResponse,
   recordAcceptance,
   recordDecline,
   resetDeclined,
@@ -699,6 +711,208 @@ class MockLLMJudge {
     }
   } finally {
     await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+// ---------- 8) AmbientRecaller (ambient recall surfacing) ----------
+{
+  const mkHit = (id, score, name = id) => ({
+    id,
+    score,
+    name,
+    excerpt: `excerpt of ${name}`,
+    source: "memory",
+    type: "note",
+    updated: "2026-05-20",
+    tags: ["t"],
+  });
+
+  // 8a) Query below minQueryChars → engine not called, not suppressed.
+  {
+    let calls = 0;
+    const r = new AmbientRecaller({
+      recall: async () => {
+        calls++;
+        return { hits: [] };
+      },
+      minQueryChars: 12,
+    });
+    const res = await r.consider({ query: "short" });
+    if (calls !== 0) fail(`AmbientRecaller short-query — engine should not be called, got ${calls}`);
+    else if (res.suggestions.length !== 0 || res.suppressed) fail(`AmbientRecaller short-query — expected empty + not suppressed`);
+    else log(`AmbientRecaller short-query gate OK (no engine call)`);
+  }
+
+  // 8b) Score threshold filters weak hits.
+  {
+    const r = new AmbientRecaller({
+      recall: async () => ({ hits: [mkHit("a", 0.9), mkHit("b", 0.3)] }),
+      minScore: 0.5,
+      maxSuggestions: 5,
+    });
+    const res = await r.consider({ query: "a meaningful query about design" });
+    if (res.suggestions.length !== 1 || res.suggestions[0].hit.id !== "a") fail(`AmbientRecaller threshold — expected only [a], got ${res.suggestions.map((s) => s.hit.id).join(",")}`);
+    else if (res.belowThreshold !== 1) fail(`AmbientRecaller threshold — expected belowThreshold=1, got ${res.belowThreshold}`);
+    else log(`AmbientRecaller score threshold OK (weak hit filtered)`);
+  }
+
+  // 8c) Session dedup — a surfaced hit is not re-offered.
+  {
+    const r = new AmbientRecaller({
+      recall: async () => ({ hits: [mkHit("a", 0.9)] }),
+      minScore: 0.5,
+      maxSuggestions: 5,
+    });
+    const first = await r.consider({ query: "first meaningful query here" });
+    const second = await r.consider({ query: "second meaningful query here" });
+    if (first.suggestions.length !== 1) fail(`AmbientRecaller dedup — first call should surface [a]`);
+    else if (second.suggestions.length !== 0 || second.deduped !== 1) fail(`AmbientRecaller dedup — second call should dedup [a], got ${second.suggestions.length} sugg / deduped=${second.deduped}`);
+    else log(`AmbientRecaller session dedup OK (a surfaced once)`);
+  }
+
+  // 8d) Backpressure — 3 declines → suppressed, engine not called.
+  {
+    let calls = 0;
+    const r = new AmbientRecaller({
+      recall: async () => {
+        calls++;
+        return { hits: [mkHit("a", 0.9)] };
+      },
+      minScore: 0.5,
+    });
+    r.recordDecline();
+    r.recordDecline();
+    r.recordDecline();
+    const res = await r.consider({ query: "a meaningful query about design" });
+    if (!res.suppressed) fail(`AmbientRecaller backpressure — expected suppressed=true`);
+    else if (calls !== 0) fail(`AmbientRecaller backpressure — engine should not be called when suppressed, got ${calls}`);
+    else if (!r.suppressed) fail(`AmbientRecaller backpressure — r.suppressed getter expected true`);
+    else log(`AmbientRecaller backpressure suppression OK (3 declines → silent, no engine call)`);
+  }
+
+  // 8e) deriveQueryFromTurns picks the latest user turn.
+  {
+    const q = deriveQueryFromTurns([
+      { turnId: "t1", role: "user", content: "older user msg" },
+      { turnId: "t2", role: "assistant", content: "assistant reply" },
+      { turnId: "t3", role: "user", content: "latest user question" },
+      { turnId: "t4", role: "assistant", content: "final assistant" },
+    ]);
+    if (q !== "latest user question") fail(`deriveQueryFromTurns — expected latest user turn, got "${q}"`);
+    else log(`deriveQueryFromTurns latest-user OK`);
+  }
+
+  // 8f) reset clears dedup + backpressure (re-engage after /curate).
+  {
+    const r = new AmbientRecaller({
+      recall: async () => ({ hits: [mkHit("a", 0.9)] }),
+      minScore: 0.5,
+    });
+    await r.consider({ query: "meaningful query one here" }); // surfaces a
+    r.recordDecline();
+    r.recordDecline();
+    r.recordDecline(); // suppress
+    r.reset();
+    const res = await r.consider({ query: "meaningful query two here" });
+    if (res.suppressed) fail(`AmbientRecaller reset — expected not suppressed after reset`);
+    else if (res.suggestions.length !== 1 || res.suggestions[0].hit.id !== "a") fail(`AmbientRecaller reset — expected [a] re-offered after dedup cleared, got ${res.suggestions.map((s) => s.hit.id).join(",")}`);
+    else log(`AmbientRecaller reset clears dedup + backpressure OK`);
+  }
+
+  // 8g) turns-derived query path end-to-end (query reaches the engine).
+  {
+    const r = new AmbientRecaller({
+      recall: async (query) => ({ hits: query.includes("vector") ? [mkHit("v", 0.8, "vector-doc")] : [] }),
+      minScore: 0.5,
+    });
+    const res = await r.consider({
+      turns: [{ turnId: "t1", role: "user", content: "how did we tune the vector recall threshold" }],
+    });
+    if (res.suggestions.length !== 1 || res.suggestions[0].hit.id !== "v") fail(`AmbientRecaller turns-path — expected [v], got ${res.suggestions.map((s) => s.hit.id).join(",")}`);
+    else if (res.query !== "how did we tune the vector recall threshold") fail(`AmbientRecaller turns-path — query mismatch: ${res.query}`);
+    else log(`AmbientRecaller turns-derived query path OK`);
+  }
+}
+
+// ---------- 9) Host LLMJudge adapters (Codex / Gemini / Claude Desktop + shared base) ----------
+{
+  // 9a) Each first-party adapter reports the sessionArchive-convention host id.
+  const hostCases = [
+    [new CodexLLMJudge(async () => "{}"), "codex", CodexLLMJudgeError],
+    [new GeminiLLMJudge(async () => "{}"), "gemini", GeminiLLMJudgeError],
+    [new ClaudeDesktopLLMJudge(async () => "{}"), "claude-desktop", ClaudeDesktopLLMJudgeError],
+  ];
+  for (const [judge, expectedHost] of hostCases) {
+    if (judge.host !== expectedHost) fail(`adapter host id — expected "${expectedHost}", got "${judge.host}"`);
+  }
+  log(`host id convention OK (codex / gemini / claude-desktop)`);
+
+  // 9b) JSON round-trip through the shared parse path (one host stands in for all — logic is shared).
+  {
+    const judge = new CodexLLMJudge(async ({ prompt }) => {
+      if (!prompt.includes("Return ONLY")) fail(`codex framing missing "Return ONLY"`);
+      return '```json\n{"verdict":"yes","topic":"shared-path"}\n```';
+    });
+    const out = await judge.ask("decide", { shape: "json", schema: {} });
+    if (!out || out.verdict !== "yes" || out.topic !== "shared-path") fail(`codex JSON round-trip — got ${JSON.stringify(out)}`);
+    else log(`Codex adapter JSON (fenced) parse via shared base OK`);
+  }
+
+  // 9c) String shape trims (Gemini stands in).
+  {
+    const judge = new GeminiLLMJudge(async () => "  network-incident  \n");
+    const out = await judge.ask("slug?", { shape: "string" });
+    if (out !== "network-incident") fail(`gemini string-shape — expected "network-incident", got ${JSON.stringify(out)}`);
+    else log(`Gemini adapter string-shape trim OK`);
+  }
+
+  // 9d) Typed error per host AND family-catchable via LLMJudgeError.
+  {
+    const judge = new ClaudeDesktopLLMJudge(async () => "not json");
+    let caught = null;
+    try {
+      await judge.ask("decide", { shape: "json", schema: {} });
+    } catch (e) {
+      caught = e;
+    }
+    if (!(caught instanceof ClaudeDesktopLLMJudgeError)) fail(`claude-desktop error — expected ClaudeDesktopLLMJudgeError, got ${caught?.constructor?.name}`);
+    else if (!(caught instanceof LLMJudgeError)) fail(`claude-desktop error — should also be instanceof LLMJudgeError (family)`);
+    else log(`Claude Desktop adapter typed error + LLMJudgeError family OK`);
+  }
+
+  // 9e) ClaudeCode error still in the family after the base refactor (regression guard).
+  {
+    const judge = new ClaudeCodeLLMJudge(async () => "still not json");
+    let caught = null;
+    try {
+      await judge.ask("decide", { shape: "json", schema: {} });
+    } catch (e) {
+      caught = e;
+    }
+    if (!(caught instanceof ClaudeCodeLLMJudgeError)) fail(`claude-code error — expected ClaudeCodeLLMJudgeError, got ${caught?.constructor?.name}`);
+    else if (!(caught instanceof LLMJudgeError)) fail(`claude-code error — should also be instanceof LLMJudgeError after refactor`);
+    else log(`ClaudeCode error in LLMJudgeError family OK (refactor preserved)`);
+  }
+
+  // 9f) Shared helpers usable standalone (third-party host path) + generic InjectedLLMJudge.
+  {
+    const framedJson = frameForJudge("base prompt", { shape: "json", schema: {} });
+    if (!framedJson.includes("Return ONLY the JSON")) fail(`frameForJudge JSON tail missing`);
+    const framedStr = frameForJudge("base prompt", { shape: "string" });
+    if (!framedStr.includes("Return ONLY the answer string")) fail(`frameForJudge string tail missing`);
+    const parsed = parseJudgeResponse('{"ok":true}', { shape: "json", schema: {} }, (m) => new Error(m));
+    if (!parsed || parsed.ok !== true) fail(`parseJudgeResponse standalone — got ${JSON.stringify(parsed)}`);
+
+    // A third-party host subclasses InjectedLLMJudge with its own id.
+    class CustomJudge extends InjectedLLMJudge {
+      get host() {
+        return "custom-host";
+      }
+    }
+    const custom = new CustomJudge(async () => '{"verdict":"no"}');
+    const out = await custom.ask("decide", { shape: "json", schema: {} });
+    if (custom.host !== "custom-host" || out.verdict !== "no") fail(`custom InjectedLLMJudge — host=${custom.host}, out=${JSON.stringify(out)}`);
+    else log(`shared frameForJudge/parseJudgeResponse + custom InjectedLLMJudge OK`);
   }
 }
 

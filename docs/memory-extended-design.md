@@ -228,7 +228,9 @@ Each line is one structured event: `{ts, role: user|assistant|tool, content, met
 - **Explicit `/recall <query>`** — a deliberate search; the host may render a compact list (`renderRecallHits` is provided for this).
 - **Ambient, in-conversation** — when the user muses "didn't I design something like this a few days ago?", the host calls the engine and weaves the top hit into natural prose ("you did — project A's AA module on the 26th; reuse it?"). No SQL-result-style dump.
 
-The *engine + callable surface* ship in 11c. Making the ambient trigger *reliable* (the agent noticing the moment to call recall) is host-guidance territory that overlaps `proactive-curator`'s `ambient-tracker`; that polish is a connected follow-up, not part of 11c.
+The *engine + callable surface* ship in 11c. Making the ambient trigger *reliable* (the agent noticing the moment to call recall) is host-guidance territory that overlaps `proactive-curator`'s `ambient-tracker`; that polish was a connected follow-up, not part of 11c.
+
+> **Follow-up landed (2026-05-30).** The ambient "notice and offer" surface is now `proactive-curator`'s `AmbientRecaller` — a host-agnostic gate (score threshold + session dedup + backpressure) that calls this recall engine via an injected `RecallFn` and returns the suggestion(s) worth weaving into prose. The plugin wires the two together (`session-rituals` `createAmbientRecaller`). The *default* Claude Code surface is agent-guidance (zero per-turn latency — the agent is the gate); an *opt-in* `UserPromptSubmit` hook + warm-embedder daemon gives full automaticity for instances that want it. See `docs/proactive-curator-design.md` → "Ambient recall (memory-extended connection)".
 
 **Command shape**: `/recall <query> [--k N] [--source memory] [--no-filter]`
 

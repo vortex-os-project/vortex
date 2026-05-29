@@ -14,7 +14,7 @@ The user accepts or declines; the module writes (or updates) only on accept; the
 - **Not an auto-writer.** Proposals always require explicit user acceptance. The friction of a yes/no prompt is the cost of staying in the loop.
 - **Not a session-archive consumer.** Looking across many archived sessions to extract durable facts is `memory-extended/consolidate` (Phase 11d). The two modules cooperate but do not overlap.
 - **Not a single-bucket recorder.** There is no `data/work/` or `data/captures/` directory. The proposer decides placement against the user's existing topic tree per proposal.
-- **Not a host-LLM provider.** The module defines an `LLMJudge` interface; each host (Claude Code, Codex, Gemini, Claude Desktop) supplies its own adapter.
+- **Not a host-LLM provider.** The module defines an `LLMJudge` interface; each host supplies the raw LLM call. The shared `InjectedLLMJudge` base owns framing + parsing, and four first-party adapters ship over it — `ClaudeCodeLLMJudge` (sub-agent), `CodexLLMJudge` (inline completion), `GeminiLLMJudge` (MCP call), `ClaudeDesktopLLMJudge` (desktop response) — each a thin shell differing only in host id + typed error. `frameForJudge` / `parseJudgeResponse` are exported for third-party hosts.
 
 ## Installation (after publish)
 
@@ -34,6 +34,17 @@ No peer dependencies — the module is pure logic. Hosts that want the curator s
 | **d** | verify scenarios + Claude Code `LLMJudge` adapter + bundle into `@vortex-os/base@0.2.0` | Planned |
 
 See `docs/proactive-curator-design.md` in the repository root for full design notes.
+
+## Ambient recall surface
+
+A third surface, distinct from the two write-proposal surfaces above: **surfacing an existing memory in conversation** (read-only — no write, no accept-to-write lifecycle). When the user references prior work, the agent should weave a relevant past memory into its reply instead of starting from scratch.
+
+`AmbientRecaller` is the host-agnostic gate for this. It calls an injected `RecallFn` (the module never depends on `@vortex-os/memory-extended`) and applies three gates — **score threshold**, **session dedup**, and **backpressure** (shared with the proposers) — returning the suggestion(s) worth surfacing plus tuning diagnostics. It is stateful across turns, so a host keeps one instance alive per session.
+
+- **Default surface** is agent-guidance (the agent calls `/recall` only when warranted — zero per-turn cost, no daemon).
+- **Opt-in surface** is a `UserPromptSubmit` hook + warm-embedder daemon for full automaticity.
+
+`session-rituals` `createAmbientRecaller(ctx, { embed, … })` is the bridge that wires the `memory-extended` recall engine into an `AmbientRecaller`. See `docs/proactive-curator-design.md` → "Ambient recall (memory-extended connection)".
 
 ## Public surface
 

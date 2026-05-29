@@ -283,6 +283,32 @@ The hub proposer **does not** run ambient mid-session — filesystem-scan cost i
 
 If the user declines several proposals in a row, the ambient trigger should pause. *"Don't be naggy"* is part of the principle. Default: **3 consecutive declines → ambient trigger off for the session**; user can re-enable with `/curate`.
 
+## Ambient recall (memory-extended connection)
+
+`memory-extended`'s `recall` engine returns *data, not a report* precisely so it can serve an ambient surface: when the user muses "didn't I design something like this before?", the host weaves the top hit into prose rather than dumping a list. Phase 11c shipped the engine but deferred the *reliable notice-and-offer* to "a `proactive-curator`-connected follow-up". This is that follow-up.
+
+### `AmbientRecaller` — the gate (host-agnostic core)
+
+`AmbientRecaller` (in this module) is the ambient counterpart to the explicit `/recall` command. It does not embed, search, or format — it calls an **injected `RecallFn`** (so the module stays free of any `memory-extended` dependency, mirroring the `LLMJudge` pattern) and applies three gates so the surface stays useful and non-naggy:
+
+1. **Backpressure** — reuses `AmbientBackpressure`; after 3 consecutive declines it goes silent for the session.
+2. **Score threshold** (`minScore`, default 0.5) — only confident hits surface. *The* tuning knob; calibrate per instance/embedder against real conversations (the result carries `considered` / `belowThreshold` / `deduped` diagnostics for exactly this).
+3. **Session dedup** — a hit already offered this session is not re-offered (`reset()` clears it on re-engage).
+
+It is **stateful across turns** (dedup set + decline streak), so a host keeps *one* instance alive for the session. That statefulness is the hinge of the surface decision below.
+
+### Two host surfaces — default guidance, opt-in hook
+
+The expensive part of recall is the **embedder** (loading the model is seconds; cosine search + sqlite are sub-millisecond). Whether ambient recall taxes a turn comes down to whether the embedder is warm — i.e. whether a process holds it in memory across calls.
+
+- **Default — agent-guidance (zero per-turn tax).** The agent itself is the gate: it calls recall *only* on turns where the user references past work, so unrelated turns cost nothing and there is no daemon to run. This matches the framework's existing "commands + guidance" shape (no hooks) and the "don't depend on personal infra" principle. Cost: the agent must *remember* to look — which a short instruction makes reliable. Instances drop this block into their agent guidance (`CLAUDE.md` / `AGENT.md`):
+
+  > **Ambient recall.** When the user references prior work, asks "didn't we do this before / how did we handle X", or starts something that echoes an earlier topic, run `/recall <the thing they're referencing>` and, if a confident hit comes back, weave it into your reply in one sentence ("you did — *<name>*, on *<date>*; reuse it?"). One nudge, not a list. If they wave it off, drop it and don't re-surface that memory this session.
+
+- **Opt-in — `UserPromptSubmit` hook + warm-embedder daemon (full automaticity).** For instances that want recall to fire without relying on agent attention: a hook runs `AmbientRecaller.consider()` on each prompt and injects a confident hit as context. To avoid a multi-second cold model-load every prompt, the embedder runs in a **resident daemon** (warm: ~0.1–0.3 s per query). The daemon is *instance-side* infra, so the published package stays pure — it ships only the host-agnostic `AmbientRecaller`; the hook + daemon are an instance opt-in. `session-rituals` `createAmbientRecaller(ctx, { embed, minScore, … })` is the bridge that wires the recall engine into a session-scoped recaller for such a host.
+
+Both surfaces share the same core, so the gate logic (threshold, dedup, backpressure) is defined once and behaves identically whichever way an instance triggers it. Other hosts (Codex, Gemini, Claude Desktop) reuse the same `AmbientRecaller` and only supply their own trigger + `RecallFn`.
+
 ## Two-population adoption effect
 
 This module covers both ends of the user spectrum simultaneously, with the same code path and the same UX:
@@ -316,7 +342,7 @@ Independent of Phase 11 — `proactive-curator` and Phase 11b (sessionArchive + 
 
 ## Open questions
 
-- **LLMJudge call shape per host.** Each host has a different way to invoke an LLM judge call (sub-agent, inline prompt, MCP). First-host implementation (Claude Code) will set the pattern; subsequent hosts inherit.
+- ~~**LLMJudge call shape per host.** Each host has a different way to invoke an LLM judge call (sub-agent, inline prompt, MCP). First-host implementation (Claude Code) will set the pattern; subsequent hosts inherit.~~ **Resolved (2026-05-30).** The host difference is entirely the injected raw invoker (`prompt in, string out`); framing + tolerant parsing are host-agnostic and shared. `InjectedLLMJudge` base (`adapters/shared.ts`) owns the shared work; the four first-party adapters — `ClaudeCodeLLMJudge` (sub-agent), `CodexLLMJudge` (inline completion), `GeminiLLMJudge` (MCP call), `ClaudeDesktopLLMJudge` (desktop response) — are thin shells differing only in `host` id + typed error. `frameForJudge` / `parseJudgeResponse` are exported so third-party hosts build an adapter without subclassing. Host ids match the sessionArchive convention.
 - **Topic detection accuracy.** Grouping docs by topic uses frontmatter `topic`, tag overlap, and filename keyword overlap. None is precise. Early instances will mis-group and propose nonsense hubs. The decline list absorbs misfires gracefully, but the first cycle should track decline rate as a quality signal and tune the grouping logic. Vector similarity is the obvious upgrade path but waits for Phase 11c.
 - **Concurrent proposals.** If both proposers fire in the same session-end run, surface both? Pick the higher-rationale one? Recommend: surface up to **N = 3** proposals per check, ordered by rationale strength. User addresses them one by one.
 - **Placement-decision robustness for new topics.** The proposer's `create-folder` action means the LLM names a brand-new directory. Early instances may produce inconsistent naming styles (slug case, language mix). Mitigation: pass the LLM the existing top-level folder names as exemplars in step 4's prompt, and let an instance-side rule (frontmatter `proactive-curator.naming-convention`) override when the operator wants a stricter style. First cycle ships without the override; add it only if real misfires accumulate.
@@ -333,4 +359,5 @@ Independent of Phase 11 — `proactive-curator` and Phase 11b (sessionArchive + 
 ## Revision history
 
 - **2026-05-28 (afternoon)** — initial draft. Captures the operator's Proactive-Suggestion-First principle (decided same day, recorded in `architecture.md` and `development.md`) and the two trigger surfaces (in-session insight capture + hub auto-curation) into a single-module design. Module ships under `modules/proactive-curator/` inside the framework monorepo; bundled into `@vortex-os/base@0.2.0`. Independent of Phase 11 — can ship before, after, or alongside.
+- **2026-05-30** — two connected surfaces landed. (1) **Ambient recall** — `AmbientRecaller` gates the `memory-extended` recall engine (score threshold + session dedup + backpressure) so a relevant past memory can be woven into conversation; default surface is agent-guidance (zero per-turn latency), opt-in is a hook + warm-embedder daemon. See "Ambient recall (memory-extended connection)". (2) **Host LLMJudge adapters** — the "LLMJudge call shape per host" open question resolved by factoring shared framing/parsing into `InjectedLLMJudge` and shipping four thin first-party adapters (Claude Code / Codex / Gemini / Claude Desktop). Both verified in `modules/proactive-curator/scripts/verify.mjs`.
 - **2026-05-29 (early morning)** — insight-capture target restructured: the original single-bucket placeholder (`data/work/`, with alternatives `captures/`, `insights/`, `notes/`) was rejected by the operator. The reference model is the user's own topic-folder tree (Projects/Home/<topic>/, Projects/Work/<topic>/ in the existing obsidian-vault), where every folder is a topic and depth is content-driven. The proposer now decides among four placement actions (`create-folder` / `create-file` / `append-section` / `update-file`) by scanning the current topic tree, with a built-in preference for extending existing structure over adding new structure. `ProposalAction` union added to the Interfaces section. The open question on `data/work/` naming was retired and replaced with one on placement-decision robustness for new topics.
