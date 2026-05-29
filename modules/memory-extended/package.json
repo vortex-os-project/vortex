@@ -1,7 +1,15 @@
 {
   "name": "@vortex-os/memory-extended",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Add-on cluster — extended memory namespaces (sqlite, vector, sessionArchive, recall, consolidate) layered on @vortex-os/base.",
+  "license": "MIT",
+  "author": "dydan77 <1425544+dydan77@users.noreply.github.com>",
+  "homepage": "https://github.com/vortex-os-project/vortex#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vortex-os-project/vortex.git",
+    "directory": "modules/memory-extended"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
