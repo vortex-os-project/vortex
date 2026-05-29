@@ -46,8 +46,8 @@
     "README.md"
   ],
   "bin": {
-    "rebuild-memory-sqlite": "./scripts/rebuild-memory-sqlite.mjs",
-    "rebuild-memory-vector": "./scripts/rebuild-memory-vector.mjs"
+    "rebuild-memory-sqlite": "scripts/rebuild-memory-sqlite.mjs",
+    "rebuild-memory-vector": "scripts/rebuild-memory-vector.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
