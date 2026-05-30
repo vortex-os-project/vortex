@@ -19,7 +19,7 @@ Read only what the current task needs. Do not preload everything.
 | When you need to... | Read |
 |---|---|
 | **First session in a fresh instance** | If `data/_memory/user_profile.md` is missing, this is a fresh-cloned instance. Recommend the user run `/vortex init` first — it creates a user profile memory and today's first worklog. Hubs are **not** seeded; they grow organically once 3+ categories accumulate on the same topic (per `data/README.md` definition of `_HUB-<topic>.md`). `init` also scans `$HOME` for common note-folder locations and surfaces a `/vortex import` hint if any are found. See `plugins/session-rituals/README.md` for the call shape. |
-| **The user references earlier work** ("didn't we do this before?", "how did we handle X?", or a topic echoing a past one) | Run `/recall <the reference>` and weave a confident hit into your reply — see "Ambient recall" below |
+| **Know how VortEX behaves by default** (auto-records vs proposals; recall, worklog, decisions, session ritual) | This file, "Default behaviors" section below |
 | Find your way around the repo | This file, "Layout" section below |
 | Know which agent reads what | This file, "Agent Routing" section below |
 | See current phase and what's next | `docs/roadmap.md` |
@@ -62,11 +62,22 @@ vortex/
 
 Per-agent files contain only agent-specific supplements. System-wide rules belong in this file or `docs/`.
 
-## Ambient recall (default behavior)
+## Default behaviors — auto the plumbing, propose the prose
 
-When the user references earlier work — "didn't we do this before?", "how did we handle X?", or starts something that echoes a past topic — and `/recall` is available (the `memory-extended` add-on is enabled and its index is built), **run `/recall <the thing they're referencing>` and, if a confident hit comes back, weave it into your reply in one sentence** ("you did — *<name>*, on *<date>*; reuse it?"). One nudge, not a list. If the user waves it off, drop it and don't re-surface that memory again this session. *Don't be naggy.*
+VortEX's operating principle: **auto-maintain the operational memory; propose changes to the knowledge base.** The user should never have to learn commands to get value — the records that make recall smarter accumulate on their own, while the user keeps full control over their own topic documentation.
 
-This is the **default, guidance-driven** surface — zero per-turn cost, because you call recall only when the conversation warrants it (you are the gate). The gate logic (score threshold, session dedup, decline backpressure) is encoded in `proactive-curator`'s `AmbientRecaller` for hosts that opt into a fully automatic surface — a `UserPromptSubmit` hook backed by a warm-embedder daemon. Full rationale + the opt-in path: `docs/proactive-curator-design.md` → "Ambient recall (memory-extended connection)".
+**Auto (no prompt — append-only operational records; *show, don't ask*):**
+- **Session start.** Run the start ritual: if a sync remote is configured, `git pull` (report conflicts, never auto-resolve); detect the environment if the instance configures one (e.g. home/work); backfill any worklog missing from prior sessions; report status (recent work, what's in progress, the time). Where a `SessionStart` hook is configured this runs automatically; otherwise perform it as the first action of the session.
+- **Worklog.** As a work unit completes — and at session wind-down ("that's it for today", "wrap up") — append it to the worklog. Where a `SessionEnd`/`Stop` hook is configured, flush automatically.
+- **Decisions.** When the user makes a *substantive* decision ("let's go with X", "we'll use Y"), record it in the Decision Log. Apply a quality bar — real decisions, not casual asides.
+- **Ambient recall** (read-only). When the user references earlier work, run `/recall <the reference>` and weave a confident hit into one sentence ("you did — *<name>*, on *<date>*; reuse it?"). One nudge, not a list; drop it if waved off and don't re-surface that memory this session.
+
+These are **append-only and transparent**: do them without a yes/no prompt, but surface a brief, non-blocking note (or a session-end digest) so the user always sees what was recorded. Everything lands in git and is reversible; an instance can disable any of them via config (`vortex.autoRecord.*`). `git push` stays **explicit**, never automatic.
+
+**Propose (ask first — the one place friction is intentional):**
+- **Knowledge-base documentation.** Changes to the user's topic documentation — the `data/<topic>/` tree and hubs (the `Projects/<topic>/` of an obsidian-style vault) — are **proposed, never auto-written**: "you've done X, Y, Z on this — update the existing doc, or create a new folder and organize it?" This is `proactive-curator`'s job (insight capture + hub creation, 4-action placement). The user owns the shape of their knowledge base; the agent never silently restructures it.
+
+The line is technical, not arbitrary: **append-only operational logs are safe to auto-write; structural or content changes to the knowledge base are proposed.** Full rationale: `docs/architecture.md` → "Proactive-Suggestion-First", `docs/proactive-curator-design.md` (ambient recall + the opt-in automatic hook).
 
 ## Current Phase
 

@@ -11,7 +11,7 @@ The user accepts or declines; the module writes (or updates) only on accept; the
 
 ## What it is not
 
-- **Not an auto-writer.** Proposals always require explicit user acceptance. The friction of a yes/no prompt is the cost of staying in the loop.
+- **Not an auto-writer.** Proposals always require explicit user acceptance. The friction of a yes/no prompt is the cost of staying in the loop. This module is the **knowledge-base layer** — the user's topic documentation, where they own the shape. Operational records (worklog, decision log, session ritual, recall index) are auto-maintained by their own modules, *not* proposed; the propose-don't-write discipline applies here, not there. See `docs/architecture.md` → "Proactive-Suggestion-First".
 - **Not a session-archive consumer.** Looking across many archived sessions to extract durable facts is `memory-extended/consolidate` (Phase 11d). The two modules cooperate but do not overlap.
 - **Not a single-bucket recorder.** There is no `data/work/` or `data/captures/` directory. The proposer decides placement against the user's existing topic tree per proposal.
 - **Not a host-LLM provider.** The module defines an `LLMJudge` interface; each host supplies the raw LLM call. The shared `InjectedLLMJudge` base owns framing + parsing, and four first-party adapters ship over it — `ClaudeCodeLLMJudge` (sub-agent), `CodexLLMJudge` (inline completion), `GeminiLLMJudge` (MCP call), `ClaudeDesktopLLMJudge` (desktop response) — each a thin shell differing only in host id + typed error. `frameForJudge` / `parseJudgeResponse` are exported for third-party hosts.

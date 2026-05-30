@@ -92,7 +92,7 @@ Adopted 2026-05-28. VortEX's user-experience principle is that the agent **propo
 - As a session accumulates content (the live conversation produces an insight; multiple related docs land in the same category; a decision-shaped statement is made), the agent **detects the moment** and proposes the next structural step. Examples:
   - *"This conversation has built up a worth-capturing insight — want me to write it up as `data/work/<topic>.md`?"*
   - *"You now have 5 docs about `<topic>` across worklog and decision-log — make `_HUB-<topic>.md` to cross-link them?"*
-  - *"This looks like a decision, not a status update — save as `decision-log/` instead of `worklog/`?"*
+  - *"These notes have grown into their own topic — create `data/<topic>/` and organize them there?"*
 - **Detection is hybrid.** LLM in-conversation judgment is primary (no threshold needed — the model reads accumulation quality). Count thresholds are the safety net (3 docs = weak signal, 5 docs = strong signal) so quantitative accumulation is never missed. The threshold catches what the LLM misses; the LLM catches what counts miss (quality not quantity).
 - The user can always **decline, defer, or counter-propose**. Declined proposals drop, do not repeat next session.
 
@@ -111,7 +111,9 @@ The same principle, the same code path, the same UX — both populations enter a
 | `session-rituals` | `/session-start` surfaces deferred proposals (e.g. an unfinished hub from last session); ritual prompts during a session are also proposal surfaces. |
 | `memory-extended/consolidate` (Phase 11d) | Post-session counterpart — looks across past sessions in `sessionArchive` and proposes memory candidates from accumulated material. Depends on the full Phase 11 stack. |
 
-**What this is not — auto-write.** The agent proposes; the user accepts. The agent never silently creates structure beyond what is required to fulfill the explicit command the user just issued. The friction of a "yes/no" prompt is the cost of staying in the loop, and it is intentional.
+**Scope — propose the knowledge base, auto-maintain the operational memory.** The propose-don't-write discipline above governs the **knowledge base**: the user's topic documentation (`data/<topic>/`) and hubs. There the agent proposes and the user accepts — it never silently creates or restructures the user's intellectual output. The friction of a "yes/no" prompt is the cost of staying in the loop, and *there* it is intentional.
+
+The **operational memory** is the opposite case and is **auto-maintained, not proposed**: append-only records that make the agent smarter over time but that the user has no reason to curate — the worklog, the decision log, the session-start ritual (pull + missing-worklog backfill + status report), the recall index, the session archive. Asking "may I record this?" for plumbing only trains the user to dismiss prompts; most users never learn *why* the record matters, so demanding the friction suppresses the very value. VortEX therefore writes these **automatically and transparently** (a brief notice or a session-end digest — *show, don't ask*), gated per-behavior by config (`vortex.autoRecord.*`) and fully reversible through git. The dividing line is technical, not arbitrary: **append-only operational logs auto-write; structural or content changes to the knowledge base are proposed.** `git push` is never automatic.
 
 Module designs reference this section rather than restating the principle. Code-side conventions for authoring under this principle live in `docs/development.md` ("Authoring under Proactive-Suggestion-First").
 
