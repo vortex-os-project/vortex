@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { copyFileSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { HostId, VortexTranscriptEvent, VortexTranscriptSession } from "./types.js";
 
@@ -245,7 +245,24 @@ export class SessionArchiveStore {
     // writeRawCopy returns "" when the source is a directory or missing — treat as no raw.
     const rawRel = rawAbs ? relative(this.archiveDir, rawAbs).replace(/\\/g, "/") : "";
     const normalizedRel = relative(this.archiveDir, normalizedAbs).replace(/\\/g, "/");
+    this.indexSession(session, rawRel, normalizedRel, sourceMtimeMs);
+  }
 
+  /**
+   * DB-only upsert of a session's metadata + events — no file writes. Shared
+   * by {@link writeSession} (fresh ingest, which also writes the raw +
+   * normalized files first) and {@link reindexFromNormalized} (a session whose
+   * normalized text is already on disk, typically pulled from another machine
+   * via git). `INSERT OR REPLACE` intentionally clears `reviewed_at`: a
+   * re-indexed session has new content since any prior review, so curate
+   * should surface it again.
+   */
+  private indexSession(
+    session: VortexTranscriptSession,
+    rawRel: string,
+    normalizedRel: string,
+    sourceMtimeMs: number,
+  ): void {
     const deleteOld = this.db.prepare(`DELETE FROM events WHERE host = ? AND session_id = ?`);
     const insertSession = this.db.prepare(`
       INSERT OR REPLACE INTO ingested_sessions
@@ -287,6 +304,58 @@ export class SessionArchiveStore {
       });
     });
     tx();
+  }
+
+  /**
+   * Index any normalized transcript on disk that this DB has not seen yet, and
+   * return the session ids newly indexed.
+   *
+   * The normalized JSONL under `normalized/` is the synced source of truth; the
+   * sqlite DB is local, derived, and gitignored. So a session created on another
+   * machine arrives here as a normalized file (via git pull) with no DB row
+   * until this runs — this is what makes a pulled conversation searchable on
+   * this machine. Already-indexed sessions are skipped by `(host, sessionId)`.
+   */
+  reindexFromNormalized(): { indexed: number; sessionIds: readonly string[] } {
+    const known = new Set(this.listIngested().map((r) => `${r.host} ${r.sessionId}`));
+    const ids: string[] = [];
+    for (const file of this.listNormalizedFiles()) {
+      const session = readNormalizedSession(file);
+      if (!session) continue;
+      const key = `${session.host} ${session.sessionId}`;
+      if (known.has(key)) continue;
+      const normalizedRel = relative(this.archiveDir, file).replace(/\\/g, "/");
+      let mtimeMs = 0;
+      try {
+        mtimeMs = statSync(file).mtimeMs;
+      } catch {
+        // unreadable stat — index with 0; presence in the table is what matters
+      }
+      this.indexSession(session, "", normalizedRel, mtimeMs);
+      known.add(key);
+      ids.push(session.sessionId);
+    }
+    return { indexed: ids.length, sessionIds: ids };
+  }
+
+  /** Every `*.jsonl` under the normalized dir (`normalized/YYYY/MM/<id>.jsonl`). */
+  private listNormalizedFiles(): string[] {
+    const out: string[] = [];
+    const walk = (dir: string): void => {
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.isFile() && e.name.endsWith(".jsonl")) out.push(p);
+      }
+    };
+    walk(this.normalizedDir);
+    return out;
   }
 
   /** Stamp a session as curate-reviewed at the given ISO-8601 time (last write wins). */
@@ -379,4 +448,63 @@ function getEventText(ev: VortexTranscriptEvent): string | null {
 function getToolUseId(ev: VortexTranscriptEvent): string | null {
   if (ev.kind === "tool_call" || ev.kind === "tool_result") return ev.toolUseId;
   return null;
+}
+
+/**
+ * Reconstruct a session from a normalized JSONL file (the inverse of
+ * {@link SessionArchiveStore.writeNormalized}): line 1 is the
+ * `session_header`, the rest are one `VortexTranscriptEvent` each. Returns
+ * null for an unreadable file or a missing/invalid header; a single malformed
+ * event line is skipped rather than discarding the whole session.
+ */
+function readNormalizedSession(path: string): VortexTranscriptSession | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  const lines = raw.split(/\r?\n/).filter((l) => l.length > 0);
+  if (lines.length === 0) return null;
+  let header: {
+    kind?: string;
+    host?: HostId;
+    sessionId?: string;
+    cwd?: string;
+    startedAt?: string;
+    endedAt?: string | null;
+    model?: string | null;
+    cliVersion?: string | null;
+  };
+  try {
+    header = JSON.parse(lines[0]!) as typeof header;
+  } catch {
+    return null;
+  }
+  if (
+    header.kind !== "session_header" ||
+    !header.host ||
+    typeof header.sessionId !== "string" ||
+    typeof header.startedAt !== "string"
+  ) {
+    return null;
+  }
+  const events: VortexTranscriptEvent[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    try {
+      events.push(JSON.parse(lines[i]!) as VortexTranscriptEvent);
+    } catch {
+      // skip a malformed event line rather than dropping the whole session
+    }
+  }
+  return {
+    host: header.host,
+    sessionId: header.sessionId,
+    cwd: header.cwd ?? "",
+    startedAt: header.startedAt,
+    endedAt: header.endedAt ?? undefined,
+    model: header.model ?? undefined,
+    cliVersion: header.cliVersion ?? undefined,
+    events,
+  };
 }

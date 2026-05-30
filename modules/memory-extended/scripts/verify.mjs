@@ -3,7 +3,7 @@
 // Run after `npm run build`. Exits 0 on full pass, 1 if any scenario fails.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
@@ -261,6 +261,53 @@ try {
     );
     migrated.close();
     rmSync(oldTmp, { recursive: true, force: true });
+  });
+
+  check("reindexFromNormalized indexes normalized files missing from the DB (cross-PC pull)", () => {
+    // PC #1: ingest a session → writes normalized text + a DB row.
+    const srcDir = mkdtempSync(join(tmpdir(), "vortex-reindex-src-"));
+    const s1 = new SessionArchiveStore(srcDir);
+    s1.writeSession({
+      host: "claude-code",
+      sessionId: "pulled-1",
+      cwd: "/other-pc",
+      startedAt: "2026-05-29T10:00:00Z",
+      endedAt: "2026-05-29T10:01:00Z",
+      model: "m",
+      events: [
+        { kind: "user_message", turnId: "t0", at: "2026-05-29T10:00:00Z", text: "from the other PC" },
+        { kind: "assistant_message", turnId: "t0", at: "2026-05-29T10:00:05Z", text: "noted" },
+      ],
+    }, null, 500);
+    s1.close();
+
+    // PC #2: only the normalized text arrives (via git); the DB is gitignored,
+    // so it starts empty here.
+    const dstDir = mkdtempSync(join(tmpdir(), "vortex-reindex-dst-"));
+    mkdirSync(join(dstDir, "_session-archive"), { recursive: true });
+    cpSync(
+      join(srcDir, "_session-archive", "normalized"),
+      join(dstDir, "_session-archive", "normalized"),
+      { recursive: true },
+    );
+    const s2 = new SessionArchiveStore(dstDir);
+    assert.equal(s2.listIngested().length, 0, "fresh DB has no rows before reindex");
+
+    const r = s2.reindexFromNormalized();
+    assert.equal(r.indexed, 1);
+    assert.deepEqual([...r.sessionIds], ["pulled-1"]);
+    const listed = s2.listSessions().find((x) => x.sessionId === "pulled-1");
+    assert.ok(listed, "reindexed session is listed");
+    assert.equal(listed.eventCount, 2);
+    assert.equal(listed.reviewedAt, null, "a pulled session starts unreviewed");
+    // events were reconstructed from the normalized JSONL, not just metadata
+    assert.equal(s2.readSessionEvents("claude-code", "pulled-1").length, 2);
+    // idempotent: a second pass finds nothing new
+    assert.equal(s2.reindexFromNormalized().indexed, 0);
+
+    s2.close();
+    rmSync(srcDir, { recursive: true, force: true });
+    rmSync(dstDir, { recursive: true, force: true });
   });
 
   store.close();
