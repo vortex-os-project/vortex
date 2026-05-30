@@ -59,3 +59,13 @@ out/
 
 # Phase 7+ private vault data — re-evaluate at that phase
 # data/
+
+# Session archive — never commit derived DBs, nor (in the public framework
+# template) any conversation content. The sqlite index + WAL sidecars and raw
+# host copies are always rebuilt from the normalized text. A private instance
+# may instead track data/_session-archive/normalized/ to sync conversations
+# across its own machines — see that instance's .gitignore.
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+data/_session-archive/
