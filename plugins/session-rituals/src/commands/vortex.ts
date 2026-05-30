@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import {
   lintDirectory,
@@ -298,6 +299,30 @@ interface InitArgs {
   force?: boolean;
 }
 
+/**
+ * Copy the agent-mediated slash-command prompts (templates/commands/*.md) into
+ * the instance's `.claude/commands/` so the host (Claude Code) exposes /recall,
+ * /agenda, … — each is a prompt that runs the `vortex` CLI and lets the agent
+ * present/judge the result. Non-destructive: a command file the user already
+ * customized is left untouched. Returns the paths written.
+ */
+async function installCommandTemplates(repoRoot: string): Promise<string[]> {
+  const here = dirname(fileURLToPath(import.meta.url)); // <pkg>/dist/commands
+  const templatesDir = join(here, "..", "..", "templates", "commands");
+  if (!existsSync(templatesDir)) return [];
+  const destDir = join(repoRoot, ".claude", "commands");
+  await mkdir(destDir, { recursive: true });
+  const written: string[] = [];
+  for (const name of await readdir(templatesDir)) {
+    if (!name.endsWith(".md")) continue;
+    const dest = join(destDir, name);
+    if (existsSync(dest)) continue;
+    await copyFile(join(templatesDir, name), dest);
+    written.push(dest);
+  }
+  return written;
+}
+
 async function runInit(
   input: CommandInput,
   tokens: readonly string[],
@@ -407,6 +432,21 @@ async function runInit(
       `⚠️ Could not wire session hooks automatically: ${(e as Error).message} ` +
         "Copy .claude/settings.example.json to .claude/settings.json by hand to enable the boot report.",
     );
+  }
+
+  // Install the agent-mediated slash commands so the host exposes /recall,
+  // /agenda, … — prompts that run the `vortex` CLI and let the agent present
+  // the result. Non-destructive (keeps any command the user has customized).
+  try {
+    const cmds = await installCommandTemplates(input.context.repoRoot);
+    created.push(...cmds);
+    if (cmds.length > 0) {
+      hookNotes.push(
+        `Installed ${cmds.length} slash command(s) into .claude/commands/ (${cmds.map((c) => "/" + basename(c, ".md")).join(", ")}).`,
+      );
+    }
+  } catch (e) {
+    hookNotes.push(`⚠️ Could not install slash commands: ${(e as Error).message}`);
   }
 
   const externalFolders = await detectExternalFolders(input.context.repoRoot);

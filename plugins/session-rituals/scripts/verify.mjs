@@ -408,6 +408,28 @@ try {
       await rm(cuRoot, { recursive: true, force: true });
     }
   }
+
+  // /vortex init installs the agent-mediated slash commands into .claude/commands/.
+  {
+    const initTmp = await mkdtemp(join(tmpdir(), "vortex-init-cmds-"));
+    try {
+      const initCtx = makeContext(initTmp);
+      const initReg = createRitualRegistry();
+      await runSlash(
+        "/vortex init --name Tester --role engineer --task migration",
+        { registry: initReg, context: initCtx },
+      );
+      const recallCmd = join(initTmp, ".claude", "commands", "recall.md");
+      const agendaCmd = join(initTmp, ".claude", "commands", "agenda.md");
+      if (!existsSync(recallCmd) || !existsSync(agendaCmd)) {
+        fail("/vortex init should install .claude/commands/{recall,agenda}.md");
+      } else {
+        log("/vortex init installs agent-mediated slash commands OK (recall + agenda)");
+      }
+    } finally {
+      await rm(initTmp, { recursive: true, force: true });
+    }
+  }
 } finally {
   await rm(tmp, { recursive: true, force: true });
   log("temp repo cleaned up");
@@ -687,8 +709,8 @@ async function verifyVortex(log, fail) {
     );
     if (!full || full.status !== "completed") {
       fail(`/vortex init (full args) expected completed, got ${full?.status}`);
-    } else if (!Array.isArray(full.created) || full.created.length !== 3) {
-      fail(`/vortex init (full args) expected 3 created files (profile + worklog + settings), got ${full.created?.length}`);
+    } else if (!Array.isArray(full.created) || full.created.length !== 5) {
+      fail(`/vortex init (full args) expected 5 created files (profile + worklog + settings + recall/agenda commands), got ${full.created?.length}`);
     } else {
       // Verify files exist with expected content.
       const profile = await readFile(full.created[0], "utf8");
@@ -713,7 +735,7 @@ async function verifyVortex(log, fail) {
       if (full.externalFolders !== undefined) {
         fail(`/vortex init (full args) should have externalFolders=undefined in isolated fake-home, got: ${JSON.stringify(full.externalFolders)}`);
       } else {
-        log(`/vortex init (full args) OK (3 files: profile+worklog+settings hooks — no hub seeding, no external folders in isolated env)`);
+        log(`/vortex init (full args) OK (5 files: profile+worklog+settings hooks+recall/agenda commands — no hub seeding, no external folders in isolated env)`);
       }
     }
 
