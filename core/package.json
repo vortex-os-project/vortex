@@ -4,7 +4,7 @@
   "private": true,
   "description": "Shared types, utilities, and conventions used by all VortEX modules. Internal — not published; bundled into @vortex-os/base and inlined where add-ons need it.",
   "license": "MIT",
-  "author": "dydan77 <1425544+dydan77@users.noreply.github.com>",
+  "author": "vortex-os-project",
   "homepage": "https://github.com/vortex-os-project/vortex#readme",
   "repository": {
     "type": "git",

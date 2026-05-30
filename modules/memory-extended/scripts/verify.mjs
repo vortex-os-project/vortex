@@ -814,7 +814,7 @@ try {
   await write("feedback_tone", "feedback", ["priming", "tone"], "답변 말투 표준 문어체 사용 자의적 카피 회피 priming 차단");
   await write("feedback_concise", "feedback", ["concise"], "답변 분량 축약 결론 먼저 부연 최소화");
   await write("project_vortex", "project", ["vortex"], "VortEX multi-agent personal work OS sqlite vector recall semantic search");
-  await write("reference_tools", "reference", ["tools"], "grafana zabbix youtube analyzer token location windterm");
+  await write("reference_tools", "reference", ["tools"], "calendar scheduler reminder timezone agenda meeting planner");
 
   const dbPath = join(vecTmp, "_indexes", "memory.sqlite");
   vSql = new MemorySqliteStore(dbPath);
@@ -1001,14 +1001,14 @@ try {
       { text: "vector recall sqlite embeddings", at: null },
       { text: "vector recall similarity cosine", at: null },
       { text: "vector recall hybrid search", at: null },
-      { text: "grafana zabbix token dashboard", at: null },
-      { text: "grafana zabbix monitoring api", at: null },
-      { text: "grafana zabbix windterm alert", at: null },
+      { text: "calendar scheduler reminder agenda", at: null },
+      { text: "calendar scheduler timezone planner", at: null },
+      { text: "calendar scheduler meeting alert", at: null },
     ];
     const segs = await segmentByEmbedding(units, fakeEmbed, { threshold: 0.5, minUnits: 2 });
     assert.ok(segs.length >= 2, `expected >=2 segments, got ${segs.length}`);
     assert.ok(segs[0].text.includes("vector"));
-    assert.ok(segs[segs.length - 1].text.includes("grafana"));
+    assert.ok(segs[segs.length - 1].text.includes("calendar"));
   });
 
   await checkAsync("segmentByEmbedding maxUnits forces a cut", async () => {
@@ -1032,10 +1032,10 @@ try {
         mk("t1", "assistant_message", "vector recall sqlite answer with embeddings"),
         mk("t2", "user_message", "vector recall similarity cosine more"),
         mk("t2", "assistant_message", "vector recall cosine reranker"),
-        mk("t3", "user_message", "grafana zabbix token location windterm"),
-        mk("t3", "assistant_message", "grafana zabbix dashboard api monitoring"),
-        mk("t4", "user_message", "grafana zabbix alert youtube analyzer"),
-        mk("t4", "assistant_message", "grafana zabbix service health"),
+        mk("t3", "user_message", "calendar scheduler reminder timezone agenda"),
+        mk("t3", "assistant_message", "calendar scheduler planner meeting agenda"),
+        mk("t4", "user_message", "calendar scheduler reminder timezone alert"),
+        mk("t4", "assistant_message", "calendar scheduler meeting planner"),
       ],
     },
     null,
@@ -1127,7 +1127,7 @@ try {
       segment: { threshold: 0.5, minUnits: 2 },
     });
     assert.equal(r.sessions, 1);
-    // vector-vocab turns merge, grafana-vocab turns merge → fewer chunks than the 4 turns.
+    // vector-vocab turns merge, calendar-vocab turns merge → fewer chunks than the 4 turns.
     assert.ok(r.chunks >= 2 && r.chunks < 4, `expected 2–3 segment chunks, got ${r.chunks}`);
     assert.equal(sVec.count("session-archive"), r.chunks);
   });
@@ -1302,7 +1302,7 @@ try {
   await w("feedback_tone", "feedback", ["tone"], "tone feedback body");
   await w("feedback_concise", "feedback", ["concise"], "concise feedback body");
   await w("project_vortex", "project", ["vortex"], "VortEX recall semantic search body");
-  await w("reference_tools", "reference", ["tools"], "grafana zabbix body");
+  await w("reference_tools", "reference", ["tools"], "calendar scheduler body");
   readDbPath = join(readTmp, "_indexes", "memory.sqlite");
   const seed = new MemorySqliteStore(readDbPath);
   try {
