@@ -19,6 +19,7 @@ Read only what the current task needs. Do not preload everything.
 | When you need to... | Read |
 |---|---|
 | **First session in a fresh instance** | If `data/_memory/user_profile.md` is missing, this is a fresh-cloned instance. Recommend the user run `/vortex init` first — it creates a user profile memory and today's first worklog. Hubs are **not** seeded; they grow organically once 3+ categories accumulate on the same topic (per `data/README.md` definition of `_HUB-<topic>.md`). `init` also scans `$HOME` for common note-folder locations and surfaces a `/vortex import` hint if any are found. See `plugins/session-rituals/README.md` for the call shape. |
+| **The user references earlier work** ("didn't we do this before?", "how did we handle X?", or a topic echoing a past one) | Run `/recall <the reference>` and weave a confident hit into your reply — see "Ambient recall" below |
 | Find your way around the repo | This file, "Layout" section below |
 | Know which agent reads what | This file, "Agent Routing" section below |
 | See current phase and what's next | `docs/roadmap.md` |
@@ -60,6 +61,12 @@ vortex/
 | Cursor | `.cursorrules` → `AGENT.md` | `.agent/` | `.cursor/` |
 
 Per-agent files contain only agent-specific supplements. System-wide rules belong in this file or `docs/`.
+
+## Ambient recall (default behavior)
+
+When the user references earlier work — "didn't we do this before?", "how did we handle X?", or starts something that echoes a past topic — and `/recall` is available (the `memory-extended` add-on is enabled and its index is built), **run `/recall <the thing they're referencing>` and, if a confident hit comes back, weave it into your reply in one sentence** ("you did — *<name>*, on *<date>*; reuse it?"). One nudge, not a list. If the user waves it off, drop it and don't re-surface that memory again this session. *Don't be naggy.*
+
+This is the **default, guidance-driven** surface — zero per-turn cost, because you call recall only when the conversation warrants it (you are the gate). The gate logic (score threshold, session dedup, decline backpressure) is encoded in `proactive-curator`'s `AmbientRecaller` for hosts that opt into a fully automatic surface — a `UserPromptSubmit` hook backed by a warm-embedder daemon. Full rationale + the opt-in path: `docs/proactive-curator-design.md` → "Ambient recall (memory-extended connection)".
 
 ## Current Phase
 
