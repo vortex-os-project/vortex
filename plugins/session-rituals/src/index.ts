@@ -1,5 +1,7 @@
 export { createRitualRegistry } from "./registry.js";
 export type { RitualRegistryOptions } from "./registry.js";
+export { runVortexCli, buildRegistry, resolveRepoRoot } from "./cli-dispatch.js";
+export type { CliIo } from "./cli-dispatch.js";
 export { curateCommand } from "./commands/curate.js";
 export type {
   CurateAnyProposal,

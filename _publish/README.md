@@ -18,7 +18,40 @@ Base entry point for **VortEX** — a Multi-Agent Personal AI Work OS framework.
 npm install @vortex-os/base
 ```
 
-## Usage
+## Quick start — one install, then `init`
+
+`@vortex-os/base` ships a `vortex` CLI, so a working instance is three steps:
+
+```bash
+npm install @vortex-os/base     # install the framework into a new folder
+npx vortex init                 # scaffold the instance (asks for name / role / task)
+# then open your agent (e.g. `claude`) in that folder
+```
+
+`npx vortex init` is non-destructive and creates, in the current folder:
+
+- the five per-agent router files — `AGENT.md`, `CLAUDE.md`, `CODEX.md`, `GEMINI.md`, `.cursorrules` — so any agent host finds VortEX's behavior contract (these are generic templates you personalize over time);
+- the `data/` skeleton (`_memory/`, `worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`), your user-profile memory, and today's first worklog;
+- `.claude/settings.json` with the session hooks wired as `npx vortex session-start` / `npx vortex session-end`, plus the agent-mediated slash-commands in `.claude/commands/`;
+- `.agent/vortex.json` (auto-record config) and a minimal `package.json` with `"type":"module"` if none exists.
+
+Pass the answers inline to skip the prompts:
+
+```bash
+npx vortex init --name "Alex" --role "engineer" --task "set up my work notes"
+```
+
+Other CLI entry points (all run base-only — `/recall` lights up only when the optional add-on is installed):
+
+```bash
+npx vortex --list           # list available commands
+npx vortex status           # instance state report
+npx vortex session-start    # start-of-session boot report (git pull + counts + catch-up)
+npx vortex session-end      # worklog safety net
+npx vortex doctor           # health diagnosis
+```
+
+## Library usage
 
 ```ts
 import {

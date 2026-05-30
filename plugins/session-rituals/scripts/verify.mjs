@@ -442,8 +442,8 @@ try {
   if (r1.added.length !== 2 || r1.alreadyWired) {
     fail(`ensureVortexHooks fresh — expected 2 added, got ${JSON.stringify(r1.added)}`);
   } else if (
-    !r1.settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command?.includes("session-start-hook") ||
-    !r1.settings.hooks.SessionEnd?.[0]?.hooks?.[0]?.command?.includes("session-end-hook")
+    r1.settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command !== SESSION_START_COMMAND ||
+    r1.settings.hooks.SessionEnd?.[0]?.hooks?.[0]?.command !== SESSION_END_COMMAND
   ) {
     fail(`ensureVortexHooks fresh — hook commands not wired correctly`);
   } else {
@@ -471,7 +471,7 @@ try {
     fail(`ensureVortexHooks preserve — existing SessionStart hook lost`);
   } else if (!ss.some((g) => g.hooks.some((h) => h.command === SESSION_START_COMMAND))) {
     fail(`ensureVortexHooks preserve — VortEX SessionStart not appended`);
-  } else if (JSON.stringify(existing.hooks.SessionStart).includes("session-start-hook")) {
+  } else if (JSON.stringify(existing.hooks.SessionStart).includes(SESSION_START_COMMAND)) {
     fail(`ensureVortexHooks preserve — input object was mutated`);
   } else {
     log(`ensureVortexHooks preserve OK (other hook + model kept, ours appended, input intact)`);
@@ -728,7 +728,7 @@ async function verifyVortex(log, fail) {
       } else {
         const settings = JSON.parse(await readFile(settingsFile, "utf8"));
         const ssCmd = settings.hooks?.SessionStart?.[0]?.hooks?.[0]?.command ?? "";
-        if (!ssCmd.includes("session-start-hook")) {
+        if (ssCmd !== SESSION_START_COMMAND) {
           fail(`/vortex init — settings.json missing SessionStart hook, got: ${ssCmd}`);
         }
       }

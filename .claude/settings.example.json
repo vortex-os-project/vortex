@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node plugins/session-rituals/scripts/session-start-hook.mjs"
+            "command": "npx vortex session-start"
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node plugins/session-rituals/scripts/session-end-hook.mjs"
+            "command": "npx vortex session-end"
           }
         ]
       }

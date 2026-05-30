@@ -1,0 +1,10 @@
+{
+  "autoRecord": {
+    "sessionStart": true,
+    "worklog": true,
+    "decision": true,
+    "ambientRecall": true,
+    "archive": true
+  },
+  "environments": []
+}

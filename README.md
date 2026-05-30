@@ -69,6 +69,7 @@ Pick whichever shape matches your environment. All five shapes let you start wit
 
 | # | 양식 / Shape | git 사용 | data/ 위치 | framework update 양식 | 적합한 상황 |
 |---|---|---|---|---|---|
+| **0** | npm single-install (가장 간단 / simplest) | 선택 / optional | install 폴더 내 `data/` | `npm update @vortex-os/base` | clone·빌드 없이 한 번에 시작하고 싶을 때 / start with no clone, no build |
 | **A** | GitHub instance (권장 / recommended) | ✅ | instance repo 내 `data/` | `git fetch upstream && git cherry-pick` | 본인 데이터를 본인 GitHub에 두고 framework 변경도 추적하고 싶을 때 |
 | **B** | 로컬 clone (GitHub 미사용) | ✅ | clone 폴더 내 `data/` | `git pull origin main` | GitHub에 본인 데이터를 push하기 싫거나 단독 PC 운용 |
 | **C** | ZIP 다운로드 | ❌ | 압축 푼 폴더 내 `data/` | 수동 재다운로드 | git을 안 쓰거나 한 번만 받아 시도해 보고 싶을 때 |
@@ -78,6 +79,38 @@ Pick whichever shape matches your environment. All five shapes let you start wit
 > 양식 **E**는 instance 화하지 않습니다. plugin install은 framework code만 가져오고, `data/`는 본인이 원하는 위치(예: `~/Documents/my-vortex-data/`)에 직접 둡니다. 본 폴더가 사실상의 lightweight instance 역할을 합니다.
 >
 > Shape **E** is *not* a full instance. Plugin install only fetches the framework code; you place `data/` wherever you like (e.g. `~/Documents/my-vortex-data/`). That folder is effectively a lightweight instance.
+
+### 0. npm single-install (가장 간단 / simplest)
+
+clone도 빌드도 없이 한 번에 시작합니다. `@vortex-os/base`가 `vortex` CLI를 함께 ship하므로, 설치 → `init` → 에이전트 실행 세 단계로 동작하는 instance가 만들어집니다.
+No clone, no build. `@vortex-os/base` ships a `vortex` CLI, so a working instance is just install → `init` → open your agent.
+
+```bash
+# 1) 새 폴더에 framework 설치 / install the framework into a new folder
+mkdir my-vortex && cd my-vortex
+npm install @vortex-os/base
+
+# 2) instance 초기화 (name / role / task를 물어봅니다)
+#    initialize the instance (asks for name / role / task)
+npx vortex init
+#  또는 한 줄로 / or inline:
+#    npx vortex init --name "Alex" --role "engineer" --task "set up my work notes"
+
+# 3) 같은 폴더에서 에이전트 실행 / open your agent in that folder
+#    e.g. `claude`
+```
+
+`npx vortex init`은 비파괴적(이미 있는 파일은 건너뜀)이며 현재 폴더에 다음을 생성합니다 / `init` is non-destructive (skips existing files) and creates, in the current folder:
+
+- 5개 에이전트 라우터 / the five per-agent routers — `AGENT.md`, `CLAUDE.md`, `CODEX.md`, `GEMINI.md`, `.cursorrules`;
+- `data/` 골격 + user-profile memory + 오늘의 첫 worklog / the `data/` skeleton + user-profile memory + today's first worklog;
+- `.claude/settings.json` (session hooks가 `npx vortex session-start` / `npx vortex session-end`로 배선됨) + `.claude/commands/`의 slash-commands;
+- `.agent/vortex.json` + `"type":"module"`이 들어간 최소 `package.json` (없을 때만).
+
+`/recall`은 선택 add-on(`@vortex-os/memory-extended`)을 함께 설치할 때만 켜집니다. base만으로도 나머지 모든 명령은 동작합니다.
+`/recall` lights up only when the optional `@vortex-os/memory-extended` add-on is installed alongside base; every other command works base-only.
+
+CLI 진입점 / CLI entry points: `npx vortex --list`, `npx vortex status`, `npx vortex session-start`, `npx vortex doctor`.
 
 ### A. GitHub instance (권장)
 

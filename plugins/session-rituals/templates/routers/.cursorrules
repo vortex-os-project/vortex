@@ -1,0 +1,14 @@
+VortEX Instance — Multi-Agent Personal AI Work OS
+
+When working in this repository, you (Cursor) MUST read AGENT.md first. AGENT.md is the
+single source of truth for how this instance behaves, its data/ layout, conventions, and
+the commands available.
+
+Cursor-specific config lives in .cursor/. Shared agent config lives in .agent/.
+
+Per-agent files (CLAUDE.md, CODEX.md, GEMINI.md, .cursorrules) are routers; system-wide
+rules belong in AGENT.md, never duplicated per agent.
+
+This instance was created from the @vortex-os/base framework. The framework code lives in
+node_modules/@vortex-os/; you do not edit it. You work in data/ and use the vortex CLI and
+its slash-commands (run `npx vortex --list` to see them).

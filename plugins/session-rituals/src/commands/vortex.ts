@@ -300,26 +300,145 @@ interface InitArgs {
 }
 
 /**
+ * Resolve the directory that ships the `init` assets (`templates/`). This file
+ * is bundled two different ways:
+ *   - in the `@vortex-os/session-rituals` package, the emitted file is
+ *     `<pkg>/dist/commands/vortex.js`, so `templates/` is at `../../templates`;
+ *   - in the `@vortex-os/base` aggregate, every workspace is inlined into a
+ *     single `<base>/dist/index.js`, so `templates/` is at `../templates`
+ *     (base ships `_publish/templates/`).
+ * Probe both so a single code path works from either bundle.
+ */
+function resolveTemplatesDir(): string | null {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    join(here, "..", "..", "templates"), // session-rituals: dist/commands -> templates
+    join(here, "..", "templates"), // base aggregate: dist -> templates
+    join(here, "templates"), // defensive: alongside the bundle
+  ];
+  for (const c of candidates) {
+    if (existsSync(join(c, "commands")) || existsSync(join(c, "routers"))) return c;
+  }
+  return null;
+}
+
+/**
  * Copy the agent-mediated slash-command prompts (templates/commands/*.md) into
  * the instance's `.claude/commands/` so the host (Claude Code) exposes /recall,
  * /agenda, … — each is a prompt that runs the `vortex` CLI and lets the agent
  * present/judge the result. Non-destructive: a command file the user already
  * customized is left untouched. Returns the paths written.
  */
-async function installCommandTemplates(repoRoot: string): Promise<string[]> {
-  const here = dirname(fileURLToPath(import.meta.url)); // <pkg>/dist/commands
-  const templatesDir = join(here, "..", "..", "templates", "commands");
-  if (!existsSync(templatesDir)) return [];
+async function installCommandTemplates(repoRoot: string, templatesDir: string | null): Promise<string[]> {
+  if (!templatesDir) return [];
+  const commandsDir = join(templatesDir, "commands");
+  if (!existsSync(commandsDir)) return [];
   const destDir = join(repoRoot, ".claude", "commands");
   await mkdir(destDir, { recursive: true });
   const written: string[] = [];
-  for (const name of await readdir(templatesDir)) {
+  for (const name of await readdir(commandsDir)) {
     if (!name.endsWith(".md")) continue;
     const dest = join(destDir, name);
     if (existsSync(dest)) continue;
-    await copyFile(join(templatesDir, name), dest);
+    await copyFile(join(commandsDir, name), dest);
     written.push(dest);
   }
+  return written;
+}
+
+/** The five per-agent router files seeded into the instance root. */
+const ROUTER_FILES = [
+  "AGENT.md",
+  "CLAUDE.md",
+  "CODEX.md",
+  "GEMINI.md",
+  ".cursorrules",
+] as const;
+
+/**
+ * Seed the five NEUTRAL per-agent router files (`AGENT.md`, `CLAUDE.md`,
+ * `CODEX.md`, `GEMINI.md`, `.cursorrules`) into the instance root so any agent
+ * host that reads its entry file finds VortEX's behavior contract. These are
+ * generic templates — the user personalizes them over time. Non-destructive:
+ * a router the user already has is left untouched.
+ */
+async function installRouterTemplates(repoRoot: string, templatesDir: string | null): Promise<string[]> {
+  if (!templatesDir) return [];
+  const routersDir = join(templatesDir, "routers");
+  if (!existsSync(routersDir)) return [];
+  const written: string[] = [];
+  for (const name of ROUTER_FILES) {
+    const src = join(routersDir, name);
+    if (!existsSync(src)) continue;
+    const dest = join(repoRoot, name);
+    if (existsSync(dest)) continue;
+    await copyFile(src, dest);
+    written.push(dest);
+  }
+  return written;
+}
+
+/**
+ * Seed `.agent/vortex.json` (instance auto-record config) from the shipped
+ * template, and drop a minimal instance `package.json` with `"type":"module"`
+ * if none exists (the bundle is ESM, so the instance must be a module package
+ * for `npx vortex` and the hooks to import it). Both non-destructive.
+ */
+async function seedInstanceConfig(repoRoot: string, templatesDir: string | null): Promise<string[]> {
+  const written: string[] = [];
+
+  // .agent/vortex.json
+  const agentDir = join(repoRoot, ".agent");
+  const vortexJson = join(agentDir, "vortex.json");
+  if (!existsSync(vortexJson)) {
+    await mkdir(agentDir, { recursive: true });
+    const tmpl = templatesDir ? join(templatesDir, "config", "vortex.json") : null;
+    if (tmpl && existsSync(tmpl)) {
+      await copyFile(tmpl, vortexJson);
+    } else {
+      await writeFile(
+        vortexJson,
+        JSON.stringify(
+          {
+            autoRecord: {
+              sessionStart: true,
+              worklog: true,
+              decision: true,
+              ambientRecall: true,
+              archive: true,
+            },
+            environments: [],
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf8",
+      );
+    }
+    written.push(vortexJson);
+  }
+
+  // minimal instance package.json with type:module (only if none exists)
+  const pkgPath = join(repoRoot, "package.json");
+  if (!existsSync(pkgPath)) {
+    await writeFile(
+      pkgPath,
+      JSON.stringify(
+        {
+          name: "vortex-instance",
+          version: "0.0.0",
+          private: true,
+          type: "module",
+          description: "A VortEX instance (created by `vortex init`).",
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    written.push(pkgPath);
+  }
+
   return written;
 }
 
@@ -328,7 +447,8 @@ async function runInit(
   tokens: readonly string[],
 ): Promise<VortexInitResult> {
   const args = parseInitArgs(tokens);
-  const { dataDir } = input.context;
+  const { dataDir, repoRoot } = input.context;
+  const templatesDir = resolveTemplatesDir();
 
   const requiredDirs = ["_memory", "worklog", "decision-log", "hubs", "inbox", "runbooks"];
   for (const d of requiredDirs) {
@@ -336,15 +456,34 @@ async function runInit(
     if (!existsSync(p)) await mkdir(p, { recursive: true });
   }
 
+  // Scaffold the instance shell (independent of the profile): the five neutral
+  // per-agent routers, `.agent/vortex.json`, and a minimal ESM `package.json`.
+  // All non-destructive — skipped if already present — so they are seeded even
+  // when re-running on a partially-set-up clone.
+  const scaffolded: string[] = [];
+  try {
+    scaffolded.push(...(await installRouterTemplates(repoRoot, templatesDir)));
+  } catch {
+    // a router copy failing should never block init — fall through
+  }
+  try {
+    scaffolded.push(...(await seedInstanceConfig(repoRoot, templatesDir)));
+  } catch {
+    // config/package scaffolding is best-effort
+  }
+
   const profilePath = join(dataDir, "_memory", "user_profile.md");
   if (existsSync(profilePath) && !args.force) {
     return {
       subcommand: "init",
       status: "already-initialized",
-      created: [],
+      created: scaffolded,
       nextActions: [
         `VortEX instance is already initialized (${profilePath} exists).`,
-        "To re-run, pass `--force` (existing user_profile / first worklog / first hub will be overwritten).",
+        scaffolded.length > 0
+          ? `Seeded ${scaffolded.length} missing scaffolding file(s): ${scaffolded.map((p) => p.replace(repoRoot, ".")).join(", ")}.`
+          : "All scaffolding (routers, .agent/vortex.json, package.json) already present.",
+        "To re-run, pass `--force` (existing user_profile / first worklog will be overwritten).",
         "To check current state, try `/session-start`.",
       ],
     };
@@ -388,7 +527,14 @@ async function runInit(
   }
 
   const today = todayIso();
-  const created: string[] = [];
+  // Start from the scaffolding seeded above (routers, .agent/vortex.json,
+  // package.json) so the result reflects the full set of files init created.
+  const created: string[] = [...scaffolded];
+  const scaffoldNotes: string[] = [];
+  if (scaffolded.length > 0) {
+    const names = scaffolded.map((p) => p.replace(repoRoot, ".").replace(/\\/g, "/"));
+    scaffoldNotes.push(`Seeded instance scaffolding: ${names.join(", ")}.`);
+  }
 
   await writeFile(
     profilePath,
@@ -438,7 +584,7 @@ async function runInit(
   // /agenda, … — prompts that run the `vortex` CLI and let the agent present
   // the result. Non-destructive (keeps any command the user has customized).
   try {
-    const cmds = await installCommandTemplates(input.context.repoRoot);
+    const cmds = await installCommandTemplates(input.context.repoRoot, templatesDir);
     created.push(...cmds);
     if (cmds.length > 0) {
       hookNotes.push(
@@ -453,6 +599,7 @@ async function runInit(
 
   const baseNext = [
     `Done. Created ${created.length} files.`,
+    ...scaffoldNotes,
     ...hookNotes,
     "Next 3 things you can try right now:",
     "  /log <one-line update>       — append a section to today's worklog",

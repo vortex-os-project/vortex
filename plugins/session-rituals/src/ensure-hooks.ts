@@ -10,10 +10,13 @@
  * and the "writes only what's missing" guarantee verifiable.
  */
 
-export const SESSION_START_COMMAND =
-  "node plugins/session-rituals/scripts/session-start-hook.mjs";
-export const SESSION_END_COMMAND =
-  "node plugins/session-rituals/scripts/session-end-hook.mjs";
+// Hook commands invoke the published CLI via `npx`, NOT checkout-relative
+// `node plugins/...` paths. An npm-installed instance (`npm i @vortex-os/base`)
+// has no monorepo checkout — but it does have the `vortex` bin on its path, so
+// `npx vortex session-{start,end}` resolves from `node_modules/.bin`. These map
+// to the `session-start` / `session-end` subcommands of the canonical CLI.
+export const SESSION_START_COMMAND = "npx vortex session-start";
+export const SESSION_END_COMMAND = "npx vortex session-end";
 
 interface HookCommand {
   readonly type: "command";
