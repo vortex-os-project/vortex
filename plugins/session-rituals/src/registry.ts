@@ -6,6 +6,7 @@ import { reindexCommand } from "./commands/reindex.js";
 import { sessionStartCommand } from "./commands/session-start.js";
 import { logCommand } from "./commands/log.js";
 import { vortexCommand } from "./commands/vortex.js";
+import { agendaCommand } from "./commands/agenda.js";
 
 /**
  * Options accepted by {@link createRitualRegistry}. All fields are optional;
@@ -42,6 +43,7 @@ export function createRitualRegistry(
   registry.register(decisionCommand);
   registry.register(logCommand);
   registry.register(vortexCommand);
+  registry.register(agendaCommand);
   if (options?.curate) {
     registry.register(curateCommand(options.curate));
   }

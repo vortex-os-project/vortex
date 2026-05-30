@@ -38,6 +38,18 @@ export { decisionCommand } from "./commands/decision.js";
 export type { NewDecisionResult } from "./commands/decision.js";
 export { logCommand } from "./commands/log.js";
 export type { WorklogAppendResult } from "./commands/log.js";
+export { agendaCommand } from "./commands/agenda.js";
+export {
+  collectAgenda,
+  renderAgenda,
+  extractOpenTasks,
+} from "./agenda.js";
+export type {
+  AgendaReport,
+  OpenTask,
+  OpenDecision,
+  CollectAgendaOptions,
+} from "./agenda.js";
 export { vortexCommand } from "./commands/vortex.js";
 export type {
   VortexResult,

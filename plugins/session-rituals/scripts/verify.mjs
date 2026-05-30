@@ -26,6 +26,9 @@ import {
   serializeSettings,
   SESSION_START_COMMAND,
   SESSION_END_COMMAND,
+  collectAgenda,
+  renderAgenda,
+  extractOpenTasks,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -91,11 +94,11 @@ try {
   const context = makeContext(tmp);
 
   // Assert all 5 commands are registered.
-  const expected = ["session-start", "reindex", "decision", "log", "vortex"];
+  const expected = ["session-start", "reindex", "decision", "log", "vortex", "agenda"];
   for (const name of expected) {
     if (!registry.has(name)) fail(`command "${name}" not registered`);
   }
-  log(`registry size: ${registry.list().length} (expected 5)`);
+  log(`registry size: ${registry.list().length} (expected 6)`);
 
   // /session-start
   const startReport = await runSlash("/session-start", { registry, context });
@@ -412,6 +415,110 @@ try {
       else if (JSON.stringify(parseSettings(text)) !== JSON.stringify(r1.settings))
         fail(`ensure-hooks round-trip — parse(serialize(x)) !== x`);
       else log(`ensure-hooks parse/serialize OK (empty→{}, malformed→throw, round-trip stable)`);
+    }
+  }
+}
+
+// ─── agenda ("what should I do today?" — adapts to every data state) ──
+{
+  // extractOpenTasks: unchecked only, any indent/bullet; checked ignored
+  const tasks = extractOpenTasks(
+    "# Day\n- [ ] first task\n  * [ ] indented task\n- [x] done task\n- not a task\n* [ ]   spaced  \n",
+  );
+  if (tasks.length !== 3) {
+    fail(`extractOpenTasks — expected 3 open, got ${tasks.length}: ${JSON.stringify(tasks)}`);
+  } else if (tasks[0] !== "first task" || tasks[2] !== "spaced") {
+    fail(`extractOpenTasks — wrong labels: ${JSON.stringify(tasks)}`);
+  } else {
+    log(`extractOpenTasks OK (3 open, checked/non-task ignored)`);
+  }
+
+  // (1) brand-new instance: no data dir at all → empty but well-formed report
+  {
+    const aTmp = await mkdtemp(join(tmpdir(), "vortex-agenda-empty-"));
+    try {
+      const ctx = makeContext(aTmp); // dataDir doesn't exist yet
+      const rep = await collectAgenda(ctx);
+      if (!rep.isEmpty || rep.lastWorklog !== null || rep.openTasks.length !== 0) {
+        fail(`agenda empty — expected isEmpty with nothing, got ${JSON.stringify(rep)}`);
+      } else {
+        const md = renderAgenda(rep);
+        if (!md.includes("fresh instance") || !md.includes("/vortex init")) {
+          fail(`agenda empty render — missing getting-started nudge`);
+        } else {
+          log(`agenda empty OK (new instance → getting-started nudge)`);
+        }
+      }
+    } finally {
+      await rm(aTmp, { recursive: true, force: true });
+    }
+  }
+
+  // (2) rich: worklog with open tasks + an active and an archived decision
+  {
+    const aTmp = await mkdtemp(join(tmpdir(), "vortex-agenda-rich-"));
+    try {
+      const dd = join(aTmp, "data");
+      await mkdir(join(dd, "worklog", "2026", "05"), { recursive: true });
+      await writeFile(
+        join(dd, "worklog", "2026", "05", "2026-05-30-foo.md"),
+        "---\ntype: worklog\ncreated: 2026-05-30\n---\n\n# Working on agenda\n\n- [ ] wire P2 surface\n- [x] done already\n- [ ] write verify\n",
+        "utf8",
+      );
+      await mkdir(join(dd, "decision-log"), { recursive: true });
+      await writeFile(
+        join(dd, "decision-log", "2026-05-29-pick-approach.md"),
+        "---\ntype: decision-log\nstatus: active\n---\n\n# Pick the synthesis approach\n",
+        "utf8",
+      );
+      await writeFile(
+        join(dd, "decision-log", "2026-05-20-old.md"),
+        "---\ntype: decision-log\nstatus: archived\n---\n\n# Old archived decision\n",
+        "utf8",
+      );
+      const ctx = makeContext(aTmp);
+      const rep = await collectAgenda(ctx);
+      if (rep.isEmpty) fail(`agenda rich — should not be empty`);
+      else if (rep.openTasks.length !== 2) fail(`agenda rich — expected 2 open tasks, got ${rep.openTasks.length}`);
+      else if (rep.openDecisions.length !== 1) fail(`agenda rich — expected 1 active decision (archived excluded), got ${rep.openDecisions.length}`);
+      else if (!rep.lastWorklog || rep.lastWorklog.title !== "Working on agenda") fail(`agenda rich — wrong last worklog: ${JSON.stringify(rep.lastWorklog)}`);
+      else {
+        const md = renderAgenda(rep);
+        if (!md.includes("open tasks (2)") || !md.includes("wire P2 surface")) fail(`agenda rich render — missing open tasks`);
+        else if (!md.includes("open decisions (1)") || !md.includes("Pick the synthesis approach")) fail(`agenda rich render — missing open decision`);
+        else if (md.includes("Old archived decision")) fail(`agenda rich render — archived decision should be excluded`);
+        else log(`agenda rich OK (2 tasks + 1 active decision, archived excluded, last activity)`);
+      }
+    } finally {
+      await rm(aTmp, { recursive: true, force: true });
+    }
+  }
+
+  // (3) quiet: records exist but nothing open → "you're clear"
+  {
+    const aTmp = await mkdtemp(join(tmpdir(), "vortex-agenda-quiet-"));
+    try {
+      const dd = join(aTmp, "data");
+      await mkdir(join(dd, "worklog", "2026", "05"), { recursive: true });
+      await writeFile(
+        join(dd, "worklog", "2026", "05", "2026-05-30-bar.md"),
+        "---\ntype: worklog\ncreated: 2026-05-30\n---\n\n# Closed out everything\n\nAll done, no checkboxes.\n",
+        "utf8",
+      );
+      const ctx = makeContext(aTmp);
+      const rep = await collectAgenda(ctx);
+      const md = renderAgenda(rep);
+      if (rep.openTasks.length !== 0 || rep.openDecisions.length !== 0) {
+        fail(`agenda quiet — expected nothing open, got tasks=${rep.openTasks.length} decisions=${rep.openDecisions.length}`);
+      } else if (!md.includes("you're clear")) {
+        fail(`agenda quiet render — missing "you're clear"`);
+      } else if (!md.includes("Closed out everything")) {
+        fail(`agenda quiet render — missing last activity`);
+      } else {
+        log(`agenda quiet OK (records but nothing open → you're clear + last activity)`);
+      }
+    } finally {
+      await rm(aTmp, { recursive: true, force: true });
     }
   }
 }
