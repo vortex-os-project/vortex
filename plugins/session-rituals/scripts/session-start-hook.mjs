@@ -22,6 +22,7 @@ import { makeContext, loadVortexConfig, resolveEnvironment } from "@vortex-os/co
 import {
   collectSessionStartReport,
   renderSessionStartReport,
+  detectWorklogGaps,
 } from "@vortex-os/session-rituals";
 
 const repoRoot = process.cwd();
@@ -63,4 +64,20 @@ try {
 }
 
 const report = await collectSessionStartReport(ctx, { environment });
-process.stdout.write(renderSessionStartReport(report, { git }));
+
+// Backfill detection: days with commits but no worklog (git-based; no LLM).
+// The agent backfills the flagged days (AGENT.md "Default behaviors").
+let missingWorklogDays = [];
+try {
+  const out = execFileSync(
+    "git",
+    ["log", "--since=7 days ago", "--pretty=%cd", "--date=short"],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  const commitDays = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  missingWorklogDays = detectWorklogGaps(commitDays, report.recentWorklogDates);
+} catch {
+  // no git / no history — skip gap detection
+}
+
+process.stdout.write(renderSessionStartReport(report, { git, missingWorklogDays }));

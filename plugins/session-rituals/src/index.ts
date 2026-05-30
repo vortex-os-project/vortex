@@ -15,6 +15,7 @@ export type { SessionStartReport } from "./commands/session-start.js";
 export {
   collectSessionStartReport,
   renderSessionStartReport,
+  detectWorklogGaps,
 } from "./session-start-report.js";
 export type {
   GitPullResult,

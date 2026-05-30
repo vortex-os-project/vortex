@@ -19,6 +19,7 @@ import {
   createRitualRegistry,
   collectSessionStartReport,
   renderSessionStartReport,
+  detectWorklogGaps,
   ensureWorklogEntry,
 } from "@vortex-os/session-rituals";
 
@@ -214,12 +215,25 @@ try {
       else if (!md.includes("Today's worklog")) fail(`session-start render — missing recent worklog`);
       else log(`session-start report render OK (header + env + conflict marker + recent worklog)`);
 
-      // Empty instance — no data dir → all missing, no worklog, no env.
-      const r2 = await collectSessionStartReport(makeContext(join(ssTmp, "empty-instance")));
-      if (r2.missing.length !== 3 || r2.recentWorklog !== null || r2.environment !== null) {
-        fail(`session-start report empty — expected 3 missing + null worklog/env, got missing=${r2.missing.length} wl=${JSON.stringify(r2.recentWorklog)} env=${r2.environment}`);
+      // recentWorklogDates includes today's seeded worklog; detectWorklogGaps is a pure diff.
+      if (!r.recentWorklogDates.includes(t)) {
+        fail(`recentWorklogDates — expected today ${t} present, got ${JSON.stringify(r.recentWorklogDates)}`);
       } else {
-        log(`session-start report empty-instance OK (3 missing dirs, no worklog, no env)`);
+        log(`recentWorklogDates OK (today present)`);
+      }
+      const gaps = detectWorklogGaps(["2020-01-02", "2020-01-01", t, "2020-01-01"], r.recentWorklogDates);
+      if (gaps.length !== 2 || gaps[0] !== "2020-01-01" || gaps[1] !== "2020-01-02") {
+        fail(`detectWorklogGaps — expected [2020-01-01, 2020-01-02] (today excluded, dedup, sorted), got ${JSON.stringify(gaps)}`);
+      } else {
+        log(`detectWorklogGaps OK (commit days minus present, dedup + sorted, today excluded)`);
+      }
+
+      // Empty instance — no data dir → all missing, no worklog/dates, no env.
+      const r2 = await collectSessionStartReport(makeContext(join(ssTmp, "empty-instance")));
+      if (r2.missing.length !== 3 || r2.recentWorklog !== null || r2.environment !== null || r2.recentWorklogDates.length !== 0) {
+        fail(`session-start report empty — expected 3 missing + null worklog/env + no dates, got missing=${r2.missing.length} wl=${JSON.stringify(r2.recentWorklog)} env=${r2.environment} dates=${r2.recentWorklogDates.length}`);
+      } else {
+        log(`session-start report empty-instance OK (3 missing dirs, no worklog, no dates, no env)`);
       }
     } finally {
       await rm(ssTmp, { recursive: true, force: true });

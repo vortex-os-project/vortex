@@ -8,15 +8,15 @@ import type { ModuleContext } from "@vortex-os/core";
  * hook and rendered into the session context.
  *
  * This is the operational session ritual (auto, not proposed — see
- * `AGENT.md` "Default behaviors"). This slice is **read-only**: it counts the
- * data tree, finds the most recent worklog, and accepts an optional
- * environment label. Auto *writes* — worklog backfill / session-end flush —
- * are a later slice and live elsewhere. `git pull` is run by the hook script
- * (a side effect) and its result is passed to {@link renderSessionStartReport};
- * this collector never touches git or the network.
+ * `AGENT.md` "Default behaviors"). This collector is **read-only**: it counts
+ * the data tree, finds the most recent worklog, lists recent worklog dates
+ * (for gap detection), and accepts an optional environment label. `git` is
+ * the hook's job (pull, and commit-day lookup for gap detection); this never
+ * touches git or the network.
  */
 
 const COUNTED_DIRS = ["_memory", "worklog", "decision-log"] as const;
+const DEFAULT_GAP_WINDOW_DAYS = 30;
 
 export interface RecentWorklog {
   /** Path relative to the data directory (e.g. `worklog/2026/05/2026-05-30-foo.md`). */
@@ -40,19 +40,22 @@ export interface SessionStartHookReport {
   readonly counts: Readonly<Record<string, number>>;
   readonly missing: readonly string[];
   readonly recentWorklog: RecentWorklog | null;
+  /** Worklog dates (`YYYY-MM-DD`) present within the gap window — for backfill detection. */
+  readonly recentWorklogDates: readonly string[];
   /** Resolved environment label (e.g. home/work), or null when none is configured. */
   readonly environment: string | null;
 }
 
 /**
  * Gather the read-only facts for a start-of-session report: data-dir counts,
- * the most recent worklog, and an optional environment label. Mirrors the
- * `/session-start` command's counting so the hook and the command agree.
+ * the most recent worklog, recent worklog dates, and an optional environment
+ * label. Mirrors the `/session-start` command's counting.
  */
 export async function collectSessionStartReport(
   ctx: ModuleContext,
-  opts?: { readonly now?: Date; readonly environment?: string | null },
+  opts?: { readonly now?: Date; readonly environment?: string | null; readonly gapWindowDays?: number },
 ): Promise<SessionStartHookReport> {
+  const now = opts?.now ?? new Date();
   const counts: Record<string, number> = {};
   const missing: string[] = [];
   for (const name of COUNTED_DIRS) {
@@ -64,26 +67,44 @@ export async function collectSessionStartReport(
     }
     counts[name] = await countMarkdown(dir, name === "worklog");
   }
-  const recentWorklog = await findRecentWorklog(ctx.dataDir);
+
+  const { recent, dates } = await scanWorklog(ctx.dataDir);
+  const cutoff = isoDate(addDays(now, -(opts?.gapWindowDays ?? DEFAULT_GAP_WINDOW_DAYS)));
+  const recentWorklogDates = dates.filter((d) => d >= cutoff);
+
   return {
-    time: (opts?.now ?? new Date()).toISOString(),
+    time: now.toISOString(),
     repoRoot: ctx.repoRoot,
     dataDir: ctx.dataDir,
     counts,
     missing,
-    recentWorklog,
+    recentWorklog: recent,
+    recentWorklogDates,
     environment: opts?.environment ?? null,
   };
 }
 
 /**
+ * Days that have commits but no worklog — backfill candidates. Pure set
+ * difference (`commitDays` − `presentDates`), de-duplicated and sorted. The
+ * hook supplies `commitDays` from git; the report supplies the present dates.
+ */
+export function detectWorklogGaps(
+  commitDays: readonly string[],
+  presentDates: readonly string[],
+): string[] {
+  const present = new Set(presentDates);
+  return [...new Set(commitDays)].filter((d) => d && !present.has(d)).sort();
+}
+
+/**
  * Render a session-start report as a compact markdown block for a host hook
- * to inject as session context. Accepts the optional git-pull result the hook
- * computed; a conflict is surfaced as a warning, never silently resolved.
+ * to inject as session context. A pull conflict and any worklog gaps are
+ * surfaced as warnings (the agent acts on the gaps — see AGENT.md).
  */
 export function renderSessionStartReport(
   report: SessionStartHookReport,
-  extras?: { readonly git?: GitPullResult | null },
+  extras?: { readonly git?: GitPullResult | null; readonly missingWorklogDays?: readonly string[] },
 ): string {
   const lines: string[] = ["## VortEX — session start", ""];
   const env = report.environment ? ` · env: ${report.environment}` : "";
@@ -108,6 +129,11 @@ export function renderSessionStartReport(
       : `- last worklog: none yet`,
   );
 
+  const gaps = extras?.missingWorklogDays ?? [];
+  if (gaps.length) {
+    lines.push(`- ⚠️ work without a worklog: ${gaps.join(", ")} — backfill from that day's commits`);
+  }
+
   return lines.join("\n") + "\n";
 }
 
@@ -129,14 +155,16 @@ async function countMarkdown(dir: string, recursive: boolean): Promise<number> {
 }
 
 /**
- * Find the most recent worklog under `<dataDir>/worklog/`
- * (`YYYY/MM/YYYY-MM-DD-*.md`). The embedded date sorts lexically, so the
- * lexically-greatest matching relative path is the newest. Null when empty.
+ * One pass over `<dataDir>/worklog/` (`YYYY/MM/YYYY-MM-DD-*.md`): the most
+ * recent entry (lexically-greatest relative path) and the set of dates seen.
  */
-async function findRecentWorklog(dataDir: string): Promise<RecentWorklog | null> {
+async function scanWorklog(
+  dataDir: string,
+): Promise<{ recent: RecentWorklog | null; dates: string[] }> {
   const root = join(dataDir, "worklog");
-  if (!existsSync(root)) return null;
-  let best: string | null = null; // path relative to the worklog root
+  if (!existsSync(root)) return { recent: null, dates: [] };
+  let bestRel: string | null = null;
+  const dates = new Set<string>();
 
   async function walk(absDir: string, rel: string): Promise<void> {
     let entries;
@@ -149,16 +177,21 @@ async function findRecentWorklog(dataDir: string): Promise<RecentWorklog | null>
       const childRel = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) {
         await walk(join(absDir, e.name), childRel);
-      } else if (e.isFile() && e.name.endsWith(".md") && /^\d{4}-\d{2}-\d{2}-/.test(e.name)) {
-        if (best === null || childRel > best) best = childRel;
+      } else if (e.isFile()) {
+        const m = e.name.match(/^(\d{4}-\d{2}-\d{2})-.+\.md$/);
+        if (!m) continue;
+        dates.add(m[1]!);
+        if (bestRel === null || childRel > bestRel) bestRel = childRel;
       }
     }
   }
 
   await walk(root, "");
-  if (best === null) return null;
-  const title = await readTitle(join(root, best));
-  return { path: `worklog/${best}`, title };
+  const recent =
+    bestRel === null
+      ? null
+      : { path: `worklog/${bestRel}`, title: await readTitle(join(root, bestRel)) };
+  return { recent, dates: [...dates] };
 }
 
 async function readTitle(absPath: string): Promise<string> {
@@ -171,4 +204,17 @@ async function readTitle(absPath: string): Promise<string> {
   }
   const base = absPath.replace(/\\/g, "/").split("/").pop() ?? absPath;
   return base.replace(/\.md$/, "");
+}
+
+function addDays(d: Date, n: number): Date {
+  const out = new Date(d);
+  out.setDate(out.getDate() + n);
+  return out;
+}
+
+function isoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
