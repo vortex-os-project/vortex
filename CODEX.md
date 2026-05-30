@@ -15,4 +15,4 @@ This `CODEX.md` holds only Codex-specific supplements.
 
 ## Status
 
-**Phase 0 — Bootstrap placeholder.**
+**Current phase: Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` + session catch-up (auto-archive at session start) + agent-mediated commands. Next: Phase 12 (dev-toolkit). See `AGENT.md` → "Current Phase".

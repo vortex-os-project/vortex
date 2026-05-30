@@ -19,7 +19,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
-**Phase 10a (v2) 0.1.0 — `@vortex-os/base@0.1.0` full aggregation released.** 2026-05-27.
+**Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` (sqlite · vector · recall · sessionArchive · consolidate · mcp) + session catch-up (auto-archive at session start, lazy vectorization at first recall) + agent-mediated `vortex` CLI and `.claude/commands`. **Next: Phase 12 (development-toolkit cluster).** Earlier milestones (10a `@vortex-os/base` aggregate, etc.) are tracked in the table below.
 
 - [x] Bundled all 13 framework workspaces (`core`, `slash-commands`, `memory-system`, `data-lint`, `ai-coding-pitfalls`, `tool-rules`, `report-generator`, `worklog`, `decision-log`, `index-generator`, `runbooks`, `link-rewriter`, `session-rituals`) into a single npm-publishable package via `tsup` (ESM-only, single bundle, single `.d.ts`).
 - [x] Bundle metrics: 123.2 kB tarball / 479.2 kB unpacked / 6 files / public access / MIT.

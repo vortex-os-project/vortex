@@ -8,5 +8,5 @@ Cursor-specific config lives in .cursor/. Shared agent config lives in .agent/.
 Per-agent files (CLAUDE.md, CODEX.md, .cursorrules) are routers; system-wide rules belong
 in AGENT.md, never duplicated per agent.
 
-Current phase: Phase 0 — Bootstrap (skeleton only). See AGENT.md for the full roadmap
-and design principles.
+Current phase: Phase 11 shipped (memory-extended + session catch-up + agent-mediated commands);
+Phase 12 (dev-toolkit) next. See AGENT.md for the full roadmap and design principles.
