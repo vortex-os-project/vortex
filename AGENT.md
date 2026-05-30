@@ -89,8 +89,9 @@ Two defaults for how the agent works, independent of what it builds:
 
 **Spend context deliberately — delegate reading, keep the conclusion.** The main session's context window is the scarce resource; long tool output and file dumps fill it fastest. So:
 - **Delegate exploration to a sub-agent.** Codebase search ("where is X"), reading many files to summarize, comparing options, analyzing a long log — hand these to a sub-agent (e.g. an `Explore`/general agent) and take back only its conclusion. The files it read never enter the main context.
+- **Delegate bulk generation too, not just reading.** Producing a large, mechanical artifact from a clear spec (a long HTML page or report, boilerplate, a generated config) is also sub-agent work. Keep that sub-agent alive and relay the user's feedback to it across revisions, so the artifact's bulk never lands in the main context — the main session carries only the spec and the result (the path, the verdict).
 - **Route big output to disk, read back the verdict.** For verbose commands (build/verify/test, large listings), write output to a file and read only the summary line (PASS/FAIL, the one failing case) rather than streaming the whole thing into context.
-- **Do the irreducibly-main work in the main session:** decisions with the user, the actual edits, commits/pushes, and any task that needs continuous conversational context.
+- **Keep in the main session only what is irreducibly main:** decisions with the user; commits and pushes; and tight, iterative edits where the user's visual or subjective feedback is the bottleneck (relaying every micro-tweak through a sub-agent costs more than it saves). Rule of thumb: heavy generation/analysis → sub-agent; short feedback-driven edits → main.
 - **A long task will still fill context — that is normal.** When it does, end the session cleanly and let the next one resume from the worklog + handoff records. Periodic session hand-off is healthy, not a failure; the session-rituals + worklog structure exists precisely for this.
 
 ## Current Phase
