@@ -1226,26 +1226,28 @@ check("document tools: definitions name + required args", () => {
 const docTmp = mkdtempSync(join(tmpdir(), "memory-extended-doctools-"));
 const fixedNow = new Date("2026-05-30T00:00:00Z");
 try {
+  // Neutral, domain-agnostic fixture — the framework repo carries no personal
+  // data, so test content stays generic (no real environment specifics).
   const docArgs = {
-    topic: "infra",
-    name: "k3s-node-reboot",
-    title: "K3s 노드 재부팅 절차",
-    content: "Cordon → drain → reboot → uncordon.",
-    description: "단일 노드 정비 절차",
-    tags: ["k3s", "runbook"],
+    topic: "notes",
+    name: "onboarding-summary",
+    title: "Onboarding Summary",
+    content: "Set up the repo, read the README, run the verify script.",
+    description: "Quick-start notes for a new contributor",
+    tags: ["guide", "starter"],
   };
 
   await checkAsync("suggest_document writes nothing, returns preview + fingerprint + target", async () => {
     const res = await runSuggestDocument(docArgs, { cwd: docTmp, now: fixedNow });
     assert.equal(res.ok, true);
-    assert.equal(res.relPath, "data/infra/k3s-node-reboot.md");
+    assert.equal(res.relPath, "data/notes/onboarding-summary.md");
     assert.equal(res.alreadyExists, false);
     assert.ok(res.fingerprint && res.fingerprint.length === 16, "16-char fingerprint");
-    assert.ok(res.preview.includes("# K3s 노드 재부팅 절차"), "preview carries H1 title");
+    assert.ok(res.preview.includes("# Onboarding Summary"), "preview carries H1 title");
     assert.ok(res.preview.includes("type: document"), "preview carries frontmatter");
     // nothing on disk yet
     let wrote = false;
-    try { await readFile(join(docTmp, "data", "infra", "k3s-node-reboot.md"), "utf8"); wrote = true; } catch { /* expected */ }
+    try { await readFile(join(docTmp, "data", "notes", "onboarding-summary.md"), "utf8"); wrote = true; } catch { /* expected */ }
     assert.equal(wrote, false, "suggest must not write");
   });
 
@@ -1265,12 +1267,12 @@ try {
   await checkAsync("write_document creates the file with frontmatter", async () => {
     const res = await runWriteDocument(docArgs, { cwd: docTmp, now: fixedNow });
     assert.equal(res.ok, true);
-    assert.equal(res.relPath, "data/infra/k3s-node-reboot.md");
+    assert.equal(res.relPath, "data/notes/onboarding-summary.md");
     const body = await readFile(res.writtenPath, "utf8");
-    assert.ok(body.includes("title: K3s 노드 재부팅 절차"), "frontmatter title");
+    assert.ok(body.includes("title: Onboarding Summary"), "frontmatter title");
     assert.ok(body.includes("type: document"), "type document");
-    assert.ok(body.includes("Cordon → drain"), "body content");
-    assert.ok(body.includes("tags: [document, k3s, runbook]"), "tags merged");
+    assert.ok(body.includes("Set up the repo"), "body content");
+    assert.ok(body.includes("tags: [document, guide, starter]"), "tags merged");
   });
 
   await checkAsync("write_document refuses to overwrite an existing file", async () => {
@@ -1286,13 +1288,13 @@ try {
   });
 
   await checkAsync("decline_document records a decline (best-effort, ok)", async () => {
-    const res = await runDeclineDocument({ topic: "infra", name: "something-else" }, { cwd: docTmp, now: fixedNow });
+    const res = await runDeclineDocument({ topic: "notes", name: "something-else" }, { cwd: docTmp, now: fixedNow });
     assert.equal(res.ok, true);
     assert.ok(res.fingerprint && res.fingerprint.length === 16, "decline fingerprint");
   });
 
   await checkAsync("write_document validates required content", async () => {
-    const res = await runWriteDocument({ topic: "infra", name: "x", content: "  " }, { cwd: docTmp, now: fixedNow });
+    const res = await runWriteDocument({ topic: "notes", name: "x", content: "  " }, { cwd: docTmp, now: fixedNow });
     assert.equal(res.ok, false);
     assert.ok(res.error.includes("content is required"));
   });

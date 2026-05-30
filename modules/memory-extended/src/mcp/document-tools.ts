@@ -45,8 +45,8 @@ export const suggestDocumentToolDefinition = {
   inputSchema: {
     type: "object" as const,
     properties: {
-      topic: { type: "string", description: "Topic folder under data/ (e.g. 'infra', 'projects/home')." },
-      name: { type: "string", description: "Document name / filename stem (no .md). e.g. 'k3s-node-reboot'." },
+      topic: { type: "string", description: "Topic folder under data/ (e.g. 'notes', 'projects/acme')." },
+      name: { type: "string", description: "Document name / filename stem (no .md), e.g. 'onboarding-summary'." },
       title: { type: "string", description: "Human title for the document (frontmatter + H1)." },
       content: { type: "string", description: "Markdown body of the document." },
       description: { type: "string", description: "One-line description for frontmatter." },
