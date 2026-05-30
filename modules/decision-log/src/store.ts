@@ -1,5 +1,5 @@
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { parseFrontmatter } from "@vortex-os/core";
 import type {
   DecisionEntry,
@@ -112,6 +112,43 @@ export class DecisionStore {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       throw new Error(`Invalid date: ${date} (expected YYYY-MM-DD)`);
     }
-    return join(this.rootDir, `${date}-${slug}.md`);
+    validateSegment("slug", slug);
+    const abs = join(this.rootDir, `${date}-${slug}.md`);
+    assertContained(abs, this.rootDir);
+    return abs;
+  }
+}
+
+/**
+ * Reject a filename segment (slug / keyword) that could escape the store
+ * directory or smuggle a path into the filename. `slug` is operator/model
+ * supplied, so the same defensive rules as
+ * `memory-extended/src/mcp/document-tools.ts` apply: no path separators, no
+ * `..` traversal, no absolute paths / drive letters, no NUL / control chars.
+ */
+function validateSegment(label: string, value: string): void {
+  const v = (value ?? "").trim();
+  if (v.length === 0) throw new Error(`${label} is required`);
+  if (v.includes("/") || v.includes("\\"))
+    throw new Error(`${label} must not contain path separators: ${value}`);
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(v) || v === "..")
+    throw new Error(`${label} must not contain '..': ${value}`);
+  if (v.startsWith("/") || v.startsWith("\\") || /^[a-zA-Z]:/.test(v))
+    throw new Error(`${label} must be a relative name, not an absolute path: ${value}`);
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(v))
+    throw new Error(`${label} must not contain NUL or control characters: ${value}`);
+}
+
+/**
+ * Defense-in-depth containment: the resolved absolute target must live inside
+ * `rootDir`. Catches any traversal the segment check missed (symlinks,
+ * Unicode tricks, future callers). Throws on escape.
+ */
+function assertContained(abs: string, rootDir: string): void {
+  const root = resolve(rootDir);
+  const target = resolve(abs);
+  if (target !== root && !(target + sep).startsWith(root + sep)) {
+    throw new Error(`Refusing to write outside the store directory: ${abs}`);
   }
 }

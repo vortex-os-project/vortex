@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { SCHEMA } from "./schema.js";
@@ -26,9 +26,13 @@ export class MemorySqliteStore {
   private db: Database.Database;
 
   constructor(dbPath: string) {
-    mkdirSync(dirname(dbPath), { recursive: true });
+    // Restrict the index dir/file on multi-user POSIX hosts (no-op on Windows).
+    // The sqlite index mirrors data/_memory/*.md, so keep it owner-only.
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+    chmodQuietly(dirname(dbPath), 0o700);
     this.dbPath = dbPath;
     this.db = new Database(dbPath);
+    chmodQuietly(dbPath, 0o600);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.db.exec(SCHEMA);
@@ -176,6 +180,16 @@ export class MemorySqliteStore {
       frontmatterJson: r.frontmatter_json,
       tags: tagRows.map((t) => t.tag),
     };
+  }
+}
+
+// Best-effort POSIX permission hardening. Intentional no-op on Windows /
+// unsupported FS — the index must open even if the mode bit cannot be set.
+function chmodQuietly(path: string, mode: number): void {
+  try {
+    chmodSync(path, mode);
+  } catch {
+    /* no-op on Windows / unsupported FS */
   }
 }
 

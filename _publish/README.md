@@ -32,7 +32,7 @@ npx vortex init                 # scaffold the instance (asks for name / role / 
 
 - the five per-agent router files — `AGENT.md`, `CLAUDE.md`, `CODEX.md`, `GEMINI.md`, `.cursorrules` — so any agent host finds VortEX's behavior contract (these are generic templates you personalize over time);
 - the `data/` skeleton (`_memory/`, `worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`), your user-profile memory, and today's first worklog;
-- `.claude/settings.json` with the session hooks wired as `npx vortex session-start` / `npx vortex session-end`, plus the agent-mediated slash-commands in `.claude/commands/`;
+- `.claude/settings.json` with the session hooks wired as `npx --no-install -p @vortex-os/base vortex session-start` / `… session-end` (the `--no-install` flag and explicit `-p` package make the auto-firing hook fail closed rather than install or shadow), plus the agent-mediated slash-commands in `.claude/commands/`;
 - `.agent/vortex.json` (auto-record config) and a minimal `package.json` with `"type":"module"` if none exists.
 
 Pass the answers inline to skip the prompts:
@@ -127,6 +127,11 @@ Future capability clusters publish as siblings under the `@vortex-os` scope and 
 - `@vortex-os/vision` (Phase 14, under review) — screen context + visual reasoning.
 
 Each add-on installs alongside the base and extends what the agent can do without forcing a base upgrade.
+
+## Privacy & network behavior
+
+- **`vortex init` folder scan.** To suggest content you might want to import, `init` does a read-only scan for common notes-folder names (e.g. an Obsidian vault, a `notes/` directory) under your home directory. It only reads directory listings to count Markdown files and surface a hint — it never copies, modifies, or transmits anything. Import happens only when you explicitly run `vortex import --from <path>`.
+- **No network calls in the base.** Base itself makes no outbound network requests. The optional `@vortex-os/memory-extended` add-on, when installed, may download an embedding model (read-only `GET` from `huggingface.co`, cacheable / offline-able via `HF_HUB_OFFLINE=1`) and feeds transcript excerpts to whatever LLM adapter you wire into its consolidation step. See that package's README for details.
 
 ## Packaging notes
 

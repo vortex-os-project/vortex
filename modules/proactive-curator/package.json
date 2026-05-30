@@ -22,7 +22,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify": "node scripts/verify.mjs"
   },
+  "_releaseNote": "@vortex-os/core is private (bundled into @vortex-os/base) and must be published — or this dep inlined — before this package is released; the range below resolves only inside the monorepo workspace until then.",
   "dependencies": {
-    "@vortex-os/core": "*"
+    "@vortex-os/core": "^0.1.0"
   }
 }

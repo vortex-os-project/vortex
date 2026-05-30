@@ -12,11 +12,19 @@
 
 // Hook commands invoke the published CLI via `npx`, NOT checkout-relative
 // `node plugins/...` paths. An npm-installed instance (`npm i @vortex-os/base`)
-// has no monorepo checkout — but it does have the `vortex` bin on its path, so
-// `npx vortex session-{start,end}` resolves from `node_modules/.bin`. These map
-// to the `session-start` / `session-end` subcommands of the canonical CLI.
-export const SESSION_START_COMMAND = "npx vortex session-start";
-export const SESSION_END_COMMAND = "npx vortex session-end";
+// has no monorepo checkout — but it does have `@vortex-os/base` on disk with the
+// `vortex` bin, so `npx --no-install -p @vortex-os/base vortex session-{start,end}`
+// runs that exact package's CLI. Two deliberate hardening choices:
+//   • `--no-install` — a SessionStart/End hook fires automatically; bare
+//     `npx vortex` would silently install an arbitrary `vortex` package from the
+//     network on a cache miss. `--no-install` fails closed instead.
+//   • `-p @vortex-os/base` — pins resolution to the intended package (and runs
+//     its `vortex` bin) so a same-named bin elsewhere on PATH cannot shadow it.
+//     The explicit `-p` matters: `npx <pkg> vortex …` (without `-p`) treats the
+//     package id as the command to run, not the package to resolve.
+// These map to the `session-start` / `session-end` subcommands of the CLI.
+export const SESSION_START_COMMAND = "npx --no-install -p @vortex-os/base vortex session-start";
+export const SESSION_END_COMMAND = "npx --no-install -p @vortex-os/base vortex session-end";
 
 interface HookCommand {
   readonly type: "command";

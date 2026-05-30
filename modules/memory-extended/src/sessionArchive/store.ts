@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { HostId, VortexTranscriptEvent, VortexTranscriptSession } from "./types.js";
 
@@ -117,11 +117,19 @@ export class SessionArchiveStore {
     this.normalizedDir = join(this.archiveDir, "normalized");
     this.dbPath = join(this.archiveDir, "metadata.sqlite");
 
-    mkdirSync(this.archiveDir, { recursive: true });
-    mkdirSync(this.rawDir, { recursive: true });
-    mkdirSync(this.normalizedDir, { recursive: true });
+    // Transcript archives hold verbatim session content; on multi-user POSIX
+    // hosts they should not be world/group readable. mode 0o700 (dirs) / 0o600
+    // (files) is a no-op on Windows but protects POSIX. Applied as a chmod after
+    // creation too, since mkdirSync's mode is masked by umask on first create.
+    mkdirSync(this.archiveDir, { recursive: true, mode: 0o700 });
+    mkdirSync(this.rawDir, { recursive: true, mode: 0o700 });
+    mkdirSync(this.normalizedDir, { recursive: true, mode: 0o700 });
+    chmodDirQuietly(this.archiveDir);
+    chmodDirQuietly(this.rawDir);
+    chmodDirQuietly(this.normalizedDir);
 
     this.db = new Database(this.dbPath);
+    chmodFileQuietly(this.dbPath); // 0o600 — index holds transcript-derived data
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA);
     this.migrate();
@@ -396,10 +404,12 @@ export class SessionArchiveStore {
     }
     if (!stat.isFile()) return "";
     const hostDir = join(this.rawDir, host);
-    mkdirSync(hostDir, { recursive: true });
+    mkdirSync(hostDir, { recursive: true, mode: 0o700 });
+    chmodDirQuietly(hostDir);
     const ext = sourcePath.toLowerCase().endsWith(".json") ? ".json" : ".jsonl";
     const target = join(hostDir, `${sessionId}${ext}`);
     copyFileSync(sourcePath, target);
+    chmodFileQuietly(target); // 0o600 — verbatim copy of the host transcript
     return target;
   }
 
@@ -408,7 +418,8 @@ export class SessionArchiveStore {
     const yearDir = String(started.getUTCFullYear());
     const monthDir = String(started.getUTCMonth() + 1).padStart(2, "0");
     const targetDir = join(this.normalizedDir, yearDir, monthDir);
-    mkdirSync(targetDir, { recursive: true });
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    chmodDirQuietly(targetDir);
     const target = join(targetDir, `${session.sessionId}.jsonl`);
 
     const headerLine = JSON.stringify({
@@ -422,8 +433,28 @@ export class SessionArchiveStore {
       cliVersion: session.cliVersion,
     });
     const eventLines = session.events.map((ev) => JSON.stringify(ev));
-    writeFileSync(target, [headerLine, ...eventLines].join("\n") + "\n", "utf8");
+    writeFileSync(target, [headerLine, ...eventLines].join("\n") + "\n", { encoding: "utf8", mode: 0o600 });
+    chmodFileQuietly(target); // ensure 0o600 even if the file pre-existed with looser perms
     return target;
+  }
+}
+
+// chmod helpers — best-effort POSIX hardening. On Windows (and other platforms
+// where chmod is unsupported / the path is gone) these are intentional no-ops:
+// archive integrity must never hinge on a permission bit failing to set.
+function chmodDirQuietly(path: string): void {
+  try {
+    chmodSync(path, 0o700);
+  } catch {
+    /* no-op on Windows / unsupported FS */
+  }
+}
+
+function chmodFileQuietly(path: string): void {
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    /* no-op on Windows / unsupported FS */
   }
 }
 

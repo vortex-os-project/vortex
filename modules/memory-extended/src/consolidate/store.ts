@@ -96,13 +96,20 @@ export async function resetRejected(cwd: string): Promise<void> {
   await writeFile(file, JSON.stringify({}, null, 2) + "\n", "utf8");
 }
 
+// Fingerprints are file-derived keys parsed from JSON on disk; a crafted file
+// could carry `__proto__`/`constructor`/`prototype` keys. Build the accumulator
+// with a null prototype and skip those keys — belt-and-suspenders against
+// prototype pollution when rebuilding the store.
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function purgeExpired(
   entries: RejectedFile,
   now: Date,
 ): RejectedFile {
-  const out: RejectedFile = {};
+  const out: RejectedFile = Object.create(null) as RejectedFile;
   const nowMs = now.getTime();
   for (const [fp, entry] of Object.entries(entries)) {
+    if (DANGEROUS_KEYS.has(fp)) continue;
     const expiresMs = new Date(entry.expiresAt).getTime();
     if (Number.isFinite(expiresMs) && expiresMs > nowMs) out[fp] = entry;
   }

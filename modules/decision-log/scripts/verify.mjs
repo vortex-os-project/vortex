@@ -27,10 +27,39 @@ log("decision-log dir:", dir);
 
 const store = new DecisionStore(dir);
 
+// Path-traversal hardening — runs regardless of whether the store has entries.
+// A slug that tries to escape the store directory must throw; a normal slug
+// still resolves under the store dir.
+{
+  const traversalSlugs = [
+    "../../../../evil",
+    "..\\..\\evil",
+    "/etc/passwd",
+    "C:\\Windows\\evil",
+    "foo/bar",
+  ];
+  for (const bad of traversalSlugs) {
+    let threw = false;
+    try {
+      store.pathFor("2099-01-01", bad);
+    } catch {
+      threw = true;
+    }
+    if (!threw) fail(`pathFor traversal slug "${bad}" should have thrown`);
+  }
+  const ok = store.pathFor("2099-01-01", "normal-slug");
+  if (!ok.endsWith("2099-01-01-normal-slug.md")) {
+    fail(`pathFor normal slug should resolve under store dir, got ${ok}`);
+  } else {
+    log(`pathFor traversal rejection OK (5 escapes thrown, normal slug resolves)`);
+  }
+}
+
 const all = await store.list();
 log(`total entries: ${all.length}`);
 if (all.length === 0) {
   log("no entries — nothing to verify (normal in a fresh template clone).");
+  if (failed) process.exit(1);
   process.exit(0);
 }
 

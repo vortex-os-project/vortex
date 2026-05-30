@@ -173,14 +173,21 @@ function isActive(entry: DeclinedEntry, nowMs: number): boolean {
   return Number.isFinite(expiresMs) && expiresMs > nowMs;
 }
 
+// Fingerprints are file-derived keys parsed from JSON on disk; a crafted file
+// could carry `__proto__`/`constructor`/`prototype` keys. Build the accumulator
+// with a null prototype and skip those keys — belt-and-suspenders against
+// prototype pollution when rebuilding the store.
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function purgeExpired(
   entries: Record<string, DeclinedEntry> | undefined,
   now: Date,
 ): Record<string, DeclinedEntry> {
   if (!entries) return {};
-  const out: Record<string, DeclinedEntry> = {};
+  const out: Record<string, DeclinedEntry> = Object.create(null) as Record<string, DeclinedEntry>;
   const nowMs = now.getTime();
   for (const [fp, entry] of Object.entries(entries)) {
+    if (DANGEROUS_KEYS.has(fp)) continue;
     if (isActive(entry, nowMs)) out[fp] = entry;
   }
   return out;

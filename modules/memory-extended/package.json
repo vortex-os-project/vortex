@@ -45,8 +45,9 @@
   },
   "files": [
     "dist",
-    "src",
-    "scripts",
+    "scripts/rebuild-memory-sqlite.mjs",
+    "scripts/rebuild-memory-vector.mjs",
+    "scripts/mcp-stdio.mjs",
     "README.md"
   ],
   "bin": {
@@ -62,9 +63,10 @@
   "dependencies": {
     "yaml": "^2.6.0"
   },
+  "_releaseNote": "The @vortex-os/* peers below must be published before this package is released; until then they resolve only inside the monorepo workspace.",
   "peerDependencies": {
     "@vortex-os/base": "^0.2.0",
-    "@vortex-os/proactive-curator": "*",
+    "@vortex-os/proactive-curator": "^0.0.1",
     "better-sqlite3": "^11.0.0",
     "classic-level": "^2.0.0"
   },

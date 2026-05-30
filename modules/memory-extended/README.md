@@ -208,6 +208,23 @@ const proposals = await consolidator.propose({}, { llm, now: new Date() });
 
 The consolidator queries recently-ingested sessions from `sessionArchive`, asks the LLM for memory candidates with explicit source-event citations, drops candidates whose fingerprint is on the rejected list (30-day expiry), and returns proposals shaped exactly like `proactive-curator` outputs — so a single `/curate`-style host UX renders both in-session capture and post-session consolidation.
 
+## Privacy & network behavior
+
+- **Embedding model download.** The `vector` / `recall` namespaces use the
+  `e5-small` sentence-embedding model via `@huggingface/transformers`. On first
+  use the model weights are fetched (HTTP `GET`, read-only) from `huggingface.co`
+  and cached locally. To run fully offline: set `HF_HUB_OFFLINE=1`, pre-seed the
+  Hugging Face cache directory, or pass your own `EmbedFn` to skip the bundled
+  model entirely. No data is uploaded — the download is one-directional.
+- **Consolidation and the host LLM.** The `consolidate` namespace sends excerpts
+  of your archived session transcripts to whatever LLM adapter the host wires in
+  (the `LLMJudge` you supply). Those excerpts leave the process only through that
+  adapter; choose one whose data-handling you trust.
+- **Local storage permissions.** Archived raw transcripts, the normalized JSONL,
+  and the SQLite indexes are written under `data/_session-archive/` with
+  owner-only permissions (`0o700` dirs / `0o600` files) on POSIX hosts. This is a
+  no-op on Windows.
+
 ## Design documents
 
 - [`docs/memory-extended-design.md`](../../docs/memory-extended-design.md) — cluster overview, sub-phase breakdown, industry pattern alignment

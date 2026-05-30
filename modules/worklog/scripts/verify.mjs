@@ -28,10 +28,39 @@ log("worklog dir:", worklogDir);
 
 const store = new WorklogStore(worklogDir);
 
+// Path-traversal hardening — runs regardless of whether the store has entries.
+// A keyword that tries to escape the store directory must throw; a normal
+// keyword still resolves under the store dir.
+{
+  const traversalKeywords = [
+    "../../../evil",
+    "..\\..\\evil",
+    "/etc/passwd",
+    "C:\\Windows\\evil",
+    "foo/bar",
+  ];
+  for (const bad of traversalKeywords) {
+    let threw = false;
+    try {
+      store.pathFor("2099-01-01", bad);
+    } catch {
+      threw = true;
+    }
+    if (!threw) fail(`pathFor traversal keyword "${bad}" should have thrown`);
+  }
+  const ok = store.pathFor("2099-01-01", "normal-keyword");
+  if (!ok.endsWith("2099-01-01-normal-keyword.md")) {
+    fail(`pathFor normal keyword should resolve under store dir, got ${ok}`);
+  } else {
+    log(`pathFor traversal rejection OK (5 escapes thrown, normal keyword resolves)`);
+  }
+}
+
 const all = await store.list();
 log(`total entries: ${all.length}`);
 if (all.length === 0) {
   log("no entries — nothing to verify (normal in a fresh template clone).");
+  if (failed) process.exit(1);
   process.exit(0);
 }
 
