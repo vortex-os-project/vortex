@@ -117,7 +117,15 @@ export function detectWorklogGaps(
  */
 export function renderSessionStartReport(
   report: SessionStartHookReport,
-  extras?: { readonly git?: GitPullResult | null; readonly missingWorklogDays?: readonly string[] },
+  extras?: {
+    readonly git?: GitPullResult | null;
+    readonly missingWorklogDays?: readonly string[];
+    readonly catchUp?: {
+      readonly ingestedLocal: number;
+      readonly indexedPulled: number;
+      readonly errors: number;
+    };
+  },
 ): string {
   const lines: string[] = [BOOT_BANNER, ""];
   const env = report.environment ? ` · env: ${report.environment}` : "";
@@ -145,6 +153,17 @@ export function renderSessionStartReport(
   const gaps = extras?.missingWorklogDays ?? [];
   if (gaps.length) {
     lines.push(`- ⚠️ work without a worklog: ${gaps.join(", ")} — backfill from that day's commits`);
+  }
+
+  const cu = extras?.catchUp;
+  if (cu && (cu.ingestedLocal > 0 || cu.indexedPulled > 0 || cu.errors > 0)) {
+    const parts: string[] = [];
+    if (cu.ingestedLocal > 0) parts.push(`${cu.ingestedLocal} new`);
+    if (cu.indexedPulled > 0) parts.push(`${cu.indexedPulled} pulled`);
+    const n = cu.ingestedLocal + cu.indexedPulled;
+    let line = `- caught up: archived ${parts.join(" + ")} conversation${n === 1 ? "" : "s"}`;
+    if (cu.errors > 0) line += ` (${cu.errors} error${cu.errors === 1 ? "" : "s"})`;
+    lines.push(line);
   }
 
   return lines.join("\n") + "\n";

@@ -23,6 +23,7 @@ import {
   collectSessionStartReport,
   renderSessionStartReport,
   detectWorklogGaps,
+  catchUpSessions,
 } from "@vortex-os/session-rituals";
 
 const repoRoot = process.cwd();
@@ -80,4 +81,18 @@ try {
   // no git / no history — skip gap detection
 }
 
-process.stdout.write(renderSessionStartReport(report, { git, missingWorklogDays }));
+// Catch-up: archive this machine's not-yet-archived transcripts and index any
+// normalized transcripts pulled from another machine (AGENT.md "Default
+// behaviors"). Text-only — vectorization is deferred so start stays fast. Gated
+// by autoRecord.archive; best-effort so a missing archive backend never blocks
+// session start.
+let catchUp = null;
+if (config.autoRecord.archive) {
+  try {
+    catchUp = await catchUpSessions(ctx);
+  } catch {
+    // archive backend unavailable (e.g. better-sqlite3 not built) — skip
+  }
+}
+
+process.stdout.write(renderSessionStartReport(report, { git, missingWorklogDays, catchUp }));

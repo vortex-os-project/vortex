@@ -30,6 +30,7 @@ import {
   renderAgenda,
   extractOpenTasks,
   extractNextUp,
+  catchUpSessions,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -354,6 +355,57 @@ try {
       else log(`resolveEnvironment OK (pathExists / hostname / envVar / first-match / null)`);
     } finally {
       await rm(cfgTmp, { recursive: true, force: true });
+    }
+  }
+
+  // catch-up — archive this machine's transcripts (a) + index git-pulled
+  // normalized transcripts from another machine (b), in one start-of-session pass.
+  {
+    const cuRoot = await mkdtemp(join(tmpdir(), "vortex-catchup-"));
+    try {
+      const cuCtx = makeContext(cuRoot);
+
+      // (b) Seed a normalized transcript "pulled from another machine": text on
+      // disk under the archive, but no local DB row yet.
+      const normDir = join(cuCtx.dataDir, "_session-archive", "normalized", "2026", "05");
+      await mkdir(normDir, { recursive: true });
+      const header = JSON.stringify({
+        kind: "session_header", host: "claude-code", sessionId: "pulled-x",
+        cwd: "/another-pc", startedAt: "2026-05-20T09:00:00Z",
+        endedAt: "2026-05-20T09:01:00Z", model: "m", cliVersion: "1",
+      });
+      const pev = JSON.stringify({ kind: "user_message", turnId: "t0", at: "2026-05-20T09:00:00Z", text: "hi from another pc" });
+      await writeFile(join(normDir, "pulled-x.jsonl"), header + "\n" + pev + "\n", "utf8");
+
+      // (a) A fake adapter yields one local session for the current project, so
+      // the scan never touches the real ~/.claude.
+      const fakeAdapter = {
+        host: "claude-code",
+        async detect() { return true; },
+        async list() {
+          return [{ host: "claude-code", sessionId: "local-y", cwd: cuCtx.repoRoot, path: join(cuCtx.dataDir, "missing.jsonl"), mtimeMs: 1, bytes: 10 }];
+        },
+        async read() {
+          return {
+            host: "claude-code", sessionId: "local-y", cwd: cuCtx.repoRoot,
+            startedAt: "2026-05-30T10:00:00Z", endedAt: "2026-05-30T10:01:00Z", model: "m",
+            events: [{ kind: "user_message", turnId: "t0", at: "2026-05-30T10:00:00Z", text: "local hello" }],
+          };
+        },
+      };
+
+      const result = await catchUpSessions(cuCtx, { adapters: [fakeAdapter], cwd: cuCtx.repoRoot });
+      if (result.ingestedLocal !== 1) {
+        fail(`catch-up ingestedLocal — expected 1, got ${result.ingestedLocal}`);
+      } else if (result.indexedPulled !== 1) {
+        fail(`catch-up indexedPulled — expected 1 (pulled-x), got ${result.indexedPulled}`);
+      } else if (result.errors !== 0) {
+        fail(`catch-up errors — expected 0, got ${result.errors}`);
+      } else {
+        log(`catch-up OK (archived 1 local + indexed 1 pulled, 0 errors)`);
+      }
+    } finally {
+      await rm(cuRoot, { recursive: true, force: true });
     }
   }
 } finally {

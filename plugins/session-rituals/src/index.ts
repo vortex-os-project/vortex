@@ -24,6 +24,8 @@ export type {
 } from "./session-start-report.js";
 export { ensureWorklogEntry } from "./worklog-write.js";
 export type { EnsureWorklogResult } from "./worklog-write.js";
+export { catchUpSessions } from "./catch-up.js";
+export type { CatchUpResult, CatchUpOptions } from "./catch-up.js";
 export {
   ensureVortexHooks,
   parseSettings,
