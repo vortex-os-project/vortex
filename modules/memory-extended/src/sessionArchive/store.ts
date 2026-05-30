@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS ingested_sessions (
   raw_path         TEXT NOT NULL,
   normalized_path  TEXT NOT NULL,
   ingested_at      TEXT NOT NULL,
+  reviewed_at      TEXT,
   source_mtime_ms  INTEGER NOT NULL,
   PRIMARY KEY (host, session_id)
 );
@@ -69,6 +70,8 @@ export interface SessionMetadataRow {
   readonly model: string | null;
   readonly eventCount: number;
   readonly ingestedAt: number;
+  /** ISO-8601 of the last curate review, or null if not yet reviewed. */
+  readonly reviewedAt: string | null;
 }
 
 export interface EventRow {
@@ -87,6 +90,8 @@ export interface ListSessionsOptions {
   readonly hosts?: readonly HostId[];
   /** Cap the result count. Newest-ingested first. */
   readonly limit?: number;
+  /** Only sessions not yet curate-reviewed (reviewed_at IS NULL). */
+  readonly onlyUnreviewed?: boolean;
 }
 
 /**
@@ -119,6 +124,7 @@ export class SessionArchiveStore {
     this.db = new Database(this.dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA);
+    this.migrate();
   }
 
   /** True iff a session with the same (host, sessionId) is already ingested at or beyond the given mtime. */
@@ -157,8 +163,11 @@ export class SessionArchiveStore {
       wheres.push(`host IN (${options.hosts.map(() => "?").join(", ")})`);
       params.push(...options.hosts);
     }
+    if (options?.onlyUnreviewed) {
+      wheres.push("reviewed_at IS NULL");
+    }
     let sql = `
-      SELECT host, session_id, cwd, started_at, ended_at, model, event_count, ingested_at
+      SELECT host, session_id, cwd, started_at, ended_at, model, event_count, ingested_at, reviewed_at
       FROM ingested_sessions
     `;
     if (wheres.length > 0) sql += ` WHERE ${wheres.join(" AND ")}`;
@@ -176,6 +185,7 @@ export class SessionArchiveStore {
       model: string | null;
       event_count: number;
       ingested_at: number;
+      reviewed_at: string | null;
     }>;
     return rows.map((r) => ({
       host: r.host,
@@ -186,6 +196,7 @@ export class SessionArchiveStore {
       model: r.model,
       eventCount: r.event_count,
       ingestedAt: r.ingested_at,
+      reviewedAt: r.reviewed_at,
     }));
   }
 
@@ -276,6 +287,28 @@ export class SessionArchiveStore {
       });
     });
     tx();
+  }
+
+  /** Stamp a session as curate-reviewed at the given ISO-8601 time (last write wins). */
+  markReviewed(host: HostId, sessionId: string, atIso: string): void {
+    this.db
+      .prepare("UPDATE ingested_sessions SET reviewed_at = ? WHERE host = ? AND session_id = ?")
+      .run(atIso, host, sessionId);
+  }
+
+  /**
+   * Additive schema migrations for DBs created by an earlier version.
+   * `CREATE TABLE IF NOT EXISTS` will not add a column to a table that
+   * already exists, so new columns are introduced here, guarded by a
+   * column-presence check so the migration is idempotent.
+   */
+  private migrate(): void {
+    const cols = this.db
+      .prepare("PRAGMA table_info(ingested_sessions)")
+      .all() as ReadonlyArray<{ name: string }>;
+    if (!cols.some((c) => c.name === "reviewed_at")) {
+      this.db.exec("ALTER TABLE ingested_sessions ADD COLUMN reviewed_at TEXT");
+    }
   }
 
   close(): void {

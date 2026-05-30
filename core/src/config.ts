@@ -19,6 +19,14 @@ export interface AutoRecordConfig {
   readonly worklog: boolean;
   readonly decision: boolean;
   readonly ambientRecall: boolean;
+  /**
+   * Catch-up: at session start, ingest conversation transcripts that have not
+   * been archived yet (the host's own machine only). Text is stored
+   * immediately; vectorization is deferred to recall/rebuild so start stays
+   * fast. Off → no automatic ingest; the archive only grows when explicitly
+   * rebuilt.
+   */
+  readonly archive: boolean;
 }
 
 /**
@@ -45,7 +53,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true },
   environments: [],
 };
 

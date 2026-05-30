@@ -3,9 +3,10 @@
 // Run after `npm run build`. Exits 0 on full pass, 1 if any scenario fails.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import Database from "better-sqlite3";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import {
   stripAnsi,
@@ -212,6 +213,54 @@ try {
     const rows = store.listIngested();
     const match = rows.find((r) => r.sessionId === "test-session-1");
     assert.equal(match.mtimeMs, 2000);
+  });
+
+  check("listSessions: reviewed_at is null before any review", () => {
+    const match = store.listSessions().find((r) => r.sessionId === "test-session-1");
+    assert.ok(match, "session should be listed");
+    assert.equal(match.reviewedAt, null);
+  });
+
+  check("onlyUnreviewed includes a never-reviewed session", () => {
+    const rows = store.listSessions({ onlyUnreviewed: true });
+    assert.ok(rows.some((r) => r.sessionId === "test-session-1"));
+  });
+
+  check("markReviewed stamps reviewed_at; onlyUnreviewed then excludes it", () => {
+    store.markReviewed("claude-code", "test-session-1", "2026-05-30T21:00:00Z");
+    const reviewed = store.listSessions().find((r) => r.sessionId === "test-session-1");
+    assert.equal(reviewed.reviewedAt, "2026-05-30T21:00:00Z");
+    const unreviewed = store.listSessions({ onlyUnreviewed: true });
+    assert.ok(!unreviewed.some((r) => r.sessionId === "test-session-1"));
+  });
+
+  check("migrate adds reviewed_at to a pre-existing old-schema DB", () => {
+    const oldTmp = mkdtempSync(join(tmpdir(), "vortex-sessionArchive-old-"));
+    mkdirSync(join(oldTmp, "_session-archive"), { recursive: true });
+    const dbPath = join(oldTmp, "_session-archive", "metadata.sqlite");
+    const raw = new Database(dbPath);
+    raw.exec(`CREATE TABLE ingested_sessions (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT NOT NULL,
+      started_at TEXT NOT NULL, ended_at TEXT, model TEXT, event_count INTEGER NOT NULL,
+      raw_path TEXT NOT NULL, normalized_path TEXT NOT NULL, ingested_at TEXT NOT NULL,
+      source_mtime_ms INTEGER NOT NULL, PRIMARY KEY (host, session_id));`);
+    raw.prepare(`INSERT INTO ingested_sessions
+      (host, session_id, cwd, started_at, ended_at, model, event_count, raw_path, normalized_path, ingested_at, source_mtime_ms)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      .run("claude-code", "old-1", "/x", "2026-05-01T00:00:00Z", null, null, 1, "", "n.jsonl", "2026-05-01T00:00:00Z", 1);
+    raw.close();
+    // Opening the store runs migrate() — the old DB gains the reviewed_at column.
+    const migrated = new SessionArchiveStore(oldTmp);
+    const old = migrated.listSessions().find((r) => r.sessionId === "old-1");
+    assert.ok(old, "old row present after migration");
+    assert.equal(old.reviewedAt, null);
+    migrated.markReviewed("claude-code", "old-1", "2026-05-30T22:00:00Z");
+    assert.equal(
+      migrated.listSessions().find((r) => r.sessionId === "old-1").reviewedAt,
+      "2026-05-30T22:00:00Z",
+    );
+    migrated.close();
+    rmSync(oldTmp, { recursive: true, force: true });
   });
 
   store.close();
