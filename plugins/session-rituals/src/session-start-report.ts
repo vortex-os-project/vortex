@@ -18,6 +18,19 @@ import type { ModuleContext } from "@vortex-os/core";
 const COUNTED_DIRS = ["_memory", "worklog", "decision-log"] as const;
 const DEFAULT_GAP_WINDOW_DAYS = 30;
 
+/**
+ * Boot banner for the start-of-session report — a small cosmetic that gives the
+ * session an "OS boot" feel while the lines below carry the real ritual report.
+ * `String.raw` keeps the figlet backslashes literal. Rendered with figlet's
+ * `Small` font ("VortEX"); the tagline is the project's one-liner from README.
+ */
+const BOOT_BANNER = String.raw`
+ __   __       _   _____  __
+ \ \ / ___ _ _| |_| __\ \/ /
+  \ V / _ | '_|  _| _| >  <
+   \_/\___|_|  \__|___/_/\_\
+  Vortex absorbs context · EX executes it`;
+
 export interface RecentWorklog {
   /** Path relative to the data directory (e.g. `worklog/2026/05/2026-05-30-foo.md`). */
   readonly path: string;
@@ -106,7 +119,7 @@ export function renderSessionStartReport(
   report: SessionStartHookReport,
   extras?: { readonly git?: GitPullResult | null; readonly missingWorklogDays?: readonly string[] },
 ): string {
-  const lines: string[] = ["## VortEX — session start", ""];
+  const lines: string[] = [BOOT_BANNER, ""];
   const env = report.environment ? ` · env: ${report.environment}` : "";
   lines.push(`- time: ${report.time}${env}`);
 

@@ -209,11 +209,11 @@ try {
       }
 
       const md = renderSessionStartReport(r, { git: { ran: true, summary: "diverged", conflict: true } });
-      if (!md.includes("VortEX — session start")) fail(`session-start render — missing header`);
+      if (!md.includes("EX executes it")) fail(`session-start render — missing boot banner tagline`);
       else if (!md.includes("env: home")) fail(`session-start render — missing env`);
       else if (!md.includes("⚠") || !md.toLowerCase().includes("resolve manually")) fail(`session-start render — missing conflict marker`);
       else if (!md.includes("Today's worklog")) fail(`session-start render — missing recent worklog`);
-      else log(`session-start report render OK (header + env + conflict marker + recent worklog)`);
+      else log(`session-start report render OK (banner + env + conflict marker + recent worklog)`);
 
       // recentWorklogDates includes today's seeded worklog; detectWorklogGaps is a pure diff.
       if (!r.recentWorklogDates.includes(t)) {
