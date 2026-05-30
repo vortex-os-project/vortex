@@ -55,6 +55,12 @@ import {
   mergeServerEntry,
   parseExistingConfig,
   serializeConfig,
+  LIST_MEMORIES_TOOL_NAME,
+  GET_MEMORY_TOOL_NAME,
+  listMemoriesToolDefinition,
+  getMemoryToolDefinition,
+  runListMemories,
+  runGetMemory,
 } from "../dist/mcp/index.js";
 
 let passed = 0;
@@ -1119,6 +1125,80 @@ check("install: round-trip merge → serialize → parse is stable", () => {
   const reparsed = parseExistingConfig(text);
   assert.deepEqual(reparsed, config);
 });
+
+// ─── 10. mcp read tools (slice 3 — list_memories / get_memory) ──
+console.log("\n10. mcp read tools (slice 3)");
+
+check("read tools: definitions name + required args", () => {
+  assert.equal(listMemoriesToolDefinition.name, LIST_MEMORIES_TOOL_NAME);
+  assert.equal(listMemoriesToolDefinition.name, "list_memories");
+  assert.deepEqual(listMemoriesToolDefinition.inputSchema.required, []);
+  assert.equal(getMemoryToolDefinition.name, GET_MEMORY_TOOL_NAME);
+  assert.equal(getMemoryToolDefinition.name, "get_memory");
+  assert.deepEqual(getMemoryToolDefinition.inputSchema.required, ["id"]);
+});
+
+// Self-contained seeded store (section 6's vecTmp is already cleaned up by here).
+const readTmp = mkdtempSync(join(tmpdir(), "memory-extended-readtools-"));
+let readDbPath;
+try {
+  const readMemDir = join(readTmp, "_memory");
+  await mkdir(readMemDir, { recursive: true });
+  const w = (id, type, tags, body) =>
+    writeFile(
+      join(readMemDir, `${id}.md`),
+      `---\nname: ${id}\ntype: ${type}\nprivacy: internal\ncreated: 2026-05-01\nupdated: 2026-05-20\ntags: [${tags.join(", ")}]\n---\n\n${body}\n`,
+      "utf8",
+    );
+  await w("feedback_tone", "feedback", ["tone"], "tone feedback body");
+  await w("feedback_concise", "feedback", ["concise"], "concise feedback body");
+  await w("project_vortex", "project", ["vortex"], "VortEX recall semantic search body");
+  await w("reference_tools", "reference", ["tools"], "grafana zabbix body");
+  readDbPath = join(readTmp, "_indexes", "memory.sqlite");
+  const seed = new MemorySqliteStore(readDbPath);
+  try {
+    await rebuildFromMemoryDir(seed, readMemDir);
+  } finally {
+    seed.close();
+  }
+
+  await checkAsync("read tools: list_memories returns summaries without bodies", async () => {
+    const res = await runListMemories({}, { dbPath: readDbPath });
+    assert.equal(res.count, 4, `expected 4 memories, got ${res.count}`);
+    const ids = res.memories.map((m) => m.id).sort();
+    assert.deepEqual(ids, ["feedback_concise", "feedback_tone", "project_vortex", "reference_tools"]);
+    assert.ok(res.memories.every((m) => !("body" in m)), "summaries carry no body");
+    assert.ok(res.memories.every((m) => typeof m.name === "string"), "summaries carry name");
+  });
+
+  await checkAsync("read tools: list_memories filters by type", async () => {
+    const res = await runListMemories({ type: "feedback" }, { dbPath: readDbPath });
+    assert.equal(res.count, 2);
+    assert.ok(res.memories.every((m) => m.type === "feedback"));
+  });
+
+  await checkAsync("read tools: list_memories respects limit", async () => {
+    const res = await runListMemories({ limit: 1 }, { dbPath: readDbPath });
+    assert.equal(res.count, 1);
+  });
+
+  await checkAsync("read tools: get_memory returns full body for a known id", async () => {
+    const res = await runGetMemory({ id: "project_vortex" }, { dbPath: readDbPath });
+    assert.equal(res.found, true);
+    assert.equal(res.memory.id, "project_vortex");
+    assert.ok(res.memory.body.includes("recall"), "full body present");
+    assert.equal(res.memory.type, "project");
+  });
+
+  await checkAsync("read tools: get_memory miss + empty id → found:false", async () => {
+    const miss = await runGetMemory({ id: "does_not_exist" }, { dbPath: readDbPath });
+    assert.equal(miss.found, false);
+    const empty = await runGetMemory({ id: "  " }, { dbPath: readDbPath });
+    assert.equal(empty.found, false);
+  });
+} finally {
+  rmSync(readTmp, { recursive: true, force: true }); // succeeds only if handles closed (Windows lock)
+}
 
 // ─── cleanup ───────────────────────────────────────────────────
 rmSync(tmp, { recursive: true, force: true });

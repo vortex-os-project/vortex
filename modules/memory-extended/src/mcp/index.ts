@@ -1,9 +1,12 @@
 /**
  * `mcp` namespace — exposes recall to MCP-capable hosts (Claude Desktop,
  * chatbots, other agents).
- *   - Slice 1: one tool (`recall`), stdio transport (server.ts / recall-tool.ts).
+ *   - Slice 1: the `recall` tool, stdio transport (server.ts / recall-tool.ts).
  *   - Slice 2: one-line install into the host's config (install.ts) — the bin's
  *     `install` subcommand merges our server entry without clobbering others.
+ *   - Slice 3: read-only companion tools `list_memories` / `get_memory`
+ *     (memory-tools.ts). The MCP surface stays read-only — memory writes remain
+ *     a proposal flow, not an externally-callable tool.
  *
  * Packaging: this lives INSIDE memory-extended (not a separate package) so that
  * installing the memory extension also installs its MCP surface — the recall
@@ -49,19 +52,3 @@ export type {
   McpConfig,
   MergeResult,
 } from "./install.js";
-export {
-  LIST_MEMORIES_TOOL_NAME,
-  GET_MEMORY_TOOL_NAME,
-  listMemoriesToolDefinition,
-  getMemoryToolDefinition,
-  runListMemories,
-  runGetMemory,
-} from "./memory-tools.js";
-export type {
-  RunListArgs,
-  RunGetArgs,
-  RunMemoryToolDeps,
-  MemorySummary,
-  ListResult,
-  GetResult,
-} from "./memory-tools.js";
