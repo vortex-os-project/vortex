@@ -2,6 +2,18 @@
 
 Personal decision-log store. Flat date-slug filesystem layout, template-driven entry creation, and lightweight filter helpers for status, tag, and date range.
 
+## Why a decision log
+
+A decision log records the one part of your thinking that nothing else keeps: not what you did (that is the worklog) or what you know (that is a note), but **what you chose, and why — including what you rejected.**
+
+Facts can be re-found and activity is already logged, but the reasoning behind a choice lives only in your head and fades within days. Writing the choice down — one line, at the moment — has three compounding payoffs:
+
+- **You don't re-decide.** Settled questions stay settled; rejected options don't quietly return a month later.
+- **The agent reasons in your direction.** Recall surfaces past decisions and their rationale, not just facts, so its suggestions stay consistent with your established judgment instead of defaulting to the generic.
+- **Judgment becomes portable.** Over time the log is a record of *how* you decide — your priorities and trade-offs in action — that a teammate, a successor, or your own later self can pick up without you in the room.
+
+The worklog answers *what happened*; the decision log answers *why we went this way*. The second question is the expensive one to reconstruct later, which is exactly why it earns one line now.
+
 ## Scope
 
 This module owns the **personal decision-log** layer — append-only records of meaningful choices, kept for self-coherence over time. It is one layer; it does not try to be a generic note store, a project tracker, or a calendar.
