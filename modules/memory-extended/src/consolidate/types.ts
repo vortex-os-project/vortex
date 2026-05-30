@@ -1,11 +1,14 @@
-import type { proactiveCurator } from "@vortex-os/base";
-
-// Re-alias the proactive-curator types through the base aggregate so this
-// add-on does not depend on @vortex-os/proactive-curator directly (that
-// package is not published to npm; it ships inside @vortex-os/base).
-type AcceptResult = proactiveCurator.AcceptResult;
-type Proposal = proactiveCurator.Proposal;
-type ProposalAction = proactiveCurator.ProposalAction;
+// Type-only — import the curator types directly from their own workspace
+// rather than through the `@vortex-os/base` aggregate. The aggregate import
+// resolved (at typecheck time) to a stale installed copy of base, and the
+// runtime/circular reference it implied dragged that stale base into
+// downstream bundles. The proactive-curator package ships inside base at
+// publish time, but for type resolution the direct workspace is correct.
+import type {
+  AcceptResult,
+  Proposal,
+  ProposalAction,
+} from "@vortex-os/proactive-curator";
 
 /**
  * Memory candidate extracted from past sessions. Mirrors the `_memory/*.md`

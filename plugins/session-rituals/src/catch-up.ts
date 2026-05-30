@@ -1,5 +1,9 @@
 import type { ModuleContext } from "@vortex-os/core";
-import { sessionArchive } from "@vortex-os/memory-extended";
+// Type-only — erased at compile time, so importing it does NOT pull the
+// `@vortex-os/memory-extended` add-on (or its native sqlite/level deps) into
+// the module graph of consumers that only need the types. The runtime engine
+// is loaded lazily inside the function body via `await import(...)`.
+import type { sessionArchive } from "@vortex-os/memory-extended";
 
 /**
  * Start-of-session "catch-up": fold conversation transcripts into the local
@@ -43,6 +47,13 @@ export async function catchUpSessions(
   ctx: ModuleContext,
   opts?: CatchUpOptions,
 ): Promise<CatchUpResult> {
+  // Lazy-load the optional add-on. Base ships without `memory-extended`; this
+  // import resolves only when the add-on is installed alongside it. The call
+  // site already gates this step on `autoRecord.archive` and treats a thrown
+  // backend as "skip", so a missing add-on surfaces as a normal load error
+  // the caller can catch.
+  const { sessionArchive } = await import("@vortex-os/memory-extended");
+
   const dataDir = ctx.dataDir;
   const cwd = opts?.cwd ?? ctx.repoRoot;
   const adapters = opts?.adapters ?? [sessionArchive.claudeCodeAdapter];

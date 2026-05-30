@@ -1,5 +1,8 @@
 import { join } from "node:path";
-import { sqlite, vector, recall as recallNs } from "@vortex-os/memory-extended";
+// Type-only — erased at compile time so the optional `memory-extended` add-on
+// (and its native sqlite/level deps) is NOT pulled into the module graph of a
+// base install. The runtime engine is loaded lazily inside the recall closure.
+import type { vector } from "@vortex-os/memory-extended";
 import { AmbientRecaller } from "@vortex-os/proactive-curator";
 import type { ModuleContext } from "@vortex-os/core";
 
@@ -58,11 +61,16 @@ export function createAmbientRecaller(
     ...(options.maxSuggestions !== undefined ? { maxSuggestions: options.maxSuggestions } : {}),
     ...(options.minQueryChars !== undefined ? { minQueryChars: options.minQueryChars } : {}),
     recall: async (query, opts) => {
+      // Lazy-load the optional add-on per call. Base ships without it; this
+      // resolves only when `memory-extended` is installed alongside base.
+      const { sqlite, vector, recall: recallEngine } = await import(
+        "@vortex-os/memory-extended"
+      );
       const sqlStore = new sqlite.MemorySqliteStore(dbPath);
       const vecStore = new vector.MemoryVectorStore({ db: dbPath });
       const chunkStore = new vector.SessionChunkStore(dbPath);
       try {
-        const result = await recallNs.recall(
+        const result = await recallEngine.recall(
           {
             query,
             ...(opts?.k !== undefined ? { k: opts.k } : {}),

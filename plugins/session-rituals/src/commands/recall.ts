@@ -1,5 +1,8 @@
 import { join } from "node:path";
-import { sqlite, vector, recall as recallNs, sessionArchive } from "@vortex-os/memory-extended";
+// Type-only — erased at compile time so the optional `memory-extended` add-on
+// (and its native sqlite/level deps) is NOT pulled into the module graph of a
+// base install. The runtime engine is loaded lazily inside the handler.
+import type { vector, recall as recallNs } from "@vortex-os/memory-extended";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import type { ModuleContext } from "@vortex-os/core";
 
@@ -80,6 +83,13 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
       "Hybrid semantic search over memories. Usage: /recall <query> [--k N] [--source memory] [--no-filter].",
     args: [{ name: "query", description: "Natural-language query.", required: true }],
     handler: async (input: CommandInput): Promise<recallNs.RecallResult> => {
+      // Lazy-load the optional add-on. The command is only registered when an
+      // embedder is supplied (see registry graceful-degradation), and base
+      // ships without `memory-extended`; this resolves only when it is
+      // installed alongside base.
+      const { sqlite, vector, recall: recallEngine, sessionArchive } = await import(
+        "@vortex-os/memory-extended"
+      );
       const args = parseRecallArgs(input.rest, defaultK);
       const dbPath = resolveDb(input.context);
 
@@ -113,7 +123,7 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
 
       const chunkStore = new vector.SessionChunkStore(dbPath);
       try {
-        return await recallNs.recall(
+        return await recallEngine.recall(
           { query: args.query, k: args.k, source: args.source, noHardFilter: args.noHardFilter },
           { sqlite: sqlStore, vector: vecStore, embed: options.embed, sessionChunks: chunkStore },
         );

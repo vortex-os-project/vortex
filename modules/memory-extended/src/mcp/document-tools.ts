@@ -24,8 +24,10 @@ import { createHash } from "node:crypto";
  *
  * The decline store reuse is intentional: proactive-curator's record/load
  * functions are stateless and idempotent, so a one-shot MCP tool can call them
- * directly. We import them lazily (runtime) to avoid a hard build-time coupling
- * to @vortex-os/base from the mcp namespace.
+ * directly. We import them lazily (runtime) from the proactive-curator
+ * workspace itself — not through the `@vortex-os/base` aggregate — to avoid a
+ * circular reference back into base (which would otherwise resolve to a stale
+ * installed copy) and to keep this namespace free of a build-time base coupling.
  */
 
 export const SUGGEST_DOCUMENT_TOOL_NAME = "suggest_document";
@@ -210,14 +212,11 @@ async function loadDeclineStore(): Promise<{
   recordAcceptance: (cwd: string, args: Record<string, unknown>) => Promise<void>;
 } | null> {
   try {
-    const base = (await import("@vortex-os/base")) as unknown as {
-      proactiveCurator?: {
-        loadDeclinedFingerprints?: (cwd: string, now: Date) => Promise<ReadonlySet<string>>;
-        recordDecline?: (cwd: string, args: Record<string, unknown>) => Promise<void>;
-        recordAcceptance?: (cwd: string, args: Record<string, unknown>) => Promise<void>;
-      };
+    const pc = (await import("@vortex-os/proactive-curator")) as unknown as {
+      loadDeclinedFingerprints?: (cwd: string, now: Date) => Promise<ReadonlySet<string>>;
+      recordDecline?: (cwd: string, args: Record<string, unknown>) => Promise<void>;
+      recordAcceptance?: (cwd: string, args: Record<string, unknown>) => Promise<void>;
     };
-    const pc = base.proactiveCurator;
     if (pc?.loadDeclinedFingerprints && pc.recordDecline && pc.recordAcceptance) {
       return {
         loadDeclinedFingerprints: pc.loadDeclinedFingerprints,
@@ -226,7 +225,7 @@ async function loadDeclineStore(): Promise<{
       };
     }
   } catch {
-    /* base not present — degrade */
+    /* curator not present — degrade */
   }
   return null;
 }

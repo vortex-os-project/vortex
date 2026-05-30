@@ -64,11 +64,15 @@
   },
   "peerDependencies": {
     "@vortex-os/base": "^0.2.0",
+    "@vortex-os/proactive-curator": "*",
     "better-sqlite3": "^11.0.0",
     "classic-level": "^2.0.0"
   },
   "peerDependenciesMeta": {
     "@vortex-os/base": {
+      "optional": false
+    },
+    "@vortex-os/proactive-curator": {
       "optional": false
     },
     "better-sqlite3": {
