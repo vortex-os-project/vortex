@@ -222,6 +222,14 @@ export interface SessionRebuildOptions {
   readonly segment?: Parameters<typeof segmentByEmbedding>[2];
   /** Skip sessions whose started_at is older than this ISO date. */
   readonly sinceMs?: number;
+  /**
+   * Only (re)vectorize sessions that have no chunks yet — the lazy-recall
+   * backlog. Already-chunked sessions are skipped, so a run with nothing new
+   * costs one cheap `chunkIds` lookup each and prunes nothing. (It will not
+   * re-vectorize a session whose content changed after it was chunked; a full
+   * rebuild — `onlyMissing` off — does that.)
+   */
+  readonly onlyMissing?: boolean;
 }
 
 /** Turn-granularity chunks: one chunk per (long-enough) turn unit. */
@@ -267,6 +275,8 @@ export async function rebuildSessionVectors(
   let chunkCount = 0;
 
   for (const m of metas) {
+    // Lazy backlog: leave already-vectorized sessions untouched.
+    if (options?.onlyMissing && chunks.chunkIds(m.host, m.sessionId).length > 0) continue;
     const units = buildTurnUnits(sessions.readSessionEvents(m.host, m.sessionId));
     if (units.length === 0) continue;
     const segs = (options?.granularity ?? "turn") === "turn"
@@ -298,15 +308,19 @@ export async function rebuildSessionVectors(
     sessionCount++;
   }
 
-  // Prune sessions that vanished from the archive.
+  // Prune sessions that vanished from the archive. Skipped for an onlyMissing
+  // (lazy backlog) run — it visits only un-chunked sessions, so `live` is
+  // partial and cannot tell "vanished" from "intentionally skipped".
   let pruned = 0;
-  for (const key of chunks.sessionKeys()) {
-    if (!live.has(`${key.host}/${key.sessionId}`)) {
-      for (const id of chunks.chunkIds(key.host, key.sessionId)) {
-        backend.delete(id, "session-archive");
+  if (!options?.onlyMissing) {
+    for (const key of chunks.sessionKeys()) {
+      if (!live.has(`${key.host}/${key.sessionId}`)) {
+        for (const id of chunks.chunkIds(key.host, key.sessionId)) {
+          backend.delete(id, "session-archive");
+        }
+        chunks.deleteSession(key.host, key.sessionId);
+        pruned++;
       }
-      chunks.deleteSession(key.host, key.sessionId);
-      pruned++;
     }
   }
 

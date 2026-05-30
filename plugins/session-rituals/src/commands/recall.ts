@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { sqlite, vector, recall as recallNs } from "@vortex-os/memory-extended";
+import { sqlite, vector, recall as recallNs, sessionArchive } from "@vortex-os/memory-extended";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import type { ModuleContext } from "@vortex-os/core";
 
@@ -94,6 +94,23 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
 
       const sqlStore = new sqlite.MemorySqliteStore(dbPath);
       const vecStore = new vector.MemoryVectorStore({ db: dbPath });
+
+      // Lazy vectorization (A): fold any archived sessions not vectorized yet
+      // into the index before searching. Session start does the cheap text
+      // ingest; the heavier embedding lands here, the moment semantic search is
+      // actually needed — so start stays fast and unused sessions cost nothing.
+      // Best-effort: a missing archive or a rebuild hiccup must not fail recall.
+      try {
+        const archive = new sessionArchive.SessionArchiveStore(input.context.dataDir);
+        try {
+          await vecStore.rebuildSessions(archive, options.embed, { onlyMissing: true });
+        } finally {
+          archive.close();
+        }
+      } catch {
+        // archive unavailable / rebuild failed — search whatever is already indexed
+      }
+
       const chunkStore = new vector.SessionChunkStore(dbPath);
       try {
         return await recallNs.recall(

@@ -1077,6 +1077,50 @@ try {
     assert.ok(res.hits.every((h) => h.source !== "session-archive"));
   });
 
+  await checkAsync("rebuildSessions onlyMissing vectorizes only un-chunked sessions, prunes nothing", async () => {
+    const t = mkdtempSync(join(tmpdir(), "vortex-onlymissing-"));
+    const arch = new SessionArchiveStore(t);
+    const mk2 = (turnId, kind, text) => ({ kind, turnId, at: "2026-05-21T10:00:00Z", text });
+    arch.writeSession({
+      host: "claude-code", sessionId: "om-1", cwd: "/x", startedAt: "2026-05-21T10:00:00Z",
+      endedAt: "2026-05-21T10:30:00Z", model: "m",
+      events: [mk2("t1", "user_message", "alpha topic one design question"), mk2("t1", "assistant_message", "alpha topic one detailed answer")],
+    }, null, 1000);
+    const db = join(t, "_indexes", "memory.sqlite");
+    const vec = new MemoryVectorStore({ db });
+    const chunks = new SessionChunkStore(db);
+    try {
+      // First pass: om-1 has no chunks → it is vectorized.
+      const r1 = await vec.rebuildSessions(arch, fakeEmbed, { onlyMissing: true });
+      assert.equal(r1.sessions, 1);
+      const om1 = chunks.chunkIds("claude-code", "om-1").length;
+      assert.ok(om1 >= 1);
+
+      // Add a second session; onlyMissing again must skip om-1 (already chunked,
+      // not pruned) and vectorize only om-2.
+      arch.writeSession({
+        host: "claude-code", sessionId: "om-2", cwd: "/x", startedAt: "2026-05-21T11:00:00Z",
+        endedAt: "2026-05-21T11:30:00Z", model: "m",
+        events: [mk2("t1", "user_message", "beta topic two design question"), mk2("t1", "assistant_message", "beta topic two detailed answer")],
+      }, null, 1000);
+      const r2 = await vec.rebuildSessions(arch, fakeEmbed, { onlyMissing: true });
+      assert.equal(r2.sessions, 1, "only the new session is processed");
+      assert.equal(r2.prunedSessions, 0, "onlyMissing must not prune");
+      assert.equal(chunks.chunkIds("claude-code", "om-1").length, om1, "existing session's chunks untouched");
+      assert.ok(chunks.chunkIds("claude-code", "om-2").length >= 1, "new session vectorized");
+
+      // Third pass with nothing new: a no-op.
+      const r3 = await vec.rebuildSessions(arch, fakeEmbed, { onlyMissing: true });
+      assert.equal(r3.sessions, 0);
+      assert.equal(r3.prunedSessions, 0);
+    } finally {
+      chunks.close();
+      vec.close();
+      arch.close();
+      rmSync(t, { recursive: true, force: true });
+    }
+  });
+
   await checkAsync("rebuildSessions granularity=segment merges turns into topic chunks", async () => {
     const r = await sVec.rebuildSessions(sArchive, fakeEmbed, {
       granularity: "segment",
