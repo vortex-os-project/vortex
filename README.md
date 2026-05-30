@@ -1,5 +1,13 @@
 # VortEX
 
+```
+ __   __       _   _____  __
+ \ \ / ___ _ _| |_| __\ \/ /
+  \ V / _ | '_|  _| _| >  <
+   \_/\___|_|  \__|___/_/\_\
+  Vortex absorbs context · EX executes it
+```
+
 > Multi-Agent Personal AI Work OS.
 > 컨텍스트와 에이전트를 흡수하는 Vortex, 이를 실행으로 옮기는 Vort-EX.
 

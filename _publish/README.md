@@ -1,5 +1,13 @@
 # @vortex-os/base
 
+```
+ __   __       _   _____  __
+ \ \ / ___ _ _| |_| __\ \/ /
+  \ V / _ | '_|  _| _| >  <
+   \_/\___|_|  \__|___/_/\_\
+  Vortex absorbs context · EX executes it
+```
+
 Base entry point for **VortEX** — a Multi-Agent Personal AI Work OS framework.
 
 `@vortex-os/base` bundles the framework's 14 internal workspaces (core utilities, slash-command runtime, memory store, daily-log store, decision-log store, runbook store, link-rewriter, index-generator, data-linter, report-generator, two catalog modules, the proactive-curator proposal engine, and the session-rituals plugin) into a single installable package. Install once, get the whole framework.
