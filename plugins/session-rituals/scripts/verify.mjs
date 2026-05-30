@@ -15,7 +15,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeContext } from "@vortex-os/core";
 import { runSlash } from "@vortex-os/slash-commands";
-import { createRitualRegistry } from "@vortex-os/session-rituals";
+import {
+  createRitualRegistry,
+  collectSessionStartReport,
+  renderSessionStartReport,
+} from "@vortex-os/session-rituals";
 
 let failed = false;
 const log = (...a) => console.log("[verify-session-rituals]", ...a);
@@ -171,6 +175,55 @@ try {
 
   // /curate — opt-in command exposed only when an LLMJudge is supplied.
   await verifyCurate(log, fail);
+
+  // session-start report (SessionStart hook helper) — collect + render.
+  // Own isolated tree so earlier tests' writes (e.g. /decision) don't skew counts.
+  {
+    const ssTmp = await mkdtemp(join(tmpdir(), "vortex-session-start-"));
+    try {
+      const ssData = join(ssTmp, "data");
+      const t = todayIso();
+      const [yy, mm] = t.split("-");
+      await mkdir(join(ssData, "_memory"), { recursive: true });
+      await writeFile(join(ssData, "_memory", "m1.md"), "---\nname: m1\n---\n\nbody\n", "utf8");
+      await writeFile(join(ssData, "_memory", "MEMORY.md"), "# idx\n", "utf8"); // ignored by count
+      await mkdir(join(ssData, "worklog", yy, mm), { recursive: true });
+      await writeFile(join(ssData, "worklog", yy, mm, `${t}-today.md`), "---\ntype: worklog\n---\n\n# Today's worklog\n\nbody\n", "utf8");
+      await mkdir(join(ssData, "decision-log"), { recursive: true });
+      await writeFile(join(ssData, "decision-log", "2026-04-01-d1.md"), "---\ntype: decision-log\n---\n\n# d\n", "utf8");
+
+      const ssCtx = makeContext(ssTmp);
+      const r = await collectSessionStartReport(ssCtx, { environment: "home", now: new Date("2026-05-30T09:00:00Z") });
+      if (r.counts["_memory"] !== 1 || r.counts["worklog"] !== 1 || r.counts["decision-log"] !== 1) {
+        fail(`session-start report counts — expected 1/1/1, got ${JSON.stringify(r.counts)}`);
+      } else if (!r.recentWorklog || r.recentWorklog.title !== "Today's worklog") {
+        fail(`session-start report recentWorklog — expected "Today's worklog", got ${JSON.stringify(r.recentWorklog)}`);
+      } else if (!r.recentWorklog.path.startsWith("worklog/")) {
+        fail(`session-start report recentWorklog.path — expected worklog/..., got ${r.recentWorklog.path}`);
+      } else if (r.environment !== "home") {
+        fail(`session-start report environment — expected "home", got ${r.environment}`);
+      } else {
+        log(`session-start report collect OK (counts 1/1/1, recent="${r.recentWorklog.title}", env=home)`);
+      }
+
+      const md = renderSessionStartReport(r, { git: { ran: true, summary: "diverged", conflict: true } });
+      if (!md.includes("VortEX — session start")) fail(`session-start render — missing header`);
+      else if (!md.includes("env: home")) fail(`session-start render — missing env`);
+      else if (!md.includes("⚠") || !md.toLowerCase().includes("resolve manually")) fail(`session-start render — missing conflict marker`);
+      else if (!md.includes("Today's worklog")) fail(`session-start render — missing recent worklog`);
+      else log(`session-start report render OK (header + env + conflict marker + recent worklog)`);
+
+      // Empty instance — no data dir → all missing, no worklog, no env.
+      const r2 = await collectSessionStartReport(makeContext(join(ssTmp, "empty-instance")));
+      if (r2.missing.length !== 3 || r2.recentWorklog !== null || r2.environment !== null) {
+        fail(`session-start report empty — expected 3 missing + null worklog/env, got missing=${r2.missing.length} wl=${JSON.stringify(r2.recentWorklog)} env=${r2.environment}`);
+      } else {
+        log(`session-start report empty-instance OK (3 missing dirs, no worklog, no env)`);
+      }
+    } finally {
+      await rm(ssTmp, { recursive: true, force: true });
+    }
+  }
 } finally {
   await rm(tmp, { recursive: true, force: true });
   log("temp repo cleaned up");

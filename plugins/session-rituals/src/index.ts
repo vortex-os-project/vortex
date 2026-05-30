@@ -12,6 +12,15 @@ export { createAmbientRecaller } from "./ambient-recall.js";
 export type { AmbientRecallFactoryOptions } from "./ambient-recall.js";
 export { sessionStartCommand } from "./commands/session-start.js";
 export type { SessionStartReport } from "./commands/session-start.js";
+export {
+  collectSessionStartReport,
+  renderSessionStartReport,
+} from "./session-start-report.js";
+export type {
+  GitPullResult,
+  RecentWorklog,
+  SessionStartHookReport,
+} from "./session-start-report.js";
 export { reindexCommand } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";
