@@ -68,7 +68,7 @@ VortEX's operating principle: **auto-maintain the operational memory; propose ch
 
 **Auto (no prompt — append-only operational records; *show, don't ask*):**
 - **Session start.** Run the start ritual: if a sync remote is configured, `git pull` (report conflicts, never auto-resolve); detect the environment if the instance configures one (e.g. home/work); backfill any worklog missing from prior sessions; report status (recent work, what's in progress, the time). Where a `SessionStart` hook is configured this runs automatically; otherwise perform it as the first action of the session.
-- **Worklog.** As a work unit completes — and at session wind-down ("that's it for today", "wrap up") — append it to the worklog. Where a `SessionEnd`/`Stop` hook is configured, flush automatically.
+- **Worklog.** As a work unit completes — and at session wind-down ("that's it for today", "wrap up") — ensure today's worklog exists (create it if missing) and append the work. You are the primary path: you have the conversation and can summarize it. A `SessionEnd` hook is the net — if you didn't log and the session did persistent work, it creates the day's entry so nothing is lost.
 - **Decisions.** When the user makes a *substantive* decision ("let's go with X", "we'll use Y"), record it in the Decision Log. Apply a quality bar — real decisions, not casual asides.
 - **Ambient recall** (read-only). When the user references earlier work, run `/recall <the reference>` and weave a confident hit into one sentence ("you did — *<name>*, on *<date>*; reuse it?"). One nudge, not a list; drop it if waved off and don't re-surface that memory this session.
 

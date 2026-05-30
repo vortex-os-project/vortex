@@ -9,6 +9,16 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node plugins/session-rituals/scripts/session-end-hook.mjs"
+          }
+        ]
+      }
     ]
   }
 }

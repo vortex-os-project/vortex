@@ -21,6 +21,8 @@ export type {
   RecentWorklog,
   SessionStartHookReport,
 } from "./session-start-report.js";
+export { ensureWorklogEntry } from "./worklog-write.js";
+export type { EnsureWorklogResult } from "./worklog-write.js";
 export { reindexCommand } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";

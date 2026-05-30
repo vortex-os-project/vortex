@@ -19,6 +19,7 @@ import {
   createRitualRegistry,
   collectSessionStartReport,
   renderSessionStartReport,
+  ensureWorklogEntry,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -222,6 +223,54 @@ try {
       }
     } finally {
       await rm(ssTmp, { recursive: true, force: true });
+    }
+  }
+
+  // worklog auto-write — ensureWorklogEntry (the create primitive).
+  {
+    const wlTmp = await mkdtemp(join(tmpdir(), "vortex-worklog-write-"));
+    try {
+      const wlCtx = makeContext(wlTmp);
+      const now = new Date("2026-05-30T09:00:00Z");
+
+      const r1 = await ensureWorklogEntry(wlCtx, { now, body: "auto net body" });
+      if (!r1.created) {
+        fail(`ensureWorklogEntry — first call should create (created=true), got false`);
+      } else if (!existsSync(r1.path)) {
+        fail(`ensureWorklogEntry — file not written at ${r1.path}`);
+      } else {
+        const raw = await readFile(r1.path, "utf8");
+        if (!raw.includes("type: worklog") || !raw.includes("# 2026-05-30 worklog") || !raw.includes("auto net body")) {
+          fail(`ensureWorklogEntry — content wrong:\n${raw}`);
+        } else {
+          log(`ensureWorklogEntry create OK (${r1.date}: frontmatter + title + body)`);
+        }
+      }
+
+      // Idempotent — second call must not overwrite, same path, created=false.
+      const r2 = await ensureWorklogEntry(wlCtx, { now, body: "SHOULD NOT APPEAR" });
+      const raw2 = existsSync(r2.path) ? await readFile(r2.path, "utf8") : "";
+      if (r2.created || r2.path !== r1.path || raw2.includes("SHOULD NOT APPEAR")) {
+        fail(`ensureWorklogEntry idempotent — expected no-op, got created=${r2.created} overwrite=${raw2.includes("SHOULD NOT APPEAR")}`);
+      } else {
+        log(`ensureWorklogEntry idempotent OK (no overwrite)`);
+      }
+
+      // Respects an existing entry that uses a different keyword for that date.
+      await mkdir(join(wlTmp, "data", "worklog", "2026", "04"), { recursive: true });
+      await writeFile(
+        join(wlTmp, "data", "worklog", "2026", "04", "2026-04-01-foo.md"),
+        "---\ntype: worklog\ncreated: 2026-04-01\n---\n\n# Foo\n",
+        "utf8",
+      );
+      const r3 = await ensureWorklogEntry(wlCtx, { now: new Date("2026-04-01T10:00:00Z"), keyword: "worklog" });
+      if (r3.created || r3.keyword !== "foo" || !r3.path.endsWith("2026-04-01-foo.md")) {
+        fail(`ensureWorklogEntry existing-keyword — expected created=false pointing at foo, got created=${r3.created} keyword=${r3.keyword}`);
+      } else {
+        log(`ensureWorklogEntry respects existing same-date entry OK (keyword=foo, not duplicated)`);
+      }
+    } finally {
+      await rm(wlTmp, { recursive: true, force: true });
     }
   }
 } finally {

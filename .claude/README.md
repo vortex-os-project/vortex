@@ -25,5 +25,16 @@ label on the first line of `.agent/environment`. Signal-based auto-detection
 is a later slice. Disable per-behavior auto-records via `vortex.autoRecord.*`
 (forthcoming).
 
-Auto *writes* (worklog backfill, session-end flush) are not part of this hook
-yet — this slice is read-only.
+## SessionEnd worklog net
+
+`session-end-hook.mjs` is the worklog safety net. The in-session agent is the
+primary path — it writes the rich worklog at wind-down (it has the
+conversation and can summarize). This hook only catches the gap: if the
+session did **persistent work** (uncommitted changes, or a commit dated today)
+and the day has **no** worklog, it creates one — at most one entry per day.
+Trivial chat-only sessions (clean tree, no commits) create nothing; a non-git
+instance skips the net entirely (agent-only).
+
+Still later slices: historical backfill from the session archive, signal-based
+environment auto-detection, and `vortex.autoRecord.*` config to toggle each
+auto-behavior.
