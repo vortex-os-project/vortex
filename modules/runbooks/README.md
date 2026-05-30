@@ -12,8 +12,8 @@ The store does not own scheduling or notifications. It surfaces the data; the ho
 
 ```
 <rootDir>/
-  60대역-순단-대응.md
-  K3s-노드-재부팅-절차.md
+  network-outage-response.md
+  service-restart-procedure.md
   ...
   README.md         (ignored by the store)
   _INDEX.md         (ignored by the store)
@@ -29,10 +29,10 @@ type: runbook
 status: active            # active | draft | archived
 privacy: internal         # public | internal | personal
 last_tested: 2026-04-19   # ISO date of last end-to-end verification
-incident-type: 네트워크-순단  # free-form category
-tags: [runbook, 60대역, 순단]
+incident-type: network-outage  # free-form category
+tags: [runbook, network, ops]
 related:
-  - "[[V01랙-60대역-순단]]"
+  - "[[example-incident]]"
 ---
 ```
 
@@ -46,10 +46,10 @@ import { RunbookStore } from "@vortex-os/runbooks";
 const store = new RunbookStore("/path/to/runbooks");
 
 await store.list();                                  // all entries, slug-ascending
-await store.get("K3s-노드-재부팅-절차");             // one entry by slug
+await store.get("service-restart-procedure");        // one entry by slug
 await store.filter({ status: "active" });            // active only
-await store.filter({ tag: "k3s" });                  // tag intersection
-await store.filter({ incidentType: "네트워크-순단" });
+await store.filter({ tag: "ops" });                  // tag intersection
+await store.filter({ incidentType: "network-outage" });
 
 // Operational: which runbooks haven't been verified in N days?
 await store.getStaleByLastTested(90);                // overdue >90 days

@@ -94,7 +94,7 @@ const targets = [
   {
     dir: "reports",
     title: "Reports",
-    description: "정기 건강검진 리포트 (Service-Health·Homelab-Health). 시점 스냅샷 누적.",
+    description: "정기 건강검진 리포트 (Service-Health·Infra-Health). 시점 스냅샷 누적.",
     privacy: "internal",
     recursive: true,
     skipPrefixes: [],

@@ -8,7 +8,7 @@ export interface RunbookFrontmatter {
   privacy?: "public" | "internal" | "personal" | string;
   /** ISO date (`YYYY-MM-DD`) when this runbook was last verified end-to-end. */
   last_tested?: string;
-  /** Free-form incident category (e.g. `네트워크-순단`, `mail-outage`). */
+  /** Free-form incident category (e.g. `network-outage`, `mail-outage`). */
   "incident-type"?: string;
   created?: string;
   updated?: string;
@@ -22,7 +22,7 @@ export interface RunbookFrontmatter {
  *
  * `slug` is the filename without the `.md` extension. Runbooks live in a
  * flat directory — no date-prefix convention, since the name is typically
- * descriptive (`K3s-노드-재부팅-절차`, `메일서버-Mbox-장애복구`).
+ * descriptive (`service-restart-procedure`, `database-restore`).
  */
 export interface RunbookEntry {
   readonly slug: string;

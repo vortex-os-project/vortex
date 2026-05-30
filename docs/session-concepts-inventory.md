@@ -103,9 +103,7 @@ Impact scope if accepted:
 - `docs/session-concepts-inventory.md` (this file, 4 mentions)
 - `docs/transcript-adapter-design.md` (1 mention in Deferred Hosts)
 - `docs/memory-extended-design.md` (none direct; planned-namespace bullet implies the hook exists)
-- TIL `2026-05-25-VortEX진입파일재작성-모듈정책.md` G절 — **do not edit** per "과거 TIL 내용 수정 금지" rule
-- TIL `2026-05-27-vortex-distribution-hardening-instance-sync.md` line 87, 140 — same, do not edit
-- TIL `2026-05-28-vortex-release-audit-phase-a.md` `🔄 추가` section (just appended) — historical, do not edit
+- Past worklog entries that mention these concepts — **do not edit**; historical worklog content is append-only and not retroactively rewritten
 
 ### Proposal B — `Tier 2 (terminal-hooked)` → `Tier 2 (terminal wrapper)`
 
@@ -126,7 +124,7 @@ Impact scope if accepted:
 
 The audit's recommendation: accept **Proposal A with `session-edge hook`** and **Proposal B as written**. Both are reversible doc-only edits with no code impact, but the choice of name is the operator's call because external-facing terminology shapes how contributors perceive the framework.
 
-To execute either rename, edit the files listed in the impact scope sections above. TIL files are excluded per the vault's "do not edit past TIL content" rule.
+To execute either rename, edit the files listed in the impact scope sections above. Past worklog entries are excluded, since historical worklog content is append-only and not retroactively rewritten.
 
 ## Revision history
 

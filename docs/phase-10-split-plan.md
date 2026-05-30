@@ -13,7 +13,7 @@
 
 Two layers:
 
-1. **Base framework** — single package. Everything the operator's current `obsidian-vault` workflow needs to run as a VortEX instance. Ships as `@vortex-os/base` (working name).
+1. **Base framework** — single package. Everything the operator's current notes-vault workflow needs to run as a VortEX instance. Ships as `@vortex-os/base` (working name).
 2. **Capability add-ons** — one package per capability cluster that *increases what the agent can do* compared to the base. Each add-on installs alongside the base and the framework auto-detects it; nothing breaks if it is absent.
 
 The user mental model: "install base to run VortEX; install add-on X if you want capability X."

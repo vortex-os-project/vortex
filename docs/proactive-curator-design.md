@@ -245,7 +245,7 @@ data/_proactive-curator/
     "<fingerprint-2>": {
       "declinedAt": "2026-05-28T13:00:00Z",
       "topic": "deployment-runbooks",
-      "sourceDocs": ["worklog/2026/05/2026-05-15-...", "runbooks/k3s-restart.md", "..."],
+      "sourceDocs": ["worklog/2026/05/2026-05-15-...", "runbooks/service-restart.md", "..."],
       "expiresAt": "2026-06-27T13:00:00Z"
     }
   }

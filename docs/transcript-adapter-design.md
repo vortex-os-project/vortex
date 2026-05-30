@@ -84,7 +84,7 @@ The mapping table below reflects what was observed in live transcript files on 2
 | Aspect | Value |
 |---|---|
 | Location | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` |
-| Encoding rule | `cwd` → replace `\` and `/` with `-`, prepend drive letter (Windows): `C:\Users\me\Documents\vortex` → `C--Users-me-Documents-vortex` |
+| Encoding rule | `cwd` → replace `\` and `/` with `-`, prepend drive letter (Windows): `C:\Users\you\Documents\vortex` → `C--Users-you-Documents-vortex` |
 | Detect | `home/.claude/projects/` directory exists |
 | List | walk subdirs, each `.jsonl` is one session |
 | Session boundary | First line `{"type":"mode","sessionId":...}`; no explicit end marker — `mtime` proxies last activity |
@@ -360,7 +360,7 @@ The orchestrator re-scans by comparing `source_mtime_ms` against the current fil
 
 ### 8. Redaction of secrets in transcripts
 
-For now: **no redaction**. The same vault policy applies — private repo, Cloudflare Zero Trust, the operator's machine is trusted ([[feedback-vault-secrets-intentional]]).
+For now: **no redaction**. The same data policy applies — a private repo on a trusted machine (network-restricted), so the operator's machine is trusted.
 
 However, the adapter interface exposes a hook for external operators who run vortex in a less trusted environment:
 

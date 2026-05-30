@@ -42,13 +42,13 @@ await store.list();                    // all entries, ascending by date
 await store.get("2026-05-12");         // first entry on that date
 await store.getByDate("2026-05-12");   // all entries on that date
 await store.getLatest();               // most recent entry
-await store.filter({ tag: "홈랩", fromDate: "2026-04-01" });
+await store.filter({ tag: "infra", fromDate: "2026-04-01" });
 
 const body = renderTemplate({
   date: "2026-05-25",
   slug: "decision-log-모듈-도입",
   title: "Decision Log 모듈 도입",
-  area: "홈랩",
+  area: "infra",
   tags: ["vortex", "phase-7c"],
 });
 // caller writes `body` to `store.pathFor(date, slug)`

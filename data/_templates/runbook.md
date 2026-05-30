@@ -17,7 +17,7 @@ VortEX 컨벤션 위치: data/runbooks/<slug>.md
   · flat layout — nested directories 안 씀
   · slug: kebab-case-or-한글-단어로-된-슬러그
   · 이름은 "무엇을 하는지" 기준 (사건 발생 시기·날짜 prefix 없음)
-  · 예) "60대역-순단-대응.md", "k3s-node-reboot.md"
+  · 예) "network-outage-response.md", "service-restart-procedure.md"
 
 Frontmatter:
   · type: runbook  (required)

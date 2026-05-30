@@ -22,11 +22,11 @@ Eight lines, ordered to mirror the CLAUDE.md session-start ritual. Each line is 
 
 + ▶ [OK] CLAUDE.md  loaded ................ ritual 7-step armed
 + ▶ [OK] Time       ...................... 2026-05-28 02:04:22 (목)
-+ ▶ [OK] Env        ...................... 🏠 home (me)
++ ▶ [OK] Env        ...................... 🏠 home (alex)
 + ▶ [OK] Git        ...................... pull · already up to date
 + ▶ [OK] Memory     ...................... sync 29/29 shared
 + ▶ [OK] Lint       ...................... last 21d ago · fresh
-+ ▶ [OK] TIL        ...................... 2026-05-28-vortex-release-audit-phase-a
++ ▶ [OK] TIL        ...................... 2026-05-28-example-worklog-entry
 + ▶ [OK] Index      ...................... _INDEX.md · 179 lines
 
   ▶ Ready.  awaiting input
