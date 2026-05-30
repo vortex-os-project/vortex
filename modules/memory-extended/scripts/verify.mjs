@@ -44,6 +44,12 @@ import {
   parseIntent,
   renderRecallHits,
 } from "../dist/recall/index.js";
+import {
+  createRecallServer,
+  recallToolDefinition,
+  RECALL_TOOL_NAME,
+  runRecall,
+} from "../dist/mcp/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -975,6 +981,62 @@ try {
     console.warn(`  WARN  session temp cleanup skipped: ${e.message}`);
   }
 }
+
+// ─── 8. mcp (recall tool surface) ──────────────────────────────
+console.log("\n8. mcp namespace (recall tool over MCP)");
+
+// SDK-free deterministic stub: createRecallServer needs the optional MCP SDK,
+// but the tool definition + runRecall do not — test those unconditionally, then
+// guard the server build on the SDK being installed (mirrors the embedder's
+// optional-dep stance — verify never hard-requires an optional package).
+const stubEmbed = () => Promise.resolve(new Float32Array(EMBED_DIM).fill(0.01));
+
+check("mcp: recall tool definition name + required arg", () => {
+  assert.equal(recallToolDefinition.name, RECALL_TOOL_NAME);
+  assert.equal(recallToolDefinition.name, "recall");
+  assert.deepEqual(recallToolDefinition.inputSchema.required, ["query"]);
+  assert.ok(recallToolDefinition.inputSchema.properties.query, "query prop present");
+  assert.ok(recallToolDefinition.inputSchema.properties.k, "k prop present");
+  assert.ok(recallToolDefinition.inputSchema.properties.source, "source prop present");
+});
+
+await checkAsync("mcp: runRecall empty query short-circuits (no store opened)", async () => {
+  const res = await runRecall(
+    { query: "   " },
+    { embed: stubEmbed, dbPath: "/__vortex_should_not_open__/memory.sqlite" },
+  );
+  assert.equal(res.hits.length, 0);
+  assert.equal(res.query, "");
+});
+
+await checkAsync("mcp: runRecall on empty db returns [] and releases the lock", async () => {
+  const d = mkdtempSync(join(tmpdir(), "memory-extended-mcp-"));
+  await mkdir(join(d, "_indexes"), { recursive: true });
+  const dbPath = join(d, "_indexes", "memory.sqlite");
+  try {
+    const res = await runRecall({ query: "any query" }, { embed: stubEmbed, dbPath });
+    assert.ok(Array.isArray(res.hits), "hits is an array");
+    assert.equal(res.hits.length, 0, "no hits on empty store");
+  } finally {
+    rmSync(d, { recursive: true, force: true }); // succeeds only if handles closed (Windows lock)
+  }
+});
+
+await checkAsync("mcp: createRecallServer builds a connectable server (if SDK present)", async () => {
+  let sdkPresent = true;
+  try {
+    await import("@modelcontextprotocol/sdk/server/index.js");
+  } catch {
+    sdkPresent = false;
+  }
+  if (!sdkPresent) {
+    console.log("        (skipped — @modelcontextprotocol/sdk not installed)");
+    return;
+  }
+  const server = await createRecallServer({ embed: stubEmbed, dbPath: "x.sqlite" });
+  assert.equal(typeof server.connect, "function");
+  assert.equal(typeof server.close, "function");
+});
 
 // ─── cleanup ───────────────────────────────────────────────────
 rmSync(tmp, { recursive: true, force: true });

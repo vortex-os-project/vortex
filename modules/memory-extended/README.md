@@ -4,7 +4,7 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 
 ## What it is
 
-`memory-extended` ships as a **single npm package** with five cooperating **namespaces**:
+`memory-extended` ships as a **single npm package** with six cooperating **namespaces**:
 
 | Namespace | Purpose | Status |
 |---|---|---|
@@ -13,6 +13,7 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 | `sqlite` | Structured store derived from markdown memories — hard-filter queries (`byType` / `byTag` / `byPrivacy` / `updatedSince`), drift detection (log + skip, non-destructive). | Phase 11a — **shipped (0.2.0)**. Five operator decisions recorded in `docs/memory-extended-design.md`. |
 | `vector` | Dense retrieval over memories **and conversation sessions**. Default backend: **in-process brute-force cosine**; vectors in the shared `memory.sqlite`. Host-injected `EmbedFn` (multilingual local default). Sessions are vectorized at topic-chunk granularity via embedding-similarity segmentation. | Phase 11c — **shipped (0.3.0+)** |
 | `recall` | Two-stage hybrid retrieval **engine** (SQLite loose hard-filter → cosine rerank). Returns data, not a report. Hits carry `source` = `memory` \| `session-archive`. `/recall <query>` command lives in `session-rituals`. | Phase 11c — **shipped (0.3.0+)** |
+| `mcp` | MCP server exposing `recall` as a tool to any MCP host (Claude Desktop, chatbots) over stdio. SDK is an optional dependency. Bin: `vortex-mcp-recall`. | **shipped (0.5.0+)** |
 
 The companion module **`proactive-curator`** (shipped inside `@vortex-os/base`) handles the *in-session* counterpart to `consolidate` — live "this looks worth capturing" prompts during an ongoing conversation. `memory-extended/consolidate` reuses its `Proposal` / `LLMJudge` types via the base aggregate, so a single host UX renders both surfaces.
 
@@ -121,6 +122,50 @@ The vector index shares the same `memory.sqlite` (a `memory_vectors` table) — 
 **Conversation sessions** are searchable too. `vector.rebuildSessions(sessionArchiveStore, embed)` vectorizes each archived session and stores chunks under `source: "session-archive"` plus a `session_chunks` metadata row for hydration. Run `npx rebuild-memory-vector --sessions`. `recall` then returns session hits alongside memory hits (pass a `SessionChunkStore` as `sessionChunks` to hydrate them; without it session hits are skipped). Filter to one corpus with `/recall <q> --source session-archive`.
 
 Granularity is `"turn"` by default — one chunk per user+assistant exchange — which a real-data tuning run found equals or beats topic segmentation while staying simple (`"segment"` mode is available for coarser topic chunks). The bigger quality lever is the **content filter**: only user/assistant text is indexed; tool output (git/ls/npm dumps) and host system-reminder blocks are stripped so the index reflects what was discussed. Recall precision on short conversational turns is bounded by the embedder — the `multilingual-e5-small` default reliably ranks the on-topic hit first (it fixed a discrimination failure the earlier MiniLM default had) at the same weight class; for sharper still, swap in a stronger `EmbedFn` (e.g. `bge-m3`, heavier — best hosted on a GPU and called remotely).
+
+## Quick usage — `mcp` (recall over stdio)
+
+The `mcp` namespace exposes one tool — **`recall`** — so any MCP-capable host
+(Claude Desktop, chatbots, other agents) can search the user's memory. Because
+the recall tool is a memory feature, it ships **inside this package** rather than
+as a separate install. The MCP SDK (`@modelcontextprotocol/sdk`) is an
+**optional** dependency, loaded at runtime only when the server runs — consumers
+who never run it pay nothing for it.
+
+Run the bundled stdio server (usually launched by the host, not by hand):
+
+```sh
+npx vortex-mcp-recall --data-dir ./data
+```
+
+It self-resolves the data dir from `--data-dir`, then `VORTEX_DATA_DIR`, then the
+cwd, and reads the recall index at `<dataDir>/_indexes/memory.sqlite`. The
+embedder loads once at startup and is reused for every query.
+
+Claude Desktop (`claude_desktop_config.json`, one-time setup):
+
+```json
+{
+  "mcpServers": {
+    "vortex-recall": {
+      "command": "npx",
+      "args": ["vortex-mcp-recall", "--data-dir", "/absolute/path/to/instance/data"]
+    }
+  }
+}
+```
+
+Programmatic use (attach your own transport):
+
+```ts
+import { vector, mcp } from "@vortex-os/memory-extended";
+
+const server = await mcp.createRecallServer({
+  embed: vector.createLocalEmbedder(),
+  dbPath: "./data/_indexes/memory.sqlite",
+});
+// await server.connect(transport)
+```
 
 ## Quick usage — `consolidate`
 

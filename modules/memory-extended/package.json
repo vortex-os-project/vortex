@@ -37,6 +37,10 @@
     "./recall": {
       "types": "./dist/recall/index.d.ts",
       "default": "./dist/recall/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
     }
   },
   "files": [
@@ -47,7 +51,8 @@
   ],
   "bin": {
     "rebuild-memory-sqlite": "scripts/rebuild-memory-sqlite.mjs",
-    "rebuild-memory-vector": "scripts/rebuild-memory-vector.mjs"
+    "rebuild-memory-vector": "scripts/rebuild-memory-vector.mjs",
+    "vortex-mcp-recall": "scripts/mcp-stdio.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -74,7 +79,8 @@
     }
   },
   "optionalDependencies": {
-    "@huggingface/transformers": "^3.0.0"
+    "@huggingface/transformers": "^3.0.0",
+    "@modelcontextprotocol/sdk": "^1.21.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
