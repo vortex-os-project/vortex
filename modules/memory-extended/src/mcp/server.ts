@@ -1,5 +1,13 @@
 import type { EmbedFn } from "../vector/types.js";
 import { RECALL_TOOL_NAME, recallToolDefinition, runRecall } from "./recall-tool.js";
+import {
+  GET_MEMORY_TOOL_NAME,
+  LIST_MEMORIES_TOOL_NAME,
+  getMemoryToolDefinition,
+  listMemoriesToolDefinition,
+  runGetMemory,
+  runListMemories,
+} from "./memory-tools.js";
 
 export interface RecallServerOptions {
   /** Warm embedder, created once by the host (see bin.ts / createLocalEmbedder). */
@@ -34,37 +42,46 @@ export async function createRecallServer(options: RecallServerOptions): Promise<
   );
 
   server.setRequestHandler(sdk.ListToolsRequestSchema, async () => ({
-    tools: [recallToolDefinition],
+    tools: [recallToolDefinition, listMemoriesToolDefinition, getMemoryToolDefinition],
   }));
 
   server.setRequestHandler(sdk.CallToolRequestSchema, async (request: McpCallToolRequest) => {
-    if (request.params.name !== RECALL_TOOL_NAME) {
-      return {
-        content: [{ type: "text", text: `Unknown tool: ${request.params.name}` }],
-        isError: true,
-      };
-    }
-
-    const raw = (request.params.arguments ?? {}) as {
-      query?: unknown;
-      k?: unknown;
-      source?: unknown;
-    };
-    const query = typeof raw.query === "string" ? raw.query : "";
-    const k = typeof raw.k === "number" ? raw.k : undefined;
-    const source =
-      raw.source === "memory" || raw.source === "session-archive" ? raw.source : undefined;
+    const name = request.params.name;
+    const raw = (request.params.arguments ?? {}) as Record<string, unknown>;
+    const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+    const num = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
 
     try {
-      const result = await runRecall(
-        { query, k, source },
-        { embed: options.embed, dbPath: options.dbPath, defaultK: options.defaultK },
-      );
-      const payload = { query: result.query, count: result.hits.length, hits: result.hits };
-      return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
+      if (name === RECALL_TOOL_NAME) {
+        const source =
+          raw.source === "memory" || raw.source === "session-archive" ? raw.source : undefined;
+        const result = await runRecall(
+          { query: str(raw.query) ?? "", k: num(raw.k), source },
+          { embed: options.embed, dbPath: options.dbPath, defaultK: options.defaultK },
+        );
+        return jsonResult({ query: result.query, count: result.hits.length, hits: result.hits });
+      }
+
+      if (name === LIST_MEMORIES_TOOL_NAME) {
+        const result = await runListMemories(
+          { type: str(raw.type), tag: str(raw.tag), privacy: str(raw.privacy), limit: num(raw.limit) },
+          { dbPath: options.dbPath },
+        );
+        return jsonResult(result);
+      }
+
+      if (name === GET_MEMORY_TOOL_NAME) {
+        const result = await runGetMemory({ id: str(raw.id) ?? "" }, { dbPath: options.dbPath });
+        return jsonResult(result);
+      }
+
+      return {
+        content: [{ type: "text", text: `Unknown tool: ${name}` }],
+        isError: true,
+      };
     } catch (err) {
       return {
-        content: [{ type: "text", text: `recall failed: ${(err as Error).message}` }],
+        content: [{ type: "text", text: `${name} failed: ${(err as Error).message}` }],
         isError: true,
       };
     }
@@ -74,6 +91,11 @@ export async function createRecallServer(options: RecallServerOptions): Promise<
     connect: (transport: unknown) => Promise<void>;
     close: () => Promise<void>;
   };
+}
+
+/** Wrap a structured payload as an MCP text-content result (pretty JSON). */
+function jsonResult(payload: unknown): { content: { type: "text"; text: string }[] } {
+  return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
 }
 
 interface McpCallToolRequest {

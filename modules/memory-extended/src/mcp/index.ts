@@ -19,6 +19,22 @@ export type { RecallServerOptions } from "./server.js";
 export { RECALL_TOOL_NAME, recallToolDefinition, runRecall } from "./recall-tool.js";
 export type { RunRecallArgs, RunRecallDeps } from "./recall-tool.js";
 export {
+  LIST_MEMORIES_TOOL_NAME,
+  GET_MEMORY_TOOL_NAME,
+  listMemoriesToolDefinition,
+  getMemoryToolDefinition,
+  runListMemories,
+  runGetMemory,
+} from "./memory-tools.js";
+export type {
+  RunListArgs,
+  RunGetArgs,
+  RunMemoryToolDeps,
+  MemorySummary,
+  ListResult,
+  GetResult,
+} from "./memory-tools.js";
+export {
   DEFAULT_SERVER_KEY,
   claudeDesktopConfigPath,
   buildRecallServerEntry,
@@ -33,3 +49,19 @@ export type {
   McpConfig,
   MergeResult,
 } from "./install.js";
+export {
+  LIST_MEMORIES_TOOL_NAME,
+  GET_MEMORY_TOOL_NAME,
+  listMemoriesToolDefinition,
+  getMemoryToolDefinition,
+  runListMemories,
+  runGetMemory,
+} from "./memory-tools.js";
+export type {
+  RunListArgs,
+  RunGetArgs,
+  RunMemoryToolDeps,
+  MemorySummary,
+  ListResult,
+  GetResult,
+} from "./memory-tools.js";
