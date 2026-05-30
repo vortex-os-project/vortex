@@ -24,6 +24,14 @@ export type {
 } from "./session-start-report.js";
 export { ensureWorklogEntry } from "./worklog-write.js";
 export type { EnsureWorklogResult } from "./worklog-write.js";
+export {
+  ensureVortexHooks,
+  parseSettings,
+  serializeSettings,
+  SESSION_START_COMMAND,
+  SESSION_END_COMMAND,
+} from "./ensure-hooks.js";
+export type { ClaudeSettings, EnsureHooksResult } from "./ensure-hooks.js";
 export { reindexCommand } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";

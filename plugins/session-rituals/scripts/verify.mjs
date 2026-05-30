@@ -21,6 +21,11 @@ import {
   renderSessionStartReport,
   detectWorklogGaps,
   ensureWorklogEntry,
+  ensureVortexHooks,
+  parseSettings,
+  serializeSettings,
+  SESSION_START_COMMAND,
+  SESSION_END_COMMAND,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -352,6 +357,65 @@ try {
   log("temp repo cleaned up");
 }
 
+// ─── ensure-hooks (/vortex init wires SessionStart/End non-destructively) ──
+{
+  // fresh settings → both hooks added
+  const r1 = ensureVortexHooks(null);
+  if (r1.added.length !== 2 || r1.alreadyWired) {
+    fail(`ensureVortexHooks fresh — expected 2 added, got ${JSON.stringify(r1.added)}`);
+  } else if (
+    !r1.settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command?.includes("session-start-hook") ||
+    !r1.settings.hooks.SessionEnd?.[0]?.hooks?.[0]?.command?.includes("session-end-hook")
+  ) {
+    fail(`ensureVortexHooks fresh — hook commands not wired correctly`);
+  } else {
+    log(`ensureVortexHooks fresh OK (SessionStart + SessionEnd added)`);
+  }
+
+  // idempotent: running again on the result changes nothing
+  const r2 = ensureVortexHooks(r1.settings);
+  if (!r2.alreadyWired || r2.added.length !== 0) {
+    fail(`ensureVortexHooks idempotent — expected no change, got ${JSON.stringify(r2.added)}`);
+  } else {
+    log(`ensureVortexHooks idempotent OK`);
+  }
+
+  // preserves other hooks + top-level fields
+  const existing = {
+    model: "sonnet",
+    hooks: { SessionStart: [{ hooks: [{ type: "command", command: "node other.mjs" }] }] },
+  };
+  const r3 = ensureVortexHooks(existing);
+  const ss = r3.settings.hooks.SessionStart;
+  if (r3.settings.model !== "sonnet") {
+    fail(`ensureVortexHooks preserve — top-level "model" lost`);
+  } else if (!ss.some((g) => g.hooks.some((h) => h.command === "node other.mjs"))) {
+    fail(`ensureVortexHooks preserve — existing SessionStart hook lost`);
+  } else if (!ss.some((g) => g.hooks.some((h) => h.command === SESSION_START_COMMAND))) {
+    fail(`ensureVortexHooks preserve — VortEX SessionStart not appended`);
+  } else if (JSON.stringify(existing.hooks.SessionStart).includes("session-start-hook")) {
+    fail(`ensureVortexHooks preserve — input object was mutated`);
+  } else {
+    log(`ensureVortexHooks preserve OK (other hook + model kept, ours appended, input intact)`);
+  }
+
+  // parseSettings: empty → {}, malformed → throws, round-trip stable
+  if (JSON.stringify(parseSettings("")) !== "{}" || JSON.stringify(parseSettings(null)) !== "{}") {
+    fail(`parseSettings empty — expected {}`);
+  } else {
+    let threw = false;
+    try { parseSettings("{ not json"); } catch { threw = true; }
+    if (!threw) fail(`parseSettings malformed — expected throw`);
+    else {
+      const text = serializeSettings(r1.settings);
+      if (!text.endsWith("\n")) fail(`serializeSettings — missing trailing newline`);
+      else if (JSON.stringify(parseSettings(text)) !== JSON.stringify(r1.settings))
+        fail(`ensure-hooks round-trip — parse(serialize(x)) !== x`);
+      else log(`ensure-hooks parse/serialize OK (empty→{}, malformed→throw, round-trip stable)`);
+    }
+  }
+}
+
 if (failed) {
   process.exit(1);
 } else {
@@ -441,8 +505,8 @@ async function verifyVortex(log, fail) {
     );
     if (!full || full.status !== "completed") {
       fail(`/vortex init (full args) expected completed, got ${full?.status}`);
-    } else if (!Array.isArray(full.created) || full.created.length !== 2) {
-      fail(`/vortex init (full args) expected 2 created files (profile + worklog), got ${full.created?.length}`);
+    } else if (!Array.isArray(full.created) || full.created.length !== 3) {
+      fail(`/vortex init (full args) expected 3 created files (profile + worklog + settings), got ${full.created?.length}`);
     } else {
       // Verify files exist with expected content.
       const profile = await readFile(full.created[0], "utf8");
@@ -453,10 +517,21 @@ async function verifyVortex(log, fail) {
       if (!worklog.includes("초기 셋업 검증")) {
         fail(`first worklog missing task seed`);
       }
+      // init now also wires .claude/settings.json with the session hooks.
+      const settingsFile = full.created.find((p) => p.endsWith("settings.json"));
+      if (!settingsFile) {
+        fail(`/vortex init — expected a .claude/settings.json among created files`);
+      } else {
+        const settings = JSON.parse(await readFile(settingsFile, "utf8"));
+        const ssCmd = settings.hooks?.SessionStart?.[0]?.hooks?.[0]?.command ?? "";
+        if (!ssCmd.includes("session-start-hook")) {
+          fail(`/vortex init — settings.json missing SessionStart hook, got: ${ssCmd}`);
+        }
+      }
       if (full.externalFolders !== undefined) {
         fail(`/vortex init (full args) should have externalFolders=undefined in isolated fake-home, got: ${JSON.stringify(full.externalFolders)}`);
       } else {
-        log(`/vortex init (full args) OK (2 files written + content verified — no hub seeding, no external folders in isolated env)`);
+        log(`/vortex init (full args) OK (3 files: profile+worklog+settings hooks — no hub seeding, no external folders in isolated env)`);
       }
     }
 

@@ -12,6 +12,11 @@ import {
 import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
+import {
+  ensureVortexHooks,
+  parseSettings,
+  serializeSettings,
+} from "../ensure-hooks.js";
 
 /**
  * `/vortex <sub>` — Root command for VortEX instance operations.
@@ -378,10 +383,37 @@ async function runInit(
   );
   created.push(worklogPath);
 
+  // Wire the SessionStart / SessionEnd hooks into .claude/settings.json so the
+  // boot report + worklog net fire automatically — without the user knowing any
+  // command. Non-destructive: only adds our entries if absent; a malformed
+  // settings file is reported (never overwritten) and init still completes.
+  const hookNotes: string[] = [];
+  try {
+    const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
+    const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
+    const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText));
+    if (!alreadyWired) {
+      await mkdir(join(input.context.repoRoot, ".claude"), { recursive: true });
+      await writeFile(settingsPath, serializeSettings(settings), "utf8");
+      created.push(settingsPath);
+      hookNotes.push(
+        `Wired ${added.join(" + ")} hook(s) into .claude/settings.json — the VortEX boot report runs automatically at session start.`,
+      );
+    } else {
+      hookNotes.push("Session hooks already wired in .claude/settings.json.");
+    }
+  } catch (e) {
+    hookNotes.push(
+      `⚠️ Could not wire session hooks automatically: ${(e as Error).message} ` +
+        "Copy .claude/settings.example.json to .claude/settings.json by hand to enable the boot report.",
+    );
+  }
+
   const externalFolders = await detectExternalFolders(input.context.repoRoot);
 
   const baseNext = [
     `Done. Created ${created.length} files.`,
+    ...hookNotes,
     "Next 3 things you can try right now:",
     "  /log <one-line update>       — append a section to today's worklog",
     "  /decision <slug> <title>     — record a decision",
