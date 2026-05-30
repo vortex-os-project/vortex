@@ -1,6 +1,9 @@
 /**
  * `mcp` namespace — exposes recall to MCP-capable hosts (Claude Desktop,
- * chatbots, other agents). Slice 1: one tool (`recall`), stdio transport.
+ * chatbots, other agents).
+ *   - Slice 1: one tool (`recall`), stdio transport (server.ts / recall-tool.ts).
+ *   - Slice 2: one-line install into the host's config (install.ts) — the bin's
+ *     `install` subcommand merges our server entry without clobbering others.
  *
  * Packaging: this lives INSIDE memory-extended (not a separate package) so that
  * installing the memory extension also installs its MCP surface — the recall
@@ -8,9 +11,25 @@
  * OPTIONAL dependency, loaded at runtime only when {@link createRecallServer}
  * runs (mirrors the optional `@huggingface/transformers` embedder dependency).
  *
- * Run the stdio server via the `vortex-mcp-recall` bin (scripts/mcp-stdio.mjs).
+ * Run the stdio server via the `vortex-mcp-recall` bin (scripts/mcp-stdio.mjs);
+ * register it with `vortex-mcp-recall install --data-dir <path>`.
  */
 export { createRecallServer } from "./server.js";
 export type { RecallServerOptions } from "./server.js";
 export { RECALL_TOOL_NAME, recallToolDefinition, runRecall } from "./recall-tool.js";
 export type { RunRecallArgs, RunRecallDeps } from "./recall-tool.js";
+export {
+  DEFAULT_SERVER_KEY,
+  claudeDesktopConfigPath,
+  buildRecallServerEntry,
+  mergeServerEntry,
+  parseExistingConfig,
+  serializeConfig,
+} from "./install.js";
+export type {
+  InstallEnv,
+  McpServerEntry,
+  BuildEntryOptions,
+  McpConfig,
+  MergeResult,
+} from "./install.js";

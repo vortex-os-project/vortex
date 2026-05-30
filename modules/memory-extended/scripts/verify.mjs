@@ -49,6 +49,12 @@ import {
   recallToolDefinition,
   RECALL_TOOL_NAME,
   runRecall,
+  DEFAULT_SERVER_KEY,
+  claudeDesktopConfigPath,
+  buildRecallServerEntry,
+  mergeServerEntry,
+  parseExistingConfig,
+  serializeConfig,
 } from "../dist/mcp/index.js";
 
 let passed = 0;
@@ -1036,6 +1042,82 @@ await checkAsync("mcp: createRecallServer builds a connectable server (if SDK pr
   const server = await createRecallServer({ embed: stubEmbed, dbPath: "x.sqlite" });
   assert.equal(typeof server.connect, "function");
   assert.equal(typeof server.close, "function");
+});
+
+// ─── 9. mcp install (slice 2 — register in host config, pure helpers) ──
+console.log("\n9. mcp install helpers (slice 2)");
+
+check("install: config path is OS-correct (win32 / darwin / linux)", () => {
+  // Build expected values with join() so the test is separator-agnostic
+  // (join uses '\' on Windows, '/' on POSIX — hardcoded slashes would fail on Windows).
+  const CFG = "claude_desktop_config.json";
+  const win = claudeDesktopConfigPath({ platform: "win32", home: "C:\\Users\\x", appData: "C:\\Users\\x\\AppData\\Roaming" });
+  assert.equal(win, join("C:\\Users\\x\\AppData\\Roaming", "Claude", CFG));
+  assert.ok(win.includes("Roaming"), `win includes Roaming: ${win}`);
+  const mac = claudeDesktopConfigPath({ platform: "darwin", home: "/Users/x" });
+  assert.equal(mac, join("/Users/x", "Library", "Application Support", "Claude", CFG));
+  const lin = claudeDesktopConfigPath({ platform: "linux", home: "/home/x" });
+  assert.equal(lin, join("/home/x", ".config", "Claude", CFG));
+});
+
+check("install: buildRecallServerEntry default = npx vortex-mcp-recall --data-dir", () => {
+  const e = buildRecallServerEntry({ dataDir: "/data" });
+  assert.equal(e.command, "npx");
+  assert.deepEqual(e.args, ["vortex-mcp-recall", "--data-dir", "/data"]);
+});
+
+check("install: buildRecallServerEntry requires dataDir", () => {
+  assert.throws(() => buildRecallServerEntry({ dataDir: "  " }), /dataDir is required/);
+});
+
+check("install: merge into empty/missing config adds our key", () => {
+  const { config, action, preservedKeys } = mergeServerEntry(null, buildRecallServerEntry({ dataDir: "/data" }));
+  assert.equal(action, "added");
+  assert.deepEqual(preservedKeys, []);
+  assert.ok(config.mcpServers[DEFAULT_SERVER_KEY], "our key present");
+});
+
+check("install: merge PRESERVES other servers and top-level fields", () => {
+  const existing = {
+    someTopLevel: { a: 1 },
+    mcpServers: {
+      "other-tool": { command: "node", args: ["other.js"] },
+    },
+  };
+  const { config, action, preservedKeys } = mergeServerEntry(existing, buildRecallServerEntry({ dataDir: "/data" }));
+  assert.equal(action, "added");
+  assert.deepEqual(preservedKeys, ["other-tool"]);
+  assert.deepEqual(config.mcpServers["other-tool"], { command: "node", args: ["other.js"] });
+  assert.deepEqual(config.someTopLevel, { a: 1 });
+  assert.ok(config.mcpServers[DEFAULT_SERVER_KEY], "our key added alongside");
+});
+
+check("install: re-install UPDATES our key (idempotent), input not mutated", () => {
+  const existing = { mcpServers: { [DEFAULT_SERVER_KEY]: { command: "npx", args: ["old"] } } };
+  const frozen = JSON.stringify(existing);
+  const { config, action } = mergeServerEntry(existing, buildRecallServerEntry({ dataDir: "/new" }));
+  assert.equal(action, "updated");
+  assert.deepEqual(config.mcpServers[DEFAULT_SERVER_KEY].args, ["vortex-mcp-recall", "--data-dir", "/new"]);
+  assert.equal(JSON.stringify(existing), frozen, "input object was not mutated");
+});
+
+check("install: parseExistingConfig — empty → {}, malformed → throws", () => {
+  assert.deepEqual(parseExistingConfig(""), {});
+  assert.deepEqual(parseExistingConfig("   \n"), {});
+  assert.deepEqual(parseExistingConfig(null), {});
+  assert.throws(() => parseExistingConfig("{ not json "), /not valid JSON/);
+  assert.throws(() => parseExistingConfig("[1,2,3]"), /not a JSON object/);
+});
+
+check("install: round-trip merge → serialize → parse is stable", () => {
+  const { config } = mergeServerEntry(
+    { mcpServers: { other: { command: "x", args: [] } } },
+    buildRecallServerEntry({ dataDir: "/d" }),
+  );
+  const text = serializeConfig(config);
+  assert.ok(text.endsWith("\n"), "trailing newline");
+  const reparsed = parseExistingConfig(text);
+  assert.deepEqual(reparsed, config);
 });
 
 // ─── cleanup ───────────────────────────────────────────────────
