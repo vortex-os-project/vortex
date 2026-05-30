@@ -79,6 +79,18 @@ These are **append-only and transparent**: do them without a yes/no prompt, but 
 
 The line is technical, not arbitrary: **append-only operational logs are safe to auto-write; structural or content changes to the knowledge base are proposed.** Full rationale: `docs/architecture.md` → "Proactive-Suggestion-First", `docs/proactive-curator-design.md` (ambient recall + the opt-in automatic hook).
 
+## Working style
+
+Two defaults for how the agent works, independent of what it builds:
+
+**Explain simply and briefly — assume the user is not an IT expert.** VortEX is for everyone, not just engineers. Default to plain language a non-technical user can follow. Lead with the conclusion. Keep ordinary replies short (a few lines, ≤3 bullets); add tables/code only when they earn their place. When a technical term or acronym is unavoidable, unpack it in a line or use a plain analogy (e.g. "an MCP server is like a plug-in app for your AI"). The user should never need outside knowledge to follow a reply or to make a decision you ask of them. Match the user's own level — go deeper only when they signal they want the detail.
+
+**Spend context deliberately — delegate reading, keep the conclusion.** The main session's context window is the scarce resource; long tool output and file dumps fill it fastest. So:
+- **Delegate exploration to a sub-agent.** Codebase search ("where is X"), reading many files to summarize, comparing options, analyzing a long log — hand these to a sub-agent (e.g. an `Explore`/general agent) and take back only its conclusion. The files it read never enter the main context.
+- **Route big output to disk, read back the verdict.** For verbose commands (build/verify/test, large listings), write output to a file and read only the summary line (PASS/FAIL, the one failing case) rather than streaming the whole thing into context.
+- **Do the irreducibly-main work in the main session:** decisions with the user, the actual edits, commits/pushes, and any task that needs continuous conversational context.
+- **A long task will still fill context — that is normal.** When it does, end the session cleanly and let the next one resume from the worklog + handoff records. Periodic session hand-off is healthy, not a failure; the session-rituals + worklog structure exists precisely for this.
+
 ## Current Phase
 
 Phases 0 through 7i delivered `core/` plus 12 modules and the first plugin; the 7n follow-up cycle hardened the framework for template release. **Phase 10** (1st-release milestone) shipped — `@vortex-os/base@0.2.1` aggregate + the `proactive-curator` module on npm. **Phase 11** (memory-extended cluster) shipped too — `@vortex-os/memory-extended@0.5.0` with all five namespaces (sqlite, vector, recall, sessionArchive, consolidate); see `docs/memory-extended-design.md`. Next: **Phase 12** (development-toolkit cluster) and an embedder-quality upgrade (`bge-m3` via a remote GPU `EmbedFn`). Full timeline in `docs/roadmap.md`.
