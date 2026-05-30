@@ -61,6 +61,15 @@ import {
   getMemoryToolDefinition,
   runListMemories,
   runGetMemory,
+  SUGGEST_DOCUMENT_TOOL_NAME,
+  WRITE_DOCUMENT_TOOL_NAME,
+  DECLINE_DOCUMENT_TOOL_NAME,
+  suggestDocumentToolDefinition,
+  writeDocumentToolDefinition,
+  declineDocumentToolDefinition,
+  runSuggestDocument,
+  runWriteDocument,
+  runDeclineDocument,
 } from "../dist/mcp/index.js";
 
 let passed = 0;
@@ -1198,6 +1207,97 @@ try {
   });
 } finally {
   rmSync(readTmp, { recursive: true, force: true }); // succeeds only if handles closed (Windows lock)
+}
+
+// ─── 11. mcp document tools (slice 4 — suggest / write / decline) ──
+console.log("\n11. mcp document tools (slice 4)");
+
+check("document tools: definitions name + required args", () => {
+  assert.equal(suggestDocumentToolDefinition.name, SUGGEST_DOCUMENT_TOOL_NAME);
+  assert.equal(suggestDocumentToolDefinition.name, "suggest_document");
+  assert.deepEqual(suggestDocumentToolDefinition.inputSchema.required, ["topic", "name", "content"]);
+  assert.equal(writeDocumentToolDefinition.name, WRITE_DOCUMENT_TOOL_NAME);
+  assert.equal(writeDocumentToolDefinition.name, "write_document");
+  assert.deepEqual(writeDocumentToolDefinition.inputSchema.required, ["topic", "name", "content"]);
+  assert.equal(declineDocumentToolDefinition.name, DECLINE_DOCUMENT_TOOL_NAME);
+  assert.deepEqual(declineDocumentToolDefinition.inputSchema.required, ["topic", "name"]);
+});
+
+const docTmp = mkdtempSync(join(tmpdir(), "memory-extended-doctools-"));
+const fixedNow = new Date("2026-05-30T00:00:00Z");
+try {
+  const docArgs = {
+    topic: "infra",
+    name: "k3s-node-reboot",
+    title: "K3s 노드 재부팅 절차",
+    content: "Cordon → drain → reboot → uncordon.",
+    description: "단일 노드 정비 절차",
+    tags: ["k3s", "runbook"],
+  };
+
+  await checkAsync("suggest_document writes nothing, returns preview + fingerprint + target", async () => {
+    const res = await runSuggestDocument(docArgs, { cwd: docTmp, now: fixedNow });
+    assert.equal(res.ok, true);
+    assert.equal(res.relPath, "data/infra/k3s-node-reboot.md");
+    assert.equal(res.alreadyExists, false);
+    assert.ok(res.fingerprint && res.fingerprint.length === 16, "16-char fingerprint");
+    assert.ok(res.preview.includes("# K3s 노드 재부팅 절차"), "preview carries H1 title");
+    assert.ok(res.preview.includes("type: document"), "preview carries frontmatter");
+    // nothing on disk yet
+    let wrote = false;
+    try { await readFile(join(docTmp, "data", "infra", "k3s-node-reboot.md"), "utf8"); wrote = true; } catch { /* expected */ }
+    assert.equal(wrote, false, "suggest must not write");
+  });
+
+  await checkAsync("suggest_document rejects path traversal in topic", async () => {
+    const res = await runSuggestDocument({ ...docArgs, topic: "../escape" }, { cwd: docTmp, now: fixedNow });
+    assert.equal(res.ok, false);
+    assert.ok(res.error.includes(".."), "error mentions traversal");
+  });
+
+  await checkAsync("suggest_document rejects separators in name + _ meta topic", async () => {
+    const sep = await runSuggestDocument({ ...docArgs, name: "a/b" }, { cwd: docTmp, now: fixedNow });
+    assert.equal(sep.ok, false);
+    const meta = await runSuggestDocument({ ...docArgs, topic: "_memory" }, { cwd: docTmp, now: fixedNow });
+    assert.equal(meta.ok, false);
+  });
+
+  await checkAsync("write_document creates the file with frontmatter", async () => {
+    const res = await runWriteDocument(docArgs, { cwd: docTmp, now: fixedNow });
+    assert.equal(res.ok, true);
+    assert.equal(res.relPath, "data/infra/k3s-node-reboot.md");
+    const body = await readFile(res.writtenPath, "utf8");
+    assert.ok(body.includes("title: K3s 노드 재부팅 절차"), "frontmatter title");
+    assert.ok(body.includes("type: document"), "type document");
+    assert.ok(body.includes("Cordon → drain"), "body content");
+    assert.ok(body.includes("tags: [document, k3s, runbook]"), "tags merged");
+  });
+
+  await checkAsync("write_document refuses to overwrite an existing file", async () => {
+    const res = await runWriteDocument(docArgs, { cwd: docTmp, now: fixedNow });
+    assert.equal(res.ok, false);
+    assert.ok(res.error.includes("already exists"), "overwrite guard");
+  });
+
+  await checkAsync("suggest_document flags an already-existing target", async () => {
+    const res = await runSuggestDocument(docArgs, { cwd: docTmp, now: fixedNow });
+    assert.equal(res.ok, true);
+    assert.equal(res.alreadyExists, true, "should report the file now exists");
+  });
+
+  await checkAsync("decline_document records a decline (best-effort, ok)", async () => {
+    const res = await runDeclineDocument({ topic: "infra", name: "something-else" }, { cwd: docTmp, now: fixedNow });
+    assert.equal(res.ok, true);
+    assert.ok(res.fingerprint && res.fingerprint.length === 16, "decline fingerprint");
+  });
+
+  await checkAsync("write_document validates required content", async () => {
+    const res = await runWriteDocument({ topic: "infra", name: "x", content: "  " }, { cwd: docTmp, now: fixedNow });
+    assert.equal(res.ok, false);
+    assert.ok(res.error.includes("content is required"));
+  });
+} finally {
+  rmSync(docTmp, { recursive: true, force: true });
 }
 
 // ─── cleanup ───────────────────────────────────────────────────

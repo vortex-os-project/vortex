@@ -27,11 +27,20 @@ try {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
   console.log("advertised tools:", names.join(", ") || "(none)");
-  if (!names.includes("recall")) {
-    console.error("FAIL: 'recall' tool not advertised over stdio");
+  const expected = [
+    "recall",
+    "list_memories",
+    "get_memory",
+    "suggest_document",
+    "write_document",
+    "decline_document",
+  ];
+  const missing = expected.filter((t) => !names.includes(t));
+  if (missing.length > 0) {
+    console.error(`FAIL: missing tools over stdio: ${missing.join(", ")}`);
     process.exitCode = 1;
   } else {
-    console.log("PASS: stdio round-trip OK — server started and advertised 'recall'");
+    console.log(`PASS: stdio round-trip OK — server advertised all ${expected.length} tools`);
   }
 } catch (err) {
   console.error("FAIL:", err.message);

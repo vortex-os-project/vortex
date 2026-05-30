@@ -8,12 +8,29 @@ import {
   runGetMemory,
   runListMemories,
 } from "./memory-tools.js";
+import {
+  SUGGEST_DOCUMENT_TOOL_NAME,
+  WRITE_DOCUMENT_TOOL_NAME,
+  DECLINE_DOCUMENT_TOOL_NAME,
+  suggestDocumentToolDefinition,
+  writeDocumentToolDefinition,
+  declineDocumentToolDefinition,
+  runSuggestDocument,
+  runWriteDocument,
+  runDeclineDocument,
+} from "./document-tools.js";
 
 export interface RecallServerOptions {
   /** Warm embedder, created once by the host (see bin.ts / createLocalEmbedder). */
   readonly embed: EmbedFn;
   /** Absolute path to <dataDir>/_indexes/memory.sqlite. */
   readonly dbPath: string;
+  /**
+   * Absolute path to the instance data dir (parent of data/<topic>/). Required
+   * for the document tools (suggest/write/decline). If omitted, those tools
+   * return an error rather than guessing a path.
+   */
+  readonly dataDir?: string;
   readonly defaultK?: number;
   readonly name?: string;
   readonly version?: string;
@@ -42,7 +59,14 @@ export async function createRecallServer(options: RecallServerOptions): Promise<
   );
 
   server.setRequestHandler(sdk.ListToolsRequestSchema, async () => ({
-    tools: [recallToolDefinition, listMemoriesToolDefinition, getMemoryToolDefinition],
+    tools: [
+      recallToolDefinition,
+      listMemoriesToolDefinition,
+      getMemoryToolDefinition,
+      suggestDocumentToolDefinition,
+      writeDocumentToolDefinition,
+      declineDocumentToolDefinition,
+    ],
   }));
 
   server.setRequestHandler(sdk.CallToolRequestSchema, async (request: McpCallToolRequest) => {
@@ -73,6 +97,34 @@ export async function createRecallServer(options: RecallServerOptions): Promise<
       if (name === GET_MEMORY_TOOL_NAME) {
         const result = await runGetMemory({ id: str(raw.id) ?? "" }, { dbPath: options.dbPath });
         return jsonResult(result);
+      }
+
+      // ── document tools (slice 4): require dataDir ─────────────────────
+      if (
+        name === SUGGEST_DOCUMENT_TOOL_NAME ||
+        name === WRITE_DOCUMENT_TOOL_NAME ||
+        name === DECLINE_DOCUMENT_TOOL_NAME
+      ) {
+        if (!options.dataDir) {
+          return {
+            content: [{ type: "text", text: `${name} unavailable: server started without a data dir` }],
+            isError: true,
+          };
+        }
+        const strArr = (v: unknown): string[] | undefined =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined;
+        const docArgs = {
+          topic: str(raw.topic) ?? "",
+          name: str(raw.name) ?? "",
+          title: str(raw.title),
+          content: str(raw.content) ?? "",
+          description: str(raw.description),
+          tags: strArr(raw.tags),
+        };
+        const deps = { cwd: options.dataDir };
+        if (name === SUGGEST_DOCUMENT_TOOL_NAME) return jsonResult(await runSuggestDocument(docArgs, deps));
+        if (name === WRITE_DOCUMENT_TOOL_NAME) return jsonResult(await runWriteDocument(docArgs, deps));
+        return jsonResult(await runDeclineDocument({ topic: docArgs.topic, name: docArgs.name }, deps));
       }
 
       return {

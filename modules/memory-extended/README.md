@@ -13,7 +13,7 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 | `sqlite` | Structured store derived from markdown memories — hard-filter queries (`byType` / `byTag` / `byPrivacy` / `updatedSince`), drift detection (log + skip, non-destructive). | Phase 11a — **shipped (0.2.0)**. Five operator decisions recorded in `docs/memory-extended-design.md`. |
 | `vector` | Dense retrieval over memories **and conversation sessions**. Default backend: **in-process brute-force cosine**; vectors in the shared `memory.sqlite`. Host-injected `EmbedFn` (multilingual local default). Sessions are vectorized at topic-chunk granularity via embedding-similarity segmentation. | Phase 11c — **shipped (0.3.0+)** |
 | `recall` | Two-stage hybrid retrieval **engine** (SQLite loose hard-filter → cosine rerank). Returns data, not a report. Hits carry `source` = `memory` \| `session-archive`. `/recall <query>` command lives in `session-rituals`. | Phase 11c — **shipped (0.3.0+)** |
-| `mcp` | MCP server exposing read tools (`recall`, `list_memories`, `get_memory`) to any MCP host (Claude Desktop, chatbots) over stdio, plus a one-line `install` into the host config. Read-only — writes stay a proposal flow. SDK is an optional dependency. Bin: `vortex-mcp-recall`. | **shipped (0.5.0+)** |
+| `mcp` | MCP server for any MCP host (Claude Desktop, chatbots) over stdio: read tools (`recall`, `list_memories`, `get_memory`) + document tools (`suggest_document` → `write_document` / `decline_document`, a propose-then-write pair), plus a one-line `install` into the host config. Writes are gated behind an explicit second tool call. SDK is an optional dependency. Bin: `vortex-mcp-recall`. | **shipped (0.5.0+)** |
 
 The companion module **`proactive-curator`** (shipped inside `@vortex-os/base`) handles the *in-session* counterpart to `consolidate` — live "this looks worth capturing" prompts during an ongoing conversation. `memory-extended/consolidate` reuses its `Proposal` / `LLMJudge` types via the base aggregate, so a single host UX renders both surfaces.
 
@@ -123,11 +123,26 @@ The vector index shares the same `memory.sqlite` (a `memory_vectors` table) — 
 
 Granularity is `"turn"` by default — one chunk per user+assistant exchange — which a real-data tuning run found equals or beats topic segmentation while staying simple (`"segment"` mode is available for coarser topic chunks). The bigger quality lever is the **content filter**: only user/assistant text is indexed; tool output (git/ls/npm dumps) and host system-reminder blocks are stripped so the index reflects what was discussed. Recall precision on short conversational turns is bounded by the embedder — the `multilingual-e5-small` default reliably ranks the on-topic hit first (it fixed a discrimination failure the earlier MiniLM default had) at the same weight class; for sharper still, swap in a stronger `EmbedFn` (e.g. `bge-m3`, heavier — best hosted on a GPU and called remotely).
 
-## Quick usage — `mcp` (recall over stdio)
+## Quick usage — `mcp` (memory tools over stdio)
 
-The `mcp` namespace exposes one tool — **`recall`** — so any MCP-capable host
-(Claude Desktop, chatbots, other agents) can search the user's memory. Because
-the recall tool is a memory feature, it ships **inside this package** rather than
+The `mcp` namespace exposes six tools so any MCP-capable host (Claude Desktop,
+chatbots, other agents) can work with the user's memory:
+
+**Read tools** — `recall` (semantic search), `list_memories` (filtered
+summaries), `get_memory` (one entry in full).
+
+**Document tools** — a deliberate propose-then-write pair so the only write
+surface is gated behind an explicit second call (honoring "auto the plumbing,
+propose the prose" — operational records are auto-kept; formal documents are
+proposed, then written only on acceptance):
+- `suggest_document(topic, name, content, …)` — returns a preview + target path
+  + fingerprint, **writes nothing**. Flags if the target exists or was declined.
+- `write_document(…)` — the explicit second step; creates
+  `data/<topic>/<name>.md` with frontmatter (never overwrites) and records the
+  acceptance.
+- `decline_document(topic, name)` — suppresses the same suggestion for ~30 days.
+
+Because these are memory features, they ship **inside this package** rather than
 as a separate install. The MCP SDK (`@modelcontextprotocol/sdk`) is an
 **optional** dependency, loaded at runtime only when the server runs — consumers
 who never run it pay nothing for it.

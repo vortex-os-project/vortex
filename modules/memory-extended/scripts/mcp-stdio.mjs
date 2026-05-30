@@ -51,7 +51,7 @@ async function serve(argv, env) {
   // Build the embedder once: the model load is the only heavy cost; reusing the
   // returned function keeps every subsequent recall fast.
   const embed = vector.createLocalEmbedder();
-  const server = await mcp.createRecallServer({ embed, dbPath });
+  const server = await mcp.createRecallServer({ embed, dbPath, dataDir });
 
   // The transport is also part of the optional SDK — resolved at runtime.
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
