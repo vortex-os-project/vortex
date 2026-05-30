@@ -43,6 +43,7 @@ export {
   collectAgenda,
   renderAgenda,
   extractOpenTasks,
+  extractNextUp,
 } from "./agenda.js";
 export type {
   AgendaReport,

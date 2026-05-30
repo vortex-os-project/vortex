@@ -29,6 +29,7 @@ import {
   collectAgenda,
   renderAgenda,
   extractOpenTasks,
+  extractNextUp,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -421,6 +422,25 @@ try {
 
 // ─── agenda ("what should I do today?" — adapts to every data state) ──
 {
+  // extractNextUp: lift a hand-off section by cue heading; stop at next heading
+  {
+    const body =
+      "# Day\n\nsome work\n\n## 다음 작업\n- first next\n- [ ] second next\n1. third next\n\n## Unrelated\n- not included\n";
+    const nu = extractNextUp(body);
+    if (nu.length !== 3) {
+      fail(`extractNextUp — expected 3, got ${nu.length}: ${JSON.stringify(nu)}`);
+    } else if (nu[0] !== "first next" || nu[1] !== "second next" || nu[2] !== "third next") {
+      fail(`extractNextUp — wrong/undemarked lines: ${JSON.stringify(nu)}`);
+    } else {
+      log(`extractNextUp OK (cue heading, bullets de-marked, stops at next heading)`);
+    }
+    // English "Next" cue + no section → empty
+    const en = extractNextUp("# D\n## Next up\n- a\n- b\n");
+    if (en.length !== 2) fail(`extractNextUp English cue — expected 2, got ${en.length}`);
+    const none = extractNextUp("# D\n## Summary\n- a\n");
+    if (none.length !== 0) fail(`extractNextUp no-cue — expected 0, got ${none.length}`);
+  }
+
   // extractOpenTasks: unchecked only, any indent/bullet; checked ignored
   const tasks = extractOpenTasks(
     "# Day\n- [ ] first task\n  * [ ] indented task\n- [x] done task\n- not a task\n* [ ]   spaced  \n",
@@ -462,7 +482,7 @@ try {
       await mkdir(join(dd, "worklog", "2026", "05"), { recursive: true });
       await writeFile(
         join(dd, "worklog", "2026", "05", "2026-05-30-foo.md"),
-        "---\ntype: worklog\ncreated: 2026-05-30\n---\n\n# Working on agenda\n\n- [ ] wire P2 surface\n- [x] done already\n- [ ] write verify\n",
+        "---\ntype: worklog\ncreated: 2026-05-30\n---\n\n# Working on agenda\n\n- [ ] wire P2 surface\n- [x] done already\n- [ ] write verify\n\n## 다음 작업\n- ship nextUp extraction\n- review with operator\n",
         "utf8",
       );
       await mkdir(join(dd, "decision-log"), { recursive: true });
@@ -482,9 +502,12 @@ try {
       else if (rep.openTasks.length !== 2) fail(`agenda rich — expected 2 open tasks, got ${rep.openTasks.length}`);
       else if (rep.openDecisions.length !== 1) fail(`agenda rich — expected 1 active decision (archived excluded), got ${rep.openDecisions.length}`);
       else if (!rep.lastWorklog || rep.lastWorklog.title !== "Working on agenda") fail(`agenda rich — wrong last worklog: ${JSON.stringify(rep.lastWorklog)}`);
+      else if (rep.nextUp.length !== 2 || rep.nextUp[0] !== "ship nextUp extraction") fail(`agenda rich — expected 2 nextUp lines, got ${JSON.stringify(rep.nextUp)}`);
+      else if (rep.nextUpFrom !== "2026-05-30") fail(`agenda rich — nextUpFrom expected 2026-05-30, got ${rep.nextUpFrom}`);
       else {
         const md = renderAgenda(rep);
-        if (!md.includes("open tasks (2)") || !md.includes("wire P2 surface")) fail(`agenda rich render — missing open tasks`);
+        if (!md.includes("next up (planned, from 2026-05-30)") || !md.includes("ship nextUp extraction")) fail(`agenda rich render — missing next up section`);
+        else if (!md.includes("open tasks (2)") || !md.includes("wire P2 surface")) fail(`agenda rich render — missing open tasks`);
         else if (!md.includes("open decisions (1)") || !md.includes("Pick the synthesis approach")) fail(`agenda rich render — missing open decision`);
         else if (md.includes("Old archived decision")) fail(`agenda rich render — archived decision should be excluded`);
         else log(`agenda rich OK (2 tasks + 1 active decision, archived excluded, last activity)`);

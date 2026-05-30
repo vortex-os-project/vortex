@@ -31,6 +31,14 @@ export interface OpenDecision {
 export interface AgendaReport {
   /** Most recent worklog (what you were last doing), or null if none. */
   readonly lastWorklog: { readonly date: string; readonly title: string; readonly path: string } | null;
+  /**
+   * "Next up" lines lifted from the most recent worklog's hand-off section
+   * (`## 다음 작업` / `## Next` / a `📋`-marked heading) — the planned-work
+   * pointer, mirroring the vault TIL hand-off block. Empty if none.
+   */
+  readonly nextUp: readonly string[];
+  /** Date of the worklog the nextUp lines came from (or null). */
+  readonly nextUpFrom: string | null;
   /** Unchecked checkboxes from recent worklogs, newest first, capped. */
   readonly openTasks: readonly OpenTask[];
   /** Active (non-archived) decisions, newest first, capped. */
@@ -60,6 +68,54 @@ function worklogTitle(entry: WorklogEntry): string {
   const m = entry.body.match(/^#\s+(.+)$/m);
   if (m) return m[1]!.trim();
   return entry.keyword || entry.date;
+}
+
+/**
+ * Pull unchecked GitHub-style checkboxes (`- [ ]` / `* [ ]`, any indent) from a
+ * worklog body. Checked items (`- [x]`) are ignored. Returns the trimmed label.
+ */
+/**
+ * Lift the "next up / hand-off" section from a worklog body — the planned-work
+ * pointer the agent leaves at wind-down (mirrors the vault's TIL `## 📋 다음
+ * 작업` block). Matches a heading whose text contains any of: "다음 작업",
+ * "다음 세션", "next", "next up", "todo", "후속", "📋". Returns the section's
+ * content lines (bullets de-marked, blanks dropped), capped. Empty if no such
+ * section. Stops at the next heading of the same-or-higher level.
+ */
+export function extractNextUp(body: string, max = 8): string[] {
+  const lines = body.split(/\r?\n/);
+  const headingRe = /^(#{1,6})\s+(.*)$/;
+  const cueRe = /(다음\s*작업|다음\s*세션|후속|next\s*up|next|todo|to-do|📋)/i;
+  let collecting = false;
+  let startLevel = 0;
+  const out: string[] = [];
+  for (const line of lines) {
+    const h = line.match(headingRe);
+    if (h) {
+      const level = h[1]!.length;
+      if (collecting && level <= startLevel) break; // end of section
+      if (!collecting && cueRe.test(h[2]!)) {
+        collecting = true;
+        startLevel = level;
+        continue;
+      }
+      continue;
+    }
+    if (!collecting) continue;
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    if (trimmed.startsWith(">")) continue; // skip callout/quote framing
+    // De-mark common bullet / numbered / checkbox prefixes for a clean line.
+    const cleaned = trimmed
+      .replace(/^[-*]\s+\[[ xX]\]\s+/, "")
+      .replace(/^[-*]\s+/, "")
+      .replace(/^\d+[.)]\s+/, "")
+      .trim();
+    if (cleaned.length === 0) continue;
+    out.push(cleaned);
+    if (out.length >= max) break;
+  }
+  return out;
 }
 
 /**
@@ -111,6 +167,12 @@ export async function collectAgenda(
     if (openTasks.length >= maxTasks) break;
   }
 
+  // Planned work: the hand-off section of the MOST RECENT worklog (only — older
+  // worklogs' "next up" are superseded). Mirrors the vault TIL hand-off block.
+  const newest = sortedWorklogs[0];
+  const nextUp = newest ? extractNextUp(newest.body, maxTasks) : [];
+  const nextUpFrom = newest && nextUp.length > 0 ? newest.date : null;
+
   const allDecisions = await decisionStore.list();
   const active = allDecisions.filter((d: DecisionEntry) => {
     const s = (d.frontmatter?.status ?? "active").toLowerCase();
@@ -126,9 +188,20 @@ export async function collectAgenda(
   const worklogCount = allWorklogs.length;
   const decisionCount = allDecisions.length;
   const isEmpty = worklogCount === 0 && decisionCount === 0;
-  const nothingOpen = !isEmpty && openTasks.length === 0 && openDecisions.length === 0 && lastWorklog === null;
+  const nothingOpen =
+    !isEmpty && openTasks.length === 0 && openDecisions.length === 0 && nextUp.length === 0;
 
-  return { lastWorklog, openTasks, openDecisions, worklogCount, decisionCount, isEmpty, nothingOpen };
+  return {
+    lastWorklog,
+    nextUp,
+    nextUpFrom,
+    openTasks,
+    openDecisions,
+    worklogCount,
+    decisionCount,
+    isEmpty,
+    nothingOpen,
+  };
 }
 
 function joinDecisionRoot(ctx: ModuleContext): string {
@@ -163,6 +236,14 @@ export function renderAgenda(report: AgendaReport): string {
     lines.push(`- last active: ${report.lastWorklog.date} — ${report.lastWorklog.title}`);
   }
 
+  // Planned work first — it's the explicit hand-off of "what's next".
+  if (report.nextUp.length > 0) {
+    lines.push(`- next up (planned, from ${report.nextUpFrom}):`);
+    for (const n of report.nextUp) {
+      lines.push(`  - ${n}`);
+    }
+  }
+
   if (report.openTasks.length > 0) {
     lines.push(`- open tasks (${report.openTasks.length}):`);
     for (const t of report.openTasks) {
@@ -177,11 +258,13 @@ export function renderAgenda(report: AgendaReport): string {
     }
   }
 
-  if (report.openTasks.length === 0 && report.openDecisions.length === 0) {
+  if (report.nothingOpen) {
     lines.push(
       `- nothing open in recent worklogs — you're clear. ${report.worklogCount} worklog(s), ${report.decisionCount} decision(s) on record.`,
     );
-    lines.push("- Add `- [ ] <task>` lines to a worklog to have them surface here next time.");
+    lines.push(
+      "- Leave a `## 다음 작업` (or `## Next`) section in a worklog, or `- [ ] <task>` lines, to have them surface here next time.",
+    );
   }
 
   return lines.join("\n") + "\n";
