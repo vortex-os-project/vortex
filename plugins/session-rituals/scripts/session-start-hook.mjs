@@ -3,23 +3,22 @@
 //
 // Register it from an instance's `.claude/settings.json` (see
 // `.claude/settings.example.json` at the framework root). At session start it:
-//   1. fast-forward pulls when a remote exists (conflicts reported, NEVER
+//   1. honors `autoRecord.sessionStart` in `<agentDir>/vortex.json` (skips if off),
+//   2. resolves an environment label (config signal rules > VORTEX_ENV > .agent/environment),
+//   3. fast-forward pulls when a remote exists (conflicts reported, NEVER
 //      resolved; `git push` is never run here),
-//   2. resolves an optional environment label,
-//   3. emits a read-only report (data counts + most recent worklog) to stdout
+//   4. emits a read-only report (data counts + most recent worklog) to stdout
 //      so the host injects it as session context.
 //
-// This is the operational session ritual (auto, not proposed — AGENT.md
-// "Default behaviors"). Auto *writes* (worklog backfill / session-end flush)
-// are a later slice and intentionally not here.
-//
-// Requires the workspace to be built (`npm run build`) so `@vortex-os/*`
-// resolve. Runs from the instance/repo root (the hook's cwd).
+// Operational session ritual (auto, not proposed — AGENT.md "Default
+// behaviors"). Auto *writes* are the SessionEnd hook's job, not this one.
+// Requires the workspace built (`npm run build`) so `@vortex-os/*` resolve.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
-import { makeContext } from "@vortex-os/core";
+import { makeContext, loadVortexConfig, resolveEnvironment } from "@vortex-os/core";
 import {
   collectSessionStartReport,
   renderSessionStartReport,
@@ -27,10 +26,17 @@ import {
 
 const repoRoot = process.cwd();
 const ctx = makeContext(repoRoot);
+const config = loadVortexConfig(ctx);
+if (!config.autoRecord.sessionStart) process.exit(0); // disabled via vortex.json
 
-// Environment label (this slice: explicit). VORTEX_ENV wins; else the first
-// line of `.agent/environment`. Signal-based auto-detection is a later slice.
-let environment = process.env.VORTEX_ENV?.trim() || null;
+// Environment label: config signal rules first, then VORTEX_ENV, then a
+// `.agent/environment` file's first line.
+let environment = resolveEnvironment(config, {
+  hostname: hostname(),
+  env: process.env,
+  pathExists: existsSync,
+});
+if (!environment) environment = process.env.VORTEX_ENV?.trim() || null;
 if (!environment) {
   const envFile = join(repoRoot, ".agent", "environment");
   if (existsSync(envFile)) {

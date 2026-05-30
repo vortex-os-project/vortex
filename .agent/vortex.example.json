@@ -1,0 +1,12 @@
+{
+  "autoRecord": {
+    "sessionStart": true,
+    "worklog": true,
+    "decision": true,
+    "ambientRecall": true
+  },
+  "environments": [
+    { "label": "home", "pathExists": "/absolute/path/that/exists/only/on/the/home/machine" },
+    { "label": "work", "hostname": "my-work-laptop" }
+  ]
+}

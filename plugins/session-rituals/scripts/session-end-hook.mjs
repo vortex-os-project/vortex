@@ -6,6 +6,7 @@
 // hook is only the net: if the agent didn't, and the session did persistent
 // work, make sure the day isn't structurally lost.
 //
+// Honors `autoRecord.worklog` in `<agentDir>/vortex.json` (skips if off).
 // At most one entry per day (ensureWorklogEntry is idempotent). Gated on git
 // activity so trivial chat-only sessions don't create empty stubs:
 //   - uncommitted changes, or
@@ -14,10 +15,12 @@
 // adds session-archive-based backfill + signal-based gating for non-git use.
 
 import { execFileSync } from "node:child_process";
-import { makeContext } from "@vortex-os/core";
+import { makeContext, loadVortexConfig } from "@vortex-os/core";
 import { ensureWorklogEntry } from "@vortex-os/session-rituals";
 
 const repoRoot = process.cwd();
+const ctx = makeContext(repoRoot);
+const config = loadVortexConfig(ctx);
 
 function hadActivityToday() {
   try {
@@ -39,8 +42,7 @@ function hadActivityToday() {
   }
 }
 
-if (hadActivityToday()) {
-  const ctx = makeContext(repoRoot);
+if (config.autoRecord.worklog && hadActivityToday()) {
   const res = await ensureWorklogEntry(ctx, {
     body:
       "_Auto-created at session end (work detected but no worklog written). " +

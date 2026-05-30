@@ -3,3 +3,5 @@ export type { FrontmatterDoc, ModuleContext } from "./types.js";
 export { parseFrontmatter, serializeFrontmatter } from "./frontmatter.js";
 export { isVisibleAt, maxPrivacy, normalizePrivacy } from "./privacy.js";
 export { makeContext, moduleDir } from "./paths.js";
+export { loadVortexConfig, resolveEnvironment, vortexConfigPath } from "./config.js";
+export type { AutoRecordConfig, EnvironmentRule, VortexConfig } from "./config.js";

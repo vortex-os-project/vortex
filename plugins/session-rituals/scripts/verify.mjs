@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeContext } from "@vortex-os/core";
+import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
 import { runSlash } from "@vortex-os/slash-commands";
 import {
   createRitualRegistry,
@@ -271,6 +271,66 @@ try {
       }
     } finally {
       await rm(wlTmp, { recursive: true, force: true });
+    }
+  }
+
+  // vortex config — loadVortexConfig (defaults / merge / invalid) + resolveEnvironment.
+  {
+    const cfgTmp = await mkdtemp(join(tmpdir(), "vortex-config-"));
+    try {
+      const cfgCtx = makeContext(cfgTmp);
+
+      // Missing file → defaults (all auto on, no environments).
+      const d = loadVortexConfig(cfgCtx);
+      if (!d.autoRecord.sessionStart || !d.autoRecord.worklog || !d.autoRecord.decision || !d.autoRecord.ambientRecall || d.environments.length !== 0) {
+        fail(`loadVortexConfig defaults — expected all-on + no env, got ${JSON.stringify(d)}`);
+      } else {
+        log(`loadVortexConfig defaults OK (missing file → all auto on)`);
+      }
+
+      // Written config → merged over defaults.
+      const cfgPath = vortexConfigPath(cfgCtx);
+      await mkdir(cfgCtx.agentDir, { recursive: true });
+      await writeFile(cfgPath, JSON.stringify({
+        autoRecord: { worklog: false },
+        environments: [{ label: "home", pathExists: "/x/home" }, { label: "work", hostname: "WORKBOX" }],
+      }), "utf8");
+      const c = loadVortexConfig(cfgCtx);
+      if (c.autoRecord.worklog !== false || c.autoRecord.sessionStart !== true || c.environments.length !== 2) {
+        fail(`loadVortexConfig merge — got ${JSON.stringify(c)}`);
+      } else {
+        log(`loadVortexConfig merge OK (worklog off, others on, 2 env rules)`);
+      }
+
+      // Invalid JSON → defaults (never throws).
+      await writeFile(cfgPath, "{ not json", "utf8");
+      const inv = loadVortexConfig(cfgCtx);
+      if (inv.autoRecord.worklog !== true || inv.environments.length !== 0) {
+        fail(`loadVortexConfig invalid — expected defaults, got ${JSON.stringify(inv)}`);
+      } else {
+        log(`loadVortexConfig invalid-JSON → defaults OK`);
+      }
+
+      // resolveEnvironment — each signal kind + first-match + null.
+      const cfg = {
+        autoRecord: d.autoRecord,
+        environments: [
+          { label: "home", pathExists: "/only/home" },
+          { label: "work", hostname: "workbox" },
+          { label: "ci", envVar: { name: "CI", equals: "true" } },
+        ],
+      };
+      const home = resolveEnvironment(cfg, { pathExists: (p) => p === "/only/home" });
+      const work = resolveEnvironment(cfg, { hostname: "WORKBOX", pathExists: () => false });
+      const ci = resolveEnvironment(cfg, { env: { CI: "true" }, pathExists: () => false });
+      const none = resolveEnvironment(cfg, { env: { CI: "false" }, pathExists: () => false });
+      if (home !== "home") fail(`resolveEnvironment pathExists — expected home, got ${home}`);
+      else if (work !== "work") fail(`resolveEnvironment hostname (case-insensitive) — expected work, got ${work}`);
+      else if (ci !== "ci") fail(`resolveEnvironment envVar equals — expected ci, got ${ci}`);
+      else if (none !== null) fail(`resolveEnvironment no-match — expected null, got ${none}`);
+      else log(`resolveEnvironment OK (pathExists / hostname / envVar / first-match / null)`);
+    } finally {
+      await rm(cfgTmp, { recursive: true, force: true });
     }
   }
 } finally {

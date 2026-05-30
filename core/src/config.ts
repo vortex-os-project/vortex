@@ -1,0 +1,108 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ModuleContext } from "./types.js";
+
+/**
+ * Instance configuration for VortEX, read from `<agentDir>/vortex.json`.
+ *
+ * The config exists to give the user control over the **auto-maintained**
+ * operational behaviors (see `AGENT.md` → "Default behaviors") without
+ * touching code: toggle any auto-record off, and declare how this machine's
+ * environment is detected. A fresh instance has no config file — everything
+ * is on, no environment — so the framework works out of the box and the file
+ * is purely opt-in tuning.
+ */
+
+/** Which auto-maintained operational records are enabled. Default: all on. */
+export interface AutoRecordConfig {
+  readonly sessionStart: boolean;
+  readonly worklog: boolean;
+  readonly decision: boolean;
+  readonly ambientRecall: boolean;
+}
+
+/**
+ * One environment label plus the signal that selects it. Rules are evaluated
+ * in order; the first match wins. Generalizes the operator's home/work
+ * `Test-Path` pattern into a portable, declarative form.
+ */
+export interface EnvironmentRule {
+  readonly label: string;
+  /** Match when this absolute path exists on the machine. */
+  readonly pathExists?: string;
+  /** Match when the OS hostname equals this (case-insensitive). */
+  readonly hostname?: string;
+  /**
+   * Match when an environment variable is set. A bare string matches on
+   * presence; the object form additionally requires a specific value.
+   */
+  readonly envVar?: string | { readonly name: string; readonly equals?: string };
+}
+
+export interface VortexConfig {
+  readonly autoRecord: AutoRecordConfig;
+  readonly environments: readonly EnvironmentRule[];
+}
+
+const DEFAULT_CONFIG: VortexConfig = {
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true },
+  environments: [],
+};
+
+/** Path of the instance config file: `<agentDir>/vortex.json`. */
+export function vortexConfigPath(ctx: ModuleContext): string {
+  return join(ctx.agentDir, "vortex.json");
+}
+
+/**
+ * Load the instance config, merged over defaults. A missing, unreadable, or
+ * invalid file yields defaults (everything on, no environments) rather than
+ * throwing — config is opt-in tuning, never a prerequisite.
+ */
+export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
+  const path = vortexConfigPath(ctx);
+  if (!existsSync(path)) return DEFAULT_CONFIG;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<VortexConfig>;
+    return {
+      autoRecord: { ...DEFAULT_CONFIG.autoRecord, ...(raw.autoRecord ?? {}) },
+      environments: Array.isArray(raw.environments) ? raw.environments : [],
+    };
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
+/**
+ * Resolve the active environment label from the config rules (first match
+ * wins), or null when none match. Pure — the caller injects the signals
+ * (hostname, env vars, a path-existence probe) so this stays testable and
+ * free of direct OS access.
+ */
+export function resolveEnvironment(
+  config: VortexConfig,
+  signals: {
+    readonly hostname?: string;
+    readonly env?: Record<string, string | undefined>;
+    readonly pathExists?: (p: string) => boolean;
+  },
+): string | null {
+  const host = signals.hostname?.toLowerCase();
+  const env = signals.env ?? {};
+  const pathExists = signals.pathExists ?? (() => false);
+  for (const rule of config.environments) {
+    if (rule.pathExists && pathExists(rule.pathExists)) return rule.label;
+    if (rule.hostname && host && rule.hostname.toLowerCase() === host) return rule.label;
+    if (rule.envVar) {
+      if (typeof rule.envVar === "string") {
+        if (env[rule.envVar] !== undefined) return rule.label;
+      } else {
+        const v = env[rule.envVar.name];
+        if (v !== undefined && (rule.envVar.equals === undefined || v === rule.envVar.equals)) {
+          return rule.label;
+        }
+      }
+    }
+  }
+  return null;
+}

@@ -20,10 +20,10 @@ cp .claude/settings.example.json .claude/settings.json
 npm run build
 ```
 
-Environment label (optional): set `VORTEX_ENV=home` (or `work`, …), or put the
-label on the first line of `.agent/environment`. Signal-based auto-detection
-is a later slice. Disable per-behavior auto-records via `vortex.autoRecord.*`
-(forthcoming).
+Configuration lives in `.agent/vortex.json` (see "Config" below) — toggle any
+auto-behavior off, and declare how this machine's environment is detected.
+Environment label resolution order: config `environments` signal rules →
+`VORTEX_ENV` → the first line of `.agent/environment`.
 
 ## SessionEnd worklog net
 
@@ -35,6 +35,17 @@ and the day has **no** worklog, it creates one — at most one entry per day.
 Trivial chat-only sessions (clean tree, no commits) create nothing; a non-git
 instance skips the net entirely (agent-only).
 
-Still later slices: historical backfill from the session archive, signal-based
-environment auto-detection, and `vortex.autoRecord.*` config to toggle each
-auto-behavior.
+Still later: historical backfill from the session archive (summarizing past
+archived sessions into worklogs).
+
+## Config (`.agent/vortex.json`)
+
+Optional per-instance tuning of the auto-behaviors — copy `.agent/vortex.example.json`
+to `.agent/vortex.json`. A missing file means all auto-records on, no environment.
+
+- `autoRecord.{sessionStart,worklog,decision,ambientRecall}` — set any to
+  `false` to turn that auto-behavior off.
+- `environments[]` — ordered rules; the first match sets the environment label
+  (generalizes the home/work `Test-Path` pattern). Each rule has a `label` plus
+  one signal: `pathExists` (an absolute path present only on that machine),
+  `hostname`, or `envVar` (a bare name, or `{ name, equals }`).
