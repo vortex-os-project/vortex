@@ -309,3 +309,44 @@ function emptyDeclinedFile(): DeclinedFile {
 async function ensureStoreDir(cwd: string): Promise<void> {
   await mkdir(join(cwd, STORE_DIR), { recursive: true });
 }
+
+/**
+ * Reserved filename code points: path separators and the Windows-reserved set,
+ * listed by code so this source carries no literal separator/reserved bytes.
+ * The codes are 60,62,58,34,47,92,124,63,42 = the angle brackets, colon, double
+ * quote, both slashes, pipe, question mark, asterisk. The colon matters on NTFS,
+ * where a name containing it opens an alternate data stream instead of a plain
+ * file. Control characters (code points below 0x20) are rejected separately.
+ */
+const RESERVED_FILENAME_CODES = new Set<number>([60, 62, 58, 34, 47, 92, 124, 63, 42]);
+
+/**
+ * Assert that `name` is a safe plain basename: non-empty, not "." or "..", and
+ * free of path separators, control characters, and Windows-reserved characters.
+ *
+ * Used at write boundaries where the destination FOLDER is a trusted constant
+ * (e.g. consolidate's fixed `_memory/` dir, which the canonical path gate
+ * rejects as a system dir, so containment relies on the basename instead). A
+ * denylist, not an ASCII allowlist, so non-Latin names (e.g. Korean) still
+ * pass. Throws a clear Error. Inlined here to keep the add-on standalone — see
+ * the file header.
+ */
+export function assertSafeBasename(name: string): void {
+  const trimmed = (name ?? "").trim();
+  let bad = trimmed.length === 0 || trimmed === "." || trimmed === "..";
+  if (!bad) {
+    for (let i = 0; i < name.length; i++) {
+      const code = name.charCodeAt(i);
+      if (code < 32 || RESERVED_FILENAME_CODES.has(code)) {
+        bad = true;
+        break;
+      }
+    }
+  }
+  if (bad) {
+    throw new Error(
+      "Unsafe filename " + JSON.stringify(name) +
+        ": must be a plain basename (no path separators, traversal, control, or reserved characters such as the colon).",
+    );
+  }
+}

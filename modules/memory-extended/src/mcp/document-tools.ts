@@ -30,6 +30,7 @@ import { createHash } from "node:crypto";
  */
 
 import {
+  assertSafeBasename,
   loadDeclinedFingerprints,
   recordDecline,
   recordAcceptance,
@@ -147,12 +148,23 @@ export interface DeclineResult {
 // leading `.` (e.g. './_memory' has first segment '.', but join+normalize
 // collapses it to '_memory/…', planting a file in the auto-managed memory SoT
 // dir). Normalizing first closes every '.'/'.//' variant at once.
+/** Non-underscore top-level dirs VortEX maintains structurally — never a doc target. */
+const RESERVED_TOP_DIRS = new Set(["worklog", "decision-log", "runbooks", "hubs"]);
+
 function validate(args: DocumentArgs): string | null {
   const topic = (args.topic ?? "").trim();
   const name = (args.name ?? "").trim();
   if (topic.length === 0) return "topic is required";
   if (name.length === 0) return "name is required";
   if ((args.content ?? "").trim().length === 0) return "content is required";
+  // The filename must be a safe basename: no separators, control chars, or
+  // Windows-reserved characters (notably the colon, which on NTFS opens an
+  // alternate data stream). assertSafeBasename throws; surface its message.
+  try {
+    assertSafeBasename(name);
+  } catch (e) {
+    return (e as Error).message;
+  }
   // No traversal, no absolute, no backslash/forward escapes.
   const bad = /(^|[\\/])\.\.([\\/]|$)/;
   if (bad.test(topic)) return `topic must not contain '..': ${topic}`;
@@ -167,6 +179,8 @@ function validate(args: DocumentArgs): string | null {
   const segs = relNorm.split("/").filter((s) => s.length > 0 && s !== ".");
   if (segs.some((s) => s.startsWith("_")))
     return `topic must not target an auto-managed _ directory: ${topic}`;
+  if (segs.length > 0 && RESERVED_TOP_DIRS.has(segs[0]!))
+    return `topic must not target a reserved system directory (${segs[0]}): ${topic}`;
   return null;
 }
 
@@ -310,7 +324,17 @@ export async function runWriteDocument(args: DocumentArgs, deps: DocumentToolDep
   }
 
   await mkdir(join(deps.cwd, "data", args.topic.trim()), { recursive: true });
-  await writeFile(abs, body, "utf8");
+  // Exclusive create — close the check-then-write race (another writer could
+  // land between the exists() check above and here). EEXIST maps to the same
+  // clean "refusing to overwrite" result the pre-check returns.
+  try {
+    await writeFile(abs, body, { encoding: "utf8", flag: "wx" });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      return { ok: false, error: `file already exists (refusing to overwrite): ${rel}` };
+    }
+    throw e;
+  }
 
   const store = loadDeclineStore();
   try {

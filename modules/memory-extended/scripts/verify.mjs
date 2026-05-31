@@ -1499,6 +1499,21 @@ try {
     assert.equal(meta.ok, false);
   });
 
+  // Non-underscore system dirs (worklog/decision-log/runbooks/hubs) are also
+  // reserved — a bespoke "_-prefix only" check let them through. And a colon in
+  // the name opens an NTFS alternate data stream; reject it (assertSafeBasename).
+  await checkAsync("suggest/write_document reject reserved system dirs + colon in name", async () => {
+    for (const tool of [runSuggestDocument, runWriteDocument]) {
+      for (const topic of ["hubs", "worklog", "decision-log", "runbooks"]) {
+        const res = await tool({ ...docArgs, topic }, { cwd: docTmp, now: fixedNow });
+        assert.equal(res.ok, false, `${tool.name} should reject reserved system dir ${JSON.stringify(topic)}`);
+        assert.ok(res.error.includes("reserved system directory"), `error names the reserved dir for ${topic}`);
+      }
+      const colon = await tool({ ...docArgs, name: "C:evil" }, { cwd: docTmp, now: fixedNow });
+      assert.equal(colon.ok, false, `${tool.name} should reject a colon in name (NTFS ADS)`);
+    }
+  });
+
   // Guard-bypass regression: a leading '.' segment ('./_memory', './/_memory')
   // normalizes to '_memory/…', which a raw-first-segment check would let through.
   // The normalized-path check must reject every variant (suggest AND write).

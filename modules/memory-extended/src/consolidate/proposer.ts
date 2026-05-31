@@ -10,6 +10,7 @@ import type {
   LLMJudge,
   ProposalAction,
 } from "../internal/proactive-curator-helpers.js";
+import { assertSafeBasename } from "../internal/proactive-curator-helpers.js";
 import {
   collectRecentSessions,
   renderSessionForPrompt,
@@ -287,6 +288,15 @@ async function applyAction(
   cwd: string,
   action: Extract<ProposalAction, { kind: "create-file" }>,
 ): Promise<string> {
+  // Structural containment: consolidate always targets the fixed `_memory`
+  // system dir (which the canonical path gate rejects by design, so it cannot
+  // govern this write), and the filename is a model-derived candidate slug.
+  // Pin the folder and enforce a safe basename so a hostile name (separators,
+  // traversal, or a Windows colon/ADS) cannot escape `_memory/`.
+  if (action.folderPath !== "_memory") {
+    throw new Error(`refusing to write consolidated memory outside _memory/: got "${action.folderPath}"`);
+  }
+  assertSafeBasename(action.filename);
   const folder = join(cwd, "data", action.folderPath);
   await mkdir(folder, { recursive: true });
   const file = join(folder, action.filename);
