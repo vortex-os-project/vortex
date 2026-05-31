@@ -106,7 +106,7 @@ export const geminiAdapter: TranscriptAdapter = {
           cwd: proj.cwdLower,
           path,
           mtimeMs: stat.mtimeMs,
-          bytes: stat.size,
+          bytes: stat.size, // feeds the ingest-time MAX_TRANSCRIPT_BYTES size cap
         });
       }
     }

@@ -85,7 +85,7 @@ export const codexAdapter: TranscriptAdapter = {
               cwd: descCwd,
               path,
               mtimeMs: stat.mtimeMs,
-              bytes: stat.size,
+              bytes: stat.size, // feeds the ingest-time MAX_TRANSCRIPT_BYTES size cap
             });
           }
         }
@@ -116,15 +116,38 @@ function extractSessionId(filename: string): string {
   return m ? m[1] : stem;
 }
 
+// Cap on how far we read while hunting for the first newline. The cwd lives in
+// the session_meta header (line 1); a sane header is well under this. Bounding
+// the read keeps a pathological single-line file from being slurped whole just
+// to peek at its cwd.
+const PEEK_FIRST_LINE_MAX_BYTES = 64 * 1024;
+
 async function peekFirstLineCwd(path: string): Promise<string | null> {
+  let handle;
   try {
-    const text = await fs.readFile(path, "utf8");
-    const idx = text.indexOf("\n");
-    const first = idx >= 0 ? text.slice(0, idx) : text;
+    handle = await fs.open(path, "r");
+    const buf = Buffer.alloc(PEEK_FIRST_LINE_MAX_BYTES);
+    let used = 0;
+    let newlineAt = -1;
+    while (used < buf.length) {
+      const { bytesRead } = await handle.read(buf, used, buf.length - used, used);
+      if (bytesRead === 0) break; // EOF before a newline
+      const nl = buf.indexOf(0x0a, used); // '\n'
+      if (nl >= 0 && nl < used + bytesRead) {
+        newlineAt = nl;
+        used += bytesRead;
+        break;
+      }
+      used += bytesRead;
+    }
+    const end = newlineAt >= 0 ? newlineAt : used;
+    const first = buf.toString("utf8", 0, end);
     const obj = JSON.parse(first);
     return pickString(obj, "payload", "cwd") ?? pickString(obj, "cwd") ?? null;
   } catch {
     return null;
+  } finally {
+    await handle?.close();
   }
 }
 

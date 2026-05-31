@@ -67,8 +67,8 @@
   "peerDependencies": {
     "@vortex-os/base": "^0.2.0",
     "@vortex-os/proactive-curator": "^0.0.1",
-    "better-sqlite3": "^11.0.0",
-    "classic-level": "^2.0.0"
+    "better-sqlite3": "^12.0.0",
+    "classic-level": "^3.0.0"
   },
   "peerDependenciesMeta": {
     "@vortex-os/base": {

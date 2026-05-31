@@ -270,7 +270,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 - `recall` namespace — two-stage hybrid `/recall <query>` (SQLite hard-filter → cosine rerank) over **memories *and* conversation sessions** (sessions vectorized at turn granularity with a content filter). **(11c)**
 - `consolidate` namespace — post-session fact-extraction proposer; operator confirms before write-back. **(11d)**
 
-Built order: 11a (sqlite) → 11b (sessionArchive) → 11d (consolidate) → 11c (vector + recall) → session vectorization + embedder upgrade. Published as one `@vortex-os/memory-extended` package (0.2.0 → 0.5.0 over the cycle). Remaining quality lever: a stronger embedder (`bge-m3`) via a remote GPU `EmbedFn` for sharper retrieval.
+Built order: 11a (sqlite) → 11b (sessionArchive) → 11d (consolidate) → 11c (vector + recall) → session vectorization + embedder upgrade. Published as one `@vortex-os/memory-extended` package (0.2.0 → 0.5.0 over the cycle). Remaining quality lever: a stronger embedder (`bge-m3`) via a remote GPU `EmbedFn` for sharper retrieval. A further lever for very long sessions: instead of vectorizing an oversized transcript wholesale, have the agent summarize it to its essentials before archiving — a judgment step (keep the signal, drop the noise) that belongs on the agent-mediated `consolidate`/curate path, not in the mechanical ingest reader (which only needs a size cap to avoid resource blow-ups).
 
 **Phase 12 — dev-toolkit cluster.** Like Phase 11, ships as a **single add-on package** `@vortex-os/dev-toolkit` (separate repo, peer-depends on base), exposing namespaces rather than separate packages. Tentative internal breakdown:
 

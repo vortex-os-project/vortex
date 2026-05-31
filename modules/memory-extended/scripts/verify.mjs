@@ -3,7 +3,7 @@
 // Run after `npm run build`. Exits 0 on full pass, 1 if any scenario fails.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, cpSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, cpSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
@@ -18,6 +18,7 @@ import {
   codexAdapter,
   geminiAdapter,
   claudeDesktopAdapter,
+  MAX_TRANSCRIPT_BYTES,
 } from "../dist/sessionArchive/index.js";
 import {
   Consolidator,
@@ -310,6 +311,43 @@ try {
     rmSync(dstDir, { recursive: true, force: true });
   });
 
+  check("writeSession rejects a path-traversal sessionId (no file escapes the archive)", () => {
+    // A malicious / malformed adapter-supplied sessionId must not write outside
+    // _session-archive/. Mirror of base validateSegment + assertContained.
+    const travDir = mkdtempSync(join(tmpdir(), "vortex-traversal-"));
+    const ts = new SessionArchiveStore(travDir);
+    try {
+      const evil = {
+        host: "claude-code",
+        sessionId: "../../evil",
+        cwd: "/x",
+        startedAt: "2026-05-29T10:00:00Z",
+        events: [{ kind: "user_message", turnId: "t0", at: "2026-05-29T10:00:00Z", text: "x" }],
+      };
+      // normalized write path validates the sessionId segment → throws.
+      assert.throws(() => ts.writeSession(evil, null, 1000), /sessionId|separators|outside the archive/);
+      // and the traversal target was never created on disk
+      let escaped = false;
+      try { readFileSync(join(travDir, "evil.jsonl"), "utf8"); escaped = true; } catch { /* expected */ }
+      try { readFileSync(join(tmpdir(), "evil.jsonl"), "utf8"); escaped = true; } catch { /* expected */ }
+      assert.equal(escaped, false, "no file written outside the archive dir");
+
+      // raw-copy path: a traversal sessionId with a real source file must also be refused.
+      const realSrc = join(travDir, "src.jsonl");
+      writeFileSync(realSrc, '{"type":"x"}\n', "utf8");
+      assert.throws(
+        () => ts.writeSession({ ...evil, sessionId: "../../raw-evil" }, realSrc, 1000),
+        /sessionId|separators|outside the archive/,
+      );
+      let rawEscaped = false;
+      try { readFileSync(join(tmpdir(), "raw-evil.jsonl"), "utf8"); rawEscaped = true; } catch { /* expected */ }
+      assert.equal(rawEscaped, false, "raw copy did not escape the archive dir");
+    } finally {
+      ts.close();
+      rmSync(travDir, { recursive: true, force: true });
+    }
+  });
+
   store.close();
 } finally {
   // cleanup happens after the ingest scenarios finish; sub-scopes share the dir
@@ -407,6 +445,63 @@ await checkAsync("ingest idempotent — second call skips already-ingested", asy
   const r2 = await ingest({ adapters: [adapter], dataDir: tmp });
   assert.equal(r2.sessionsIngested, 0, "second call should not re-ingest");
   assert.equal(r2.sessionsSkipped, 1);
+});
+
+await checkAsync("ingest skips an over-cap descriptor without reading it", async () => {
+  let readCalled = false;
+  const oversizeAdapter = {
+    host: "oversize-host",
+    async detect() { return true; },
+    async list() {
+      return [{
+        host: "oversize-host",
+        sessionId: "huge-1",
+        cwd: "/x",
+        path: join(tmp, "huge.jsonl"),
+        mtimeMs: 0,                                  // ancient — past any live-skip window
+        bytes: MAX_TRANSCRIPT_BYTES + 1,             // one byte over the cap; no real file needed
+      }];
+    },
+    async read() { readCalled = true; throw new Error("read() must not be called for an over-cap descriptor"); },
+  };
+  const skips = [];
+  const result = await ingest({
+    adapters: [oversizeAdapter],
+    dataDir: tmp,
+    onProgress: (e) => { if (e.kind === "skip") skips.push(e.reason); },
+  });
+  assert.equal(readCalled, false, "read() must be skipped for over-cap descriptor");
+  assert.equal(result.sessionsIngested, 0);
+  assert.equal(result.sessionsSkipped, 1);
+  assert.ok(skips.includes("oversize"), `expected an 'oversize' skip event, got ${skips.join(",")}`);
+});
+
+await checkAsync("ingest still reads an at-cap descriptor (boundary is inclusive)", async () => {
+  let readCalled = false;
+  const atCapAdapter = {
+    host: "atcap-host",
+    async detect() { return true; },
+    async list() {
+      return [{
+        host: "atcap-host",
+        sessionId: "atcap-1",
+        cwd: "/x",
+        path: join(tmp, "atcap.jsonl"),
+        mtimeMs: 0,
+        bytes: MAX_TRANSCRIPT_BYTES,                 // exactly at the cap — allowed
+      }];
+    },
+    async read() {
+      readCalled = true;
+      return {
+        host: "atcap-host", sessionId: "atcap-1", cwd: "/x",
+        startedAt: "2026-05-28T12:00:00Z", events: [],
+      };
+    },
+  };
+  const result = await ingest({ adapters: [atCapAdapter], dataDir: tmp });
+  assert.equal(readCalled, true, "at-cap descriptor should still be read");
+  assert.equal(result.sessionsIngested, 1);
 });
 
 await checkAsync("adapter detect throwing → error recorded, not fatal", async () => {
@@ -1402,6 +1497,38 @@ try {
     assert.equal(sep.ok, false);
     const meta = await runSuggestDocument({ ...docArgs, topic: "_memory" }, { cwd: docTmp, now: fixedNow });
     assert.equal(meta.ok, false);
+  });
+
+  // Guard-bypass regression: a leading '.' segment ('./_memory', './/_memory')
+  // normalizes to '_memory/…', which a raw-first-segment check would let through.
+  // The normalized-path check must reject every variant (suggest AND write).
+  await checkAsync("suggest/write_document reject normalized-_-dir bypass (./_memory, .//_memory)", async () => {
+    for (const tool of [runSuggestDocument, runWriteDocument]) {
+      for (const topic of ["./_memory", ".//_memory"]) {
+        const res = await tool({ ...docArgs, topic }, { cwd: docTmp, now: fixedNow });
+        assert.equal(res.ok, false, `${tool.name} should reject topic ${JSON.stringify(topic)}`);
+        assert.ok(
+          /auto-managed|relative path under data/.test(res.error ?? ""),
+          `${tool.name} error should name the _ dir / data guard, got: ${res.error}`,
+        );
+        // and nothing was planted in the protected dir
+        let planted = false;
+        try { await readFile(join(docTmp, "data", "_memory", "onboarding-summary.md"), "utf8"); planted = true; } catch { /* expected */ }
+        assert.equal(planted, false, `${tool.name} must not write into data/_memory`);
+      }
+    }
+  });
+
+  await checkAsync("write_document still creates a normal './'-prefixed topic (canonical rel path)", async () => {
+    const res = await runWriteDocument(
+      { ...docArgs, topic: "./reports", name: "weekly" },
+      { cwd: docTmp, now: fixedNow },
+    );
+    assert.equal(res.ok, true);
+    // './reports' canonicalizes to data/reports/… (no leading './')
+    assert.equal(res.relPath, "data/reports/weekly.md");
+    const body = await readFile(res.writtenPath, "utf8");
+    assert.ok(body.includes("type: document"), "wrote a real document");
   });
 
   await checkAsync("write_document creates the file with frontmatter", async () => {

@@ -77,7 +77,7 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           cwd: query.cwd ?? "",
           path,
           mtimeMs: stat.mtimeMs,
-          bytes: stat.size,
+          bytes: stat.size, // feeds the ingest-time MAX_TRANSCRIPT_BYTES size cap
         });
       }
     }

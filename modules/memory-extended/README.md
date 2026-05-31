@@ -224,6 +224,17 @@ The consolidator queries recently-ingested sessions from `sessionArchive`, asks 
   and the SQLite indexes are written under `data/_session-archive/` with
   owner-only permissions (`0o700` dirs / `0o600` files) on POSIX hosts. This is a
   no-op on Windows.
+- **Verbatim transcript content + git tracking.** The normalized JSONL under
+  `data/_session-archive/normalized/` stores **verbatim** conversation content —
+  every user and assistant message as it was written. If you enable git tracking
+  for that path (the normalized layer is the cross-machine source of truth, so
+  this is a reasonable choice), any secret that appeared in a transcript — an API
+  token pasted into a prompt, a password in a tool result — is committed and
+  synced along with it. To scrub such patterns *before* the normalized files are
+  written, supply an ingest-time redaction hook via `AdapterOptions.redact`
+  (passed as `options.redact` to `ingest`): it runs on every event after
+  normalization and before storage, so a regex that masks token-shaped strings
+  keeps them out of the archive entirely.
 
 ## Design documents
 

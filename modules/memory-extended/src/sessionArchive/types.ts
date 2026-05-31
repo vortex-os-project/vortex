@@ -1,6 +1,15 @@
 // Types shared across the sessionArchive namespace.
 // Schema is captured in docs/transcript-adapter-design.md — keep this file aligned with that document.
 
+/**
+ * Hard cap on a single transcript's on-disk size. Files larger than this are
+ * skipped at ingest (a `skip` progress event with reason `"oversize"` is
+ * emitted) and not read into memory, bounding the worst-case heap a single
+ * descriptor can demand. 50 MiB is far above any real session and well below a
+ * memory-pressure threshold.
+ */
+export const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024;
+
 export type HostId = "claude-code" | "codex" | "gemini" | "claude-desktop" | string;
 
 export interface VortexTranscriptSession {

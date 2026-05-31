@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
+import { MAX_TRANSCRIPT_BYTES } from "./types.js";
 import type { HostId, VortexTranscriptEvent, VortexTranscriptSession } from "./types.js";
 
 const SCHEMA = `
@@ -328,17 +329,21 @@ export class SessionArchiveStore {
     const known = new Set(this.listIngested().map((r) => `${r.host} ${r.sessionId}`));
     const ids: string[] = [];
     for (const file of this.listNormalizedFiles()) {
+      // Size cap: stat before reading so an oversized normalized file (e.g. one
+      // pulled in via git) is never slurped into memory. Skip it on over-cap.
+      let mtimeMs = 0;
+      try {
+        const st = statSync(file);
+        if (st.size > MAX_TRANSCRIPT_BYTES) continue;
+        mtimeMs = st.mtimeMs;
+      } catch {
+        // unreadable stat — index with 0; presence in the table is what matters
+      }
       const session = readNormalizedSession(file);
       if (!session) continue;
       const key = `${session.host} ${session.sessionId}`;
       if (known.has(key)) continue;
       const normalizedRel = relative(this.archiveDir, file).replace(/\\/g, "/");
-      let mtimeMs = 0;
-      try {
-        mtimeMs = statSync(file).mtimeMs;
-      } catch {
-        // unreadable stat — index with 0; presence in the table is what matters
-      }
       this.indexSession(session, "", normalizedRel, mtimeMs);
       known.add(key);
       ids.push(session.sessionId);
@@ -403,17 +408,28 @@ export class SessionArchiveStore {
       return "";
     }
     if (!stat.isFile()) return "";
+    // host + sessionId are derived from adapter-parsed host fields / transcript
+    // filenames (external input). Validate as path segments before interpolating
+    // them, then containment-check the resolved target. (mirror base validateSegment)
+    validateSegment("host", host);
+    validateSegment("sessionId", sessionId);
     const hostDir = join(this.rawDir, host);
+    assertContained(hostDir, this.rawDir);
     mkdirSync(hostDir, { recursive: true, mode: 0o700 });
     chmodDirQuietly(hostDir);
     const ext = sourcePath.toLowerCase().endsWith(".json") ? ".json" : ".jsonl";
     const target = join(hostDir, `${sessionId}${ext}`);
+    assertContained(target, this.rawDir);
     copyFileSync(sourcePath, target);
     chmodFileQuietly(target); // 0o600 — verbatim copy of the host transcript
     return target;
   }
 
   private writeNormalized(session: VortexTranscriptSession): string {
+    // sessionId is external input (adapter-parsed from a transcript filename).
+    // Validate it as a path segment, then containment-check the resolved target.
+    // (mirror base validateSegment / assertContained)
+    validateSegment("sessionId", session.sessionId);
     const started = new Date(session.startedAt);
     const yearDir = String(started.getUTCFullYear());
     const monthDir = String(started.getUTCMonth() + 1).padStart(2, "0");
@@ -421,6 +437,7 @@ export class SessionArchiveStore {
     mkdirSync(targetDir, { recursive: true, mode: 0o700 });
     chmodDirQuietly(targetDir);
     const target = join(targetDir, `${session.sessionId}.jsonl`);
+    assertContained(target, this.normalizedDir);
 
     const headerLine = JSON.stringify({
       kind: "session_header",
@@ -455,6 +472,45 @@ function chmodFileQuietly(path: string): void {
     chmodSync(path, 0o600);
   } catch {
     /* no-op on Windows / unsupported FS */
+  }
+}
+
+/**
+ * Reject a path segment (host / sessionId) that could escape the archive
+ * directory or smuggle a path into a filename. host + sessionId derive from
+ * adapter-parsed transcript filenames / host fields, which are external input,
+ * so the same defensive rules as `@vortex-os/base` (worklog/decision-log
+ * `validateSegment`) apply: no path separators, no `..` traversal, no
+ * absolute paths / drive letters / UNC, no leading `~`, no NUL / control chars,
+ * not empty or bare `.`/`..`.
+ */
+function validateSegment(label: string, value: string): void {
+  const v = (value ?? "").trim();
+  if (v.length === 0) throw new Error(`${label} is required`);
+  if (v === "." || v === "..") throw new Error(`${label} must not be '.' or '..': ${value}`);
+  if (v.includes("/") || v.includes("\\"))
+    throw new Error(`${label} must not contain path separators: ${value}`);
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(v))
+    throw new Error(`${label} must not contain '..': ${value}`);
+  if (v.startsWith("/") || v.startsWith("\\") || /^[a-zA-Z]:/.test(v))
+    throw new Error(`${label} must be a relative name, not an absolute path: ${value}`);
+  if (v.startsWith("~")) throw new Error(`${label} must not start with '~': ${value}`);
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(v))
+    throw new Error(`${label} must not contain NUL or control characters: ${value}`);
+}
+
+/**
+ * Defense-in-depth containment: the resolved absolute target must live inside
+ * `rootDir`. Catches any traversal the segment check missed (symlinks, future
+ * callers). Throws on escape. Mirrors worklog/decision-log `assertContained`
+ * and the `runWriteDocument` data-root guard in `mcp/document-tools.ts`.
+ */
+function assertContained(abs: string, rootDir: string): void {
+  const root = resolve(rootDir);
+  const target = resolve(abs);
+  if (target !== root && !(target + sep).startsWith(root + sep)) {
+    throw new Error(`Refusing to write outside the archive directory: ${abs}`);
   }
 }
 

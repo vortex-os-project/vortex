@@ -16,7 +16,7 @@ export type {
   AdapterOptions,
 } from "./types.js";
 
-export { ClaudeDesktopRunningError } from "./types.js";
+export { ClaudeDesktopRunningError, MAX_TRANSCRIPT_BYTES } from "./types.js";
 
 export { SessionArchiveStore } from "./store.js";
 export type {

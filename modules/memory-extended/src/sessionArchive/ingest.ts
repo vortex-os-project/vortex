@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { SessionArchiveStore } from "./store.js";
 import { applyRedact } from "./normalize.js";
-import { ClaudeDesktopRunningError } from "./types.js";
+import { ClaudeDesktopRunningError, MAX_TRANSCRIPT_BYTES } from "./types.js";
 import type {
   AdapterEnv,
   AdapterOptions,
@@ -36,7 +36,7 @@ export type ProgressEvent =
   | { kind: "detect"; host: HostId; present: boolean }
   | { kind: "list"; host: HostId; count: number }
   | { kind: "read"; host: HostId; sessionId: string }
-  | { kind: "skip"; host: HostId; sessionId: string; reason: "live" | "already-ingested" }
+  | { kind: "skip"; host: HostId; sessionId: string; reason: "live" | "already-ingested" | "oversize" }
   | { kind: "host-skip"; host: HostId; reason: string }
   | { kind: "error"; host: HostId; sessionId?: string; error: Error };
 
@@ -119,6 +119,19 @@ export async function ingest(params: IngestParams): Promise<IngestResult> {
       sessionsListed += descriptors.length;
 
       for (const descriptor of descriptors) {
+        // Size cap: `descriptor.bytes` was captured from stat.size in list().
+        // Skip (and emit) before reading so one oversized file can never be
+        // pulled into memory.
+        if (descriptor.bytes > MAX_TRANSCRIPT_BYTES) {
+          sessionsSkipped++;
+          emit({
+            kind: "skip",
+            host: adapter.host,
+            sessionId: descriptor.sessionId,
+            reason: "oversize",
+          });
+          continue;
+        }
         if (nowMs - descriptor.mtimeMs < liveSkipMs) {
           sessionsSkipped++;
           emit({

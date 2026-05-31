@@ -136,6 +136,12 @@ export interface DeclineResult {
 // ── path safety ──────────────────────────────────────────────────────────────
 // topic/name come from a model; refuse anything that could escape data/ or that
 // contains path separators in the name. Returns an error string or null if ok.
+//
+// The underscore-meta guard checks the NORMALIZED path, not the raw first
+// segment: a raw first-segment check (`topic.split('/')[0]`) is bypassable by a
+// leading `.` (e.g. './_memory' has first segment '.', but join+normalize
+// collapses it to '_memory/…', planting a file in the auto-managed memory SoT
+// dir). Normalizing first closes every '.'/'.//' variant at once.
 function validate(args: DocumentArgs): string | null {
   const topic = (args.topic ?? "").trim();
   const name = (args.name ?? "").trim();
@@ -149,8 +155,13 @@ function validate(args: DocumentArgs): string | null {
   if (topic.startsWith("/") || topic.startsWith("\\") || /^[a-zA-Z]:/.test(topic))
     return `topic must be a relative path under data/: ${topic}`;
   // topic must not reach into the underscore meta dirs (those are auto-managed).
-  const firstSeg = topic.split(/[\\/]/)[0];
-  if (firstSeg.startsWith("_")) return `topic must not target an auto-managed _ directory: ${topic}`;
+  // Normalize first so `./_memory`, `.//_memory`, `a/../_memory`, etc. all
+  // collapse to their real on-disk segments before the check.
+  const relNorm = normalize(topic).replace(/\\/g, "/");
+  if (relNorm.startsWith("..")) return `topic must be a relative path under data/: ${topic}`;
+  const segs = relNorm.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (segs.some((s) => s.startsWith("_")))
+    return `topic must not target an auto-managed _ directory: ${topic}`;
   return null;
 }
 
@@ -162,8 +173,11 @@ function ymd(d: Date): string {
 }
 
 function relTarget(topic: string, name: string): string {
-  // Always forward-slash for the rel path we report/​fingerprint.
-  return `data/${topic.replace(/\\/g, "/").replace(/\/+$/, "")}/${name}.md`;
+  // Always forward-slash for the rel path we report/​fingerprint, and normalize
+  // the topic first so the canonical on-disk path is what gets fingerprinted /
+  // decline-bookkept (e.g. './notes' and 'notes' resolve to the same rel path).
+  const canonical = normalize(topic.trim()).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  return `data/${canonical}/${name}.md`;
 }
 
 function absTarget(cwd: string, topic: string, name: string): string {
