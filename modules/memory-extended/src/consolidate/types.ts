@@ -1,14 +1,13 @@
-// Type-only — import the curator types directly from their own workspace
-// rather than through the `@vortex-os/base` aggregate. The aggregate import
-// resolved (at typecheck time) to a stale installed copy of base, and the
-// runtime/circular reference it implied dragged that stale base into
-// downstream bundles. The proactive-curator package ships inside base at
-// publish time, but for type resolution the direct workspace is correct.
+// Type-only — these were the proactive-curator proposal types. They are now
+// inlined in `internal/proactive-curator-helpers.ts` (structural copies) so
+// this add-on stays self-contained and does not depend on a separately
+// published `@vortex-os/proactive-curator`. TypeScript is structural, so a
+// host that holds the real curator objects remains compatible with these.
 import type {
   AcceptResult,
   Proposal,
   ProposalAction,
-} from "@vortex-os/proactive-curator";
+} from "../internal/proactive-curator-helpers.js";
 
 /**
  * Memory candidate extracted from past sessions. Mirrors the `_memory/*.md`

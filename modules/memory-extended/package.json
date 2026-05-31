@@ -63,18 +63,14 @@
   "dependencies": {
     "yaml": "^2.6.0"
   },
-  "_releaseNote": "The @vortex-os/* peers below must be published before this package is released; until then they resolve only inside the monorepo workspace.",
+  "_releaseNote": "@vortex-os/base (^0.3.0) is the only @vortex-os peer; it is published. The proactive-curator surface this add-on used is inlined (src/internal/proactive-curator-helpers.ts), so no separate @vortex-os/proactive-curator dependency is needed. better-sqlite3 / classic-level are native peers.",
   "peerDependencies": {
-    "@vortex-os/base": "^0.2.0",
-    "@vortex-os/proactive-curator": "^0.0.1",
+    "@vortex-os/base": "^0.3.0",
     "better-sqlite3": "^12.0.0",
     "classic-level": "^3.0.0"
   },
   "peerDependenciesMeta": {
     "@vortex-os/base": {
-      "optional": false
-    },
-    "@vortex-os/proactive-curator": {
       "optional": false
     },
     "better-sqlite3": {

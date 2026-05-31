@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-// Type-only — import the curator types directly from their own workspace
-// rather than through the `@vortex-os/base` aggregate (which resolved to a
-// stale installed base and pulled it into downstream bundles). The
-// proactive-curator package ships inside base at publish time; for type
-// resolution the direct workspace is correct.
+// Type-only — these were the proactive-curator judge/proposal types. They are
+// now inlined in `internal/proactive-curator-helpers.ts` (structural copies)
+// so this add-on stays self-contained and does not depend on a separately
+// published `@vortex-os/proactive-curator`.
 import type {
   ExpectedShape,
   LLMJudge,
   ProposalAction,
-} from "@vortex-os/proactive-curator";
+} from "../internal/proactive-curator-helpers.js";
 import {
   collectRecentSessions,
   renderSessionForPrompt,

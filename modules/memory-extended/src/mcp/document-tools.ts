@@ -22,13 +22,18 @@ import { createHash } from "node:crypto";
  * suggest, shows the preview to the user, and only calls write on a yes. So
  * proposal generation is a pure render, not an LLM gate.
  *
- * The decline store reuse is intentional: proactive-curator's record/load
- * functions are stateless and idempotent, so a one-shot MCP tool can call them
- * directly. We import them lazily (runtime) from the proactive-curator
- * workspace itself — not through the `@vortex-os/base` aggregate — to avoid a
- * circular reference back into base (which would otherwise resolve to a stale
- * installed copy) and to keep this namespace free of a build-time base coupling.
+ * The decline store reuse is intentional: the record/load functions are
+ * stateless and idempotent, so a one-shot MCP tool can call them directly.
+ * They were the proactive-curator decline store; they are now inlined in
+ * `internal/proactive-curator-helpers.ts` so this add-on stays self-contained
+ * (no dependency on a separately published `@vortex-os/proactive-curator`).
  */
+
+import {
+  loadDeclinedFingerprints,
+  recordDecline,
+  recordAcceptance,
+} from "../internal/proactive-curator-helpers.js";
 
 export const SUGGEST_DOCUMENT_TOOL_NAME = "suggest_document";
 export const WRITE_DOCUMENT_TOOL_NAME = "write_document";
@@ -217,31 +222,29 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-// Lazily load the shared decline store from base. Returns null if base/the
-// functions are unavailable, so the document tools degrade gracefully (the
-// propose/write flow still works; only decline-memory is skipped).
-async function loadDeclineStore(): Promise<{
+// The shared decline store, inlined in `internal/proactive-curator-helpers.ts`.
+// These functions are now always present (no separate package to resolve), so
+// this returns them directly. The signature still returns the object (rather
+// than the functions inline) so the call sites keep their best-effort try/catch
+// wrappers unchanged — the propose/write flow never depends on the store, and a
+// runtime fs error in decline-bookkeeping is still swallowed at the call site.
+//
+// `recordDecline` / `recordAcceptance` are called with `kind: "mcp-document"`,
+// which is outside the inlined `ProposalKind` union; the loose
+// `Record<string, unknown>` arg type preserves the original call boundary
+// (the prior lazy import cast to the same loose shape) and the same on-disk
+// effect: the decline is written under its own kind but, like before, is not
+// read back by `loadDeclinedFingerprints` (which scans only the two fixed kinds).
+function loadDeclineStore(): {
   loadDeclinedFingerprints: (cwd: string, now: Date) => Promise<ReadonlySet<string>>;
   recordDecline: (cwd: string, args: Record<string, unknown>) => Promise<void>;
   recordAcceptance: (cwd: string, args: Record<string, unknown>) => Promise<void>;
-} | null> {
-  try {
-    const pc = (await import("@vortex-os/proactive-curator")) as unknown as {
-      loadDeclinedFingerprints?: (cwd: string, now: Date) => Promise<ReadonlySet<string>>;
-      recordDecline?: (cwd: string, args: Record<string, unknown>) => Promise<void>;
-      recordAcceptance?: (cwd: string, args: Record<string, unknown>) => Promise<void>;
-    };
-    if (pc?.loadDeclinedFingerprints && pc.recordDecline && pc.recordAcceptance) {
-      return {
-        loadDeclinedFingerprints: pc.loadDeclinedFingerprints,
-        recordDecline: pc.recordDecline,
-        recordAcceptance: pc.recordAcceptance,
-      };
-    }
-  } catch {
-    /* curator not present — degrade */
-  }
-  return null;
+} {
+  return {
+    loadDeclinedFingerprints,
+    recordDecline: recordDecline as unknown as (cwd: string, args: Record<string, unknown>) => Promise<void>,
+    recordAcceptance: recordAcceptance as unknown as (cwd: string, args: Record<string, unknown>) => Promise<void>,
+  };
 }
 
 /** Build a proposal preview. Writes nothing. */
@@ -255,14 +258,12 @@ export async function runSuggestDocument(args: DocumentArgs, deps: DocumentToolD
   const abs = absTarget(deps.cwd, args.topic.trim(), args.name.trim());
 
   let previouslyDeclined = false;
-  const store = await loadDeclineStore();
-  if (store) {
-    try {
-      const declined = await store.loadDeclinedFingerprints(deps.cwd, now);
-      previouslyDeclined = declined.has(fingerprint);
-    } catch {
-      /* ignore */
-    }
+  const store = loadDeclineStore();
+  try {
+    const declined = await store.loadDeclinedFingerprints(deps.cwd, now);
+    previouslyDeclined = declined.has(fingerprint);
+  } catch {
+    /* best-effort: a decline-store read error must not block the preview */
   }
 
   return {
@@ -297,20 +298,18 @@ export async function runWriteDocument(args: DocumentArgs, deps: DocumentToolDep
   await mkdir(join(deps.cwd, "data", args.topic.trim()), { recursive: true });
   await writeFile(abs, body, "utf8");
 
-  const store = await loadDeclineStore();
-  if (store) {
-    try {
-      await store.recordAcceptance(deps.cwd, {
-        kind: PROPOSAL_KIND,
-        fingerprint: documentFingerprint(rel, body),
-        topic: args.topic.trim(),
-        actionKind: "create-file",
-        writtenPath: abs,
-        now,
-      });
-    } catch {
-      /* acceptance log is best-effort */
-    }
+  const store = loadDeclineStore();
+  try {
+    await store.recordAcceptance(deps.cwd, {
+      kind: PROPOSAL_KIND,
+      fingerprint: documentFingerprint(rel, body),
+      topic: args.topic.trim(),
+      actionKind: "create-file",
+      writtenPath: abs,
+      now,
+    });
+  } catch {
+    /* acceptance log is best-effort */
   }
 
   return { ok: true, writtenPath: abs, relPath: rel };
@@ -330,9 +329,7 @@ export async function runDeclineDocument(
   // suggest fingerprints over rel+body, so decline is a coarser path-level guard.
   const fingerprint = createHash("sha256").update(rel).digest("hex").slice(0, 16);
 
-  const store = await loadDeclineStore();
-  if (!store) return { ok: true, fingerprint }; // nothing to persist to; report ok
-
+  const store = loadDeclineStore();
   try {
     await store.recordDecline(deps.cwd, {
       kind: PROPOSAL_KIND,
