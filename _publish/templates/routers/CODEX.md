@@ -1,6 +1,8 @@
 # CODEX.md
 
-This is the first file Codex CLI reads when working in this VortEX instance.
+NOTE: Codex CLI auto-loads `AGENTS.md`, not this file. The auto-load entry for
+Codex is `AGENTS.md` (which routes to `AGENT.md`). This `CODEX.md` is a manual /
+legacy supplement — read it only when explicitly pointed here.
 
 ## Route to unified entry
 

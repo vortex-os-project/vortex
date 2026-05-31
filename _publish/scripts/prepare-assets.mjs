@@ -6,8 +6,9 @@
 // (`dist/index.js` → `../templates`). The canonical templates live in the
 // `session-rituals` plugin; this step mirrors them into `_publish/templates/`
 // at build time so `npm pack` includes them and an npm-installed instance gets
-// the slash-command prompts, the five neutral per-agent routers, and the
-// instance config template — without bundling them into the JS.
+// the slash-command prompts, the neutral per-agent routers (including the
+// `AGENTS.md` Codex CLI auto-loads), and the instance config template — without
+// bundling them into the JS.
 
 import { cp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";

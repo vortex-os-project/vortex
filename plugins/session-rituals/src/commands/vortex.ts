@@ -352,9 +352,10 @@ async function installCommandTemplates(repoRoot: string, templatesDir: string | 
   return written;
 }
 
-/** The five per-agent router files seeded into the instance root. */
+/** The per-agent router files seeded into the instance root. */
 const ROUTER_FILES = [
   "AGENT.md",
+  "AGENTS.md",
   "CLAUDE.md",
   "CODEX.md",
   "GEMINI.md",
@@ -362,9 +363,11 @@ const ROUTER_FILES = [
 ] as const;
 
 /**
- * Seed the five NEUTRAL per-agent router files (`AGENT.md`, `CLAUDE.md`,
+ * Seed the NEUTRAL per-agent router files (`AGENT.md`, `AGENTS.md`, `CLAUDE.md`,
  * `CODEX.md`, `GEMINI.md`, `.cursorrules`) into the instance root so any agent
- * host that reads its entry file finds VortEX's behavior contract. These are
+ * host that reads its entry file finds VortEX's behavior contract. Codex CLI
+ * auto-loads `AGENTS.md` (NOT `CODEX.md`); each other host reads its own file.
+ * These are
  * generic templates — the user personalizes them over time. Non-destructive:
  * a router the user already has is left untouched.
  */
