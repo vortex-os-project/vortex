@@ -40,6 +40,7 @@ import {
   recordAcceptance,
   recordDecline,
   resetDeclined,
+  writeDocAction,
 } from "@vortex-os/proactive-curator";
 
 let failed = false;
@@ -913,6 +914,89 @@ class MockLLMJudge {
     const out = await custom.ask("decide", { shape: "json", schema: {} });
     if (custom.host !== "custom-host" || out.verdict !== "no") fail(`custom InjectedLLMJudge — host=${custom.host}, out=${JSON.stringify(out)}`);
     else log(`shared frameForJudge/parseJudgeResponse + custom InjectedLLMJudge OK`);
+  }
+}
+
+// ---------- 10) writeDocAction (hardened shared write helper) ----------
+{
+  const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-docwriter-"));
+  try {
+    // 10a) create-file writes a new doc.
+    const created = await writeDocAction(tmp, {
+      kind: "create-file",
+      targetRelPath: "topic/new-note.md",
+      body: "---\ntype: note\n---\n\n# New note\n",
+    });
+    if (!existsSync(created.writtenPath)) {
+      fail(`writeDocAction create-file did not write at ${created.writtenPath}`);
+    } else {
+      const body = await readFile(created.writtenPath, "utf8");
+      if (!body.includes("# New note")) fail(`writeDocAction create-file wrong body`);
+      else log(`writeDocAction create-file OK`);
+    }
+
+    // 10b) create-file REFUSES to overwrite an existing file.
+    let refused = false;
+    try {
+      await writeDocAction(tmp, {
+        kind: "create-file",
+        targetRelPath: "topic/new-note.md",
+        body: "SHOULD NOT LAND\n",
+      });
+    } catch (e) {
+      refused = /refus/i.test(e.message);
+    }
+    const afterBody = await readFile(created.writtenPath, "utf8");
+    if (!refused) fail(`writeDocAction create-file should refuse to overwrite existing file`);
+    else if (afterBody.includes("SHOULD NOT LAND")) fail(`writeDocAction create-file overwrote (data loss)`);
+    else log(`writeDocAction create-file refuses overwrite OK`);
+
+    // 10c) append-section only appends to an EXISTING file.
+    const appended = await writeDocAction(tmp, {
+      kind: "append-section",
+      targetRelPath: "topic/new-note.md",
+      sectionHeader: "Follow-up",
+      body: "more content\n",
+    });
+    const appendedBody = await readFile(appended.writtenPath, "utf8");
+    if (!appendedBody.includes("## Follow-up")) fail(`writeDocAction append-section did not append header`);
+    else if (!appendedBody.includes("# New note")) fail(`writeDocAction append-section clobbered prior content`);
+    else log(`writeDocAction append-section appends to existing file OK`);
+
+    // 10d) append-section to a NON-existent file throws (never creates).
+    let appendThrew = false;
+    try {
+      await writeDocAction(tmp, {
+        kind: "append-section",
+        targetRelPath: "topic/does-not-exist.md",
+        sectionHeader: "X",
+        body: "y\n",
+      });
+    } catch {
+      appendThrew = true;
+    }
+    if (!appendThrew) fail(`writeDocAction append-section should throw when target file is absent`);
+    else if (existsSync(join(tmp, "data", "topic", "does-not-exist.md"))) fail(`writeDocAction append-section created a file (should not)`);
+    else log(`writeDocAction append-section refuses non-existent target OK`);
+
+    // 10e) path validation gates BOTH actions (traversal + system-meta).
+    let traversalThrew = false;
+    try {
+      await writeDocAction(tmp, { kind: "create-file", targetRelPath: "../escape.md", body: "x" });
+    } catch {
+      traversalThrew = true;
+    }
+    let metaThrew = false;
+    try {
+      await writeDocAction(tmp, { kind: "create-file", targetRelPath: "worklog/2026-05-31.md", body: "x" });
+    } catch {
+      metaThrew = true;
+    }
+    if (!traversalThrew) fail(`writeDocAction should reject traversal path`);
+    else if (!metaThrew) fail(`writeDocAction should reject system-meta path (worklog/)`);
+    else log(`writeDocAction path validation gates create-file (traversal + system-meta) OK`);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 }
 

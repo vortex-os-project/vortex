@@ -2,6 +2,24 @@ export { createRitualRegistry } from "./registry.js";
 export type { RitualRegistryOptions } from "./registry.js";
 export { runVortexCli, buildRegistry, resolveRepoRoot } from "./cli-dispatch.js";
 export type { CliIo } from "./cli-dispatch.js";
+export {
+  computeCurateFingerprint,
+  runCurateAccept,
+  runCurateCandidates,
+  runCurateDecline,
+  runCuratePreview,
+  validateCuratePayload,
+} from "./curate-cli.js";
+export type {
+  CurateActionKind,
+  CurateAcceptResult,
+  CurateCandidate,
+  CurateCandidatesResult,
+  CurateDeclineResult,
+  CuratePayload,
+  CuratePayloadValidation,
+  CuratePreviewResult,
+} from "./curate-cli.js";
 export { curateCommand } from "./commands/curate.js";
 export type {
   CurateAnyProposal,

@@ -11,6 +11,9 @@ export type { ExpectedShape, LLMJudge } from "./llm-judge.js";
 export type { FingerprintInput } from "./fingerprint.js";
 export { computeFingerprint } from "./fingerprint.js";
 
+export type { DocWriteAction, WriteDocResult } from "./doc-writer.js";
+export { writeDocAction } from "./doc-writer.js";
+
 export type { DeclinedEntry, ProposalKind } from "./decline-store.js";
 export {
   loadDeclinedFingerprints,

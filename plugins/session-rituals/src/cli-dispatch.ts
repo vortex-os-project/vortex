@@ -40,6 +40,13 @@ import {
   detectWorklogGaps,
 } from "./session-start-report.js";
 import { ensureWorklogEntry } from "./worklog-write.js";
+import {
+  runCurateAccept,
+  runCurateCandidates,
+  runCurateDecline,
+  runCuratePreview,
+  type CuratePayload,
+} from "./curate-cli.js";
 
 /**
  * Subcommands of the `/vortex` root command that are exposed as top-level CLI
@@ -95,6 +102,53 @@ function requote(token: string): string {
 }
 
 /**
+ * Read a curate proposal payload from CLI args. Three sources, in order:
+ *   --payload <json>        — inline JSON string (one shell token)
+ *   --payload-file <path>   — JSON file (robust for large bodies)
+ *   stdin                   — JSON piped in (fd 0), the heredoc-friendly path
+ * Throws a clear Error if no source yields parseable JSON, so the caller's
+ * try/catch reports `[vortex] error: ...` rather than a raw JSON.parse stack.
+ */
+function readCuratePayload(args: readonly string[]): CuratePayload {
+  let raw: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i];
+    if (t === "--payload" && i + 1 < args.length) {
+      raw = args[++i]!;
+      break;
+    }
+    if (t === "--payload-file" && i + 1 < args.length) {
+      raw = readFileSync(args[++i]!, "utf8");
+      break;
+    }
+  }
+  if (raw === null) {
+    // No inline/file payload — read stdin. Synchronous read of fd 0 keeps the
+    // dispatch flat; an empty stdin yields a clear error below.
+    try {
+      raw = readFileSync(0, "utf8");
+    } catch {
+      raw = "";
+    }
+  }
+  if (!raw || raw.trim().length === 0) {
+    throw new Error(
+      "curate proposal payload required — pass --payload '<json>', --payload-file <path>, or pipe JSON on stdin.",
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    throw new Error(`curate payload is not valid JSON: ${(e as Error).message}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("curate payload must be a JSON object.");
+  }
+  return parsed as CuratePayload;
+}
+
+/**
  * Run the `vortex` CLI for the given argv (already sliced past `node script`).
  * Returns the process exit code (0 success, 1 on error) instead of calling
  * `process.exit`, so callers/tests stay in control.
@@ -113,6 +167,32 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
     }
     if (argv[0] === "session-end") {
       await runSessionEnd(repoRoot, out);
+      return 0;
+    }
+
+    // Curate value-loop subcommands — deterministic, no LLM, no registry.
+    // The agent makes the judgment; these do the safe filesystem work. Result
+    // JSON to stdout. curate-candidates lists existing docs to choose among;
+    // the rest take a serializable proposal payload (--payload <json> or stdin)
+    // and validate/preview/write/decline it.
+    if (argv[0] === "curate-candidates") {
+      const result = await runCurateCandidates(repoRoot);
+      out(JSON.stringify(result, null, 2) + "\n");
+      return 0;
+    }
+    if (
+      argv[0] === "curate-preview" ||
+      argv[0] === "curate-accept" ||
+      argv[0] === "curate-decline"
+    ) {
+      const payload = readCuratePayload(argv.slice(1));
+      const result =
+        argv[0] === "curate-preview"
+          ? await runCuratePreview(repoRoot, payload)
+          : argv[0] === "curate-accept"
+            ? await runCurateAccept(repoRoot, payload)
+            : await runCurateDecline(repoRoot, payload);
+      out(JSON.stringify(result, null, 2) + "\n");
       return 0;
     }
 

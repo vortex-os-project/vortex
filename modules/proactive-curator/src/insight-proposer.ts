@@ -1,12 +1,13 @@
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { parseFrontmatter } from "@vortex-os/core";
+import { parseFrontmatter, validateDataRelativePath } from "@vortex-os/core";
 import {
   type DeclinedEntry,
   recordAcceptance,
   recordDecline,
 } from "./decline-store.js";
+import { writeDocAction } from "./doc-writer.js";
 import { computeFingerprint } from "./fingerprint.js";
 import type { ExpectedShape, LLMJudge } from "./llm-judge.js";
 import type {
@@ -465,25 +466,39 @@ async function applyAction(
 ): Promise<string> {
   const dataDir = join(cwd, "data");
   switch (action.kind) {
-    case "create-folder":
     case "create-file": {
-      const folder = join(dataDir, action.folderPath);
-      await mkdir(folder, { recursive: true });
-      const file = join(folder, action.filename);
+      // Route through the hardened shared write helper — path is validated
+      // (traversal/absolute/drive/system-meta rejected) and the create is
+      // exclusive (refuses to overwrite).
+      const res = await writeDocAction(cwd, {
+        kind: "create-file",
+        targetRelPath: joinDataPath(action.folderPath, action.filename),
+        body: action.body,
+      });
+      return res.writtenPath;
+    }
+    case "append-section": {
+      // Hardened append: path validated, appends to an EXISTING file only.
+      const res = await writeDocAction(cwd, {
+        kind: "append-section",
+        targetRelPath: joinDataPath(action.filePath),
+        sectionHeader: action.sectionHeader,
+        body: action.body,
+      });
+      return res.writtenPath;
+    }
+    case "create-folder": {
+      // Not on the /curate v1 path, but still validate before any write so
+      // the shared gate (not just the system-meta string check) governs it.
+      const rel = joinDataPath(action.folderPath, action.filename);
+      const file = validateDataRelativePath(dataDir, rel);
+      await mkdir(dirname(file), { recursive: true });
       await writeFile(file, action.body, "utf8");
       return file;
     }
-    case "append-section": {
-      const file = join(dataDir, action.filePath);
-      await mkdir(dirname(file), { recursive: true });
-      const existing = existsSync(file) ? await readFile(file, "utf8") : "";
-      const newline = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-      const section = `${newline}\n## ${action.sectionHeader}\n${action.body}`;
-      await appendFile(file, section, "utf8");
-      return file;
-    }
     case "update-file": {
-      const file = join(dataDir, action.filePath);
+      const rel = joinDataPath(action.filePath);
+      const file = validateDataRelativePath(dataDir, rel);
       await mkdir(dirname(file), { recursive: true });
       await writeFile(file, action.body, "utf8");
       return file;

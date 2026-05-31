@@ -31,6 +31,12 @@ import {
   extractOpenTasks,
   extractNextUp,
   catchUpSessions,
+  computeCurateFingerprint,
+  validateCuratePayload,
+  runCurateCandidates,
+  runCuratePreview,
+  runCurateAccept,
+  runCurateDecline,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -421,15 +427,36 @@ try {
       );
       const recallCmd = join(initTmp, ".claude", "commands", "recall.md");
       const agendaCmd = join(initTmp, ".claude", "commands", "agenda.md");
+      const curateCmd = join(initTmp, ".claude", "commands", "curate.md");
       if (!existsSync(recallCmd) || !existsSync(agendaCmd)) {
         fail("/vortex init should install .claude/commands/{recall,agenda}.md");
+      } else if (!existsSync(curateCmd)) {
+        fail("/vortex init should install .claude/commands/curate.md (the /curate value-loop template)");
       } else {
-        log("/vortex init installs agent-mediated slash commands OK (recall + agenda)");
+        log("/vortex init installs agent-mediated slash commands OK (recall + agenda + curate)");
+        // GOLDEN/static check: the installed curate.md states the invariants.
+        const curateText = (await readFile(curateCmd, "utf8")).toLowerCase();
+        const invariants = [
+          ["never auto-write", /never auto-write/],
+          ["ask before accept", /ask before accept/],
+          ["documents only", /documents only/],
+          ["no hubs", /no hub/],
+          ["use the CLI validate/write path", /go through the cli/],
+        ];
+        const missing = invariants.filter(([, re]) => !re.test(curateText)).map(([label]) => label);
+        if (missing.length > 0) {
+          fail(`curate.md is missing invariant statement(s): ${missing.join("; ")}`);
+        } else {
+          log("curate.md golden invariants OK (never auto-write / ask before accept / documents only / no hubs / CLI path)");
+        }
       }
     } finally {
       await rm(initTmp, { recursive: true, force: true });
     }
   }
+
+  // Curate value-loop CLI surface (deterministic, no LLM).
+  await verifyCurateCli(log, fail);
 } finally {
   await rm(tmp, { recursive: true, force: true });
   log("temp repo cleaned up");
@@ -709,8 +736,8 @@ async function verifyVortex(log, fail) {
     );
     if (!full || full.status !== "completed") {
       fail(`/vortex init (full args) expected completed, got ${full?.status}`);
-    } else if (!Array.isArray(full.created) || full.created.length !== 5) {
-      fail(`/vortex init (full args) expected 5 created files (profile + worklog + settings + recall/agenda commands), got ${full.created?.length}`);
+    } else if (!Array.isArray(full.created) || full.created.length !== 6) {
+      fail(`/vortex init (full args) expected 6 created files (profile + worklog + settings + recall/agenda/curate commands), got ${full.created?.length}`);
     } else {
       // Verify files exist with expected content.
       const profile = await readFile(full.created[0], "utf8");
@@ -735,7 +762,7 @@ async function verifyVortex(log, fail) {
       if (full.externalFolders !== undefined) {
         fail(`/vortex init (full args) should have externalFolders=undefined in isolated fake-home, got: ${JSON.stringify(full.externalFolders)}`);
       } else {
-        log(`/vortex init (full args) OK (5 files: profile+worklog+settings hooks+recall/agenda commands — no hub seeding, no external folders in isolated env)`);
+        log(`/vortex init (full args) OK (6 files: profile+worklog+settings hooks+recall/agenda/curate commands — no hub seeding, no external folders in isolated env)`);
       }
     }
 
@@ -1296,5 +1323,227 @@ async function verifyCurate(log, fail) {
     }
   } finally {
     await rm(provTmp, { recursive: true, force: true });
+  }
+}
+
+async function verifyCurateCli(log, fail) {
+  // ── Coarse fingerprint: body/sectionHeader do NOT change it; topic/action/
+  //    target do. Identical across what accept/decline/preview will compute. ──
+  {
+    const fpA = computeCurateFingerprint("VortEX Design", "create-file", "projects/vortex/notes.md");
+    const fpB = computeCurateFingerprint("  vortex design  ", "create-file", "projects\\vortex\\notes.md");
+    if (fpA !== fpB) {
+      fail(`curate fingerprint — case/whitespace/separator normalize mismatch: ${fpA} vs ${fpB}`);
+    } else {
+      log(`curate fingerprint stable across case/whitespace/separator OK (${fpA})`);
+    }
+    // Action change → different fingerprint.
+    const fpAppend = computeCurateFingerprint("vortex design", "append-section", "projects/vortex/notes.md");
+    if (fpAppend === fpA) fail(`curate fingerprint — action change should change the hash`);
+    else log(`curate fingerprint action-sensitive OK`);
+  }
+
+  // ── validateCuratePayload: shape + system-meta rejection + fingerprint match ─
+  {
+    const okCreate = validateCuratePayload({
+      action: "create-file",
+      topic: "topic",
+      targetRelPath: "projects/vortex",
+      filename: "notes.md",
+      body: "x",
+    });
+    if (!okCreate.ok || okCreate.effectiveRelPath !== "projects/vortex/notes.md") {
+      fail(`validateCuratePayload create-file — expected ok with effective path, got ${JSON.stringify(okCreate)}`);
+    } else {
+      log(`validateCuratePayload create-file OK (effective=${okCreate.effectiveRelPath})`);
+    }
+    const metaReject = validateCuratePayload({
+      action: "append-section",
+      topic: "t",
+      targetRelPath: "worklog/2026/05/x.md",
+      sectionHeader: "h",
+      body: "x",
+    });
+    if (metaReject.ok) fail(`validateCuratePayload should reject system-meta targetRelPath`);
+    else log(`validateCuratePayload rejects system-meta target OK`);
+
+    // Mismatched supplied fingerprint → invalid.
+    const mismatch = validateCuratePayload({
+      action: "create-file",
+      topic: "t",
+      targetRelPath: "projects",
+      filename: "a.md",
+      body: "x",
+      fingerprint: "deadbeefdeadbeef",
+    });
+    if (mismatch.ok) fail(`validateCuratePayload should reject a wrong supplied fingerprint`);
+    else log(`validateCuratePayload rejects mismatched fingerprint OK`);
+  }
+
+  // ── curate-candidates: lists existing docs (relpath + topic + tags), skips
+  //    system-meta dirs. ──
+  {
+    const tmp = await mkdtemp(join(tmpdir(), "curate-cli-cand-"));
+    try {
+      const dd = join(tmp, "data");
+      await mkdir(join(dd, "projects", "vortex"), { recursive: true });
+      await writeFile(
+        join(dd, "projects", "vortex", "design.md"),
+        "---\ntopic: Vortex-Design\ntags: [Design, Curate]\n---\n\n# Design\n",
+        "utf8",
+      );
+      // A system-meta doc that must NOT appear among candidates.
+      await mkdir(join(dd, "worklog", "2026", "05"), { recursive: true });
+      await writeFile(join(dd, "worklog", "2026", "05", "2026-05-31-x.md"), "---\ntype: worklog\n---\n\n# x\n", "utf8");
+      await mkdir(join(dd, "_memory"), { recursive: true });
+      await writeFile(join(dd, "_memory", "m.md"), "---\nname: m\n---\n\nbody\n", "utf8");
+
+      const res = await runCurateCandidates(tmp);
+      if (res.status !== "ok") fail(`curate-candidates status — expected ok, got ${res.status}`);
+      else if (res.candidates.length !== 1) fail(`curate-candidates — expected 1 candidate (system-meta excluded), got ${res.candidates.length}: ${JSON.stringify(res.candidates)}`);
+      else {
+        const c = res.candidates[0];
+        if (c.relpath !== "projects/vortex/design.md") fail(`curate-candidates relpath wrong: ${c.relpath}`);
+        else if (c.topic !== "vortex-design") fail(`curate-candidates topic should be case-folded, got ${c.topic}`);
+        else if (!c.tags.includes("design") || !c.tags.includes("curate")) fail(`curate-candidates tags should be case-folded, got ${JSON.stringify(c.tags)}`);
+        else log(`curate-candidates OK (1 doc, case-folded topic+tags, system-meta excluded)`);
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ── curate-accept create-file: writes a NEW doc, then REFUSES overwrite. ──
+  {
+    const tmp = await mkdtemp(join(tmpdir(), "curate-cli-accept-"));
+    try {
+      await mkdir(join(tmp, "data"), { recursive: true });
+      const payload = {
+        action: "create-file",
+        topic: "capture-loop",
+        targetRelPath: "projects/curate",
+        filename: "capture.md",
+        body: "---\ntype: note\n---\n\n# Capture loop\n\nFirst body.\n",
+      };
+      const accept = await runCurateAccept(tmp, payload, new Date("2026-05-31T10:00:00Z"));
+      if (accept.status !== "written") {
+        fail(`curate-accept create-file — expected written, got ${accept.status} (${accept.errors?.join("; ")})`);
+      } else if (!existsSync(accept.writtenPath)) {
+        fail(`curate-accept create-file — file not written at ${accept.writtenPath}`);
+      } else {
+        const body = await readFile(accept.writtenPath, "utf8");
+        if (!body.includes("# Capture loop")) fail(`curate-accept create-file — wrong content`);
+        else {
+          // accepted.log records the same coarse fingerprint.
+          const acceptedLog = await readFile(join(tmp, "data", "_proactive-curator", "accepted.log"), "utf8");
+          const line = JSON.parse(acceptedLog.trim().split("\n").pop());
+          const expectedFp = computeCurateFingerprint("capture-loop", "create-file", "projects/curate/capture.md");
+          if (line.fingerprint !== expectedFp) fail(`curate-accept — accepted.log fingerprint ${line.fingerprint} != coarse ${expectedFp}`);
+          else log(`curate-accept create-file writes new doc + records coarse fingerprint OK`);
+        }
+      }
+
+      // Re-accept the SAME create-file → refused (no overwrite). Tamper first.
+      const before = await readFile(accept.writtenPath, "utf8");
+      await writeFile(accept.writtenPath, before + "\nSENTINEL-MUST-SURVIVE\n", "utf8");
+      const reAccept = await runCurateAccept(tmp, payload, new Date("2026-05-31T10:05:00Z"));
+      const after = await readFile(accept.writtenPath, "utf8");
+      if (reAccept.status !== "refused") fail(`curate-accept create-file re-accept — expected refused, got ${reAccept.status}`);
+      else if (!after.includes("SENTINEL-MUST-SURVIVE")) fail(`curate-accept create-file re-accept OVERWROTE the file (data loss)`);
+      else log(`curate-accept create-file refuses to overwrite existing doc OK`);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ── curate-accept append-section: only appends to an EXISTING file. ──
+  {
+    const tmp = await mkdtemp(join(tmpdir(), "curate-cli-append-"));
+    try {
+      const dd = join(tmp, "data");
+      await mkdir(join(dd, "projects"), { recursive: true });
+      const target = join(dd, "projects", "ongoing.md");
+      await writeFile(target, "---\ntype: note\n---\n\n# Ongoing\n\nIntro.\n", "utf8");
+
+      const appendPayload = {
+        action: "append-section",
+        topic: "ongoing-topic",
+        targetRelPath: "projects/ongoing.md",
+        sectionHeader: "Update 2026-05-31",
+        body: "new section content\n",
+      };
+      const ok = await runCurateAccept(tmp, appendPayload, new Date("2026-05-31T11:00:00Z"));
+      if (ok.status !== "written") fail(`curate-accept append-section — expected written, got ${ok.status} (${ok.errors?.join("; ")})`);
+      else {
+        const body = await readFile(target, "utf8");
+        if (!body.includes("## Update 2026-05-31")) fail(`curate-accept append-section — header not appended`);
+        else if (!body.includes("# Ongoing")) fail(`curate-accept append-section — clobbered prior content`);
+        else log(`curate-accept append-section appends to existing file OK`);
+      }
+
+      // append-section to a NON-existent file → does NOT create, status refused.
+      const missingPayload = {
+        action: "append-section",
+        topic: "nope",
+        targetRelPath: "projects/missing.md",
+        sectionHeader: "X",
+        body: "y\n",
+      };
+      const missRes = await runCurateAccept(tmp, missingPayload, new Date("2026-05-31T11:05:00Z"));
+      if (missRes.status !== "refused") fail(`curate-accept append-section missing target — expected refused, got ${missRes.status}`);
+      else if (existsSync(join(dd, "projects", "missing.md"))) fail(`curate-accept append-section — created a file (should not)`);
+      else log(`curate-accept append-section refuses non-existent target (no create) OK`);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ── decline → preview reports previouslyDeclined=true; coarse fingerprint
+  //    matches across decline and check even when body/sectionHeader differ. ──
+  {
+    const tmp = await mkdtemp(join(tmpdir(), "curate-cli-decline-"));
+    try {
+      await mkdir(join(tmp, "data"), { recursive: true });
+      const now = new Date("2026-05-31T12:00:00Z");
+      const declinePayload = {
+        action: "create-file",
+        topic: "suppressed-topic",
+        targetRelPath: "projects/sup",
+        filename: "note.md",
+        body: "body version one\n",
+      };
+      const dec = await runCurateDecline(tmp, declinePayload, now);
+      if (dec.status !== "recorded") fail(`curate-decline — expected recorded, got ${dec.status}`);
+      else log(`curate-decline records OK (fp=${dec.fingerprint})`);
+
+      // Preview the SAME topic/action/target but DIFFERENT body → still
+      // recognized as previously declined (coarse fingerprint).
+      const previewPayload = {
+        action: "create-file",
+        topic: "suppressed-topic",
+        targetRelPath: "projects/sup",
+        filename: "note.md",
+        body: "completely different body wording\n",
+      };
+      const prev = await runCuratePreview(tmp, previewPayload, new Date("2026-05-31T12:30:00Z"));
+      if (prev.status !== "ok") fail(`curate-preview — expected ok, got ${prev.status} (${prev.errors?.join("; ")})`);
+      else if (prev.fingerprint !== dec.fingerprint) fail(`curate-preview — fingerprint ${prev.fingerprint} != decline ${dec.fingerprint} (should be body-invariant)`);
+      else if (!prev.previouslyDeclined) fail(`curate-preview — expected previouslyDeclined=true after decline`);
+      else log(`decline → preview previouslyDeclined=true OK (coarse fp matches across differing body)`);
+
+      // A DIFFERENT target → not suppressed.
+      const otherPayload = {
+        action: "create-file",
+        topic: "suppressed-topic",
+        targetRelPath: "projects/other",
+        filename: "note.md",
+        body: "x\n",
+      };
+      const other = await runCuratePreview(tmp, otherPayload, new Date("2026-05-31T12:31:00Z"));
+      if (other.previouslyDeclined) fail(`curate-preview — different target should NOT be previouslyDeclined`);
+      else log(`curate-preview different target not suppressed OK`);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
   }
 }
