@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import {
   basename,
   dirname,
@@ -117,6 +117,12 @@ async function walk(
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
     throw e;
   }
+  // Sort by Unicode code units (NOT localeCompare, whose order varies by host
+  // locale/ICU version — Korean and other non-ASCII filenames could sort
+  // differently across machines). A deterministic walk order makes
+  // byRelPathLower's first-wins collision resolution and byBasename's
+  // candidate ordering reproducible regardless of the OS's readdir() order.
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const dirent of entries) {
     const name = dirent.name;
     if (dirent.isDirectory()) {
@@ -129,12 +135,10 @@ async function walk(
     const isMd = ext === ".md";
     if (!isMd && !additionalExts.has(ext)) continue;
     const path = join(dir, name);
-    try {
-      const info = await stat(path);
-      if (!info.isFile()) continue;
-    } catch {
-      continue;
-    }
+    // No stat() here: readdir(withFileTypes) already confirmed this is a
+    // regular file via dirent.isFile() above (symlinks are excluded there
+    // too), so a stat re-check could never change the outcome — it was a
+    // redundant syscall.
     // `.md` strips its extension from keys; non-md files keep it so a
     // bare `[[Foo]]` cannot accidentally resolve to `Foo.hwp`.
     const key = isMd ? basename(name, ".md") : name;
