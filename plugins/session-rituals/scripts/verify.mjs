@@ -1563,4 +1563,38 @@ async function verifyCurateCli(log, fail) {
       await rm(tmp, { recursive: true, force: true });
     }
   }
+
+  // ── curate-preview LAYER 2: the authoritative path-safety gate runs at
+  //    preview time, so a traversal/system path is reported invalid HERE — not
+  //    a deceptively-OK preview that accept would then refuse. ──
+  {
+    const tmp = await mkdtemp(join(tmpdir(), "curate-cli-preview-safety-"));
+    try {
+      await mkdir(join(tmp, "data"), { recursive: true });
+      const travPreview = await runCuratePreview(tmp, {
+        action: "create-file",
+        topic: "escape",
+        targetRelPath: "../../..",
+        filename: "escaped.md",
+        body: "nope\n",
+      }, new Date("2026-05-31T13:00:00Z"));
+      if (travPreview.status !== "invalid") fail(`curate-preview traversal — expected invalid, got ${travPreview.status}`);
+      else if (!travPreview.errors.some((e) => e.startsWith("Invalid data-relative path:"))) fail(`curate-preview traversal — expected path-safety error, got ${travPreview.errors?.join("; ")}`);
+      else if (travPreview.previouslyDeclined) fail(`curate-preview traversal — should not report previouslyDeclined`);
+      else log(`curate-preview path-safety gate rejects traversal at preview time OK`);
+
+      // A clean path still previews OK — layer 2 must not over-reject.
+      const okPreview = await runCuratePreview(tmp, {
+        action: "create-file",
+        topic: "fine",
+        targetRelPath: "notes",
+        filename: "ok.md",
+        body: "fine\n",
+      }, new Date("2026-05-31T13:01:00Z"));
+      if (okPreview.status !== "ok") fail(`curate-preview clean path — expected ok, got ${okPreview.status} (${okPreview.errors?.join("; ")})`);
+      else log(`curate-preview clean path still previews OK (layer 2 not over-rejecting) OK`);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
 }

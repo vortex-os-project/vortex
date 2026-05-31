@@ -21,7 +21,7 @@ import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { parseFrontmatter } from "@vortex-os/core";
+import { parseFrontmatter, validateDataRelativePath } from "@vortex-os/core";
 import {
   loadDeclinedFingerprints,
   recordAcceptance,
@@ -353,6 +353,26 @@ export async function runCuratePreview(
       previouslyDeclined: false,
       errors: v.errors,
       nextActions: ["Fix the payload and re-run curate-preview."],
+    };
+  }
+
+  // Layer 2: run the AUTHORITATIVE path-safety gate — the same
+  // validateDataRelativePath the accept/write path enforces — so a traversal /
+  // absolute / drive-qualified / system-meta path is reported as invalid HERE,
+  // not as a deceptively-OK preview that accept would then refuse.
+  // validateCuratePayload is intentionally light (shape + system-meta + coarse
+  // fingerprint); this closes the gap so preview and accept agree.
+  try {
+    validateDataRelativePath(join(repoRoot, "data"), v.effectiveRelPath!);
+  } catch (e) {
+    return {
+      subcommand: "curate-preview",
+      status: "invalid",
+      previouslyDeclined: false,
+      errors: [(e as Error).message],
+      nextActions: [
+        "Fix the path so it stays inside data/ and is not a system/meta directory, then re-run curate-preview.",
+      ],
     };
   }
 
