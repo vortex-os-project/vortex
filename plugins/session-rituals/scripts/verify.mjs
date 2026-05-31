@@ -947,6 +947,37 @@ async function verifyVortex(log, fail) {
           }
         }
       }
+
+      // 11) collision safety — re-import the SAME source into the SAME
+      // destination. Every target now exists, so exclusive-create must skip
+      // each file (copied=0), surface them as collisions, and NOT overwrite
+      // what's already on disk.
+      {
+        const worklogTarget = join(importDst, "data", "worklog", "2026", "05", "2026-05-01-bar.md");
+        const before = existsSync(worklogTarget) ? await readFile(worklogTarget, "utf8") : null;
+        // Tamper with an existing target so an accidental overwrite would be detectable.
+        if (before !== null) {
+          await writeFile(worklogTarget, before + "\nSENTINEL-MUST-SURVIVE\n", "utf8");
+        }
+        const reimport = await runSlash(`/vortex import --from "${importSrc}"`, {
+          registry,
+          context: importContext,
+        });
+        const after = existsSync(worklogTarget) ? await readFile(worklogTarget, "utf8") : "";
+        if (!reimport || reimport.status !== "completed") {
+          fail(`/vortex import (re-import) expected completed, got ${reimport?.status}`);
+        } else if (reimport.copied !== 0) {
+          fail(`/vortex import (re-import) expected copied=0 (all targets exist), got ${reimport.copied}`);
+        } else if (reimport.collisions !== 7 || reimport.collidedFiles.length !== 7) {
+          fail(`/vortex import (re-import) expected 7 collisions surfaced, got collisions=${reimport.collisions} collidedFiles=${reimport.collidedFiles.length}`);
+        } else if (!after.includes("SENTINEL-MUST-SURVIVE")) {
+          fail(`/vortex import (re-import) OVERWROTE an existing file — sentinel lost (data loss)`);
+        } else if (!reimport.nextActions.some((a) => a.includes("NOT imported") && a.includes("no overwrite"))) {
+          fail(`/vortex import (re-import) nextActions should surface the skipped collisions to the user`);
+        } else {
+          log(`/vortex import collision-safety OK (copied=0, 7 collisions surfaced, existing file untouched, no overwrite)`);
+        }
+      }
     } finally {
       await rm(importSrc, { recursive: true, force: true });
       await rm(importDst, { recursive: true, force: true });

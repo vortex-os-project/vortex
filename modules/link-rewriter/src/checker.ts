@@ -81,6 +81,8 @@ export function topBrokenTargets(
   }
   return [...counts.entries()]
     .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    // Code-unit tiebreak (NOT localeCompare, whose order varies by host
+    // locale/ICU version), matching the deterministic walk order in resolve.ts.
+    .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .slice(0, limit);
 }

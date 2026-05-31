@@ -27,7 +27,15 @@ export function parseFrontmatter<T = Record<string, unknown>>(
   const body = cleaned.slice(match[0].length);
   let parsed: T & { privacy?: Privacy };
   try {
-    parsed = (parseYaml(yaml) ?? {}) as T & { privacy?: Privacy };
+    const value: unknown = parseYaml(yaml);
+    // Frontmatter must be a mapping. Scalars, arrays, and null (e.g. a fence
+    // holding only a string, a list, or nothing) are normalized to an empty
+    // object so the result keeps its record shape and downstream code that
+    // assumes key access cannot crash.
+    parsed =
+      typeof value === "object" && value !== null && !Array.isArray(value)
+        ? (value as T & { privacy?: Privacy })
+        : ({} as T & { privacy?: Privacy });
   } catch {
     // The fence was present but its YAML body did not parse — often the
     // result of copy/paste artifacts (a stray `---` mid-document, headings

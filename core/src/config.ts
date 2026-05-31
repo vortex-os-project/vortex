@@ -63,18 +63,54 @@ export function vortexConfigPath(ctx: ModuleContext): string {
 }
 
 /**
+ * Validate one raw environment rule, returning a clean `EnvironmentRule` or
+ * `null` when it is unusable. A rule must be a plain object with a string
+ * `label`; `hostname`/`pathExists` are accepted only as strings (dropped
+ * otherwise) and `envVar` only as a string or an object with a string `name`
+ * (with an optional string `equals`). Dropping malformed rules keeps a bad
+ * config from throwing later in `resolveEnvironment`.
+ */
+function parseEnvironmentRule(raw: unknown): EnvironmentRule | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.label !== "string") return null;
+  const rule: { -readonly [K in keyof EnvironmentRule]: EnvironmentRule[K] } = {
+    label: candidate.label,
+  };
+  if (typeof candidate.pathExists === "string") rule.pathExists = candidate.pathExists;
+  if (typeof candidate.hostname === "string") rule.hostname = candidate.hostname;
+  if (typeof candidate.envVar === "string") {
+    rule.envVar = candidate.envVar;
+  } else if (typeof candidate.envVar === "object" && candidate.envVar !== null) {
+    const ev = candidate.envVar as Record<string, unknown>;
+    if (typeof ev.name === "string") {
+      rule.envVar =
+        typeof ev.equals === "string" ? { name: ev.name, equals: ev.equals } : { name: ev.name };
+    }
+  }
+  return rule;
+}
+
+/**
  * Load the instance config, merged over defaults. A missing, unreadable, or
  * invalid file yields defaults (everything on, no environments) rather than
- * throwing — config is opt-in tuning, never a prerequisite.
+ * throwing — config is opt-in tuning, never a prerequisite. Environment rules
+ * are validated individually; malformed ones are dropped so that a partly bad
+ * config still resolves rather than throwing in `resolveEnvironment`.
  */
 export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
   const path = vortexConfigPath(ctx);
   if (!existsSync(path)) return DEFAULT_CONFIG;
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<VortexConfig>;
+    const environments = Array.isArray(raw.environments)
+      ? raw.environments
+          .map(parseEnvironmentRule)
+          .filter((rule): rule is EnvironmentRule => rule !== null)
+      : [];
     return {
       autoRecord: { ...DEFAULT_CONFIG.autoRecord, ...(raw.autoRecord ?? {}) },
-      environments: Array.isArray(raw.environments) ? raw.environments : [],
+      environments,
     };
   } catch {
     return DEFAULT_CONFIG;

@@ -132,14 +132,17 @@ const ACCEPTED_LOG = "accepted.log";
 const DEFAULT_EXPIRY_DAYS = 30;
 
 /**
- * Proposal kinds tracked in the declined-file structure. The document tools
- * also record declines under their own `"mcp-document"` kind; matching the
- * curator's original (loosely-typed) call boundary, that extra kind is written
- * into the file but is not part of {@link DeclinedFile}, so it is persisted in
- * the audit/declined JSON yet never read back by {@link loadDeclinedFingerprints}
- * — identical to the prior lazy-import behavior.
+ * Proposal kinds tracked in the declined-file structure. `capture-insight` and
+ * `create-hub` are the curator's own kinds; `mcp-document` is the document
+ * tools' kind. All three are persisted AND read back by
+ * {@link loadDeclinedFingerprints} so a recorded decline actually suppresses a
+ * later matching suggestion for the expiry window.
+ *
+ * (Historically `mcp-document` was written but never read back — see FIX M3 —
+ * which silently broke the document-tool 30-day suppression. It is now a
+ * first-class tracked kind.)
  */
-export type ProposalKind = "capture-insight" | "create-hub";
+export type ProposalKind = "capture-insight" | "create-hub" | "mcp-document";
 
 export interface DeclinedEntry {
   /** ISO-8601 timestamp of when the user declined. */
@@ -159,6 +162,7 @@ export interface DeclinedEntry {
 interface DeclinedFile {
   "capture-insight": Record<string, DeclinedEntry>;
   "create-hub": Record<string, DeclinedEntry>;
+  "mcp-document": Record<string, DeclinedEntry>;
 }
 
 /**
@@ -173,7 +177,7 @@ export async function loadDeclinedFingerprints(
   if (!parsed) return new Set();
   const active = new Set<string>();
   const nowMs = now.getTime();
-  for (const kind of ["capture-insight", "create-hub"] as const) {
+  for (const kind of ["capture-insight", "create-hub", "mcp-document"] as const) {
     const entries = parsed[kind] ?? {};
     for (const [fp, entry] of Object.entries(entries)) {
       if (isActive(entry, nowMs)) active.add(fp);
@@ -209,6 +213,7 @@ export async function recordDecline(
   const updated: DeclinedFile = {
     "capture-insight": purgeExpired(existing["capture-insight"], args.now),
     "create-hub": purgeExpired(existing["create-hub"], args.now),
+    "mcp-document": purgeExpired(existing["mcp-document"], args.now),
   };
   const entry: DeclinedEntry = {
     declinedAt: args.now.toISOString(),
@@ -285,9 +290,12 @@ async function readDeclinedFile(cwd: string): Promise<DeclinedFile | null> {
   try {
     const raw = await readFile(file, "utf8");
     const parsed = JSON.parse(raw) as Partial<DeclinedFile>;
+    // Backward compatible: an old declined.json predating the `mcp-document`
+    // kind simply lacks that key, so it defaults to an empty record.
     return {
       "capture-insight": parsed["capture-insight"] ?? {},
       "create-hub": parsed["create-hub"] ?? {},
+      "mcp-document": parsed["mcp-document"] ?? {},
     };
   } catch {
     return null;
@@ -295,7 +303,7 @@ async function readDeclinedFile(cwd: string): Promise<DeclinedFile | null> {
 }
 
 function emptyDeclinedFile(): DeclinedFile {
-  return { "capture-insight": {}, "create-hub": {} };
+  return { "capture-insight": {}, "create-hub": {}, "mcp-document": {} };
 }
 
 async function ensureStoreDir(cwd: string): Promise<void> {

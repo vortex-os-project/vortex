@@ -1560,6 +1560,37 @@ try {
     assert.ok(res.fingerprint && res.fingerprint.length === 16, "decline fingerprint");
   });
 
+  await checkAsync("decline_document then suggest_document(same topic,name) → previouslyDeclined=true", async () => {
+    const topic = "notes";
+    const name = "declined-then-suggested";
+    // Not yet declined → suggest reports previouslyDeclined=false.
+    const before = await runSuggestDocument({ ...docArgs, topic, name }, { cwd: docTmp, now: fixedNow });
+    assert.equal(before.ok, true);
+    assert.equal(before.previouslyDeclined, false, "fresh suggestion is not pre-declined");
+    // Decline records a rel-only fingerprint under the mcp-document kind.
+    const declined = await runDeclineDocument({ topic, name }, { cwd: docTmp, now: fixedNow });
+    assert.equal(declined.ok, true);
+    // Suggest again with DIFFERENT body content: the rel-only decline key must
+    // still match (decline can't know the body), so suppression fires.
+    const after = await runSuggestDocument(
+      { ...docArgs, topic, name, content: "Different body text than before." },
+      { cwd: docTmp, now: fixedNow },
+    );
+    assert.equal(after.ok, true);
+    assert.equal(after.previouslyDeclined, true, "a recorded decline suppresses the later suggestion");
+  });
+
+  await checkAsync("decline suppression expires (suggest 31 days later → previouslyDeclined=false)", async () => {
+    const topic = "notes";
+    const name = "decline-expiry-check";
+    await runDeclineDocument({ topic, name }, { cwd: docTmp, now: fixedNow });
+    const within = await runSuggestDocument({ ...docArgs, topic, name }, { cwd: docTmp, now: fixedNow });
+    assert.equal(within.previouslyDeclined, true, "still suppressed inside the 30-day window");
+    const later = new Date(fixedNow.getTime() + 31 * 24 * 60 * 60 * 1000);
+    const after = await runSuggestDocument({ ...docArgs, topic, name }, { cwd: docTmp, now: later });
+    assert.equal(after.previouslyDeclined, false, "decline suppression expires after 30 days");
+  });
+
   await checkAsync("write_document validates required content", async () => {
     const res = await runWriteDocument({ topic: "notes", name: "x", content: "  " }, { cwd: docTmp, now: fixedNow });
     assert.equal(res.ok, false);

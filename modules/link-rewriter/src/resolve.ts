@@ -91,16 +91,20 @@ export async function buildFileIndex(
   const byBasename = new Map<string, string[]>();
   const byRelPath = new Map<string, string>();
   const additional = new Set(options.additionalExtensions ?? []);
-  await walk(rootDir, rootDir, byBasename, byRelPath, additional);
+  // Resolve to an absolute path once so the index honors its documented
+  // absolute-path contract even when called with a relative rootDir
+  // (a relative root would otherwise yield relative target paths).
+  const root = pathResolve(rootDir);
+  await walk(root, root, byBasename, byRelPath, additional);
   if (options.caseInsensitive) {
     const byRelPathLower = new Map<string, string>();
     for (const [rel, abs] of byRelPath) {
       const lower = rel.toLowerCase();
       if (!byRelPathLower.has(lower)) byRelPathLower.set(lower, abs);
     }
-    return { byBasename, byRelPath, byRelPathLower, rootDir };
+    return { byBasename, byRelPath, byRelPathLower, rootDir: root };
   }
-  return { byBasename, byRelPath, rootDir };
+  return { byBasename, byRelPath, rootDir: root };
 }
 
 async function walk(
@@ -221,8 +225,10 @@ export function resolveLink(
       .split(/[\\/]/)
       .join("/");
     // Guard: if the relative path climbs above rootDir, the link cannot
-    // resolve within this index.
-    if (rel.startsWith("..") || isAbsolute(rel)) {
+    // resolve within this index. Match only actual parent traversal
+    // (`..` or `../…`), not in-root names that merely start with `..`
+    // (e.g. `..draft.md`).
+    if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
       return { kind: "not-found" };
     }
     return lookupRelPath(rel, index);

@@ -213,6 +213,14 @@ export function documentFingerprint(relPath: string, body: string): string {
   return createHash("sha256").update(`${relPath}\n${body}`).digest("hex").slice(0, 16);
 }
 
+// Coarser, path-level key for declines. A decline can't see the body (content
+// may not be re-sent), so both the recorded decline and the suggest-side
+// suppression check key off the rel path alone — they MUST stay identical, so
+// they share this one helper.
+export function declineFingerprint(relPath: string): string {
+  return createHash("sha256").update(relPath).digest("hex").slice(0, 16);
+}
+
 async function exists(p: string): Promise<boolean> {
   try {
     await access(p);
@@ -230,11 +238,11 @@ async function exists(p: string): Promise<boolean> {
 // runtime fs error in decline-bookkeeping is still swallowed at the call site.
 //
 // `recordDecline` / `recordAcceptance` are called with `kind: "mcp-document"`,
-// which is outside the inlined `ProposalKind` union; the loose
-// `Record<string, unknown>` arg type preserves the original call boundary
-// (the prior lazy import cast to the same loose shape) and the same on-disk
-// effect: the decline is written under its own kind but, like before, is not
-// read back by `loadDeclinedFingerprints` (which scans only the two fixed kinds).
+// which is now a tracked `ProposalKind`. The loose `Record<string, unknown>`
+// arg type still preserves the original call boundary (the prior lazy import
+// cast to the same loose shape). As of FIX M3 the `mcp-document` decline IS
+// read back by `loadDeclinedFingerprints` (it scans all three kinds), so a
+// recorded decline actually suppresses a later matching suggest.
 function loadDeclineStore(): {
   loadDeclinedFingerprints: (cwd: string, now: Date) => Promise<ReadonlySet<string>>;
   recordDecline: (cwd: string, args: Record<string, unknown>) => Promise<void>;
@@ -257,11 +265,17 @@ export async function runSuggestDocument(args: DocumentArgs, deps: DocumentToolD
   const fingerprint = documentFingerprint(rel, body);
   const abs = absTarget(deps.cwd, args.topic.trim(), args.name.trim());
 
+  // runDeclineDocument can't know the body (content may not be re-sent on a
+  // decline), so it records a rel-ONLY fingerprint. Match it on the suggest
+  // side with the SAME key so a prior decline suppresses this suggestion. We
+  // also keep the body-based fingerprint check (a decline made with the full
+  // rel+body fingerprint, were one ever recorded, still matches).
+  const declineKey = declineFingerprint(rel);
   let previouslyDeclined = false;
   const store = loadDeclineStore();
   try {
     const declined = await store.loadDeclinedFingerprints(deps.cwd, now);
-    previouslyDeclined = declined.has(fingerprint);
+    previouslyDeclined = declined.has(fingerprint) || declined.has(declineKey);
   } catch {
     /* best-effort: a decline-store read error must not block the preview */
   }
@@ -327,7 +341,8 @@ export async function runDeclineDocument(
   const rel = relTarget(topic, name);
   // Fingerprint over rel path only here (content may not be re-sent on decline);
   // suggest fingerprints over rel+body, so decline is a coarser path-level guard.
-  const fingerprint = createHash("sha256").update(rel).digest("hex").slice(0, 16);
+  // Shared helper with the suggest-side check so the two keys never drift.
+  const fingerprint = declineFingerprint(rel);
 
   const store = loadDeclineStore();
   try {

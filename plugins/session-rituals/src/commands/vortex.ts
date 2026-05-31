@@ -128,6 +128,12 @@ export interface VortexImportResult {
   readonly frontmatterPreserved: number;
   readonly systemDirsCreated: readonly string[];
   readonly skipped: number;
+  // Files that were NOT imported because their target path already existed
+  // (a basename collision after auto-classification, or a clash with a file
+  // already in the instance). Never overwritten — surfaced here so the user
+  // can resolve them by hand. `collidedFiles` are relative-to-source paths.
+  readonly collisions: number;
+  readonly collidedFiles: readonly string[];
   readonly links?: {
     readonly filesScanned: number;
     readonly total: number;
@@ -904,6 +910,11 @@ interface ImportStats {
   frontmatterInjected: number;
   frontmatterPreserved: number;
   skipped: number;
+  // Source files whose target path already existed (basename collision after
+  // auto-classification, or a clash with a pre-existing instance file). These
+  // are skipped, never overwritten — recorded here so the import can report
+  // them. Relative-to-source paths.
+  collisions: string[];
 }
 
 const IMPORT_SKIP_DIRS = new Set([
@@ -992,6 +1003,8 @@ async function runImport(
       frontmatterPreserved: 0,
       systemDirsCreated: [],
       skipped: 0,
+      collisions: 0,
+      collidedFiles: [],
       missingInputs: [
         {
           name: "from",
@@ -1019,6 +1032,8 @@ async function runImport(
       frontmatterPreserved: 0,
       systemDirsCreated: [],
       skipped: 0,
+      collisions: 0,
+      collidedFiles: [],
       nextActions: [
         `Source folder does not exist: ${args.from}`,
         "Check the path and re-run.",
@@ -1052,6 +1067,7 @@ async function runImport(
     frontmatterInjected: 0,
     frontmatterPreserved: 0,
     skipped: 0,
+    collisions: [],
   };
 
   await walkAndImport(args.from, args.from, dataDir, args.dryRun ?? false, stats);
@@ -1098,6 +1114,16 @@ async function runImport(
         `${autoClassified} files auto-classified into vortex categories (worklog/decision-log/runbooks/hubs/_memory).`,
       );
     }
+    if (stats.collisions.length > 0) {
+      const preview = stats.collisions.slice(0, 10);
+      const more = stats.collisions.length - preview.length;
+      nextActions.push(
+        `${stats.collisions.length} file(s) were NOT imported — their target already existed and was left untouched (no overwrite). ` +
+          `This happens when two sources share a filename after auto-classification, or a source matches a file already in your instance. ` +
+          `Skipped: ${preview.join(", ")}${more > 0 ? `, …(+${more} more)` : ""}. ` +
+          `Rename or move these in the source folder, then re-run the import.`,
+      );
+    }
     if (links && (links.broken > 0 || links.ambiguous > 0)) {
       nextActions.push(
         `Wiki-link health: ${links.resolved}/${links.total} resolved across ${links.filesScanned} files; ${links.broken} broken, ${links.ambiguous} ambiguous. Review and curate links over time.`,
@@ -1120,6 +1146,8 @@ async function runImport(
     frontmatterPreserved: stats.frontmatterPreserved,
     systemDirsCreated,
     skipped: stats.skipped,
+    collisions: stats.collisions.length,
+    collidedFiles: stats.collisions,
     links,
     nextActions,
   };
@@ -1189,8 +1217,24 @@ async function walkAndImport(
           frontmatter: enhanced,
           body: parsed.body,
         });
-        await writeFile(targetPath, out, "utf8");
-        stats.copied++;
+        // Auto-classification flattens many source files to
+        // data/<category>/<basename>, so two sources sharing a basename — or a
+        // source colliding with a file already in the instance — would map to
+        // the same target. Write with exclusive-create ("wx") so we never
+        // overwrite: on collision we skip the file and record it instead of
+        // silently clobbering (data loss the user could not see).
+        try {
+          await writeFile(targetPath, out, { encoding: "utf8", flag: "wx" });
+          stats.copied++;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+            stats.collisions.push(
+              sourcePath.substring(rootSource.length).replace(/^[/\\]/, ""),
+            );
+          } else {
+            throw e;
+          }
+        }
       }
     }
   }

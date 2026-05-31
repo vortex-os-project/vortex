@@ -290,6 +290,20 @@ async function applyAction(
   const folder = join(cwd, "data", action.folderPath);
   await mkdir(folder, { recursive: true });
   const file = join(folder, action.filename);
-  await writeFile(file, action.body, "utf8");
+  // Exclusive create (`wx`): the candidate name is an LLM-derived slug, so it
+  // can collide with an existing memory file. Never clobber — surface a clear
+  // conflict so the host can rename instead of silently overwriting. `onAccept`
+  // has no conflict field in `ConsolidateAcceptResult`, so a thrown Error is the
+  // cleanest signal: the host already awaits the accept thunk and propagates it.
+  try {
+    await writeFile(file, action.body, { encoding: "utf8", flag: "wx" });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(
+        `refusing to overwrite existing memory: ${action.folderPath}/${action.filename}`,
+      );
+    }
+    throw e;
+  }
   return file;
 }
