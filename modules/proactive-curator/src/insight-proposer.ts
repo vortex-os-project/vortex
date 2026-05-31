@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { parseFrontmatter, validateDataRelativePath } from "@vortex-os/core";
+import { parseFrontmatter, validateDataRelativePath, exclusiveCreateFile } from "@vortex-os/core";
 import {
   type DeclinedEntry,
   recordAcceptance,
@@ -490,10 +490,13 @@ async function applyAction(
     case "create-folder": {
       // Not on the /curate v1 path, but still validate before any write so
       // the shared gate (not just the system-meta string check) governs it.
+      // create-folder is a CREATE — make it exclusive so it never clobbers an
+      // existing file, matching create-file. (update-file below is the sole
+      // deliberate whole-file replace.)
       const rel = joinDataPath(action.folderPath, action.filename);
       const file = validateDataRelativePath(dataDir, rel);
       await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, action.body, "utf8");
+      await exclusiveCreateFile(file, action.body);
       return file;
     }
     case "update-file": {

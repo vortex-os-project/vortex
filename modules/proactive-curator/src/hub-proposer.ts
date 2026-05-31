@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { parseFrontmatter } from "@vortex-os/core";
+import { mkdir, readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { parseFrontmatter, exclusiveCreateFile } from "@vortex-os/core";
 import {
   recordAcceptance,
   recordDecline,
@@ -472,10 +472,37 @@ async function applyHubCreate(
   cwd: string,
   action: Extract<ProposalAction, { kind: "create-file" }>,
 ): Promise<string> {
-  const folder = join(cwd, "data", action.folderPath);
+  // hubs/ is a reserved system directory — by design the shared
+  // validateDataRelativePath gate REJECTS it, so that gate cannot govern this
+  // system-owned write. Containment is guaranteed structurally instead: the
+  // folder is the fixed HUB_DIR constant, and the filename must be a plain
+  // basename. The filename's slug derives from an LLM-clustered topic, so a
+  // hostile topic like "../../x" must not be able to escape hubs/.
+  if (action.folderPath !== HUB_DIR) {
+    throw new Error(
+      `Refusing to create hub outside ${HUB_DIR}/: got folderPath "${action.folderPath}".`,
+    );
+  }
+  const fn = action.filename;
+  // Reject path separators, traversal, control chars, and the Windows-reserved
+  // filename characters — notably ":" which would create an NTFS alternate data
+  // stream (`_HUB-C:evil.md` → file `_HUB-C` stream `evil.md`) rather than a
+  // visible hub file. A denylist (not an ASCII allowlist) so non-Latin topics
+  // like "_HUB-불법촬영물검수.md" still pass.
+  // eslint-disable-next-line no-control-regex
+  const unsafe = /[\u0000-\u001f<>:"/\\|?*]/;
+  if (fn.trim().length === 0 || fn === "." || fn === ".." || unsafe.test(fn)) {
+    throw new Error(
+      `Refusing to create hub: unsafe filename "${action.filename}" — must be a plain ` +
+        'basename with no path separators, traversal, or reserved characters (including ":").',
+    );
+  }
+  const folder = join(cwd, "data", HUB_DIR);
   await mkdir(folder, { recursive: true });
-  const file = join(folder, action.filename);
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, action.body, "utf8");
+  const file = join(folder, fn);
+  // Exclusive create — never clobber an existing hub (e.g. a TOCTOU between the
+  // pickCluster existence check and here). Surfaces a clear "refusing to
+  // overwrite" error instead of silent data loss.
+  await exclusiveCreateFile(file, action.body);
   return file;
 }

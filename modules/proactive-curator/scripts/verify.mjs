@@ -550,6 +550,120 @@ class MockLLMJudge {
   }
 }
 
+// ---------- 4z) HubProposer filename-traversal guard ----------
+// hubs/ is a reserved system dir, so the validateDataRelativePath gate can't
+// govern the hub write; containment relies on the filename being a plain
+// basename. The slug comes from the clustered frontmatter topic, so a hostile
+// topic ("../../escape") would yield filename "_HUB-../../escape.md" and, before
+// the guard, escape hubs/. applyHubCreate must refuse it at accept time.
+{
+  const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-hub-traversal-"));
+  try {
+    const now = new Date("2026-05-29T02:30:00Z");
+    const dir = join(tmp, "data", "worklog", "2026", "05");
+    await mkdir(dir, { recursive: true });
+    // Three docs sharing a TRAVERSAL frontmatter topic; distinct tags so the
+    // only cluster meeting weakSignalAt is the malicious topic itself.
+    const evilTopic = "../../escape";
+    for (const [i, tag] of [["a", "alpha"], ["b", "bravo"], ["c", "charlie"]].entries()) {
+      await writeFile(
+        join(dir, `2026-05-0${i + 1}-evil-${tag[0]}.md`),
+        `---\ntype: worklog\ntopic: ${evilTopic}\ntags: [${tag[1]}]\n---\n\n# Evil ${tag[1]}\n`,
+        "utf8",
+      );
+    }
+    const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+    const llm = new MockLLMJudge();
+    llm.enqueue({ verdict: "yes", contextParagraph: "Three docs clustered under the same (hostile) topic." });
+    const result = await proposer.evaluate({}, { cwd: tmp, declinedFingerprints: new Set(), llm, now });
+    if (!result) fail(`hub traversal guard — expected a proposal for the malicious cluster (test setup did not cluster)`);
+    else if (!result.action.filename.includes("..")) fail(`hub traversal guard — expected a traversal-bearing filename, got "${result.action.filename}"`);
+    else {
+      let threw = false;
+      try {
+        await result.onAccept();
+      } catch (e) {
+        threw = true;
+        if (!/unsafe filename|plain basename/.test(String(e?.message))) {
+          fail(`hub traversal guard — threw, but not the basename-guard error: ${e?.message}`);
+        }
+      }
+      if (!threw) fail(`hub traversal guard — onAccept did NOT refuse the traversal filename (escaped hubs/)`);
+      // And nothing was written outside hubs/.
+      else if (existsSync(join(tmp, "data", "escape.md")) || existsSync(join(tmp, "escape.md"))) {
+        fail(`hub traversal guard — a file escaped to outside hubs/`);
+      } else log(`hub filename-traversal guard refuses "${result.action.filename}" at accept (no escape) OK`);
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+// ---------- 4z2) HubProposer rejects ":" (NTFS alternate data stream) ----------
+// A separator-free but colon-bearing topic ("C:evil") yields "_HUB-C:evil.md",
+// which on Windows is an ADS reference rather than a visible file. The basename
+// guard must reject ":" on all platforms.
+{
+  const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-hub-colon-"));
+  try {
+    const now = new Date("2026-05-29T02:30:00Z");
+    const dir = join(tmp, "data", "worklog", "2026", "05");
+    await mkdir(dir, { recursive: true });
+    for (const [i, tag] of [["a", "alpha"], ["b", "bravo"], ["c", "charlie"]].entries()) {
+      await writeFile(
+        join(dir, `2026-05-0${i + 1}-colon-${tag[0]}.md`),
+        `---\ntype: worklog\ntopic: "C:evil"\ntags: [${tag[1]}]\n---\n\n# Colon ${tag[1]}\n`,
+        "utf8",
+      );
+    }
+    const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+    const llm = new MockLLMJudge();
+    llm.enqueue({ verdict: "yes", contextParagraph: "Three docs under a colon-bearing topic." });
+    const result = await proposer.evaluate({}, { cwd: tmp, declinedFingerprints: new Set(), llm, now });
+    if (!result) fail(`hub colon guard — expected a proposal (setup did not cluster)`);
+    else if (!result.action.filename.includes(":")) fail(`hub colon guard — expected ":" in filename, got "${result.action.filename}"`);
+    else {
+      let threw = false;
+      try { await result.onAccept(); } catch (e) { threw = true; if (!/unsafe filename|reserved characters/.test(String(e?.message))) fail(`hub colon guard — wrong error: ${e?.message}`); }
+      if (!threw) fail(`hub colon guard — onAccept did NOT refuse ":" filename (ADS risk)`);
+      else if (existsSync(join(tmp, "data", "hubs", "_HUB-C"))) fail(`hub colon guard — an ADS-base file "_HUB-C" was created`);
+      else log(`hub filename guard refuses ":" (NTFS ADS) at accept OK`);
+    }
+  } finally { await rm(tmp, { recursive: true, force: true }); }
+}
+
+// ---------- 4z3) Hub create is EXCLUSIVE — second accept refuses to overwrite ----------
+{
+  const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-hub-excl-"));
+  try {
+    const now = new Date("2026-05-29T02:30:00Z");
+    const dir = join(tmp, "data", "worklog", "2026", "05");
+    await mkdir(dir, { recursive: true });
+    for (const [i, tag] of [["a", "alpha"], ["b", "bravo"], ["c", "charlie"]].entries()) {
+      await writeFile(
+        join(dir, `2026-05-0${i + 1}-excl-${tag[0]}.md`),
+        `---\ntype: worklog\ntopic: validhub\ntags: [${tag[1]}]\n---\n\n# Excl ${tag[1]}\n`,
+        "utf8",
+      );
+    }
+    const proposer = new HubProposer({ weakSignalAt: 3, strongSignalAt: 5 });
+    const llm = new MockLLMJudge();
+    llm.enqueue({ verdict: "yes", contextParagraph: "Three docs under validhub." });
+    const result = await proposer.evaluate({}, { cwd: tmp, declinedFingerprints: new Set(), llm, now });
+    if (!result) fail(`hub exclusive — expected a proposal`);
+    else {
+      const acc = await result.onAccept(); // first write succeeds
+      if (!existsSync(acc.writtenPath)) fail(`hub exclusive — first accept did not write`);
+      else {
+        let threw = false;
+        try { await result.onAccept(); } catch (e) { threw = true; if (!/overwrite/i.test(String(e?.message))) fail(`hub exclusive — wrong error on 2nd accept: ${e?.message}`); }
+        if (!threw) fail(`hub exclusive — 2nd accept overwrote the existing hub (not an exclusive create)`);
+        else log(`hub create is exclusive — 2nd accept refuses to overwrite OK`);
+      }
+    }
+  } finally { await rm(tmp, { recursive: true, force: true }); }
+}
+
 // ---------- 5) AmbientTracker (TurnBuffer + AmbientBackpressure) ----------
 {
   // TurnBuffer — sliding window + token estimate.
