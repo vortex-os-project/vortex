@@ -1451,6 +1451,23 @@ async function verifyCurateCli(log, fail) {
       if (reAccept.status !== "refused") fail(`curate-accept create-file re-accept — expected refused, got ${reAccept.status}`);
       else if (!after.includes("SENTINEL-MUST-SURVIVE")) fail(`curate-accept create-file re-accept OVERWROTE the file (data loss)`);
       else log(`curate-accept create-file refuses to overwrite existing doc OK`);
+
+      // A path-safety refusal (traversal/absolute/system-dir) is NOT the
+      // overwrite mismatch — its hint must point at the path, never steer the
+      // agent to "append-section instead". Guards the catch-block hint routing.
+      const travPayload = {
+        action: "create-file",
+        topic: "escape",
+        targetRelPath: "../../..",
+        filename: "escaped.md",
+        body: "must never be written\n",
+      };
+      const trav = await runCurateAccept(tmp, travPayload, new Date("2026-05-31T10:10:00Z"));
+      if (trav.status !== "refused") fail(`curate-accept traversal — expected refused, got ${trav.status}`);
+      else if (!trav.errors.some((e) => e.startsWith("Invalid data-relative path:"))) fail(`curate-accept traversal — expected path-safety error, got ${trav.errors?.join("; ")}`);
+      else if (trav.nextActions.some((a) => a.includes("append-section instead"))) fail(`curate-accept traversal — hint misdirects to append-section (should point at the path)`);
+      else if (!trav.nextActions.some((a) => a.includes("safe-fs gate"))) fail(`curate-accept traversal — hint should reference the safe-fs gate`);
+      else log(`curate-accept path-safety refusal carries path-fix hint (not overwrite advice) OK`);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

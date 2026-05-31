@@ -431,17 +431,26 @@ export async function runCurateAccept(
     const res = await writeDocAction(repoRoot, writeAction);
     writtenPath = res.writtenPath;
   } catch (e) {
+    // Tailor the advisory hint to the ACTUAL failure, not just the action. Every
+    // path-safety rejection from validateDataRelativePath shares the stable
+    // "Invalid data-relative path:" prefix; those are NOT the overwrite /
+    // missing-file mismatch the action-specific hints describe, so steering the
+    // agent to "propose append-section instead" there would misdirect. The
+    // authoritative reason is always in errors[]; this only picks the hint.
+    const message = (e as Error).message;
+    const isPathSafety = message.startsWith("Invalid data-relative path:");
+    const hint = isPathSafety
+      ? "The path was rejected by the safe-fs gate (see the error). Fix targetRelPath/filename so it stays inside data/ and is not a system/meta directory, then retry."
+      : payload.action === "create-file"
+        ? "create-file refuses to overwrite. To add to the existing file, propose append-section instead."
+        : "append-section appends to an EXISTING file only. To start a new one, propose create-file.";
     return {
       subcommand: "curate-accept",
       status: "refused",
       action: payload.action,
       fingerprint: v.fingerprint,
-      errors: [(e as Error).message],
-      nextActions: [
-        payload.action === "create-file"
-          ? "create-file refuses to overwrite. To add to the existing file, propose append-section instead."
-          : "append-section appends to an EXISTING file only. To start a new one, propose create-file.",
-      ],
+      errors: [message],
+      nextActions: [hint],
     };
   }
 
