@@ -255,7 +255,7 @@ export function renderSessionStartReport(
   // not see it on their screen. Lead with an explicit relay directive so the
   // agent surfaces it in the first reply instead of assuming it was displayed.
   const lines: string[] = [
-    "> [VortEX session report — injected into your context, NOT shown to the user. Relay the relevant parts (recent work, what's in progress, any ⚠️) in your first reply, in the user's language.]",
+    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: recent work, what's in progress, the time, any update notices (📦/⬆️), and any ⚠️ warnings. Don't assume this was displayed.]",
     "",
     BOOT_BANNER,
     "",
