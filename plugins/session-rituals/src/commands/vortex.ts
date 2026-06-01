@@ -19,6 +19,8 @@ import {
   serializeSettings,
 } from "../ensure-hooks.js";
 import {
+  inspectOwnership,
+  repairOwnershipManifest,
   runTemplatesUpdate,
   writeOwnershipManifest,
   type VortexUpdateResult,
@@ -222,7 +224,7 @@ export const vortexCommand: Command<VortexResult> = {
     if (sub === "init") return runInit(input, restAfterSub);
     if (sub === "status") return runStatus(input);
     if (sub === "import") return runImport(input, restAfterSub);
-    if (sub === "doctor") return runDoctor(input);
+    if (sub === "doctor") return runDoctor(input, restAfterSub);
     if (sub === "update") return runUpdate(input, restAfterSub);
     if (sub === "sync") return runSync(input, restAfterSub);
     if (sub === "help" || sub === "") return runHelp();
@@ -269,7 +271,7 @@ function runHelp(): VortexHelpResult {
       {
         name: "doctor",
         description:
-          "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote).",
+          "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote, update ownership manifest). Pass --repair-manifest to adopt an instance created before the update lifecycle (writes the ownership manifest so /vortex update works).",
         state: "active",
       },
       {
@@ -1440,9 +1442,28 @@ const DOCTOR_SYSTEM_DIRS = [
 const RUNBOOK_AGING_DAYS = 90;
 const NODE_MIN_MAJOR = 18;
 
-async function runDoctor(input: CommandInput): Promise<VortexDoctorResult> {
+async function runDoctor(
+  input: CommandInput,
+  tokens: readonly string[] = [],
+): Promise<VortexDoctorResult> {
   const { dataDir, repoRoot } = input.context;
   const checks: DoctorCheck[] = [];
+
+  // `--repair-manifest`: bootstrap the ownership manifest for an instance that
+  // lacks one (adoption). Runs before the checks so the manifest check below
+  // reflects the repaired state. No-op (and reported) when one already exists.
+  let repairNote: string | undefined;
+  if (tokens.includes("--repair-manifest")) {
+    const r = await repairOwnershipManifest(input.context, resolveTemplatesDir());
+    repairNote =
+      r.status === "created"
+        ? `Adopted this instance: wrote ownership manifest tracking ${r.fileCount} framework file(s). \`vortex update\` is now available.`
+        : r.status === "already-present"
+          ? `Ownership manifest already present (${r.fileCount} file(s) tracked) — left untouched. Use \`vortex update\` to refresh templates.`
+          : r.status === "unreadable"
+            ? "Ownership manifest exists but is unreadable/corrupt — NOT overwritten. Restore it from data/.vortex/backups/, or delete it and re-run `--repair-manifest`."
+            : "Could not write the ownership manifest — no shipped template index found (reinstall @vortex-os/base).";
+  }
 
   checks.push(checkSystemDirs(dataDir));
   checks.push(checkUserProfile(dataDir));
@@ -1452,6 +1473,7 @@ async function runDoctor(input: CommandInput): Promise<VortexDoctorResult> {
   checks.push(await checkRunbookAging(dataDir));
   checks.push(checkNodeVersion());
   checks.push(await checkGitRemote(repoRoot));
+  checks.push(await checkOwnershipManifest(input.context));
 
   const summary = { pass: 0, warn: 0, fail: 0, info: 0 };
   for (const c of checks) summary[c.status]++;
@@ -1460,6 +1482,7 @@ async function runDoctor(input: CommandInput): Promise<VortexDoctorResult> {
     summary.fail > 0 ? "errors" : summary.warn > 0 ? "warnings" : "ok";
 
   const nextActions: string[] = [];
+  if (repairNote) nextActions.push(repairNote);
   if (summary.fail > 0) {
     nextActions.push(
       `${summary.fail} check(s) failed. Address them before relying on the instance.`,
@@ -1477,6 +1500,54 @@ async function runDoctor(input: CommandInput): Promise<VortexDoctorResult> {
   }
 
   return { subcommand: "doctor", status, checks, summary, nextActions };
+}
+
+/**
+ * Report the update ownership manifest's health: present? consistent with disk?
+ * `warn` when there is no manifest (adopt with `vortex doctor --repair-manifest`)
+ * or a tracked framework file has gone missing (an update would restore it);
+ * otherwise `pass`, with a count of stock vs you-edited vs your-own files so the
+ * user knows an update will refresh the stock ones and never overwrite edits.
+ */
+async function checkOwnershipManifest(ctx: CommandInput["context"]): Promise<DoctorCheck> {
+  const d = await inspectOwnership(ctx);
+  if (d.malformed) {
+    return {
+      id: "ownership-manifest",
+      label: "update ownership manifest readable",
+      status: "warn",
+      detail:
+        "data/.vortex/ownership.json exists but is unreadable/corrupt. Restore it from " +
+        "data/.vortex/backups/, or delete it and run `/vortex doctor --repair-manifest` to re-adopt.",
+    };
+  }
+  if (!d.present) {
+    return {
+      id: "ownership-manifest",
+      label: "update ownership manifest present",
+      status: "warn",
+      detail:
+        "No data/.vortex/ownership.json (this instance predates the update lifecycle). " +
+        "Run `/vortex doctor --repair-manifest` to adopt it — required before `/vortex update`.",
+    };
+  }
+  const counts =
+    `${d.total} framework file(s) tracked: ${d.pristine} stock, ${d.modified} you-edited, ${d.unmanaged} your-own` +
+    (d.missing > 0 ? `, ${d.missing} missing` : "");
+  if (d.missing > 0) {
+    return {
+      id: "ownership-manifest",
+      label: "update ownership manifest consistent",
+      status: "warn",
+      detail: `${counts}. \`/vortex update\` will restore the missing framework file(s).`,
+    };
+  }
+  return {
+    id: "ownership-manifest",
+    label: "update ownership manifest consistent",
+    status: "pass",
+    detail: `${counts}. \`/vortex update\` refreshes the stock files and leaves your edits untouched.`,
+  };
 }
 
 function checkSystemDirs(dataDir: string): DoctorCheck {

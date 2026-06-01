@@ -39,7 +39,9 @@ import {
   runCurateAccept,
   runCurateDecline,
   buildOwnershipManifest,
+  inspectOwnership,
   ownershipManifestPath,
+  repairOwnershipManifest,
   runTemplatesUpdate,
   templateDestRelPath,
   writeOwnershipManifest,
@@ -1108,6 +1110,121 @@ try {
       await rm(root, { recursive: true, force: true });
     }
   }
+
+  // ── doctor (2): inspectOwnership reports stock / edited / missing. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-inspect-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      const fresh = await inspectOwnership(ctx);
+      if (!fresh.present || fresh.modified !== 0 || fresh.missing !== 0 || fresh.pristine !== fresh.total)
+        fail(`inspect fresh — expected all-pristine, got ${JSON.stringify(fresh)}`);
+      else {
+        await writeFile(join(inst, "AGENT.md"), "AGENT v1 + edit\n", "utf8");
+        const edited = await inspectOwnership(ctx);
+        // CLAUDE.md still pristine; AGENT.md now edited. Also delete a tracked file.
+        await rm(join(inst, ".claude", "commands", "recall.md"), { force: true });
+        const afterDel = await inspectOwnership(ctx);
+        if (edited.modified !== 1) fail(`inspect edited — expected modified=1, got ${JSON.stringify(edited)}`);
+        else if (afterDel.missing !== 1 || afterDel.modified !== 1)
+          fail(`inspect after delete — expected missing=1 + modified=1, got ${JSON.stringify(afterDel)}`);
+        else log("inspectOwnership OK (reports stock vs you-edited vs missing)");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── doctor --repair-manifest (2): adopts an instance with no manifest, but
+  //    is conservative (no-op) when one already exists. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-repair-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await installInto(inst, t1, V1); // files present, but NO manifest written
+      const ctx = makeContext(inst);
+
+      const before = await inspectOwnership(ctx);
+      const adopted = await repairOwnershipManifest(ctx, t1);
+      const after = await inspectOwnership(ctx);
+      if (before.present) fail("repair: instance unexpectedly already had a manifest");
+      else if (adopted.status !== "created") fail(`repair adopt — expected status created, got ${adopted.status}`);
+      else if (!after.present || after.pristine !== after.total || after.total < 1)
+        fail(`repair adopt — manifest should now track pristine files, got ${JSON.stringify(after)}`);
+      else {
+        // Now edit a tracked file, then repair again: it must NOT rewrite the
+        // manifest (which would downgrade the edited file to "foreign").
+        await writeFile(join(inst, "AGENT.md"), "AGENT v1 + edit\n", "utf8");
+        const mp = ownershipManifestPath(ctx);
+        const bytesBefore = await readFile(mp, "utf8");
+        const second = await repairOwnershipManifest(ctx, t1);
+        const bytesAfter = await readFile(mp, "utf8");
+        const inspectEdited = await inspectOwnership(ctx);
+        if (second.status !== "already-present") fail(`repair when present — expected already-present, got ${second.status}`);
+        else if (bytesAfter !== bytesBefore) fail("repair when present — must NOT rewrite the manifest (would downgrade edited files)");
+        else if (inspectEdited.modified !== 1) fail(`repair when present — edited file should still read as you-edited, got ${JSON.stringify(inspectEdited)}`);
+        else log("repairOwnershipManifest OK (adopts when missing; conservative no-op when present, no downgrade)");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── a CORRUPT manifest is not silently rebuilt (would downgrade edits); it's
+  //    reported as unreadable. Codex step-2 review. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-corrupt-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+      const mp = ownershipManifestPath(ctx);
+      await writeFile(mp, '{ "files": [ {"path": ', "utf8"); // truncated JSON
+
+      const diag = await inspectOwnership(ctx);
+      const before = await readFile(mp, "utf8");
+      const repaired = await repairOwnershipManifest(ctx, t1);
+      const after = await readFile(mp, "utf8");
+      if (diag.present || !diag.malformed) fail(`corrupt: inspect should report malformed (not present), got ${JSON.stringify(diag)}`);
+      else if (repaired.status !== "unreadable") fail(`corrupt: repair should report unreadable, got ${repaired.status}`);
+      else if (after !== before) fail("corrupt: repair must NOT overwrite a corrupt manifest (would downgrade edits)");
+      else log("corrupt manifest OK (inspect=malformed, repair=unreadable, file left intact for manual restore)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── /vortex doctor --repair-manifest routes through the dispatcher and the
+  //    ownership-manifest check appears in doctor output. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-doctor-repair-"));
+    try {
+      const inst = join(root, "inst");
+      await mkdir(join(inst, "data", "_memory"), { recursive: true });
+      const ctx = makeContext(inst);
+      const reg = createRitualRegistry();
+      const doc = await runSlash("/vortex doctor", { registry: reg, context: ctx });
+      const ownCheck = doc.checks.find((c) => c.id === "ownership-manifest");
+      // dev tree has no shipped template index, so repair can't create one — it
+      // should route cleanly and report that, not crash.
+      const repaired = await runSlash("/vortex doctor --repair-manifest", { registry: reg, context: ctx });
+      if (!ownCheck) fail("doctor: ownership-manifest check missing from doctor output");
+      else if (ownCheck.status !== "warn") fail(`doctor: ownership-manifest expected warn (no manifest), got ${ownCheck.status}`);
+      else if (repaired.subcommand !== "doctor") fail(`doctor --repair-manifest did not route to doctor, got ${JSON.stringify(repaired)?.slice(0, 60)}`);
+      else if (!repaired.nextActions.some((a) => /manifest/i.test(a))) fail("doctor --repair-manifest should report a manifest outcome in nextActions");
+      else log("/vortex doctor --repair-manifest dispatch OK (ownership check present; repair routes and reports)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
 }
 
 // ─── agenda ("what should I do today?" — adapts to every data state) ──
@@ -1693,13 +1810,14 @@ async function verifyVortex(log, fail) {
       fail(`/vortex doctor (init) wrong shape: ${JSON.stringify(docInit)?.slice(0, 80)}`);
     } else if (docInit.status === "errors" || docInit.summary.fail > 0) {
       fail(`/vortex doctor (init) expected no fails, got summary=${JSON.stringify(docInit.summary)}`);
-    } else if (docInit.checks.length !== 8) {
-      fail(`/vortex doctor (init) expected 8 checks, got ${docInit.checks.length}`);
+    } else if (docInit.checks.length !== 9) {
+      fail(`/vortex doctor (init) expected 9 checks, got ${docInit.checks.length}`);
     } else {
       const sysDir = docInit.checks.find((c) => c.id === "system-dirs");
       const profile = docInit.checks.find((c) => c.id === "user-profile");
       const node = docInit.checks.find((c) => c.id === "node-version");
       const git = docInit.checks.find((c) => c.id === "git-remote");
+      const own = docInit.checks.find((c) => c.id === "ownership-manifest");
       if (!sysDir || sysDir.status !== "pass") {
         fail(`/vortex doctor (init) system-dirs expected pass, got ${sysDir?.status}`);
       } else if (!profile || profile.status !== "pass") {
@@ -1708,8 +1826,11 @@ async function verifyVortex(log, fail) {
         fail(`/vortex doctor (init) node-version expected pass (verify runs on node>=18), got ${node?.status}`);
       } else if (!git || git.status !== "info") {
         fail(`/vortex doctor (init) git-remote expected info (tmp dir is not a git repo), got ${git?.status}`);
+      } else if (!own || own.status !== "warn") {
+        // dev-tree init writes no manifest (no shipped template index) → warn.
+        fail(`/vortex doctor (init) ownership-manifest expected warn (no manifest in dev tree), got ${own?.status}`);
       } else {
-        log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 8 checks present)`);
+        log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 9 checks incl. ownership-manifest)`);
       }
     }
 

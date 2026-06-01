@@ -86,13 +86,16 @@ export type {
 } from "./commands/vortex.js";
 export {
   buildOwnershipManifest,
+  inspectOwnership,
   ownershipManifestPath,
+  repairOwnershipManifest,
   runTemplatesUpdate,
   templateDestRelPath,
   writeOwnershipManifest,
   OWNERSHIP_SCHEMA,
 } from "./update.js";
 export type {
+  OwnershipDiagnosis,
   OwnershipEntry,
   OwnershipManifest,
   UpdateFileAction,

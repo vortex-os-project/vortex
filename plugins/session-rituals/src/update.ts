@@ -267,12 +267,107 @@ export async function writeOwnershipManifest(
   return { path: mp, fileCount: manifest.files.length };
 }
 
+/** Read-only health snapshot of the ownership manifest vs what's on disk. */
+export interface OwnershipDiagnosis {
+  /** Whether an ownership manifest exists and parsed. */
+  readonly present: boolean;
+  /** The manifest file exists on disk but could not be parsed/validated. */
+  readonly malformed: boolean;
+  readonly total: number;
+  /** Tracked file on disk still equals the recorded copy (safe to refresh). */
+  readonly pristine: number;
+  /** Tracked file on disk diverges from the recorded copy (user edited it). */
+  readonly modified: number;
+  /** Tracked file is gone from disk (an update would restore it). */
+  readonly missing: number;
+  /** Slot recorded as foreign (installedSha256 === null) — never auto-managed. */
+  readonly unmanaged: number;
+}
+
+/**
+ * Inspect the ownership manifest against the current instance files — a pure
+ * read used by `vortex doctor` to report whether the instance's framework
+ * files are stock, user-edited, missing, or foreign. No template index needed
+ * (it compares disk to the recorded `installedSha256`, not to a new template).
+ */
+export async function inspectOwnership(ctx: ModuleContext): Promise<OwnershipDiagnosis> {
+  const own = await readOwnershipManifest(ctx);
+  if (!own) {
+    // Distinguish a missing manifest from one that exists but won't parse, so
+    // doctor can tell the user to restore/delete a corrupt file rather than
+    // "there is no manifest".
+    const malformed = existsSync(ownershipManifestPath(ctx));
+    return { present: false, malformed, total: 0, pristine: 0, modified: 0, missing: 0, unmanaged: 0 };
+  }
+  let pristine = 0;
+  let modified = 0;
+  let missing = 0;
+  let unmanaged = 0;
+  for (const e of own.files) {
+    if (e.installedSha256 === null) { unmanaged++; continue; }
+    const abs = join(ctx.repoRoot, e.path);
+    if (!existsSync(abs)) { missing++; continue; }
+    try {
+      if ((await sha256File(abs)) === e.installedSha256) pristine++;
+      else modified++;
+    } catch {
+      // Unreadable (locked/permissions) — can't confirm it's stock, so count
+      // it conservatively as edited (an update will never auto-replace it).
+      modified++;
+    }
+  }
+  return { present: true, malformed: false, total: own.files.length, pristine, modified, missing, unmanaged };
+}
+
+/**
+ * Adopt / repair the ownership manifest for an instance that lacks one (e.g.
+ * created before the update lifecycle existed). Conservative by design: it does
+ * NOTHING when a manifest already exists — rewriting could downgrade a tracked-
+ * but-edited file to "foreign" and lose its update path — so a healthy instance
+ * is never disturbed. Only a missing/unreadable manifest is (re)built from the
+ * current on-disk state (diverged files recorded as foreign/null, never falsely
+ * claimed pristine). `vortex update --templates-only` is the way to refresh once
+ * a manifest exists.
+ */
+export async function repairOwnershipManifest(
+  ctx: ModuleContext,
+  templatesDir: string | null,
+): Promise<{ status: "created" | "already-present" | "unreadable" | "no-templates"; path?: string; fileCount?: number }> {
+  const mp = ownershipManifestPath(ctx);
+  // Only ever CREATE when the manifest is genuinely absent. A file that exists
+  // but won't parse is NOT silently rebuilt — rebuilding would reclassify a
+  // tracked-but-edited file as foreign and lose its update path. Surface it
+  // instead so the user restores from a backup or removes it deliberately.
+  if (existsSync(mp)) {
+    const existing = await readOwnershipManifest(ctx);
+    return existing
+      ? { status: "already-present", path: mp, fileCount: existing.files.length }
+      : { status: "unreadable", path: mp };
+  }
+  const w = await writeOwnershipManifest(ctx, templatesDir); // null when no template index ships
+  return w ? { status: "created", path: w.path, fileCount: w.fileCount } : { status: "no-templates" };
+}
+
 async function readOwnershipManifest(ctx: ModuleContext): Promise<OwnershipManifest | null> {
   const mp = ownershipManifestPath(ctx);
   if (!existsSync(mp)) return null;
   try {
     const parsed = JSON.parse(await readFile(mp, "utf8")) as OwnershipManifest;
     if (!parsed || !Array.isArray(parsed.files)) return null;
+    // Validate each entry's shape — a malformed entry (e.g. a null path) would
+    // otherwise crash a later `join(repoRoot, e.path)`. Treat any malformation
+    // as "unreadable" (return null) rather than as a healthy manifest.
+    for (const e of parsed.files) {
+      if (
+        !e ||
+        typeof e.templateId !== "string" ||
+        typeof e.path !== "string" ||
+        typeof e.sourceSha256 !== "string" ||
+        (e.installedSha256 !== null && typeof e.installedSha256 !== "string")
+      ) {
+        return null;
+      }
+    }
     return parsed;
   } catch {
     return null;
