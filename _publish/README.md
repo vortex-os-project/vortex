@@ -118,13 +118,13 @@ Each internal workspace is exposed as a top-level namespace on the package:
 | `proactiveCurator` | `@vortex-os/proactive-curator` | Topic-aware proposal engine — in-session insight capture + hub auto-curation with 4-action active placement (`create-folder` / `create-file` / `append-section` / `update-file`). Asymmetric LLM gate for hub thresholds (3 weak / 5 strong). Decline durability + Claude Code `LLMJudge` adapter. |
 | `sessionRituals` | `@vortex-os/session-rituals` | Daily session-loop slash commands: `/session-start`, `/reindex`, `/decision`, `/log`, `/vortex`, `/curate`, `/recall` |
 
-## Capability add-ons (Phase 11+)
+## Capability add-ons
 
 Future capability clusters publish as siblings under the `@vortex-os` scope and install alongside the base. The base auto-detects installed add-ons at session-start:
 
-- **`@vortex-os/memory-extended@0.5.0` (Phase 11) — shipped** — all five namespaces are live: `sqlite` (structured index + drift detection), `vector` (brute-force cosine backend, local `multilingual-e5-small` embedder), `recall` (two-stage hybrid `/recall` over memories *and* conversation sessions), `sessionArchive` (four first-party host adapters: Claude Code, Codex, Gemini, Claude Desktop), `consolidate` (post-session memory-candidate proposer). Peer-depends on this base. See [memory-extended-design.md](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md).
-- `@vortex-os/dev-toolkit` (Phase 12) — vibe coding + self-QA + CI/CD assistance.
-- `@vortex-os/vision` (Phase 14, under review) — screen context + visual reasoning.
+- **`@vortex-os/memory-extended` — shipped** — six namespaces are live: `sqlite` (structured index + drift detection), `vector` (brute-force cosine backend, local `multilingual-e5-small` embedder), `recall` (two-stage hybrid `/recall` over memories *and* conversation sessions), `sessionArchive` (four first-party host adapters: Claude Code, Codex, Gemini, Claude Desktop), `consolidate` (post-session memory-candidate proposer), and `mcp` (an MCP server, `vortex-mcp-recall`, exposing memory tools over stdio). Peer-depends on this base. See [memory-extended-design.md](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md).
+- `@vortex-os/dev-toolkit` (planned) — vibe coding + self-QA + CI/CD assistance.
+- `@vortex-os/vision` (under consideration) — screen context + visual reasoning.
 
 Each add-on installs alongside the base and extends what the agent can do without forcing a base upgrade.
 
@@ -143,8 +143,8 @@ Each add-on installs alongside the base and extends what the agent can do withou
 ## Related
 
 - [VortEX framework repository](https://github.com/vortex-os-project/vortex) — source, design docs, integration template for instances
-- [Phase 10 split plan v2](https://github.com/vortex-os-project/vortex/blob/main/docs/phase-10-split-plan.md) — capability-cluster packaging design
-- [Memory-extended design](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md) — Phase 11 (memory-extended add-on) reference
+- [Capability-cluster packaging design](https://github.com/vortex-os-project/vortex/blob/main/docs/phase-10-split-plan.md) — how the framework splits into installable clusters
+- [Memory-extended design](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md) — memory-extended add-on design reference
 
 ## License
 
