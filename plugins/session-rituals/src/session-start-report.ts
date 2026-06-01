@@ -251,7 +251,15 @@ export function renderSessionStartReport(
     };
   },
 ): string {
-  const lines: string[] = [BOOT_BANNER, ""];
+  // The hook writes this report to stdout as CONTEXT INJECTION — the user does
+  // not see it on their screen. Lead with an explicit relay directive so the
+  // agent surfaces it in the first reply instead of assuming it was displayed.
+  const lines: string[] = [
+    "> [VortEX session report — injected into your context, NOT shown to the user. Relay the relevant parts (recent work, what's in progress, any ⚠️) in your first reply, in the user's language.]",
+    "",
+    BOOT_BANNER,
+    "",
+  ];
   const env = report.environment ? ` · env: ${report.environment}` : "";
   lines.push(`- time: ${report.time}${env}`);
 
