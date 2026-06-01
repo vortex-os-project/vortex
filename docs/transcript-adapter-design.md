@@ -84,7 +84,7 @@ The mapping table below reflects what was observed in live transcript files on 2
 | Aspect | Value |
 |---|---|
 | Location | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` |
-| Encoding rule | `cwd` → replace `\` and `/` with `-`, prepend drive letter (Windows): `C:\Users\you\Documents\vortex` → `C--Users-you-Documents-vortex` |
+| Encoding rule | `cwd` → drop a trailing separator, then map every non-alphanumeric character to `-` (Claude Code's own project-dir slug). On Windows the drive colon and the separator each map to `-`, so `C:\Users\you\Documents\vortex` → `C--Users-you-Documents-vortex` (note the leading `--`); on POSIX `/home/you/vortex` → `-home-you-vortex`. The adapter must follow Claude Code's scheme — it is matched against the real on-disk directory name. **Verified for ASCII paths** (the common case); the non-alphanumeric → `-` rule is **unverified for non-ASCII paths** (e.g. a Korean directory name) — if Claude Code preserves such characters rather than replacing them, the matcher needs revisiting. |
 | Detect | `home/.claude/projects/` directory exists |
 | List | walk subdirs, each `.jsonl` is one session |
 | Session boundary | First line `{"type":"mode","sessionId":...}`; no explicit end marker — `mtime` proxies last activity |

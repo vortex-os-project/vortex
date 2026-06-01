@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-01 (morning) — base 0.4.0 + memory-extended 0.5.1 PUBLISHED & verified.**
+> **Last updated: 2026-06-01 — base 0.4.0 + memory-extended 0.5.1 PUBLISHED & verified; session-archive Windows fix + multi-host catch-up landed in source (pending a patch release).**
 
 ## What VortEX is
 
@@ -36,6 +36,8 @@ present the JSON result.
 
 ## Done (recent — newest first, with framework commit refs)
 
+- **Session archive — multi-host catch-up** (pending release): start-of-session catch-up now archives transcripts from every detected CLI host — **Claude Code, Codex, and Gemini** — not just Claude Code. One session-start folds in the sessions you ran with any of those agents in the same project, into a single searchable archive. Hosts that aren't installed are skipped automatically, so it's ~free on a single-agent machine. (Claude Desktop stays opt-in — it needs the `classic-level` dependency.) Hardening that landed with it (adversarial review): normalized transcript files are now **host-segregated** (`normalized/YYYY/MM/<host>/<id>.jsonl`, matching the raw copy) so two hosts can't collide on a shared session id; the Claude Code adapter isolates a single unreadable project dir instead of dropping the whole host; and the cwd slug trims a trailing separator.
+- **Session archive — Windows fix** (pending release): the Claude Code adapter now reproduces Claude Code's project-dir slug exactly (every non-alphanumeric char → `-`, e.g. `C:\…` → `C--…`). Previously the drive colon was dropped (`C-…`), so the per-project match never resolved on Windows and the archive stayed empty there. Regression tests cover the Windows and POSIX slug forms.
 - `1bda6a4` memory-extended security: consolidate + mcp model-derived write paths validated (shared inline `assertSafeBasename`).
 - `bdb0078` init seeds `AGENTS.md` so Codex CLI auto-loads the router (Codex auto-reads `AGENTS.md`, not `CODEX.md`).
 - `fd3820e` proactive-curator hardening: hub/insight write paths (traversal/ADS/overwrite); `:`/NTFS-ADS denylist; exclusive create.
@@ -54,7 +56,19 @@ present the JSON result.
 
 ## Open issues / deferred (do not block release)
 
+- **Patch release pending (batched)** — accumulated, verified-in-source, not yet published:
+  - session-archive Windows fix (memory-extended) — Claude Code project-dir slug encoding.
+  - multi-host catch-up (base, via bundled session-rituals) — default adapters now Claude Code + Codex + Gemini.
+  - automatic session/memory vectorization (base + memory-extended) — see below.
+  - shipped agent guidance (templates, base): sub-agent/context-economy delegation (AGENT.md principle + CLAUDE.md tools) and the framework-owned-vs-`data/` separation convention (so updates never clobber user rules) — see "Update lifecycle" below.
+
+  Maintainer policy (2026-06-01): **don't publish per fix** — keep accumulating verified changes and ship `base` + `memory-extended` together in one patch republish. Until then these reach a given instance only via a local `node_modules` bridge.
+
 - **Security (deferred, lower-risk):** symlink/realpath ancestor check in `validateDataRelativePath` (core left it as a deliberate async TODO).
+- **Update lifecycle — version awareness + `vortex update` (designed, not built):** instances have no way to learn a newer `@vortex-os/base` exists or to refresh their installed templates. Code updates via `npm update` (commands call `npx vortex`), but the install-once templates (routers, command prompts) never refresh — improvements are stranded. **Shipped now (the safe foundation):** a framework-owned-vs-`data/` separation convention in the templates — user rules live in `data/` (untouched by updates), routers/prompts are framework-owned and refreshable. **To build:** (1) a session-start version check (installed base vs npm latest, cached ~daily) that surfaces "vX.Y available — <highlights>; run `npx vortex update`"; (2) `vortex update` that refreshes only framework-owned templates, never `data/`. Open design questions: network check vs package-metadata-only (start-up latency / offline); changelog source (bundled CHANGELOG vs GitHub releases); template merge semantics (replace vs 3-way when the user edited a framework file). Adversarial design review (Codex) added concrete must-haves: **ownership manifest** (path + template id + version + hash; update replaces only on hash match, else conflict report + `.new`/`.local`, and `doctor` flags locally-modified framework files); **data-format migrations** (separate from "never clobber content" — schema version + backup/rollback/dry-run); **version check default offline/opt-in** (`updates.check: off|manual|daily`, disclose host, hard timeout); **`vortex update` self-diagnoses** (current/latest version + package manager + exact command — don't assume npm literacy). See decision-log `2026-06-01-update-lifecycle` (maintainer's instance).
+- **Memory two-tier loading — doc shipped, mechanism designed:** `data/_memory/` now loads as **always-on rules** (`scope: always` frontmatter, loaded every session) + **on-demand** (scan one-line `_INDEX.md`, read a body only when relevant) — fixes the gap that nothing surfaced memory content at session start (it only counted). Shipped in templates (AGENT.md). **To build:** `reindex` emits a `scope` column in `_INDEX.md`; session-start CLI surfaces `_INDEX` + always-on deterministically (+ stale warning when a memory's mtime is newer than the index) instead of relying on the agent to remember. Marker still open: frontmatter `scope` (current) vs filename prefix.
+- **Automatic session/memory vectorization (implemented in source; in the batch):** session start now vectorizes after catch-up so recall — including the ambient "did we discuss this?" path — stays current without a manual `/recall`. Design as decided: the ~470 MB model is acquired only once, behind a plain-language opt-in driven by the agent (`/recall` + AGENT.md templates); the automatic path can **never** trigger a download because it uses a `localFilesOnly` embedder (cache miss → fails in ~90 ms, no network — verified) and is additionally gated on the index db existing + `autoRecord.vectorize` (default on). Both passes are **incremental** (`onlyMissing`): only new sessions and newly-added memories are embedded. Adversarially reviewed (Codex) — the original db-exists-only gate would have allowed an unprompted blocking download; fixed with `localFilesOnly`. **Caveat:** a memory *edited in place* keeps its prior vector until a full `npx rebuild-memory-vector` (presence, not content-hash, is the incremental skip test); its sqlite hard-filter row is always current. A content-hash skip (precise edit detection) is the follow-up if it matters.
+- **Catch-up cost on large histories (deferred):** start-of-session catch-up passes no `since` bound, so a host with years of transcripts is fully enumerated each start (the Codex adapter also peeks each candidate's first line for its cwd). Correctness is fine (already-ingested sessions are skipped), but the enumeration is wasted work. Needs its own design round — a `since` bound derived from archive metadata, or an adapter-side cwd index/cache. Cheap today (new instance, little history); revisit if a host's history grows large.
 - **Features (need their own design round):** hubs (`create-hub` in the curate loop), `update-file` (whole-file replace — highest data-loss risk, deliberately excluded from v1).
 - **Codex-native surface:** Codex has no `.claude/commands`/hooks analog; baseline integration is "`AGENTS.md` tells the agent to run `npx vortex`". Richer = a Codex plugin (`.codex-plugin/`) or MCP server (memory-extended already ships an MCP slice). Future.
 - **init robustness:** if a user already has their own `AGENTS.md`, init skips it (non-destructive) → that user never sees VortEX on Codex. Add a `nextActions` snippet to paste.
@@ -63,6 +77,8 @@ present the JSON result.
 
 ## Decision log (key, with rationale)
 
+- **Catch-up sweeps all CLI hosts by default** — start-of-session catch-up registers the Claude Code, Codex, and Gemini adapters (not just the running host), so the one host with a reliable session-start hook (Claude Code) also archives the other agents' same-project sessions. Absent hosts cost nothing (`detect()` returns false). Claude Desktop is excluded from the default because it requires the optional `classic-level` dependency.
+- **Adapter cwd slug must mirror the host exactly** — the Claude Code adapter encodes a cwd the same way Claude Code does (every non-alphanumeric → `-`) because the result is compared against real on-disk directory names; dropping the drive colon silently broke the match on Windows.
 - **Agent-mediated commands** — the agent (host LLM) makes the judgment; the thin `vortex` CLI does deterministic work. No API key / programmatic LLM invoker, since target hosts are already agents.
 - **Filename denylist, not ASCII allowlist** — an ASCII allowlist would break non-Latin (e.g. Korean) document/hub names; reject only path-significant + Windows-reserved chars (incl `:` for NTFS ADS).
 - **Codex router = `AGENTS.md`** — Codex CLI auto-loads `AGENTS.md` (verified empirically + with Codex); `CODEX.md` is kept as a legacy/manual supplement.
