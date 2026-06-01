@@ -415,6 +415,7 @@ async function seedInstanceConfig(repoRoot: string, templatesDir: string | null)
               decision: true,
               ambientRecall: true,
               archive: true,
+              vectorize: true,
             },
             environments: [],
           },

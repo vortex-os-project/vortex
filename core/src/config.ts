@@ -27,6 +27,17 @@ export interface AutoRecordConfig {
    * rebuilt.
    */
   readonly archive: boolean;
+  /**
+   * Auto-vectorize: at session start (after catch-up), embed any
+   * newly-archived sessions and memories so semantic recall — including the
+   * ambient "did we discuss this?" path — stays current without a manual
+   * rebuild. **Gated on the recall index already existing** (`_indexes/
+   * memory.sqlite`): until the user has set recall up once (which downloads the
+   * embedding model), this is a silent no-op, so it never triggers a download
+   * on its own. On by default; off → vectors only update on an explicit
+   * `/recall` / rebuild.
+   */
+  readonly vectorize: boolean;
 }
 
 /**
@@ -53,7 +64,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true },
   environments: [],
 };
 

@@ -11,7 +11,10 @@ import type { sessionArchive } from "@vortex-os/memory-extended";
  *
  * Two sources, one pass:
  *  - **local (a)** — this machine's own transcripts that are not archived yet,
- *    read from the agent's transcript store and scoped to the current project.
+ *    read from every detected agent host's transcript store (Claude Code,
+ *    Codex, Gemini) and scoped to the current project. Because all hosts are
+ *    swept on every start, a single Claude Code session-start also folds in the
+ *    Codex/Gemini sessions you ran in the same project, into one archive.
  *  - **pulled (b)** — transcripts created on another machine that arrived as
  *    normalized text via git sync. Their text is present but this machine's
  *    DB (local, derived, gitignored) has never indexed them.
@@ -34,9 +37,12 @@ export interface CatchUpOptions {
   /** Restrict local ingest to one project's transcripts. Default: `ctx.repoRoot`. */
   readonly cwd?: string;
   /**
-   * Transcript adapters for local ingest. Default: Claude Code only. Other
-   * hosts (Codex, Gemini) can be added by a caller; tests inject fakes so the
-   * scan never touches the real home directory.
+   * Transcript adapters for local ingest. Default: all CLI hosts — Claude Code,
+   * Codex, and Gemini. Each adapter's `detect()` returns false when its host is
+   * absent, so registering all three is ~free on a machine that only uses one.
+   * (Claude Desktop is opt-in — it needs the `classic-level` dependency — so it
+   * is not in the default set; a caller can add it.) Tests inject fakes (or a
+   * sandbox `env.home`) so the scan never touches the real home directory.
    */
   readonly adapters?: sessionArchive.IngestParams["adapters"];
   /** Adapter environment override (e.g. a sandbox HOME). Tests use this. */
@@ -56,7 +62,11 @@ export async function catchUpSessions(
 
   const dataDir = ctx.dataDir;
   const cwd = opts?.cwd ?? ctx.repoRoot;
-  const adapters = opts?.adapters ?? [sessionArchive.claudeCodeAdapter];
+  const adapters = opts?.adapters ?? [
+    sessionArchive.claudeCodeAdapter,
+    sessionArchive.codexAdapter,
+    sessionArchive.geminiAdapter,
+  ];
 
   // (a) Ingest this machine's not-yet-archived transcripts for the current
   // project. Writes the normalized copy into the archive (which git syncs) and

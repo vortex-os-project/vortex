@@ -46,6 +46,17 @@ export interface LocalEmbedderOptions {
    * `query:` / `passage:`. Pass `null` for symmetric models (no prefix).
    */
   readonly prefixes?: { readonly query: string; readonly passage: string } | null;
+  /**
+   * Load only from the local model cache — never hit the network. When the
+   * model is not yet cached this makes the **first embed fail fast (no
+   * download)** instead of blocking on a ~470 MB fetch. Use it for
+   * automatic/background paths (e.g. session-start vectorization) so they can
+   * never trigger an unprompted download: if the model is absent they error
+   * immediately and the caller skips. The explicit, user-consented `/recall`
+   * setup uses the default (`false`) and is what brings the model into the
+   * cache in the first place.
+   */
+  readonly localFilesOnly?: boolean;
 }
 
 const DEFAULT_MODEL = "Xenova/multilingual-e5-small";
@@ -62,6 +73,7 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
   const pooling = options?.pooling ?? "mean";
   // undefined → e5 defaults; null → disabled (symmetric models).
   const prefixes = options?.prefixes === undefined ? E5_PREFIXES : options.prefixes;
+  const localFilesOnly = options?.localFilesOnly ?? false;
 
   // Lazily-created, memoized pipeline promise. Typed loosely because the
   // dependency is optional-at-build-time and resolved at runtime.
@@ -73,7 +85,7 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
       // Runtime-resolved specifier: keeps tsc from requiring the module's
       // types at build time. The package is a runtime dependency.
       const specifier = "@huggingface/transformers";
-      let mod: { pipeline: (task: string, model: string) => Promise<unknown> };
+      let mod: { pipeline: (task: string, model: string, opts?: unknown) => Promise<unknown> };
       try {
         mod = (await import(specifier)) as typeof mod;
       } catch (e) {
@@ -85,10 +97,13 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
         );
       }
       const pipeline = mod.pipeline;
-      const extractor = (await pipeline("feature-extraction", model)) as (
-        text: string,
-        opts: unknown,
-      ) => Promise<{ data: ArrayLike<number> }>;
+      // `local_files_only` keeps transformers.js from reaching the network: a
+      // cache miss throws immediately instead of downloading ~470 MB.
+      const extractor = (await pipeline(
+        "feature-extraction",
+        model,
+        localFilesOnly ? { local_files_only: true } : undefined,
+      )) as (text: string, opts: unknown) => Promise<{ data: ArrayLike<number> }>;
       return extractor;
     })();
     return pipePromise;

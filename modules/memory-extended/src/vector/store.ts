@@ -78,19 +78,38 @@ export class MemoryVectorStore {
   }
 
   /**
-   * Rebuild the `memory` source from the sqlite store: embed every memory,
+   * Rebuild the `memory` source from the sqlite store: embed each memory,
    * upsert it, and prune vectors whose memory no longer exists. Idempotent.
    *
    * `embed` is called once per memory; pass a memoized embedder (the
    * default `createLocalEmbedder()` memoizes its pipeline) so the model
    * loads once.
+   *
+   * With `{ onlyMissing: true }` a memory that already has a vector is left
+   * untouched (not re-embedded) — the incremental mode used by the automatic
+   * session-start pass so it embeds only newly-added memories and stays cheap.
+   * Pruning of deleted memories still runs. Caveat: a memory *edited* in place
+   * keeps its prior vector until a full rebuild (`onlyMissing` omitted, e.g.
+   * `npx rebuild-memory-vector`), since presence — not content — is the skip
+   * test; its sqlite hard-filter row is always current.
    */
-  async rebuild(sqlite: MemorySqliteStore, embed: EmbedFn): Promise<VectorRebuildResult> {
+  async rebuild(
+    sqlite: MemorySqliteStore,
+    embed: EmbedFn,
+    options?: { readonly onlyMissing?: boolean },
+  ): Promise<VectorRebuildResult> {
+    const existing = options?.onlyMissing ? new Set(this.backend.listIds("memory")) : null;
     const memories = sqlite.listAll();
     const liveIds = new Set<string>();
     let indexed = 0;
     let skipped = 0;
     for (const m of memories) {
+      if (existing?.has(m.id)) {
+        // Already vectorized — keep it (so it is not pruned) and skip the embed.
+        liveIds.add(m.id);
+        skipped++;
+        continue;
+      }
       const ok = await this.upsert(m, embed);
       if (ok) {
         liveIds.add(m.id);

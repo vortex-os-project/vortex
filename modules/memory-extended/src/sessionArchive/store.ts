@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { MAX_TRANSCRIPT_BYTES } from "./types.js";
 import type { HostId, VortexTranscriptEvent, VortexTranscriptSession } from "./types.js";
 
@@ -326,8 +326,16 @@ export class SessionArchiveStore {
    * this machine. Already-indexed sessions are skipped by `(host, sessionId)`.
    */
   reindexFromNormalized(): { indexed: number; sessionIds: readonly string[] } {
-    const known = new Set(this.listIngested().map((r) => `${r.host} ${r.sessionId}`));
-    const ids: string[] = [];
+    const known = new Set(this.listIngested().map((r) => `${r.host}\u0000${r.sessionId}`));
+    // Choose at most one file per (host, sessionId): a host-segregated path
+    // (`normalized/YYYY/MM/<host>/<id>.jsonl`) deterministically wins over a
+    // legacy host-less sibling, so a stale pre-upgrade copy can never shadow the
+    // current one regardless of the recursive walk order (both can arrive on a
+    // fresh machine via git sync).
+    const chosen = new Map<
+      string,
+      { session: VortexTranscriptSession; file: string; mtimeMs: number; hostSegregated: boolean }
+    >();
     for (const file of this.listNormalizedFiles()) {
       // Size cap: stat before reading so an oversized normalized file (e.g. one
       // pulled in via git) is never slurped into memory. Skip it on over-cap.
@@ -341,17 +349,25 @@ export class SessionArchiveStore {
       }
       const session = readNormalizedSession(file);
       if (!session) continue;
-      const key = `${session.host} ${session.sessionId}`;
+      const key = `${session.host}\u0000${session.sessionId}`;
       if (known.has(key)) continue;
+      // Host-segregated iff the file's parent directory is named for its host.
+      const hostSegregated = basename(dirname(file)) === session.host;
+      const prev = chosen.get(key);
+      if (!prev || (hostSegregated && !prev.hostSegregated)) {
+        chosen.set(key, { session, file, mtimeMs, hostSegregated });
+      }
+    }
+    const ids: string[] = [];
+    for (const { session, file, mtimeMs } of chosen.values()) {
       const normalizedRel = relative(this.archiveDir, file).replace(/\\/g, "/");
       this.indexSession(session, "", normalizedRel, mtimeMs);
-      known.add(key);
       ids.push(session.sessionId);
     }
     return { indexed: ids.length, sessionIds: ids };
   }
 
-  /** Every `*.jsonl` under the normalized dir (`normalized/YYYY/MM/<id>.jsonl`). */
+  /** Every `*.jsonl` under the normalized dir (`normalized/YYYY/MM/<host>/<id>.jsonl`; the recursive walk also still picks up files written under the older host-less `YYYY/MM/<id>.jsonl` layout). */
   private listNormalizedFiles(): string[] {
     const out: string[] = [];
     const walk = (dir: string): void => {
@@ -426,18 +442,39 @@ export class SessionArchiveStore {
   }
 
   private writeNormalized(session: VortexTranscriptSession): string {
-    // sessionId is external input (adapter-parsed from a transcript filename).
-    // Validate it as a path segment, then containment-check the resolved target.
-    // (mirror base validateSegment / assertContained)
+    // host + sessionId are external input (adapter-parsed from transcript
+    // filenames / host fields). Validate them as path segments, then
+    // containment-check the resolved target. (mirror base validateSegment /
+    // assertContained)
+    validateSegment("host", session.host);
     validateSegment("sessionId", session.sessionId);
     const started = new Date(session.startedAt);
     const yearDir = String(started.getUTCFullYear());
     const monthDir = String(started.getUTCMonth() + 1).padStart(2, "0");
-    const targetDir = join(this.normalizedDir, yearDir, monthDir);
+    // Segregate by host (as the raw copy already does): the DB key is
+    // (host, sessionId), so two hosts that happen to emit the same sessionId
+    // must not share — and overwrite — one normalized source-of-truth file.
+    // `reindexFromNormalized` walks recursively and dedups by the header's
+    // (host, sessionId), so files written under the older host-less scheme are
+    // still picked up unchanged.
+    const targetDir = join(this.normalizedDir, yearDir, monthDir, session.host);
     mkdirSync(targetDir, { recursive: true, mode: 0o700 });
     chmodDirQuietly(targetDir);
     const target = join(targetDir, `${session.sessionId}.jsonl`);
     assertContained(target, this.normalizedDir);
+
+    // Migration cleanup: older versions wrote the host-less path
+    // `normalized/YYYY/MM/<id>.jsonl`. Remove such a sibling so the tree doesn't
+    // accumulate stale duplicates. `reindexFromNormalized` already prefers the
+    // host-segregated path, so a leftover legacy file is harmless — this is
+    // best-effort tidying, not a correctness dependency.
+    const legacyTarget = join(this.normalizedDir, yearDir, monthDir, `${session.sessionId}.jsonl`);
+    assertContained(legacyTarget, this.normalizedDir);
+    try {
+      rmSync(legacyTarget, { force: true });
+    } catch {
+      /* best-effort tidying — reindex preference makes a leftover legacy file harmless */
+    }
 
     const headerLine = JSON.stringify({
       kind: "session_header",

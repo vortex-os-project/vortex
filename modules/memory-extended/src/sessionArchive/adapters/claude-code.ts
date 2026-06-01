@@ -16,9 +16,29 @@ function projectsRoot(env: AdapterEnv): string {
   return join(env.home, ".claude", "projects");
 }
 
-/** Claude Code's project-dir encoding: `C:\Users\foo\proj` → `C--Users-foo-proj`. */
+/**
+ * Reproduce Claude Code's `~/.claude/projects/<slug>` directory naming: drop a
+ * trailing separator, then map every non-alphanumeric character to `-`. e.g.
+ * `C:\Users\foo\proj` → `C--Users-foo-proj` (the drive colon AND the separator
+ * each become `-`, giving the leading `--`); `/home/foo/bar` → `-home-foo-bar`.
+ * The result is matched against the real on-disk directory name, so it must
+ * follow Claude Code's own scheme.
+ *
+ * Verified against real ASCII project dirs (the common case). The
+ * non-alphanumeric → `-` rule is the best-known replication but is **unverified
+ * for non-ASCII paths** (e.g. a Korean directory name): if Claude Code preserves
+ * such characters instead of replacing them, this would need revisiting. See the
+ * note in docs/transcript-adapter-design.md.
+ */
 function encodeCwd(cwd: string): string {
-  return cwd.replace(/[\\/]/g, "-").replace(/:/g, "");
+  // Trim a trailing separator (mirrors the codex/gemini adapters' normalizeCwd)
+  // so a caller passing `C:\a\b\` slugs the same as `C:\a\b`. But never strip a
+  // root path whose only content is the separator (`/`, `C:\`): those would
+  // empty out / lose the drive, diverging from Claude Code, which slugs the raw
+  // path (`/` → `-`, `C:\` → `C--`).
+  const trimmed = cwd.replace(/[\\/]+$/, "");
+  const base = trimmed.length > 0 && !/^[a-zA-Z]:$/.test(trimmed) ? trimmed : cwd;
+  return base.replace(/[^a-zA-Z0-9]/g, "-");
 }
 
 async function dirExists(path: string): Promise<boolean> {
@@ -65,11 +85,23 @@ export const claudeCodeAdapter: TranscriptAdapter = {
       if (cwdMatch && !cwdMatch(dirent.name)) continue;
 
       const projectDir = join(root, dirent.name);
-      const files = await fs.readdir(projectDir, { withFileTypes: true });
+      // One unreadable/vanished project dir must not sink the whole host: catch
+      // and skip it, mirroring how the orchestrator isolates a failing host.
+      let files;
+      try {
+        files = await fs.readdir(projectDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
       for (const f of files) {
         if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
         const path = join(projectDir, f.name);
-        const stat = await fs.stat(path);
+        let stat;
+        try {
+          stat = await fs.stat(path);
+        } catch {
+          continue; // file removed between readdir and stat
+        }
         if (Number.isFinite(sinceMs) && stat.mtimeMs < sinceMs) continue;
         out.push({
           host: HOST,

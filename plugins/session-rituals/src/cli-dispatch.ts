@@ -307,11 +307,27 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Auto-vectorize the newly-caught-up text so semantic recall (and the ambient
+  // "did we discuss this?" path) stays current. Gated on the recall index
+  // already existing — until the user sets recall up once via `/recall` (which
+  // downloads the embedding model), this is a silent no-op, so session start
+  // never triggers a download on its own. Incremental + best-effort.
+  let vectorized: { memories: number; sessionChunks: number } | null = null;
+  if (config.autoRecord.vectorize && existsSync(join(ctx.dataDir, "_indexes", "memory.sqlite"))) {
+    try {
+      const { vectorizeIndex } = await import("./vectorize.js");
+      vectorized = await vectorizeIndex(ctx);
+    } catch {
+      // model/add-on/index unavailable — skip; an explicit /recall will rebuild
+    }
+  }
+
   out(
     renderSessionStartReport(report, {
       git,
       missingWorklogDays,
       catchUp: catchUp ?? undefined,
+      vectorized: vectorized ?? undefined,
     }),
   );
 }

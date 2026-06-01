@@ -348,6 +348,78 @@ try {
     }
   });
 
+  check("normalized files are host-segregated — same sessionId across hosts does not collide", () => {
+    const started = "2026-05-28T12:00:00Z";
+    const mk = (host, text) => ({
+      host, sessionId: "dup-id", cwd: "/x", startedAt: started, endedAt: started,
+      events: [{ kind: "user_message", turnId: "t0", at: started, text }],
+    });
+    store.writeSession(mk("claude-code", "from claude code"), null, 3000);
+    store.writeSession(mk("codex", "from codex"), null, 3000);
+    // Both DB rows survive — the key is (host, sessionId).
+    const rows = store.listIngested().filter((r) => r.sessionId === "dup-id");
+    assert.equal(rows.length, 2, "both hosts' rows present for the shared id");
+    // Two distinct on-disk normalized files under a host subdir — neither overwritten.
+    const ccFile = join(store.normalizedDir, "2026", "05", "claude-code", "dup-id.jsonl");
+    const cxFile = join(store.normalizedDir, "2026", "05", "codex", "dup-id.jsonl");
+    assert.ok(readFileSync(ccFile, "utf8").includes("from claude code"), "claude-code file intact");
+    assert.ok(readFileSync(cxFile, "utf8").includes("from codex"), "codex file intact");
+    assert.equal(store.readSessionEvents("claude-code", "dup-id").length, 1);
+    assert.equal(store.readSessionEvents("codex", "dup-id").length, 1);
+  });
+
+  check("writeNormalized removes a legacy host-less file (layout migration)", () => {
+    const started = "2026-07-15T00:00:00Z";
+    // Simulate a pre-upgrade file at normalized/YYYY/MM/<id>.jsonl (no host dir).
+    const legacyDir = join(store.normalizedDir, "2026", "07");
+    mkdirSync(legacyDir, { recursive: true });
+    const legacy = join(legacyDir, "mig-id.jsonl");
+    writeFileSync(legacy, "stale pre-upgrade content\n", "utf8");
+    store.writeSession({
+      host: "claude-code", sessionId: "mig-id", cwd: "/x", startedAt: started, endedAt: started,
+      events: [{ kind: "user_message", turnId: "t0", at: started, text: "fresh content" }],
+    }, null, 4000);
+    // Legacy sibling is gone; the authoritative host-segregated file holds the fresh content.
+    let legacyGone = false;
+    try { readFileSync(legacy, "utf8"); } catch { legacyGone = true; }
+    assert.ok(legacyGone, "legacy host-less file should be removed");
+    const current = readFileSync(join(store.normalizedDir, "2026", "07", "claude-code", "mig-id.jsonl"), "utf8");
+    assert.ok(current.includes("fresh content"), "host-segregated file has the fresh content");
+  });
+
+  check("reindexFromNormalized prefers the host-segregated file over a legacy sibling", () => {
+    // Both a legacy host-less file and a fresh host-segregated file exist for the
+    // same (host, id) — e.g. both arrived on a fresh machine via git sync. The
+    // host-segregated one must win regardless of walk order (no stale shadowing).
+    const root = mkdtempSync(join(tmpdir(), "vortex-reindex-pref-"));
+    const mm = join(root, "_session-archive", "normalized", "2026", "08");
+    const body = (text) =>
+      JSON.stringify({
+        kind: "session_header", host: "claude-code", sessionId: "pref-1", cwd: "/x",
+        startedAt: "2026-08-01T00:00:00Z", endedAt: "2026-08-01T00:01:00Z", model: "m",
+      }) + "\n" +
+      JSON.stringify({ kind: "user_message", turnId: "t0", at: "2026-08-01T00:00:00Z", text }) + "\n";
+    mkdirSync(mm, { recursive: true });
+    writeFileSync(join(mm, "pref-1.jsonl"), body("STALE legacy content"), "utf8"); // legacy host-less
+    mkdirSync(join(mm, "claude-code"), { recursive: true });
+    writeFileSync(join(mm, "claude-code", "pref-1.jsonl"), body("FRESH host content"), "utf8"); // host-segregated
+
+    const s = new SessionArchiveStore(root);
+    try {
+      const r = s.reindexFromNormalized();
+      assert.equal(r.indexed, 1, "the duplicate (host, id) is indexed exactly once");
+      const events = s.readSessionEvents("claude-code", "pref-1");
+      assert.equal(events.length, 1);
+      assert.ok(
+        (events[0].text ?? "").includes("FRESH host content"),
+        `host-segregated file must win; got: ${events[0].text}`,
+      );
+    } finally {
+      s.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   store.close();
 } finally {
   // cleanup happens after the ingest scenarios finish; sub-scopes share the dir
@@ -545,6 +617,103 @@ await checkAsync("geminiAdapter.detect false when ~/.gemini/projects.json missin
 await checkAsync("claudeDesktopAdapter.detect false when LevelDB dir missing", async () => {
   // also exercises the win32-vs-other branch via APPDATA fallback
   assert.equal(await claudeDesktopAdapter.detect(fakeEnv), false);
+});
+
+// ─── 4b. claudeCodeAdapter cwd → project-dir slug matching ──────
+// Regression for the Windows bug where `encodeCwd` dropped the drive colon
+// (`C:\…` → `C-…`) instead of mapping it to `-` (`C--…`), so the cwd filter
+// matched no project dir and nothing was ever auto-archived on Windows.
+// platform is forced per-case so this runs identically on any CI OS.
+console.log("\n4b. claudeCodeAdapter cwd encoding");
+
+await checkAsync("list matches the Windows C:\\ project dir via its C-- slug", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vortex-cc-enc-win-"));
+  try {
+    const winCwd = "C:\\Users\\foo\\proj";
+    const slug = "C--Users-foo-proj"; // Claude Code's real on-disk encoding of winCwd
+    const projDir = join(home, ".claude", "projects", slug);
+    mkdirSync(projDir, { recursive: true });
+    writeFileSync(
+      join(projDir, "sess-win-1.jsonl"),
+      JSON.stringify({ type: "user", timestamp: "2026-05-20T10:00:00Z", message: { content: "hi" } }) + "\n",
+      "utf8",
+    );
+    const env = { home, platform: "win32", now: () => new Date() };
+    const found = await claudeCodeAdapter.list({ cwd: winCwd, cwdAnywhere: false }, env);
+    assert.equal(found.length, 1, "the C:\\ project dir must match its C-- slug");
+    assert.equal(found[0].sessionId, "sess-win-1");
+    const none = await claudeCodeAdapter.list({ cwd: "C:\\Users\\foo\\other", cwdAnywhere: false }, env);
+    assert.equal(none.length, 0, "a non-matching cwd yields nothing");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+await checkAsync("list matches a POSIX project dir via its leading-dash slug", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vortex-cc-enc-posix-"));
+  try {
+    const posixCwd = "/home/foo/bar";
+    const slug = "-home-foo-bar"; // every non-alnum → '-'
+    const projDir = join(home, ".claude", "projects", slug);
+    mkdirSync(projDir, { recursive: true });
+    writeFileSync(
+      join(projDir, "sess-posix-1.jsonl"),
+      JSON.stringify({ type: "user", timestamp: "2026-05-20T10:00:00Z", message: { content: "hi" } }) + "\n",
+      "utf8",
+    );
+    const env = { home, platform: "linux", now: () => new Date() };
+    const found = await claudeCodeAdapter.list({ cwd: posixCwd, cwdAnywhere: false }, env);
+    assert.equal(found.length, 1, "the POSIX cwd must match its leading-dash slug");
+    assert.equal(found[0].sessionId, "sess-posix-1");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+await checkAsync("list slug handles dots/hyphens and a trailing separator", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vortex-cc-enc-misc-"));
+  try {
+    const seed = (slug) => {
+      const d = join(home, ".claude", "projects", slug);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(
+        join(d, "s.jsonl"),
+        JSON.stringify({ type: "user", timestamp: "2026-05-20T10:00:00Z", message: { content: "hi" } }) + "\n",
+        "utf8",
+      );
+    };
+    // dotted + already-hyphenated Windows path → dots and the existing hyphen all collapse to '-'
+    seed("C--Users-a-b-my-proj");
+    const winEnv = { home, platform: "win32", now: () => new Date() };
+    assert.equal(
+      (await claudeCodeAdapter.list({ cwd: "C:\\Users\\a.b\\my-proj", cwdAnywhere: false }, winEnv)).length,
+      1,
+      "dotted + hyphenated path matches its slug",
+    );
+    // POSIX cwd queried WITH a trailing separator must still match the slug that has none
+    seed("-home-u-p");
+    const posixEnv = { home, platform: "linux", now: () => new Date() };
+    assert.equal(
+      (await claudeCodeAdapter.list({ cwd: "/home/u/p/", cwdAnywhere: false }, posixEnv)).length,
+      1,
+      "trailing-separator cwd still matches",
+    );
+    // Root paths: trailing-separator trimming must NOT empty out or lose the drive.
+    seed("-");
+    assert.equal(
+      (await claudeCodeAdapter.list({ cwd: "/", cwdAnywhere: false }, posixEnv)).length,
+      1,
+      "POSIX root '/' slugs to '-'",
+    );
+    seed("C--");
+    assert.equal(
+      (await claudeCodeAdapter.list({ cwd: "C:\\", cwdAnywhere: false }, winEnv)).length,
+      1,
+      "Windows drive root 'C:\\' slugs to 'C--'",
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // ─── consolidate namespace ─────────────────────────────────────

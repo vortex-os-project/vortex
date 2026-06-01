@@ -125,6 +125,10 @@ export function renderSessionStartReport(
       readonly indexedPulled: number;
       readonly errors: number;
     };
+    readonly vectorized?: {
+      readonly memories: number;
+      readonly sessionChunks: number;
+    };
   },
 ): string {
   const lines: string[] = [BOOT_BANNER, ""];
@@ -164,6 +168,11 @@ export function renderSessionStartReport(
     let line = `- caught up: archived ${parts.join(" + ")} conversation${n === 1 ? "" : "s"}`;
     if (cu.errors > 0) line += ` (${cu.errors} error${cu.errors === 1 ? "" : "s"})`;
     lines.push(line);
+  }
+
+  const vec = extras?.vectorized;
+  if (vec && vec.sessionChunks > 0) {
+    lines.push(`- indexed for search: ${vec.sessionChunks} new conversation chunk${vec.sessionChunks === 1 ? "" : "s"}`);
   }
 
   return lines.join("\n") + "\n";

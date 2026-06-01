@@ -415,6 +415,161 @@ try {
     }
   }
 
+  // catch-up DEFAULT adapter set — with no explicit `adapters`, the scan must
+  // cover every CLI host (Claude Code + Codex + Gemini), not just Claude Code,
+  // so one session-start folds in all agents' same-project sessions. A sandbox
+  // `env.home` keeps the scan off the real home dir; `env.now` is far-future so
+  // the just-written files are not treated as still-live and skipped.
+  {
+    const cuRoot = await mkdtemp(join(tmpdir(), "vortex-catchup-multi-"));
+    const fakeHome = await mkdtemp(join(tmpdir(), "vortex-catchup-home-"));
+    try {
+      const cuCtx = makeContext(cuRoot);
+      const cwd = "/proj/app";
+      const env = { home: fakeHome, platform: "linux", now: () => new Date("2030-01-01T00:00:00Z") };
+
+      // Claude Code: ~/.claude/projects/<slug>/<id>.jsonl  (slug = every non-alnum → '-')
+      const ccDir = join(fakeHome, ".claude", "projects", "-proj-app");
+      await mkdir(ccDir, { recursive: true });
+      await writeFile(
+        join(ccDir, "cc-1.jsonl"),
+        JSON.stringify({ type: "user", timestamp: "2026-05-20T10:00:00Z", message: { content: "hi from claude" } }) + "\n",
+        "utf8",
+      );
+
+      // Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, cwd in the first-line header
+      const cxDir = join(fakeHome, ".codex", "sessions", "2026", "05", "20");
+      await mkdir(cxDir, { recursive: true });
+      await writeFile(
+        join(cxDir, "rollout-2026-05-20-00000000-0000-0000-0000-000000000001.jsonl"),
+        JSON.stringify({ type: "session_meta", timestamp: "2026-05-20T10:00:00Z", payload: { cwd, model: "gpt" } }) + "\n" +
+          JSON.stringify({ type: "response_item", timestamp: "2026-05-20T10:00:01Z", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hi from codex" }] } }) + "\n",
+        "utf8",
+      );
+
+      // Gemini: ~/.gemini/projects.json maps cwd → name; chats under ~/.gemini/tmp/<name>/chats
+      const gmRoot = join(fakeHome, ".gemini");
+      await mkdir(join(gmRoot, "tmp", "projA", "chats"), { recursive: true });
+      await writeFile(join(gmRoot, "projects.json"), JSON.stringify({ [cwd]: "projA" }), "utf8");
+      await writeFile(
+        join(gmRoot, "tmp", "projA", "chats", "session-1.jsonl"),
+        JSON.stringify({ sessionId: "g1", projectHash: "h", startTime: "2026-05-20T10:00:00Z" }) + "\n" +
+          JSON.stringify({ type: "user", ts: "2026-05-20T10:00:01Z", content: "hi from gemini" }) + "\n",
+        "utf8",
+      );
+
+      // No explicit adapters → exercises the DEFAULT set.
+      const result = await catchUpSessions(cuCtx, { cwd, env });
+      if (result.ingestedLocal !== 3) {
+        fail(`catch-up default adapters — expected 3 (claude+codex+gemini), got ${result.ingestedLocal}`);
+      } else if (result.errors !== 0) {
+        fail(`catch-up default adapters errors — expected 0, got ${result.errors}`);
+      } else {
+        log(`catch-up default adapters OK (archived claude+codex+gemini = 3)`);
+      }
+    } finally {
+      await rm(cuRoot, { recursive: true, force: true });
+      await rm(fakeHome, { recursive: true, force: true });
+    }
+  }
+
+  // catch-up DEFAULT set is fail-soft when only one host is present: absent
+  // Codex/Gemini contribute nothing and raise no error through the default path.
+  {
+    const cuRoot = await mkdtemp(join(tmpdir(), "vortex-catchup-1host-"));
+    const fakeHome = await mkdtemp(join(tmpdir(), "vortex-catchup-1host-home-"));
+    try {
+      const cuCtx = makeContext(cuRoot);
+      const cwd = "/proj/solo";
+      const env = { home: fakeHome, platform: "linux", now: () => new Date("2030-01-01T00:00:00Z") };
+      const ccDir = join(fakeHome, ".claude", "projects", "-proj-solo");
+      await mkdir(ccDir, { recursive: true });
+      await writeFile(
+        join(ccDir, "cc-1.jsonl"),
+        JSON.stringify({ type: "user", timestamp: "2026-05-20T10:00:00Z", message: { content: "solo" } }) + "\n",
+        "utf8",
+      );
+      // No ~/.codex or ~/.gemini in this fake home — they must be skipped cleanly.
+      const result = await catchUpSessions(cuCtx, { cwd, env });
+      if (result.ingestedLocal !== 1) {
+        fail(`catch-up one-host — expected 1 (claude only), got ${result.ingestedLocal}`);
+      } else if (result.errors !== 0) {
+        fail(`catch-up one-host errors — expected 0, got ${result.errors}`);
+      } else {
+        log(`catch-up one-host OK (absent codex/gemini skipped cleanly, 1 ingested)`);
+      }
+    } finally {
+      await rm(cuRoot, { recursive: true, force: true });
+      await rm(fakeHome, { recursive: true, force: true });
+    }
+  }
+
+  // Auto-vectorization engine — embeds newly-archived sessions + memories so
+  // recall stays current. A deterministic fake embedder keeps it model/network-free.
+  {
+    const vzRoot = await mkdtemp(join(tmpdir(), "vortex-vectorize-"));
+    try {
+      const vzCtx = makeContext(vzRoot);
+      const { vectorizeIndex } = await import("../dist/vectorize.js");
+      const { sessionArchive } = await import("@vortex-os/memory-extended");
+
+      // Seed one memory…
+      const memDir = join(vzCtx.dataDir, "_memory");
+      await mkdir(memDir, { recursive: true });
+      await writeFile(
+        join(memDir, "m1.md"),
+        "---\nname: m1\ntype: feedback\nprivacy: internal\ncreated: 2026-05-01\nupdated: 2026-05-01\ntags: [x]\n---\n\nvector recall sqlite memory body\n",
+        "utf8",
+      );
+      // …and one archived session.
+      const archive = new sessionArchive.SessionArchiveStore(vzCtx.dataDir);
+      archive.writeSession(
+        {
+          host: "claude-code", sessionId: "vz-1", cwd: "/x",
+          startedAt: "2026-05-20T10:00:00Z", endedAt: "2026-05-20T10:01:00Z", model: "m",
+          events: [
+            { kind: "user_message", turnId: "t0", at: "2026-05-20T10:00:00Z", text: "vector recall sqlite question about embeddings" },
+            { kind: "assistant_message", turnId: "t0", at: "2026-05-20T10:00:05Z", text: "vector recall answer with cosine reranking" },
+          ],
+        },
+        null,
+        1000,
+      );
+      archive.close();
+
+      const EMBED_DIM = 64;
+      const fakeEmbed = (text) => {
+        const v = new Float32Array(EMBED_DIM);
+        for (const tok of String(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+          let h = 2166136261;
+          for (let i = 0; i < tok.length; i++) { h ^= tok.charCodeAt(i); h = Math.imul(h, 16777619); }
+          v[Math.abs(h) % EMBED_DIM] += 1;
+        }
+        return Promise.resolve(v);
+      };
+
+      const r = await vectorizeIndex(vzCtx, { embed: fakeEmbed });
+      if (r.memories < 1) {
+        fail(`vectorize memories — expected >=1, got ${r.memories}`);
+      } else if (r.sessionChunks < 1) {
+        fail(`vectorize sessionChunks — expected >=1, got ${r.sessionChunks}`);
+      } else {
+        // Re-run is incremental: both memories and sessions are already
+        // vectorized → 0 new of each (onlyMissing skips them).
+        const r2 = await vectorizeIndex(vzCtx, { embed: fakeEmbed });
+        if (r2.sessionChunks !== 0) {
+          fail(`vectorize incremental — expected 0 new session chunks on re-run, got ${r2.sessionChunks}`);
+        } else if (r2.memories !== 0) {
+          fail(`vectorize incremental — expected 0 re-embedded memories on re-run, got ${r2.memories}`);
+        } else {
+          log(`vectorize OK (memories=${r.memories}, sessionChunks=${r.sessionChunks}; re-run added 0+0 — incremental)`);
+        }
+      }
+    } finally {
+      await rm(vzRoot, { recursive: true, force: true });
+    }
+  }
+
   // /vortex init installs the agent-mediated slash commands into .claude/commands/.
   {
     const initTmp = await mkdtemp(join(tmpdir(), "vortex-init-cmds-"));
