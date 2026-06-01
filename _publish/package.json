@@ -32,7 +32,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "vortex": "./bin/vortex.mjs"
+    "vortex": "bin/vortex.mjs"
   },
   "exports": {
     ".": {

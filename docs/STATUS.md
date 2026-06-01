@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-01.**
+> **Last updated: 2026-06-01 (morning) — base 0.4.0 PUBLISHED.**
 
 ## What VortEX is
 
@@ -22,8 +22,8 @@ present the JSON result.
 
 | Package | Version | npm | Notes |
 |---|---|---|---|
-| `@vortex-os/base` | 0.3.0 | **published (public, latest)** | tsup bundle; bin `vortex`. Predates /curate + the 2026-05/06 hardening → needs a 0.4.0 rebuild to ship them. |
-| `@vortex-os/memory-extended` | 0.5.1 | bumped, **not yet published** | self-contained add-on; peer on base. |
+| `@vortex-os/base` | 0.4.0 | **published 2026-06-01 (public, latest)** | tsup bundle; bin `vortex` verified working. 0.4.0 ships /curate + path-safety hardening + AGENTS.md routing. |
+| `@vortex-os/memory-extended` | 0.5.1 | **ready; republish blocked** | First republish attempt hit npm E409 (the package was fully unpublished earlier and the name is still in its ~24h hold). Code/package are ready — just retry `npm publish` after the hold clears. peer `@vortex-os/base ^0.3.0 \|\| ^0.4.0`. |
 | `@vortex-os/core` | 0.1.1 | **private (intentional)** | bundled into base; never needs publishing. |
 | `@vortex-os/proactive-curator` | 0.0.1 | not published | bundled into base; never needs publishing. |
 | all other modules + session-rituals | 0.1.0 | not published | bundled into base. |
