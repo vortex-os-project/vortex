@@ -330,7 +330,7 @@ interface InitArgs {
  *     (base ships `_publish/templates/`).
  * Probe both so a single code path works from either bundle.
  */
-function resolveTemplatesDir(): string | null {
+export function resolveTemplatesDir(): string | null {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [
     join(here, "..", "..", "templates"), // session-rituals: dist/commands -> templates

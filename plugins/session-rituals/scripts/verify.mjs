@@ -279,6 +279,22 @@ try {
       else if (!md.includes("Today's worklog")) fail(`session-start render — missing recent worklog`);
       else log(`session-start report render OK (banner + env + conflict marker + recent worklog)`);
 
+      // Update lifecycle signal 1: the template-update notice renders only when
+      // there is something to apply, and never otherwise.
+      const tuMd = renderSessionStartReport(r, { templateUpdate: { pending: 2, conflicts: 1, toVersion: "0.5.0" } });
+      const noTuMd = renderSessionStartReport(r, { templateUpdate: { pending: 0, conflicts: 0 } });
+      if (!/framework template update/i.test(tuMd) || !tuMd.includes("npx vortex update")) {
+        fail("session-start render — template-update notice missing when updates pending");
+      } else if (!tuMd.includes("base 0.5.0")) {
+        fail("session-start render — template-update notice missing version");
+      } else if (!tuMd.includes(".new")) {
+        fail("session-start render — template-update notice missing the you-edited/.new mention");
+      } else if (/framework template update/i.test(noTuMd)) {
+        fail("session-start render — template-update notice should be hidden when nothing is pending");
+      } else {
+        log("session-start template-update notice OK (signal 1: shows pending + conflicts; hidden when none)");
+      }
+
       // recentWorklogDates includes today's seeded worklog; detectWorklogGaps is a pure diff.
       if (!r.recentWorklogDates.includes(t)) {
         fail(`recentWorklogDates — expected today ${t} present, got ${JSON.stringify(r.recentWorklogDates)}`);

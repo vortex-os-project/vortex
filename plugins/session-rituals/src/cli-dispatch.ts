@@ -34,6 +34,8 @@ import {
   type CommandRegistry,
 } from "@vortex-os/slash-commands";
 import { createRitualRegistry } from "./registry.js";
+import { resolveTemplatesDir } from "./commands/vortex.js";
+import { runTemplatesUpdate } from "./update.js";
 import {
   collectSessionStartReport,
   renderSessionStartReport,
@@ -323,12 +325,33 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Update lifecycle — signal 1 (local, no network): are there framework
+  // template updates the installed package has but this instance hasn't applied
+  // yet? A dry-run of the templates update is a cheap local hash compare; shown
+  // once per session so an available `vortex update` is never silently missed.
+  let templateUpdate: { pending: number; conflicts: number; toVersion?: string } | null = null;
+  try {
+    const td = resolveTemplatesDir();
+    if (td) {
+      const dry = await runTemplatesUpdate(ctx, td, { dryRun: true });
+      if (dry.status !== "no-manifest" && dry.status !== "no-templates") {
+        const pending = dry.summary.replaced + dry.summary.restored + dry.summary.installed;
+        if (pending > 0 || dry.summary.conflicts > 0) {
+          templateUpdate = { pending, conflicts: dry.summary.conflicts, toVersion: dry.toVersion };
+        }
+      }
+    }
+  } catch {
+    // best-effort — a check failure must never block the session report
+  }
+
   out(
     renderSessionStartReport(report, {
       git,
       missingWorklogDays,
       catchUp: catchUp ?? undefined,
       vectorized: vectorized ?? undefined,
+      templateUpdate: templateUpdate ?? undefined,
     }),
   );
 }

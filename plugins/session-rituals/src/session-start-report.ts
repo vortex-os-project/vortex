@@ -225,6 +225,17 @@ export function renderSessionStartReport(
       readonly memories: number;
       readonly sessionChunks: number;
     };
+    /**
+     * Update lifecycle "signal 1" (local, no network): framework templates that
+     * the installed package has but this instance hasn't applied yet. `pending`
+     * = files that would be cleanly refreshed; `conflicts` = files the user
+     * edited (an update would offer those as `<file>.new`).
+     */
+    readonly templateUpdate?: {
+      readonly pending: number;
+      readonly conflicts: number;
+      readonly toVersion?: string;
+    };
   },
 ): string {
   const lines: string[] = [BOOT_BANNER, ""];
@@ -278,6 +289,17 @@ export function renderSessionStartReport(
   const vec = extras?.vectorized;
   if (vec && vec.sessionChunks > 0) {
     lines.push(`- indexed for search: ${vec.sessionChunks} new conversation chunk${vec.sessionChunks === 1 ? "" : "s"}`);
+  }
+
+  const tu = extras?.templateUpdate;
+  if (tu && (tu.pending > 0 || tu.conflicts > 0)) {
+    const ver = tu.toVersion ? ` (base ${tu.toVersion})` : "";
+    const conflictNote =
+      tu.conflicts > 0 ? ` · ${tu.conflicts} you-edited file(s) will be offered as \`.new\`` : "";
+    const n = tu.pending + tu.conflicts;
+    lines.push(
+      `- 📦 ${n} framework template update(s) ready to apply${ver} — run \`npx vortex update\` (\`--dry-run\` to preview)${conflictNote}`,
+    );
   }
 
   // Always-on rules loaded into context, in a delimited section (bounded). The
