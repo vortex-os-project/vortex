@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-01 (morning) — base 0.4.0 PUBLISHED.**
+> **Last updated: 2026-06-01 (morning) — base 0.4.0 + memory-extended 0.5.1 PUBLISHED & verified.**
 
 ## What VortEX is
 
@@ -23,7 +23,7 @@ present the JSON result.
 | Package | Version | npm | Notes |
 |---|---|---|---|
 | `@vortex-os/base` | 0.4.0 | **published 2026-06-01 (public, latest)** | tsup bundle; bin `vortex` verified working. 0.4.0 ships /curate + path-safety hardening + AGENTS.md routing. |
-| `@vortex-os/memory-extended` | 0.5.1 | **ready; republish blocked** | First republish attempt hit npm E409 (the package was fully unpublished earlier and the name is still in its ~24h hold). Code/package are ready — just retry `npm publish` after the hold clears. peer `@vortex-os/base ^0.3.0 \|\| ^0.4.0`. |
+| `@vortex-os/memory-extended` | 0.5.1 | **published 2026-06-01 (public, latest)** | Self-contained add-on; peer `@vortex-os/base ^0.3.0 \|\| ^0.4.0`. (First republish attempt hit npm E409 from the post-unpublish name hold; a retry succeeded.) |
 | `@vortex-os/core` | 0.1.1 | **private (intentional)** | bundled into base; never needs publishing. |
 | `@vortex-os/proactive-curator` | 0.0.1 | not published | bundled into base; never needs publishing. |
 | all other modules + session-rituals | 0.1.0 | not published | bundled into base. |
@@ -44,7 +44,9 @@ present the JSON result.
 - `8b6bbf7` (earlier) `/curate` value loop v1: create-file/append-section, decline + 30-day coarse-fingerprint suppression, safe-fs gate. Agent smoke verified.
 - base 0.3.0 published; first security review (7 fixes); CLI-ization (`npx vortex init`); catch-up engine; session rituals + hooks.
 
-## Release gate — what's left to publish (target: base + memory-extended together)
+## Release gate
+
+> **✅ RELEASED 2026-06-01:** base 0.4.0 + memory-extended 0.5.1 are live and verified. Clean-room install of both resolves with no peer conflicts (the widened `^0.3.0 || ^0.4.0` peer works), `npx vortex init` installs /agenda + /curate + /recall, better-sqlite3 installs prebuilt. **Remaining = host-layer e2e only:** run a real CLI agent in a fresh instance and exercise `/recall` (first use downloads the e5 model, ~470MB) and `/curate`. Steps 1-2 below are done; step 3's engine layer is done, host layer pending.
 
 1. **base 0.4.0** — rebuild (picks up /curate + all hardening + AGENTS.md routing), bump, publish. Self-sufficient (bundles everything).
 2. **memory-extended republish** — 24h npm cooldown (~2026-06-01 early AM) + bump + **widen peer `@vortex-os/base` from `^0.3.0` to include `^0.4.0`** so it accepts the new base. (No dependency-graph work needed — it's self-contained.)
