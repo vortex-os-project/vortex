@@ -9,8 +9,17 @@
 // the slash-command prompts, the neutral per-agent routers (including the
 // `AGENTS.md` Codex CLI auto-loads), and the instance config template — without
 // bundling them into the JS.
+//
+// It then writes `templates/manifest.json` — the **template index**: the
+// shipped base version plus, for every template file, its path and sha256.
+// This is the source of truth the update lifecycle reads to know which files
+// are framework-owned and whether an instance's copy is pristine (matches the
+// recorded hash) or user-edited (diverged) — see docs/STATUS.md "Update
+// lifecycle". The index itself is NOT a template (the init/update copy steps
+// take routers/, commands/, config/ — never this top-level file).
 
-import { cp, rm } from "node:fs/promises";
+import { cp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,3 +32,37 @@ const dest = join(publishRoot, "templates");
 await rm(dest, { recursive: true, force: true });
 await cp(src, dest, { recursive: true });
 process.stdout.write(`[prepare-assets] copied templates -> ${dest}\n`);
+
+// --- template index (manifest.json) ---
+const MANIFEST_NAME = "manifest.json";
+
+/** Walk `dir` and return `{ path, sha256 }` for every file (forward-slash paths, sorted). */
+async function indexFiles(dir, rel = "") {
+  const out = [];
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const relPath = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) {
+      out.push(...(await indexFiles(join(dir, e.name), relPath)));
+    } else if (e.isFile() && relPath !== MANIFEST_NAME) {
+      const buf = await readFile(join(dir, e.name));
+      out.push({ path: relPath, sha256: createHash("sha256").update(buf).digest("hex") });
+    }
+  }
+  return out;
+}
+
+const pkg = JSON.parse(await readFile(join(publishRoot, "package.json"), "utf8"));
+const files = (await indexFiles(dest)).sort((a, b) => a.path.localeCompare(b.path));
+const manifest = {
+  // Identifies the file + its purpose for humans reading it.
+  schema: "vortex-template-index/1",
+  baseVersion: pkg.version,
+  // Each file's `path` is relative to `templates/`; `sha256` is the shipped
+  // (source) hash. `templateId` is the path for now — stable as long as a
+  // template isn't moved; a dedicated stable-id map is a documented follow-up.
+  files: files.map((f) => ({ templateId: f.path, path: f.path, sha256: f.sha256 })),
+};
+await writeFile(join(dest, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+process.stdout.write(
+  `[prepare-assets] wrote template index ${join(dest, MANIFEST_NAME)} — ${files.length} files @ base ${pkg.version}\n`,
+);

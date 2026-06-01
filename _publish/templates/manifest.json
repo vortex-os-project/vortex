@@ -1,0 +1,56 @@
+{
+  "schema": "vortex-template-index/1",
+  "baseVersion": "0.4.0",
+  "files": [
+    {
+      "templateId": "commands/agenda.md",
+      "path": "commands/agenda.md",
+      "sha256": "54b38dd4a66c1495d5fb573fa644539d7fd0444d27be361674c54e8f4e3fe536"
+    },
+    {
+      "templateId": "commands/curate.md",
+      "path": "commands/curate.md",
+      "sha256": "c00f7dc53c802b100a90354b9713191c9d4909e69ef2b57cc14b2c25eeec5c88"
+    },
+    {
+      "templateId": "commands/recall.md",
+      "path": "commands/recall.md",
+      "sha256": "dd76d2b74cb004c37e9c4ba6f68947a80159b470b4a1b6857d2556bd487fb5b7"
+    },
+    {
+      "templateId": "config/vortex.json",
+      "path": "config/vortex.json",
+      "sha256": "5fdcb3b16e7fbba6d6905240ed96d0592f2f7c3c71badef224805b5726a1b2bc"
+    },
+    {
+      "templateId": "routers/.cursorrules",
+      "path": "routers/.cursorrules",
+      "sha256": "b48c5b44f418b251fb3e86aac54bc9b4c05430b0e3cc01e7d8516d8ebe5d9c75"
+    },
+    {
+      "templateId": "routers/AGENT.md",
+      "path": "routers/AGENT.md",
+      "sha256": "79d1c7556e2ff4bc36211bf8061488b7d2898e5466d81bce4da35ac62c6638d1"
+    },
+    {
+      "templateId": "routers/AGENTS.md",
+      "path": "routers/AGENTS.md",
+      "sha256": "7ddbe6be7ebffa4c75810baa1bdc8848c75225eb0d74cdced2aef56889db6c79"
+    },
+    {
+      "templateId": "routers/CLAUDE.md",
+      "path": "routers/CLAUDE.md",
+      "sha256": "23e9ef1b85567dbe7caaf57ca2e6fba2bf404a97ccddf537715f679ae6d24bcd"
+    },
+    {
+      "templateId": "routers/CODEX.md",
+      "path": "routers/CODEX.md",
+      "sha256": "f2b9e64b0c4daa1187acd6fb1d79c96e2c39343349077c88305a4f0d9d89baec"
+    },
+    {
+      "templateId": "routers/GEMINI.md",
+      "path": "routers/GEMINI.md",
+      "sha256": "3951482bcbbc18b2b57812d53f49415f651d64bdc1dddcfe91f8c977479b2498"
+    }
+  ]
+}
