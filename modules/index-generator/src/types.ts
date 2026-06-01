@@ -14,6 +14,13 @@ export interface IndexEntry {
   readonly type?: string;
   /** Frontmatter `updated` or `created` value, ISO `YYYY-MM-DD` when parseable. */
   readonly updated?: string;
+  /**
+   * Frontmatter `scope` value, if present. `always` marks a memory the agent
+   * should load every session (the always-on tier); absent means on-demand
+   * (load by relevance from the index). Surfaced as a column in `_INDEX.md`
+   * only when some entry sets it.
+   */
+  readonly scope?: string;
 }
 
 /**

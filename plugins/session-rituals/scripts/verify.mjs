@@ -10,7 +10,7 @@
 //   node plugins/session-rituals/scripts/verify.mjs
 
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
@@ -120,6 +120,46 @@ try {
     if (startReport.counts.worklog !== 1) fail(`worklog count expected 1, got ${startReport.counts.worklog}`);
     if (startReport.counts["decision-log"] !== 1) {
       fail(`decision-log count expected 1, got ${startReport.counts["decision-log"]}`);
+    }
+  }
+
+  // memory two-tier surfacing: session start lists `scope: always` rules and
+  // flags a stale `_INDEX.md` (a memory newer than the index).
+  {
+    const mtRoot = await mkdtemp(join(tmpdir(), "vortex-memtier-"));
+    try {
+      const md = join(mtRoot, "data", "_memory");
+      await mkdir(md, { recursive: true });
+      await writeFile(join(md, "always-rule.md"), "---\nname: r\nscope: always\n---\n\nrule body\n", "utf8");
+      await writeFile(join(md, "ondemand-fact.md"), "---\nname: f\n---\n\nfact body\n", "utf8");
+      await writeFile(join(md, "_INDEX.md"), "# idx\n", "utf8");
+      // Backdate the index so a memory counts as newer → stale (deterministic).
+      const past = new Date(Date.now() - 60_000);
+      await utimes(join(md, "_INDEX.md"), past, past);
+
+      const rep = await collectSessionStartReport(makeContext(mtRoot), { environment: null });
+      const hasAlways = rep.alwaysOnRules.some((r) => r.slug === "always-rule");
+      const hasOnDemand = rep.alwaysOnRules.some((r) => r.slug === "ondemand-fact");
+      if (!hasAlways) {
+        fail(`alwaysOnRules should include 'always-rule', got ${JSON.stringify(rep.alwaysOnRules.map((r) => r.slug))}`);
+      } else if (hasOnDemand) {
+        fail("on-demand memory must not appear in alwaysOnRules");
+      } else if (!rep.memoryIndexStale) {
+        fail("memoryIndexStale should be true (a memory is newer than _INDEX.md)");
+      } else {
+        const out = renderSessionStartReport(rep, {});
+        if (!out.includes("always-on rules (loaded below): always-rule")) {
+          fail("render missing the always-on rules line");
+        } else if (!out.includes("rule body")) {
+          fail("render must inject the always-on rule BODY, not just its name");
+        } else if (!out.includes("memory index may be stale")) {
+          fail("render missing the stale-index warning");
+        } else {
+          log("memory two-tier OK (always-on body injected, on-demand excluded, stale flagged)");
+        }
+      }
+    } finally {
+      await rm(mtRoot, { recursive: true, force: true });
     }
   }
 

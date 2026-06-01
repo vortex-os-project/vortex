@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { ModuleContext } from "@vortex-os/core";
+import { parseFrontmatter, type ModuleContext } from "@vortex-os/core";
 
 /**
  * Read-only facts for a start-of-session report, gathered by the SessionStart
@@ -57,6 +57,21 @@ export interface SessionStartHookReport {
   readonly recentWorklogDates: readonly string[];
   /** Resolved environment label (e.g. home/work), or null when none is configured. */
   readonly environment: string | null;
+  /**
+   * The always-on tier: `_memory/` memories marked `scope: always`, **with
+   * their bodies**, so session start actually loads them (not just names them)
+   * — see AGENT.md → "data/ layout" → memory loading. Capped for size; the
+   * on-demand rest stays in `_INDEX.md`. Each body is trimmed (and truncated
+   * past a per-rule cap, flagged by `truncated`).
+   */
+  readonly alwaysOnRules: readonly { readonly slug: string; readonly body: string; readonly truncated: boolean }[];
+  /** Always-on memories dropped because the count exceeded the cap (0 = none). */
+  readonly alwaysOnOverflow: number;
+  /**
+   * The on-demand index looks stale — suggest `reindex`. True when memories
+   * exist but `_INDEX.md` is missing, or a `_memory/*.md` is newer than it.
+   */
+  readonly memoryIndexStale: boolean;
 }
 
 /**
@@ -85,6 +100,8 @@ export async function collectSessionStartReport(
   const cutoff = isoDate(addDays(now, -(opts?.gapWindowDays ?? DEFAULT_GAP_WINDOW_DAYS)));
   const recentWorklogDates = dates.filter((d) => d >= cutoff);
 
+  const mem = await scanMemoryTiers(join(ctx.dataDir, "_memory"));
+
   return {
     time: now.toISOString(),
     repoRoot: ctx.repoRoot,
@@ -94,6 +111,85 @@ export async function collectSessionStartReport(
     recentWorklog: recent,
     recentWorklogDates,
     environment: opts?.environment ?? null,
+    alwaysOnRules: mem.alwaysOn,
+    alwaysOnOverflow: mem.overflow,
+    memoryIndexStale: mem.indexStale,
+  };
+}
+
+/** Caps so always-on injection stays bounded — the convention is "keep always-on small". */
+const MAX_ALWAYS_ON = 16;
+const MAX_ALWAYS_ON_BODY_CHARS = 4000;
+
+/**
+ * Split `_memory/` into its two tiers for the session-start report:
+ *  - **always-on** — memories with `scope: always`, collected **with their
+ *    bodies** (capped) so session start actually loads the rules, not just
+ *    names them.
+ *  - **on-demand** — the rest, surfaced via `_INDEX.md`; here we only compute
+ *    whether that index looks stale.
+ *
+ * Stale = memories exist but `_INDEX.md` is missing, OR a `_memory/*.md` is
+ * newer than `_INDEX.md` (only `_INDEX.md` counts as the index — `MEMORY.md`
+ * does not mask it). Top-level only; best-effort — unreadable files are
+ * skipped, a missing dir yields empty.
+ */
+async function scanMemoryTiers(
+  memoryDir: string,
+): Promise<{
+  alwaysOn: { slug: string; body: string; truncated: boolean }[];
+  overflow: number;
+  indexStale: boolean;
+}> {
+  let entries;
+  try {
+    entries = await readdir(memoryDir, { withFileTypes: true });
+  } catch {
+    return { alwaysOn: [], overflow: 0, indexStale: false };
+  }
+  const found: { slug: string; body: string; truncated: boolean }[] = [];
+  let newestMemoryMs = 0;
+  let indexMs = 0;
+  let indexExists = false;
+  let memoryCount = 0;
+  for (const e of entries) {
+    if (!e.isFile() || !e.name.endsWith(".md")) continue;
+    const full = join(memoryDir, e.name);
+    if (e.name === "_INDEX.md") {
+      indexExists = true;
+      try {
+        indexMs = (await stat(full)).mtimeMs;
+      } catch {
+        /* ignore */
+      }
+      continue;
+    }
+    if (e.name === "MEMORY.md") continue; // a generated mirror, not the on-demand index
+    memoryCount++;
+    try {
+      newestMemoryMs = Math.max(newestMemoryMs, (await stat(full)).mtimeMs);
+      const raw = await readFile(full, "utf8");
+      const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(raw);
+      const scopeRaw = frontmatter?.["scope"];
+      const scope = typeof scopeRaw === "string" ? scopeRaw.trim().toLowerCase() : "";
+      if (scope === "always") {
+        const trimmed = body.trim();
+        const truncated = trimmed.length > MAX_ALWAYS_ON_BODY_CHARS;
+        found.push({
+          slug: e.name.replace(/\.md$/, ""),
+          body: truncated ? trimmed.slice(0, MAX_ALWAYS_ON_BODY_CHARS) : trimmed,
+          truncated,
+        });
+      }
+    } catch {
+      /* unreadable — skip */
+    }
+  }
+  found.sort((a, b) => a.slug.localeCompare(b.slug));
+  return {
+    alwaysOn: found.slice(0, MAX_ALWAYS_ON),
+    overflow: Math.max(0, found.length - MAX_ALWAYS_ON),
+    indexStale: (memoryCount > 0 && !indexExists) || (indexExists && newestMemoryMs > indexMs),
   };
 }
 
@@ -148,6 +244,15 @@ export function renderSessionStartReport(
   const miss = report.missing.length ? ` (missing: ${report.missing.join(", ")})` : "";
   lines.push(`- data: ${countStr}${miss}`);
 
+  if (report.alwaysOnRules.length > 0) {
+    const slugs = report.alwaysOnRules.map((r) => r.slug).join(", ");
+    const over = report.alwaysOnOverflow > 0 ? ` (+${report.alwaysOnOverflow} over cap — trim your always-on set)` : "";
+    lines.push(`- always-on rules (loaded below): ${slugs}${over}`);
+  }
+  if (report.memoryIndexStale) {
+    lines.push("- ⚠️ memory index may be stale — run `npx vortex reindex _memory`");
+  }
+
   lines.push(
     report.recentWorklog
       ? `- last worklog: ${report.recentWorklog.title} (${report.recentWorklog.path})`
@@ -173,6 +278,15 @@ export function renderSessionStartReport(
   const vec = extras?.vectorized;
   if (vec && vec.sessionChunks > 0) {
     lines.push(`- indexed for search: ${vec.sessionChunks} new conversation chunk${vec.sessionChunks === 1 ? "" : "s"}`);
+  }
+
+  // Always-on rules loaded into context, in a delimited section (bounded). The
+  // compact report above stays a quick banner; these are the actual rule bodies.
+  if (report.alwaysOnRules.length > 0) {
+    lines.push("", "─── always-on rules (loaded every session) ───");
+    for (const r of report.alwaysOnRules) {
+      lines.push("", `### ${r.slug}`, r.body + (r.truncated ? "\n…(truncated — keep always-on rules short)" : ""));
+    }
   }
 
   return lines.join("\n") + "\n";

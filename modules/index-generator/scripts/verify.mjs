@@ -112,6 +112,37 @@ if (scanned === 0) {
   log("no data directories found — nothing to scan (normal in a fresh template clone).");
 }
 
+// scope column: a 범위 column appears only when some entry sets `scope`
+// (e.g. a memory marked `scope: always`); other indexes keep three columns.
+{
+  const withScope = renderIndex({
+    title: "Memory",
+    entries: [
+      { relPath: "a.md", name: "a", title: "A", description: "always-on rule", scope: "always", updated: "2026-06-01" },
+      { relPath: "b.md", name: "b", title: "B", description: "on-demand fact", updated: "2026-06-01" },
+    ],
+  });
+  if (!withScope.includes("| 파일 | 설명 | 범위 | 갱신 |")) {
+    fail("scope: 4-column header (범위) missing when an entry sets scope");
+  } else if (!withScope.includes("| always |")) {
+    fail("scope: always-on entry should show its scope cell value");
+  } else {
+    log("scope column present with 'always' cell — OK");
+  }
+
+  const noScope = renderIndex({
+    title: "Worklog",
+    entries: [{ relPath: "w.md", name: "w", title: "W", description: "d", updated: "2026-06-01" }],
+  });
+  if (noScope.includes("범위")) {
+    fail("scope: no 범위 column expected when no entry sets scope");
+  } else if (!noScope.includes("| 파일 | 설명 | 갱신 |")) {
+    fail("scope: 3-column header expected when no entry sets scope");
+  } else {
+    log("no-scope index keeps three columns — OK");
+  }
+}
+
 if (failed) {
   process.exit(1);
 } else {

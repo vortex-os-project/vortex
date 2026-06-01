@@ -60,11 +60,25 @@ export function renderIndex(input: RenderIndexInput): string {
   if (input.entries.length === 0) {
     lines.push("(비어 있음)", "");
   } else {
-    lines.push("| 파일 | 설명 | 갱신 |", "|---|---|---|");
-    for (const e of input.entries) {
-      const desc = sanitizeCell(e.description ?? e.title);
-      const upd = e.updated ?? "—";
-      lines.push(`| [[${e.name}]] | ${desc} | ${upd} |`);
+    // Add a 범위(scope) column only when some entry sets `scope` — so a
+    // `_memory` index surfaces which rules are always-on (load every session)
+    // while other categories' indexes keep the original three columns.
+    const hasScope = input.entries.some((e) => e.scope);
+    if (hasScope) {
+      lines.push("| 파일 | 설명 | 범위 | 갱신 |", "|---|---|---|---|");
+      for (const e of input.entries) {
+        const desc = sanitizeCell(e.description ?? e.title);
+        const scope = sanitizeCell(e.scope ?? "");
+        const upd = e.updated ?? "—";
+        lines.push(`| [[${e.name}]] | ${desc} | ${scope} | ${upd} |`);
+      }
+    } else {
+      lines.push("| 파일 | 설명 | 갱신 |", "|---|---|---|");
+      for (const e of input.entries) {
+        const desc = sanitizeCell(e.description ?? e.title);
+        const upd = e.updated ?? "—";
+        lines.push(`| [[${e.name}]] | ${desc} | ${upd} |`);
+      }
     }
     lines.push("");
   }

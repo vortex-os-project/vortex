@@ -85,6 +85,7 @@ async function walk(
     const type = stringField(frontmatter, "type");
     const updated =
       stringField(frontmatter, "updated") ?? stringField(frontmatter, "created");
+    const scope = stringField(frontmatter, "scope");
 
     out.push({
       relPath: relative(rootDir, fullPath).split(/[\\/]/).join("/"),
@@ -93,6 +94,7 @@ async function walk(
       description,
       type,
       updated,
+      ...(scope ? { scope } : {}),
     });
   }
 }
