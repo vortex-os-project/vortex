@@ -31,7 +31,7 @@ const targets = [
   {
     dir: "_memory",
     title: "Memory",
-    description: "세션 간 공유되는 영속 메모리 항목들. MEMORY.md는 본 디렉토리의 원본 인덱스이며, 본 _INDEX.md는 사람·Obsidian 친화 양식의 파생물입니다.",
+    description: "세션 간 공유되는 영속 메모리 항목들. 본 _INDEX.md는 `reindex`가 생성하는 사람·Obsidian 친화 색인이며, 각 메모리 파일이 정본입니다.",
     privacy: "internal",
     recursive: false,
     skipPrefixes: [],

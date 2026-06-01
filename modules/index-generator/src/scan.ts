@@ -111,14 +111,41 @@ function extractDescription(
 ): string | undefined {
   const fm = stringField(frontmatter, "description");
   if (fm) return fm;
-  // First non-empty, non-heading, non-blockquote paragraph.
+  // The frontmatter `description` is authoritative; otherwise take the first
+  // line of real PROSE. Skip everything that is not prose so the index does not
+  // pick up a table row, a code-fence marker, an HTML comment, a list bullet,
+  // or a bare wiki-link/image as the "description" (all observed in real data).
   const lines = body.split(/\r?\n/);
+  let inFence = false;
+  let inComment = false;
   for (const line of lines) {
     const trimmed = line.trim();
+    // Inside an HTML comment: only `-->` ends it (a ``` here is just text, so
+    // check this BEFORE fence detection or a comment-embedded fence would stick).
+    if (inComment) {
+      if (trimmed.includes("-->")) inComment = false;
+      continue;
+    }
+    // Inside a fenced code block: only a fence marker ends it.
+    if (inFence) {
+      if (/^(```|~~~)/.test(trimmed)) inFence = false;
+      continue;
+    }
+    if (/^(```|~~~)/.test(trimmed)) { inFence = true; continue; } // open fence
     if (!trimmed) continue;
-    if (trimmed.startsWith("#")) continue;
-    if (trimmed.startsWith(">")) continue;
-    if (trimmed.startsWith("-") || trimmed.startsWith("*")) continue;
+    if (trimmed.startsWith("<!--")) { // HTML comment (whole-line or multi-line)
+      if (!trimmed.includes("-->")) inComment = true;
+      continue;
+    }
+    if (trimmed.startsWith("#")) continue; // heading
+    if (trimmed.startsWith(">")) continue; // blockquote
+    if (trimmed.startsWith("|")) continue; // table row / separator
+    if (/^<\/?[a-zA-Z!]/.test(trimmed)) continue; // HTML tag/block (NOT prose like "< 5분")
+    if (/^[-*+]\s/.test(trimmed)) continue; // unordered list item
+    if (/^\d+[.)]\s/.test(trimmed)) continue; // ordered list item
+    if (/^[-*_]([ \t]*[-*_]){2,}[ \t]*$/.test(trimmed)) continue; // horizontal rule (incl. spaced)
+    if (/^!?\[\[[^\]]*\]\]$/.test(trimmed)) continue; // whole-line wiki embed/link
+    if (/^!?\[[^\]]*\]\(.*\)$/.test(trimmed)) continue; // whole-line image / md link
     return trimmed.length > 160 ? `${trimmed.slice(0, 157)}...` : trimmed;
   }
   return undefined;

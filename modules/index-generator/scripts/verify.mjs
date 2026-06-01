@@ -14,6 +14,8 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { scanDirectory, renderIndex } from "@vortex-os/index-generator";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -140,6 +142,55 @@ if (scanned === 0) {
     fail("scope: 3-column header expected when no entry sets scope");
   } else {
     log("no-scope index keeps three columns — OK");
+  }
+}
+
+// description extraction takes the first line of PROSE — skipping tables,
+// code fences, HTML comments, list bullets, and bare wiki-links — and the
+// frontmatter `description` always wins. (P4a: these all leaked into _INDEX.)
+{
+  const tmp = await mkdtemp(join(tmpdir(), "vortex-idxgen-desc-"));
+  try {
+    const cases = {
+      "table.md": "# T\n\n| 등급 | 카운트 |\n|---|---|\n| A | 3 |\n\n실제 설명 문장.\n",
+      "fence.md": "# T\n\n```bash\necho hi\n```\n\n코드 뒤 설명.\n",
+      "comment.md": "# T\n\n<!-- 내부 메모 -->\n\n주석 뒤 설명.\n",
+      "list.md": "# T\n\n- 항목 1\n- 항목 2\n\n목록 뒤 설명.\n",
+      "wikilink.md": "# T\n\n[[다른문서]]\n\n링크 뒤 설명.\n",
+      "fm.md": "---\ndescription: 프론트매터 설명\n---\n\n| 표 | 무시 |\n",
+      // a ``` inside an HTML comment must not stick the fence state (Codex round-2)
+      "commentfence.md": "# T\n\n<!--\n```\n-->\n\n주석속펜스 뒤 설명.\n",
+      // prose starting with "<" (comparison) is NOT html → kept
+      "ltprose.md": "# T\n\n< 5분 남으면 실행한다.\n",
+      // spaced horizontal rule of underscores → skipped
+      "hr.md": "# T\n\n_ _ _\n\n밑줄 HR 뒤 설명.\n",
+    };
+    for (const [name, content] of Object.entries(cases)) {
+      await writeFile(join(tmp, name), content, "utf8");
+    }
+    const entries = await scanDirectory(tmp, { recursive: false, skipPrefixes: [], skipFilenames: [] });
+    const got = Object.fromEntries(entries.map((e) => [e.name, e.description]));
+    const expect = {
+      table: "실제 설명 문장.",
+      fence: "코드 뒤 설명.",
+      comment: "주석 뒤 설명.",
+      list: "목록 뒤 설명.",
+      wikilink: "링크 뒤 설명.",
+      fm: "프론트매터 설명",
+      commentfence: "주석속펜스 뒤 설명.",
+      ltprose: "< 5분 남으면 실행한다.",
+      hr: "밑줄 HR 뒤 설명.",
+    };
+    let ok = true;
+    for (const [n, want] of Object.entries(expect)) {
+      if (got[n] !== want) {
+        fail(`extractDescription(${n}.md) expected "${want}", got "${got[n]}"`);
+        ok = false;
+      }
+    }
+    if (ok) log("extractDescription skips tables/fences/comments/lists/wikilinks → first prose (frontmatter wins) OK");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 }
 
