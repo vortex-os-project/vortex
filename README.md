@@ -36,7 +36,7 @@ Packaging: a single base (`@vortex-os/base` — 14 workspaces aggregated, proact
 ```
 vortex/
 ├── AGENT.md                            unified entry / 통합 진입점
-├── CLAUDE.md  CODEX.md  GEMINI.md  .cursorrules   per-agent routers / 에이전트별 라우터
+├── CLAUDE.md  AGENTS.md  GEMINI.md  .cursorrules   per-agent routers / 에이전트별 라우터
 ├── README.md                           project overview / 프로젝트 개요
 ├── .agent/                             shared agent config / 공통 에이전트 설정
 ├── .claude/  .codex/  .gemini/  .cursor/   per-agent config / 에이전트 전용 설정
@@ -102,7 +102,7 @@ npx vortex init
 
 `npx vortex init`은 비파괴적(이미 있는 파일은 건너뜀)이며 현재 폴더에 다음을 생성합니다 / `init` is non-destructive (skips existing files) and creates, in the current folder:
 
-- 5개 에이전트 라우터 / the five per-agent routers — `AGENT.md`, `CLAUDE.md`, `CODEX.md`, `GEMINI.md`, `.cursorrules`;
+- 5개 에이전트 라우터 / the five per-agent routers — `AGENT.md`, `AGENTS.md` (Codex), `CLAUDE.md`, `GEMINI.md`, `.cursorrules`;
 - `data/` 골격 + user-profile memory + 오늘의 첫 worklog / the `data/` skeleton + user-profile memory + today's first worklog;
 - `.claude/settings.json` (session hooks가 `npx vortex session-start` / `npx vortex session-end`로 배선됨) + `.claude/commands/`의 slash-commands;
 - `.agent/vortex.json` + `"type":"module"`이 들어간 최소 `package.json` (없을 때만).

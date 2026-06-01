@@ -7,7 +7,7 @@ status: active
 
 > A vortex absorbing context, an executable runtime running it through agents.
 
-This is the unified entry point for every agent working in this instance (Claude Code, Codex CLI, Gemini CLI, Cursor). The per-agent files (`CLAUDE.md`, `AGENTS.md`, `CODEX.md`, `GEMINI.md`, `.cursorrules`) all route here — this file is the single source of truth.
+This is the unified entry point for every agent working in this instance (Claude Code, Codex CLI, Gemini CLI, Cursor). The per-agent files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`) all route here — this file is the single source of truth.
 
 This instance was created from the `@vortex-os/base` framework. The framework code lives in `node_modules/@vortex-os/`; you do not edit it. You work in `data/` — your own content — and use the `vortex` CLI and the `/`-commands it installs.
 
@@ -106,7 +106,7 @@ You can also run any of these directly: `npx vortex <command> [args]`.
 | Agent | Entry | Shared config | Dedicated config |
 |---|---|---|---|
 | Claude Code | `CLAUDE.md` → `AGENT.md` | `.agent/` | `.claude/` |
-| Codex CLI | `AGENTS.md` → `AGENT.md` (Codex auto-loads `AGENTS.md`; `CODEX.md` is legacy/manual) | `.agent/` | `.codex/` |
+| Codex CLI | `AGENTS.md` → `AGENT.md` (Codex auto-loads `AGENTS.md`) | `.agent/` | `.codex/` |
 | Gemini CLI | `GEMINI.md` → `AGENT.md` | `.agent/` | `.gemini/` |
 | Cursor | `.cursorrules` → `AGENT.md` | `.agent/` | `.cursor/` |
 

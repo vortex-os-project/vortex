@@ -379,19 +379,18 @@ const ROUTER_FILES = [
   "AGENT.md",
   "AGENTS.md",
   "CLAUDE.md",
-  "CODEX.md",
   "GEMINI.md",
   ".cursorrules",
 ] as const;
 
 /**
  * Seed the NEUTRAL per-agent router files (`AGENT.md`, `AGENTS.md`, `CLAUDE.md`,
- * `CODEX.md`, `GEMINI.md`, `.cursorrules`) into the instance root so any agent
- * host that reads its entry file finds VortEX's behavior contract. Codex CLI
- * auto-loads `AGENTS.md` (NOT `CODEX.md`); each other host reads its own file.
- * These are
- * generic templates — the user personalizes them over time. Non-destructive:
- * a router the user already has is left untouched.
+ * `GEMINI.md`, `.cursorrules`) into the instance root so any agent host that
+ * reads its entry file finds VortEX's behavior contract. Codex CLI auto-loads
+ * `AGENTS.md` (the legacy `CODEX.md` is not auto-loaded by any host, so it is no
+ * longer shipped); each other host reads its own file. These are generic
+ * templates — the user personalizes them over time. Non-destructive: a router
+ * the user already has is left untouched.
  */
 async function installRouterTemplates(repoRoot: string, templatesDir: string | null): Promise<string[]> {
   if (!templatesDir) return [];

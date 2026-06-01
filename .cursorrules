@@ -5,7 +5,7 @@ single source of truth for project structure, conventions, modules, and current 
 
 Cursor-specific config lives in .cursor/. Shared agent config lives in .agent/.
 
-Per-agent files (CLAUDE.md, CODEX.md, .cursorrules) are routers; system-wide rules belong
+Per-agent files (CLAUDE.md, AGENTS.md, .cursorrules) are routers; system-wide rules belong
 in AGENT.md, never duplicated per agent.
 
 Current phase: Phase 11 shipped (memory-extended + session catch-up + agent-mediated commands);

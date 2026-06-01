@@ -10,7 +10,7 @@ status: active
 
 > A vortex absorbing context, an executable runtime running it through agents.
 
-This is the unified entry point for all agents (Claude Code, Codex CLI, Cursor). Per-agent files (`CLAUDE.md`, `CODEX.md`, `.cursorrules`) route here. Detailed rules and module-specific docs are loaded on demand — see the loading chain below to find what the current task requires.
+This is the unified entry point for all agents (Claude Code, Codex CLI, Cursor). Per-agent files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`) route here. Detailed rules and module-specific docs are loaded on demand — see the loading chain below to find what the current task requires.
 
 ## Loading Chain
 
@@ -39,7 +39,7 @@ All modules and plugins are optional. The shipped set reflects one curator's wor
 vortex/
 ├── AGENT.md                            this file — entry point
 ├── README.md                           human-facing overview
-├── CLAUDE.md  CODEX.md  GEMINI.md  .cursorrules   per-agent routers
+├── CLAUDE.md  AGENTS.md  GEMINI.md  .cursorrules   per-agent routers
 ├── docs/                               detailed docs (loaded on demand)
 │   ├── architecture.md                 module discipline, dependency rules
 │   ├── development.md                  stack, commands, module authoring
@@ -56,7 +56,7 @@ vortex/
 | Agent | Entry | Shared config | Dedicated config |
 |---|---|---|---|
 | Claude Code | `CLAUDE.md` → `AGENT.md` | `.agent/` | `.claude/` |
-| Codex CLI | `CODEX.md` → `AGENT.md` | `.agent/` | `.codex/` |
+| Codex CLI | `AGENTS.md` → `AGENT.md` (Codex auto-loads `AGENTS.md`) | `.agent/` | `.codex/` |
 | Gemini CLI | `GEMINI.md` → `AGENT.md` | `.agent/` | `.gemini/` |
 | Cursor | `.cursorrules` → `AGENT.md` | `.agent/` | `.cursor/` |
 
