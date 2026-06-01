@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,6 +133,13 @@ export interface VortexImportResult {
   };
   readonly frontmatterInjected: number;
   readonly frontmatterPreserved: number;
+  // Non-markdown attachments copied byte-for-byte (preserved layout).
+  readonly attachmentsCopied: number;
+  // Possible credential files skipped (keys, .env, secrets/credentials dirs)
+  // and oversized attachments skipped — surfaced so the user can act. Both are
+  // relative-to-source paths; `skippedLarge` entries carry the size.
+  readonly skippedSecrets: readonly string[];
+  readonly skippedLarge: readonly string[];
   readonly systemDirsCreated: readonly string[];
   readonly skipped: number;
   // Files that were NOT imported because their target path already existed
@@ -973,6 +980,11 @@ interface ImportArgs {
 interface ImportStats {
   totalFiles: number;
   copied: number;
+  // Non-markdown files (attachments: images, PDFs, docx, …) copied
+  // byte-for-byte into the preserved folder layout. Counted separately from
+  // `copied` (markdown) because they take a different path: no frontmatter, no
+  // auto-classification, a raw `copyFile`.
+  attachmentsCopied: number;
   classified: Record<ImportCategory, number>;
   frontmatterInjected: number;
   frontmatterPreserved: number;
@@ -982,6 +994,16 @@ interface ImportStats {
   // are skipped, never overwritten — recorded here so the import can report
   // them. Relative-to-source paths.
   collisions: string[];
+  // Files that looked like credential material (keys, .env, secrets/
+  // credentials folders) and were NOT copied. A CLI can't prompt, so we skip
+  // and surface them. Relative-to-source paths.
+  skippedSecrets: string[];
+  // Attachments over the size cap, skipped and surfaced. `"<relPath> (N MB)"`.
+  skippedLarge: string[];
+  // Distinct on-disk extensions (with leading dot, original case) of the
+  // attachments actually copied, so the post-import link check can treat them
+  // as valid wiki-link targets.
+  importedExtensions: Set<string>;
 }
 
 const IMPORT_SKIP_DIRS = new Set([
@@ -995,6 +1017,49 @@ const IMPORT_SKIP_DIRS = new Set([
   ".trash",
 ]);
 const IMPORT_SKIP_FILES = new Set([".DS_Store", "Thumbs.db", ".gitkeep"]);
+
+// Credential material we never copy during import. A CLI can't pause to ask,
+// so the safe default is to skip and report (the user can still copy any of
+// these in by hand). Best-effort denylist matched case-insensitively against
+// the file extension, the exact filename, and any ancestor directory name.
+const SECRET_FILE_EXTS = new Set([
+  ".key",
+  ".pem",
+  ".pfx",
+  ".p12",
+  ".keystore",
+  ".jks",
+  ".ppk",
+  ".asc",
+  ".gpg",
+  // `.env` as an extension catches `prod.env`, `secrets.env`, etc. (bare
+  // `.env` has no extname, so it's matched by name below).
+  ".env",
+]);
+const SECRET_FILE_NAMES = new Set([
+  "id_rsa",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ed25519",
+  ".npmrc",
+  ".netrc",
+  ".pgpass",
+  ".git-credentials",
+  ".htpasswd",
+  ".envrc",
+  "credentials",
+]);
+const SECRET_DIR_NAMES = new Set([
+  "secrets",
+  "credentials",
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".gpg",
+]);
+// Attachments larger than this are skipped — a notes tree shouldn't silently
+// swallow huge media — and surfaced so the user can move them in deliberately.
+const IMPORT_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MiB
 
 const WORKLOG_FOLDER_NAMES = new Set([
   "worklog",
@@ -1065,6 +1130,9 @@ async function runImport(
       status: "needs-input",
       totalFiles: 0,
       copied: 0,
+      attachmentsCopied: 0,
+      skippedSecrets: [],
+      skippedLarge: [],
       classified: emptyClassified,
       frontmatterInjected: 0,
       frontmatterPreserved: 0,
@@ -1094,6 +1162,9 @@ async function runImport(
       source: args.from,
       totalFiles: 0,
       copied: 0,
+      attachmentsCopied: 0,
+      skippedSecrets: [],
+      skippedLarge: [],
       classified: emptyClassified,
       frontmatterInjected: 0,
       frontmatterPreserved: 0,
@@ -1130,11 +1201,15 @@ async function runImport(
   const stats: ImportStats = {
     totalFiles: 0,
     copied: 0,
+    attachmentsCopied: 0,
     classified: { ...emptyClassified },
     frontmatterInjected: 0,
     frontmatterPreserved: 0,
     skipped: 0,
     collisions: [],
+    skippedSecrets: [],
+    skippedLarge: [],
+    importedExtensions: new Set<string>(),
   };
 
   await walkAndImport(args.from, args.from, dataDir, args.dryRun ?? false, stats);
@@ -1143,9 +1218,15 @@ async function runImport(
   // does not rewrite any links. Case-insensitive because imported content may
   // come from vaults with different filename casing conventions.
   let links: VortexImportResult["links"];
-  if (!args.dryRun && stats.copied > 0) {
+  if (!args.dryRun && (stats.copied > 0 || stats.attachmentsCopied > 0)) {
     try {
-      const check = await checkDirectory(dataDir, { caseInsensitive: true });
+      // Imported attachments are valid link targets too — pass their
+      // extensions so `[[contract.pdf]]`/`![[diagram.png]]` resolve instead of
+      // being reported broken. `.md` is always indexed by the checker.
+      const check = await checkDirectory(dataDir, {
+        caseInsensitive: true,
+        additionalExtensions: [...stats.importedExtensions],
+      });
       links = {
         filesScanned: check.filesScanned,
         total: check.totalLinks,
@@ -1191,6 +1272,11 @@ async function runImport(
           `Rename or move these in the source folder, then re-run the import.`,
       );
     }
+    if (stats.attachmentsCopied > 0) {
+      nextActions.push(
+        `${stats.attachmentsCopied} attachment(s) (non-markdown — images, PDFs, docx, etc.) copied byte-for-byte into the same folder layout, so wiki links pointing at them keep working.`,
+      );
+    }
     if (links && (links.broken > 0 || links.ambiguous > 0)) {
       nextActions.push(
         `Wiki-link health: ${links.resolved}/${links.total} resolved across ${links.filesScanned} files; ${links.broken} broken, ${links.ambiguous} ambiguous. Review and curate links over time.`,
@@ -1202,12 +1288,36 @@ async function runImport(
     }
   }
 
+  // Security/size skips are surfaced in BOTH dry-run and real mode — the user
+  // should see what was left behind before relying on the import.
+  if (stats.skippedSecrets.length > 0) {
+    const preview = stats.skippedSecrets.slice(0, 10);
+    const more = stats.skippedSecrets.length - preview.length;
+    nextActions.push(
+      `${stats.skippedSecrets.length} possible secret file(s) were NOT imported (private keys, .env, secrets/credentials folders, etc.): ` +
+        `${preview.join(", ")}${more > 0 ? `, …(+${more} more)` : ""}. ` +
+        `If you really want any of these in your notes, copy them in by hand.`,
+    );
+  }
+  if (stats.skippedLarge.length > 0) {
+    const preview = stats.skippedLarge.slice(0, 10);
+    const more = stats.skippedLarge.length - preview.length;
+    nextActions.push(
+      `${stats.skippedLarge.length} large file(s) over ${Math.round(IMPORT_MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB were NOT imported: ` +
+        `${preview.join(", ")}${more > 0 ? `, …(+${more} more)` : ""}. ` +
+        `Move them in manually if you need them tracked here.`,
+    );
+  }
+
   return {
     subcommand: "import",
     status: args.dryRun ? "dry-run" : "completed",
     source: args.from,
     totalFiles: stats.totalFiles,
     copied: stats.copied,
+    attachmentsCopied: stats.attachmentsCopied,
+    skippedSecrets: stats.skippedSecrets,
+    skippedLarge: stats.skippedLarge,
     classified: stats.classified,
     frontmatterInjected: stats.frontmatterInjected,
     frontmatterPreserved: stats.frontmatterPreserved,
@@ -1238,8 +1348,24 @@ async function walkAndImport(
         stats.skipped++;
         continue;
       }
-      if (!e.name.endsWith(".md")) {
+      // Never import credential material — applies to markdown and attachments
+      // alike (a note inside a `secrets/` folder is just as sensitive). A CLI
+      // can't pause to ask, so we skip and surface it.
+      const relPath = sourcePath
+        .substring(rootSource.length)
+        .replace(/^[/\\]/, "");
+      if (isSecretPath(relPath, e.name)) {
+        stats.skippedSecrets.push(relPath);
         stats.skipped++;
+        continue;
+      }
+      if (!e.name.toLowerCase().endsWith(".md")) {
+        // Non-markdown file = attachment (image, PDF, docx, script, …). Copy
+        // it byte-for-byte into the preserved layout so wiki links and embeds
+        // that point at it keep resolving. No frontmatter, no classification.
+        // `.md` is matched case-insensitively so `README.MD` is still imported
+        // AS markdown (not raw-copied as a binary attachment).
+        await importAttachment(sourcePath, relPath, e.name, dataDir, dryRun, stats);
         continue;
       }
       stats.totalFiles++;
@@ -1307,6 +1433,80 @@ async function walkAndImport(
   }
 }
 
+/**
+ * Import a single non-markdown file (an attachment). Unlike markdown, it is
+ * copied **byte-for-byte** (a utf8 read + re-serialize would corrupt binaries)
+ * into the **preserved** layout (no date/type classification, no frontmatter),
+ * with `COPYFILE_EXCL` so an existing target is never overwritten. Oversized
+ * files are skipped and recorded. (Credential material is filtered out by the
+ * caller before we get here, so it applies to markdown too.)
+ */
+async function importAttachment(
+  sourcePath: string,
+  relPath: string,
+  filename: string,
+  dataDir: string,
+  dryRun: boolean,
+  stats: ImportStats,
+): Promise<void> {
+  let info;
+  try {
+    info = await stat(sourcePath);
+  } catch {
+    // Vanished/unreadable between readdir and stat — count as skipped, not a
+    // hard failure (best-effort import).
+    stats.skipped++;
+    return;
+  }
+  if (info.size > IMPORT_MAX_ATTACHMENT_BYTES) {
+    const mb = Math.round(info.size / (1024 * 1024));
+    stats.skippedLarge.push(`${relPath} (${mb} MB)`);
+    stats.skipped++;
+    return;
+  }
+
+  // Eligible attachment: counts toward totalFiles even in a dry-run (mirrors
+  // how markdown is counted), and records its extension so the post-import
+  // link check treats it as a valid target. `copied`/`attachmentsCopied`
+  // stays at the write below, so a dry-run reports 0 copied.
+  stats.totalFiles++;
+  const ext = extname(filename);
+  if (ext) stats.importedExtensions.add(ext);
+
+  if (dryRun) return;
+
+  const targetPath = join(dataDir, relPath);
+  await mkdir(dirname(targetPath), { recursive: true });
+  try {
+    await copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL);
+    stats.attachmentsCopied++;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      stats.collisions.push(relPath);
+    } else {
+      throw e;
+    }
+  }
+}
+
+/**
+ * True when a path looks like credential material we should not copy during
+ * import. Best-effort denylist (case-insensitive) over the file extension, the
+ * exact filename, and any ancestor directory in the source-relative path.
+ */
+function isSecretPath(relPath: string, filename: string): boolean {
+  const lowerName = filename.toLowerCase();
+  if (lowerName === ".env" || lowerName.startsWith(".env.")) return true;
+  if (SECRET_FILE_NAMES.has(lowerName)) return true;
+  if (SECRET_FILE_EXTS.has(extname(lowerName))) return true;
+  const parts = relPath.split(/[/\\]/);
+  // Check ancestor directories only (exclude the final filename segment).
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (SECRET_DIR_NAMES.has(parts[i]!.toLowerCase())) return true;
+  }
+  return false;
+}
+
 function classifyFile(
   sourcePath: string,
   rootSource: string,
@@ -1345,27 +1545,45 @@ function computeTargetPath(
   dataDir: string,
   filename: string,
 ): string {
+  // computeTargetPath is markdown-only (non-md attachments keep their exact
+  // name via importAttachment). Normalize the markdown extension to lowercase
+  // `.md` so the link/lint checkers — which match `.md` case-sensitively —
+  // actually scan it. Source `README.MD` → `data/README.md`.
+  const mdName = withMdExtension(filename);
   if (category === "preserved") {
-    const relPath = sourcePath
-      .substring(rootSource.length)
-      .replace(/^[/\\]/, "");
+    const relPath = withMdExtension(
+      sourcePath.substring(rootSource.length).replace(/^[/\\]/, ""),
+    );
     return join(dataDir, relPath);
   }
   if (category === "worklog") {
-    const match = filename.match(/^(\d{4})-(\d{2})-/);
+    const match = mdName.match(/^(\d{4})-(\d{2})-/);
     if (match) {
-      return join(dataDir, "worklog", match[1]!, match[2]!, filename);
+      return join(dataDir, "worklog", match[1]!, match[2]!, mdName);
     }
     const d = new Date();
     const y = String(d.getFullYear());
     const m = String(d.getMonth() + 1).padStart(2, "0");
-    return join(dataDir, "worklog", y, m, filename);
+    return join(dataDir, "worklog", y, m, mdName);
   }
-  if (category === "decisionLog") return join(dataDir, "decision-log", filename);
-  if (category === "runbooks") return join(dataDir, "runbooks", filename);
-  if (category === "hubs") return join(dataDir, "hubs", filename);
-  if (category === "memory") return join(dataDir, "_memory", filename);
-  return join(dataDir, filename);
+  if (category === "decisionLog") return join(dataDir, "decision-log", mdName);
+  if (category === "runbooks") return join(dataDir, "runbooks", mdName);
+  if (category === "hubs") return join(dataDir, "hubs", mdName);
+  if (category === "memory") return join(dataDir, "_memory", mdName);
+  return join(dataDir, mdName);
+}
+
+/**
+ * Normalize a markdown filename/path so its extension is lowercase `.md`
+ * (`README.MD` → `README.md`), leaving the rest untouched. Only changes a
+ * `.md`-case extension; non-markdown names pass through unchanged.
+ */
+function withMdExtension(name: string): string {
+  const ext = extname(name);
+  if (ext.toLowerCase() === ".md") {
+    return name.slice(0, name.length - ext.length) + ".md";
+  }
+  return name;
 }
 
 function enhanceFrontmatter(
@@ -1469,8 +1687,12 @@ async function runDoctor(
   checks.push(checkSystemDirs(dataDir));
   checks.push(checkUserProfile(dataDir));
   checks.push(await checkIndexes(dataDir));
-  checks.push(await checkWikilinks(dataDir));
-  checks.push(await checkFrontmatterLint(dataDir));
+  // Attachments (non-md files imported into the tree) are valid wiki-link
+  // targets. Collect their extensions once and hand them to both link checks
+  // so `[[contract.pdf]]`/`![[diagram.png]]` aren't reported as broken.
+  const attachmentExts = await collectAttachmentExtensions(dataDir);
+  checks.push(await checkWikilinks(dataDir, attachmentExts));
+  checks.push(await checkFrontmatterLint(dataDir, attachmentExts));
   checks.push(await checkRunbookAging(dataDir));
   checks.push(checkNodeVersion());
   checks.push(await checkGitRemote(repoRoot));
@@ -1671,9 +1893,62 @@ async function checkIndexes(dataDir: string): Promise<DoctorCheck> {
   };
 }
 
-async function checkWikilinks(dataDir: string): Promise<DoctorCheck> {
+/**
+ * Collect the distinct non-markdown file extensions present anywhere under
+ * `dataDir` (dot-directories like `.git`/`.vortex` excluded), preserving their
+ * on-disk case so the case-sensitive link index matches them. These become
+ * valid wiki-link targets for the doctor link checks — without them every
+ * `[[attachment.pdf]]` would be reported broken. Best-effort: read errors on a
+ * subtree are skipped, never thrown.
+ */
+async function collectAttachmentExtensions(dataDir: string): Promise<string[]> {
+  const exts = new Set<string>();
+  const stack: string[] = [dataDir];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries;
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        // Skip dot-dirs (`.git`/`.vortex`) and noisy system trees: the session
+        // archive holds many `.jsonl` that aren't wiki-link targets, and
+        // `node_modules` isn't user content. (The link checkers still walk
+        // these for `.md`; we just don't want their extensions polluting the
+        // valid-target set or slowing this scan.)
+        if (
+          e.name.startsWith(".") ||
+          e.name === "_session-archive" ||
+          e.name === "node_modules"
+        ) {
+          continue;
+        }
+        stack.push(join(current, e.name));
+      } else if (e.isFile()) {
+        const ext = extname(e.name);
+        // Exclude markdown (any case) — it's the scan source, not an
+        // attachment target. (Imported markdown is normalized to lowercase
+        // `.md`; a stray uppercase `.MD` left by other tools isn't scanned by
+        // the checkers, a pre-existing case-sensitivity limitation.)
+        if (ext && ext.toLowerCase() !== ".md") exts.add(ext);
+      }
+    }
+  }
+  return [...exts];
+}
+
+async function checkWikilinks(
+  dataDir: string,
+  additionalExtensions: readonly string[] = [],
+): Promise<DoctorCheck> {
   try {
-    const result = await checkDirectory(dataDir, { caseInsensitive: true });
+    const result = await checkDirectory(dataDir, {
+      caseInsensitive: true,
+      additionalExtensions,
+    });
     if (result.totalLinks === 0) {
       return {
         id: "wikilinks",
@@ -1708,14 +1983,20 @@ async function checkWikilinks(dataDir: string): Promise<DoctorCheck> {
   }
 }
 
-async function checkFrontmatterLint(dataDir: string): Promise<DoctorCheck> {
+async function checkFrontmatterLint(
+  dataDir: string,
+  additionalExtensions: readonly string[] = [],
+): Promise<DoctorCheck> {
   try {
     const report = await lintDirectory({
       dir: dataDir,
       rules: [
         requireFrontmatter({ required: ["type"] }),
         privacyValid(),
-        wikiLinkResolves({ searchRoot: dataDir }),
+        wikiLinkResolves({
+          searchRoot: dataDir,
+          extensions: [".md", ...additionalExtensions],
+        }),
       ],
     });
     const errors = report.findings.filter((f) => f.severity === "error").length;

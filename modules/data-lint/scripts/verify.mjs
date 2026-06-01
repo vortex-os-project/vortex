@@ -90,6 +90,62 @@ try {
   } else {
     log(`finding shape OK (rule + severity + file + message present)`);
   }
+
+  // ── P2: non-markdown attachments as wiki-link targets ──────────────────
+  // The index used to strip EVERY extension, so listing a non-md extension
+  // was a no-op (`[[x.pdf]]` never matched the key `x`). It now keeps non-md
+  // extensions (mirrors link-rewriter): `[[x.pdf]]` resolves, bare `[[x]]`
+  // never silently matches an attachment. Files are created AFTER the first
+  // lint above so they don't perturb its counts.
+  const p2 = join(tmp, "p2");
+  await mkdir(p2, { recursive: true });
+  await writeFile(join(p2, "report.pdf"), "%PDF-1.4 not-real-pdf\n", "utf8");
+  await writeFile(join(p2, "diagram.png"), "PNG-ish bytes\n", "utf8");
+  await writeFile(
+    join(p2, "doc.md"),
+    "---\ntype: note\n---\n\nSee [[report.pdf]] and embed ![[diagram.png]].\n",
+    "utf8",
+  );
+  await writeFile(
+    join(p2, "bare.md"),
+    "---\ntype: note\n---\n\nBare [[report]] must stay unresolved.\n",
+    "utf8",
+  );
+
+  // Case 1: default (.md only) — attachment links are all unresolved
+  // (report.pdf, diagram.png) plus the bare report = 3 findings. Proves the
+  // problem the fix addresses.
+  const p2Default = await lintDirectory({
+    dir: p2,
+    rules: [wikiLinkResolves({ searchRoot: p2 })],
+  });
+  const defWiki = p2Default.findings.filter((f) => f.rule === "wiki-link-resolves");
+  if (defWiki.length !== 3) {
+    fail(
+      `P2 default(md-only): expected 3 unresolved (report.pdf, diagram.png, report), got ${defWiki.length}: ${JSON.stringify(defWiki.map((f) => f.message))}`,
+    );
+  } else {
+    log(`P2 case1 OK — without extensions, attachment links stay unresolved (3 findings)`);
+  }
+
+  // Cases 2-4: with .pdf/.png listed — [[report.pdf]] resolves (case 2),
+  // ![[diagram.png]] embed resolves (case 3), and bare [[report]] does NOT
+  // resolve to report.pdf (case 4). So exactly 1 finding remains, and it is
+  // the bare link.
+  const p2Ext = await lintDirectory({
+    dir: p2,
+    rules: [wikiLinkResolves({ searchRoot: p2, extensions: [".md", ".pdf", ".png"] })],
+  });
+  const extWiki = p2Ext.findings.filter((f) => f.rule === "wiki-link-resolves");
+  if (extWiki.length !== 1) {
+    fail(
+      `P2 with-extensions: expected exactly 1 unresolved (bare [[report]]), got ${extWiki.length}: ${JSON.stringify(extWiki.map((f) => f.message))}`,
+    );
+  } else if (!extWiki[0].message.includes("[[report]]")) {
+    fail(`P2 with-extensions: remaining unresolved should be bare [[report]], got ${extWiki[0].message}`);
+  } else {
+    log(`P2 cases2-4 OK — [[report.pdf]] + ![[diagram.png]] resolve, bare [[report]] correctly unresolved`);
+  }
 } finally {
   await rm(tmp, { recursive: true, force: true });
   log("temp dir cleaned up");

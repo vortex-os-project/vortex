@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
@@ -1745,13 +1745,14 @@ async function verifyVortex(log, fail) {
     try {
       await mkdir(join(importDst, "data"), { recursive: true });
 
-      // Seed 7 mock source files exercising all 6 categories + a SKIP dir.
+      // Seed 7 mock markdown files exercising all 6 categories + a SKIP dir.
       await mkdir(join(importSrc, "Projects", "work"), { recursive: true });
       await writeFile(
         join(importSrc, "Projects", "work", "foo.md"),
-        "# Foo project\n\nSee [[2026-05-01-bar]] for the daily log.\n",
+        "# Foo project\n\nSee [[2026-05-01-bar]] for the daily log. " +
+          "Spec is [[spec.pdf]] and here is ![[diagram.png]]. Read [[README]].\n",
         "utf8",
-      ); // preserved (no frontmatter, no special folder) + 1 wiki link → worklog
+      ); // preserved + 4 wiki links (1 md worklog, 2 attachments, 1 uppercase-.MD note)
       await mkdir(join(importSrc, "TIL", "2026", "05"), { recursive: true });
       await writeFile(
         join(importSrc, "TIL", "2026", "05", "2026-05-01-bar.md"),
@@ -1791,6 +1792,36 @@ async function verifyVortex(log, fail) {
       await mkdir(join(importSrc, ".git"), { recursive: true });
       await writeFile(join(importSrc, ".git", "config"), "[core]\n", "utf8");
 
+      // P1 — two non-md attachments (referenced by foo.md above). Copied
+      // byte-for-byte into the preserved layout, NOT classified.
+      await writeFile(
+        join(importSrc, "Projects", "work", "spec.pdf"),
+        "%PDF-1.4 not-a-real-pdf\n",
+        "utf8",
+      );
+      await writeFile(
+        join(importSrc, "Projects", "work", "diagram.png"),
+        "PNG-ish bytes\n",
+        "utf8",
+      );
+      // P1 — uppercase `.MD` must still import AS markdown (classified +
+      // frontmatter), NOT raw-copied as a binary attachment.
+      await writeFile(join(importSrc, "README.MD"), "# Readme\n\nTop-level readme.\n", "utf8");
+      // P1 — credential material that must be SKIPPED + surfaced (not copied):
+      // a private key inside a secrets/ folder, a root .env, and a
+      // prefixed `prod.env` (extname `.env`).
+      await mkdir(join(importSrc, "secrets"), { recursive: true });
+      await writeFile(join(importSrc, "secrets", "api.key"), "PRIVATE-KEY-DATA\n", "utf8");
+      await writeFile(join(importSrc, ".env"), "TOKEN=shh\n", "utf8");
+      await writeFile(join(importSrc, "prod.env"), "DB_PASSWORD=shh\n", "utf8");
+      // P1 — an oversized attachment that must be SKIPPED + surfaced. Created
+      // sparse via truncate (26 MiB > the 25 MiB cap) so the test stays cheap.
+      {
+        const big = await open(join(importSrc, "notes", "huge.bin"), "w");
+        await big.truncate(26 * 1024 * 1024);
+        await big.close();
+      }
+
       const importContext = makeContext(importDst);
 
       // 9) dry-run
@@ -1800,14 +1831,20 @@ async function verifyVortex(log, fail) {
       );
       if (!dryRun || dryRun.status !== "dry-run") {
         fail(`/vortex import --dry-run expected dry-run, got ${dryRun?.status}`);
-      } else if (dryRun.copied !== 0) {
-        fail(`/vortex import --dry-run expected copied=0, got ${dryRun.copied}`);
-      } else if (dryRun.totalFiles !== 7) {
-        fail(`/vortex import --dry-run expected totalFiles=7, got ${dryRun.totalFiles}`);
+      } else if (dryRun.copied !== 0 || dryRun.attachmentsCopied !== 0) {
+        fail(`/vortex import --dry-run expected copied=0 attachmentsCopied=0, got ${dryRun.copied}/${dryRun.attachmentsCopied}`);
+      } else if (dryRun.totalFiles !== 10) {
+        // 8 markdown (incl. README.MD) + 2 eligible attachments. Secrets and
+        // the oversized file are skipped, so they don't count.
+        fail(`/vortex import --dry-run expected totalFiles=10, got ${dryRun.totalFiles}`);
+      } else if (dryRun.skippedSecrets.length !== 3 || dryRun.skippedLarge.length !== 1) {
+        fail(`/vortex import --dry-run expected 3 secrets + 1 large surfaced even in preview, got secrets=${dryRun.skippedSecrets.length} large=${dryRun.skippedLarge.length}`);
       } else if (existsSync(join(importDst, "data", "worklog", "2026", "05", "2026-05-01-bar.md"))) {
         fail(`/vortex import --dry-run should not write any files`);
+      } else if (existsSync(join(importDst, "data", "Projects", "work", "spec.pdf"))) {
+        fail(`/vortex import --dry-run should not write any attachments`);
       } else {
-        log(`/vortex import --dry-run OK (totalFiles=7, copied=0, no writes)`);
+        log(`/vortex import --dry-run OK (totalFiles=10, copied=0, 3 secrets + 1 large surfaced, no writes)`);
       }
 
       // 10) actual import
@@ -1817,11 +1854,12 @@ async function verifyVortex(log, fail) {
       });
       if (!actual || actual.status !== "completed") {
         fail(`/vortex import expected completed, got ${actual?.status}`);
-      } else if (actual.totalFiles !== 7 || actual.copied !== 7) {
-        fail(`/vortex import expected totalFiles=7 copied=7, got total=${actual.totalFiles} copied=${actual.copied}`);
+      } else if (actual.totalFiles !== 10 || actual.copied !== 8 || actual.attachmentsCopied !== 2) {
+        fail(`/vortex import expected totalFiles=10 copied=8 attachmentsCopied=2, got total=${actual.totalFiles} copied=${actual.copied} attach=${actual.attachmentsCopied}`);
       } else {
         const c = actual.classified;
-        const expected = { worklog: 1, decisionLog: 1, runbooks: 1, hubs: 1, memory: 1, preserved: 2 };
+        // preserved is now 3: foo.md, notes/random.md, README.MD.
+        const expected = { worklog: 1, decisionLog: 1, runbooks: 1, hubs: 1, memory: 1, preserved: 3 };
         const mismatch = Object.entries(expected).find(([k, v]) => c[k] !== v);
         if (mismatch) {
           fail(`/vortex import classified mismatch — expected ${JSON.stringify(expected)}, got ${JSON.stringify(c)}`);
@@ -1849,12 +1887,42 @@ async function verifyVortex(log, fail) {
               fail(`preserved target should have privacy: internal injected, got: ${preservedContent.slice(0, 120)}`);
             } else if (!actual.links) {
               fail(`/vortex import expected links report after copy, got undefined`);
-            } else if (actual.links.total !== 1 || actual.links.resolved !== 1) {
-              fail(`/vortex import expected links {total:1, resolved:1}, got ${JSON.stringify(actual.links)}`);
+            } else if (actual.links.total !== 4 || actual.links.resolved !== 4) {
+              // foo.md has 4 links: [[2026-05-01-bar]] (md), [[spec.pdf]],
+              // ![[diagram.png]] (attachments), and [[README]] — the last
+              // resolves only because README.MD was normalized to README.md
+              // and is therefore scanned/indexed as markdown.
+              fail(`/vortex import expected links {total:4, resolved:4} (md + 2 attachments + normalized README), got ${JSON.stringify(actual.links)}`);
             } else if (actual.links.broken !== 0 || actual.links.ambiguous !== 0) {
               fail(`/vortex import expected 0 broken + 0 ambiguous, got ${JSON.stringify(actual.links)}`);
+            } else if (!existsSync(join(importDst, "data", "Projects", "work", "spec.pdf")) || !existsSync(join(importDst, "data", "Projects", "work", "diagram.png"))) {
+              fail(`/vortex import: attachments should be copied into the preserved layout (spec.pdf, diagram.png)`);
+            } else if (existsSync(join(importDst, "data", "secrets", "api.key")) || existsSync(join(importDst, "data", ".env"))) {
+              fail(`/vortex import: credential files (api.key, .env) must NOT be copied`);
+            } else if (existsSync(join(importDst, "data", "notes", "huge.bin"))) {
+              fail(`/vortex import: oversized attachment (huge.bin) must NOT be copied`);
+            } else if (actual.skippedSecrets.length !== 3 || actual.skippedLarge.length !== 1) {
+              fail(`/vortex import expected 3 secrets + 1 large surfaced, got secrets=${actual.skippedSecrets.length} large=${actual.skippedLarge.length}`);
+            } else if (!actual.nextActions.some((a) => a.includes("secret file") && a.includes("NOT imported"))) {
+              fail(`/vortex import nextActions should plainly surface the skipped secret files`);
             } else {
-              log(`/vortex import OK (totalFiles=7 copied=7, classified=${JSON.stringify(c)}, til→worklog converted, frontmatter injected, links resolved=1/1)`);
+              const diagramBytes = await readFile(join(importDst, "data", "Projects", "work", "diagram.png"), "utf8");
+              // README.MD is normalized to a lowercase .md target so the
+              // checkers scan it (and [[README]] above resolves to it).
+              const readmeTarget = join(importDst, "data", "README.md");
+              const readmeContent = existsSync(readmeTarget) ? await readFile(readmeTarget, "utf8") : "";
+              if (diagramBytes !== "PNG-ish bytes\n") {
+                fail(`/vortex import: attachment must be copied byte-for-byte, got ${JSON.stringify(diagramBytes)}`);
+              } else if (!existsSync(readmeTarget) || !readmeContent.includes("type: note")) {
+                fail(`/vortex import: README.MD should import as markdown (normalized to README.md) with frontmatter, got: ${readmeContent.slice(0, 80)}`);
+              } else {
+                // Note: links.total===4 && resolved===4 above is the real proof
+                // of normalization — [[README]] only resolves if README.MD was
+                // stored as lowercase README.md (the checker's extname match is
+                // case-sensitive). An existsSync("README.MD") check would be
+                // unreliable on case-insensitive filesystems (Windows).
+                log(`/vortex import OK (totalFiles=10 copied=8 attachments=2, classified=${JSON.stringify(c)}, README.MD→README.md normalized+scanned, 4/4 links, 3 secrets + 1 large skipped)`);
+              }
             }
           }
         }
@@ -1878,16 +1946,17 @@ async function verifyVortex(log, fail) {
         const after = existsSync(worklogTarget) ? await readFile(worklogTarget, "utf8") : "";
         if (!reimport || reimport.status !== "completed") {
           fail(`/vortex import (re-import) expected completed, got ${reimport?.status}`);
-        } else if (reimport.copied !== 0) {
-          fail(`/vortex import (re-import) expected copied=0 (all targets exist), got ${reimport.copied}`);
-        } else if (reimport.collisions !== 7 || reimport.collidedFiles.length !== 7) {
-          fail(`/vortex import (re-import) expected 7 collisions surfaced, got collisions=${reimport.collisions} collidedFiles=${reimport.collidedFiles.length}`);
+        } else if (reimport.copied !== 0 || reimport.attachmentsCopied !== 0) {
+          fail(`/vortex import (re-import) expected copied=0 attachmentsCopied=0 (all targets exist), got ${reimport.copied}/${reimport.attachmentsCopied}`);
+        } else if (reimport.collisions !== 10 || reimport.collidedFiles.length !== 10) {
+          // 8 markdown (incl. README.MD) + 2 attachments all collide now.
+          fail(`/vortex import (re-import) expected 10 collisions surfaced, got collisions=${reimport.collisions} collidedFiles=${reimport.collidedFiles.length}`);
         } else if (!after.includes("SENTINEL-MUST-SURVIVE")) {
           fail(`/vortex import (re-import) OVERWROTE an existing file — sentinel lost (data loss)`);
         } else if (!reimport.nextActions.some((a) => a.includes("NOT imported") && a.includes("no overwrite"))) {
           fail(`/vortex import (re-import) nextActions should surface the skipped collisions to the user`);
         } else {
-          log(`/vortex import collision-safety OK (copied=0, 7 collisions surfaced, existing file untouched, no overwrite)`);
+          log(`/vortex import collision-safety OK (copied=0 attachments=0, 10 collisions surfaced, existing file untouched, no overwrite)`);
         }
       }
     } finally {
@@ -1998,6 +2067,38 @@ async function verifyVortex(log, fail) {
       } else {
         log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 10 checks incl. ownership-manifest + control-bytes)`);
       }
+    }
+
+    // 13c) /vortex doctor — P2: an imported attachment is a valid wiki-link
+    // target, so both link checks (link-rewriter `wikilinks` + data-lint
+    // `frontmatter-lint`) must treat `[[asset.pdf]]` as resolved and report
+    // only the genuinely-broken `[[ghost]]`. Without the additionalExtensions
+    // wiring both checks would report 2 broken instead of 1.
+    const doctorAttachTmp = await mkdtemp(join(tmpdir(), "vortex-doctor-attach-"));
+    try {
+      const dDir = join(doctorAttachTmp, "data", "notes");
+      await mkdir(dDir, { recursive: true });
+      await writeFile(
+        join(dDir, "spec.md"),
+        "---\ntype: note\n---\n\nSee [[asset.pdf]] and [[ghost]].\n",
+        "utf8",
+      );
+      await writeFile(join(dDir, "asset.pdf"), "%PDF not-real\n", "utf8");
+      const docAttach = await runSlash("/vortex doctor", {
+        registry,
+        context: makeContext(doctorAttachTmp),
+      });
+      const wl = docAttach?.checks?.find((c) => c.id === "wikilinks");
+      const fl = docAttach?.checks?.find((c) => c.id === "frontmatter-lint");
+      if (!wl || !wl.detail.includes("1 broken")) {
+        fail(`/vortex doctor (attachment links) wikilinks should report exactly 1 broken (ghost), got: ${wl?.detail}`);
+      } else if (!fl || !fl.detail.includes("1 warning")) {
+        fail(`/vortex doctor (attachment links) frontmatter-lint should report exactly 1 warning (ghost), got: ${fl?.detail}`);
+      } else {
+        log(`/vortex doctor (attachment links) OK — [[asset.pdf]] resolves via both checks; only [[ghost]] flagged`);
+      }
+    } finally {
+      await rm(doctorAttachTmp, { recursive: true, force: true });
     }
 
     // 14a) /vortex sync --dry-run — 4 planned steps, no commands executed.
