@@ -113,17 +113,23 @@ export function queryNpmLatest(repoRoot: string): string | null {
  * rather than a truncated/coerced comparison (the comparator is trust-critical:
  * unparseable must never read as an update).
  */
+// Whole-string semver match (the SOLE validator): optional leading `v`,
+// exactly three numeric core fields, an optional WELL-FORMED prerelease
+// (dot-separated non-empty `[0-9A-Za-z-]` identifiers), an optional well-formed
+// `+build` tag — and nothing else. Surrounding whitespace, a 4th field, junk
+// (`1e1`, `0x10`, `1.2.3junk`), or a malformed/empty prerelease (`1.0.0-`,
+// `1.0.0-@@`) all fail to match → null, so an unparseable value is never
+// compared as a version.
+const SEMVER_FULL =
+  /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
 function parseCore(v: string): { nums: [number, number, number]; pre: boolean } | null {
   if (typeof v !== "string") return null;
-  const s = v.trim().replace(/^v/, "").split("+")[0]!;
-  const dash = s.indexOf("-");
-  const core = dash === -1 ? s : s.slice(0, dash);
-  const pre = dash !== -1;
-  const parts = core.split(".");
-  if (parts.length !== 3) return null;
-  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
-  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
-  return { nums: [nums[0]!, nums[1]!, nums[2]!], pre };
+  const m = SEMVER_FULL.exec(v);
+  if (!m) return null;
+  const nums: [number, number, number] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (nums.some((n) => !Number.isSafeInteger(n))) return null; // reject absurdly long cores
+  return { nums, pre: m[4] !== undefined };
 }
 
 /**

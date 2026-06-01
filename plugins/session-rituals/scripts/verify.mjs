@@ -1254,13 +1254,17 @@ try {
       ["2.0.0", "1.9.9", 1], ["1.2.0", "1.1.9", 1], ["0.5.1", "0.4.0", 1],
       ["1.0.0", "1.0.0-rc.1", 1],   // release outranks prerelease of same core
       ["1.0.0-rc.1", "1.0.0", -1],
+      ["1.0.0-rc.2", "1.0.0-rc.1", 0], // both prerelease, same core → equal (§11 omitted)
       ["v1.2.3", "1.2.3", 0],       // leading v stripped
       ["1.2.3+build9", "1.2.3", 0], // build metadata ignored
-      ["1.0.0 ", "1.0.0", 0],       // trimmed
       ["bad", "1.0.0", null], ["1.0", "1.0.0", null], ["1.0.0", "x.y.z", null],
       ["1.0.0.0", "1.0.0", null],   // 4 fields → unparseable (not truncated)
       ["1e1.0.0", "1.0.0", null],   // Number-coercible junk → unparseable
       ["0x10.0.0", "1.0.0", null],
+      ["1.0.0 ", "1.0.0", null],    // surrounding whitespace → unparseable (strict)
+      ["1.0.0\n", "1.0.0", null],
+      ["1.0.0-", "1.0.0", null],    // empty prerelease tag → unparseable
+      ["1.0.0-@@", "1.0.0", null],  // invalid prerelease chars → unparseable
     ];
     let ok = true;
     for (const [a, b, want] of cases) {
@@ -1283,7 +1287,8 @@ try {
     else if (isStableUpdate("2.0.0-beta.1", "1.9.9") !== false) fail("isStableUpdate: a prerelease 'latest' must NOT surface even with a higher core (never nudge onto a beta)");
     else if (isStableUpdate("0.4.0", "0.4.0-rc.1") !== true) fail("isStableUpdate: prerelease→stable upgrade should surface");
     else if (isStableUpdate(null, "1.0.0") !== false || isStableUpdate("1.2.3junk", "1.0.0") !== false) fail("isStableUpdate: null/unparseable → false");
-    else log("isStableUpdate OK (stable-only surfacing: prerelease latest hidden; prerelease→stable shown)");
+    else if (isStableUpdate("1.0.0", "1.0.0-") !== false || isStableUpdate("1.0.0", "1.0.0-@@") !== false) fail("isStableUpdate: a malformed installed version must NOT surface an update (strict parser)");
+    else log("isStableUpdate OK (stable-only surfacing: prerelease latest hidden; prerelease→stable shown; malformed installed → not surfaced)");
   }
 
   // ── signal 2: readInstalledBaseVersion reads/validates the manifest baseVersion ──
