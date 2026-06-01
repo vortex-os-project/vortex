@@ -236,6 +236,19 @@ export function renderSessionStartReport(
       readonly conflicts: number;
       readonly toVersion?: string;
     };
+    /**
+     * Update lifecycle "signal 2" (network): a newer `@vortex-os/base` is
+     * published than the one installed. Shown only when `newer` is true; the
+     * agent then asks before running `command` (nothing installs automatically).
+     */
+    readonly updateCheck?: {
+      readonly package: string;
+      readonly installed: string | null;
+      readonly latest: string | null;
+      readonly newer: boolean;
+      readonly command: string | null;
+      readonly registry: string;
+    };
   },
 ): string {
   const lines: string[] = [BOOT_BANNER, ""];
@@ -299,6 +312,17 @@ export function renderSessionStartReport(
     const n = tu.pending + tu.conflicts;
     lines.push(
       `- 📦 ${n} framework template update(s) ready to apply${ver} — run \`npx vortex update\` (\`--dry-run\` to preview)${conflictNote}`,
+    );
+  }
+
+  // Signal 2 (network): a newer @vortex-os/base is published. Shown only when
+  // genuinely newer; the agent asks before installing (see AGENT.md). The host
+  // contacted is named for disclosure.
+  const uc = extras?.updateCheck;
+  if (uc && uc.newer && uc.latest) {
+    lines.push(
+      `- ⬆️ update available: ${uc.package} ${uc.installed ?? "?"} → ${uc.latest} (checked ${uc.registry}) — ` +
+        `ask the user, then to apply: ${uc.command}`,
     );
   }
 

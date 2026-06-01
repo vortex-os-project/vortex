@@ -20,7 +20,7 @@
     {
       "templateId": "config/vortex.json",
       "path": "config/vortex.json",
-      "sha256": "5fdcb3b16e7fbba6d6905240ed96d0592f2f7c3c71badef224805b5726a1b2bc"
+      "sha256": "71d629ce0038534dc3921a1c5e507897ec8754df50a76ad4e9da93327e84b4d6"
     },
     {
       "templateId": "routers/.cursorrules",
@@ -30,7 +30,7 @@
     {
       "templateId": "routers/AGENT.md",
       "path": "routers/AGENT.md",
-      "sha256": "0502c177bacfc914c722ae57951ff778715b065caec4156bf1f539aee39d484a"
+      "sha256": "08937b2930ac42d66b2b200a62fbaff693403dfd7a25d66b43ea9d28c7dc087c"
     },
     {
       "templateId": "routers/AGENTS.md",

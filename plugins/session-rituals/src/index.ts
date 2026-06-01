@@ -102,3 +102,13 @@ export type {
   UpdateFileActionKind,
   VortexUpdateResult,
 } from "./update.js";
+export {
+  buildInstallCommand,
+  checkBaseUpdate,
+  compareSemver,
+  isNewer,
+  isStableUpdate,
+  queryNpmLatest,
+  readInstalledBaseVersion,
+} from "./update-check.js";
+export type { UpdateCheckResult } from "./update-check.js";

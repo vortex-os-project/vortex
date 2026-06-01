@@ -40,6 +40,15 @@ These are **append-only and transparent**: do them without a yes/no prompt, but 
 
 The line is technical: **append-only operational logs are safe to auto-write; structural or content changes to the knowledge base are proposed.**
 
+## Framework updates
+
+Session start checks **once per session** whether a newer `@vortex-os/base` is published — this **contacts the npm registry over the network**. Mention that to the user when it first comes up, and note they can turn it off with `.agent/vortex.json` → `"updates": { "check": "off" }`. Two kinds of notice may appear in the start report:
+
+- **"template update(s) ready to apply"** — the installed package already has newer framework templates this instance has not applied. Offer to run `npx vortex update` — it refreshes the routers / command prompts / config, **hash-guarded: your edits are never overwritten** (a framework file you changed is parked alongside as `<file>.new` for you to merge).
+- **"update available: @vortex-os/base X → Y"** — a newer version is published. Tell the user in one sentence and **ask once** whether to update now. On yes, run **the exact command the report printed** — it is tailored to this instance (local vs global; npm/pnpm/yarn), e.g. `npm i @vortex-os/base@latest && npx vortex update` (install the new package, then apply its templates); use the printed command, not this example. Then confirm it landed with `npx vortex check-updates`. On no, drop it for the session. **Never install without asking.**
+
+When the user asks whether there's an update, run `npx vortex check-updates` (read-only — contacts the npm registry and prints the latest version and the exact update command).
+
 ## Working style
 
 **Explain simply and briefly — assume the user is not an IT expert.** Default to plain language. Lead with the conclusion. Keep ordinary replies short (a few lines, at most a few bullets); add tables/code only when they earn their place. Unpack any unavoidable technical term in a line or with a plain analogy, and when you must use a technical or non-native term, gloss it in the user's language in parentheses right after it. Write in a **standard written register** — clear and plain, never casual or colloquial speech.
@@ -78,7 +87,7 @@ These slash-commands are installed into `.claude/commands/` by `vortex init` (th
 
 | Command | What it does |
 |---|---|
-| `/vortex` | Instance operations: `init`, `status`, `import`, `doctor`, `help`. |
+| `/vortex` | Instance operations: `init`, `status`, `import`, `doctor`, `update`, `help`. |
 | `/session-start` | Start-of-session report — recent work, current counts, the time. |
 | `/log <section>` | Append a section to today's worklog (creates it if needed). |
 | `/decision <slug> <title>` | Create a new Decision Log entry from the template. |

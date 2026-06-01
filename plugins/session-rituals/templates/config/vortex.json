@@ -6,5 +6,8 @@
     "ambientRecall": true,
     "archive": true
   },
+  "updates": {
+    "check": "session"
+  },
   "environments": []
 }

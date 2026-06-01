@@ -432,6 +432,7 @@ async function seedInstanceConfig(repoRoot: string, templatesDir: string | null)
               archive: true,
               vectorize: true,
             },
+            updates: { check: "session" },
             environments: [],
           },
           null,

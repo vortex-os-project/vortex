@@ -45,6 +45,11 @@ import {
   runTemplatesUpdate,
   templateDestRelPath,
   writeOwnershipManifest,
+  buildInstallCommand,
+  compareSemver,
+  isNewer,
+  isStableUpdate,
+  readInstalledBaseVersion,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -1239,6 +1244,119 @@ try {
       else log("/vortex doctor --repair-manifest dispatch OK (ownership check present; repair routes and reports)");
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── signal 2: compareSemver / isNewer (the trust-critical comparator) ──
+  {
+    const cases = [
+      ["1.0.1", "1.0.0", 1], ["1.0.0", "1.0.1", -1], ["1.0.0", "1.0.0", 0],
+      ["2.0.0", "1.9.9", 1], ["1.2.0", "1.1.9", 1], ["0.5.1", "0.4.0", 1],
+      ["1.0.0", "1.0.0-rc.1", 1],   // release outranks prerelease of same core
+      ["1.0.0-rc.1", "1.0.0", -1],
+      ["v1.2.3", "1.2.3", 0],       // leading v stripped
+      ["1.2.3+build9", "1.2.3", 0], // build metadata ignored
+      ["1.0.0 ", "1.0.0", 0],       // trimmed
+      ["bad", "1.0.0", null], ["1.0", "1.0.0", null], ["1.0.0", "x.y.z", null],
+      ["1.0.0.0", "1.0.0", null],   // 4 fields → unparseable (not truncated)
+      ["1e1.0.0", "1.0.0", null],   // Number-coercible junk → unparseable
+      ["0x10.0.0", "1.0.0", null],
+    ];
+    let ok = true;
+    for (const [a, b, want] of cases) {
+      const got = compareSemver(a, b);
+      if (got !== want) { fail(`compareSemver(${a},${b}) expected ${want}, got ${got}`); ok = false; }
+    }
+    if (!ok) { /* reported */ }
+    else if (isNewer("1.0.1", "1.0.0") !== true) fail("isNewer: 1.0.1 should be newer than 1.0.0");
+    else if (isNewer("1.0.0", "1.0.0") !== false) fail("isNewer: equal must be false");
+    else if (isNewer("1.0.0", "1.0.1") !== false) fail("isNewer: older must be false");
+    else if (isNewer(null, "1.0.0") !== false || isNewer("1.0.1", null) !== false) fail("isNewer: null must be false (never a false update)");
+    else log("compareSemver/isNewer OK (numeric core, release>prerelease, v/+build/trim, 4-field/junk/null → not newer)");
+  }
+
+  // ── signal 2: isStableUpdate — only surface a STABLE newer release ──
+  {
+    if (isStableUpdate("0.5.0", "0.4.0") !== true) fail("isStableUpdate: stable newer → true");
+    else if (isStableUpdate("0.4.0", "0.4.0") !== false) fail("isStableUpdate: equal → false");
+    else if (isStableUpdate("0.4.0", "0.5.0") !== false) fail("isStableUpdate: older → false");
+    else if (isStableUpdate("2.0.0-beta.1", "1.9.9") !== false) fail("isStableUpdate: a prerelease 'latest' must NOT surface even with a higher core (never nudge onto a beta)");
+    else if (isStableUpdate("0.4.0", "0.4.0-rc.1") !== true) fail("isStableUpdate: prerelease→stable upgrade should surface");
+    else if (isStableUpdate(null, "1.0.0") !== false || isStableUpdate("1.2.3junk", "1.0.0") !== false) fail("isStableUpdate: null/unparseable → false");
+    else log("isStableUpdate OK (stable-only surfacing: prerelease latest hidden; prerelease→stable shown)");
+  }
+
+  // ── signal 2: readInstalledBaseVersion reads/validates the manifest baseVersion ──
+  {
+    const td = await mkdtemp(join(tmpdir(), "vortex-tdir-"));
+    try {
+      if (readInstalledBaseVersion(td) !== null) fail("readInstalledBaseVersion: no manifest → null");
+      await writeFile(join(td, "manifest.json"), JSON.stringify({ baseVersion: "0.4.0" }), "utf8");
+      if (readInstalledBaseVersion(td) !== "0.4.0") fail("readInstalledBaseVersion: should read baseVersion from manifest");
+      await writeFile(join(td, "manifest.json"), JSON.stringify({ baseVersion: "1.0.0.0" }), "utf8");
+      if (readInstalledBaseVersion(td) !== null) fail("readInstalledBaseVersion: invalid baseVersion → null");
+      await writeFile(join(td, "manifest.json"), "{ not json", "utf8");
+      if (readInstalledBaseVersion(td) !== null) fail("readInstalledBaseVersion: corrupt manifest → null (no throw)");
+      else log("readInstalledBaseVersion OK (reads valid baseVersion; null on missing/invalid/corrupt — feature goes silent, never crashes)");
+    } finally {
+      await rm(td, { recursive: true, force: true });
+    }
+  }
+
+  // ── signal 2: buildInstallCommand (PM by lockfile; local vs global) ──
+  {
+    const mk = async (files) => {
+      const d = await mkdtemp(join(tmpdir(), "vortex-cmd-"));
+      for (const f of files) { const p = join(d, f); await mkdir(join(p, ".."), { recursive: true }); await writeFile(p, "x", "utf8"); }
+      return d;
+    };
+    const npmLocal = await mk(["package-lock.json", "node_modules/@vortex-os/base/package.json"]);
+    const pnpmLocal = await mk(["pnpm-lock.yaml", "node_modules/@vortex-os/base/package.json"]);
+    const yarnLocal = await mk(["yarn.lock", "node_modules/@vortex-os/base/package.json"]);
+    const npmGlobal = await mk(["package-lock.json"]); // no local base → global form
+    // Global install but the folder happens to have a pnpm/yarn lockfile: must
+    // NOT emit `pnpm add`/`yarn add` (that would add base INTO this folder) —
+    // local-first means a non-local install gets the npm global form.
+    const pnpmGlobal = await mk(["pnpm-lock.yaml"]);
+    const yarnGlobal = await mk(["yarn.lock"]);
+    try {
+      const checks = [
+        [npmLocal, "npm i @vortex-os/base@latest && npx vortex update"],
+        [pnpmLocal, "pnpm add @vortex-os/base@latest && npx vortex update"],
+        [yarnLocal, "yarn add @vortex-os/base@latest && npx vortex update"],
+        [npmGlobal, "npm i -g @vortex-os/base@latest && npx vortex update"],
+        [pnpmGlobal, "npm i -g @vortex-os/base@latest && npx vortex update"],
+        [yarnGlobal, "npm i -g @vortex-os/base@latest && npx vortex update"],
+      ];
+      let ok = true;
+      for (const [d, want] of checks) { const got = buildInstallCommand(d); if (got !== want) { fail(`buildInstallCommand expected "${want}", got "${got}"`); ok = false; } }
+      if (ok) log("buildInstallCommand OK (local: PM by lockfile; global: npm -g regardless of lockfile; chained with vortex update)");
+    } finally {
+      for (const d of [npmLocal, pnpmLocal, yarnLocal, npmGlobal, pnpmGlobal, yarnGlobal]) await rm(d, { recursive: true, force: true });
+    }
+  }
+
+  // ── signal 2: the session-start notice shows only when genuinely newer ──
+  {
+    const baseRep = {
+      time: "t", repoRoot: "/r", dataDir: "/r/data", counts: {}, missing: [],
+      recentWorklog: null, recentWorklogDates: [], environment: null,
+      alwaysOnRules: [], alwaysOnOverflow: 0, memoryIndexStale: false,
+    };
+    const newerMd = renderSessionStartReport(baseRep, {
+      updateCheck: { package: "@vortex-os/base", installed: "0.4.0", latest: "0.5.0", newer: true, command: "npm i @vortex-os/base@latest && npx vortex update", registry: "the npm registry (per your npm config)" },
+    });
+    const sameMd = renderSessionStartReport(baseRep, {
+      updateCheck: { package: "@vortex-os/base", installed: "0.4.0", latest: "0.4.0", newer: false, command: null, registry: "the npm registry (per your npm config)" },
+    });
+    if (!/update available/i.test(newerMd) || !newerMd.includes("0.4.0 → 0.5.0") || !newerMd.includes("npx vortex update")) {
+      fail("signal-2 render: 'update available' notice missing when newer");
+    } else if (!newerMd.includes("npm registry")) {
+      fail("signal-2 render: notice must disclose the contacted registry");
+    } else if (/update available/i.test(sameMd)) {
+      fail("signal-2 render: notice must be hidden when not newer");
+    } else {
+      log("signal-2 render OK (version delta + command + registry when newer; silent when current)");
     }
   }
 }

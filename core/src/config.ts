@@ -58,13 +58,29 @@ export interface EnvironmentRule {
   readonly envVar?: string | { readonly name: string; readonly equals?: string };
 }
 
+/**
+ * Update-awareness behavior. `check` controls the once-per-session check for a
+ * newer published `@vortex-os/base`:
+ *  - `"session"` (default): check the npm registry once at session start and,
+ *    when a newer version exists, surface it (the agent then asks before any
+ *    install — nothing is installed automatically). Offline → silent skip.
+ *  - `"off"`: no automatic check, no network contact for updates.
+ * On either setting the local "templates not yet applied" notice (no network)
+ * and the on-demand `vortex check-updates` still work.
+ */
+export interface UpdatesConfig {
+  readonly check: "session" | "off";
+}
+
 export interface VortexConfig {
   readonly autoRecord: AutoRecordConfig;
+  readonly updates: UpdatesConfig;
   readonly environments: readonly EnvironmentRule[];
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
   autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true },
+  updates: { check: "session" },
   environments: [],
 };
 
@@ -119,8 +135,27 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
           .map(parseEnvironmentRule)
           .filter((rule): rule is EnvironmentRule => rule !== null)
       : [];
+    // Resolve `updates.check`, normalizing and FAILING CLOSED toward no network:
+    //  - missing / a malformed `updates` shape → the default ("session", on);
+    //  - an explicit "session" (any case/whitespace) stays on;
+    //  - ANY other explicit value (incl. "off", "OFF", " off ", a typo, or a
+    //    non-string) DISABLES the check — the only reason to set a non-default
+    //    value is to turn it off, so a mistyped opt-out must not silently keep
+    //    phoning home.
+    const rawUpdates =
+      raw.updates && typeof raw.updates === "object" && !Array.isArray(raw.updates)
+        ? (raw.updates as unknown as Record<string, unknown>)
+        : {};
+    const rawCheck = rawUpdates.check;
+    const check: UpdatesConfig["check"] =
+      rawCheck === undefined
+        ? "session"
+        : typeof rawCheck === "string" && rawCheck.trim().toLowerCase() === "session"
+          ? "session"
+          : "off";
     return {
       autoRecord: { ...DEFAULT_CONFIG.autoRecord, ...(raw.autoRecord ?? {}) },
+      updates: { check },
       environments,
     };
   } catch {

@@ -36,6 +36,7 @@ import {
 import { createRitualRegistry } from "./registry.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
 import { runTemplatesUpdate } from "./update.js";
+import { checkBaseUpdate } from "./update-check.js";
 import {
   collectSessionStartReport,
   renderSessionStartReport,
@@ -172,6 +173,18 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return 0;
     }
 
+    // `vortex check-updates` — on-demand network check for a newer
+    // @vortex-os/base (the agent's re-check after "not now", and the post-
+    // install confirmation). Read-only, no registry/embedder needed; forces the
+    // check on regardless of `updates.check` since the user invoked it. Result
+    // JSON to stdout; the apply path stays the consent-gated agent + `vortex
+    // update`. Offline/failure → latest:null / newer:false (never throws).
+    if (argv[0] === "check-updates") {
+      const result = checkBaseUpdate(makeContext(repoRoot));
+      out(JSON.stringify(result, null, 2) + "\n");
+      return 0;
+    }
+
     // Curate value-loop subcommands — deterministic, no LLM, no registry.
     // The agent makes the judgment; these do the safe filesystem work. Result
     // JSON to stdout. curate-candidates lists existing docs to choose among;
@@ -208,7 +221,8 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       err(
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
           `  session-start  —  emit the start-of-session boot report (git pull + data counts + catch-up)\n` +
-          `  session-end    —  worklog safety net (create today's worklog if work happened and none exists)\n\n` +
+          `  session-end    —  worklog safety net (create today's worklog if work happened and none exists)\n` +
+          `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n\n` +
           `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
@@ -345,6 +359,20 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     // best-effort — a check failure must never block the session report
   }
 
+  // Update lifecycle — signal 2 (network): once per session (this hook fires
+  // once per session), check the npm registry for a newer @vortex-os/base. On
+  // by default; `updates.check: "off"` disables it with zero network contact.
+  // Offline/failure → silent (checkBaseUpdate never throws and returns
+  // newer:false, which the renderer skips).
+  let updateCheck: ReturnType<typeof checkBaseUpdate> | null = null;
+  if (config.updates.check !== "off") {
+    try {
+      updateCheck = checkBaseUpdate(ctx);
+    } catch {
+      // never block the session report on an update check
+    }
+  }
+
   out(
     renderSessionStartReport(report, {
       git,
@@ -352,6 +380,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       catchUp: catchUp ?? undefined,
       vectorized: vectorized ?? undefined,
       templateUpdate: templateUpdate ?? undefined,
+      updateCheck: updateCheck ?? undefined,
     }),
   );
 }
