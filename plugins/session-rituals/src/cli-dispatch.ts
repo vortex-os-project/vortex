@@ -54,7 +54,7 @@ import {
  * `npx vortex init` / `status` / `doctor` working without the user typing the
  * `vortex vortex` double word.
  */
-const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "sync"] as const;
+const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync"] as const;
 
 export interface CliIo {
   /** Write a chunk to stdout. Default: `process.stdout.write`. */
@@ -211,7 +211,8 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
           `  import —  bring an existing notes folder into data/\n` +
-          `  doctor —  health diagnosis\n\n` +
+          `  doctor —  health diagnosis\n` +
+          `  update —  refresh framework templates from the installed package (hash-guarded; --dry-run to preview)\n\n` +
           `Usage: vortex <command> [args...]\n`,
       );
       return 0;

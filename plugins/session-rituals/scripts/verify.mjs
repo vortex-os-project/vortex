@@ -9,8 +9,9 @@
 // Or directly:
 //   node plugins/session-rituals/scripts/verify.mjs
 
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
@@ -37,6 +38,11 @@ import {
   runCuratePreview,
   runCurateAccept,
   runCurateDecline,
+  buildOwnershipManifest,
+  ownershipManifestPath,
+  runTemplatesUpdate,
+  templateDestRelPath,
+  writeOwnershipManifest,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -716,6 +722,394 @@ try {
   }
 }
 
+// ─── update lifecycle (ownership manifest + `vortex update --templates-only`) ──
+{
+  const sha = (s) => createHash("sha256").update(s).digest("hex");
+
+  // Write a synthetic shipped templates dir (routers/, commands/, config/ +
+  // a manifest.json template index) so we control the "newer package" side.
+  async function writeTemplates(dir, version, files) {
+    for (const [rel, body] of Object.entries(files)) {
+      const abs = join(dir, rel);
+      await mkdir(join(abs, ".."), { recursive: true });
+      await writeFile(abs, body, "utf8");
+    }
+    const index = {
+      schema: "vortex-template-index/1",
+      baseVersion: version,
+      files: Object.keys(files)
+        .sort()
+        .map((p) => ({ templateId: p, path: p, sha256: sha(files[p]) })),
+    };
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(index, null, 2) + "\n", "utf8");
+  }
+
+  // Lay down the instance copies the way `init` would, from a templates set.
+  async function installInto(repoRoot, tdir, files) {
+    for (const rel of Object.keys(files)) {
+      const dest = templateDestRelPath(rel);
+      if (!dest) continue;
+      const abs = join(repoRoot, dest);
+      await mkdir(join(abs, ".."), { recursive: true });
+      await copyFile(join(tdir, rel), abs);
+    }
+  }
+
+  const V1 = {
+    "routers/AGENT.md": "AGENT v1\n",
+    "routers/CLAUDE.md": "CLAUDE v1\n",
+    "commands/recall.md": "recall v1\n",
+    "config/vortex.json": "{}\n",
+  };
+  const V2 = {
+    "routers/AGENT.md": "AGENT v2 CHANGED\n", // changed
+    "routers/CLAUDE.md": "CLAUDE v1\n", // unchanged
+    "commands/recall.md": "recall v1\n", // unchanged
+    "config/vortex.json": "{}\n", // unchanged
+    "commands/new.md": "brand new command\n", // added in v2
+  };
+
+  // ── path mapping is the single source of truth shared by init + update ──
+  {
+    const cases = [
+      ["routers/AGENT.md", "AGENT.md"],
+      ["routers/.cursorrules", ".cursorrules"],
+      ["commands/recall.md", join(".claude", "commands", "recall.md")],
+      ["config/vortex.json", join(".agent", "vortex.json")],
+      ["manifest.json", null],
+      ["unknown/x.md", null],
+    ];
+    let ok = true;
+    for (const [inp, want] of cases) {
+      const got = templateDestRelPath(inp);
+      if (got !== want) { fail(`templateDestRelPath(${inp}) — expected ${want}, got ${got}`); ok = false; }
+    }
+    if (ok) log("templateDestRelPath mapping OK (routers→root, commands→.claude/commands, config→.agent, index→null)");
+  }
+
+  // ── manifest write + pristine no-op + dry-run + replace + idempotence ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2");
+      const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", V2);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+
+      // init-side: write the ownership manifest from the v1 templates.
+      const wrote = await writeOwnershipManifest(ctx, t1);
+      const mp = ownershipManifestPath(ctx);
+      if (!wrote || !existsSync(mp)) {
+        fail("writeOwnershipManifest did not create data/.vortex/ownership.json");
+      } else {
+        const m = JSON.parse(await readFile(mp, "utf8"));
+        const agent = m.files.find((f) => f.templateId === "routers/AGENT.md");
+        const recall = m.files.find((f) => f.templateId === "commands/recall.md");
+        if (m.baseVersion !== "1.0.0") fail(`manifest baseVersion — expected 1.0.0, got ${m.baseVersion}`);
+        else if (!agent || agent.path !== "AGENT.md") fail(`manifest AGENT.md path mapping wrong: ${JSON.stringify(agent)}`);
+        else if (agent.installedSha256 !== agent.sourceSha256 || agent.installedSha256 !== sha(V1["routers/AGENT.md"]))
+          fail(`manifest AGENT.md should be pristine (installed==source==hash(v1)): ${JSON.stringify(agent)}`);
+        else if (!recall || recall.path !== join(".claude", "commands", "recall.md").split("\\").join("/"))
+          fail(`manifest recall path mapping wrong: ${JSON.stringify(recall)}`);
+        else log("ownership manifest OK (pristine install: installed==source, paths mapped to instance destinations)");
+      }
+
+      // update against the SAME (v1) templates → nothing to do.
+      const noop = await runTemplatesUpdate(ctx, t1, {});
+      if (noop.status !== "ok" || noop.summary.replaced !== 0 || noop.summary.conflicts !== 0)
+        fail(`update no-op — expected status ok / 0 replaced, got ${noop.status} / ${JSON.stringify(noop.summary)}`);
+      else log("update no-op OK (status=ok, nothing replaced when templates match)");
+
+      // dry-run against v2 → reports a plan but writes nothing.
+      const dry = await runTemplatesUpdate(ctx, t2, { dryRun: true });
+      const agentStillV1 = (await readFile(join(inst, "AGENT.md"), "utf8")) === V1["routers/AGENT.md"];
+      const mStillV1 = JSON.parse(await readFile(mp, "utf8")).baseVersion === "1.0.0";
+      if (dry.status !== "dry-run") fail(`dry-run status — expected dry-run, got ${dry.status}`);
+      else if (!agentStillV1) fail("dry-run modified AGENT.md — must write nothing");
+      else if (existsSync(join(inst, "AGENT.md.new"))) fail("dry-run wrote AGENT.md.new — must write nothing");
+      else if (!mStillV1) fail("dry-run rewrote the manifest — must write nothing");
+      else if (dry.summary.replaced !== 1 || dry.summary.installed !== 1)
+        fail(`dry-run plan — expected 1 replace + 1 install, got ${JSON.stringify(dry.summary)}`);
+      else log("update --dry-run OK (plans 1 replace + 1 install, writes nothing)");
+
+      // real update to v2 → AGENT replaced (backed up), new.md installed.
+      const up = await runTemplatesUpdate(ctx, t2, {});
+      const agentNow = await readFile(join(inst, "AGENT.md"), "utf8");
+      const newCmd = join(inst, ".claude", "commands", "new.md");
+      const backupAction = up.actions.find((a) => a.action === "replace" && a.path === "AGENT.md");
+      if (up.status !== "updated") fail(`update status — expected updated, got ${up.status}`);
+      else if (agentNow !== V2["routers/AGENT.md"]) fail("update did not replace AGENT.md with v2 content");
+      else if (!existsSync(newCmd) || (await readFile(newCmd, "utf8")) !== V2["commands/new.md"])
+        fail("update did not install the new command new.md");
+      else if (!backupAction || !backupAction.backupPath || !existsSync(join(inst, backupAction.backupPath)))
+        fail(`update did not back up the replaced AGENT.md (backupPath: ${backupAction?.backupPath})`);
+      else if ((await readFile(join(inst, backupAction.backupPath), "utf8")) !== V1["routers/AGENT.md"])
+        fail("backup of AGENT.md does not hold the prior (v1) content");
+      else {
+        const m2 = JSON.parse(await readFile(mp, "utf8"));
+        const agent2 = m2.files.find((f) => f.templateId === "routers/AGENT.md");
+        if (m2.baseVersion !== "2.0.0") fail(`post-update manifest baseVersion — expected 2.0.0, got ${m2.baseVersion}`);
+        else if (agent2.installedSha256 !== sha(V2["routers/AGENT.md"]))
+          fail("post-update manifest AGENT.md installedSha256 not updated to v2");
+        else log("update replace OK (AGENT→v2, backup holds v1, new.md installed, manifest→2.0.0)");
+      }
+
+      // idempotent: a second update to v2 is a clean no-op.
+      const again = await runTemplatesUpdate(ctx, t2, {});
+      if (again.status !== "ok" || again.summary.replaced !== 0)
+        fail(`update idempotence — expected ok / 0 replaced on re-run, got ${again.status} / ${JSON.stringify(again.summary)}`);
+      else log("update idempotence OK (second run to same version is a no-op)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── never clobber a user-edited framework file: conflict → <file>.new ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-conflict-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", V2);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      // user edits AGENT.md after install
+      const userEdit = "AGENT v1 + my personal note\n";
+      await writeFile(join(inst, "AGENT.md"), userEdit, "utf8");
+
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      const agentNow = await readFile(join(inst, "AGENT.md"), "utf8");
+      const dotNew = join(inst, "AGENT.md.new");
+      if (res.status !== "conflicts") fail(`conflict status — expected conflicts, got ${res.status}`);
+      else if (agentNow !== userEdit) fail("CLOBBERED a user-edited file — AGENT.md must be left untouched");
+      else if (!existsSync(dotNew) || (await readFile(dotNew, "utf8")) !== V2["routers/AGENT.md"])
+        fail("conflict did not write AGENT.md.new with the new template content");
+      else if (res.summary.conflicts !== 1)
+        fail(`conflict summary — expected 1 conflict, got ${JSON.stringify(res.summary)}`);
+      else log("update conflict OK (user-edited AGENT.md untouched; new template parked at AGENT.md.new)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── no manifest → clear "run init" guidance, never a crash ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-nomanifest-"));
+    try {
+      const t1 = join(root, "t1");
+      await writeTemplates(t1, "1.0.0", V1);
+      const res = await runTemplatesUpdate(makeContext(join(root, "empty")), t1, {});
+      if (res.status !== "no-manifest") fail(`no-manifest status — expected no-manifest, got ${res.status}`);
+      else log("update no-manifest OK (guides to run init, no crash)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── buildOwnershipManifest marks a divergent pre-existing file unmanaged ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-foreign-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      // The user already had their OWN AGENT.md before VortEX — init skips it.
+      await mkdir(inst, { recursive: true });
+      await writeFile(join(inst, "AGENT.md"), "totally my own router\n", "utf8");
+      await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] }); // only CLAUDE seeded
+      const m = await buildOwnershipManifest(makeContext(inst), t1);
+      const agent = m.files.find((f) => f.templateId === "routers/AGENT.md");
+      const claude = m.files.find((f) => f.templateId === "routers/CLAUDE.md");
+      if (!agent || agent.installedSha256 !== null)
+        fail(`foreign AGENT.md should be unmanaged (installedSha256=null), got ${JSON.stringify(agent)}`);
+      else if (!claude || claude.installedSha256 !== claude.sourceSha256)
+        fail(`pristine CLAUDE.md should be managed, got ${JSON.stringify(claude)}`);
+      else log("buildOwnershipManifest OK (divergent pre-existing file → unmanaged; pristine copy → managed)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── partial-apply failure keeps manifest consistent with disk (no phantom
+  //    conflict next run). Codex HIGH #1. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-partial-"));
+    try {
+      // No commands in v1, so `.claude` does NOT pre-exist; v2 adds one.
+      const P1 = { "routers/AGENT.md": "AGENT v1\n", "routers/CLAUDE.md": "CLAUDE v1\n", "config/vortex.json": "{}\n" };
+      const P2 = { "routers/AGENT.md": "AGENT v2 CHANGED\n", "routers/CLAUDE.md": "CLAUDE v1\n", "config/vortex.json": "{}\n", "commands/new.md": "brand new\n" };
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", P1);
+      await writeTemplates(t2, "2.0.0", P2); // P2 changes AGENT.md and adds commands/new.md
+      await installInto(inst, t1, P1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      // Sabotage: a FILE at .claude makes mkdir(.claude/commands) throw, so the
+      // install of commands/new.md fails — while AGENT.md replace still applies.
+      await writeFile(join(inst, ".claude"), "not a dir\n", "utf8");
+
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      const agentNow = await readFile(join(inst, "AGENT.md"), "utf8");
+      const mp = ownershipManifestPath(ctx);
+      const m = JSON.parse(await readFile(mp, "utf8"));
+      const agentEntry = m.files.find((f) => f.templateId === "routers/AGENT.md");
+      const newEntry = m.files.find((f) => f.templateId === "commands/new.md");
+      if (res.summary.errors < 1) fail(`partial-apply expected ≥1 error (new.md install), got ${JSON.stringify(res.summary)}`);
+      else if (agentNow !== P2["routers/AGENT.md"]) fail("partial-apply: AGENT.md replace should still have applied");
+      else if (!agentEntry || agentEntry.installedSha256 !== sha(P2["routers/AGENT.md"]))
+        fail("partial-apply: manifest must record AGENT.md as v2 (truthful to disk)");
+      else if (newEntry) fail("partial-apply: failed install of new.md must NOT be recorded as installed");
+      else if (m.baseVersion !== "1.0.0") fail(`partial-apply: baseVersion should stay 1.0.0 mid-migration, got ${m.baseVersion}`);
+      else {
+        // Re-run: AGENT.md (already v2 on disk, recorded v2) must be a clean
+        // no-op, NOT a phantom conflict.
+        const again = await runTemplatesUpdate(ctx, t2, {});
+        const agentAction = again.actions.find((a) => a.path === "AGENT.md");
+        if (!agentAction || agentAction.action !== "unchanged")
+          fail(`partial-apply re-run: AGENT.md should be unchanged, got ${JSON.stringify(agentAction)}`);
+        else log("update partial-apply OK (manifest matches disk; re-run sees AGENT unchanged, no phantom conflict)");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── a user-edited <file>.new is preserved (backed up) on a later conflict.
+  //    Codex HIGH #2. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-dotnew-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const t3 = join(root, "t3");
+      const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", { ...V1, "routers/AGENT.md": "AGENT v2\n" });
+      await writeTemplates(t3, "3.0.0", { ...V1, "routers/AGENT.md": "AGENT v3\n" });
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      await writeFile(join(inst, "AGENT.md"), "AGENT v1 + my edits\n", "utf8"); // user edit → conflict
+      await runTemplatesUpdate(ctx, t2, {}); // writes AGENT.md.new (v2)
+      // user starts merging the .new
+      const myMerge = "AGENT v2 + my in-progress merge\n";
+      await writeFile(join(inst, "AGENT.md.new"), myMerge, "utf8");
+
+      const res = await runTemplatesUpdate(ctx, t3, {}); // conflict again → v3
+      const dotNew = await readFile(join(inst, "AGENT.md.new"), "utf8");
+      const conflictAction = res.actions.find((a) => a.path === "AGENT.md" && a.action === "conflict");
+      const backupRel = conflictAction?.backupPath;
+      if (dotNew !== "AGENT v3\n") fail(`dotnew preserve: AGENT.md.new should now hold v3, got ${JSON.stringify(dotNew)}`);
+      else if (!backupRel || !existsSync(join(inst, backupRel)))
+        fail(`dotnew preserve: the user-edited .new should have been backed up (backupPath: ${backupRel})`);
+      else if ((await readFile(join(inst, backupRel), "utf8")) !== myMerge)
+        fail("dotnew preserve: backup must hold the user's in-progress merge");
+      else log("update .new preserve OK (user-edited AGENT.md.new backed up before being refreshed to v3)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── a FAILED conflict (.new write throws) must not advance sourceSha256, so
+  //    the conflict is retried next run rather than silently dropped.
+  //    Codex round-2 HIGH. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-conflict-retry-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", { ...V1, "routers/AGENT.md": "AGENT v2\n" });
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      const userEdit = "AGENT v1 + mine\n";
+      await writeFile(join(inst, "AGENT.md"), userEdit, "utf8"); // → conflict on update
+      // Sabotage: AGENT.md.new is a DIRECTORY, so writing the .new throws.
+      await mkdir(join(inst, "AGENT.md.new"), { recursive: true });
+
+      const failed = await runTemplatesUpdate(ctx, t2, {});
+      const mp = ownershipManifestPath(ctx);
+      const agentAfterFail = JSON.parse(await readFile(mp, "utf8")).files.find((f) => f.templateId === "routers/AGENT.md");
+      if (failed.summary.errors < 1) fail(`conflict-retry: expected an apply error when .new can't be written, got ${JSON.stringify(failed.summary)}`);
+      else if (agentAfterFail.sourceSha256 !== sha(V1["routers/AGENT.md"]))
+        fail(`conflict-retry: a FAILED conflict must NOT advance sourceSha256 (else the retry is lost), got ${JSON.stringify(agentAfterFail)}`);
+      else if ((await readFile(join(inst, "AGENT.md"), "utf8")) !== userEdit)
+        fail("conflict-retry: the user's AGENT.md must remain untouched");
+      else {
+        // Clear the blocker; the conflict should now be retried and succeed.
+        await rm(join(inst, "AGENT.md.new"), { recursive: true, force: true });
+        const retry = await runTemplatesUpdate(ctx, t2, {});
+        const dotNew = existsSync(join(inst, "AGENT.md.new")) ? await readFile(join(inst, "AGENT.md.new"), "utf8") : null;
+        if (retry.status !== "conflicts") fail(`conflict-retry: re-run should re-detect the conflict, got ${retry.status}`);
+        else if (dotNew !== "AGENT v2\n") fail(`conflict-retry: re-run should finally park v2 at AGENT.md.new, got ${JSON.stringify(dotNew)}`);
+        else log("update conflict-retry OK (failed .new write keeps sourceSha256; retried and parked v2 once unblocked)");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── a template removed upstream → file kept, dropped from the manifest. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-orphan-"));
+    try {
+      const withExtra = { ...V1, "commands/extra.md": "extra command\n" };
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", withExtra);
+      await writeTemplates(t2, "2.0.0", V1); // extra.md removed upstream
+      await installInto(inst, t1, withExtra);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      const extraPath = join(inst, ".claude", "commands", "extra.md");
+      const orphanAction = res.actions.find((a) => a.action === "removed-upstream");
+      const m = JSON.parse(await readFile(ownershipManifestPath(ctx), "utf8"));
+      const stillTracked = m.files.some((f) => f.templateId === "commands/extra.md");
+      if (!orphanAction) fail("orphan: removed-upstream action expected for commands/extra.md");
+      else if (!existsSync(extraPath)) fail("orphan: the file must be KEPT on disk, not deleted");
+      else if (stillTracked) fail("orphan: the manifest must drop the removed template");
+      else log("update orphan OK (removed-upstream: file kept on disk, dropped from manifest)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── a foreign (unmanaged) slot is never clobbered even when the template
+  //    changes upstream. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-unmanaged-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", V2); // AGENT.md changes upstream
+      // The user owns AGENT.md (divergent from the stock template) from the start.
+      await mkdir(inst, { recursive: true });
+      const owned = "my own AGENT, never VortEX's\n";
+      await writeFile(join(inst, "AGENT.md"), owned, "utf8");
+      await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] });
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1); // AGENT.md → installedSha256: null (foreign)
+
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      const agentAction = res.actions.find((a) => a.path === "AGENT.md");
+      if (!agentAction || agentAction.action !== "unmanaged")
+        fail(`unmanaged: foreign AGENT.md should stay unmanaged across a template change, got ${JSON.stringify(agentAction)}`);
+      else if ((await readFile(join(inst, "AGENT.md"), "utf8")) !== owned)
+        fail("unmanaged: CLOBBERED a foreign file — must be left untouched");
+      else if (existsSync(join(inst, "AGENT.md.new")))
+        fail("unmanaged: should not even write a .new for an unmanaged slot");
+      else log("update unmanaged OK (foreign AGENT.md untouched even when its template changed upstream)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}
+
 // ─── agenda ("what should I do today?" — adapts to every data state) ──
 {
   // extractNextUp: lift a hand-off section by cue heading; stop at next heading
@@ -879,18 +1273,19 @@ async function verifyVortex(log, fail) {
     const registry = createRitualRegistry();
     const context = makeContext(vortexTmp);
 
-    // 1) /vortex help — 6 subcommands + 4 sibling commands.
+    // 1) /vortex help — 7 subcommands + 4 sibling commands.
     const help = await runSlash("/vortex help", { registry, context });
     if (!help || help.subcommand !== "help") {
       fail(`/vortex help returned ${JSON.stringify(help)?.slice(0, 60)}`);
-    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 6) {
-      fail(`/vortex help expected 6 subcommands, got ${help.subcommands?.length}`);
+    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 7) {
+      fail(`/vortex help expected 7 subcommands, got ${help.subcommands?.length}`);
     } else if (!Array.isArray(help.siblingCommands) || help.siblingCommands.length !== 4) {
       fail(`/vortex help expected 4 siblingCommands (session-start/log/decision/reindex), got ${help.siblingCommands?.length}`);
     } else {
       const statusEntry = help.subcommands.find((s) => s.name === "status");
       const importEntry = help.subcommands.find((s) => s.name === "import");
       const doctorEntry = help.subcommands.find((s) => s.name === "doctor");
+      const updateEntry = help.subcommands.find((s) => s.name === "update");
       const syncEntry = help.subcommands.find((s) => s.name === "sync");
       const expectedSiblings = ["session-start", "log", "decision", "reindex"];
       const siblingNames = help.siblingCommands.map((s) => s.name).sort();
@@ -905,13 +1300,28 @@ async function verifyVortex(log, fail) {
         fail(`/vortex help: doctor entry expected state=active, got ${JSON.stringify(doctorEntry)}`);
       } else if (!syncEntry || syncEntry.state !== "active") {
         fail(`/vortex help: sync entry expected state=active, got ${JSON.stringify(syncEntry)}`);
+      } else if (!updateEntry || updateEntry.state !== "active") {
+        fail(`/vortex help: update entry expected state=active, got ${JSON.stringify(updateEntry)}`);
       } else if (!siblingsMatch) {
         fail(`/vortex help siblingCommands mismatch — expected ${expectedSorted.join(",")}, got ${siblingNames.join(",")}`);
       } else if (help.siblingCommands.some((s) => !s.description || s.description.length < 10)) {
         fail(`/vortex help siblingCommands should each carry a non-trivial description`);
       } else {
-        log(`/vortex help OK (6 subcommands + 4 siblingCommands; status/import/doctor/sync=active)`);
+        log(`/vortex help OK (7 subcommands + 4 siblingCommands; status/import/doctor/update/sync=active)`);
       }
+    }
+
+    // 1b) /vortex update is wired through the dispatcher. In this dev tree the
+    // source templates dir has no build-time manifest.json (it is generated
+    // into _publish/ at publish time), so update reports "no-templates" rather
+    // than running — which still proves the subcommand routes to runUpdate.
+    const upDispatch = await runSlash("/vortex update --dry-run", { registry, context });
+    if (!upDispatch || upDispatch.subcommand !== "update") {
+      fail(`/vortex update did not route to the update handler, got ${JSON.stringify(upDispatch)?.slice(0, 60)}`);
+    } else if (upDispatch.status !== "no-templates" && upDispatch.status !== "no-manifest" && upDispatch.status !== "dry-run") {
+      fail(`/vortex update unexpected status in dev tree: ${upDispatch.status}`);
+    } else {
+      log(`/vortex update dispatch OK (routes to runUpdate; dev-tree status=${upDispatch.status})`);
     }
 
     // 2) /vortex init (no args) — needs-input with 3 prompts.

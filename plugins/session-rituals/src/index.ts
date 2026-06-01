@@ -84,3 +84,18 @@ export type {
   VortexSyncStepId,
   VortexSyncStepStatus,
 } from "./commands/vortex.js";
+export {
+  buildOwnershipManifest,
+  ownershipManifestPath,
+  runTemplatesUpdate,
+  templateDestRelPath,
+  writeOwnershipManifest,
+  OWNERSHIP_SCHEMA,
+} from "./update.js";
+export type {
+  OwnershipEntry,
+  OwnershipManifest,
+  UpdateFileAction,
+  UpdateFileActionKind,
+  VortexUpdateResult,
+} from "./update.js";

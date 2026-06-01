@@ -18,6 +18,11 @@ import {
   parseSettings,
   serializeSettings,
 } from "../ensure-hooks.js";
+import {
+  runTemplatesUpdate,
+  writeOwnershipManifest,
+  type VortexUpdateResult,
+} from "../update.js";
 
 /**
  * `/vortex <sub>` — Root command for VortEX instance operations.
@@ -194,17 +199,18 @@ export type VortexResult =
   | VortexImportResult
   | VortexDoctorResult
   | VortexSyncResult
+  | VortexUpdateResult
   | VortexPlannedResult
   | VortexHelpResult;
 
 export const vortexCommand: Command<VortexResult> = {
   name: "vortex",
   description:
-    "VortEX root command. Subcommands: init | status | import | doctor | sync | help.",
+    "VortEX root command. Subcommands: init | status | import | doctor | update | sync | help.",
   args: [
     {
       name: "sub",
-      description: "Subcommand (init|status|import|doctor|sync|help).",
+      description: "Subcommand (init|status|import|doctor|update|sync|help).",
       required: false,
     },
   ],
@@ -217,6 +223,7 @@ export const vortexCommand: Command<VortexResult> = {
     if (sub === "status") return runStatus(input);
     if (sub === "import") return runImport(input, restAfterSub);
     if (sub === "doctor") return runDoctor(input);
+    if (sub === "update") return runUpdate(input, restAfterSub);
     if (sub === "sync") return runSync(input, restAfterSub);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
@@ -263,6 +270,12 @@ function runHelp(): VortexHelpResult {
         name: "doctor",
         description:
           "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote).",
+        state: "active",
+      },
+      {
+        name: "update",
+        description:
+          "Refresh framework-owned templates (routers, slash-command prompts, config) from the installed package — hash-guarded so files you edited are never overwritten (a `<file>.new` is written instead). Pass --dry-run to preview. Local; no network.",
         state: "active",
       },
       {
@@ -484,6 +497,20 @@ async function runInit(
 
   const profilePath = join(dataDir, "_memory", "user_profile.md");
   if (existsSync(profilePath) && !args.force) {
+    // Reconcile the ownership manifest even on a re-run so an instance created
+    // before the update lifecycle existed gains one (adoption): it records the
+    // CURRENT on-disk state — a router the user already edited is marked
+    // unmanaged (installedSha256 = null), never falsely claimed as pristine.
+    const manifestNotes: string[] = [];
+    try {
+      const m = await writeOwnershipManifest(input.context, templatesDir);
+      if (m) {
+        scaffolded.push(m.path);
+        manifestNotes.push(`Reconciled ownership manifest (${m.fileCount} framework file(s)) — \`/vortex update\` is now available.`);
+      }
+    } catch (e) {
+      manifestNotes.push(`⚠️ Could not write ownership manifest: ${(e as Error).message}`);
+    }
     return {
       subcommand: "init",
       status: "already-initialized",
@@ -493,6 +520,7 @@ async function runInit(
         scaffolded.length > 0
           ? `Seeded ${scaffolded.length} missing scaffolding file(s): ${scaffolded.map((p) => p.replace(repoRoot, ".")).join(", ")}.`
           : "All scaffolding (routers, .agent/vortex.json, package.json) already present.",
+        ...manifestNotes,
         "To re-run, pass `--force` (existing user_profile / first worklog will be overwritten).",
         "To check current state, try `/session-start`.",
       ],
@@ -605,6 +633,21 @@ async function runInit(
     hookNotes.push(`⚠️ Could not install slash commands: ${(e as Error).message}`);
   }
 
+  // Write the update-lifecycle ownership manifest (data/.vortex/ownership.json)
+  // from day one: it records, per framework-owned file, the shipped template
+  // hash and the hash of the copy we just wrote, so a later `vortex update` can
+  // tell a pristine copy (safe to refresh) from one the user edited (never
+  // clobber). Best-effort — a failure here never blocks init.
+  try {
+    const m = await writeOwnershipManifest(input.context, templatesDir);
+    if (m) {
+      created.push(m.path);
+      hookNotes.push(`Wrote ownership manifest tracking ${m.fileCount} framework file(s) (data/.vortex/ownership.json) — enables \`/vortex update\`.`);
+    }
+  } catch (e) {
+    hookNotes.push(`⚠️ Could not write ownership manifest: ${(e as Error).message}`);
+  }
+
   const externalFolders = await detectExternalFolders(input.context.repoRoot);
 
   const baseNext = [
@@ -644,6 +687,23 @@ async function runInit(
     externalFolders,
     nextActions: [...baseNext, ...importPrompt],
   };
+}
+
+/**
+ * `/vortex update [--templates-only] [--dry-run]` — refresh framework-owned
+ * templates from the currently-installed package, hash-guarded so user edits
+ * are never overwritten. `--templates-only` is the only mode implemented today
+ * (package upgrade + re-exec + version awareness are later build-order items);
+ * it is the default, so a bare `/vortex update` runs it. `--dry-run` previews
+ * the plan without writing anything.
+ */
+async function runUpdate(
+  input: CommandInput,
+  tokens: readonly string[],
+): Promise<VortexUpdateResult> {
+  const dryRun = tokens.includes("--dry-run");
+  const templatesDir = resolveTemplatesDir();
+  return runTemplatesUpdate(input.context, templatesDir, { dryRun });
 }
 
 function parseInitArgs(tokens: readonly string[]): InitArgs {

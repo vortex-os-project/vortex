@@ -1,0 +1,676 @@
+// Update lifecycle — ownership manifest + `vortex update --templates-only`.
+//
+// VortEX ships framework-owned templates (the per-agent routers, the slash-
+// command prompts, the instance config) that `vortex init` copies into an
+// instance once. After that they are "install-once": a newer `@vortex-os/base`
+// improves the shipped templates, but the instance's copies never refresh, so
+// the improvement is stranded. This module closes that gap WITHOUT ever losing
+// a user's edits.
+//
+// The transaction model is the whole point (see docs/STATUS.md "Update
+// lifecycle"):
+//   - never overwrite a framework file the user has edited — surface a
+//     `<file>.new` alongside it and leave the user's file untouched;
+//   - never record a manifest state that disagrees with disk — back up before
+//     replacing, write each file atomically (temp → rename), apply each file
+//     under its own try/catch and record the ACTUAL post-state, and write the
+//     manifest LAST, so even a crash/partial failure mid-update leaves the
+//     manifest agreeing with disk (never a stale claim that turns an already-
+//     applied file into a phantom conflict on the next run).
+//
+// The "ownership manifest" (`data/.vortex/ownership.json`) is how we tell a
+// pristine instance copy (safe to replace) from a user-edited one (must not be
+// clobbered): for every framework-owned file it records `sourceSha256` (the
+// shipped template's hash when last reconciled) and `installedSha256` (the hash
+// of the copy on disk when it matches the template). On update we compare the
+// file on disk to `installedSha256` — equal ⇒ pristine ⇒ replaceable; diverged
+// ⇒ user-edited ⇒ conflict. `installedSha256: null` marks a slot whose on-disk
+// file diverges from the template (a foreign / user-owned file) — never auto-
+// replaced.
+//
+// `--templates-only` is local and needs no network: the "newer templates" come
+// from the currently-installed package's `templates/` dir (the same dir `init`
+// copies from). Package upgrade + re-exec + version awareness are later build-
+// order items; this module is MVP step (1).
+
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { atomicWriteFile, type ModuleContext } from "@vortex-os/core";
+
+/** Schema tag for the ownership manifest; bump on a breaking shape change. */
+export const OWNERSHIP_SCHEMA = "vortex-ownership/1";
+
+/** A single framework-owned file the instance tracks for updates. */
+export interface OwnershipEntry {
+  /** Stable id across path moves — currently the template-relative path. */
+  readonly templateId: string;
+  /** Instance destination, repoRoot-relative, forward-slashed (portable). */
+  readonly path: string;
+  /** sha256 of the shipped template when this entry was last reconciled. */
+  readonly sourceSha256: string;
+  /**
+   * When the on-disk file equals the current template, this holds that hash
+   * (the copy is pristine — safe to refresh, since identical content has
+   * nothing to lose, and the first time the user edits it the hash diverges
+   * and it becomes a conflict instead). `null` means the on-disk file diverges
+   * from the template — a foreign / user-owned file we never auto-replace.
+   */
+  readonly installedSha256: string | null;
+}
+
+export interface OwnershipManifest {
+  readonly schema: string;
+  /** The `@vortex-os/base` version whose template index this reconciles to. */
+  readonly baseVersion: string;
+  /** ISO timestamp the manifest was written. */
+  readonly generatedAt: string;
+  readonly files: readonly OwnershipEntry[];
+}
+
+/** The build-time template index shipped at `templates/manifest.json`. */
+interface TemplateIndex {
+  readonly schema: string;
+  readonly baseVersion: string;
+  readonly files: readonly { templateId: string; path: string; sha256: string }[];
+}
+
+export type UpdateFileActionKind =
+  | "replace" // pristine instance copy → refreshed to the new template
+  | "restore" // framework file was missing → re-written from the template
+  | "install" // new framework file in this version → written for the first time
+  | "conflict" // user edited the file → new template written to `<file>.new`
+  | "locally-modified" // user edited it but the template is unchanged → left alone
+  | "unmanaged" // foreign slot (installedSha256 === null) → skipped
+  | "removed-upstream" // template no longer shipped → file kept, dropped from manifest
+  | "unchanged"; // already matches the current template
+
+export interface UpdateFileAction {
+  readonly path: string;
+  readonly templateId: string;
+  readonly action: UpdateFileActionKind;
+  readonly detail?: string;
+  /** For `replace` (or a backed-up `.new`): where the prior bytes were saved. */
+  readonly backupPath?: string;
+  /** For `conflict`: the `<file>.new` carrying the new template content. */
+  readonly newFilePath?: string;
+  /** Set when applying this file threw — the file was NOT changed destructively. */
+  readonly error?: string;
+}
+
+export interface VortexUpdateResult {
+  readonly subcommand: "update";
+  readonly status:
+    | "ok" // nothing to do — everything already current
+    | "updated" // files were replaced/restored/installed
+    | "conflicts" // one or more user-edited files left a `<file>.new`
+    | "dry-run" // preview only, nothing written
+    | "no-manifest" // instance has no ownership manifest (run init / adopt)
+    | "no-templates"; // no shipped template index found (broken install)
+  readonly mode: "templates-only";
+  readonly dryRun: boolean;
+  /** Instance's recorded base version before the update (manifest baseVersion). */
+  readonly fromVersion?: string;
+  /** Shipped template index's base version (what we reconcile to). */
+  readonly toVersion?: string;
+  readonly actions: readonly UpdateFileAction[];
+  readonly summary: {
+    readonly replaced: number;
+    readonly restored: number;
+    readonly installed: number;
+    readonly conflicts: number;
+    readonly unchanged: number;
+    readonly unmanaged: number;
+    readonly locallyModified: number;
+    readonly removedUpstream: number;
+    /** Files whose apply threw (left unchanged) — surfaces a partial run. */
+    readonly errors: number;
+  };
+  readonly nextActions: readonly string[];
+}
+
+const MANIFEST_NAME = "manifest.json";
+
+/** Absolute path of the instance ownership manifest. */
+export function ownershipManifestPath(ctx: ModuleContext): string {
+  return join(ctx.dataDir, ".vortex", "ownership.json");
+}
+
+/** Forward-slash a path so the manifest is portable across OSes. */
+function toPosix(p: string): string {
+  return p.split(sep).join("/");
+}
+
+function sha256(buf: Buffer | string): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+async function sha256File(absPath: string): Promise<string> {
+  return sha256(await readFile(absPath));
+}
+
+/**
+ * Map a template-relative path (as listed in the template index, e.g.
+ * `routers/AGENT.md`) to the instance destination, repoRoot-relative. The
+ * SINGLE place that knows the init copy layout — `init` (manifest writer) and
+ * `update` both derive destinations here, so they can never drift apart.
+ *
+ * Returns `null` for paths that are not copied into an instance (the index file
+ * itself, or any unrecognized top-level dir) — those are not framework-owned
+ * instance files and are skipped.
+ */
+export function templateDestRelPath(templateRelPath: string): string | null {
+  const parts = templateRelPath.split("/");
+  if (parts.length < 2) return null; // top-level file (e.g. manifest.json)
+  const [top, ...rest] = parts;
+  const tail = rest.join("/");
+  if (top === "routers") return tail; // → instance root (AGENT.md, .cursorrules, …)
+  if (top === "commands") return join(".claude", "commands", tail);
+  if (top === "config") return join(".agent", tail);
+  return null; // unknown layout — not managed
+}
+
+/**
+ * Containment guard: a computed destination must stay under the instance root.
+ * The destinations derive from the shipped (trusted) template index, but this
+ * is cheap defense-in-depth against a malformed index path ever escaping.
+ */
+function assertUnderRoot(rootAbs: string, candidateAbs: string): void {
+  const rel = relative(rootAbs, candidateAbs);
+  const up = ".." + sep;
+  const winsensitive = sep === "\\";
+  const cmp = winsensitive ? rel.toLowerCase() : rel;
+  const upCmp = winsensitive ? up.toLowerCase() : up;
+  if (rel === ".." || cmp.startsWith(upCmp) || isAbsolute(rel)) {
+    throw new Error(`Refusing to write outside the instance root: ${candidateAbs}`);
+  }
+}
+
+async function readTemplateIndex(templatesDir: string): Promise<TemplateIndex | null> {
+  const indexPath = join(templatesDir, MANIFEST_NAME);
+  if (!existsSync(indexPath)) return null;
+  try {
+    const parsed = JSON.parse(await readFile(indexPath, "utf8")) as TemplateIndex;
+    if (!parsed || !Array.isArray(parsed.files)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reconcile the shipped template index against what is currently on disk and
+ * produce an ownership manifest. For each framework-owned file:
+ *   - `sourceSha256` is the hash of the actual shipped template file (computed
+ *     fresh, not trusted from the index — robust to a stale index);
+ *   - `installedSha256` is `sourceSha256` when the on-disk copy matches the
+ *     template (pristine — whether `init` wrote it or the user already had the
+ *     identical stock content; either way there is nothing to lose), and `null`
+ *     when the slot is missing or holds a divergent foreign file.
+ *
+ * Used by `init` to write the manifest from day one. Pure read — never writes.
+ */
+export async function buildOwnershipManifest(
+  ctx: ModuleContext,
+  templatesDir: string,
+): Promise<OwnershipManifest | null> {
+  const index = await readTemplateIndex(templatesDir);
+  if (!index) return null;
+
+  const seenDest = new Set<string>();
+  const files: OwnershipEntry[] = [];
+  for (const entry of index.files) {
+    const destRel = templateDestRelPath(entry.path);
+    if (!destRel) continue;
+    if (seenDest.has(destRel)) continue; // malformed index: two entries → one dest
+    seenDest.add(destRel);
+    const shippedAbs = join(templatesDir, entry.path);
+    if (!existsSync(shippedAbs)) continue; // index lists a file that isn't there
+    const sourceSha256 = await sha256File(shippedAbs);
+
+    const destAbs = join(ctx.repoRoot, destRel);
+    assertUnderRoot(ctx.repoRoot, destAbs);
+    let installedSha256: string | null = null;
+    if (existsSync(destAbs)) {
+      const onDisk = await sha256File(destAbs);
+      installedSha256 = onDisk === sourceSha256 ? sourceSha256 : null;
+    }
+    files.push({ templateId: entry.templateId, path: toPosix(destRel), sourceSha256, installedSha256 });
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+
+  return {
+    schema: OWNERSHIP_SCHEMA,
+    baseVersion: index.baseVersion,
+    generatedAt: new Date().toISOString(),
+    files,
+  };
+}
+
+/**
+ * Build and atomically write the ownership manifest for this instance. Called
+ * by `vortex init` (best-effort — a failure never blocks init). Returns the
+ * written path and file count, or `null` when there is no template index to
+ * reconcile against (a dev tree without a built `templates/manifest.json`).
+ */
+export async function writeOwnershipManifest(
+  ctx: ModuleContext,
+  templatesDir: string | null,
+): Promise<{ path: string; fileCount: number } | null> {
+  if (!templatesDir) return null;
+  const manifest = await buildOwnershipManifest(ctx, templatesDir);
+  if (!manifest) return null;
+  const mp = ownershipManifestPath(ctx);
+  await mkdir(join(ctx.dataDir, ".vortex"), { recursive: true });
+  await atomicWriteFile(mp, JSON.stringify(manifest, null, 2) + "\n");
+  return { path: mp, fileCount: manifest.files.length };
+}
+
+async function readOwnershipManifest(ctx: ModuleContext): Promise<OwnershipManifest | null> {
+  const mp = ownershipManifestPath(ctx);
+  if (!existsSync(mp)) return null;
+  try {
+    const parsed = JSON.parse(await readFile(mp, "utf8")) as OwnershipManifest;
+    if (!parsed || !Array.isArray(parsed.files)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** A planned per-file operation (computed before any write so dry-run is free). */
+interface PlannedOp {
+  readonly action: UpdateFileAction;
+  /** Shipped template to copy from (for replace/restore/install/conflict). */
+  readonly shippedAbs?: string;
+  readonly destAbs?: string;
+  /** Manifest entry to record after this op (null ⇒ drop from manifest). */
+  readonly entry: OwnershipEntry | null;
+}
+
+/**
+ * `vortex update --templates-only` — refresh framework-owned templates from the
+ * currently-installed package, hash-guarded so user edits are never lost. Two
+ * phases: PLAN (all reads — safe in dry-run) then APPLY (writes, skipped in
+ * dry-run), with the manifest written LAST and always reflecting real disk.
+ */
+export async function runTemplatesUpdate(
+  ctx: ModuleContext,
+  templatesDir: string | null,
+  options: { dryRun?: boolean } = {},
+): Promise<VortexUpdateResult> {
+  const dryRun = options.dryRun ?? false;
+  const base: Omit<VortexUpdateResult, "status" | "actions" | "summary" | "nextActions"> = {
+    subcommand: "update",
+    mode: "templates-only",
+    dryRun,
+  };
+
+  const own = await readOwnershipManifest(ctx);
+  if (!own) {
+    return {
+      ...base,
+      status: "no-manifest",
+      actions: [],
+      summary: emptySummary(),
+      nextActions: [
+        "This instance has no ownership manifest (data/.vortex/ownership.json).",
+        "Run `/vortex init` to write one (non-destructive — it reconciles against your current files).",
+      ],
+    };
+  }
+
+  const index = templatesDir ? await readTemplateIndex(templatesDir) : null;
+  if (!index || !templatesDir) {
+    return {
+      ...base,
+      status: "no-templates",
+      actions: [],
+      summary: emptySummary(),
+      nextActions: [
+        "No shipped template index found — the installed @vortex-os/base may be incomplete.",
+        "Reinstall the package (`npm i @vortex-os/base`) and retry.",
+      ],
+    };
+  }
+
+  const fromVersion = own.baseVersion;
+  const toVersion = index.baseVersion;
+  const ownByTemplateId = new Map(own.files.map((e) => [e.templateId, e]));
+  const seenTemplateIds = new Set<string>();
+  const seenDest = new Set<string>();
+
+  // ── PLAN ──
+  const ops: PlannedOp[] = [];
+  for (const idx of index.files) {
+    const destRel = templateDestRelPath(idx.path);
+    if (!destRel) continue;
+    if (seenDest.has(destRel)) continue; // malformed index: two entries → one dest
+    seenDest.add(destRel);
+    seenTemplateIds.add(idx.templateId);
+    const shippedAbs = join(templatesDir, idx.path);
+    if (!existsSync(shippedAbs)) continue;
+    const newSource = await sha256File(shippedAbs);
+
+    const destAbs = join(ctx.repoRoot, destRel);
+    assertUnderRoot(ctx.repoRoot, destAbs);
+    const path = toPosix(destRel);
+    const templateId = idx.templateId;
+    const exists = existsSync(destAbs);
+    const curHash = exists ? await sha256File(destAbs) : null;
+    const prior = ownByTemplateId.get(templateId);
+
+    // New framework file in this version (no prior manifest entry).
+    if (!prior) {
+      if (!exists) {
+        ops.push({
+          action: { path, templateId, action: "install", detail: "new framework file — written" },
+          shippedAbs,
+          destAbs,
+          entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+        });
+      } else if (curHash === newSource) {
+        ops.push({
+          action: { path, templateId, action: "unchanged" },
+          entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+        });
+      } else {
+        // A foreign file already sits in a newly-shipped slot — never clobber.
+        ops.push({
+          action: {
+            path,
+            templateId,
+            action: "conflict",
+            detail: "a file already exists in a newly-shipped slot — wrote .new",
+            newFilePath: toPosix(relative(ctx.repoRoot, destAbs + ".new")),
+          },
+          shippedAbs,
+          destAbs,
+          entry: { templateId, path, sourceSha256: newSource, installedSha256: null },
+        });
+      }
+      continue;
+    }
+
+    // Foreign slot — on-disk diverges from the template (installedSha256===null).
+    // Never auto-managed (would clobber a user-owned file).
+    if (prior.installedSha256 === null) {
+      ops.push({
+        action: { path, templateId, action: "unmanaged", detail: "on-disk file diverges from the template — left untouched" },
+        entry: { ...prior, sourceSha256: newSource },
+      });
+      continue;
+    }
+
+    // Tracked file that has gone missing → restore it (nothing to clobber).
+    if (!exists) {
+      ops.push({
+        action: { path, templateId, action: "restore", detail: "framework file was missing — restored" },
+        shippedAbs,
+        destAbs,
+        entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+      });
+      continue;
+    }
+
+    const pristine = curHash === prior.installedSha256;
+    const templateChanged = newSource !== prior.sourceSha256;
+
+    if (pristine) {
+      if (!templateChanged) {
+        ops.push({ action: { path, templateId, action: "unchanged" }, entry: { ...prior, sourceSha256: newSource } });
+      } else {
+        ops.push({
+          action: { path, templateId, action: "replace", detail: `${fromVersion} → ${toVersion}` },
+          shippedAbs,
+          destAbs,
+          entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+        });
+      }
+    } else {
+      // User edited the file since install.
+      if (!templateChanged) {
+        ops.push({
+          action: { path, templateId, action: "locally-modified", detail: "you edited this; template unchanged — left as-is" },
+          entry: { ...prior, sourceSha256: newSource },
+        });
+      } else {
+        ops.push({
+          action: {
+            path,
+            templateId,
+            action: "conflict",
+            detail: "you edited this and the template changed — wrote .new; your file is untouched",
+            newFilePath: toPosix(relative(ctx.repoRoot, destAbs + ".new")),
+          },
+          shippedAbs,
+          destAbs,
+          // installedSha256 stays the prior value: the user's file is unchanged.
+          entry: { templateId, path, sourceSha256: newSource, installedSha256: prior.installedSha256 },
+        });
+      }
+    }
+  }
+
+  // Orphans: tracked entries whose template is no longer shipped. Keep the file
+  // (it may hold user content), drop it from the manifest, report it.
+  const orphanOps: PlannedOp[] = [];
+  for (const e of own.files) {
+    if (seenTemplateIds.has(e.templateId)) continue;
+    orphanOps.push({
+      action: { path: e.path, templateId: e.templateId, action: "removed-upstream", detail: "no longer shipped — file kept, untracked" },
+      entry: null,
+    });
+  }
+
+  const allOps = [...ops, ...orphanOps];
+
+  // ── APPLY (skipped entirely in dry-run) ──
+  // Each op is applied under its own try/catch and the manifest entry recorded
+  // reflects the ACTUAL post-state on disk — so even a mid-run failure leaves
+  // the manifest agreeing with disk, never a stale claim that turns an already-
+  // applied file into a phantom conflict next run.
+  const appliedActions: UpdateFileAction[] = [];
+  const finalEntries: OwnershipEntry[] = [];
+  const backupRoot = join(ctx.dataDir, ".vortex", "backups", new Date().toISOString().replace(/[:.]/g, "-"));
+  let applyError = false;
+
+  // Write `<dest>.new` without clobbering a `.new` the user may be merging: if
+  // one already exists and differs, back it up first; if identical, skip.
+  // Returns the backup path (if a divergent `.new` was preserved).
+  const writeDotNew = async (destAbs: string, content: string): Promise<string | undefined> => {
+    const newPath = destAbs + ".new";
+    if (existsSync(newPath)) {
+      if ((await readFile(newPath, "utf8")) === content) return undefined; // already parked
+      const backupAbs = join(backupRoot, toPosix(relative(ctx.repoRoot, newPath)));
+      await mkdir(dirname(backupAbs), { recursive: true });
+      await copyFile(newPath, backupAbs);
+      await atomicWriteFile(newPath, content);
+      return toPosix(relative(ctx.repoRoot, backupAbs));
+    }
+    await atomicWriteFile(newPath, content);
+    return undefined;
+  };
+
+  for (const op of allOps) {
+    let action = op.action;
+    let entry = op.entry; // the state to record (default: no-write outcome)
+    if (!dryRun && op.shippedAbs && op.destAbs) {
+      const destAbs = op.destAbs;
+      try {
+        const content = await readFile(op.shippedAbs, "utf8");
+        const newSource = op.entry ? op.entry.sourceSha256 : sha256(content);
+        if (action.action === "replace") {
+          const prior = ownByTemplateId.get(action.templateId);
+          if (!existsSync(destAbs)) {
+            // Vanished since planning — nothing to clobber; just write it.
+            await mkdir(dirname(destAbs), { recursive: true });
+            await atomicWriteFile(destAbs, content);
+          } else if ((await sha256File(destAbs)) === (prior?.installedSha256 ?? null)) {
+            // Re-checked still pristine → safe to back up and replace.
+            const backupAbs = join(backupRoot, action.path);
+            await mkdir(dirname(backupAbs), { recursive: true });
+            await copyFile(destAbs, backupAbs);
+            await atomicWriteFile(destAbs, content);
+            action = { ...action, backupPath: toPosix(relative(ctx.repoRoot, backupAbs)) };
+          } else {
+            // Changed since planning — do NOT overwrite the user's edit; park
+            // the new template at `.new` (same outcome as a planned conflict).
+            const backupPath = await writeDotNew(destAbs, content);
+            action = {
+              path: action.path,
+              templateId: action.templateId,
+              action: "conflict",
+              detail: "file changed since planning — wrote .new instead of overwriting",
+              newFilePath: toPosix(relative(ctx.repoRoot, destAbs + ".new")),
+              ...(backupPath ? { backupPath } : {}),
+            };
+            entry = { templateId: action.templateId, path: action.path, sourceSha256: newSource, installedSha256: prior?.installedSha256 ?? null };
+          }
+        } else if (action.action === "restore" || action.action === "install") {
+          // Re-check at write time: if the absent target reappeared and now
+          // differs, park the template at `.new` rather than clobber it.
+          if (existsSync(destAbs) && (await sha256File(destAbs)) !== newSource) {
+            const backupPath = await writeDotNew(destAbs, content);
+            action = {
+              path: action.path,
+              templateId: action.templateId,
+              action: "conflict",
+              detail: "target appeared since planning — wrote .new instead of overwriting",
+              newFilePath: toPosix(relative(ctx.repoRoot, destAbs + ".new")),
+              ...(backupPath ? { backupPath } : {}),
+            };
+            entry = { templateId: action.templateId, path: action.path, sourceSha256: newSource, installedSha256: null };
+          } else {
+            await mkdir(dirname(destAbs), { recursive: true });
+            await atomicWriteFile(destAbs, content);
+          }
+        } else if (action.action === "conflict") {
+          await mkdir(dirname(destAbs), { recursive: true });
+          const backupPath = await writeDotNew(destAbs, content);
+          if (backupPath) action = { ...action, backupPath };
+        }
+      } catch (e) {
+        applyError = true;
+        action = { ...action, error: (e as Error).message };
+        // Record the PRIOR entry (or null when there is none) so the manifest
+        // stays truthful AND the failed op is retried next run. The dest was
+        // never destructively changed (replace is atomic and aborted; restore/
+        // install never wrote; conflict only touched `.new`). Falling back to
+        // prior keeps `sourceSha256` un-advanced, so a failed conflict/replace
+        // is still detected as a pending change and retried rather than being
+        // silently dropped (a fresh install with no prior → null → re-planned).
+        entry = ownByTemplateId.get(action.templateId) ?? null;
+      }
+    }
+    appliedActions.push(action);
+    if (entry) finalEntries.push(entry);
+  }
+
+  // ── Manifest LAST — reflects real disk state; written only when it changed ──
+  // Dedup by destination path (keep last) so a malformed index can't produce a
+  // manifest with duplicate paths.
+  const byPath = new Map<string, OwnershipEntry>();
+  for (const e of finalEntries) byPath.set(e.path, e);
+  const newEntries = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+  const priorSorted = [...own.files].sort((a, b) => a.path.localeCompare(b.path));
+  const entriesChanged = JSON.stringify(newEntries) !== JSON.stringify(priorSorted);
+  // On a partial failure keep the recorded baseVersion (still mid-migration);
+  // only advance it when the whole reconcile to the shipped version succeeded.
+  const newBaseVersion = applyError ? fromVersion : toVersion;
+  if (!dryRun && (entriesChanged || newBaseVersion !== fromVersion)) {
+    const manifest: OwnershipManifest = {
+      schema: OWNERSHIP_SCHEMA,
+      baseVersion: newBaseVersion,
+      generatedAt: new Date().toISOString(),
+      files: newEntries,
+    };
+    await mkdir(join(ctx.dataDir, ".vortex"), { recursive: true });
+    await atomicWriteFile(ownershipManifestPath(ctx), JSON.stringify(manifest, null, 2) + "\n");
+  }
+
+  const summary = summarize(appliedActions);
+  const changes = summary.replaced + summary.restored + summary.installed;
+  const status: VortexUpdateResult["status"] = dryRun
+    ? "dry-run"
+    : summary.conflicts > 0
+      ? "conflicts"
+      : changes > 0
+        ? "updated"
+        : "ok";
+
+  return {
+    ...base,
+    status,
+    fromVersion,
+    toVersion,
+    actions: appliedActions,
+    summary,
+    nextActions: buildNextActions(status, summary, appliedActions, dryRun, fromVersion, toVersion),
+  };
+}
+
+function emptySummary(): VortexUpdateResult["summary"] {
+  return { replaced: 0, restored: 0, installed: 0, conflicts: 0, unchanged: 0, unmanaged: 0, locallyModified: 0, removedUpstream: 0, errors: 0 };
+}
+
+function summarize(actions: readonly UpdateFileAction[]): VortexUpdateResult["summary"] {
+  const s = {
+    replaced: 0, restored: 0, installed: 0, conflicts: 0,
+    unchanged: 0, unmanaged: 0, locallyModified: 0, removedUpstream: 0, errors: 0,
+  };
+  for (const a of actions) {
+    // An errored apply did NOT change the file destructively — count it as an
+    // error, not as the success it was planned to be.
+    if (a.error) { s.errors++; continue; }
+    if (a.action === "replace") s.replaced++;
+    else if (a.action === "restore") s.restored++;
+    else if (a.action === "install") s.installed++;
+    else if (a.action === "conflict") s.conflicts++;
+    else if (a.action === "unchanged") s.unchanged++;
+    else if (a.action === "unmanaged") s.unmanaged++;
+    else if (a.action === "locally-modified") s.locallyModified++;
+    else if (a.action === "removed-upstream") s.removedUpstream++;
+  }
+  return s;
+}
+
+function buildNextActions(
+  status: VortexUpdateResult["status"],
+  summary: VortexUpdateResult["summary"],
+  actions: readonly UpdateFileAction[],
+  dryRun: boolean,
+  fromVersion: string,
+  toVersion: string,
+): string[] {
+  const out: string[] = [];
+  if (dryRun) {
+    const changes = summary.replaced + summary.restored + summary.installed;
+    out.push(
+      changes + summary.conflicts === 0
+        ? `Dry run: templates already current (base ${toVersion}). Nothing would change.`
+        : `Dry run (base ${fromVersion} → ${toVersion}): would update ${changes}, conflict ${summary.conflicts}. Re-run without --dry-run to apply.`,
+    );
+  } else if (status === "ok") {
+    out.push(`Templates already current (base ${toVersion}). Nothing to do.`);
+  } else if (status === "updated") {
+    const n = summary.replaced + summary.restored + summary.installed;
+    out.push(
+      summary.errors > 0
+        ? `Refreshed ${n} framework file(s); ${summary.errors} could not be applied — base stays ${fromVersion} until those resolve. Backups under data/.vortex/backups/.`
+        : `Refreshed ${n} framework file(s) to base ${toVersion}. Backups under data/.vortex/backups/.`,
+    );
+  } else if (status === "conflicts") {
+    out.push(`Updated what was safe; ${summary.conflicts} file(s) you edited were left untouched — the new template is alongside as \`<file>.new\`.`);
+    for (const a of actions) {
+      if (a.action === "conflict" && a.newFilePath) out.push(`  conflict: ${a.path} — review ${a.newFilePath} and merge by hand.`);
+    }
+  }
+  if (summary.errors > 0) {
+    out.push(`⚠️ ${summary.errors} file(s) could not be applied (left unchanged) — see the per-file \`error\`. Re-run after resolving; your files are intact.`);
+  }
+  if (summary.unmanaged > 0) out.push(`${summary.unmanaged} file(s) diverge from the template and are not VortEX-managed — skipped.`);
+  if (summary.locallyModified > 0) out.push(`${summary.locallyModified} file(s) you edited are unchanged upstream — kept as-is.`);
+  return out;
+}
