@@ -152,7 +152,7 @@ async function sha256File(absPath: string): Promise<string> {
 
 /**
  * Map a template-relative path (as listed in the template index, e.g.
- * `routers/AGENT.md`) to the instance destination, repoRoot-relative. The
+ * `routers/AGENTS.md`) to the instance destination, repoRoot-relative. The
  * SINGLE place that knows the init copy layout — `init` (manifest writer) and
  * `update` both derive destinations here, so they can never drift apart.
  *
@@ -165,7 +165,7 @@ export function templateDestRelPath(templateRelPath: string): string | null {
   if (parts.length < 2) return null; // top-level file (e.g. manifest.json)
   const [top, ...rest] = parts;
   const tail = rest.join("/");
-  if (top === "routers") return tail; // → instance root (AGENT.md, .cursorrules, …)
+  if (top === "routers") return tail; // → instance root (AGENTS.md, .cursorrules, …)
   if (top === "commands") return join(".claude", "commands", tail);
   if (top === "config") return join(".agent", tail);
   return null; // unknown layout — not managed

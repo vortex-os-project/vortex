@@ -10,7 +10,7 @@
 //   4. emits a read-only report (data counts + most recent worklog) to stdout
 //      so the host injects it as session context.
 //
-// Operational session ritual (auto, not proposed — AGENT.md "Default
+// Operational session ritual (auto, not proposed — AGENTS.md "Default
 // behaviors"). Auto *writes* are the SessionEnd hook's job, not this one.
 // Requires the workspace built (`npm run build`) so `@vortex-os/*` resolve.
 
@@ -67,7 +67,7 @@ try {
 const report = await collectSessionStartReport(ctx, { environment });
 
 // Backfill detection: days with commits but no worklog (git-based; no LLM).
-// The agent backfills the flagged days (AGENT.md "Default behaviors").
+// The agent backfills the flagged days (AGENTS.md "Default behaviors").
 let missingWorklogDays = [];
 try {
   const out = execFileSync(
@@ -82,7 +82,7 @@ try {
 }
 
 // Catch-up: archive this machine's not-yet-archived transcripts and index any
-// normalized transcripts pulled from another machine (AGENT.md "Default
+// normalized transcripts pulled from another machine (AGENTS.md "Default
 // behaviors"). Text-only — vectorization is deferred so start stays fast. Gated
 // by autoRecord.archive; best-effort so a missing archive backend never blocks
 // session start.

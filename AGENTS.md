@@ -10,7 +10,7 @@ status: active
 
 > A vortex absorbing context, an executable runtime running it through agents.
 
-This is the unified entry point for all agents (Claude Code, Codex CLI, Cursor). Per-agent files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`) route here. Detailed rules and module-specific docs are loaded on demand — see the loading chain below to find what the current task requires.
+This is the unified entry point for all agents (Claude Code, Codex CLI, Cursor). Codex CLI (and other `AGENTS.md`-aware tools) auto-load this file directly; the per-agent files (`CLAUDE.md`, `GEMINI.md`, `.cursorrules`) are thin routers that point here. Detailed rules and module-specific docs are loaded on demand — see the loading chain below to find what the current task requires.
 
 ## Loading Chain
 
@@ -37,9 +37,9 @@ All modules and plugins are optional. The shipped set reflects one curator's wor
 
 ```
 vortex/
-├── AGENT.md                            this file — entry point
+├── AGENTS.md                           this file — entry point (Codex auto-loads it)
 ├── README.md                           human-facing overview
-├── CLAUDE.md  AGENTS.md  GEMINI.md  .cursorrules   per-agent routers
+├── CLAUDE.md  GEMINI.md  .cursorrules   per-agent routers (point to AGENTS.md)
 ├── docs/                               detailed docs (loaded on demand)
 │   ├── architecture.md                 module discipline, dependency rules
 │   ├── development.md                  stack, commands, module authoring
@@ -55,10 +55,10 @@ vortex/
 
 | Agent | Entry | Shared config | Dedicated config |
 |---|---|---|---|
-| Claude Code | `CLAUDE.md` → `AGENT.md` | `.agent/` | `.claude/` |
-| Codex CLI | `AGENTS.md` → `AGENT.md` (Codex auto-loads `AGENTS.md`) | `.agent/` | `.codex/` |
-| Gemini CLI | `GEMINI.md` → `AGENT.md` | `.agent/` | `.gemini/` |
-| Cursor | `.cursorrules` → `AGENT.md` | `.agent/` | `.cursor/` |
+| Codex CLI | `AGENTS.md` (this file — auto-loaded) | `.agent/` | `.codex/` |
+| Claude Code | `CLAUDE.md` → `AGENTS.md` | `.agent/` | `.claude/` |
+| Gemini CLI | `GEMINI.md` → `AGENTS.md` | `.agent/` | `.gemini/` |
+| Cursor | `.cursorrules` → `AGENTS.md` | `.agent/` | `.cursor/` |
 
 Per-agent files contain only agent-specific supplements. System-wide rules belong in this file or `docs/`.
 

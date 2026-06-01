@@ -16,7 +16,7 @@ This directory exists for **one purpose**: keeping the framework itself coherent
 
 | Audience | Reads | Goal |
 |---|---|---|
-| **VortEX user** (template recipient) | `AGENT.md` + module `README.md` files | Use plugins and modules confidently. |
+| **VortEX user** (template recipient) | `AGENTS.md` + module `README.md` files | Use plugins and modules confidently. |
 | **VortEX maintainer** (you, or an AI you delegate to) | The above **plus this directory** | Add a module, fix a bug, propose a redesign — all without drifting from the framework's philosophy. |
 
 ## What does *not* live here

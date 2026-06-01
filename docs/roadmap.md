@@ -189,7 +189,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 - [x] npm workspace root (`package.json`, `tsconfig.base.json`).
 - [x] `@vortex-os/core` package (types, frontmatter parser, privacy filter, path conventions).
 - [x] Build pipeline (`npm run build` / `typecheck` across workspaces).
-- [x] AGENT.md split into entry + `docs/` for progressive context loading.
+- [x] AGENTS.md split into entry + `docs/` for progressive context loading.
 
 **Phase 0 — Bootstrap.** Completed 2026-05-24.
 
@@ -282,7 +282,7 @@ Built order: 11a (sqlite) → 11b (sessionArchive) → 11d (consolidate) → 11c
 Design considerations to weigh when building this cluster (open, not yet committed):
 
 - **Codebase comprehension before edits.** For large or unfamiliar repos, derive a queryable structural map — symbols, files, and their dependency edges — so the agent can judge change impact and pull only the relevant slice into context instead of reading the whole tree. Evaluate a purpose-built index against simply leaning on the host's native code navigation plus `recall`; build the heavier index only if the lighter path proves insufficient. Fits `programming`.
-- **Verification-gated changes.** A test-first loop where a change is accepted only once its tests exist and pass — bulk implementation delegated to an isolated sub-agent, then reviewed in the main session before it lands. Fits `qa`, reusing the existing context-economy delegation rules (`AGENT.md` → "Working style"). Keep it proportionate: gate strictness should scale with change risk, not apply uniformly.
+- **Verification-gated changes.** A test-first loop where a change is accepted only once its tests exist and pass — bulk implementation delegated to an isolated sub-agent, then reviewed in the main session before it lands. Fits `qa`, reusing the existing context-economy delegation rules (`AGENTS.md` → "Working style"). Keep it proportionate: gate strictness should scale with change risk, not apply uniformly.
 
 Order between Phase 11 and Phase 12 is intentionally **memory-first**: extending the agent's effective memory unblocks every other workflow, while development-toolkit is additive ergonomics.
 
@@ -293,7 +293,7 @@ Order between Phase 11 and Phase 12 is intentionally **memory-first**: extending
 3. **Human readability first** — automation is secondary; preserve direct markdown editability.
 4. **Gradual migration** — when bringing existing content in, keep the old system intact and migrate into `data/` incrementally.
 5. **Three-tier privacy** — public/internal/personal frontmatter for automatic filtering.
-6. **Progressive context loading** — agents read only what the current task requires. AGENT.md stays small; details live in `docs/` and module-local `README.md` files, loaded on demand.
+6. **Progressive context loading** — agents read only what the current task requires. AGENTS.md stays small; details live in `docs/` and module-local `README.md` files, loaded on demand.
 7. **Safety-first transformations** — `link-rewriter`'s rewriter API and the redirection-apply scripts default to dry-run, refuse low-confidence mappings, preserve aliases/anchors, and require explicit `--apply`. Same principle scales to future migration/repair tools: measure first, transform deliberately, never auto-infer destructive changes.
 8. **Detector before rewriter** — when adding a content-transforming module, build the measurement half first (`checkDirectory`, `verify`, statistics). The repair half is informed by the data, not by guesswork.
 9. **Core hardening over per-caller patches** — when the same kind of input edge case (BOM, malformed frontmatter, case differences in paths) shows up at two callers, fix it in `core/` or the relevant base module so future callers inherit the fix automatically.

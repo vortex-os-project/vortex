@@ -779,13 +779,13 @@ try {
   }
 
   const V1 = {
-    "routers/AGENT.md": "AGENT v1\n",
+    "routers/AGENTS.md": "AGENT v1\n",
     "routers/CLAUDE.md": "CLAUDE v1\n",
     "commands/recall.md": "recall v1\n",
     "config/vortex.json": "{}\n",
   };
   const V2 = {
-    "routers/AGENT.md": "AGENT v2 CHANGED\n", // changed
+    "routers/AGENTS.md": "AGENT v2 CHANGED\n", // changed
     "routers/CLAUDE.md": "CLAUDE v1\n", // unchanged
     "commands/recall.md": "recall v1\n", // unchanged
     "config/vortex.json": "{}\n", // unchanged
@@ -795,7 +795,7 @@ try {
   // ── path mapping is the single source of truth shared by init + update ──
   {
     const cases = [
-      ["routers/AGENT.md", "AGENT.md"],
+      ["routers/AGENTS.md", "AGENTS.md"],
       ["routers/.cursorrules", ".cursorrules"],
       ["commands/recall.md", join(".claude", "commands", "recall.md")],
       ["config/vortex.json", join(".agent", "vortex.json")],
@@ -828,12 +828,12 @@ try {
         fail("writeOwnershipManifest did not create data/.vortex/ownership.json");
       } else {
         const m = JSON.parse(await readFile(mp, "utf8"));
-        const agent = m.files.find((f) => f.templateId === "routers/AGENT.md");
+        const agent = m.files.find((f) => f.templateId === "routers/AGENTS.md");
         const recall = m.files.find((f) => f.templateId === "commands/recall.md");
         if (m.baseVersion !== "1.0.0") fail(`manifest baseVersion — expected 1.0.0, got ${m.baseVersion}`);
-        else if (!agent || agent.path !== "AGENT.md") fail(`manifest AGENT.md path mapping wrong: ${JSON.stringify(agent)}`);
-        else if (agent.installedSha256 !== agent.sourceSha256 || agent.installedSha256 !== sha(V1["routers/AGENT.md"]))
-          fail(`manifest AGENT.md should be pristine (installed==source==hash(v1)): ${JSON.stringify(agent)}`);
+        else if (!agent || agent.path !== "AGENTS.md") fail(`manifest AGENTS.md path mapping wrong: ${JSON.stringify(agent)}`);
+        else if (agent.installedSha256 !== agent.sourceSha256 || agent.installedSha256 !== sha(V1["routers/AGENTS.md"]))
+          fail(`manifest AGENTS.md should be pristine (installed==source==hash(v1)): ${JSON.stringify(agent)}`);
         else if (!recall || recall.path !== join(".claude", "commands", "recall.md").split("\\").join("/"))
           fail(`manifest recall path mapping wrong: ${JSON.stringify(recall)}`);
         else log("ownership manifest OK (pristine install: installed==source, paths mapped to instance destinations)");
@@ -847,11 +847,11 @@ try {
 
       // dry-run against v2 → reports a plan but writes nothing.
       const dry = await runTemplatesUpdate(ctx, t2, { dryRun: true });
-      const agentStillV1 = (await readFile(join(inst, "AGENT.md"), "utf8")) === V1["routers/AGENT.md"];
+      const agentStillV1 = (await readFile(join(inst, "AGENTS.md"), "utf8")) === V1["routers/AGENTS.md"];
       const mStillV1 = JSON.parse(await readFile(mp, "utf8")).baseVersion === "1.0.0";
       if (dry.status !== "dry-run") fail(`dry-run status — expected dry-run, got ${dry.status}`);
-      else if (!agentStillV1) fail("dry-run modified AGENT.md — must write nothing");
-      else if (existsSync(join(inst, "AGENT.md.new"))) fail("dry-run wrote AGENT.md.new — must write nothing");
+      else if (!agentStillV1) fail("dry-run modified AGENTS.md — must write nothing");
+      else if (existsSync(join(inst, "AGENTS.md.new"))) fail("dry-run wrote AGENTS.md.new — must write nothing");
       else if (!mStillV1) fail("dry-run rewrote the manifest — must write nothing");
       else if (dry.summary.replaced !== 1 || dry.summary.installed !== 1)
         fail(`dry-run plan — expected 1 replace + 1 install, got ${JSON.stringify(dry.summary)}`);
@@ -859,23 +859,23 @@ try {
 
       // real update to v2 → AGENT replaced (backed up), new.md installed.
       const up = await runTemplatesUpdate(ctx, t2, {});
-      const agentNow = await readFile(join(inst, "AGENT.md"), "utf8");
+      const agentNow = await readFile(join(inst, "AGENTS.md"), "utf8");
       const newCmd = join(inst, ".claude", "commands", "new.md");
-      const backupAction = up.actions.find((a) => a.action === "replace" && a.path === "AGENT.md");
+      const backupAction = up.actions.find((a) => a.action === "replace" && a.path === "AGENTS.md");
       if (up.status !== "updated") fail(`update status — expected updated, got ${up.status}`);
-      else if (agentNow !== V2["routers/AGENT.md"]) fail("update did not replace AGENT.md with v2 content");
+      else if (agentNow !== V2["routers/AGENTS.md"]) fail("update did not replace AGENTS.md with v2 content");
       else if (!existsSync(newCmd) || (await readFile(newCmd, "utf8")) !== V2["commands/new.md"])
         fail("update did not install the new command new.md");
       else if (!backupAction || !backupAction.backupPath || !existsSync(join(inst, backupAction.backupPath)))
-        fail(`update did not back up the replaced AGENT.md (backupPath: ${backupAction?.backupPath})`);
-      else if ((await readFile(join(inst, backupAction.backupPath), "utf8")) !== V1["routers/AGENT.md"])
-        fail("backup of AGENT.md does not hold the prior (v1) content");
+        fail(`update did not back up the replaced AGENTS.md (backupPath: ${backupAction?.backupPath})`);
+      else if ((await readFile(join(inst, backupAction.backupPath), "utf8")) !== V1["routers/AGENTS.md"])
+        fail("backup of AGENTS.md does not hold the prior (v1) content");
       else {
         const m2 = JSON.parse(await readFile(mp, "utf8"));
-        const agent2 = m2.files.find((f) => f.templateId === "routers/AGENT.md");
+        const agent2 = m2.files.find((f) => f.templateId === "routers/AGENTS.md");
         if (m2.baseVersion !== "2.0.0") fail(`post-update manifest baseVersion — expected 2.0.0, got ${m2.baseVersion}`);
-        else if (agent2.installedSha256 !== sha(V2["routers/AGENT.md"]))
-          fail("post-update manifest AGENT.md installedSha256 not updated to v2");
+        else if (agent2.installedSha256 !== sha(V2["routers/AGENTS.md"]))
+          fail("post-update manifest AGENTS.md installedSha256 not updated to v2");
         else log("update replace OK (AGENT→v2, backup holds v1, new.md installed, manifest→2.0.0)");
       }
 
@@ -900,20 +900,20 @@ try {
       const ctx = makeContext(inst);
       await writeOwnershipManifest(ctx, t1);
 
-      // user edits AGENT.md after install
+      // user edits AGENTS.md after install
       const userEdit = "AGENT v1 + my personal note\n";
-      await writeFile(join(inst, "AGENT.md"), userEdit, "utf8");
+      await writeFile(join(inst, "AGENTS.md"), userEdit, "utf8");
 
       const res = await runTemplatesUpdate(ctx, t2, {});
-      const agentNow = await readFile(join(inst, "AGENT.md"), "utf8");
-      const dotNew = join(inst, "AGENT.md.new");
+      const agentNow = await readFile(join(inst, "AGENTS.md"), "utf8");
+      const dotNew = join(inst, "AGENTS.md.new");
       if (res.status !== "conflicts") fail(`conflict status — expected conflicts, got ${res.status}`);
-      else if (agentNow !== userEdit) fail("CLOBBERED a user-edited file — AGENT.md must be left untouched");
-      else if (!existsSync(dotNew) || (await readFile(dotNew, "utf8")) !== V2["routers/AGENT.md"])
-        fail("conflict did not write AGENT.md.new with the new template content");
+      else if (agentNow !== userEdit) fail("CLOBBERED a user-edited file — AGENTS.md must be left untouched");
+      else if (!existsSync(dotNew) || (await readFile(dotNew, "utf8")) !== V2["routers/AGENTS.md"])
+        fail("conflict did not write AGENTS.md.new with the new template content");
       else if (res.summary.conflicts !== 1)
         fail(`conflict summary — expected 1 conflict, got ${JSON.stringify(res.summary)}`);
-      else log("update conflict OK (user-edited AGENT.md untouched; new template parked at AGENT.md.new)");
+      else log("update conflict OK (user-edited AGENTS.md untouched; new template parked at AGENTS.md.new)");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -939,15 +939,15 @@ try {
     try {
       const t1 = join(root, "t1"); const inst = join(root, "inst");
       await writeTemplates(t1, "1.0.0", V1);
-      // The user already had their OWN AGENT.md before VortEX — init skips it.
+      // The user already had their OWN AGENTS.md before VortEX — init skips it.
       await mkdir(inst, { recursive: true });
-      await writeFile(join(inst, "AGENT.md"), "totally my own router\n", "utf8");
+      await writeFile(join(inst, "AGENTS.md"), "totally my own router\n", "utf8");
       await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] }); // only CLAUDE seeded
       const m = await buildOwnershipManifest(makeContext(inst), t1);
-      const agent = m.files.find((f) => f.templateId === "routers/AGENT.md");
+      const agent = m.files.find((f) => f.templateId === "routers/AGENTS.md");
       const claude = m.files.find((f) => f.templateId === "routers/CLAUDE.md");
       if (!agent || agent.installedSha256 !== null)
-        fail(`foreign AGENT.md should be unmanaged (installedSha256=null), got ${JSON.stringify(agent)}`);
+        fail(`foreign AGENTS.md should be unmanaged (installedSha256=null), got ${JSON.stringify(agent)}`);
       else if (!claude || claude.installedSha256 !== claude.sourceSha256)
         fail(`pristine CLAUDE.md should be managed, got ${JSON.stringify(claude)}`);
       else log("buildOwnershipManifest OK (divergent pre-existing file → unmanaged; pristine copy → managed)");
@@ -962,38 +962,38 @@ try {
     const root = await mkdtemp(join(tmpdir(), "vortex-update-partial-"));
     try {
       // No commands in v1, so `.claude` does NOT pre-exist; v2 adds one.
-      const P1 = { "routers/AGENT.md": "AGENT v1\n", "routers/CLAUDE.md": "CLAUDE v1\n", "config/vortex.json": "{}\n" };
-      const P2 = { "routers/AGENT.md": "AGENT v2 CHANGED\n", "routers/CLAUDE.md": "CLAUDE v1\n", "config/vortex.json": "{}\n", "commands/new.md": "brand new\n" };
+      const P1 = { "routers/AGENTS.md": "AGENT v1\n", "routers/CLAUDE.md": "CLAUDE v1\n", "config/vortex.json": "{}\n" };
+      const P2 = { "routers/AGENTS.md": "AGENT v2 CHANGED\n", "routers/CLAUDE.md": "CLAUDE v1\n", "config/vortex.json": "{}\n", "commands/new.md": "brand new\n" };
       const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
       await writeTemplates(t1, "1.0.0", P1);
-      await writeTemplates(t2, "2.0.0", P2); // P2 changes AGENT.md and adds commands/new.md
+      await writeTemplates(t2, "2.0.0", P2); // P2 changes AGENTS.md and adds commands/new.md
       await installInto(inst, t1, P1);
       const ctx = makeContext(inst);
       await writeOwnershipManifest(ctx, t1);
 
       // Sabotage: a FILE at .claude makes mkdir(.claude/commands) throw, so the
-      // install of commands/new.md fails — while AGENT.md replace still applies.
+      // install of commands/new.md fails — while AGENTS.md replace still applies.
       await writeFile(join(inst, ".claude"), "not a dir\n", "utf8");
 
       const res = await runTemplatesUpdate(ctx, t2, {});
-      const agentNow = await readFile(join(inst, "AGENT.md"), "utf8");
+      const agentNow = await readFile(join(inst, "AGENTS.md"), "utf8");
       const mp = ownershipManifestPath(ctx);
       const m = JSON.parse(await readFile(mp, "utf8"));
-      const agentEntry = m.files.find((f) => f.templateId === "routers/AGENT.md");
+      const agentEntry = m.files.find((f) => f.templateId === "routers/AGENTS.md");
       const newEntry = m.files.find((f) => f.templateId === "commands/new.md");
       if (res.summary.errors < 1) fail(`partial-apply expected ≥1 error (new.md install), got ${JSON.stringify(res.summary)}`);
-      else if (agentNow !== P2["routers/AGENT.md"]) fail("partial-apply: AGENT.md replace should still have applied");
-      else if (!agentEntry || agentEntry.installedSha256 !== sha(P2["routers/AGENT.md"]))
-        fail("partial-apply: manifest must record AGENT.md as v2 (truthful to disk)");
+      else if (agentNow !== P2["routers/AGENTS.md"]) fail("partial-apply: AGENTS.md replace should still have applied");
+      else if (!agentEntry || agentEntry.installedSha256 !== sha(P2["routers/AGENTS.md"]))
+        fail("partial-apply: manifest must record AGENTS.md as v2 (truthful to disk)");
       else if (newEntry) fail("partial-apply: failed install of new.md must NOT be recorded as installed");
       else if (m.baseVersion !== "1.0.0") fail(`partial-apply: baseVersion should stay 1.0.0 mid-migration, got ${m.baseVersion}`);
       else {
-        // Re-run: AGENT.md (already v2 on disk, recorded v2) must be a clean
+        // Re-run: AGENTS.md (already v2 on disk, recorded v2) must be a clean
         // no-op, NOT a phantom conflict.
         const again = await runTemplatesUpdate(ctx, t2, {});
-        const agentAction = again.actions.find((a) => a.path === "AGENT.md");
+        const agentAction = again.actions.find((a) => a.path === "AGENTS.md");
         if (!agentAction || agentAction.action !== "unchanged")
-          fail(`partial-apply re-run: AGENT.md should be unchanged, got ${JSON.stringify(agentAction)}`);
+          fail(`partial-apply re-run: AGENTS.md should be unchanged, got ${JSON.stringify(agentAction)}`);
         else log("update partial-apply OK (manifest matches disk; re-run sees AGENT unchanged, no phantom conflict)");
       }
     } finally {
@@ -1009,28 +1009,28 @@ try {
       const t1 = join(root, "t1"); const t2 = join(root, "t2"); const t3 = join(root, "t3");
       const inst = join(root, "inst");
       await writeTemplates(t1, "1.0.0", V1);
-      await writeTemplates(t2, "2.0.0", { ...V1, "routers/AGENT.md": "AGENT v2\n" });
-      await writeTemplates(t3, "3.0.0", { ...V1, "routers/AGENT.md": "AGENT v3\n" });
+      await writeTemplates(t2, "2.0.0", { ...V1, "routers/AGENTS.md": "AGENT v2\n" });
+      await writeTemplates(t3, "3.0.0", { ...V1, "routers/AGENTS.md": "AGENT v3\n" });
       await installInto(inst, t1, V1);
       const ctx = makeContext(inst);
       await writeOwnershipManifest(ctx, t1);
 
-      await writeFile(join(inst, "AGENT.md"), "AGENT v1 + my edits\n", "utf8"); // user edit → conflict
-      await runTemplatesUpdate(ctx, t2, {}); // writes AGENT.md.new (v2)
+      await writeFile(join(inst, "AGENTS.md"), "AGENT v1 + my edits\n", "utf8"); // user edit → conflict
+      await runTemplatesUpdate(ctx, t2, {}); // writes AGENTS.md.new (v2)
       // user starts merging the .new
       const myMerge = "AGENT v2 + my in-progress merge\n";
-      await writeFile(join(inst, "AGENT.md.new"), myMerge, "utf8");
+      await writeFile(join(inst, "AGENTS.md.new"), myMerge, "utf8");
 
       const res = await runTemplatesUpdate(ctx, t3, {}); // conflict again → v3
-      const dotNew = await readFile(join(inst, "AGENT.md.new"), "utf8");
-      const conflictAction = res.actions.find((a) => a.path === "AGENT.md" && a.action === "conflict");
+      const dotNew = await readFile(join(inst, "AGENTS.md.new"), "utf8");
+      const conflictAction = res.actions.find((a) => a.path === "AGENTS.md" && a.action === "conflict");
       const backupRel = conflictAction?.backupPath;
-      if (dotNew !== "AGENT v3\n") fail(`dotnew preserve: AGENT.md.new should now hold v3, got ${JSON.stringify(dotNew)}`);
+      if (dotNew !== "AGENT v3\n") fail(`dotnew preserve: AGENTS.md.new should now hold v3, got ${JSON.stringify(dotNew)}`);
       else if (!backupRel || !existsSync(join(inst, backupRel)))
         fail(`dotnew preserve: the user-edited .new should have been backed up (backupPath: ${backupRel})`);
       else if ((await readFile(join(inst, backupRel), "utf8")) !== myMerge)
         fail("dotnew preserve: backup must hold the user's in-progress merge");
-      else log("update .new preserve OK (user-edited AGENT.md.new backed up before being refreshed to v3)");
+      else log("update .new preserve OK (user-edited AGENTS.md.new backed up before being refreshed to v3)");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1044,31 +1044,31 @@ try {
     try {
       const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
       await writeTemplates(t1, "1.0.0", V1);
-      await writeTemplates(t2, "2.0.0", { ...V1, "routers/AGENT.md": "AGENT v2\n" });
+      await writeTemplates(t2, "2.0.0", { ...V1, "routers/AGENTS.md": "AGENT v2\n" });
       await installInto(inst, t1, V1);
       const ctx = makeContext(inst);
       await writeOwnershipManifest(ctx, t1);
 
       const userEdit = "AGENT v1 + mine\n";
-      await writeFile(join(inst, "AGENT.md"), userEdit, "utf8"); // → conflict on update
-      // Sabotage: AGENT.md.new is a DIRECTORY, so writing the .new throws.
-      await mkdir(join(inst, "AGENT.md.new"), { recursive: true });
+      await writeFile(join(inst, "AGENTS.md"), userEdit, "utf8"); // → conflict on update
+      // Sabotage: AGENTS.md.new is a DIRECTORY, so writing the .new throws.
+      await mkdir(join(inst, "AGENTS.md.new"), { recursive: true });
 
       const failed = await runTemplatesUpdate(ctx, t2, {});
       const mp = ownershipManifestPath(ctx);
-      const agentAfterFail = JSON.parse(await readFile(mp, "utf8")).files.find((f) => f.templateId === "routers/AGENT.md");
+      const agentAfterFail = JSON.parse(await readFile(mp, "utf8")).files.find((f) => f.templateId === "routers/AGENTS.md");
       if (failed.summary.errors < 1) fail(`conflict-retry: expected an apply error when .new can't be written, got ${JSON.stringify(failed.summary)}`);
-      else if (agentAfterFail.sourceSha256 !== sha(V1["routers/AGENT.md"]))
+      else if (agentAfterFail.sourceSha256 !== sha(V1["routers/AGENTS.md"]))
         fail(`conflict-retry: a FAILED conflict must NOT advance sourceSha256 (else the retry is lost), got ${JSON.stringify(agentAfterFail)}`);
-      else if ((await readFile(join(inst, "AGENT.md"), "utf8")) !== userEdit)
-        fail("conflict-retry: the user's AGENT.md must remain untouched");
+      else if ((await readFile(join(inst, "AGENTS.md"), "utf8")) !== userEdit)
+        fail("conflict-retry: the user's AGENTS.md must remain untouched");
       else {
         // Clear the blocker; the conflict should now be retried and succeed.
-        await rm(join(inst, "AGENT.md.new"), { recursive: true, force: true });
+        await rm(join(inst, "AGENTS.md.new"), { recursive: true, force: true });
         const retry = await runTemplatesUpdate(ctx, t2, {});
-        const dotNew = existsSync(join(inst, "AGENT.md.new")) ? await readFile(join(inst, "AGENT.md.new"), "utf8") : null;
+        const dotNew = existsSync(join(inst, "AGENTS.md.new")) ? await readFile(join(inst, "AGENTS.md.new"), "utf8") : null;
         if (retry.status !== "conflicts") fail(`conflict-retry: re-run should re-detect the conflict, got ${retry.status}`);
-        else if (dotNew !== "AGENT v2\n") fail(`conflict-retry: re-run should finally park v2 at AGENT.md.new, got ${JSON.stringify(dotNew)}`);
+        else if (dotNew !== "AGENT v2\n") fail(`conflict-retry: re-run should finally park v2 at AGENTS.md.new, got ${JSON.stringify(dotNew)}`);
         else log("update conflict-retry OK (failed .new write keeps sourceSha256; retried and parked v2 once unblocked)");
       }
     } finally {
@@ -1109,24 +1109,24 @@ try {
     try {
       const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
       await writeTemplates(t1, "1.0.0", V1);
-      await writeTemplates(t2, "2.0.0", V2); // AGENT.md changes upstream
-      // The user owns AGENT.md (divergent from the stock template) from the start.
+      await writeTemplates(t2, "2.0.0", V2); // AGENTS.md changes upstream
+      // The user owns AGENTS.md (divergent from the stock template) from the start.
       await mkdir(inst, { recursive: true });
       const owned = "my own AGENT, never VortEX's\n";
-      await writeFile(join(inst, "AGENT.md"), owned, "utf8");
+      await writeFile(join(inst, "AGENTS.md"), owned, "utf8");
       await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] });
       const ctx = makeContext(inst);
-      await writeOwnershipManifest(ctx, t1); // AGENT.md → installedSha256: null (foreign)
+      await writeOwnershipManifest(ctx, t1); // AGENTS.md → installedSha256: null (foreign)
 
       const res = await runTemplatesUpdate(ctx, t2, {});
-      const agentAction = res.actions.find((a) => a.path === "AGENT.md");
+      const agentAction = res.actions.find((a) => a.path === "AGENTS.md");
       if (!agentAction || agentAction.action !== "unmanaged")
-        fail(`unmanaged: foreign AGENT.md should stay unmanaged across a template change, got ${JSON.stringify(agentAction)}`);
-      else if ((await readFile(join(inst, "AGENT.md"), "utf8")) !== owned)
+        fail(`unmanaged: foreign AGENTS.md should stay unmanaged across a template change, got ${JSON.stringify(agentAction)}`);
+      else if ((await readFile(join(inst, "AGENTS.md"), "utf8")) !== owned)
         fail("unmanaged: CLOBBERED a foreign file — must be left untouched");
-      else if (existsSync(join(inst, "AGENT.md.new")))
+      else if (existsSync(join(inst, "AGENTS.md.new")))
         fail("unmanaged: should not even write a .new for an unmanaged slot");
-      else log("update unmanaged OK (foreign AGENT.md untouched even when its template changed upstream)");
+      else log("update unmanaged OK (foreign AGENTS.md untouched even when its template changed upstream)");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1146,9 +1146,9 @@ try {
       if (!fresh.present || fresh.modified !== 0 || fresh.missing !== 0 || fresh.pristine !== fresh.total)
         fail(`inspect fresh — expected all-pristine, got ${JSON.stringify(fresh)}`);
       else {
-        await writeFile(join(inst, "AGENT.md"), "AGENT v1 + edit\n", "utf8");
+        await writeFile(join(inst, "AGENTS.md"), "AGENT v1 + edit\n", "utf8");
         const edited = await inspectOwnership(ctx);
-        // CLAUDE.md still pristine; AGENT.md now edited. Also delete a tracked file.
+        // CLAUDE.md still pristine; AGENTS.md now edited. Also delete a tracked file.
         await rm(join(inst, ".claude", "commands", "recall.md"), { force: true });
         const afterDel = await inspectOwnership(ctx);
         if (edited.modified !== 1) fail(`inspect edited — expected modified=1, got ${JSON.stringify(edited)}`);
@@ -1181,7 +1181,7 @@ try {
       else {
         // Now edit a tracked file, then repair again: it must NOT rewrite the
         // manifest (which would downgrade the edited file to "foreign").
-        await writeFile(join(inst, "AGENT.md"), "AGENT v1 + edit\n", "utf8");
+        await writeFile(join(inst, "AGENTS.md"), "AGENT v1 + edit\n", "utf8");
         const mp = ownershipManifestPath(ctx);
         const bytesBefore = await readFile(mp, "utf8");
         const second = await repairOwnershipManifest(ctx, t1);

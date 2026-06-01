@@ -73,7 +73,7 @@ Both share the `session-` / `Session` prefix. Different layers, different artifa
 
 For a reader navigating these concepts:
 
-- Start at **AGENT.md** Loading Chain → routes to `plugins/session-rituals/README.md` for fresh-instance `/vortex init` flow.
+- Start at **AGENTS.md** Loading Chain → routes to `plugins/session-rituals/README.md` for fresh-instance `/vortex init` flow.
 - For ritual + UX (L1): `plugins/session-rituals/README.md`, [session-start-cosmetics-design.md](./session-start-cosmetics-design.md).
 - For data ingestion + storage (L2): [memory-extended-design.md](./memory-extended-design.md), [transcript-adapter-design.md](./transcript-adapter-design.md).
 - For the layer model itself: [architecture.md](./architecture.md) "Multi-layer memory architecture".

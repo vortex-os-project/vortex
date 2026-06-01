@@ -6,7 +6,7 @@
 
 ## Goal & non-goals
 
-**Goal.** Turn `/session-start` from a plain status report into a visible "system loaded" moment so the operator (and anyone watching) can see that CLAUDE.md / AGENT.md was loaded and the session-start ritual actually executed. Doubles as branding surface for the framework when shared externally.
+**Goal.** Turn `/session-start` from a plain status report into a visible "system loaded" moment so the operator (and anyone watching) can see that CLAUDE.md / AGENTS.md was loaded and the session-start ritual actually executed. Doubles as branding surface for the framework when shared externally.
 
 **Non-goals.**
 - True async loading. The "progressive" effect is host output streaming, not real-time work. Steps are computed and then revealed in order; this is theater that mirrors actual work, not a substitute for it.

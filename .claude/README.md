@@ -10,7 +10,7 @@ Per-instance Claude Code configuration. The framework repo ships only an
 fast-forward `git pull` (conflicts reported, never resolved; push never run),
 an optional environment label, and the data-tree report injected as session
 context. This is the operational session ritual — auto, not proposed (see
-`AGENT.md` → "Default behaviors").
+`AGENTS.md` → "Default behaviors").
 
 To enable it in your instance:
 

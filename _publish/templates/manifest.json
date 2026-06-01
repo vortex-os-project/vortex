@@ -25,27 +25,22 @@
     {
       "templateId": "routers/.cursorrules",
       "path": "routers/.cursorrules",
-      "sha256": "27509220da1352241af6decf661178c601d5d9c21537da2bf4e9635cc26385b8"
-    },
-    {
-      "templateId": "routers/AGENT.md",
-      "path": "routers/AGENT.md",
-      "sha256": "3a90d56d6e7224afea6b29f6d40233b1f39f7a43db095a372631847d72062891"
+      "sha256": "322ffa774475d325ee99bf23b2fd0ba65bdaf0b821799b788a0bbeb44f2b037d"
     },
     {
       "templateId": "routers/AGENTS.md",
       "path": "routers/AGENTS.md",
-      "sha256": "7ddbe6be7ebffa4c75810baa1bdc8848c75225eb0d74cdced2aef56889db6c79"
+      "sha256": "9f26294b44c31070fc2e16c751335842e284153c5432d9af3ed287e443dd7b6c"
     },
     {
       "templateId": "routers/CLAUDE.md",
       "path": "routers/CLAUDE.md",
-      "sha256": "23e9ef1b85567dbe7caaf57ca2e6fba2bf404a97ccddf537715f679ae6d24bcd"
+      "sha256": "d715dac4bcf6d14f4f1e04ef8bd5db2705c9b7075c5e0f78929e549028fbe5f4"
     },
     {
       "templateId": "routers/GEMINI.md",
       "path": "routers/GEMINI.md",
-      "sha256": "3951482bcbbc18b2b57812d53f49415f651d64bdc1dddcfe91f8c977479b2498"
+      "sha256": "3ebc199bc05586eeb278afb96324cd14c5d484a710d19d43182ebbf633b48242"
     }
   ]
 }

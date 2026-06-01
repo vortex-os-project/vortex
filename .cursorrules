@@ -1,12 +1,12 @@
 VortEX — Multi-Agent Personal AI Work OS
 
-When working in this repository, you (Cursor) MUST read AGENT.md first. AGENT.md is the
+When working in this repository, you (Cursor) MUST read AGENTS.md first. AGENTS.md is the
 single source of truth for project structure, conventions, modules, and current phase.
 
 Cursor-specific config lives in .cursor/. Shared agent config lives in .agent/.
 
-Per-agent files (CLAUDE.md, AGENTS.md, .cursorrules) are routers; system-wide rules belong
-in AGENT.md, never duplicated per agent.
+Per-agent files (CLAUDE.md, GEMINI.md, .cursorrules) are thin routers; system-wide rules
+belong in AGENTS.md, never duplicated per agent.
 
 Current phase: Phase 11 shipped (memory-extended + session catch-up + agent-mediated commands);
-Phase 12 (dev-toolkit) next. See AGENT.md for the full roadmap and design principles.
+Phase 12 (dev-toolkit) next. See AGENTS.md for the full roadmap and design principles.

@@ -4,7 +4,7 @@ This is the first file Gemini CLI reads when working in VortEX.
 
 ## Route to Unified Entry
 
-Read [`AGENT.md`](./AGENT.md) first.
+Read [`AGENTS.md`](./AGENTS.md) first.
 
 This `GEMINI.md` holds only Gemini-specific supplements.
 
@@ -15,4 +15,4 @@ This `GEMINI.md` holds only Gemini-specific supplements.
 
 ## Status
 
-**Current phase: Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` + session catch-up (auto-archive at session start) + agent-mediated commands. Next: Phase 12 (dev-toolkit). See `AGENT.md` → "Current Phase".
+**Current phase: Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` + session catch-up (auto-archive at session start) + agent-mediated commands. Next: Phase 12 (dev-toolkit). See `AGENTS.md` → "Current Phase".

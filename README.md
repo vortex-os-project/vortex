@@ -11,9 +11,9 @@
 > Multi-Agent Personal AI Work OS.
 > 컨텍스트와 에이전트를 흡수하는 Vortex, 이를 실행으로 옮기는 Vort-EX.
 
-VortEX는 모듈식 멀티 에이전트 개인 AI 작업 OS입니다. Claude Code, Codex, Gemini, Cursor 등 모든 에이전트가 동일한 단일 진입점(`AGENT.md`)을 공유하며, 각 에이전트의 특성을 살리는 분기 구조를 가집니다.
+VortEX는 모듈식 멀티 에이전트 개인 AI 작업 OS입니다. Claude Code, Codex, Gemini, Cursor 등 모든 에이전트가 동일한 단일 진입점(`AGENTS.md`)을 공유하며, 각 에이전트의 특성을 살리는 분기 구조를 가집니다.
 
-VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Codex, Gemini, Cursor) share a single source of truth (`AGENT.md`) while branching for per-agent specialization.
+VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Codex, Gemini, Cursor) share a single source of truth (`AGENTS.md`) while branching for per-agent specialization.
 
 ## Name
 
@@ -26,7 +26,7 @@ Packaging: a single base (`@vortex-os/base` — 14 workspaces aggregated, proact
 
 ## Features
 
-- **Single SoT, multiple agents** — `AGENT.md` 하나가 모든 에이전트의 진입점 역할을 합니다.
+- **Single SoT, multiple agents** — `AGENTS.md` 하나가 모든 에이전트의 진입점 역할을 합니다(Codex가 기본 자동 로드하는 표준 파일).
 - **Modular (capability-cluster)** — 기본 골격은 `@vortex-os/base` 한 패키지로 묶이고, 능력을 더하는 add-on만 별도 패키지·저장소로 분리됩니다.
 - **Human-readable first** — 자동화는 보조 수단이며, 마크다운 직접 편집 자유도를 보존합니다.
 - **Three-tier privacy** — public, internal, personal frontmatter로 공유 자료를 자동 필터링합니다.
@@ -35,8 +35,8 @@ Packaging: a single base (`@vortex-os/base` — 14 workspaces aggregated, proact
 
 ```
 vortex/
-├── AGENT.md                            unified entry / 통합 진입점
-├── CLAUDE.md  AGENTS.md  GEMINI.md  .cursorrules   per-agent routers / 에이전트별 라우터
+├── AGENTS.md                           unified entry (Codex auto-loads) / 통합 진입점
+├── CLAUDE.md  GEMINI.md  .cursorrules   per-agent routers → AGENTS.md / 에이전트별 라우터
 ├── README.md                           project overview / 프로젝트 개요
 ├── .agent/                             shared agent config / 공통 에이전트 설정
 ├── .claude/  .codex/  .gemini/  .cursor/   per-agent config / 에이전트 전용 설정
@@ -53,14 +53,14 @@ vortex/
 - **`@vortex-os/base@0.2.1`** — 14 workspace 통합 합본. Phase 10a(v2) capability-cluster 골격 + **proactive-curator 모듈** (in-session insight capture + hub auto-curation + Claude Code LLMJudge 어댑터).
 - **`@vortex-os/memory-extended@0.5.0`** — base를 peer로 요구하는 add-on. **5개 namespace 전부 shipped** — `sqlite`(구조 인덱스 + drift) · `vector`(brute-force 코사인, multilingual-e5-small 로컬 임베더) · `recall`(2단 하이브리드 + `/recall`) · `sessionArchive`(4 host adapters) · `consolidate`(후-세션 memory 제안). 대화 세션도 turn 단위로 벡터화돼 recall 검색 대상에 포함.
 
-instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠 이관 + Proactive-Suggestion-First UX 원칙 정착. 개발자 워크플로용 `/vortex sync` 명령도 5/29 신설. Phase 11(a~d + 11c)는 2026-05-29~30에 전부 완료·publish됨. 다음 후보는 Phase 12(dev-toolkit) · 임베더 품질 업그레이드(bge-m3 GPU 원격). 자세한 구조와 로드맵은 [`AGENT.md`](./AGENT.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
+instance 사이드(`vortex-instance`)에 462개 마크다운 콘텐츠 이관 + Proactive-Suggestion-First UX 원칙 정착. 개발자 워크플로용 `/vortex sync` 명령도 5/29 신설. Phase 11(a~d + 11c)는 2026-05-29~30에 전부 완료·publish됨. 다음 후보는 Phase 12(dev-toolkit) · 임베더 품질 업그레이드(bge-m3 GPU 원격). 자세한 구조와 로드맵은 [`AGENTS.md`](./AGENTS.md)와 [`docs/roadmap.md`](./docs/roadmap.md)를 참조하시기 바랍니다.
 
 Two packages are on npm (updated 2026-05-30):
 
 - **`@vortex-os/base@0.2.1`** — 14-workspace aggregate. Phase 10a(v2) capability-cluster shell + **proactive-curator** module (in-session insight capture + hub auto-curation + Claude Code `LLMJudge` adapter).
 - **`@vortex-os/memory-extended@0.5.0`** — add-on that peer-depends on base. **All five namespaces shipped** — `sqlite` (structured index + drift), `vector` (brute-force cosine, local `multilingual-e5-small` embedder), `recall` (two-stage hybrid + `/recall`), `sessionArchive` (four host adapters), `consolidate` (post-session memory proposer). Conversation sessions are vectorized at turn granularity and searchable via `recall`.
 
-462 markdown notes migrated to the instance side, with the Proactive-Suggestion-First UX principle settled. A developer workflow command `/vortex sync` shipped on 5/29 too. Phase 11 (11a–d + 11c) all landed and published over 2026-05-29~30. Next candidates: Phase 12 (dev-toolkit), embedder-quality upgrade (`bge-m3` via remote GPU `EmbedFn`). See [`AGENT.md`](./AGENT.md) and [`docs/roadmap.md`](./docs/roadmap.md).
+462 markdown notes migrated to the instance side, with the Proactive-Suggestion-First UX principle settled. A developer workflow command `/vortex sync` shipped on 5/29 too. Phase 11 (11a–d + 11c) all landed and published over 2026-05-29~30. Next candidates: Phase 12 (dev-toolkit), embedder-quality upgrade (`bge-m3` via remote GPU `EmbedFn`). See [`AGENTS.md`](./AGENTS.md) and [`docs/roadmap.md`](./docs/roadmap.md).
 
 ## How to use VortEX — pick the shape that fits
 
@@ -102,7 +102,7 @@ npx vortex init
 
 `npx vortex init`은 비파괴적(이미 있는 파일은 건너뜀)이며 현재 폴더에 다음을 생성합니다 / `init` is non-destructive (skips existing files) and creates, in the current folder:
 
-- 5개 에이전트 라우터 / the five per-agent routers — `AGENT.md`, `AGENTS.md` (Codex), `CLAUDE.md`, `GEMINI.md`, `.cursorrules`;
+- 4개 에이전트 진입 파일 / the four per-agent files — `AGENTS.md` (단일 진본 / the single source of truth, Codex 자동 로드), `CLAUDE.md`, `GEMINI.md`, `.cursorrules`;
 - `data/` 골격 + user-profile memory + 오늘의 첫 worklog / the `data/` skeleton + user-profile memory + today's first worklog;
 - `.claude/settings.json` (session hooks가 `npx vortex session-start` / `npx vortex session-end`로 배선됨) + `.claude/commands/`의 slash-commands;
 - `.agent/vortex.json` + `"type":"module"`이 들어간 최소 `package.json` (없을 때만).
