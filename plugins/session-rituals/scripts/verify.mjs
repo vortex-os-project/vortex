@@ -1247,6 +1247,30 @@ try {
     }
   }
 
+  // ── doctor control-bytes check flags a stray control byte in a text file ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-doctor-ctrl-"));
+    try {
+      const inst = join(root, "inst");
+      await mkdir(join(inst, "data", "worklog"), { recursive: true });
+      const ctx = makeContext(inst);
+      const reg = createRitualRegistry();
+      // Plant a NUL via a \u-escape in SOURCE — the runtime writes the real byte.
+      await writeFile(join(inst, "data", "worklog", "bad.md"), "# note" + String.fromCharCode(0) + " stray\n", "utf8");
+      // A binary attachment with NULs must NOT be flagged (only .md/.json scanned).
+      await writeFile(join(inst, "data", "attach.docx"), Buffer.from([0x50, 0x4b, 0x00, 0x00]));
+      const doc = await runSlash("/vortex doctor", { registry: reg, context: ctx });
+      const ctrl = doc.checks.find((c) => c.id === "control-bytes");
+      if (!ctrl) fail("doctor: control-bytes check missing from output");
+      else if (ctrl.status !== "warn") fail(`doctor: control-bytes expected warn (planted NUL), got ${ctrl.status}`);
+      else if (!/bad\.md/.test(ctrl.detail || "")) fail(`doctor: control-bytes should name the offending file, got: ${ctrl.detail}`);
+      else if (/attach\.docx/.test(ctrl.detail || "")) fail("doctor: control-bytes must NOT flag a binary .docx attachment");
+      else log("doctor control-bytes OK (flags stray NUL in .md, names the file; ignores binary .docx)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
   // ── signal 2: compareSemver / isNewer (the trust-critical comparator) ──
   {
     const cases = [
@@ -1949,14 +1973,15 @@ async function verifyVortex(log, fail) {
       fail(`/vortex doctor (init) wrong shape: ${JSON.stringify(docInit)?.slice(0, 80)}`);
     } else if (docInit.status === "errors" || docInit.summary.fail > 0) {
       fail(`/vortex doctor (init) expected no fails, got summary=${JSON.stringify(docInit.summary)}`);
-    } else if (docInit.checks.length !== 9) {
-      fail(`/vortex doctor (init) expected 9 checks, got ${docInit.checks.length}`);
+    } else if (docInit.checks.length !== 10) {
+      fail(`/vortex doctor (init) expected 10 checks, got ${docInit.checks.length}`);
     } else {
       const sysDir = docInit.checks.find((c) => c.id === "system-dirs");
       const profile = docInit.checks.find((c) => c.id === "user-profile");
       const node = docInit.checks.find((c) => c.id === "node-version");
       const git = docInit.checks.find((c) => c.id === "git-remote");
       const own = docInit.checks.find((c) => c.id === "ownership-manifest");
+      const ctrl = docInit.checks.find((c) => c.id === "control-bytes");
       if (!sysDir || sysDir.status !== "pass") {
         fail(`/vortex doctor (init) system-dirs expected pass, got ${sysDir?.status}`);
       } else if (!profile || profile.status !== "pass") {
@@ -1968,8 +1993,10 @@ async function verifyVortex(log, fail) {
       } else if (!own || own.status !== "warn") {
         // dev-tree init writes no manifest (no shipped template index) → warn.
         fail(`/vortex doctor (init) ownership-manifest expected warn (no manifest in dev tree), got ${own?.status}`);
+      } else if (!ctrl || ctrl.status !== "pass") {
+        fail(`/vortex doctor (init) control-bytes expected pass (clean instance), got ${ctrl?.status}`);
       } else {
-        log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 9 checks incl. ownership-manifest)`);
+        log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 10 checks incl. ownership-manifest + control-bytes)`);
       }
     }
 

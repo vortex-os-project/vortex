@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import {
@@ -271,7 +271,7 @@ function runHelp(): VortexHelpResult {
       {
         name: "doctor",
         description:
-          "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote, update ownership manifest). Pass --repair-manifest to adopt an instance created before the update lifecycle (writes the ownership manifest so /vortex update works).",
+          "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote, update ownership manifest, stray control bytes in text files). Pass --repair-manifest to adopt an instance created before the update lifecycle (writes the ownership manifest so /vortex update works).",
         state: "active",
       },
       {
@@ -1475,6 +1475,7 @@ async function runDoctor(
   checks.push(checkNodeVersion());
   checks.push(await checkGitRemote(repoRoot));
   checks.push(await checkOwnershipManifest(input.context));
+  checks.push(await checkControlBytes(dataDir));
 
   const summary = { pass: 0, warn: 0, fail: 0, info: 0 };
   for (const c of checks) summary[c.status]++;
@@ -1548,6 +1549,65 @@ async function checkOwnershipManifest(ctx: CommandInput["context"]): Promise<Doc
     label: "update ownership manifest consistent",
     status: "pass",
     detail: `${counts}. \`/vortex update\` refreshes the stock files and leaves your edits untouched.`,
+  };
+}
+
+/** Text-file extensions worth scanning for stray control bytes (authored prose/config). */
+const CONTROL_SCAN_EXT = new Set([".md", ".json"]);
+
+/**
+ * Flag stray control bytes in authored text files under `data/`. A literal
+ * control char (e.g. a NUL pasted into worklog prose, or written instead of a
+ * `\uXXXX` escape) makes the file "binary" to git/grep/editors and recurs
+ * silently. Scans `.md`/`.json` only — binary attachments (.docx/.hwp/…)
+ * legitimately contain NUL and are skipped, as are the derived
+ * `_session-archive/` and framework `.vortex/` trees. `warn` (recoverable) when
+ * any is found, naming the files; `pass` when clean.
+ */
+async function checkControlBytes(dataDir: string): Promise<DoctorCheck> {
+  const offenders: string[] = [];
+  const SKIP_DIRS = new Set(["_session-archive", ".vortex", "node_modules", ".git"]);
+  async function walk(dir: string): Promise<void> {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (SKIP_DIRS.has(e.name)) continue;
+        await walk(p);
+      } else if (e.isFile() && CONTROL_SCAN_EXT.has(extname(e.name).toLowerCase())) {
+        try {
+          const buf = await readFile(p);
+          for (let i = 0; i < buf.length; i++) {
+            const x = buf[i]!;
+            if (x < 32 && x !== 9 && x !== 10 && x !== 13) {
+              offenders.push(`${relative(dataDir, p).replace(/\\/g, "/")} @ byte ${i}`);
+              break;
+            }
+          }
+        } catch {
+          // unreadable — skip
+        }
+      }
+    }
+  }
+  await walk(dataDir);
+  if (offenders.length === 0) {
+    return { id: "control-bytes", label: "no stray control bytes in text files", status: "pass" };
+  }
+  const shown = offenders.slice(0, 5).join("; ");
+  const more = offenders.length > 5 ? ` (+${offenders.length - 5} more)` : "";
+  return {
+    id: "control-bytes",
+    label: "no stray control bytes in text files",
+    status: "warn",
+    detail:
+      `Stray control byte(s) in: ${shown}${more}. A literal control char (write it as a \\uXXXX escape, ` +
+      "or describe it in words) makes the file binary to git/grep/editors.",
   };
 }
 
