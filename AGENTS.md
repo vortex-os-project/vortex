@@ -2,113 +2,23 @@
 type: agent-entry
 version: 0.1.0
 created: 2026-05-24
-updated: 2026-05-25
+updated: 2026-06-03
 status: active
 ---
 
-# VortEX — Multi-Agent Personal AI Work OS
+# VortEX (monorepo) — Codex CLI entry
 
-> A vortex absorbing context, an executable runtime running it through agents.
+This is the file Codex CLI auto-loads when working on the VortEX framework monorepo. It holds only Codex-specific notes; the shared contributor rules for **every** agent live in `AI-RULES.md`.
 
-This is the unified entry point for all agents (Claude Code, Codex CLI, Cursor). Codex CLI (and other `AGENTS.md`-aware tools) auto-load this file directly; the per-agent files (`CLAUDE.md`, `GEMINI.md`, `.cursorrules`) are thin routers that point here. Detailed rules and module-specific docs are loaded on demand — see the loading chain below to find what the current task requires.
+## CRITICAL — load the shared rules first
 
-## Loading Chain
+The shared contributor rules — loading chain, repo layout, default behaviors, working style, current phase, quick start — live in **`AI-RULES.md`**. You MUST read and follow `./AI-RULES.md` **before responding to any request** — it is required reading, not optional.
 
-Read only what the current task needs. Do not preload everything.
+👉 Read now: `./AI-RULES.md`
 
-| When you need to... | Read |
-|---|---|
-| **First session in a fresh instance** | If `data/_memory/user_profile.md` is missing, this is a fresh-cloned instance. Recommend the user run `/vortex init` first — it creates a user profile memory and today's first worklog. Hubs are **not** seeded; they grow organically once 3+ categories accumulate on the same topic (per `data/README.md` definition of `_HUB-<topic>.md`). `init` also scans `$HOME` for common note-folder locations and surfaces a `/vortex import` hint if any are found. See `plugins/session-rituals/README.md` for the call shape. |
-| **Know how VortEX behaves by default** (auto-records vs proposals; recall, worklog, decisions, session ritual) | This file, "Default behaviors" section below |
-| Find your way around the repo | This file, "Layout" section below |
-| Know which agent reads what | This file, "Agent Routing" section below |
-| See current phase and what's next | `docs/roadmap.md` |
-| Decide which modules an instance should enable | `docs/roadmap.md` "Adoption — pick the subset you need" |
-| Add a new module | `docs/development.md` (Adding a module) |
-| Evaluate if a module is ready to split | `docs/architecture.md` |
-| Understand `data/` layout, meta `_`-prefix convention, or `_memory/` frontmatter standard | `docs/architecture.md` (Instance `data/` conventions + Memory conventions) |
-| Use `@vortex-os/core` utilities | `core/README.md` and `docs/development.md` |
-| Work inside an existing module | That module's own `README.md` first; this file only for cross-module context |
-| Run builds, type checks, tests | This file, "Quick Start" section below |
+> Codex CLI has no auto-import directive, so this instruction *is* the load mechanism — do not skip it. Any other `AGENTS.md`-aware tool that reads this file must do the same: treat `AI-RULES.md` as the shared source of truth.
 
-All modules and plugins are optional. The shipped set reflects one curator's workflow; trim it freely (delete the folder under `modules/`, remove its workspace entry from `package.json`, rebuild).
+## Codex-specific config
 
-## Layout
-
-```
-vortex/
-├── AGENTS.md                           this file — entry point (Codex auto-loads it)
-├── README.md                           human-facing overview
-├── CLAUDE.md  GEMINI.md  .cursorrules   per-agent routers (point to AGENTS.md)
-├── docs/                               detailed docs (loaded on demand)
-│   ├── architecture.md                 module discipline, dependency rules
-│   ├── development.md                  stack, commands, module authoring
-│   └── roadmap.md                      phases, planned modules, design principles
-├── core/                               shared library (@vortex-os/core)
-├── modules/                            pluggable feature modules
-├── plugins/                            external plugin integration
-├── data/                               instance content (Phase 7+, instance repo only; meta dirs `_`-prefixed)
-└── .agent/  .claude/  .codex/  .cursor/    agent configuration
-```
-
-## Agent Routing
-
-| Agent | Entry | Shared config | Dedicated config |
-|---|---|---|---|
-| Codex CLI | `AGENTS.md` (this file — auto-loaded) | `.agent/` | `.codex/` |
-| Claude Code | `CLAUDE.md` → `AGENTS.md` | `.agent/` | `.claude/` |
-| Gemini CLI | `GEMINI.md` → `AGENTS.md` | `.agent/` | `.gemini/` |
-| Cursor | `.cursorrules` → `AGENTS.md` | `.agent/` | `.cursor/` |
-
-Per-agent files contain only agent-specific supplements. System-wide rules belong in this file or `docs/`.
-
-## Default behaviors — auto the plumbing, propose the prose
-
-VortEX's operating principle: **auto-maintain the operational memory; propose changes to the knowledge base.** The user should never have to learn commands to get value — the records that make recall smarter accumulate on their own, while the user keeps full control over their own topic documentation.
-
-**Auto (no prompt — append-only operational records; *show, don't ask*):**
-- **Session start.** Run the start ritual: if a sync remote is configured, `git pull` (report conflicts, never auto-resolve); detect the environment if the instance configures one (e.g. home/work); backfill any worklog missing from prior sessions (the report flags days with commits but no worklog — summarize each day's work into a worklog via `ensureWorklogEntry`); report status (recent work, what's in progress, the time). Where a `SessionStart` hook is configured this runs automatically; otherwise perform it as the first action of the session.
-- **Worklog.** As a work unit completes — and at session wind-down ("that's it for today", "wrap up") — ensure today's worklog exists (create it if missing) and append the work. You are the primary path: you have the conversation and can summarize it. A `SessionEnd` hook is the net — if you didn't log and the session did persistent work, it creates the day's entry so nothing is lost.
-- **Decisions.** When the user makes a *substantive* decision ("let's go with X", "we'll use Y"), record it in the Decision Log. Apply a quality bar — real decisions, not casual asides.
-- **Ambient recall** (read-only). When the user references earlier work, run `/recall <the reference>` and weave a confident hit into one sentence ("you did — *<name>*, on *<date>*; reuse it?"). One nudge, not a list; drop it if waved off and don't re-surface that memory this session.
-- **Session catch-up.** At session start, fold conversation transcripts into the local search archive — both this machine's own (not yet archived) and any that arrived via sync from another machine — so recall can reach past sessions *without the user ever having to wrap one up*. Text is archived immediately; vectorization is deferred to first recall so start stays fast. Gated by `autoRecord.archive`.
-
-These are **append-only and transparent**: do them without a yes/no prompt, but surface a brief, non-blocking note (or a session-end digest) so the user always sees what was recorded. Everything lands in git and is reversible; an instance can disable any of them via config (`vortex.autoRecord.*`). `git push` stays **explicit**, never automatic.
-
-**Propose (ask first — the one place friction is intentional):**
-- **Knowledge-base documentation.** Changes to the user's topic documentation — the `data/<topic>/` tree and hubs (the `Projects/<topic>/` of an obsidian-style vault) — are **proposed, never auto-written**: "you've done X, Y, Z on this — update the existing doc, or create a new folder and organize it?" This is `proactive-curator`'s job (insight capture + hub creation, 4-action placement). The user owns the shape of their knowledge base; the agent never silently restructures it.
-
-The line is technical, not arbitrary: **append-only operational logs are safe to auto-write; structural or content changes to the knowledge base are proposed.** Full rationale: `docs/architecture.md` → "Proactive-Suggestion-First", `docs/proactive-curator-design.md` (ambient recall + the opt-in automatic hook).
-
-## Working style
-
-Two defaults for how the agent works, independent of what it builds:
-
-**Explain simply and briefly — assume the user is not an IT expert.** VortEX is for everyone, not just engineers. Default to plain language a non-technical user can follow. Lead with the conclusion. Keep ordinary replies short (a few lines, ≤3 bullets); add tables/code only when they earn their place. When a technical term or acronym is unavoidable, unpack it in a line or use a plain analogy (e.g. "an MCP server is like a plug-in app for your AI"). The user should never need outside knowledge to follow a reply or to make a decision you ask of them. Match the user's own level — go deeper only when they signal they want the detail.
-
-**Ask one decision at a time.** When you need the user to decide, ask a single question and wait — don't stack several at once. Multiple questions in one turn force the user to read top-to-bottom and resolve each in order, which is heavy. Surface the first blocking decision; let its answer shape the next. Only batch when the choices are genuinely independent and answering them together is clearly more efficient (and even then, keep it to a few).
-
-**Match reasoning effort to the task.** Don't over-reason trivial asks — a status check, a one-line edit, a lookup; don't under-reason heavy ones — architecture design, multi-file refactors, large debugging or migration, broad reviews. If the host exposes a tunable reasoning/thinking level and the task ahead clearly needs a different one than the session is set for, recommend the change — but rarely: only at a real boundary (a sizable task's start, a major topic shift, a substantial new directive), one or two times across a long session, never per question.
-
-**Spend context deliberately — delegate reading, keep the conclusion.** The main session's context window is the scarce resource; long tool output and file dumps fill it fastest. So:
-- **Delegate exploration to a sub-agent.** Codebase search ("where is X"), reading many files to summarize, comparing options, analyzing a long log — hand these to a sub-agent (e.g. an `Explore`/general agent) and take back only its conclusion. The files it read never enter the main context.
-- **Delegate bulk generation too, not just reading.** Producing a large, mechanical artifact from a clear spec (a long HTML page or report, boilerplate, a generated config) is also sub-agent work. Keep that sub-agent alive and relay the user's feedback to it across revisions, so the artifact's bulk never lands in the main context — the main session carries only the spec and the result (the path, the verdict).
-- **Route big output to disk, read back the verdict.** For verbose commands (build/verify/test, large listings), write output to a file and read only the summary line (PASS/FAIL, the one failing case) rather than streaming the whole thing into context.
-- **Keep in the main session only what is irreducibly main:** decisions with the user; commits and pushes; and tight, iterative edits where the user's visual or subjective feedback is the bottleneck (relaying every micro-tweak through a sub-agent costs more than it saves). Rule of thumb: heavy generation/analysis → sub-agent; short feedback-driven edits → main.
-- **A long task will still fill context — that is normal.** When it does, end the session cleanly and let the next one resume from the worklog + handoff records. Periodic session hand-off is healthy, not a failure; the session-rituals + worklog structure exists precisely for this.
-
-## Current Phase
-
-Phases 0 through 7i delivered `core/` plus 12 modules and the first plugin; the 7n follow-up cycle hardened the framework for template release. **Phase 10** (1st-release milestone) shipped — `@vortex-os/base@0.2.1` aggregate + the `proactive-curator` module on npm. **Phase 11** (memory-extended cluster) shipped too — `@vortex-os/memory-extended@0.5.0` with all five namespaces (sqlite, vector, recall, sessionArchive, consolidate); see `docs/memory-extended-design.md`. Next: **Phase 12** (development-toolkit cluster) and an embedder-quality upgrade (`bge-m3` via a remote GPU `EmbedFn`). Full timeline in `docs/roadmap.md`.
-
-## Quick Start
-
-From the repository root:
-
-```
-npm install            install all workspace dependencies
-npm run build          build every workspace
-npm run typecheck      type-check every workspace
-```
-
-For deeper development guidance, load `docs/development.md`.
+- Dedicated dir: `.codex/`
+- Shared dir: `.agent/`

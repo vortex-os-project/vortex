@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // VortEX SessionEnd hook — ensure the working day has a worklog (safety net).
 //
-// The in-session agent writes the rich worklog at wind-down (AGENTS.md
+// The in-session agent writes the rich worklog at wind-down (AI-RULES.md
 // "Default behaviors") — it has the conversation and can summarize. This
 // hook is only the net: if the agent didn't, and the session did persistent
 // work, make sure the day isn't structurally lost.

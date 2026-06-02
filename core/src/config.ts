@@ -6,7 +6,7 @@ import type { ModuleContext } from "./types.js";
  * Instance configuration for VortEX, read from `<agentDir>/vortex.json`.
  *
  * The config exists to give the user control over the **auto-maintained**
- * operational behaviors (see `AGENTS.md` → "Default behaviors") without
+ * operational behaviors (see `AI-RULES.md` → "Default behaviors") without
  * touching code: toggle any auto-record off, and declare how this machine's
  * environment is detected. A fresh instance has no config file — everything
  * is on, no environment — so the framework works out of the box and the file

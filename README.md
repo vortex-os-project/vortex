@@ -13,7 +13,7 @@
 
 VortEX는 모듈식 멀티 에이전트 개인 AI 작업 OS입니다. Claude Code, Codex, Gemini, Cursor 등 모든 에이전트가 동일한 단일 진입점(`AGENTS.md`)을 공유하며, 각 에이전트의 특성을 살리는 분기 구조를 가집니다.
 
-VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Codex, Gemini, Cursor) share a single source of truth (`AGENTS.md`) while branching for per-agent specialization.
+VortEX is a modular multi-agent personal AI work OS. All agents (Claude Code, Codex, Gemini, Cursor) share a single source of truth (`AI-RULES.md`) while branching for per-agent specialization.
 
 ## Name
 
@@ -102,7 +102,7 @@ npx vortex init
 
 `npx vortex init`은 비파괴적(이미 있는 파일은 건너뜀)이며 현재 폴더에 다음을 생성합니다 / `init` is non-destructive (skips existing files) and creates, in the current folder:
 
-- 4개 에이전트 진입 파일 / the four per-agent files — `AGENTS.md` (단일 진본 / the single source of truth, Codex 자동 로드), `CLAUDE.md`, `GEMINI.md`, `.cursorrules`;
+- 에이전트 진입 파일 / the per-agent files — `AGENTS.md` (Codex 자동 로드 / Codex auto-loads), `CLAUDE.md`, `GEMINI.md`, `.cursorrules` — 모두 `AI-RULES.md`(단일 진본 / the single source of truth)를 가리킴;
 - `data/` 골격 + user-profile memory + 오늘의 첫 worklog / the `data/` skeleton + user-profile memory + today's first worklog;
 - `.claude/settings.json` (session hooks가 `npx vortex session-start` / `npx vortex session-end`로 배선됨) + `.claude/commands/`의 slash-commands;
 - `.agent/vortex.json` + `"type":"module"`이 들어간 최소 `package.json` (없을 때만).

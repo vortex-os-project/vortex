@@ -282,7 +282,7 @@ Built order: 11a (sqlite) → 11b (sessionArchive) → 11d (consolidate) → 11c
 Design considerations to weigh when building this cluster (open, not yet committed):
 
 - **Codebase comprehension before edits.** For large or unfamiliar repos, derive a queryable structural map — symbols, files, and their dependency edges — so the agent can judge change impact and pull only the relevant slice into context instead of reading the whole tree. Evaluate a purpose-built index against simply leaning on the host's native code navigation plus `recall`; build the heavier index only if the lighter path proves insufficient. Fits `programming`.
-- **Verification-gated changes.** A test-first loop where a change is accepted only once its tests exist and pass — bulk implementation delegated to an isolated sub-agent, then reviewed in the main session before it lands. Fits `qa`, reusing the existing context-economy delegation rules (`AGENTS.md` → "Working style"). Keep it proportionate: gate strictness should scale with change risk, not apply uniformly.
+- **Verification-gated changes.** A test-first loop where a change is accepted only once its tests exist and pass — bulk implementation delegated to an isolated sub-agent, then reviewed in the main session before it lands. Fits `qa`, reusing the existing context-economy delegation rules (`AI-RULES.md` → "Working style"). Keep it proportionate: gate strictness should scale with change risk, not apply uniformly.
 
 Order between Phase 11 and Phase 12 is intentionally **memory-first**: extending the agent's effective memory unblocks every other workflow, while development-toolkit is additive ergonomics.
 

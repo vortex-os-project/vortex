@@ -2,11 +2,13 @@
 
 This is the first file Gemini CLI reads when working in this VortEX instance.
 
-## Route to unified entry
+## Shared rules (required — auto-loaded)
 
-Read [`AGENTS.md`](./AGENTS.md) first — it is the single source of truth for how this instance behaves.
+The rules shared by every agent in this instance live in `AI-RULES.md`, imported here so Gemini CLI loads it automatically at launch:
 
-This `GEMINI.md` holds only Gemini-specific supplements. For everything else, refer to `AGENTS.md`.
+@AI-RULES.md
+
+This `GEMINI.md` holds only Gemini-specific supplements; everything shared is in `AI-RULES.md` (above).
 
 ## Gemini-specific config
 

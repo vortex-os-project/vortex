@@ -8,7 +8,7 @@ import { parseFrontmatter, type ModuleContext } from "@vortex-os/core";
  * hook and rendered into the session context.
  *
  * This is the operational session ritual (auto, not proposed — see
- * `AGENTS.md` "Default behaviors"). This collector is **read-only**: it counts
+ * `AI-RULES.md` "Default behaviors"). This collector is **read-only**: it counts
  * the data tree, finds the most recent worklog, lists recent worklog dates
  * (for gap detection), and accepts an optional environment label. `git` is
  * the hook's job (pull, and commit-day lookup for gap detection); this never
@@ -60,7 +60,7 @@ export interface SessionStartHookReport {
   /**
    * The always-on tier: `_memory/` memories marked `scope: always`, **with
    * their bodies**, so session start actually loads them (not just names them)
-   * — see AGENTS.md → "data/ layout" → memory loading. Capped for size; the
+   * — see AI-RULES.md → "data/ layout" → memory loading. Capped for size; the
    * on-demand rest stays in `_INDEX.md`. Each body is trimmed (and truncated
    * past a per-rule cap, flagged by `truncated`).
    */
@@ -209,7 +209,7 @@ export function detectWorklogGaps(
 /**
  * Render a session-start report as a compact markdown block for a host hook
  * to inject as session context. A pull conflict and any worklog gaps are
- * surfaced as warnings (the agent acts on the gaps — see AGENTS.md).
+ * surfaced as warnings (the agent acts on the gaps — see AI-RULES.md).
  */
 export function renderSessionStartReport(
   report: SessionStartHookReport,
@@ -324,7 +324,7 @@ export function renderSessionStartReport(
   }
 
   // Signal 2 (network): a newer @vortex-os/base is published. Shown only when
-  // genuinely newer; the agent asks before installing (see AGENTS.md). The host
+  // genuinely newer; the agent asks before installing (see AI-RULES.md). The host
   // contacted is named for disclosure.
   const uc = extras?.updateCheck;
   if (uc && uc.newer && uc.latest) {

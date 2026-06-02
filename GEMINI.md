@@ -1,10 +1,12 @@
 # GEMINI.md
 
-This is the first file Gemini CLI reads when working in VortEX.
+This is the first file Gemini CLI reads when working on the VortEX framework monorepo.
 
-## Route to Unified Entry
+## Shared rules (required — auto-loaded)
 
-Read [`AGENTS.md`](./AGENTS.md) first.
+The shared contributor rules live in `AI-RULES.md`, imported here so Gemini CLI loads it automatically:
+
+@AI-RULES.md
 
 This `GEMINI.md` holds only Gemini-specific supplements.
 
@@ -15,4 +17,4 @@ This `GEMINI.md` holds only Gemini-specific supplements.
 
 ## Status
 
-**Current phase: Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` + session catch-up (auto-archive at session start) + agent-mediated commands. Next: Phase 12 (dev-toolkit). See `AGENTS.md` → "Current Phase".
+**Current phase: Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` + session catch-up (auto-archive at session start) + agent-mediated commands. Next: Phase 12 (dev-toolkit). See `AI-RULES.md` → "Current Phase".
