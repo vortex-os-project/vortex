@@ -33,8 +33,7 @@ npx vortex init                 # scaffold the instance (asks for name / role / 
 - the four per-agent files — `AGENTS.md` (the single source of truth, auto-loaded by Codex and other `AGENTS.md`-aware tools), plus thin routers `CLAUDE.md`, `GEMINI.md`, `.cursorrules` — so any agent host finds VortEX's behavior contract (these are generic templates you personalize over time);
 - the `data/` skeleton (`_memory/`, `worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`), your user-profile memory, and today's first worklog;
 - `.claude/settings.json` with the session hooks wired as `npx --no-install -p @vortex-os/base vortex session-start` / `… session-end` (the `--no-install` flag and explicit `-p` package make the auto-firing hook fail closed rather than install or shadow), plus the agent-mediated slash-commands in `.claude/commands/`;
-- `.agent/vortex.json` (auto-record config) and a minimal `package.json` with `"type":"module"` if none exists;
-- on Claude Code, a status bar (`.claude/vortex-statusline.sh` — model · tokens · cost + a `🌀 VortEX` line) — installed only when you don't already have one; if you do, `init` leaves it alone and points you at `npx vortex statusline` (it asks before changing anything). The bar script is adapted from [gencrewai/aiops](https://github.com/gencrewai/aiops) (MIT) — see `THIRD-PARTY-NOTICES.md`.
+- `.agent/vortex.json` (auto-record config) and a minimal `package.json` with `"type":"module"` if none exists.
 
 `vortex import --from <folder>` brings an existing notes folder in — markdown is auto-classified (worklog / decision-log / …) and **attachments (PDFs, images, …) are copied byte-for-byte** into the same layout; credential files (`*.key`, `.env`, `secrets/` …) and oversized files are skipped and reported. As the framework improves, `vortex update` refreshes the installed templates **without ever overwriting a file you edited** (your edit is parked at `<file>.new`); `vortex doctor` checks instance health.
 
@@ -54,7 +53,6 @@ npx vortex session-start    # start-of-session boot report (git pull + counts + 
 npx vortex session-end      # worklog safety net
 npx vortex doctor           # health diagnosis
 npx vortex update           # refresh framework templates (never clobbers your edits)
-npx vortex statusline       # Claude Code status bar (asks before changing an existing one)
 ```
 
 ## Library usage
@@ -154,4 +152,4 @@ Each add-on installs alongside the base and extends what the agent can do withou
 
 ## License
 
-MIT — see [LICENSE](./LICENSE). Third-party material (the Claude Code status bar, adapted from [gencrewai/aiops](https://github.com/gencrewai/aiops), MIT) is credited in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
+MIT — see [LICENSE](./LICENSE).

@@ -13,8 +13,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
 import { runSlash } from "@vortex-os/slash-commands";
 import {
@@ -39,7 +38,6 @@ import {
   runCuratePreview,
   runCurateAccept,
   runCurateDecline,
-  applyVortexStatusline,
   buildOwnershipManifest,
   inspectOwnership,
   ownershipManifestPath,
@@ -1555,12 +1553,12 @@ async function verifyVortex(log, fail) {
     const registry = createRitualRegistry();
     const context = makeContext(vortexTmp);
 
-    // 1) /vortex help — 8 subcommands + 4 sibling commands.
+    // 1) /vortex help — 7 subcommands + 4 sibling commands.
     const help = await runSlash("/vortex help", { registry, context });
     if (!help || help.subcommand !== "help") {
       fail(`/vortex help returned ${JSON.stringify(help)?.slice(0, 60)}`);
-    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 8) {
-      fail(`/vortex help expected 8 subcommands, got ${help.subcommands?.length}`);
+    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 7) {
+      fail(`/vortex help expected 7 subcommands, got ${help.subcommands?.length}`);
     } else if (!Array.isArray(help.siblingCommands) || help.siblingCommands.length !== 4) {
       fail(`/vortex help expected 4 siblingCommands (session-start/log/decision/reindex), got ${help.siblingCommands?.length}`);
     } else {
@@ -1569,7 +1567,6 @@ async function verifyVortex(log, fail) {
       const doctorEntry = help.subcommands.find((s) => s.name === "doctor");
       const updateEntry = help.subcommands.find((s) => s.name === "update");
       const syncEntry = help.subcommands.find((s) => s.name === "sync");
-      const statuslineEntry = help.subcommands.find((s) => s.name === "statusline");
       const expectedSiblings = ["session-start", "log", "decision", "reindex"];
       const siblingNames = help.siblingCommands.map((s) => s.name).sort();
       const expectedSorted = [...expectedSiblings].sort();
@@ -1585,14 +1582,12 @@ async function verifyVortex(log, fail) {
         fail(`/vortex help: sync entry expected state=active, got ${JSON.stringify(syncEntry)}`);
       } else if (!updateEntry || updateEntry.state !== "active") {
         fail(`/vortex help: update entry expected state=active, got ${JSON.stringify(updateEntry)}`);
-      } else if (!statuslineEntry || statuslineEntry.state !== "active") {
-        fail(`/vortex help: statusline entry expected state=active, got ${JSON.stringify(statuslineEntry)}`);
       } else if (!siblingsMatch) {
         fail(`/vortex help siblingCommands mismatch — expected ${expectedSorted.join(",")}, got ${siblingNames.join(",")}`);
       } else if (help.siblingCommands.some((s) => !s.description || s.description.length < 10)) {
         fail(`/vortex help siblingCommands should each carry a non-trivial description`);
       } else {
-        log(`/vortex help OK (8 subcommands + 4 siblingCommands; status/import/doctor/update/sync/statusline=active)`);
+        log(`/vortex help OK (7 subcommands + 4 siblingCommands; status/import/doctor/update/sync=active)`);
       }
     }
 
@@ -2104,146 +2099,6 @@ async function verifyVortex(log, fail) {
       }
     } finally {
       await rm(doctorAttachTmp, { recursive: true, force: true });
-    }
-
-    // ── 13d) /vortex statusline (P5) — Claude Code status bar, non-destructive ──
-    {
-      // Synthetic templates dir (with a manifest.json) so the tests are
-      // deterministic and don't depend on _publish/ or the real ~/.claude.
-      const slTpl = await mkdtemp(join(tmpdir(), "vortex-sl-tpl-"));
-      const slFiles = {
-        "statusline/vortex-statusline.sh": "#!/usr/bin/env bash\necho 'vx bar'\n",
-        "routers/AGENTS.md": "AGENTS contract\n",
-      };
-      for (const [rel, body] of Object.entries(slFiles)) {
-        await mkdir(join(slTpl, rel, ".."), { recursive: true });
-        await writeFile(join(slTpl, rel), body, "utf8");
-      }
-      await writeFile(
-        join(slTpl, "manifest.json"),
-        JSON.stringify(
-          {
-            schema: "vortex-template-index/1",
-            baseVersion: "9.9.9",
-            files: Object.keys(slFiles)
-              .sort()
-              .map((p) => ({ templateId: p, path: p, sha256: createHash("sha256").update(slFiles[p]).digest("hex") })),
-          },
-          null,
-          2,
-        ) + "\n",
-        "utf8",
-      );
-      const emptyHome = await mkdtemp(join(tmpdir(), "vortex-sl-home-"));
-      const slCmd = async (root) => {
-        const p = join(root, ".claude", "settings.json");
-        if (!existsSync(p)) return null;
-        return JSON.parse(await readFile(p, "utf8"))?.statusLine?.command ?? null;
-      };
-      const setBar = async (root, command) => {
-        await mkdir(join(root, ".claude"), { recursive: true });
-        await writeFile(join(root, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command } }, null, 2), "utf8");
-      };
-      try {
-        // (a) not-applicable — no .claude/ ⇒ not a Claude Code instance.
-        const slA = await mkdtemp(join(tmpdir(), "vortex-sl-"));
-        const na = await applyVortexStatusline(makeContext(slA), slTpl, "auto", { homeDir: emptyHome });
-        if (!na || na.status !== "not-applicable") fail(`statusline (no .claude) expected not-applicable, got ${na?.status}`);
-        else log(`/vortex statusline not-applicable OK (no .claude → no write)`);
-        await rm(slA, { recursive: true, force: true });
-
-        // (b) install (nothing existed) + (c) idempotent re-run.
-        const slB = await mkdtemp(join(tmpdir(), "vortex-sl-"));
-        await mkdir(join(slB, ".claude"), { recursive: true });
-        const inst = await applyVortexStatusline(makeContext(slB), slTpl, "auto", { homeDir: emptyHome });
-        if (!inst || inst.status !== "installed") fail(`statusline install expected installed, got ${inst?.status}`);
-        else if (!existsSync(join(slB, ".claude", "vortex-statusline.sh"))) fail(`statusline install must write .claude/vortex-statusline.sh`);
-        else if ((await slCmd(slB)) !== "bash .claude/vortex-statusline.sh") fail(`statusline install must set the VortEX statusLine command`);
-        else {
-          const again = await applyVortexStatusline(makeContext(slB), slTpl, "auto", { homeDir: emptyHome });
-          if (!again || again.status !== "already-vortex") fail(`statusline re-run expected already-vortex, got ${again?.status}`);
-          else log(`/vortex statusline install + idempotent OK (script + settings written; re-run = already-vortex)`);
-        }
-        await rm(slB, { recursive: true, force: true });
-
-        // (d) needs-choice — an existing (foreign) project bar + auto ⇒ ask, never clobber.
-        const slC = await mkdtemp(join(tmpdir(), "vortex-sl-"));
-        await setBar(slC, "bash ~/my-bar.sh");
-        const nc = await applyVortexStatusline(makeContext(slC), slTpl, "auto", { homeDir: emptyHome });
-        if (!nc || nc.status !== "needs-choice" || nc.existing?.scope !== "project") fail(`statusline existing+auto expected needs-choice/project, got ${nc?.status}/${nc?.existing?.scope}`);
-        else if ((await slCmd(slC)) !== "bash ~/my-bar.sh") fail(`statusline needs-choice must NOT change the existing bar`);
-        else if (existsSync(join(slC, ".claude", "vortex-statusline.sh"))) fail(`statusline needs-choice must not write a script`);
-        else log(`/vortex statusline needs-choice OK (existing bar untouched, no script written)`);
-
-        // (e) skip — keep the existing bar.
-        const sk = await applyVortexStatusline(makeContext(slC), slTpl, "skip", { homeDir: emptyHome });
-        if (!sk || sk.status !== "skipped" || (await slCmd(slC)) !== "bash ~/my-bar.sh") fail(`statusline skip expected skipped + bar kept, got ${sk?.status}`);
-        else log(`/vortex statusline skip OK (existing bar kept)`);
-
-        // (f) replace — explicit replace overwrites the existing bar with VortEX.
-        const rep = await applyVortexStatusline(makeContext(slC), slTpl, "replace", { homeDir: emptyHome });
-        if (!rep || rep.status !== "replaced") fail(`statusline replace expected replaced, got ${rep?.status}`);
-        else if ((await slCmd(slC)) !== "bash .claude/vortex-statusline.sh") fail(`statusline replace must set the VortEX bar`);
-        else if (!existsSync(join(slC, ".claude", "vortex-statusline.sh"))) fail(`statusline replace must write the script`);
-        else log(`/vortex statusline replace OK (existing bar replaced with VortEX)`);
-        await rm(slC, { recursive: true, force: true });
-
-        // (g) global shadow — no project bar, but a GLOBAL one exists ⇒ auto = needs-choice (global),
-        //     and we must NOT silently write a project settings that shadows it.
-        const slD = await mkdtemp(join(tmpdir(), "vortex-sl-"));
-        await mkdir(join(slD, ".claude"), { recursive: true });
-        const gHome = await mkdtemp(join(tmpdir(), "vortex-sl-ghome-"));
-        await setBar(gHome, "bash global.sh");
-        const gs = await applyVortexStatusline(makeContext(slD), slTpl, "auto", { homeDir: gHome });
-        if (!gs || gs.status !== "needs-choice" || gs.existing?.scope !== "global") fail(`statusline global-bar expected needs-choice/global, got ${gs?.status}/${gs?.existing?.scope}`);
-        else if (existsSync(join(slD, ".claude", "settings.json"))) fail(`statusline global-bar+auto must not write project settings`);
-        else log(`/vortex statusline global-shadow OK (global bar → ask before overriding for this instance)`);
-        await rm(slD, { recursive: true, force: true });
-        await rm(gHome, { recursive: true, force: true });
-
-        // (i) a custom `.claude/vortex-statusline.sh` (no statusLine yet) must NOT
-        //     be clobbered by auto install — surface needs-choice instead.
-        const slF = await mkdtemp(join(tmpdir(), "vortex-sl-"));
-        await mkdir(join(slF, ".claude"), { recursive: true });
-        await writeFile(join(slF, ".claude", "vortex-statusline.sh"), "#!/bin/bash\n# my own bar\necho mine\n", "utf8");
-        const fc = await applyVortexStatusline(makeContext(slF), slTpl, "auto", { homeDir: emptyHome });
-        if (!fc || fc.status !== "needs-choice") fail(`statusline foreign-script expected needs-choice, got ${fc?.status}`);
-        else if (!(await readFile(join(slF, ".claude", "vortex-statusline.sh"), "utf8")).includes("my own bar")) fail(`statusline foreign-script must NOT overwrite a custom script on auto`);
-        else log(`/vortex statusline foreign-script OK (custom script preserved, asked first)`);
-        await rm(slF, { recursive: true, force: true });
-
-        // (j) a foreign command that merely CONTAINS "vortex-statusline.sh" but not
-        //     OUR `.claude/vortex-statusline.sh` path must not be mistaken for ours.
-        const slG = await mkdtemp(join(tmpdir(), "vortex-sl-"));
-        await setBar(slG, "bash ~/bin/vortex-statusline.sh");
-        const fj = await applyVortexStatusline(makeContext(slG), slTpl, "auto", { homeDir: emptyHome });
-        if (!fj || fj.status !== "needs-choice") fail(`statusline isVortex precision expected needs-choice (not already-vortex), got ${fj?.status}`);
-        else log(`/vortex statusline isVortex precision OK (~/bin/vortex-statusline.sh not mistaken for ours)`);
-        await rm(slG, { recursive: true, force: true });
-
-        // (h) manifest reconcile — install on an instance WITH a manifest ⇒ the
-        //     statusline entry flips to pristine while OTHER entries stay intact.
-        const slE = await mkdtemp(join(tmpdir(), "vortex-sl-"));
-        await mkdir(join(slE, ".claude"), { recursive: true });
-        const ctxE = makeContext(slE);
-        await writeOwnershipManifest(ctxE, slTpl); // statusline not installed yet → null
-        const m0 = JSON.parse(await readFile(ownershipManifestPath(ctxE), "utf8"));
-        const sl0 = m0.files.find((f) => f.path.endsWith("vortex-statusline.sh"));
-        if (!sl0 || sl0.installedSha256 !== null) fail(`statusline manifest pre-install expected installedSha256=null, got ${JSON.stringify(sl0)}`);
-        else {
-          await applyVortexStatusline(ctxE, slTpl, "auto", { homeDir: emptyHome });
-          const m1 = JSON.parse(await readFile(ownershipManifestPath(ctxE), "utf8"));
-          const sl1 = m1.files.find((f) => f.path.endsWith("vortex-statusline.sh"));
-          const router1 = m1.files.find((f) => f.path === "AGENTS.md");
-          if (!sl1 || sl1.installedSha256 === null || sl1.installedSha256 !== sl1.sourceSha256) fail(`statusline manifest post-install expected pristine, got ${JSON.stringify(sl1)}`);
-          else if (!router1) fail(`statusline manifest reconcile dropped an unrelated entry (AGENTS.md)`);
-          else log(`/vortex statusline manifest reconcile OK (deferred install → entry pristine, other entries intact)`);
-        }
-        await rm(slE, { recursive: true, force: true });
-      } finally {
-        await rm(slTpl, { recursive: true, force: true });
-        await rm(emptyHome, { recursive: true, force: true });
-      }
     }
 
     // 14a) /vortex sync --dry-run — 4 planned steps, no commands executed.

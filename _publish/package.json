@@ -45,8 +45,7 @@
     "bin",
     "templates",
     "README.md",
-    "LICENSE",
-    "THIRD-PARTY-NOTICES.md"
+    "LICENSE"
   ],
   "scripts": {
     "prepare-assets": "node scripts/prepare-assets.mjs",
