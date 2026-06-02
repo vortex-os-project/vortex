@@ -106,3 +106,58 @@ export function ensureVortexHooks(existing: ClaudeSettings | null | undefined): 
 export function serializeSettings(settings: ClaudeSettings): string {
   return JSON.stringify(settings, null, 2) + "\n";
 }
+
+// ── statusLine (Claude Code) ──────────────────────────────────────────────
+//
+// Claude Code allows exactly ONE `statusLine` command, in project OR global
+// settings.json (project overrides global). So the VortEX statusLine install
+// must DETECT an existing one and ask before changing it — these pure helpers
+// do the read/merge; the command does the file I/O and the consent gating.
+
+/** The instance-relative location of the installed VortEX statusLine script. */
+export const STATUSLINE_SCRIPT_REL = ".claude/vortex-statusline.sh";
+/** The `statusLine.command` that runs the installed VortEX script. */
+export const VORTEX_STATUSLINE_COMMAND = "bash .claude/vortex-statusline.sh";
+
+interface StatusLineConfig {
+  readonly type?: string;
+  readonly command?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface StatusLineState {
+  /** True when a `statusLine` is already configured here. */
+  readonly present: boolean;
+  /** The configured command string, if any. */
+  readonly command: string | null;
+  /** True when the configured command is already the VortEX one. */
+  readonly isVortex: boolean;
+}
+
+/** Inspect a settings object's `statusLine` without mutating it. */
+export function detectStatusLine(settings: ClaudeSettings | null | undefined): StatusLineState {
+  const sl = settings?.statusLine as StatusLineConfig | undefined;
+  if (!sl || typeof sl !== "object") {
+    return { present: false, command: null, isVortex: false };
+  }
+  const command = typeof sl.command === "string" ? sl.command : null;
+  // Match OUR exact install command, optionally with trailing args (e.g. the
+  // `lite` flag). A foreign `~/bin/vortex-statusline.sh`, `…/my-vortex-statusline.sh`,
+  // or another project's absolute `…/.claude/vortex-statusline.sh` must NOT be
+  // mistaken for the VortEX bar — that would skip consent and treat a user-owned
+  // bar as already-installed.
+  const isVortex =
+    command !== null &&
+    (command === VORTEX_STATUSLINE_COMMAND ||
+      command.startsWith(VORTEX_STATUSLINE_COMMAND + " "));
+  return { present: true, command, isVortex };
+}
+
+/**
+ * Return a copy of `settings` with the VortEX `statusLine` set (does not mutate
+ * the input). Every other field — hooks, permissions, etc. — is preserved.
+ */
+export function setVortexStatusLine(existing: ClaudeSettings | null | undefined): ClaudeSettings {
+  const base: ClaudeSettings = existing && typeof existing === "object" ? existing : {};
+  return { ...base, statusLine: { type: "command", command: VORTEX_STATUSLINE_COMMAND } };
+}

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
@@ -14,12 +15,16 @@ import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import {
+  detectStatusLine,
   ensureVortexHooks,
   parseSettings,
   serializeSettings,
+  setVortexStatusLine,
+  STATUSLINE_SCRIPT_REL,
 } from "../ensure-hooks.js";
 import {
   inspectOwnership,
+  refreshManifestEntry,
   repairOwnershipManifest,
   runTemplatesUpdate,
   writeOwnershipManifest,
@@ -202,6 +207,28 @@ export interface VortexSyncResult {
   readonly nextActions: readonly string[];
 }
 
+export interface VortexStatuslineResult {
+  readonly subcommand: "statusline";
+  readonly status:
+    | "installed" // no status bar existed → VortEX one installed
+    | "replaced" // user chose to replace an existing status bar
+    | "skipped" // user chose to keep their existing status bar
+    | "already-vortex" // the VortEX status bar was already configured
+    | "needs-choice" // a status bar already exists → ask the user (compose/replace/skip)
+    | "not-applicable" // not a Claude Code instance (Codex/etc. have no statusLine)
+    | "error";
+  /** Plain-language description of what happened or what was found. */
+  readonly detail: string;
+  /** Where the script was written (relative to the instance), when installed. */
+  readonly scriptPath?: string;
+  /** An existing status bar that was found (drives the consent question). */
+  readonly existing?: {
+    readonly scope: "project" | "global";
+    readonly command: string | null;
+  };
+  readonly nextActions: readonly string[];
+}
+
 export type VortexResult =
   | VortexInitResult
   | VortexStatusResult
@@ -209,6 +236,7 @@ export type VortexResult =
   | VortexDoctorResult
   | VortexSyncResult
   | VortexUpdateResult
+  | VortexStatuslineResult
   | VortexPlannedResult
   | VortexHelpResult;
 
@@ -233,6 +261,7 @@ export const vortexCommand: Command<VortexResult> = {
     if (sub === "import") return runImport(input, restAfterSub);
     if (sub === "doctor") return runDoctor(input, restAfterSub);
     if (sub === "update") return runUpdate(input, restAfterSub);
+    if (sub === "statusline") return runStatusline(input, restAfterSub);
     if (sub === "sync") return runSync(input, restAfterSub);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
@@ -285,6 +314,12 @@ function runHelp(): VortexHelpResult {
         name: "update",
         description:
           "Refresh framework-owned templates (routers, slash-command prompts, config) from the installed package — hash-guarded so files you edited are never overwritten (a `<file>.new` is written instead). Pass --dry-run to preview. Local; no network.",
+        state: "active",
+      },
+      {
+        name: "statusline",
+        description:
+          "Claude Code only: install the VortEX status bar (model/tokens/cost + a 🌀 VortEX line). Non-destructive — if you already have a status bar it asks first (run with --mode replace to switch, --mode skip to keep yours).",
         state: "active",
       },
       {
@@ -643,6 +678,26 @@ async function runInit(
     hookNotes.push(`⚠️ Could not install slash commands: ${(e as Error).message}`);
   }
 
+  // Claude Code status bar: auto-install the VortEX one when nothing exists; if
+  // the user already has a status bar, leave it untouched and tell the agent to
+  // ask. Runs BEFORE the ownership manifest so the script (when installed) is on
+  // disk and recorded as pristine. Best-effort — never blocks init.
+  try {
+    const sl = await applyVortexStatusline(input.context, templatesDir, "auto");
+    if (sl.status === "installed") {
+      hookNotes.push(
+        "Installed the VortEX status bar into `.claude/` (🌀 mem · log · dec · last) — it shows from your next message.",
+      );
+    } else if (sl.status === "needs-choice") {
+      hookNotes.push(
+        "You already have a Claude Code status bar — left it untouched. Run `/vortex statusline --mode replace` to switch to the VortEX one, or keep yours.",
+      );
+    }
+    // already-vortex / not-applicable / skipped / error → stay quiet at init.
+  } catch (e) {
+    hookNotes.push(`⚠️ Could not set up the status bar: ${(e as Error).message}`);
+  }
+
   // Write the update-lifecycle ownership manifest (data/.vortex/ownership.json)
   // from day one: it records, per framework-owned file, the shipped template
   // hash and the hash of the copy we just wrote, so a later `vortex update` can
@@ -714,6 +769,212 @@ async function runUpdate(
   const dryRun = tokens.includes("--dry-run");
   const templatesDir = resolveTemplatesDir();
   return runTemplatesUpdate(input.context, templatesDir, { dryRun });
+}
+
+type StatuslineMode = "auto" | "replace" | "skip";
+
+interface StatuslineApplyResult {
+  status: VortexStatuslineResult["status"];
+  detail: string;
+  scriptPath?: string;
+  existing?: { scope: "project" | "global"; command: string | null };
+}
+
+/**
+ * Core of `vortex statusline` (and `init`'s auto-install). Claude Code only.
+ * Non-destructive: an existing, non-VortEX status bar is NEVER overwritten
+ * without an explicit `replace` — Claude Code allows only one `statusLine`, and
+ * a project one overrides the global one, so we detect both and ask first.
+ */
+export async function applyVortexStatusline(
+  ctx: CommandInput["context"],
+  templatesDir: string | null,
+  mode: StatuslineMode,
+  opts?: { readonly homeDir?: string },
+): Promise<StatuslineApplyResult> {
+  const repoRoot = ctx.repoRoot;
+  const claudeDir = join(repoRoot, ".claude");
+
+  // statusLine is a Claude Code feature. No `.claude/` ⇒ not a Claude Code
+  // instance (Codex/Gemini have no statusLine) ⇒ nothing to do.
+  if (!existsSync(claudeDir)) {
+    return {
+      status: "not-applicable",
+      detail:
+        "No `.claude/` folder — the status bar is Claude Code-only. Run this inside a Claude Code instance (or run `vortex init` first).",
+    };
+  }
+
+  const scriptTemplate = templatesDir
+    ? join(templatesDir, "statusline", "vortex-statusline.sh")
+    : null;
+  if (!scriptTemplate || !existsSync(scriptTemplate)) {
+    return {
+      status: "error",
+      detail:
+        "The VortEX statusLine template was not found in the installed package — reinstall `@vortex-os/base`.",
+    };
+  }
+
+  const projPath = join(claudeDir, "settings.json");
+  let projSettings;
+  try {
+    projSettings = parseSettings(
+      existsSync(projPath) ? await readFile(projPath, "utf8") : null,
+    );
+  } catch (e) {
+    return { status: "error", detail: (e as Error).message };
+  }
+  const projState = detectStatusLine(projSettings);
+
+  // A project statusLine overrides the global one for this instance, so either
+  // means "you already have a status bar here". A malformed global file is the
+  // user's to fix — ignore it for detection.
+  let globalState: { present: boolean; command: string | null; isVortex: boolean } = {
+    present: false,
+    command: null,
+    isVortex: false,
+  };
+  const globalPath = join(opts?.homeDir ?? homedir(), ".claude", "settings.json");
+  if (existsSync(globalPath)) {
+    try {
+      globalState = detectStatusLine(parseSettings(await readFile(globalPath, "utf8")));
+    } catch {
+      /* ignore malformed global settings */
+    }
+  }
+
+  const scriptDestAbs = join(claudeDir, "vortex-statusline.sh");
+  const writeScript = async (overwrite: boolean): Promise<void> => {
+    await mkdir(claudeDir, { recursive: true });
+    // Don't clobber a script the user may have edited unless explicitly asked.
+    if (!overwrite && existsSync(scriptDestAbs)) return;
+    await copyFile(scriptTemplate, scriptDestAbs);
+  };
+  const setSettings = async (): Promise<void> => {
+    await writeFile(projPath, serializeSettings(setVortexStatusLine(projSettings)), "utf8");
+  };
+
+  // Already on the VortEX bar (project) → idempotent: ensure the script exists
+  // (don't clobber it), reconcile the manifest, report.
+  if (projState.isVortex) {
+    await writeScript(false);
+    await refreshManifestEntry(ctx, templatesDir, STATUSLINE_SCRIPT_REL);
+    return {
+      status: "already-vortex",
+      detail: "The VortEX status bar is already configured for this instance.",
+      scriptPath: STATUSLINE_SCRIPT_REL,
+    };
+  }
+
+  const existing = projState.present
+    ? { scope: "project" as const, command: projState.command }
+    : globalState.present
+      ? { scope: "global" as const, command: globalState.command }
+      : null;
+
+  if (mode === "skip") {
+    return {
+      status: "skipped",
+      detail: "Left your existing status bar untouched.",
+      existing: existing ?? undefined,
+    };
+  }
+
+  // A user-owned script already sitting at our destination is ALSO a reason to
+  // ask before overwriting — even if no statusLine points at it yet. (`replace`
+  // is the explicit opt-in to overwrite.)
+  const scriptIsForeign =
+    existsSync(scriptDestAbs) &&
+    !(await readFile(scriptDestAbs)).equals(await readFile(scriptTemplate));
+
+  if (mode === "auto" && (existing || scriptIsForeign)) {
+    // A status bar (or a custom script at our path) already exists — surface the
+    // choice instead of clobbering.
+    const detail = existing
+      ? existing.scope === "project"
+        ? "This instance already has a Claude Code status bar (in `.claude/settings.json`)."
+        : "You have a global Claude Code status bar (`~/.claude/settings.json`); installing the VortEX one here would override it for this instance only."
+      : "A custom `.claude/vortex-statusline.sh` already exists here — replacing it would overwrite your script.";
+    return { status: "needs-choice", detail, existing: existing ?? undefined };
+  }
+
+  // install (nothing existed) or replace (explicit) → write script + point the
+  // project statusLine at it, then reconcile the manifest entry to pristine.
+  await writeScript(true);
+  await setSettings();
+  await refreshManifestEntry(ctx, templatesDir, STATUSLINE_SCRIPT_REL);
+  return {
+    status: existing ? "replaced" : "installed",
+    detail: existing
+      ? "Replaced your status bar with the VortEX one (model · tokens · cost + a 🌀 VortEX line)."
+      : "Installed the VortEX status bar (model · tokens · cost + a 🌀 VortEX line).",
+    scriptPath: STATUSLINE_SCRIPT_REL,
+    existing: existing ?? undefined,
+  };
+}
+
+function parseStatuslineMode(tokens: readonly string[]): StatuslineMode {
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    let v: string | undefined;
+    if (t === "--mode") v = tokens[i + 1];
+    else if (t.startsWith("--mode=")) v = t.slice("--mode=".length);
+    if (v === "replace" || v === "skip") return v;
+    if (v === "install") return "replace"; // explicit install intent
+  }
+  return "auto";
+}
+
+function buildStatuslineNextActions(r: StatuslineApplyResult): string[] {
+  switch (r.status) {
+    case "installed":
+    case "replaced":
+      return [
+        "The status bar shows from your next message (Claude Code reloads it each turn). It has a 1-line `lite` mode too.",
+        "The 🌀 VortEX line (mem · log · dec · last) appears only inside a VortEX instance.",
+      ];
+    case "skipped":
+      return ["Kept your status bar. Switch anytime with `/vortex statusline --mode replace`."];
+    case "needs-choice": {
+      const prev = r.existing?.command ? ` (currently: \`${r.existing.command}\`)` : "";
+      return [
+        `Ask the user before changing their status bar${prev}. Two options:`,
+        "  • Switch to the VortEX bar → `/vortex statusline --mode replace`",
+        "  • Keep theirs → `/vortex statusline --mode skip`",
+      ];
+    }
+    case "already-vortex":
+      return ["Already set up — nothing to do."];
+    case "not-applicable":
+    case "error":
+      return [r.detail];
+    default:
+      return [];
+  }
+}
+
+/**
+ * `/vortex statusline [--mode replace|skip]` — install the VortEX Claude Code
+ * status bar. With no `--mode`: installs when no status bar exists, or reports
+ * `needs-choice` (the agent asks) when one already does. Never clobbers an
+ * existing bar without `--mode replace`.
+ */
+async function runStatusline(
+  input: CommandInput,
+  tokens: readonly string[],
+): Promise<VortexStatuslineResult> {
+  const mode = parseStatuslineMode(tokens);
+  const templatesDir = resolveTemplatesDir();
+  const r = await applyVortexStatusline(input.context, templatesDir, mode);
+  return {
+    subcommand: "statusline",
+    status: r.status,
+    detail: r.detail,
+    scriptPath: r.scriptPath,
+    existing: r.existing,
+    nextActions: buildStatuslineNextActions(r),
+  };
 }
 
 function parseInitArgs(tokens: readonly string[]): InitArgs {

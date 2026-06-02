@@ -168,6 +168,7 @@ export function templateDestRelPath(templateRelPath: string): string | null {
   if (top === "routers") return tail; // → instance root (AGENTS.md, .cursorrules, …)
   if (top === "commands") return join(".claude", "commands", tail);
   if (top === "config") return join(".agent", tail);
+  if (top === "statusline") return join(".claude", tail); // → .claude/vortex-statusline.sh
   return null; // unknown layout — not managed
 }
 
@@ -265,6 +266,68 @@ export async function writeOwnershipManifest(
   await mkdir(join(ctx.dataDir, ".vortex"), { recursive: true });
   await atomicWriteFile(mp, JSON.stringify(manifest, null, 2) + "\n");
   return { path: mp, fileCount: manifest.files.length };
+}
+
+/**
+ * Best-effort: refresh a SINGLE framework-owned file's entry in an existing
+ * ownership manifest, after that file was just (re)written from its template —
+ * e.g. `vortex statusline` installing the status bar on an instance that
+ * already has a manifest, or where `init` deferred the install. Re-derives
+ * `sourceSha256`/`installedSha256` for just this `destRel` (pristine when the
+ * on-disk copy matches the template); every OTHER entry is left untouched, so a
+ * user-edited router is never downgraded. No-op when there is no manifest, no
+ * template index, or no matching template (those are handled by `init` /
+ * `doctor --repair-manifest`).
+ */
+export async function refreshManifestEntry(
+  ctx: ModuleContext,
+  templatesDir: string | null,
+  destRel: string,
+): Promise<void> {
+  if (!templatesDir) return;
+  const mp = ownershipManifestPath(ctx);
+  if (!existsSync(mp)) return;
+  let manifest: OwnershipManifest;
+  try {
+    const parsed = JSON.parse(await readFile(mp, "utf8")) as OwnershipManifest;
+    if (!parsed || !Array.isArray(parsed.files)) return;
+    manifest = parsed;
+  } catch {
+    return;
+  }
+  const index = await readTemplateIndex(templatesDir);
+  if (!index) return;
+  const destPosix = toPosix(destRel);
+  const tEntry = index.files.find((f) => {
+    const d = templateDestRelPath(f.path);
+    return d !== null && toPosix(d) === destPosix;
+  });
+  if (!tEntry) return;
+  const shippedAbs = join(templatesDir, tEntry.path);
+  if (!existsSync(shippedAbs)) return;
+  const sourceSha256 = await sha256File(shippedAbs);
+  const destAbs = join(ctx.repoRoot, destRel);
+  assertUnderRoot(ctx.repoRoot, destAbs);
+  let installedSha256: string | null = null;
+  if (existsSync(destAbs)) {
+    const onDisk = await sha256File(destAbs);
+    installedSha256 = onDisk === sourceSha256 ? sourceSha256 : null;
+  }
+  const fresh: OwnershipEntry = {
+    templateId: tEntry.templateId,
+    path: destPosix,
+    sourceSha256,
+    installedSha256,
+  };
+  const files = manifest.files.filter((e) => e.path !== destPosix);
+  files.push(fresh);
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  const next: OwnershipManifest = {
+    ...manifest,
+    files,
+    generatedAt: new Date().toISOString(),
+  };
+  await atomicWriteFile(mp, JSON.stringify(next, null, 2) + "\n");
 }
 
 /** Read-only health snapshot of the ownership manifest vs what's on disk. */

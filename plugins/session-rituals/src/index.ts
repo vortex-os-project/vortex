@@ -73,12 +73,13 @@ export type {
   OpenDecision,
   CollectAgendaOptions,
 } from "./agenda.js";
-export { vortexCommand } from "./commands/vortex.js";
+export { applyVortexStatusline, vortexCommand } from "./commands/vortex.js";
 export type {
   VortexResult,
   VortexInitResult,
   VortexHelpResult,
   VortexPlannedResult,
+  VortexStatuslineResult,
   VortexSyncResult,
   VortexSyncStep,
   VortexSyncStepId,
@@ -88,6 +89,7 @@ export {
   buildOwnershipManifest,
   inspectOwnership,
   ownershipManifestPath,
+  refreshManifestEntry,
   repairOwnershipManifest,
   runTemplatesUpdate,
   templateDestRelPath,
