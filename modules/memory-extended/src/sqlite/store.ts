@@ -2,6 +2,8 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { SCHEMA } from "./schema.js";
+import { MEMORY_FTS_SCHEMA, backfillMemoryFts, searchMemoryFts } from "./fts.js";
+import type { MemoryFtsOptions } from "./fts.js";
 import type { MemoryQuery, MemoryRow } from "./types.js";
 
 /**
@@ -36,6 +38,10 @@ export class MemorySqliteStore {
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.db.exec(SCHEMA);
+    // Keyword (FTS5) lane for P3 hybrid search. Additive + idempotent; the
+    // backfill lights it up on an instance whose memory.sqlite pre-dates it.
+    this.db.exec(MEMORY_FTS_SCHEMA);
+    backfillMemoryFts(this.db);
   }
 
   close(): void {
@@ -70,16 +76,25 @@ export class MemorySqliteStore {
         `INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)`,
       );
       for (const tag of row.tags) tagInsert.run(row.id, tag);
+      // Keyword (FTS5) lane — keep memory_fts in lockstep within the same tx so
+      // it can never drift. memories uses INSERT OR REPLACE (reassigns rowid),
+      // so we DELETE+INSERT by the stored `mid`, not an external-content link.
+      this.db.prepare(`DELETE FROM memory_fts WHERE mid = ?`).run(row.id);
+      this.db
+        .prepare(`INSERT INTO memory_fts(mid, name, description, body) VALUES (?, ?, ?, ?)`)
+        .run(row.id, row.name, row.description, row.body);
     });
     tx();
   }
 
-  /** Delete a row + its tags (cascade). */
+  /** Delete a row + its tags (cascade) + its keyword-lane (memory_fts) row. */
   deleteById(id: string): boolean {
-    const res = this.db
-      .prepare(`DELETE FROM memories WHERE id = ?`)
-      .run(id);
-    return res.changes > 0;
+    const tx = this.db.transaction(() => {
+      // memory_fts is a virtual table (no FK cascade), so clear it explicitly.
+      this.db.prepare(`DELETE FROM memory_fts WHERE mid = ?`).run(id);
+      return this.db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
+    });
+    return tx().changes > 0;
   }
 
   /** Return all rows. Use sparingly — primarily for rebuild + drift scans. */
@@ -96,6 +111,15 @@ export class MemorySqliteStore {
       .prepare(`SELECT id, name, description, type, privacy, created, updated, body, body_hash, frontmatter_json FROM memories WHERE id = ?`)
       .get(id) as RawRow | undefined;
     return row ? this.hydrate(row) : null;
+  }
+
+  /**
+   * Keyword (FTS5) search over memories — P3 hybrid search. Returns memory ids
+   * best-first (the order is the keyword lane's rank for fusion). Thin wrapper
+   * so callers never touch the raw db handle.
+   */
+  keywordSearch(query: string, options: MemoryFtsOptions): string[] {
+    return searchMemoryFts(this.db, query, options);
   }
 
   byType(type: string): readonly MemoryRow[] {

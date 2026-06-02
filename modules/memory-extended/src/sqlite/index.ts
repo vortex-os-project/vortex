@@ -24,3 +24,5 @@ export { MemorySqliteStore } from "./store.js";
 export { rebuildFromMemoryDir, readRowFromFile } from "./rebuild.js";
 export type { RebuildResult } from "./rebuild.js";
 export { driftCheck } from "./drift.js";
+export { MEMORY_FTS_SCHEMA, searchMemoryFts, backfillMemoryFts } from "./fts.js";
+export type { MemoryFtsOptions } from "./fts.js";

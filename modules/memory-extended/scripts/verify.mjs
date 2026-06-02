@@ -1784,6 +1784,61 @@ try {
   rmSync(docTmp, { recursive: true, force: true });
 }
 
+// ─── memory_fts keyword lane (P3 hybrid search) ────────────────
+console.log("\nmemory_fts keyword lane (P3)");
+{
+  const ftsTmp = mkdtempSync(join(tmpdir(), "vortex-memfts-"));
+  const ftsDbPath = join(ftsTmp, "data", "_indexes", "memory.sqlite");
+  const mkRow = (id, name, body) => ({
+    id, name, description: "", type: "feedback", privacy: "internal",
+    created: "2026-06-01", updated: "2026-06-02", body,
+    bodyHash: "h-" + id, frontmatterJson: "{}", tags: [],
+  });
+  const ftsStore = new MemorySqliteStore(ftsDbPath);
+  ftsStore.upsert(mkRow("payment", "결제 오류 메모", "결제오류가 자주 발생한다. ENOENT 에러도 본다."));
+  ftsStore.upsert(mkRow("search", "검색 점검", "검색 오류 로그를 점검했다."));
+  ftsStore.upsert(mkRow("other", "기타 항목", "관련 없는 일반 설명 문단이다."));
+
+  check("trigram matches a >=3-codepoint Korean substring", () => {
+    assert.deepEqual(ftsStore.keywordSearch("결제오류", { limit: 5 }), ["payment"]);
+  });
+  check("identifier match is case-folded (enoent -> ENOENT)", () => {
+    assert.deepEqual(ftsStore.keywordSearch("enoent", { limit: 5 }), ["payment"]);
+  });
+  check("2-codepoint term recovered via LIKE fallback", () => {
+    assert.deepEqual(ftsStore.keywordSearch("오류", { limit: 5 }).sort(), ["payment", "search"]);
+  });
+  check("ids allowlist restricts the keyword lane", () => {
+    assert.deepEqual(ftsStore.keywordSearch("오류", { limit: 5, ids: new Set(["search"]) }), ["search"]);
+  });
+  check("whitespace-only query returns empty", () => {
+    assert.deepEqual(ftsStore.keywordSearch("   ", { limit: 5 }), []);
+  });
+  check("edit (INSERT OR REPLACE) does not desync memory_fts", () => {
+    ftsStore.upsert(mkRow("payment", "환불 메모", "환불내역 정리 완료. 해당 항목 제거됨."));
+    assert.deepEqual(ftsStore.keywordSearch("결제오류", { limit: 5 }), [], "stale term gone");
+    assert.deepEqual(ftsStore.keywordSearch("환불내역", { limit: 5 }), ["payment"], "new term found");
+  });
+  check("deleteById clears the memory_fts row", () => {
+    assert.equal(ftsStore.deleteById("search"), true);
+    assert.deepEqual(ftsStore.keywordSearch("검색", { limit: 5 }), []);
+  });
+  ftsStore.close();
+
+  check("backfill repopulates memory_fts when it predates the feature", () => {
+    // Simulate an instance whose memory.sqlite predates memory_fts: wipe it.
+    const raw = new Database(ftsDbPath);
+    raw.exec("DELETE FROM memory_fts");
+    raw.close();
+    // Reopening runs the constructor backfill from `memories`.
+    const reopened = new MemorySqliteStore(ftsDbPath);
+    const hit = reopened.keywordSearch("환불내역", { limit: 5 });
+    reopened.close();
+    assert.deepEqual(hit, ["payment"]);
+  });
+  rmSync(ftsTmp, { recursive: true, force: true });
+}
+
 // ─── cleanup ───────────────────────────────────────────────────
 rmSync(tmp, { recursive: true, force: true });
 
