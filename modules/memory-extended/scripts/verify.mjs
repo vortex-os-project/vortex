@@ -1910,6 +1910,14 @@ console.log("\nsessionArchive events_fts keyword lane + trigram migration (P3)")
     const hits = sev.searchEvents("인덱스", { limit: 5 });
     assert.ok(hits.some((h) => h.sessionId === "s2"), "new event searchable via trigram");
   });
+  check("migration verify gate: live events_fts DDL is trigram + index non-empty (§5)", () => {
+    const raw = new Database(sevDbPath);
+    const ddl = raw.prepare("SELECT sql FROM sqlite_master WHERE name='events_fts'").get().sql;
+    const cnt = raw.prepare("SELECT count(*) AS c FROM events_fts").get().c;
+    raw.close();
+    assert.ok(/trigram/i.test(ddl), "live DDL must contain trigram after migrate()");
+    assert.ok(cnt > 0, "rebuilt index must be non-empty when events is non-empty");
+  });
   sev.close();
   rmSync(sevTmp, { recursive: true, force: true });
 }
