@@ -18,9 +18,12 @@ export { recall } from "./engine.js";
 export type { RecallDeps } from "./engine.js";
 export { parseIntent } from "./intent.js";
 export { renderRecallHits } from "./render.js";
+export { fuse, fetchK, fusionKey, RRF_K, TOOL_RESULT_MULTIPLIER } from "./fusion.js";
+export type { Lane, LaneItem, LaneName, FusedEntry } from "./fusion.js";
 export type {
   ParsedIntent,
   RecallHit,
+  RecallMode,
   RecallParams,
   RecallResult,
   RecallStageInfo,

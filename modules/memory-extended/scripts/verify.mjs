@@ -45,6 +45,10 @@ import {
   recall,
   parseIntent,
   renderRecallHits,
+  fuse,
+  fusionKey,
+  fetchK,
+  TOOL_RESULT_MULTIPLIER,
 } from "../dist/recall/index.js";
 import {
   createRecallServer,
@@ -1165,7 +1169,7 @@ try {
 
   await checkAsync("recall returns structured hits (data, not a report)", async () => {
     const res = await recall(
-      { query: "vector recall sqlite design", k: 3 },
+      { query: "vector recall sqlite design", k: 3, mode: "semantic" },
       { sqlite: vSql, vector: vVec, embed: fakeEmbed },
     );
     assert.ok(Array.isArray(res.hits));
@@ -1179,7 +1183,7 @@ try {
 
   await checkAsync("recall applies hard-filter when candidates >= k", async () => {
     const res = await recall(
-      { query: "type:feedback 답변", k: 2 },
+      { query: "type:feedback 답변", k: 2, mode: "semantic" },
       { sqlite: vSql, vector: vVec, embed: fakeEmbed },
     );
     assert.deepEqual(res.stage.appliedFilters.type, ["feedback"]);
@@ -1190,7 +1194,7 @@ try {
   await checkAsync("recall drops too-narrow filter and searches full corpus", async () => {
     // only one reference memory exists; k=2 makes the filter too narrow
     const res = await recall(
-      { query: "type:reference 답변 말투", k: 2 },
+      { query: "type:reference 답변 말투", k: 2, mode: "semantic" },
       { sqlite: vSql, vector: vVec, embed: fakeEmbed },
     );
     assert.equal(res.stage.hardFilterDropped, true);
@@ -1201,7 +1205,7 @@ try {
   await checkAsync("recall skips a drifted vector (vector present, memory gone)", async () => {
     vSql.deleteById("project_vortex"); // remove memory but leave its vector
     const res = await recall(
-      { query: "vector recall sqlite", k: 5 },
+      { query: "vector recall sqlite", k: 5, mode: "semantic" },
       { sqlite: vSql, vector: vVec, embed: fakeEmbed },
     );
     assert.ok(res.hits.every((h) => h.id !== "project_vortex"));
@@ -1321,7 +1325,7 @@ try {
 
   await checkAsync("recall returns hydrated session-archive hits", async () => {
     const res = await recall(
-      { query: "vector recall sqlite", k: 3 },
+      { query: "vector recall sqlite", k: 3, mode: "semantic" },
       { sqlite: sSql, vector: sVec, embed: fakeEmbed, sessionChunks: sChunks },
     );
     assert.ok(res.hits.length > 0);
@@ -1335,7 +1339,7 @@ try {
 
   await checkAsync("recall drops session hits without sessionChunks dep (graceful)", async () => {
     const res = await recall(
-      { query: "vector recall sqlite", k: 3 },
+      { query: "vector recall sqlite", k: 3, mode: "semantic" },
       { sqlite: sSql, vector: sVec, embed: fakeEmbed }, // no sessionChunks
     );
     assert.ok(res.hits.every((h) => h.source !== "session-archive"));
@@ -1908,6 +1912,150 @@ console.log("\nsessionArchive events_fts keyword lane + trigram migration (P3)")
   });
   sev.close();
   rmSync(sevTmp, { recursive: true, force: true });
+}
+
+// ─── RRF fusion (P3) ───────────────────────────────────────────
+console.log("\nRRF fusion (P3)");
+{
+  const lane = (name, items) => ({ name, items });
+  const item = (key, opts = {}) => ({
+    key,
+    weight: opts.weight ?? 1,
+    score: opts.score ?? 0.9,
+    recency: opts.recency ?? null,
+  });
+
+  check("single lane preserves rank order", () => {
+    const out = fuse([lane("semantic", [item("a"), item("b"), item("c")])], 5);
+    assert.deepEqual(out.map((e) => e.key), ["a", "b", "c"]);
+  });
+
+  check("cross-lane reinforcement ranks a both-lane hit first", () => {
+    const sem = lane("semantic", [item("onlyA"), item("shared")]);
+    const kw = lane("keyword", [item("onlyB"), item("shared")]);
+    const out = fuse([sem, kw], 5);
+    assert.equal(out[0].key, "shared");
+    assert.deepEqual([...out[0].lanes].sort(), ["keyword", "semantic"]);
+  });
+
+  check("empty lane contributes nothing (no rank-1 phantom)", () => {
+    const out = fuse([lane("semantic", []), lane("keyword", [item("x")])], 5);
+    assert.deepEqual(out.map((e) => e.key), ["x"]);
+    assert.equal(out[0].lanes.length, 1);
+  });
+
+  check("tool downweight can drop a rank-1 tool hit below a rank-2 normal hit", () => {
+    const out = fuse(
+      [lane("keyword", [item("tool", { weight: TOOL_RESULT_MULTIPLIER }), item("norm", { weight: 1 })])],
+      5,
+    );
+    assert.deepEqual(out.map((e) => e.key), ["norm", "tool"]);
+  });
+
+  check("equal fusedScore tie-break is total (falls to key asc)", () => {
+    const out = fuse([lane("semantic", [item("b")]), lane("keyword", [item("a")])], 5);
+    assert.deepEqual(out.map((e) => e.key), ["a", "b"]);
+  });
+
+  check("recency breaks a fusedScore tie (newer first)", () => {
+    const out = fuse(
+      [lane("semantic", [item("old", { recency: "2026-01-01" })]), lane("keyword", [item("new", { recency: "2026-06-01" })])],
+      5,
+    );
+    assert.deepEqual(out.map((e) => e.key), ["new", "old"]);
+  });
+
+  check("one contribution per lane per item (dup in a lane ignored)", () => {
+    const out = fuse([lane("keyword", [item("x"), item("x"), item("y")])], 5);
+    const x = out.find((e) => e.key === "x");
+    assert.equal(x.rankByLane.keyword, 1);
+    assert.equal(out.length, 2);
+  });
+
+  check("fusionKey is value-equal and source-scoped", () => {
+    assert.equal(fusionKey("memory", "m1"), fusionKey("memory", "m1"));
+    assert.notEqual(fusionKey("memory", "m1"), fusionKey("session-archive", "m1"));
+  });
+
+  check("fetchK over-fetches at least 20", () => {
+    assert.equal(fetchK(3), 20);
+    assert.equal(fetchK(10), 40);
+  });
+}
+
+// ─── recall modes: keyword / semantic / hybrid (P3) ────────────
+console.log("\nrecall modes: keyword / semantic / hybrid (P3)");
+{
+  const emTmp = mkdtempSync(join(tmpdir(), "vortex-recallmodes-"));
+  const emDb = join(emTmp, "data", "_indexes", "memory.sqlite");
+  const emSql = new MemorySqliteStore(emDb);
+  const emVec = new MemoryVectorStore({ db: emDb });
+  const emArchive = new SessionArchiveStore(emTmp);
+  const emChunks = new SessionChunkStore(emDb);
+  const mkRow = (id, name, body) => ({
+    id, name, description: "", type: "feedback", privacy: "internal",
+    created: "2026-06-01", updated: "2026-06-02", body, bodyHash: "h-" + id, frontmatterJson: "{}", tags: [],
+  });
+  emSql.upsert(mkRow("alpha", "결제 메모", "결제오류 처리 절차를 정리한다."));
+  emSql.upsert(mkRow("beta", "검색 메모", "검색 인덱스 튜닝 기록."));
+  emArchive.writeSession(
+    {
+      host: "claude-code", sessionId: "s1", cwd: "/x", startedAt: "2026-06-02T03:00:00Z",
+      events: [{ kind: "user_message", turnId: "t0", at: "2026-06-02T03:00:00Z", text: "결제오류 스택트레이스를 분석했다." }],
+    },
+    null,
+    1000,
+  );
+  const deps = { sqlite: emSql, vector: emVec, embed: fakeEmbed, sessionChunks: emChunks, sessionArchive: emArchive };
+  let ready;
+  const ensure = () => (ready ??= (async () => {
+    await emVec.rebuild(emSql, fakeEmbed);
+    await emVec.rebuildSessions(emArchive, fakeEmbed);
+  })());
+
+  await checkAsync("keyword mode finds the exact-term memory + session hits", async () => {
+    await ensure();
+    const res = await recall({ query: "결제오류", k: 5, mode: "keyword" }, deps);
+    const ids = res.hits.map((h) => h.id);
+    assert.ok(ids.includes("alpha"), "memory keyword hit");
+    assert.ok(res.hits.some((h) => h.source === "session-archive"), "session keyword hit");
+    assert.equal(res.stage.mode, "keyword");
+  });
+
+  await checkAsync("keyword-only hit gets a non-zero rank-confidence score (no [0%] defect)", async () => {
+    await ensure();
+    const res = await recall({ query: "결제오류", k: 5, mode: "keyword" }, deps);
+    assert.ok(res.hits[0].score > 0 && res.hits[0].score <= 1);
+  });
+
+  await checkAsync("hybrid marks lane provenance and runs both lanes", async () => {
+    await ensure();
+    const res = await recall({ query: "결제오류", k: 5, mode: "hybrid" }, deps);
+    const alpha = res.hits.find((h) => h.id === "alpha");
+    assert.ok(alpha && alpha.lanes.includes("keyword"), "alpha matched by the keyword lane");
+    assert.equal(typeof alpha.fusedScore, "number");
+    assert.deepEqual([...res.stage.lanesRun].sort(), ["keyword", "semantic"]);
+  });
+
+  await checkAsync("memory hard-filter does NOT empty the session lane (R8)", async () => {
+    await ensure();
+    const res = await recall({ query: "type:feedback 결제오류", k: 2, mode: "hybrid" }, deps);
+    assert.deepEqual(res.stage.appliedFilters.type, ["feedback"], "filter applied");
+    assert.ok(res.hits.some((h) => h.source === "session-archive"), "session hit survives a memory filter");
+  });
+
+  await checkAsync("session lane skipped gracefully without sessionArchive dep", async () => {
+    await ensure();
+    const res = await recall({ query: "결제오류", k: 5, mode: "hybrid" }, { sqlite: emSql, vector: emVec, embed: fakeEmbed });
+    assert.ok(res.hits.every((h) => h.source !== "session-archive"));
+    assert.ok(res.hits.some((h) => h.id === "alpha"), "memory hybrid still works");
+  });
+
+  emChunks.close();
+  emArchive.close();
+  emVec.close();
+  emSql.close();
+  rmSync(emTmp, { recursive: true, force: true });
 }
 
 // ─── cleanup ───────────────────────────────────────────────────

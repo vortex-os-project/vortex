@@ -3,8 +3,18 @@ import type { MemoryRow, MemoryQuery } from "../sqlite/types.js";
 import type { MemoryVectorStore } from "../vector/store.js";
 import type { EmbedFn } from "../vector/types.js";
 import type { SessionChunkRow, SessionChunkStore } from "../vector/session.js";
+import type { SessionArchiveStore, SessionKeywordHit } from "../sessionArchive/index.js";
 import { parseIntent } from "./intent.js";
-import type { RecallHit, RecallParams, RecallResult } from "./types.js";
+import {
+  fuse,
+  fetchK,
+  fusionKey,
+  TOOL_RESULT_MULTIPLIER,
+  type FusedEntry,
+  type Lane,
+  type LaneItem,
+} from "./fusion.js";
+import type { RecallHit, RecallMode, RecallParams, RecallResult } from "./types.js";
 
 /** Dependencies the recall engine needs the host to supply. */
 export interface RecallDeps {
@@ -12,84 +22,207 @@ export interface RecallDeps {
   readonly vector: MemoryVectorStore;
   readonly embed: EmbedFn;
   /**
-   * Optional — hydrates `session-archive` hits with timestamp + excerpt.
-   * Without it, session hits are dropped (graceful degradation), so a host
+   * Hydrates session-archive SEMANTIC hits (vector → chunk metadata). Without
+   * it the session semantic lane is skipped (graceful degradation), so a host
    * that has not vectorized sessions still gets memory recall.
    */
   readonly sessionChunks?: SessionChunkStore;
+  /**
+   * Enables the session KEYWORD lane (`searchEvents`). Without it the session
+   * keyword lane is skipped — the same graceful-degradation precedent.
+   */
+  readonly sessionArchive?: SessionArchiveStore;
 }
 
 const DEFAULT_K = 5;
 const EXCERPT_CHARS = 280;
 
+/** Per-key hydration data gathered while building lanes (avoids re-fetching). */
+interface MemRef {
+  readonly kind: "memory";
+  readonly row: MemoryRow;
+}
+interface SessRef {
+  kind: "session";
+  /** Best semantic chunk for this session, if the semantic lane matched it. */
+  chunk?: SessionChunkRow;
+  /** Best keyword event for this session, if the keyword lane matched it (§12 R2). */
+  keywordEvent?: SessionKeywordHit;
+}
+type HydrationRef = MemRef | SessRef;
+
 /**
- * Two-stage hybrid recall (operator decision 5 / 2026-05-29). Returns
- * structured {@link RecallResult} data — never a pre-rendered report. The
- * caller decides whether to list the hits (explicit `/recall`) or phrase
- * one in conversation (ambient use).
+ * Hybrid recall (P3). Branches on `mode`:
+ *  - `semantic` — the original cosine pipeline (memory hard-filter → vector
+ *    rerank), unchanged in behavior.
+ *  - `keyword`  — FTS5 over memories + session events.
+ *  - `hybrid` (default) — both lanes, fused by Reciprocal Rank Fusion.
  *
- * Pipeline:
- *  1. **Parse intent** — pull obvious filters (type / tag / date) out of the
- *     query (regex, no LLM).
- *  2. **Hard filter (loose)** — if filters were found, restrict candidates
- *     via SQLite. *But* if that leaves fewer than `k` candidates, the
- *     filter is dropped and the semantic stage runs over the whole corpus.
- *     This is the safeguard against the over-narrowing risk: a guessed
- *     filter never costs you a relevant-but-unfiltered memory.
- *  3. **Semantic rerank** — embed the (filter-stripped) query text and ask
- *     the vector store for the closest candidates.
- *  4. **Hydrate** — join vector hits back to their memory rows for name,
- *     description, tags, and a body excerpt.
+ * Returns structured {@link RecallResult} data — never a pre-rendered report.
+ * The memory hard-filter (parsed type/tag/date) constrains the MEMORY lanes
+ * only; session lanes filter by their own semantics (§12 R8). Session hits fuse
+ * at the SESSION level — the semantic lane is de-duped to one best chunk per
+ * session before ranking (§13). The tool_result keyword downweight applies in
+ * `hybrid` only (§12 R6). `score` stays cosine for any semantically-matched
+ * hit; a keyword-only hit gets `1/(1+rank)` (§12 R7).
  */
 export async function recall(params: RecallParams, deps: RecallDeps): Promise<RecallResult> {
   const { sqlite, vector, embed } = deps;
   const k = params.k ?? DEFAULT_K;
+  const mode: RecallMode = params.mode ?? "hybrid";
   const intent = parseIntent(params.query);
   const corpusSize = vector.count(params.source);
+  const fk = fetchK(k);
 
+  // ---- memory hard-filter — MEMORY lanes only (never session lanes, §12 R8) ----
   let appliedFilters: MemoryQuery = {};
-  let ids: ReadonlySet<string> | undefined;
+  let memIds: ReadonlySet<string> | undefined;
   let hardFilterCandidates = corpusSize;
   let hardFilterDropped = false;
-
-  const hasFilters = hasAnyFilter(intent.filters);
-  if (hasFilters && !params.noHardFilter) {
+  if (hasAnyFilter(intent.filters) && !params.noHardFilter) {
     const filtered = sqlite.query(intent.filters);
     if (filtered.length < k) {
-      // Too narrow — drop it. Searching the full corpus is safer than
-      // excluding a relevant memory the guessed filter happened to miss.
+      // Too narrow — drop it; searching the full corpus is safer than excluding
+      // a relevant memory the guessed filter happened to miss.
       hardFilterDropped = true;
-      hardFilterCandidates = corpusSize;
     } else {
       appliedFilters = intent.filters;
-      ids = new Set(filtered.map((r) => r.id));
+      memIds = new Set(filtered.map((r) => r.id));
       hardFilterCandidates = filtered.length;
     }
   }
 
-  const vectorHits = await vector.search(intent.semanticText, embed, {
-    k,
-    source: params.source,
-    ids,
-  });
+  const runKeyword = mode !== "semantic";
+  const runSemantic = mode !== "keyword";
+  const wantMemory = params.source !== "session-archive";
+  const wantSession = params.source !== "memory";
+
+  const hydration = new Map<string, HydrationRef>();
+  const semanticItems: LaneItem[] = [];
+  const keywordItems: LaneItem[] = [];
+
+  // ---- SEMANTIC lane (cosine) ----
+  if (runSemantic) {
+    if (wantMemory) {
+      const hits = await vector.search(intent.semanticText, embed, {
+        source: "memory",
+        ids: memIds,
+        k: fk,
+      });
+      for (const vh of hits) {
+        const row = sqlite.getById(vh.id);
+        if (!row) continue; // drift: vector present, memory deleted
+        const key = fusionKey("memory", vh.id);
+        if (!hydration.has(key)) hydration.set(key, { kind: "memory", row });
+        semanticItems.push({ key, weight: 1, score: vh.score, recency: row.updated });
+      }
+    }
+    if (wantSession && deps.sessionChunks) {
+      // Over-fetch DISTINCT sessions (§14): search session vectors broadly, then
+      // collapse to the single best chunk per session before ranking (§13).
+      const sessCount = vector.count("session-archive");
+      const hits = await vector.search(intent.semanticText, embed, {
+        source: "session-archive",
+        k: sessCount > 0 ? sessCount : fk,
+      });
+      const best = new Map<string, { chunk: SessionChunkRow; score: number }>();
+      for (const vh of hits) {
+        const chunk = deps.sessionChunks.getById(vh.id);
+        if (!chunk) continue;
+        const sk = `${chunk.host}/${chunk.sessionId}`;
+        const prev = best.get(sk);
+        if (
+          !prev ||
+          vh.score > prev.score ||
+          (vh.score === prev.score && chunk.chunkIdx < prev.chunk.chunkIdx)
+        ) {
+          best.set(sk, { chunk, score: vh.score });
+        }
+      }
+      const sessions = [...best.entries()]
+        .map(([sk, v]) => ({ sk, chunk: v.chunk, score: v.score }))
+        .sort(compareSessionSemantic)
+        .slice(0, fk);
+      for (const { sk, chunk, score } of sessions) {
+        const key = fusionKey("session-archive", sk);
+        const ref = hydration.get(key) as SessRef | undefined;
+        if (ref) ref.chunk = chunk;
+        else hydration.set(key, { kind: "session", chunk });
+        semanticItems.push({ key, weight: 1, score, recency: chunk.startedAt });
+      }
+    }
+  }
+
+  // ---- KEYWORD lane (FTS5) ----
+  if (runKeyword) {
+    if (wantMemory) {
+      const mids = sqlite.keywordSearch(intent.semanticText, { limit: fk, ids: memIds });
+      mids.forEach((mid, i) => {
+        const key = fusionKey("memory", mid);
+        let ref = hydration.get(key) as MemRef | undefined;
+        if (!ref) {
+          const row = sqlite.getById(mid);
+          if (!row) return; // drift
+          ref = { kind: "memory", row };
+          hydration.set(key, ref);
+        }
+        keywordItems.push({ key, weight: 1, score: rankConfidence(i), recency: ref.row.updated });
+      });
+    }
+    if (wantSession && deps.sessionArchive) {
+      const evHits = deps.sessionArchive.searchEvents(intent.semanticText, { limit: fk * 4 });
+      // Collapse to the best (first = best-ranked) event per session.
+      const bestEv = new Map<string, SessionKeywordHit>();
+      for (const ev of evHits) {
+        const sk = `${ev.host}/${ev.sessionId}`;
+        if (!bestEv.has(sk)) bestEv.set(sk, ev);
+      }
+      let r = 0;
+      for (const [sk, ev] of bestEv) {
+        if (r >= fk) break; // distinct-session over-fetch budget
+        const key = fusionKey("session-archive", sk);
+        // tool_result downweight is HYBRID-only — keyword-only forensic recall
+        // must not be penalized (§12 R6).
+        const weight = mode === "hybrid" && ev.kind === "tool_result" ? TOOL_RESULT_MULTIPLIER : 1;
+        keywordItems.push({ key, weight, score: rankConfidence(r), recency: ev.at });
+        const ref = hydration.get(key) as SessRef | undefined;
+        if (ref) ref.keywordEvent = ev; // §12 R2: prefer the matched event's snippet
+        else hydration.set(key, { kind: "session", keywordEvent: ev });
+        r++;
+      }
+    }
+  }
+
+  // ---- total per-lane ordering before RRF rank assignment (§13 R3) ----
+  semanticItems.sort(compareLaneItem);
+  keywordItems.sort(compareLaneItem);
+
+  const lanes: Lane[] = [];
+  if (runSemantic) lanes.push({ name: "semantic", items: semanticItems });
+  if (runKeyword) lanes.push({ name: "keyword", items: keywordItems });
+
+  const fused = fuse(lanes, k);
 
   const hits: RecallHit[] = [];
-  for (const vh of vectorHits) {
-    if (vh.source === "session-archive") {
-      const chunk = deps.sessionChunks?.getById(vh.id);
-      if (!chunk) continue; // no session-chunk metadata (not hydratable) — skip
-      hits.push(toSessionHit(chunk, vh.score));
-      continue;
-    }
-    const row = sqlite.getById(vh.id);
-    if (!row) continue; // vector exists but memory was deleted — drift; skip
-    hits.push(toHit(row, vh.source, vh.score));
+  for (const entry of fused) {
+    const ref = hydration.get(entry.key);
+    if (!ref) continue;
+    const score = entry.scoreByLane.semantic ?? entry.scoreByLane.keyword ?? 0;
+    hits.push(ref.kind === "memory" ? hydrateMemory(ref, score, entry) : hydrateSession(ref, score, entry));
   }
 
   return {
     query: params.query,
     intent,
-    stage: { appliedFilters, hardFilterCandidates, hardFilterDropped, corpusSize },
+    stage: {
+      appliedFilters,
+      hardFilterCandidates,
+      hardFilterDropped,
+      corpusSize,
+      mode,
+      lanesRun: lanes.map((l) => l.name),
+      laneCandidates: { semantic: semanticItems.length, keyword: keywordItems.length },
+    },
     hits,
   };
 }
@@ -103,10 +236,11 @@ function hasAnyFilter(q: MemoryQuery): boolean {
   );
 }
 
-function toHit(row: MemoryRow, source: RecallHit["source"], score: number): RecallHit {
+function hydrateMemory(ref: MemRef, score: number, entry: FusedEntry): RecallHit {
+  const row = ref.row;
   return {
     id: row.id,
-    source,
+    source: "memory",
     score,
     name: row.name,
     description: row.description,
@@ -114,6 +248,34 @@ function toHit(row: MemoryRow, source: RecallHit["source"], score: number): Reca
     updated: row.updated,
     tags: row.tags,
     excerpt: excerpt(row.body),
+    lanes: entry.lanes,
+    fusedScore: entry.fusedScore,
+  };
+}
+
+function hydrateSession(ref: SessRef, score: number, entry: FusedEntry): RecallHit {
+  const chunk = ref.chunk;
+  const ev = ref.keywordEvent;
+  const host = chunk?.host ?? ev?.host ?? "session";
+  const sessionId = chunk?.sessionId ?? ev?.sessionId ?? "";
+  const when = chunk?.startedAt ?? ev?.at ?? null;
+  const day = when ? when.slice(0, 10) : null;
+  // §12 R2: when the keyword lane matched, prefer the matched event's text as
+  // the excerpt (the actual evidence — e.g. the error line) over an unrelated
+  // semantic chunk; otherwise use the chunk excerpt.
+  const excerptText = ev?.text ? excerpt(ev.text) : chunk ? chunk.excerpt : "";
+  return {
+    id: `${host}/${sessionId}`,
+    source: "session-archive",
+    score,
+    name: `${host} session${day ? ` (${day})` : ""}`,
+    description: "",
+    type: "session",
+    updated: when,
+    tags: [host],
+    excerpt: excerptText,
+    lanes: entry.lanes,
+    fusedScore: entry.fusedScore,
   };
 }
 
@@ -124,18 +286,35 @@ function excerpt(body: string): string {
     : `${collapsed.slice(0, EXCERPT_CHARS).trimEnd()}…`;
 }
 
-/** Hydrate a session-archive hit from its chunk metadata row. */
-function toSessionHit(chunk: SessionChunkRow, score: number): RecallHit {
-  const day = chunk.startedAt ? chunk.startedAt.slice(0, 10) : null;
-  return {
-    id: chunk.id,
-    source: "session-archive",
-    score,
-    name: `${chunk.host} session${day ? ` (${day})` : ""} · part ${chunk.chunkIdx + 1}`,
-    description: "",
-    type: "session",
-    updated: chunk.startedAt,
-    tags: [chunk.host],
-    excerpt: chunk.excerpt,
-  };
+/** Display/tie-break confidence for a keyword hit at 0-based position `i` → `1/(1+rank)` (§12 R7). */
+function rankConfidence(i: number): number {
+  return 1 / (2 + i);
+}
+
+/** Total order for a lane's items before RRF (§13 R3): score desc, recency desc (null last), key asc. */
+function compareLaneItem(a: LaneItem, b: LaneItem): number {
+  if (b.score !== a.score) return b.score - a.score;
+  const r = compareRecencyDesc(a.recency, b.recency);
+  if (r !== 0) return r;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+/** Total order for best-chunk-per-session: score desc, startedAt desc (null last), chunkIdx asc, key asc. */
+function compareSessionSemantic(
+  a: { sk: string; chunk: SessionChunkRow; score: number },
+  b: { sk: string; chunk: SessionChunkRow; score: number },
+): number {
+  if (b.score !== a.score) return b.score - a.score;
+  const r = compareRecencyDesc(a.chunk.startedAt, b.chunk.startedAt);
+  if (r !== 0) return r;
+  if (a.chunk.chunkIdx !== b.chunk.chunkIdx) return a.chunk.chunkIdx - b.chunk.chunkIdx;
+  return a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0;
+}
+
+/** Order newer-first; null sorts last (ISO strings compare chronologically). */
+function compareRecencyDesc(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a < b ? 1 : -1;
 }

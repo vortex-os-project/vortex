@@ -1,5 +1,9 @@
 import type { MemoryQuery } from "../sqlite/types.js";
 import type { VectorSource } from "../vector/types.js";
+import type { LaneName } from "./fusion.js";
+
+/** Which lanes a recall run exercises. The agent picks this (§2-D); default `hybrid`. */
+export type RecallMode = "keyword" | "semantic" | "hybrid";
 
 /**
  * `recall` namespace types — two-stage hybrid retrieval over memories
@@ -28,7 +32,11 @@ export interface ParsedIntent {
 export interface RecallHit {
   readonly id: string;
   readonly source: VectorSource;
-  /** Cosine similarity to the query (1 = identical direction). */
+  /**
+   * Relevance in [0,1]. Cosine similarity when the semantic lane matched this
+   * hit; for a keyword-only hit, `1 / (1 + bestKeywordRank)` (a rank-confidence,
+   * since no cosine exists). `fusedScore`/`lanes` carry the fusion truth (§12 R7).
+   */
   readonly score: number;
   readonly name: string;
   readonly description: string;
@@ -37,6 +45,13 @@ export interface RecallHit {
   readonly tags: readonly string[];
   /** A short body excerpt (first ~280 chars, whitespace-collapsed). */
   readonly excerpt: string;
+  /**
+   * Which lane(s) matched this hit (provenance). Present on a hybrid/keyword
+   * run; absent on a pure semantic run (today's shape, unchanged).
+   */
+  readonly lanes?: readonly LaneName[];
+  /** Fused RRF score when fusion ran (monotonic, not 0..1). Absent otherwise. */
+  readonly fusedScore?: number;
 }
 
 /** Inputs to a recall run. */
@@ -45,7 +60,9 @@ export interface RecallParams {
   readonly query: string;
   /** Max hits. Default 5. */
   readonly k?: number;
-  /** Restrict to one corpus. Omit to search all (currently only `memory`). */
+  /** Which lanes to run. Default `hybrid`. The agent chooses (§2-D). */
+  readonly mode?: RecallMode;
+  /** Restrict to one corpus. Omit to search both memories and session archives. */
   readonly source?: VectorSource;
   /**
    * Force-disable the SQLite hard-filter even when intent parsing finds
@@ -66,6 +83,12 @@ export interface RecallStageInfo {
   readonly hardFilterDropped: boolean;
   /** Total vectors in the searched corpus. */
   readonly corpusSize: number;
+  /** The mode the run used (keyword / semantic / hybrid). */
+  readonly mode?: RecallMode;
+  /** Which lanes actually ran. */
+  readonly lanesRun?: readonly LaneName[];
+  /** Candidate count produced per lane before fusion (diagnostics). */
+  readonly laneCandidates?: Readonly<Record<string, number>>;
 }
 
 /** Result of a recall run — structured data, never a pre-rendered report. */
