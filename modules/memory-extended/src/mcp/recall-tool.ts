@@ -55,6 +55,12 @@ export interface RunRecallDeps {
   readonly embed: EmbedFn;
   /** Absolute path to the memory SQLite index (e.g. <dataDir>/_indexes/memory.sqlite). */
   readonly dbPath: string;
+  /**
+   * Instance data dir, for locating the session archive (keyword session lane).
+   * If omitted, it is inferred as the grandparent of `dbPath` (the
+   * `<dataDir>/_indexes/memory.sqlite` convention); pass it when `dbPath` is custom.
+   */
+  readonly dataDir?: string;
   readonly defaultK?: number;
 }
 
@@ -91,7 +97,7 @@ export async function runRecall(args: RunRecallArgs, deps: RunRecallDeps): Promi
     // <dataDir>/_indexes/memory.sqlite, so the dataDir is two levels up.
     // Best-effort: without it, the session keyword lane is silently skipped.
     try {
-      archive = new SessionArchiveStore(dirname(dirname(deps.dbPath)));
+      archive = new SessionArchiveStore(deps.dataDir ?? dirname(dirname(deps.dbPath)));
     } catch {
       archive = undefined;
     }

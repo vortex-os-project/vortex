@@ -85,7 +85,7 @@ export async function createRecallServer(options: RecallServerOptions): Promise<
             : undefined;
         const result = await runRecall(
           { query: str(raw.query) ?? "", k: num(raw.k), mode, source },
-          { embed: options.embed, dbPath: options.dbPath, defaultK: options.defaultK },
+          { embed: options.embed, dbPath: options.dbPath, dataDir: options.dataDir, defaultK: options.defaultK },
         );
         return jsonResult({ query: result.query, count: result.hits.length, hits: result.hits });
       }
