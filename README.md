@@ -35,8 +35,9 @@ Packaging: a single base (`@vortex-os/base` — 14 workspaces aggregated, proact
 
 ```
 vortex/
-├── AGENTS.md                           unified entry (Codex auto-loads) / 통합 진입점
-├── CLAUDE.md  GEMINI.md  .cursorrules   per-agent routers → AGENTS.md / 에이전트별 라우터
+├── AI-RULES.md                         shared rules — single source of truth / 공통 규칙(단일 진본)
+├── AGENTS.md                           Codex entry (auto-loaded) → AI-RULES.md / 코덱스 진입점
+├── CLAUDE.md  GEMINI.md  .cursorrules   per-agent entries → AI-RULES.md / 에이전트별 진입점
 ├── README.md                           project overview / 프로젝트 개요
 ├── .agent/                             shared agent config / 공통 에이전트 설정
 ├── .claude/  .codex/  .gemini/  .cursor/   per-agent config / 에이전트 전용 설정

@@ -183,7 +183,7 @@ type: <user|feedback|project|reference>
 ---
 ```
 
-- `type` is top-level — not nested under `metadata`. `verify.mjs` checks `frontmatter.type` directly. Instances may extend the set (e.g. add `infra`, `work`) by typing their own `MemoryType` union; the built-in module accepts any string.
+- `type` is top-level — not nested under `metadata`. `verify.mjs` checks `frontmatter.type` directly. Instances may extend the set (e.g. add `infra`, `work`) by typing their own `MemoryType` union; the built-in module accepts any string. `data-lint`'s `memory-frontmatter` rule (run by `vortex doctor`) enforces this — top-level `type`, no `metadata.type`, not the generic `note`.
 - `name` is a natural-language label, not a kebab-case slug. The filename carries the slug (snake_case); the `name` field carries the display label and may be in any language.
 - Two files in `_memory/` are excluded from the memory set by `MemoryStore.list()`: `MEMORY.md` (generated index) and `_INDEX.md` (Obsidian-friendly manual index). Both are derived views of the memory directory, not memories themselves.
 
