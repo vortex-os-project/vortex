@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   lintDirectory,
+  memoryFrontmatter,
   privacyValid,
   requireFrontmatter,
   wikiLinkResolves,
@@ -145,6 +146,29 @@ try {
     fail(`P2 with-extensions: remaining unresolved should be bare [[report]], got ${extWiki[0].message}`);
   } else {
     log(`P2 cases2-4 OK — [[report.pdf]] + ![[diagram.png]] resolve, bare [[report]] correctly unresolved`);
+  }
+
+  // ── memory-frontmatter: data/_memory entries need a top-level memory `type` ──
+  // (not nested under `metadata`, not the generic `note`). Scoped to _memory/;
+  // generated index files and _TEMPLATE skeletons are skipped.
+  const memDir = join(tmp, "_memory");
+  await mkdir(memDir, { recursive: true });
+  await writeFile(join(memDir, "ok.md"), "---\nname: ok\ndescription: clean\ntype: feedback\nprivacy: internal\n---\n\nClean.\n", "utf8");
+  await writeFile(join(memDir, "bad-note.md"), "---\nname: n\ndescription: d\ntype: note\nprivacy: internal\n---\n\nNote default leaked.\n", "utf8");
+  await writeFile(join(memDir, "bad-metadata.md"), "---\nname: m\ndescription: d\nmetadata:\n  type: feedback\ntype: feedback\nprivacy: internal\n---\n\nType nested under metadata.\n", "utf8");
+  await writeFile(join(memDir, "bad-both.md"), "---\nname: b\ndescription: d\nmetadata:\n  type: feedback\ntype: note\nprivacy: internal\n---\n\nBoth drift modes.\n", "utf8");
+  await writeFile(join(memDir, "_INDEX.md"), "---\ntype: note\n---\n\nGenerated index — must be skipped.\n", "utf8");
+  await writeFile(join(memDir, "_TEMPLATE.md"), "---\ntype: note\n---\n\nSkeleton — must be skipped.\n", "utf8");
+
+  const memReport = await lintDirectory({ dir: memDir, rules: [memoryFrontmatter()] });
+  const memFindings = memReport.findings.filter((f) => f.rule === "memory-frontmatter");
+  // bad-note → 1 (note); bad-metadata → 1 (metadata.type); bad-both → 2; ok/_INDEX/_TEMPLATE → 0. Total 4.
+  if (memFindings.length !== 4) {
+    fail(`memory-frontmatter expected 4 findings (note + metadata + both×2), got ${memFindings.length}: ${JSON.stringify(memFindings.map((f) => f.message.slice(0, 40)))}`);
+  } else if (memFindings.some((f) => /(_INDEX|_TEMPLATE|ok)\.md$/.test(f.file.replace(/\\/g, "/")))) {
+    fail(`memory-frontmatter flagged a file it must skip (_INDEX/_TEMPLATE/clean): ${JSON.stringify(memFindings.map((f) => f.file))}`);
+  } else {
+    log(`memory-frontmatter OK (flags type:note + metadata.type; skips _INDEX/_TEMPLATE/clean) — 4 findings`);
   }
 } finally {
   await rm(tmp, { recursive: true, force: true });

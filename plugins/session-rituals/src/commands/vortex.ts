@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import {
   lintDirectory,
+  memoryFrontmatter,
   privacyValid,
   requireFrontmatter,
   wikiLinkResolves,
@@ -1994,6 +1995,7 @@ async function checkFrontmatterLint(
       rules: [
         requireFrontmatter({ required: ["type"] }),
         privacyValid(),
+        memoryFrontmatter(),
         wikiLinkResolves({
           searchRoot: dataDir,
           extensions: [".md", ...additionalExtensions],

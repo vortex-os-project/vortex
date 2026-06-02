@@ -30,17 +30,17 @@
     {
       "templateId": "routers/AGENTS.md",
       "path": "routers/AGENTS.md",
-      "sha256": "76b4f67e9b5e2c210dcb4c47d23d04c37306dc85015bf4e7d19e7c06bc7c1dff"
+      "sha256": "29afbdfe7ec110a355821be63944ee67e28cb8b451c058f120f51e3cac897e65"
     },
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "5336fd71ae4a0ec80a57bcf8f5c7d1af76d0d65f665e5b690c566108e963cbb0"
+      "sha256": "941b2ae9e0fe2db31fd21a2f0a35f4268149b6ebeac776f0e2cb5a6a033357f0"
     },
     {
       "templateId": "routers/CLAUDE.md",
       "path": "routers/CLAUDE.md",
-      "sha256": "00d22fc0f94ed29d1d976df1feeefdcdd260cace322deb6384bc83a9ac93d6c1"
+      "sha256": "ceeb97ca06d4beec9ce102ee3b19315ebfea09c8e4439294cfc2e50f4361cce7"
     },
     {
       "templateId": "routers/GEMINI.md",

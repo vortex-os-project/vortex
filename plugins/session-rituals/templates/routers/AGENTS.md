@@ -19,3 +19,7 @@ The shared rules, default behaviors, `data/` layout, and commands for every agen
 
 - Dedicated dir: `.codex/`
 - Shared dir: `.agent/`
+
+## Cross-check tool (per `AI-RULES.md` → "Cross-check significant decisions")
+
+For a **cross-model** check, Codex can call Claude Code headless: `claude -p "<prompt>"`. Otherwise use a clean-context Codex sub-task with only the relevant facts. Return only the verdict — you still decide and close by verifying against the code/tests.

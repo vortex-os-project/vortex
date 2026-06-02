@@ -780,12 +780,14 @@ try {
 
   const V1 = {
     "routers/AGENTS.md": "AGENT v1\n",
+    "routers/AI-RULES.md": "AI-RULES v1\n",
     "routers/CLAUDE.md": "CLAUDE v1\n",
     "commands/recall.md": "recall v1\n",
     "config/vortex.json": "{}\n",
   };
   const V2 = {
     "routers/AGENTS.md": "AGENT v2 CHANGED\n", // changed
+    "routers/AI-RULES.md": "AI-RULES v1\n", // unchanged — regression-tests pristine install + tracking of the shared-rules router
     "routers/CLAUDE.md": "CLAUDE v1\n", // unchanged
     "commands/recall.md": "recall v1\n", // unchanged
     "config/vortex.json": "{}\n", // unchanged
@@ -796,6 +798,7 @@ try {
   {
     const cases = [
       ["routers/AGENTS.md", "AGENTS.md"],
+      ["routers/AI-RULES.md", "AI-RULES.md"],
       ["routers/.cursorrules", ".cursorrules"],
       ["commands/recall.md", join(".claude", "commands", "recall.md")],
       ["config/vortex.json", join(".agent", "vortex.json")],
@@ -830,12 +833,17 @@ try {
         const m = JSON.parse(await readFile(mp, "utf8"));
         const agent = m.files.find((f) => f.templateId === "routers/AGENTS.md");
         const recall = m.files.find((f) => f.templateId === "commands/recall.md");
+        const airules = m.files.find((f) => f.templateId === "routers/AI-RULES.md");
         if (m.baseVersion !== "1.0.0") fail(`manifest baseVersion — expected 1.0.0, got ${m.baseVersion}`);
         else if (!agent || agent.path !== "AGENTS.md") fail(`manifest AGENTS.md path mapping wrong: ${JSON.stringify(agent)}`);
         else if (agent.installedSha256 !== agent.sourceSha256 || agent.installedSha256 !== sha(V1["routers/AGENTS.md"]))
           fail(`manifest AGENTS.md should be pristine (installed==source==hash(v1)): ${JSON.stringify(agent)}`);
         else if (!recall || recall.path !== join(".claude", "commands", "recall.md").split("\\").join("/"))
           fail(`manifest recall path mapping wrong: ${JSON.stringify(recall)}`);
+        else if (!airules || airules.path !== "AI-RULES.md")
+          fail(`manifest AI-RULES.md path mapping wrong: ${JSON.stringify(airules)}`);
+        else if (airules.installedSha256 !== airules.sourceSha256 || airules.installedSha256 !== sha(V1["routers/AI-RULES.md"]))
+          fail(`manifest AI-RULES.md should be pristine (installed==source==hash(v1)): ${JSON.stringify(airules)}`);
         else log("ownership manifest OK (pristine install: installed==source, paths mapped to instance destinations)");
       }
 
