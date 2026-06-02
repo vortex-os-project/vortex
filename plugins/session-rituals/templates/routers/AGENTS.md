@@ -91,7 +91,7 @@ These slash-commands are installed into `.claude/commands/` by `vortex init` (th
 | `/session-start` | Start-of-session report — recent work, current counts, the time. |
 | `/log <section>` | Append a section to today's worklog (creates it if needed). |
 | `/decision <slug> <title>` | Create a new Decision Log entry from the template. |
-| `/recall <query>` | Semantic search over your memories and past sessions. *(Only when the optional `@vortex-os/memory-extended` add-on is installed.)* |
+| `/recall <query>` | Keyword + semantic (hybrid) search over your memories and past sessions; the agent picks the mode. *(Only when the optional `@vortex-os/memory-extended` add-on is installed.)* |
 | `/agenda` | "What should I focus on?" — synthesizes open tasks, decisions, recent activity. |
 | `/reindex [dir]` | Regenerate `_INDEX.md` for a category (or all). Idempotent. |
 
@@ -99,7 +99,7 @@ You can also run any of these directly: `npx vortex <command> [args]`.
 
 ## Optional add-ons
 
-- **`@vortex-os/memory-extended`** — semantic recall over memories and past conversation sessions. Install alongside this instance to light up `/recall`; without it, everything else works and `/recall` is simply absent.
+- **`@vortex-os/memory-extended`** — keyword + semantic (hybrid) recall over memories and past conversation sessions. Install alongside this instance to light up `/recall`; without it, everything else works and `/recall` is simply absent.
 
 ## Agent routing
 

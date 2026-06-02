@@ -1,9 +1,11 @@
+import { dirname } from "node:path";
 import { recall as recallEngine } from "../recall/engine.js";
-import type { RecallResult } from "../recall/types.js";
+import type { RecallResult, RecallMode } from "../recall/types.js";
 import type { EmbedFn, VectorSource } from "../vector/types.js";
 import { MemorySqliteStore } from "../sqlite/store.js";
 import { MemoryVectorStore } from "../vector/store.js";
 import { SessionChunkStore } from "../vector/session.js";
+import { SessionArchiveStore } from "../sessionArchive/index.js";
 
 export const RECALL_TOOL_NAME = "recall";
 
@@ -16,7 +18,7 @@ export const RECALL_TOOL_NAME = "recall";
 export const recallToolDefinition = {
   name: RECALL_TOOL_NAME,
   description:
-    "Semantic search over the user's VortEX memory (markdown frontmatter memories + session archive). " +
+    "Hybrid keyword + semantic search over the user's VortEX memory (markdown frontmatter memories + session archive). " +
     "Returns structured hits: score, name, description, type, tags, and a short excerpt. " +
     "Use it to recall prior context, decisions, preferences, or facts the user has stored.",
   inputSchema: {
@@ -24,6 +26,12 @@ export const recallToolDefinition = {
     properties: {
       query: { type: "string", description: "Natural-language search query." },
       k: { type: "number", description: "Maximum number of hits to return (default 5)." },
+      mode: {
+        type: "string",
+        enum: ["keyword", "semantic", "hybrid"],
+        description:
+          "Search mode. 'keyword' for exact terms / error codes / file names / identifiers; 'semantic' for concepts / topics; 'hybrid' (default) runs both and fuses.",
+      },
       source: {
         type: "string",
         enum: ["memory", "session-archive"],
@@ -37,6 +45,7 @@ export const recallToolDefinition = {
 export interface RunRecallArgs {
   readonly query: string;
   readonly k?: number;
+  readonly mode?: RecallMode;
   readonly source?: VectorSource;
   readonly noHardFilter?: boolean;
 }
@@ -71,12 +80,28 @@ export async function runRecall(args: RunRecallArgs, deps: RunRecallDeps): Promi
   const sqlStore = new MemorySqliteStore(deps.dbPath);
   const vecStore = new MemoryVectorStore({ db: deps.dbPath });
   const chunkStore = new SessionChunkStore(deps.dbPath);
+  // The keyword session lane reads the archive's events_fts. dbPath is
+  // <dataDir>/_indexes/memory.sqlite, so the dataDir is two levels up.
+  // Best-effort: without it, the session keyword lane is silently skipped.
+  let archive: SessionArchiveStore | undefined;
+  try {
+    archive = new SessionArchiveStore(dirname(dirname(deps.dbPath)));
+  } catch {
+    archive = undefined;
+  }
   try {
     return await recallEngine(
-      { query, k, source: args.source, noHardFilter: args.noHardFilter },
-      { sqlite: sqlStore, vector: vecStore, embed: deps.embed, sessionChunks: chunkStore },
+      { query, k, mode: args.mode, source: args.source, noHardFilter: args.noHardFilter },
+      {
+        sqlite: sqlStore,
+        vector: vecStore,
+        embed: deps.embed,
+        sessionChunks: chunkStore,
+        sessionArchive: archive,
+      },
     );
   } finally {
+    archive?.close();
     chunkStore.close();
     vecStore.close();
     sqlStore.close();

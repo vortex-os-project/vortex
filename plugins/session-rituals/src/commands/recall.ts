@@ -14,7 +14,7 @@ import type { ModuleContext } from "@vortex-os/core";
  *
  * Host integration:
  *  1. Supply an embedder. `vector.createLocalEmbedder()` is the bundled
- *     default (local MiniLM, model downloads on first use); pass an
+ *     default (local multilingual e5-small, model downloads on first use); pass an
  *     OpenAI/Voyage adapter to use an API instead.
  *  2. Pass it to `createRitualRegistry({ recall: { embed } })`. The command
  *     is registered only when an embedder is supplied — instances that have
@@ -38,9 +38,14 @@ export interface RecallOptions {
 
 interface RecallArgs {
   k?: number;
+  mode?: recallNs.RecallMode;
   source?: vector.VectorSource;
   noHardFilter?: boolean;
   query: string;
+}
+
+function asMode(s: string): recallNs.RecallMode | undefined {
+  return s === "keyword" || s === "semantic" || s === "hybrid" ? s : undefined;
 }
 
 function parseRecallArgs(rest: string, defaultK: number): RecallArgs {
@@ -59,6 +64,10 @@ function parseRecallArgs(rest: string, defaultK: number): RecallArgs {
       out.source = tokens[++i] as vector.VectorSource;
     } else if (t.startsWith("--source=")) {
       out.source = t.slice("--source=".length) as vector.VectorSource;
+    } else if (t === "--mode" && i + 1 < tokens.length) {
+      out.mode = asMode(tokens[++i]!) ?? out.mode;
+    } else if (t.startsWith("--mode=")) {
+      out.mode = asMode(t.slice("--mode=".length)) ?? out.mode;
     } else if (t === "--no-filter") {
       out.noHardFilter = true;
     } else {
@@ -80,7 +89,7 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
   return {
     name: "recall",
     description:
-      "Hybrid semantic search over memories. Usage: /recall <query> [--k N] [--source memory] [--no-filter].",
+      "Hybrid keyword + semantic search over memories and past sessions. Usage: /recall <query> [--mode keyword|semantic|hybrid] [--k N] [--source memory|session-archive] [--no-filter].",
     args: [{ name: "query", description: "Natural-language query.", required: true }],
     handler: async (input: CommandInput): Promise<recallNs.RecallResult> => {
       // Lazy-load the optional add-on. The command is only registered when an
@@ -104,30 +113,48 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
 
       const sqlStore = new sqlite.MemorySqliteStore(dbPath);
       const vecStore = new vector.MemoryVectorStore({ db: dbPath });
+      const chunkStore = new vector.SessionChunkStore(dbPath);
 
-      // Lazy vectorization (A): fold any archived sessions not vectorized yet
-      // into the index before searching. Session start does the cheap text
-      // ingest; the heavier embedding lands here, the moment semantic search is
-      // actually needed — so start stays fast and unused sessions cost nothing.
-      // Best-effort: a missing archive or a rebuild hiccup must not fail recall.
+      // Open the session archive once: it drives lazy vectorization (A) — fold
+      // any not-yet-vectorized archived sessions into the index so the semantic
+      // session lane is current — AND backs the keyword session lane
+      // (searchEvents) during recall. Session start does the cheap text ingest;
+      // the heavier embedding lands here, the moment search is actually needed.
+      // Best-effort: a missing archive or a rebuild hiccup must not fail recall —
+      // we still search whatever is already indexed.
+      let archive: InstanceType<typeof sessionArchive.SessionArchiveStore> | undefined;
       try {
-        const archive = new sessionArchive.SessionArchiveStore(input.context.dataDir);
+        archive = new sessionArchive.SessionArchiveStore(input.context.dataDir);
+      } catch {
+        archive = undefined;
+      }
+      if (archive) {
         try {
           await vecStore.rebuildSessions(archive, options.embed, { onlyMissing: true });
-        } finally {
-          archive.close();
+        } catch {
+          // rebuild hiccup — keyword search over already-ingested events still works
         }
-      } catch {
-        // archive unavailable / rebuild failed — search whatever is already indexed
       }
 
-      const chunkStore = new vector.SessionChunkStore(dbPath);
       try {
         return await recallEngine.recall(
-          { query: args.query, k: args.k, source: args.source, noHardFilter: args.noHardFilter },
-          { sqlite: sqlStore, vector: vecStore, embed: options.embed, sessionChunks: chunkStore },
+          {
+            query: args.query,
+            k: args.k,
+            mode: args.mode,
+            source: args.source,
+            noHardFilter: args.noHardFilter,
+          },
+          {
+            sqlite: sqlStore,
+            vector: vecStore,
+            embed: options.embed,
+            sessionChunks: chunkStore,
+            sessionArchive: archive,
+          },
         );
       } finally {
+        archive?.close();
         chunkStore.close();
         vecStore.close();
         sqlStore.close();

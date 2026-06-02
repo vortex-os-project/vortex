@@ -73,6 +73,12 @@ export function createAmbientRecaller(
         const result = await recallEngine.recall(
           {
             query,
+            // Ambient recall stays SEMANTIC-only this batch (§12 R7). The
+            // AmbientRecaller gates hits by a cosine `minScore`, which is only
+            // meaningful for cosine scores — a keyword-only hit carries a
+            // rank-confidence score that the cosine threshold would mis-gate.
+            // Keyword/hybrid are exposed via the explicit `/recall` command + MCP.
+            mode: "semantic",
             ...(opts?.k !== undefined ? { k: opts.k } : {}),
             ...(options.source !== undefined ? { source: options.source } : {}),
           },

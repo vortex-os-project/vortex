@@ -4,7 +4,7 @@
  * Phase 11c, operator decisions (2026-05-29 afternoon):
  *
  *  - **Decision 1 (embedder)** — host-injected `EmbedFn`. A default local
- *    embedder (`createLocalEmbedder`, `@huggingface/transformers` MiniLM)
+ *    embedder (`createLocalEmbedder`, `@huggingface/transformers` multilingual e5-small)
  *    ships with this package and loads lazily on first use; operators can
  *    swap it for an API embedder by passing their own `EmbedFn`.
  *  - **Decision 2 (backend)** — default is in-process brute-force cosine
