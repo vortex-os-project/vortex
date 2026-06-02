@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { MAX_TRANSCRIPT_BYTES } from "./types.js";
 import type { HostId, VortexTranscriptEvent, VortexTranscriptSession } from "./types.js";
+import { buildFtsQuery } from "../recall/ftsQuery.js";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS ingested_sessions (
@@ -39,7 +40,8 @@ CREATE INDEX IF NOT EXISTS events_turn ON events(host, session_id, turn_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
   text,
   content = 'events',
-  content_rowid = 'rowid'
+  content_rowid = 'rowid',
+  tokenize = 'trigram'
 );
 
 CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
@@ -82,6 +84,16 @@ export interface EventRow {
   readonly at: string | null;
   readonly text: string | null;
   readonly toolUseId: string | null;
+}
+
+/** One keyword-lane (FTS5) hit over session event text — P3 hybrid search. */
+export interface SessionKeywordHit {
+  readonly host: string;
+  readonly sessionId: string;
+  readonly idx: number;
+  readonly kind: string;
+  readonly at: string | null;
+  readonly text: string | null;
 }
 
 export interface ListSessionsOptions {
@@ -395,6 +407,63 @@ export class SessionArchiveStore {
   }
 
   /**
+   * Keyword (FTS5) search over event text — P3 hybrid search. Returns matched
+   * events best-first (bm25), each carrying host/sessionId/idx/kind/at/text so
+   * the recall engine can fuse on a session-level key (§12 R2), downweight
+   * tool_result (§11 C), and hydrate an excerpt. Sub-3-codepoint terms (which
+   * the trigram tokenizer cannot match) fall back to a bounded, deterministic
+   * LIKE over `events.text`. No memory-id allowlist here — the session lane
+   * filters by its own semantics, never by memory ids (§12 R8).
+   */
+  searchEvents(query: string, options: { limit: number }): readonly SessionKeywordHit[] {
+    const { match, shortTerms, hasTokens } = buildFtsQuery(query);
+    if (!hasTokens) return [];
+    const seen = new Set<string>();
+    const out: SessionKeywordHit[] = [];
+    const take = (r: RawEventHit): void => {
+      const key = `${r.host} ${r.session_id} ${r.idx}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        host: r.host,
+        sessionId: r.session_id,
+        idx: r.idx,
+        kind: r.kind,
+        at: r.at,
+        text: r.text,
+      });
+    };
+
+    if (match) {
+      const rows = this.db
+        .prepare(`
+          SELECT e.host, e.session_id, e.idx, e.kind, e.at, e.text, bm25(events_fts) AS rank
+          FROM events_fts
+          JOIN events e ON e.rowid = events_fts.rowid
+          WHERE events_fts MATCH ?
+          ORDER BY rank
+          LIMIT ?
+        `)
+        .all(match, options.limit) as ReadonlyArray<RawEventHit>;
+      for (const r of rows) take(r);
+    }
+    for (const term of shortTerms) {
+      const like = `%${escapeLike(term)}%`;
+      const rows = this.db
+        .prepare(`
+          SELECT host, session_id, idx, kind, at, text
+          FROM events
+          WHERE text LIKE ? ESCAPE '\\'
+          ORDER BY at DESC, host ASC, session_id ASC, idx ASC
+          LIMIT ?
+        `)
+        .all(like, options.limit) as ReadonlyArray<RawEventHit>;
+      for (const r of rows) take(r);
+    }
+    return out.slice(0, options.limit);
+  }
+
+  /**
    * Additive schema migrations for DBs created by an earlier version.
    * `CREATE TABLE IF NOT EXISTS` will not add a column to a table that
    * already exists, so new columns are introduced here, guarded by a
@@ -406,6 +475,43 @@ export class SessionArchiveStore {
       .all() as ReadonlyArray<{ name: string }>;
     if (!cols.some((c) => c.name === "reviewed_at")) {
       this.db.exec("ALTER TABLE ingested_sessions ADD COLUMN reviewed_at TEXT");
+    }
+
+    // events_fts tokenizer upgrade (unicode61 -> trigram) for P3 keyword search.
+    // FTS5 cannot ALTER a tokenizer, so rebuild the external-content vtable + its
+    // 3 triggers in one transaction, guarded by a trigram-detect on the stored
+    // DDL so it runs at most once. events_fts is a derived cache (rebuildable
+    // from `events` via 'rebuild'), so the worst case is one empty cycle. The
+    // triggers MUST be re-created after the drop or the write path stays silently
+    // broken (an empty lane, no error).
+    const ftsSql = (
+      this.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'events_fts'").get() as
+        | { sql: string }
+        | undefined
+    )?.sql;
+    if (ftsSql && !/trigram/i.test(ftsSql)) {
+      this.db.transaction(() => {
+        this.db.exec(`
+          DROP TRIGGER IF EXISTS events_ai;
+          DROP TRIGGER IF EXISTS events_ad;
+          DROP TRIGGER IF EXISTS events_au;
+          DROP TABLE IF EXISTS events_fts;
+          CREATE VIRTUAL TABLE events_fts USING fts5(
+            text, content = 'events', content_rowid = 'rowid', tokenize = 'trigram'
+          );
+          CREATE TRIGGER events_ai AFTER INSERT ON events BEGIN
+            INSERT INTO events_fts(rowid, text) VALUES (new.rowid, new.text);
+          END;
+          CREATE TRIGGER events_ad AFTER DELETE ON events BEGIN
+            INSERT INTO events_fts(events_fts, rowid, text) VALUES('delete', old.rowid, old.text);
+          END;
+          CREATE TRIGGER events_au AFTER UPDATE ON events BEGIN
+            INSERT INTO events_fts(events_fts, rowid, text) VALUES('delete', old.rowid, old.text);
+            INSERT INTO events_fts(rowid, text) VALUES (new.rowid, new.text);
+          END;
+          INSERT INTO events_fts(events_fts) VALUES('rebuild');
+        `);
+      })();
     }
   }
 
@@ -572,6 +678,21 @@ function getEventText(ev: VortexTranscriptEvent): string | null {
 function getToolUseId(ev: VortexTranscriptEvent): string | null {
   if (ev.kind === "tool_call" || ev.kind === "tool_result") return ev.toolUseId;
   return null;
+}
+
+/** Escape LIKE metacharacters so a literal %, _, or \ in a term is matched verbatim. */
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+/** Raw row shape returned by the keyword-lane SQL (events join-back). */
+interface RawEventHit {
+  host: string;
+  session_id: string;
+  idx: number;
+  kind: string;
+  at: string | null;
+  text: string | null;
 }
 
 /**

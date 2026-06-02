@@ -24,6 +24,7 @@ export type {
   IngestedRow,
   ListSessionsOptions,
   SessionMetadataRow,
+  SessionKeywordHit,
 } from "./store.js";
 
 export { ingest } from "./ingest.js";

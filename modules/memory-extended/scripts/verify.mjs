@@ -1839,6 +1839,77 @@ console.log("\nmemory_fts keyword lane (P3)");
   rmSync(ftsTmp, { recursive: true, force: true });
 }
 
+// ─── sessionArchive events_fts keyword lane + trigram migration (P3) ──
+console.log("\nsessionArchive events_fts keyword lane + trigram migration (P3)");
+{
+  const sevTmp = mkdtempSync(join(tmpdir(), "vortex-sev-"));
+  const sevDbPath = join(sevTmp, "_session-archive", "metadata.sqlite");
+  // Build an OLD-schema DB (unicode61 events_fts, single AFTER INSERT trigger)
+  // so the constructor's migrate() upgrade path is exercised.
+  mkdirSync(join(sevTmp, "_session-archive"), { recursive: true });
+  const oldDb = new Database(sevDbPath);
+  oldDb.exec(`
+    CREATE TABLE events (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, idx INTEGER NOT NULL,
+      turn_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL, text TEXT, tool_use_id TEXT,
+      PRIMARY KEY (host, session_id, idx)
+    );
+    CREATE VIRTUAL TABLE events_fts USING fts5(text, content='events', content_rowid='rowid');
+    CREATE TRIGGER events_ai AFTER INSERT ON events BEGIN
+      INSERT INTO events_fts(rowid, text) VALUES (new.rowid, new.text);
+    END;
+  `);
+  const insEv = oldDb.prepare(
+    "INSERT INTO events (host, session_id, idx, turn_id, kind, at, text, tool_use_id) VALUES (?,?,?,?,?,?,?,?)",
+  );
+  insEv.run("claude-code", "s1", 0, "t0", "assistant_message", "2026-06-02T01:00:00Z", "설계 결정은 코덱스로 교차검증한다.", null);
+  insEv.run("claude-code", "s1", 1, "t0", "tool_result", "2026-06-02T01:00:05Z", "ENOENT: 결제오류 로그 라인", "tu-1");
+  const oldSql = oldDb.prepare("SELECT sql FROM sqlite_master WHERE name='events_fts'").get().sql;
+  oldDb.close();
+
+  check("fixture starts on unicode61 (no trigram)", () => {
+    assert.ok(!/trigram/i.test(oldSql), "fixture should be pre-migration unicode61");
+  });
+
+  const sev = new SessionArchiveStore(sevTmp); // constructor runs migrate()
+  check("migrate upgrades events_fts to trigram and rebuilds the index", () => {
+    const hits = sev.searchEvents("교차검증", { limit: 5 });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].sessionId, "s1");
+    assert.equal(hits[0].kind, "assistant_message");
+  });
+  check("searchEvents surfaces tool_result text with its kind (forensic)", () => {
+    const hits = sev.searchEvents("결제오류", { limit: 5 });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].kind, "tool_result");
+  });
+  check("searchEvents case-folds identifiers (enoent -> ENOENT)", () => {
+    const hits = sev.searchEvents("enoent", { limit: 5 });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].idx, 1);
+  });
+  check("FTS5-operator-bearing query is phrase-quoted, not thrown", () => {
+    assert.doesNotThrow(() => sev.searchEvents("C:/path/to: NEAR", { limit: 5 }));
+  });
+  check("whitespace-only query returns empty", () => {
+    assert.deepEqual(sev.searchEvents("   ", { limit: 5 }), []);
+  });
+  check("post-migration triggers index a newly written session", () => {
+    sev.writeSession(
+      {
+        host: "codex", sessionId: "s2", cwd: "/x", startedAt: "2026-06-02T02:00:00Z",
+        events: [{ kind: "user_message", turnId: "t0", at: "2026-06-02T02:00:00Z", text: "검색 인덱스 재구축 확인" }],
+      },
+      null,
+      2000,
+    );
+    const hits = sev.searchEvents("인덱스", { limit: 5 });
+    assert.ok(hits.some((h) => h.sessionId === "s2"), "new event searchable via trigram");
+  });
+  sev.close();
+  rmSync(sevTmp, { recursive: true, force: true });
+}
+
 // ─── cleanup ───────────────────────────────────────────────────
 rmSync(tmp, { recursive: true, force: true });
 
