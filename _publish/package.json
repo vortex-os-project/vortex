@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/base",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Base entry point for VortEX — a Multi-Agent Personal AI Work OS framework",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -45,7 +45,8 @@
     "bin",
     "templates",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "scripts": {
     "prepare-assets": "node scripts/prepare-assets.mjs",

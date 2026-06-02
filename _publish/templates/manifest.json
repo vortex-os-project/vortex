@@ -1,6 +1,6 @@
 {
   "schema": "vortex-template-index/1",
-  "baseVersion": "0.4.0",
+  "baseVersion": "0.5.0",
   "files": [
     {
       "templateId": "commands/agenda.md",
@@ -41,6 +41,11 @@
       "templateId": "routers/GEMINI.md",
       "path": "routers/GEMINI.md",
       "sha256": "3ebc199bc05586eeb278afb96324cd14c5d484a710d19d43182ebbf633b48242"
+    },
+    {
+      "templateId": "statusline/vortex-statusline.sh",
+      "path": "statusline/vortex-statusline.sh",
+      "sha256": "4b6d13f64b462af4f819980e8593e80838b4d4ff2bd7786b5e6b222bcf23419a"
     }
   ]
 }
