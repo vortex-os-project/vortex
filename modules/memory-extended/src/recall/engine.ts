@@ -10,9 +10,9 @@ import {
   fetchK,
   fusionKey,
   TOOL_RESULT_MULTIPLIER,
-  type FusedEntry,
   type Lane,
   type LaneItem,
+  type LaneName,
 } from "./fusion.js";
 import type { RecallHit, RecallMode, RecallParams, RecallResult } from "./types.js";
 
@@ -48,8 +48,13 @@ interface SessRef {
   chunk?: SessionChunkRow;
   /** Best keyword event for this session, if the keyword lane matched it (§12 R2). */
   keywordEvent?: SessionKeywordHit;
+  /** Legacy per-chunk hit (mode:"semantic"): hit id = chunk id, "· part N" name (§12 R1). */
+  perChunk?: boolean;
 }
 type HydrationRef = MemRef | SessRef;
+
+/** Optional fusion provenance, attached only when fusion ran (omitted for mode:"semantic", §12 R1). */
+type FusionMeta = { readonly lanes?: readonly LaneName[]; readonly fusedScore?: number };
 
 /**
  * Hybrid recall (P3). Branches on `mode`:
@@ -118,37 +123,50 @@ export async function recall(params: RecallParams, deps: RecallDeps): Promise<Re
       }
     }
     if (wantSession && deps.sessionChunks) {
-      // Over-fetch DISTINCT sessions (§14): search session vectors broadly, then
-      // collapse to the single best chunk per session before ranking (§13).
       const sessCount = vector.count("session-archive");
-      const hits = await vector.search(intent.semanticText, embed, {
+      const vhits = await vector.search(intent.semanticText, embed, {
         source: "session-archive",
         k: sessCount > 0 ? sessCount : fk,
       });
-      const best = new Map<string, { chunk: SessionChunkRow; score: number }>();
-      for (const vh of hits) {
-        const chunk = deps.sessionChunks.getById(vh.id);
-        if (!chunk) continue;
-        const sk = `${chunk.host}/${chunk.sessionId}`;
-        const prev = best.get(sk);
-        if (
-          !prev ||
-          vh.score > prev.score ||
-          (vh.score === prev.score && chunk.chunkIdx < prev.chunk.chunkIdx)
-        ) {
-          best.set(sk, { chunk, score: vh.score });
+      if (mode === "semantic") {
+        // Legacy behavior: PER-CHUNK session hits (id = chunk id), no collapse —
+        // mode:"semantic" reproduces the original cosine pipeline exactly (§12 R1).
+        for (const vh of vhits.slice(0, fk)) {
+          const chunk = deps.sessionChunks.getById(vh.id);
+          if (!chunk) continue;
+          const key = fusionKey("session-archive", chunk.id);
+          hydration.set(key, { kind: "session", chunk, perChunk: true });
+          semanticItems.push({ key, weight: 1, score: vh.score, recency: chunk.startedAt });
         }
-      }
-      const sessions = [...best.entries()]
-        .map(([sk, v]) => ({ sk, chunk: v.chunk, score: v.score }))
-        .sort(compareSessionSemantic)
-        .slice(0, fk);
-      for (const { sk, chunk, score } of sessions) {
-        const key = fusionKey("session-archive", sk);
-        const ref = hydration.get(key) as SessRef | undefined;
-        if (ref) ref.chunk = chunk;
-        else hydration.set(key, { kind: "session", chunk });
-        semanticItems.push({ key, weight: 1, score, recency: chunk.startedAt });
+      } else {
+        // Hybrid: collapse to the single best chunk per session so the keyword and
+        // semantic lanes fuse on a shared SESSION-level key (§13). Over-fetch in
+        // DISTINCT sessions (§14) — search broadly, collapse, then take fk sessions.
+        const best = new Map<string, { chunk: SessionChunkRow; score: number }>();
+        for (const vh of vhits) {
+          const chunk = deps.sessionChunks.getById(vh.id);
+          if (!chunk) continue;
+          const sk = `${chunk.host}/${chunk.sessionId}`;
+          const prev = best.get(sk);
+          if (
+            !prev ||
+            vh.score > prev.score ||
+            (vh.score === prev.score && chunk.chunkIdx < prev.chunk.chunkIdx)
+          ) {
+            best.set(sk, { chunk, score: vh.score });
+          }
+        }
+        const sessions = [...best.entries()]
+          .map(([sk, v]) => ({ sk, chunk: v.chunk, score: v.score }))
+          .sort(compareSessionSemantic)
+          .slice(0, fk);
+        for (const { sk, chunk, score } of sessions) {
+          const key = fusionKey("session-archive", sk);
+          const ref = hydration.get(key) as SessRef | undefined;
+          if (ref) ref.chunk = chunk;
+          else hydration.set(key, { kind: "session", chunk });
+          semanticItems.push({ key, weight: 1, score, recency: chunk.startedAt });
+        }
       }
     }
   }
@@ -170,7 +188,12 @@ export async function recall(params: RecallParams, deps: RecallDeps): Promise<Re
       });
     }
     if (wantSession && deps.sessionArchive) {
-      const evHits = deps.sessionArchive.searchEvents(intent.semanticText, { limit: fk * 4 });
+      // Fetch broadly so the per-session collapse below still yields fk DISTINCT
+      // sessions even when one chatty session owns many of the top events (Codex F3).
+      // O(window) at current archive scale; a SQL GROUP-BY per session is the scale follow-up.
+      const evHits = deps.sessionArchive.searchEvents(intent.semanticText, {
+        limit: Math.max(fk * 50, 500),
+      });
       // Collapse to the best (first = best-ranked) event per session.
       const bestEv = new Map<string, SessionKeywordHit>();
       for (const ev of evHits) {
@@ -208,7 +231,10 @@ export async function recall(params: RecallParams, deps: RecallDeps): Promise<Re
     const ref = hydration.get(entry.key);
     if (!ref) continue;
     const score = entry.scoreByLane.semantic ?? entry.scoreByLane.keyword ?? 0;
-    hits.push(ref.kind === "memory" ? hydrateMemory(ref, score, entry) : hydrateSession(ref, score, entry));
+    // mode:"semantic" keeps the original hit shape — no fusion metadata (§12 R1).
+    const meta: FusionMeta =
+      mode === "semantic" ? {} : { lanes: entry.lanes, fusedScore: entry.fusedScore };
+    hits.push(ref.kind === "memory" ? hydrateMemory(ref, score, meta) : hydrateSession(ref, score, meta));
   }
 
   return {
@@ -236,7 +262,7 @@ function hasAnyFilter(q: MemoryQuery): boolean {
   );
 }
 
-function hydrateMemory(ref: MemRef, score: number, entry: FusedEntry): RecallHit {
+function hydrateMemory(ref: MemRef, score: number, meta: FusionMeta): RecallHit {
   const row = ref.row;
   return {
     id: row.id,
@@ -248,14 +274,29 @@ function hydrateMemory(ref: MemRef, score: number, entry: FusedEntry): RecallHit
     updated: row.updated,
     tags: row.tags,
     excerpt: excerpt(row.body),
-    lanes: entry.lanes,
-    fusedScore: entry.fusedScore,
+    ...meta,
   };
 }
 
-function hydrateSession(ref: SessRef, score: number, entry: FusedEntry): RecallHit {
+function hydrateSession(ref: SessRef, score: number, meta: FusionMeta): RecallHit {
   const chunk = ref.chunk;
   const ev = ref.keywordEvent;
+  if (ref.perChunk && chunk) {
+    // Legacy per-CHUNK session hit (mode:"semantic") — original id/name shape (§12 R1).
+    const cday = chunk.startedAt ? chunk.startedAt.slice(0, 10) : null;
+    return {
+      id: chunk.id,
+      source: "session-archive",
+      score,
+      name: `${chunk.host} session${cday ? ` (${cday})` : ""} · part ${chunk.chunkIdx + 1}`,
+      description: "",
+      type: "session",
+      updated: chunk.startedAt,
+      tags: [chunk.host],
+      excerpt: chunk.excerpt,
+      ...meta,
+    };
+  }
   const host = chunk?.host ?? ev?.host ?? "session";
   const sessionId = chunk?.sessionId ?? ev?.sessionId ?? "";
   const when = chunk?.startedAt ?? ev?.at ?? null;
@@ -274,8 +315,7 @@ function hydrateSession(ref: SessRef, score: number, entry: FusedEntry): RecallH
     updated: when,
     tags: [host],
     excerpt: excerptText,
-    lanes: entry.lanes,
-    fusedScore: entry.fusedScore,
+    ...meta,
   };
 }
 

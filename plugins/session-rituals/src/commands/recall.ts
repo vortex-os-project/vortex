@@ -111,32 +111,29 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
         };
       }
 
-      const sqlStore = new sqlite.MemorySqliteStore(dbPath);
-      const vecStore = new vector.MemoryVectorStore({ db: dbPath });
-      const chunkStore = new vector.SessionChunkStore(dbPath);
-
-      // Open the session archive once: it drives lazy vectorization (A) — fold
-      // any not-yet-vectorized archived sessions into the index so the semantic
-      // session lane is current — AND backs the keyword session lane
-      // (searchEvents) during recall. Session start does the cheap text ingest;
-      // the heavier embedding lands here, the moment search is actually needed.
-      // Best-effort: a missing archive or a rebuild hiccup must not fail recall —
-      // we still search whatever is already indexed.
+      // Construct stores INSIDE the try so that if a later constructor throws,
+      // the finally still closes whichever handles were already opened (Codex F5).
+      let sqlStore: InstanceType<typeof sqlite.MemorySqliteStore> | undefined;
+      let vecStore: InstanceType<typeof vector.MemoryVectorStore> | undefined;
+      let chunkStore: InstanceType<typeof vector.SessionChunkStore> | undefined;
       let archive: InstanceType<typeof sessionArchive.SessionArchiveStore> | undefined;
       try {
-        archive = new sessionArchive.SessionArchiveStore(input.context.dataDir);
-      } catch {
-        archive = undefined;
-      }
-      if (archive) {
+        sqlStore = new sqlite.MemorySqliteStore(dbPath);
+        vecStore = new vector.MemoryVectorStore({ db: dbPath });
+        chunkStore = new vector.SessionChunkStore(dbPath);
+
+        // Open the session archive once: it drives lazy vectorization (A) — fold
+        // any not-yet-vectorized archived sessions in so the semantic session lane
+        // is current — AND backs the keyword session lane (searchEvents) during
+        // recall. Best-effort: a missing archive or a rebuild hiccup must not fail
+        // recall — we still search whatever is already indexed.
         try {
+          archive = new sessionArchive.SessionArchiveStore(input.context.dataDir);
           await vecStore.rebuildSessions(archive, options.embed, { onlyMissing: true });
         } catch {
-          // rebuild hiccup — keyword search over already-ingested events still works
+          // archive unavailable / rebuild hiccup — search whatever is already indexed
         }
-      }
 
-      try {
         return await recallEngine.recall(
           {
             query: args.query,
@@ -155,9 +152,9 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
         );
       } finally {
         archive?.close();
-        chunkStore.close();
-        vecStore.close();
-        sqlStore.close();
+        chunkStore?.close();
+        vecStore?.close();
+        sqlStore?.close();
       }
     },
   };

@@ -421,7 +421,7 @@ export class SessionArchiveStore {
     const seen = new Set<string>();
     const out: SessionKeywordHit[] = [];
     const take = (r: RawEventHit): void => {
-      const key = `${r.host} ${r.session_id} ${r.idx}`;
+      const key = `${r.host}/${r.session_id}/${r.idx}`;
       if (seen.has(key)) return;
       seen.add(key);
       out.push({

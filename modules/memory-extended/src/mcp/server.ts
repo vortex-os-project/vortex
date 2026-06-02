@@ -79,8 +79,12 @@ export async function createRecallServer(options: RecallServerOptions): Promise<
       if (name === RECALL_TOOL_NAME) {
         const source =
           raw.source === "memory" || raw.source === "session-archive" ? raw.source : undefined;
+        const mode =
+          raw.mode === "keyword" || raw.mode === "semantic" || raw.mode === "hybrid"
+            ? raw.mode
+            : undefined;
         const result = await runRecall(
-          { query: str(raw.query) ?? "", k: num(raw.k), source },
+          { query: str(raw.query) ?? "", k: num(raw.k), mode, source },
           { embed: options.embed, dbPath: options.dbPath, defaultK: options.defaultK },
         );
         return jsonResult({ query: result.query, count: result.hits.length, hits: result.hits });

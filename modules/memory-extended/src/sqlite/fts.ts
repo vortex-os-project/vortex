@@ -47,26 +47,30 @@ export function searchMemoryFts(
   const { match, shortTerms, hasTokens } = buildFtsQuery(query);
   if (!hasTokens) return [];
 
-  const allow = options.ids;
+  // The id allowlist is applied IN SQL (not after LIMIT) so a filtered memory
+  // ranked just below the unfiltered top `limit` is not dropped (Codex F4). FTS5
+  // permits constraining the UNINDEXED `mid` column alongside MATCH.
+  const idList = options.ids ? [...options.ids] : null;
+  const placeholders = idList ? idList.map(() => "?").join(",") : "";
   const seen = new Set<string>();
   const out: string[] = [];
   const take = (mid: string): void => {
-    if (allow && !allow.has(mid)) return;
     if (seen.has(mid)) return;
     seen.add(mid);
     out.push(mid);
   };
 
   if (match) {
+    const where = idList ? `memory_fts MATCH ? AND mid IN (${placeholders})` : `memory_fts MATCH ?`;
     const rows = db
       .prepare(
         `SELECT mid, bm25(memory_fts, 3.0, 2.0, 1.0) AS rank
          FROM memory_fts
-         WHERE memory_fts MATCH ?
+         WHERE ${where}
          ORDER BY rank
          LIMIT ?`,
       )
-      .all(match, options.limit) as ReadonlyArray<{ mid: string }>;
+      .all(match, ...(idList ?? []), options.limit) as ReadonlyArray<{ mid: string }>;
     for (const r of rows) take(r.mid);
   }
 
@@ -75,14 +79,15 @@ export function searchMemoryFts(
   // `updated DESC` puts NULLs last in SQLite, matching "null sorts after real".
   for (const term of shortTerms) {
     const like = `%${escapeLike(term)}%`;
+    const idFilter = idList ? ` AND id IN (${placeholders})` : "";
     const rows = db
       .prepare(
         `SELECT id AS mid FROM memories
-         WHERE (name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')
+         WHERE (name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')${idFilter}
          ORDER BY updated DESC, id ASC
          LIMIT ?`,
       )
-      .all(like, like, like, options.limit) as ReadonlyArray<{ mid: string }>;
+      .all(like, like, like, ...(idList ?? []), options.limit) as ReadonlyArray<{ mid: string }>;
     for (const r of rows) take(r.mid);
   }
 

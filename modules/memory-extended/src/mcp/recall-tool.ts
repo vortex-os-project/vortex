@@ -77,19 +77,24 @@ export async function runRecall(args: RunRecallArgs, deps: RunRecallDeps): Promi
   }
   const k = args.k && args.k > 0 ? args.k : deps.defaultK ?? 5;
 
-  const sqlStore = new MemorySqliteStore(deps.dbPath);
-  const vecStore = new MemoryVectorStore({ db: deps.dbPath });
-  const chunkStore = new SessionChunkStore(deps.dbPath);
-  // The keyword session lane reads the archive's events_fts. dbPath is
-  // <dataDir>/_indexes/memory.sqlite, so the dataDir is two levels up.
-  // Best-effort: without it, the session keyword lane is silently skipped.
+  // Construct stores INSIDE the try so a later constructor throwing still lets the
+  // finally close whichever handles were already opened (Codex F5).
+  let sqlStore: MemorySqliteStore | undefined;
+  let vecStore: MemoryVectorStore | undefined;
+  let chunkStore: SessionChunkStore | undefined;
   let archive: SessionArchiveStore | undefined;
   try {
-    archive = new SessionArchiveStore(dirname(dirname(deps.dbPath)));
-  } catch {
-    archive = undefined;
-  }
-  try {
+    sqlStore = new MemorySqliteStore(deps.dbPath);
+    vecStore = new MemoryVectorStore({ db: deps.dbPath });
+    chunkStore = new SessionChunkStore(deps.dbPath);
+    // The keyword session lane reads the archive's events_fts. dbPath is
+    // <dataDir>/_indexes/memory.sqlite, so the dataDir is two levels up.
+    // Best-effort: without it, the session keyword lane is silently skipped.
+    try {
+      archive = new SessionArchiveStore(dirname(dirname(deps.dbPath)));
+    } catch {
+      archive = undefined;
+    }
     return await recallEngine(
       { query, k, mode: args.mode, source: args.source, noHardFilter: args.noHardFilter },
       {
@@ -102,8 +107,8 @@ export async function runRecall(args: RunRecallArgs, deps: RunRecallDeps): Promi
     );
   } finally {
     archive?.close();
-    chunkStore.close();
-    vecStore.close();
-    sqlStore.close();
+    chunkStore?.close();
+    vecStore?.close();
+    sqlStore?.close();
   }
 }

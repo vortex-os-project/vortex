@@ -1337,6 +1337,17 @@ try {
     assert.ok(top.tags.includes("claude-code"));
   });
 
+  await checkAsync("semantic mode keeps PER-CHUNK session hits (legacy shape, Codex F1)", async () => {
+    const res = await recall(
+      { query: "vector recall sqlite", k: 3, mode: "semantic" },
+      { sqlite: sSql, vector: sVec, embed: fakeEmbed, sessionChunks: sChunks },
+    );
+    const sess = res.hits.find((h) => h.source === "session-archive");
+    assert.ok(sess, "a session hit is present");
+    assert.ok(sess.id.includes("#"), "per-chunk hit id (host/sessionId#chunkIdx)");
+    assert.ok(/part \d+/.test(sess.name), "name carries the chunk part number");
+  });
+
   await checkAsync("recall drops session hits without sessionChunks dep (graceful)", async () => {
     const res = await recall(
       { query: "vector recall sqlite", k: 3, mode: "semantic" },
@@ -2043,6 +2054,8 @@ console.log("\nrecall modes: keyword / semantic / hybrid (P3)");
     assert.ok(alpha && alpha.lanes.includes("keyword"), "alpha matched by the keyword lane");
     assert.equal(typeof alpha.fusedScore, "number");
     assert.deepEqual([...res.stage.lanesRun].sort(), ["keyword", "semantic"]);
+    const sess = res.hits.find((h) => h.source === "session-archive");
+    assert.ok(sess && !sess.id.includes("#"), "hybrid session hit is session-level (no chunk id, §13)");
   });
 
   await checkAsync("memory hard-filter does NOT empty the session lane (R8)", async () => {
