@@ -214,47 +214,65 @@ export async function applyGlobalSetup(opts: {
   const modified: string[] = [];
   const skipped: string[] = [];
 
-  await mkdir(globalClaudeDir(home), { recursive: true });
-
-  // Write order is safety-ordered: the POINTER goes first. If a later write
-  // fails partway, the worst surviving state is "pointer set, hook not yet
-  // wired" — which is benign (commands still resolve to the right instance; the
-  // hook simply isn't active). The reverse order could leave "hook active, no
-  // pointer", which would mis-resolve to cwd. Reads use readFileIfExists so an
-  // unreadable-but-present file is NOT mistaken for missing and overwritten.
-
-  // 1) pointer file (set instanceRoot; clear a stale decline marker; keep others)
   const statePath = globalStatePath(home);
+  const settingsPath = globalSettingsPath(home);
+  const instSettingsPath = join(instanceRoot, ".claude", "settings.json");
+  const mdPath = globalMemoryPath(home);
+
+  // --- PREFLIGHT: read + parse everything FIRST. The throw-prone step is
+  // parseSettings (malformed JSON). Doing all parses before any write means a
+  // malformed global OR instance settings.json aborts here, leaving nothing
+  // half-written (no "pointer+hook set but CLAUDE.md missing" inconsistency).
+  // Reads use readFileIfExists so an unreadable-but-present file is NOT mistaken
+  // for missing and overwritten.
   const hadState = existsSync(statePath);
   const prevState = readGlobalStateRaw(home) ?? {};
+  const settingsText = await readFileIfExists(settingsPath);
+  const mergedGlobal = ensureVortexHooks(parseSettings(settingsText));
+  const instText = await readFileIfExists(instSettingsPath);
+  const mergedInst = instText !== null ? ensureVortexHooks(parseSettings(instText)) : null;
+  const mdRead = await readFileIfExists(mdPath);
+  const mdText = mdRead ?? "";
+  const nextMd = upsertGlobalBlock(mdText, instanceRoot);
+
+  // --- WRITE. Pointer first: if a later disk write fails, the worst surviving
+  // state is "pointer set, hook/block not yet written" — benign (commands still
+  // resolve to the right instance; the hook just isn't active). The reverse could
+  // leave "hook active, no pointer", which would mis-resolve to cwd.
+  await mkdir(globalClaudeDir(home), { recursive: true });
+
+  // 1) pointer file (set instanceRoot; clear a stale decline marker; keep others)
   const { declinedAt: _wasDeclined, ...restState } = prevState;
   const nextState: GlobalState = { ...restState, instanceRoot };
-  const stateChanged =
-    !hadState || prevState.instanceRoot !== instanceRoot || typeof prevState.declinedAt === "string";
-  if (stateChanged) {
+  if (!hadState || prevState.instanceRoot !== instanceRoot || typeof prevState.declinedAt === "string") {
     await writeFile(statePath, JSON.stringify(nextState, null, 2) + "\n", "utf8");
     (hadState ? modified : created).push(statePath);
   } else {
     skipped.push(statePath);
   }
 
-  // 2) global hooks (same command string as the per-instance hook → Claude Code
-  //    dedups them, so the instance folder never gets a double session-start)
-  const settingsPath = globalSettingsPath(home);
-  const settingsText = await readFileIfExists(settingsPath);
-  const merged = ensureVortexHooks(parseSettings(settingsText));
-  if (!merged.alreadyWired) {
-    await writeFile(settingsPath, serializeSettings(merged.settings), "utf8");
+  // 2) global hooks (byte-identical to the per-instance hook → Claude Code dedups)
+  if (!mergedGlobal.alreadyWired) {
+    await writeFile(settingsPath, serializeSettings(mergedGlobal.settings), "utf8");
     (settingsText === null ? created : modified).push(settingsPath);
   } else {
     skipped.push(settingsPath);
   }
 
-  // 3) CLAUDE.md pointer block (regenerate in place; preserve other content)
-  const mdPath = globalMemoryPath(home);
-  const mdRead = await readFileIfExists(mdPath);
-  const mdText = mdRead ?? "";
-  const nextMd = upsertGlobalBlock(mdText, instanceRoot);
+  // 3) migrate the instance's OWN hooks to the same command (so per-instance and
+  //    global stay identical and dedup). Only when the instance already has a
+  //    settings file — if it has none, the global hook covers the instance folder
+  //    on its own, so we don't create one.
+  if (mergedInst !== null) {
+    if (!mergedInst.alreadyWired) {
+      await writeFile(instSettingsPath, serializeSettings(mergedInst.settings), "utf8");
+      modified.push(instSettingsPath);
+    } else {
+      skipped.push(instSettingsPath);
+    }
+  }
+
+  // 4) CLAUDE.md pointer block (regenerate in place; preserve other content)
   if (nextMd !== mdText) {
     await writeFile(mdPath, nextMd, "utf8");
     (mdRead === null ? created : modified).push(mdPath);

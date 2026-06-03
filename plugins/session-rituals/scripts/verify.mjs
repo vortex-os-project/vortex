@@ -790,6 +790,66 @@ try {
     log(`ensureVortexHooks preserve OK (other hook + model kept, ours appended, input intact)`);
   }
 
+  // legacy migration: a pre-self-silencing hook is rewritten in place, not duplicated
+  const legacyWired = {
+    hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: "npx --no-install -p @vortex-os/base vortex session-start" }] }],
+      SessionEnd: [{ hooks: [{ type: "command", command: "npx --no-install -p @vortex-os/base vortex session-end" }] }],
+    },
+  };
+  const rMig = ensureVortexHooks(legacyWired);
+  const migCmds = (rMig.settings.hooks.SessionStart ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  if (rMig.alreadyWired) {
+    fail(`ensureVortexHooks migrate — legacy should be rewritten, not treated as already-wired`);
+  } else if (!migCmds.includes(SESSION_START_COMMAND)) {
+    fail(`ensureVortexHooks migrate — new command not present: ${JSON.stringify(migCmds)}`);
+  } else if (migCmds.length !== 1 || migCmds.some((c) => !c.includes("|| exit 0"))) {
+    fail(`ensureVortexHooks migrate — legacy left behind / duplicated: ${JSON.stringify(migCmds)}`);
+  } else {
+    log(`ensureVortexHooks migrate OK (legacy rewritten to self-silencing, no duplicate)`);
+  }
+
+  // migrate edge: legacy + current together → dedup to a single current, legacy dropped
+  const both = ensureVortexHooks({
+    hooks: {
+      SessionStart: [
+        { hooks: [{ type: "command", command: SESSION_START_COMMAND }] },
+        { hooks: [{ type: "command", command: "npx --no-install -p @vortex-os/base vortex session-start" }] },
+      ],
+      SessionEnd: [{ hooks: [{ type: "command", command: SESSION_END_COMMAND }] }],
+    },
+  });
+  const bothCmds = (both.settings.hooks.SessionStart ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  if (bothCmds.length !== 1 || bothCmds[0] !== SESSION_START_COMMAND) {
+    fail(`ensureVortexHooks migrate legacy+current — expected one current, got ${JSON.stringify(bothCmds)}`);
+  } else if (both.alreadyWired) {
+    fail(`ensureVortexHooks migrate legacy+current — should report changed (legacy removed)`);
+  } else {
+    log(`ensureVortexHooks migrate legacy+current OK (dedup to one; legacy dropped; marked changed)`);
+  }
+
+  // migrate edge: legacy in a mixed group with a matcher → migrated in place; other hook + matcher kept
+  const mixed = ensureVortexHooks({
+    hooks: {
+      SessionStart: [{ matcher: "startup", hooks: [
+        { type: "command", command: "npx --no-install -p @vortex-os/base vortex session-start" },
+        { type: "command", command: "node other.mjs" },
+      ] }],
+      SessionEnd: [{ hooks: [{ type: "command", command: SESSION_END_COMMAND }] }],
+    },
+  });
+  const mg = mixed.settings.hooks.SessionStart?.[0];
+  const mixedCmds = (mg?.hooks ?? []).map((h) => h.command);
+  if (mg?.matcher !== "startup") {
+    fail(`ensureVortexHooks migrate mixed — matcher lost`);
+  } else if (!mixedCmds.includes(SESSION_START_COMMAND) || mixedCmds.includes("npx --no-install -p @vortex-os/base vortex session-start")) {
+    fail(`ensureVortexHooks migrate mixed — legacy not migrated in place: ${JSON.stringify(mixedCmds)}`);
+  } else if (!mixedCmds.includes("node other.mjs")) {
+    fail(`ensureVortexHooks migrate mixed — non-VortEX hook dropped`);
+  } else {
+    log(`ensureVortexHooks migrate mixed OK (legacy→current in place; other hook + matcher preserved)`);
+  }
+
   // parseSettings: empty → {}, malformed → throws, round-trip stable
   if (JSON.stringify(parseSettings("")) !== "{}" || JSON.stringify(parseSettings(null)) !== "{}") {
     fail(`parseSettings empty — expected {}`);
@@ -2031,6 +2091,58 @@ async function verifyVortex(log, fail) {
         } finally {
           await rm(xHome, { recursive: true, force: true });
           await rm(xInst, { recursive: true, force: true });
+        }
+      }
+
+      // global-setup migrates a legacy per-instance hook so it matches the global one (dedup, no double-fire).
+      {
+        const lHome = await mkdtemp(join(tmpdir(), "vortex-lhome-"));
+        const lInst = await mkInstanceDir("vortex-linst-");
+        try {
+          await mkdir(join(lInst, ".claude"), { recursive: true });
+          await writeFile(
+            join(lInst, ".claude", "settings.json"),
+            JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "npx --no-install -p @vortex-os/base vortex session-start" }] }] } }, null, 2),
+            "utf8",
+          );
+          const res = await applyGlobalSetup({ instanceRoot: lInst, home: lHome });
+          const instCmds = (JSON.parse(await readFile(join(lInst, ".claude", "settings.json"), "utf8")).hooks.SessionStart ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+          const globalCmds = (JSON.parse(await readFile(globalSettingsPath(lHome), "utf8")).hooks.SessionStart ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+          if (instCmds.length !== 1 || !instCmds.includes(SESSION_START_COMMAND)) {
+            fail(`global-setup did not migrate instance hook in place: ${JSON.stringify(instCmds)}`);
+          } else if (globalCmds[0] !== instCmds[0]) {
+            fail(`global vs instance command mismatch (dedup would fail): global=${globalCmds[0]} inst=${instCmds[0]}`);
+          } else if (!res.modified.includes(join(lInst, ".claude", "settings.json"))) {
+            fail(`global-setup should report the instance settings as modified: ${JSON.stringify(res)}`);
+          } else {
+            log(`global-setup instance-hook migration OK (legacy → self-silencing; matches global → dedup)`);
+          }
+        } finally {
+          await rm(lHome, { recursive: true, force: true });
+          await rm(lInst, { recursive: true, force: true });
+        }
+      }
+
+      // Malformed INSTANCE settings → applyGlobalSetup aborts in preflight BEFORE any
+      // global write (no "pointer+hook written but CLAUDE.md missing" partial state).
+      {
+        const pHome = await mkdtemp(join(tmpdir(), "vortex-pfhome-"));
+        const pInst = await mkInstanceDir("vortex-pfinst-");
+        try {
+          await mkdir(join(pInst, ".claude"), { recursive: true });
+          await writeFile(join(pInst, ".claude", "settings.json"), "{ not json", "utf8");
+          let threw = false;
+          try { await applyGlobalSetup({ instanceRoot: pInst, home: pHome }); } catch { threw = true; }
+          if (!threw) {
+            fail(`applyGlobalSetup should abort on malformed instance settings`);
+          } else if (existsSync(globalStatePath(pHome)) || existsSync(globalSettingsPath(pHome)) || existsSync(globalMemoryPath(pHome))) {
+            fail(`applyGlobalSetup wrote partial global state despite malformed instance settings`);
+          } else {
+            log(`applyGlobalSetup preflight OK (malformed instance settings → abort, no partial global writes)`);
+          }
+        } finally {
+          await rm(pHome, { recursive: true, force: true });
+          await rm(pInst, { recursive: true, force: true });
         }
       }
 
