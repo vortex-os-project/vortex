@@ -259,7 +259,7 @@ try {
       await writeFile(join(ssData, "_memory", "m1.md"), "---\nname: m1\n---\n\nbody\n", "utf8");
       await writeFile(join(ssData, "_memory", "MEMORY.md"), "# idx\n", "utf8"); // ignored by count
       await mkdir(join(ssData, "worklog", yy, mm), { recursive: true });
-      await writeFile(join(ssData, "worklog", yy, mm, `${t}-today.md`), "---\ntype: worklog\n---\n\n# Today's worklog\n\nbody\n", "utf8");
+      await writeFile(join(ssData, "worklog", yy, mm, `${t}-today.md`), "---\ntype: worklog\n---\n\n# Today's worklog\n\nbody\n\n## Next\n- finish the report polish\n- review with operator\n", "utf8");
       await mkdir(join(ssData, "decision-log"), { recursive: true });
       await writeFile(join(ssData, "decision-log", "2026-04-01-d1.md"), "---\ntype: decision-log\n---\n\n# d\n", "utf8");
 
@@ -273,16 +273,21 @@ try {
         fail(`session-start report recentWorklog.path — expected worklog/..., got ${r.recentWorklog.path}`);
       } else if (r.environment !== "home") {
         fail(`session-start report environment — expected "home", got ${r.environment}`);
+      } else if (r.nextUp.length !== 2 || r.nextUp[0] !== "finish the report polish") {
+        fail(`session-start report nextUp — expected 2 lines from the worklog's Next section, got ${JSON.stringify(r.nextUp)}`);
+      } else if (!r.localTime || !/^\d{4}-\d{2}-\d{2} \(\w{3}\) \d{2}:\d{2}/.test(r.localTime)) {
+        fail(`session-start report localTime — expected human "YYYY-MM-DD (Ddd) HH:MM", got ${JSON.stringify(r.localTime)}`);
       } else {
-        log(`session-start report collect OK (counts 1/1/1, recent="${r.recentWorklog.title}", env=home)`);
+        log(`session-start report collect OK (counts 1/1/1, recent="${r.recentWorklog.title}", env=home, nextUp=2, localTime ok)`);
       }
 
       const md = renderSessionStartReport(r, { git: { ran: true, summary: "diverged", conflict: true } });
       if (!md.includes("EX executes it")) fail(`session-start render — missing boot banner tagline`);
-      else if (!md.includes("env: home")) fail(`session-start render — missing env`);
+      else if (!md.includes("env: 🏠 home")) fail(`session-start render — missing env`);
+      else if (!md.includes("⏭️ next:") || !md.includes("finish the report polish")) fail(`session-start render — missing ⏭️ next`);
       else if (!md.includes("⚠") || !md.toLowerCase().includes("resolve manually")) fail(`session-start render — missing conflict marker`);
-      else if (!md.includes("Today's worklog")) fail(`session-start render — missing recent worklog`);
-      else log(`session-start report render OK (banner + env + conflict marker + recent worklog)`);
+      else if (!md.includes("✅ recent:") || !md.includes("Today's worklog")) fail(`session-start render — missing ✅ recent worklog`);
+      else log(`session-start report render OK (banner + env + ⏭️ next + conflict + ✅ recent)`);
 
       // Update lifecycle signal 1: the template-update notice renders only when
       // there is something to apply, and never otherwise.
@@ -1420,8 +1425,8 @@ try {
   // ── signal 2: the session-start notice shows only when genuinely newer ──
   {
     const baseRep = {
-      time: "t", repoRoot: "/r", dataDir: "/r/data", counts: {}, missing: [],
-      recentWorklog: null, recentWorklogDates: [], environment: null,
+      time: "t", localTime: "2026-05-30 (Fri) 09:00 KST", repoRoot: "/r", dataDir: "/r/data", counts: {}, missing: [],
+      recentWorklog: null, nextUp: [], recentWorklogDates: [], environment: null,
       alwaysOnRules: [], alwaysOnOverflow: 0, memoryIndexStale: false,
     };
     const newerMd = renderSessionStartReport(baseRep, {
