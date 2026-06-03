@@ -12,9 +12,9 @@ import { buildFileIndex } from "./resolve.js";
  *
  * Examples:
  *   { "API-Tokens": "secrets/api-tokens" }
- *     [[API-Tokens]]       → [[secrets/api-tokens]]
- *     [[API-Tokens|토큰]]  → [[secrets/api-tokens|토큰]]
- *     [[API-Tokens#A|토큰]] → [[secrets/api-tokens#A|토큰]]
+ *     [[API-Tokens]]          → [[secrets/api-tokens]]
+ *     [[API-Tokens|alias]]    → [[secrets/api-tokens|alias]]
+ *     [[API-Tokens#A|alias]]  → [[secrets/api-tokens#A|alias]]
  *
  * Use the exact name string the operator wrote — no normalization is
  * applied. If the same broken target appears with different spellings

@@ -27,7 +27,7 @@ const entries = await scanDirectory("/path/to/decision-log", {
 
 const body = renderIndex({
   title: "Decision Log",
-  description: "개인 의사결정 기록 — 왜 그걸 골랐는지를 남긴다.",
+  description: "Personal record of decisions — capturing why each one was chosen.",
   entries,
   privacy: "personal",
 });
@@ -54,17 +54,17 @@ tags: ["index"]
 
 # Decision Log
 
-> 개인 의사결정 기록 — 왜 그걸 골랐는지를 남긴다.
+> Personal record of decisions — capturing why each one was chosen.
 
-## 항목 (33)
+## Items (33)
 
-| 파일 | 설명 | 갱신 |
+| File | Description | Updated |
 |---|---|---|
-| [[2026-04-13-adopt-postgres]] | Postgres 도입을 확정했다. | 2026-04-13 |
+| [[2026-04-13-adopt-postgres]] | Settled on adopting Postgres. | 2026-04-13 |
 | ...                              | ...                              | ...        |
 ```
 
-When `entries` is empty the table is replaced with `(비어 있음)` so the index still parses as valid frontmatter+markdown.
+When `entries` is empty the table is replaced with `(empty)` so the index still parses as valid frontmatter+markdown.
 
 ## Verification
 

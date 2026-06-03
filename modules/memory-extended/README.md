@@ -21,7 +21,7 @@ The companion module **`proactive-curator`** (shipped inside `@vortex-os/base`) 
 
 - It does **not** replace `@vortex-os/base`'s `memorySystem`. The markdown layer remains the source of truth; this package adds *derived* indexes that can be deleted and regenerated at any time.
 - It does **not** write to `_memory/` directly. The `consolidate` namespace proposes; the operator confirms; writes go through `base`'s `memorySystem`.
-- It does **not** require all five namespaces to be present. Use what you need; drop the rest.
+- It does **not** require all of its namespaces to be present. Use what you need; drop the rest.
 
 ## Installation
 

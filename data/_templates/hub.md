@@ -11,15 +11,15 @@ related: []
 <!--
 Hub skeleton — a topic landing page.
 
-VortEX 컨벤션 위치: data/hubs/_HUB-<topic>.md
-  · 모듈 owner 없음 — data-only category
-  · 본 vortex 운영에서 hubs/ 는 instance default category (custom 가능)
-  · `_HUB-` prefix는 directory listing에서 hub들을 한 곳에 모음
-  · 유일 frontmatter 요구: `type: hub` (future tooling이 식별)
+VortEX convention location: data/hubs/_HUB-<topic>.md
+  · No module owner — data-only category
+  · In this vortex setup, hubs/ is an instance default category (customizable)
+  · The `_HUB-` prefix groups hubs together in a directory listing
+  · The only frontmatter requirement: `type: hub` (so future tooling can identify it)
 
-언제 만드나:
-  · 한 주제에 대해 3종 이상의 콘텐츠 카테고리에서 문서가 누적되기 시작할 때
-  · 같은 주제로 worklog·decision·runbook이 흩어져서 탐색 비용이 커질 때
+When to create:
+  · When documents start to accumulate across 3+ content categories for one topic
+  · When worklog·decision·runbook entries on the same topic are scattered and become costly to navigate
 -->
 
 # Hub — Topic name

@@ -18,7 +18,7 @@ import {
  *   bare wiki links like `[[Foo]]`, which Obsidian resolves by filename
  *   anywhere in the vault.
  * - `byRelPath` — forward-slash relative path (no `.md`) → absolute path.
- *   Used for path-aware wiki links like `[[Projects/Home/Foo]]` or
+ *   Used for path-aware wiki links like `[[some-topic/Foo]]` or
  *   `[[../Foo]]`, where the operator wrote a path on purpose to
  *   disambiguate.
  *
@@ -48,7 +48,7 @@ export interface BuildIndexOptions {
    * lookup fails. Useful when the operator's wiki-link convention uses
    * different casing than the on-disk layout (a frequent situation when
    * content is migrated from one vault into another with renamed roots,
-   * e.g. `[[Projects/Home/foo]]` vs `data/projects/home/foo.md`).
+   * e.g. `[[Some-Topic/foo]]` vs `data/some-topic/foo.md`).
    *
    * Default: false. Bare-name lookup is unaffected — Obsidian historically
    * treats bare names case-sensitively, and we keep that.

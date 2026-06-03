@@ -24,8 +24,8 @@ Keep it brief; this is a lookup, not a report.
 **First-time setup (once per instance).** Recall uses a local search model that
 downloads **once (~470 MB)**. If it has not been set up here yet (no
 `data/_indexes/memory.sqlite`), ask before running — in plain words, no jargon —
-e.g. *"지난 대화를 나중에 검색할 수 있게 준비할까요? 처음 한 번만 약 470MB를
-내려받고, 그다음부터는 자동입니다."* — and run the command only if the user
+e.g. *"Want me to make your past conversations searchable later? It downloads a
+local search model once (~470 MB), and after that it's automatic."* — and run the command only if the user
 agrees. After that one setup, new conversations are indexed automatically at each
 session start, so later recalls — and the ambient "did we discuss this before?"
 lookups — just work, with no further prompt or download.

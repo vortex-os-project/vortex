@@ -17,14 +17,14 @@ import type { RenderIndexInput } from "./types.js";
  *
  *   > <description>
  *
- *   ## 항목 (<count>)
+ *   ## Items (<count>)
  *
- *   | 파일 | 설명 | 갱신 |
+ *   | File | Description | Updated |
  *   |---|---|---|
  *   | [[<name>]] | <description or title> | <updated> |
  *   ...
  *
- *   ## 관련  (only if `related` is non-empty)
+ *   ## Related  (only if `related` is non-empty)
  *
  *   - [[<related[0]>]]
  *   ...
@@ -55,17 +55,17 @@ export function renderIndex(input: RenderIndexInput): string {
     lines.push(`> ${input.description}`, "");
   }
 
-  lines.push(`## 항목 (${input.entries.length})`, "");
+  lines.push(`## Items (${input.entries.length})`, "");
 
   if (input.entries.length === 0) {
-    lines.push("(비어 있음)", "");
+    lines.push("(empty)", "");
   } else {
-    // Add a 범위(scope) column only when some entry sets `scope` — so a
+    // Add a scope column only when some entry sets `scope` — so a
     // `_memory` index surfaces which rules are always-on (load every session)
     // while other categories' indexes keep the original three columns.
     const hasScope = input.entries.some((e) => e.scope);
     if (hasScope) {
-      lines.push("| 파일 | 설명 | 범위 | 갱신 |", "|---|---|---|---|");
+      lines.push("| File | Description | Scope | Updated |", "|---|---|---|---|");
       for (const e of input.entries) {
         const desc = sanitizeCell(e.description ?? e.title);
         const scope = sanitizeCell(e.scope ?? "");
@@ -73,7 +73,7 @@ export function renderIndex(input: RenderIndexInput): string {
         lines.push(`| [[${e.name}]] | ${desc} | ${scope} | ${upd} |`);
       }
     } else {
-      lines.push("| 파일 | 설명 | 갱신 |", "|---|---|---|");
+      lines.push("| File | Description | Updated |", "|---|---|---|");
       for (const e of input.entries) {
         const desc = sanitizeCell(e.description ?? e.title);
         const upd = e.updated ?? "—";
@@ -84,7 +84,7 @@ export function renderIndex(input: RenderIndexInput): string {
   }
 
   if (input.related && input.related.length > 0) {
-    lines.push("## 관련", "");
+    lines.push("## Related", "");
     for (const r of input.related) {
       lines.push(`- [[${r}]]`);
     }

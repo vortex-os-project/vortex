@@ -12,12 +12,12 @@ related: []
 <!--
 Decision skeleton for @vortex-os/decision-log.
 
-VortEX 컨벤션 위치: data/decision-log/YYYY-MM-DD-<slug>.md
-  · 모듈 README의 `<rootDir>` = data/decision-log/ (VortEX instance default)
-  · 모듈 자체는 임의 rootDir로 동작; 본 컨벤션은 instance 측 정착
-  · flat layout — nested directories 안 씀
-  · slug: kebab-case, 짧고 명료. 예) "memory-store-list-filter-_index"
-  · `renderTemplate({date, slug, title, area?, tags?})`이 본 양식을 생성
+VortEX convention location: data/decision-log/YYYY-MM-DD-<slug>.md
+  · The module README's `<rootDir>` = data/decision-log/ (VortEX instance default)
+  · The module itself works with any rootDir; this convention is settled on the instance side
+  · flat layout — no nested directories
+  · slug: kebab-case, short and clear. e.g. "memory-store-list-filter-_index"
+  · `renderTemplate({date, slug, title, area?, tags?})` generates this template
 
 Frontmatter:
   · type: decision-log  (required — must match the module schema; the module's verify rejects other values)

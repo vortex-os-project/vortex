@@ -9,7 +9,7 @@ import type { EmbedFn } from "./types.js";
  * running centroid tracks "the current topic so far"; when a new turn's
  * cosine similarity to that centroid drops below `threshold` (and the chunk
  * already has at least `minUnits` turns), a boundary is cut. Min/max guards
- * keep chunks from being a single "응" or growing unbounded.
+ * keep chunks from being a single "yeah" or growing unbounded.
  *
  * Boundary detection uses the per-turn embeddings (running centroid). The
  * stored chunk vector, however, is a fresh embedding of the chunk's *joined

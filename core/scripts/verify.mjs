@@ -97,7 +97,7 @@ const fail = (...a) => {
   const accepts = [
     "note.md",
     "projects/vortex/design.md",
-    "Projects/Home/vortex-framework/proposer-design.md",
+    "Notes/Topics/vortex-framework/proposer-design.md",
     "topic/sub/deep/file.md",
     "with spaces/in path.md",
     "한글경로/문서.md",

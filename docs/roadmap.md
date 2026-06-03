@@ -19,7 +19,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ## Current Phase
 
-**Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` (sqlite · vector · recall · sessionArchive · consolidate · mcp) + session catch-up (auto-archive at session start, lazy vectorization at first recall) + agent-mediated `vortex` CLI and `.claude/commands`. **Next: Phase 12 (development-toolkit cluster).** Earlier milestones (10a `@vortex-os/base` aggregate, etc.) are tracked in the table below.
+**Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` (sqlite · vector · recall · sessionArchive · consolidate); the `mcp` namespace was added later (current `@0.5.2`, six namespaces total) + session catch-up (auto-archive at session start, lazy vectorization at first recall) + agent-mediated `vortex` CLI and `.claude/commands`. **Next: Phase 12 (development-toolkit cluster).** Earlier milestones (10a `@vortex-os/base` aggregate, etc.) are tracked in the table below.
 
 - [x] Bundled all 13 framework workspaces (`core`, `slash-commands`, `memory-system`, `data-lint`, `ai-coding-pitfalls`, `tool-rules`, `report-generator`, `worklog`, `decision-log`, `index-generator`, `runbooks`, `link-rewriter`, `session-rituals`) into a single npm-publishable package via `tsup` (ESM-only, single bundle, single `.d.ts`).
 - [x] Bundle metrics: 123.2 kB tarball / 479.2 kB unpacked / 6 files / public access / MIT.
@@ -100,7 +100,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 **Phase 7h — `link-rewriter` detector v3.** Completed 2026-05-25.
 
-- [x] **#1 path-aware mode** — `FileIndex` enriched with `byRelPath` map. `resolveLink` branches on `/` in name: bare-name (basename), root-relative (`[[Projects/Home/foo]]`), source-relative (`[[../foo]]` with `sourcePath` option). Trailing `.md` stripped. Root-climbing guard.
+- [x] **#1 path-aware mode** — `FileIndex` enriched with `byRelPath` map. `resolveLink` branches on `/` in name: bare-name (basename), root-relative (`[[some-topic/foo]]`), source-relative (`[[../foo]]` with `sourcePath` option). Trailing `.md` stripped. Root-climbing guard.
 - [x] **#2 case-insensitive fallback** — `BuildIndexOptions.caseInsensitive` adds `byRelPathLower`. Resolver tries exact path → lowercase. Bare-name lookup unchanged.
 - [x] **#3 nested index mode** — `findIndexableDirs` + `generate-nested.mjs`. `TARGETS` configurable; each indexed directory gets its own `_INDEX.md`. Root index can be reduced to an entry point pointing at the per-folder indexes.
 
@@ -126,7 +126,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 - [x] `IndexEntry`, `RenderIndexInput`, `ScanOptions` types.
 - [x] `scanDirectory` (frontmatter + H1 + description extraction, recursive option, skip `README.md` / `_INDEX.md`). Hidden and meta directories not descended into. Skip-prefix and skip-filename options.
-- [x] `renderIndex` — emits `type: index` frontmatter + H1 + blockquote + entry table + related section. Empty directories render `(비어 있음)` placeholder.
+- [x] `renderIndex` — emits `type: index` frontmatter + H1 + blockquote + entry table + related section. Empty directories render `(empty)` placeholder.
 - [x] `scripts/generate.mjs` (write-mode) + `verify.mjs` (in-memory).
 
 **Phase 7c — `modules/decision-log` + `verify-til` relaxation.** Completed 2026-05-25.
@@ -235,7 +235,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 | 10b (v2) | `@vortex-os/memory-extended` add-on publish (= Phase 11 production) | done | ✅ (`@0.5.0`) |
 | 10c (v2) | `@vortex-os/dev-toolkit` add-on publish (= Phase 12 production) | planned | — |
 | 10d (v2) | `@vortex-os/vision` add-on publish (= Phase 14 production) | planned | — |
-| 11 | `modules/memory-extended` — **all 5 namespaces shipped** (sqlite + vector + recall + sessionArchive + consolidate), `@vortex-os/memory-extended@0.5.0` published 2026-05-29~30. see `docs/memory-extended-design.md` | done | ✅ |
+| 11 | `modules/memory-extended` — **5 namespaces shipped** (sqlite + vector + recall + sessionArchive + consolidate; the `mcp` namespace was added later, bringing the current total to 6), `@vortex-os/memory-extended@0.5.0` published 2026-05-29~30. see `docs/memory-extended-design.md` | done | ✅ |
 | 12 | `programming-toolkit` + `qa-pipeline` + `cicd-integration` + `auto-merge` | per-cycle | planned |
 
 ## Planned Modules and Plugins
@@ -262,7 +262,7 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 ### Shipped (Phase 11 — `@vortex-os/memory-extended@0.5.0`, 2026-05-29~30)
 
-**Phase 11 — memory-extended cluster.** Detailed design + as-built notes in `docs/memory-extended-design.md`. Ships as a **single add-on package** `@vortex-os/memory-extended` (peer-depends on `@vortex-os/base`), exposing five cooperating **namespaces** rather than separate packages. All shipped:
+**Phase 11 — memory-extended cluster.** Detailed design + as-built notes in `docs/memory-extended-design.md`. Ships as a **single add-on package** `@vortex-os/memory-extended` (peer-depends on `@vortex-os/base`), exposing cooperating **namespaces** rather than separate packages. Shipped in Phase 11 (the `mcp` namespace was added later, bringing the current total to six):
 
 - `sqlite` namespace — structured store derived from markdown memories (hard filters, fast lookup, drift detection). **(11a)**
 - `vector` namespace — dense retrieval. **Default backend: in-process brute-force cosine** (revised from `sqlite-vec` — zero native deps at this corpus scale; swappable via `VectorBackend`). Local embedder: `multilingual-e5-small` (host-injected `EmbedFn`, swappable). **(11c)**

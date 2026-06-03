@@ -238,7 +238,7 @@ The *engine + callable surface* ship in 11c. Making the ambient trigger *reliabl
 
 **Search pipeline (default)**:
 
-1. **Parse intent** — pull *obvious* structured filters out of the query (rule-based regex: `type:`/`tag:`/`#tag`, ISO dates, Korean `N월`). LLM-based intent parsing is a later slot. Bare English month words (`may`/`march`) are intentionally *not* parsed — they collide with the modal/imperative and a wrong date filter is the over-narrowing risk below.
+1. **Parse intent** — pull *obvious* structured filters out of the query (rule-based regex: `type:`/`tag:`/`#tag`, ISO dates, Korean month tokens like `N월`). LLM-based intent parsing is a later slot. Bare English month words (`may`/`march`) are intentionally *not* parsed — they collide with the modal/imperative and a wrong date filter is the over-narrowing risk below.
 2. **Hard filter (loose)** via SQLite — *but* if the filter would leave fewer than `k` candidates, it is dropped and the semantic stage runs over the full corpus instead. This is the safeguard the operator flagged (2026-05-29): the "smart" comes from the semantic stage, so a guessed filter must never cost a relevant-but-unfiltered memory.
 3. **Semantic rerank** the candidate set with cosine similarity to the (filter-stripped) query embedding.
 4. **Return** structured hits with origin tag (`source`) and similarity score — as data, for the host to list or phrase.

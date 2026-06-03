@@ -117,19 +117,19 @@ export interface Proposal {
 export type ProposalAction =
   | {
       readonly kind: "create-folder";
-      readonly folderPath: string;       // e.g. "Projects/Home/vortex-framework"
+      readonly folderPath: string;       // e.g. "some-topic/vortex-framework"
       readonly filename: string;         // e.g. "proposer-active-placement.md"
       readonly body: string;             // full file content (including frontmatter)
     }
   | {
       readonly kind: "create-file";
-      readonly folderPath: string;       // e.g. "Projects/Home/vortex-framework"
+      readonly folderPath: string;       // e.g. "some-topic/vortex-framework"
       readonly filename: string;
       readonly body: string;
     }
   | {
       readonly kind: "append-section";
-      readonly filePath: string;         // e.g. "Projects/Home/vortex-framework/proposer-design.md"
+      readonly filePath: string;         // e.g. "some-topic/vortex-framework/proposer-design.md"
       readonly sectionHeader: string;    // becomes `## <sectionHeader>` (no leading "## ")
       readonly body: string;             // section content without the header line
     }
@@ -360,4 +360,4 @@ Independent of Phase 11 — `proactive-curator` and Phase 11b (sessionArchive + 
 
 - **2026-05-28 (afternoon)** — initial draft. Captures the operator's Proactive-Suggestion-First principle (decided same day, recorded in `architecture.md` and `development.md`) and the two trigger surfaces (in-session insight capture + hub auto-curation) into a single-module design. Module ships under `modules/proactive-curator/` inside the framework monorepo; bundled into `@vortex-os/base@0.2.0`. Independent of Phase 11 — can ship before, after, or alongside.
 - **2026-05-30** — two connected surfaces landed. (1) **Ambient recall** — `AmbientRecaller` gates the `memory-extended` recall engine (score threshold + session dedup + backpressure) so a relevant past memory can be woven into conversation; default surface is agent-guidance (zero per-turn latency), opt-in is a hook + warm-embedder daemon. See "Ambient recall (memory-extended connection)". (2) **Host LLMJudge adapters** — the "LLMJudge call shape per host" open question resolved by factoring shared framing/parsing into `InjectedLLMJudge` and shipping four thin first-party adapters (Claude Code / Codex / Gemini / Claude Desktop). Both verified in `modules/proactive-curator/scripts/verify.mjs`.
-- **2026-05-29 (early morning)** — insight-capture target restructured: the original single-bucket placeholder (`data/work/`, with alternatives `captures/`, `insights/`, `notes/`) was rejected by the operator. The reference model is the user's own topic-folder tree (Projects/Home/<topic>/, Projects/Work/<topic>/ in the existing obsidian-vault), where every folder is a topic and depth is content-driven. The proposer now decides among four placement actions (`create-folder` / `create-file` / `append-section` / `update-file`) by scanning the current topic tree, with a built-in preference for extending existing structure over adding new structure. `ProposalAction` union added to the Interfaces section. The open question on `data/work/` naming was retired and replaced with one on placement-decision robustness for new topics.
+- **2026-05-29 (early morning)** — insight-capture target restructured: the original single-bucket placeholder (`data/work/`, with alternatives `captures/`, `insights/`, `notes/`) was rejected by the operator. The reference model is the user's own topic-folder tree (e.g. `some-area/<topic>/` in an existing personal knowledge base), where every folder is a topic and depth is content-driven. The proposer now decides among four placement actions (`create-folder` / `create-file` / `append-section` / `update-file`) by scanning the current topic tree, with a built-in preference for extending existing structure over adding new structure. `ProposalAction` union added to the Interfaces section. The open question on `data/work/` naming was retired and replaced with one on placement-decision robustness for new topics.

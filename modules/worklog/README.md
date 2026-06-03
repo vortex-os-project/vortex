@@ -13,7 +13,7 @@ This module manages a directory of daily markdown logs organized by year and mon
         └── YYYY-MM-DD-keyword.md
 ```
 
-One entry per day is the default. Same-day additional topics go into a `## 🔄 추가 — <topic>` section appended to the existing file. Work that crosses midnight starts a new file the next day and opens with a `## 🔄 이어서` section referencing the previous entry.
+One entry per day is the default. Same-day additional topics go into a `## 🔄 Update — <topic>` section appended to the existing file. Work that crosses midnight starts a new file the next day and opens with a `## 🔄 Continued` section referencing the previous entry.
 
 ## Frontmatter
 
@@ -82,7 +82,7 @@ Each `WorklogEntry` exposes `date`, `keyword`, `path`, `frontmatter`, and `body`
 
 - It does not enforce a single keyword per date — multiple files with the same date but different keywords are allowed and surfaced.
 - It does not auto-create entries. Hosts (or slash commands) write entries; this module reads them.
-- It does not parse the `## 🔄 추가` / `## 🔄 이어서` sections semantically. Body is returned as-is.
+- It does not parse the `## 🔄 Update` / `## 🔄 Continued` sections semantically. Body is returned as-is.
 
 
 ## Install

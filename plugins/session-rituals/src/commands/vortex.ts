@@ -808,7 +808,7 @@ updated: ${date}
 tags: [worklog, onboarding]
 ---
 
-# ${date} — VortEX 시작
+# ${date} — Getting started with VortEX
 
 > First worklog, created by \`/vortex init\`. ${name} (${role}). Today's focus: ${task}
 

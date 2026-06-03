@@ -36,7 +36,7 @@ What the framework persists from sessions: transcripts, indexes, drift detection
 
 ## Layer separation
 
-Layer 1 and Layer 2 are intentionally distinct. The 5/25 design (G절, "Sync hook 모델 — Hook vs Ritual 본질 분리") committed to this split:
+Layer 1 and Layer 2 are intentionally distinct. The 5/25 design (section G, "Sync hook model — separating the essence of Hook vs Ritual") committed to this split:
 
 - **Ritual (L1)** prepares the agent's mind for the session: convention, loading chain, self-report.
 - **Hook (L2)** moves data into place before the agent starts working: sync, drift detection, archive.
@@ -96,7 +96,7 @@ The hook concept is not yet implemented; only design docs reference it. Renaming
 | **`session-edge hook`** | "edge" suggests boundary timing without colliding with `/session-start` | "edge" overloaded with edge computing / edge case in other contexts |
 | **`session-boundary hook`** | Most self-describing; no ambiguity | Three words; slightly long |
 | **`ingest hook`** | Names the function (ingest transcripts into sessionArchive), not the timing | Loses timing nuance — needs qualification for end-of-session variants |
-| **`sync hook`** | Matches the 5/25 G절 source term ("Sync hook 모델 — Hook vs Ritual 본질 분리") | Generic; "sync" overloaded with database/file sync |
+| **`sync hook`** | Matches the 5/25 section G source term ("Sync hook model — separating the essence of Hook vs Ritual") | Generic; "sync" overloaded with database/file sync |
 | Keep `SessionStart hook` | Zero churn | Cross-layer ambiguity remains |
 
 Impact scope if accepted:
@@ -128,4 +128,4 @@ To execute either rename, edit the files listed in the impact scope sections abo
 
 ## Revision history
 
-- 2026-05-28 — initial inventory. Eight concepts confirmed; layer model from 5/25 design (G절) reaffirmed; three naming overlap cases documented (two L1/L2 cross-layer, one same-prefix L1/L2). No structural change to existing docs or code recommended.
+- 2026-05-28 — initial inventory. Eight concepts confirmed; layer model from 5/25 design (section G) reaffirmed; three naming overlap cases documented (two L1/L2 cross-layer, one same-prefix L1/L2). No structural change to existing docs or code recommended.

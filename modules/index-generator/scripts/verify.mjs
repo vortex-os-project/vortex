@@ -93,7 +93,7 @@ for (const t of targets) {
     fail(`${t.dir}: rendered index missing H1 "${t.title}"`);
     continue;
   }
-  if (!body.includes(`## 항목 (${entries.length})`)) {
+  if (!body.includes(`## Items (${entries.length})`)) {
     fail(`${t.dir}: rendered index missing entry count header`);
     continue;
   }
@@ -103,8 +103,8 @@ for (const t of targets) {
       fail(`${t.dir}: rendered index missing first entry link [[${firstName}]]`);
       continue;
     }
-  } else if (!body.includes("(비어 있음)")) {
-    fail(`${t.dir}: empty directory should render "(비어 있음)" placeholder`);
+  } else if (!body.includes("(empty)")) {
+    fail(`${t.dir}: empty directory should render "(empty)" placeholder`);
     continue;
   }
   log(`  ${t.dir}: rendered ${body.length} chars — shape OK`);
@@ -114,7 +114,7 @@ if (scanned === 0) {
   log("no data directories found — nothing to scan (normal in a fresh template clone).");
 }
 
-// scope column: a 범위 column appears only when some entry sets `scope`
+// scope column: a Scope column appears only when some entry sets `scope`
 // (e.g. a memory marked `scope: always`); other indexes keep three columns.
 {
   const withScope = renderIndex({
@@ -124,8 +124,8 @@ if (scanned === 0) {
       { relPath: "b.md", name: "b", title: "B", description: "on-demand fact", updated: "2026-06-01" },
     ],
   });
-  if (!withScope.includes("| 파일 | 설명 | 범위 | 갱신 |")) {
-    fail("scope: 4-column header (범위) missing when an entry sets scope");
+  if (!withScope.includes("| File | Description | Scope | Updated |")) {
+    fail("scope: 4-column header (Scope) missing when an entry sets scope");
   } else if (!withScope.includes("| always |")) {
     fail("scope: always-on entry should show its scope cell value");
   } else {
@@ -136,9 +136,9 @@ if (scanned === 0) {
     title: "Worklog",
     entries: [{ relPath: "w.md", name: "w", title: "W", description: "d", updated: "2026-06-01" }],
   });
-  if (noScope.includes("범위")) {
-    fail("scope: no 범위 column expected when no entry sets scope");
-  } else if (!noScope.includes("| 파일 | 설명 | 갱신 |")) {
+  if (noScope.includes("Scope")) {
+    fail("scope: no Scope column expected when no entry sets scope");
+  } else if (!noScope.includes("| File | Description | Updated |")) {
     fail("scope: 3-column header expected when no entry sets scope");
   } else {
     log("no-scope index keeps three columns — OK");

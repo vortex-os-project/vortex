@@ -21,7 +21,7 @@ Eight lines, ordered to mirror the CLAUDE.md session-start ritual. Each line is 
                     Personal AI Work OS  ·  v0.1.0-rc
 
 + ▶ [OK] CLAUDE.md  loaded ................ ritual 7-step armed
-+ ▶ [OK] Time       ...................... 2026-05-28 02:04:22 (목)
++ ▶ [OK] Time       ...................... 2026-05-28 02:04:22 (Thu)
 + ▶ [OK] Env        ...................... 🏠 home (alex)
 + ▶ [OK] Git        ...................... pull · already up to date
 + ▶ [OK] Memory     ...................... sync 29/29 shared

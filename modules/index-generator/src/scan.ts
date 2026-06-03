@@ -140,7 +140,7 @@ function extractDescription(
     if (trimmed.startsWith("#")) continue; // heading
     if (trimmed.startsWith(">")) continue; // blockquote
     if (trimmed.startsWith("|")) continue; // table row / separator
-    if (/^<\/?[a-zA-Z!]/.test(trimmed)) continue; // HTML tag/block (NOT prose like "< 5분")
+    if (/^<\/?[a-zA-Z!]/.test(trimmed)) continue; // HTML tag/block (NOT prose like "< 5 min")
     if (/^[-*+]\s/.test(trimmed)) continue; // unordered list item
     if (/^\d+[.)]\s/.test(trimmed)) continue; // ordered list item
     if (/^[-*_]([ \t]*[-*_]){2,}[ \t]*$/.test(trimmed)) continue; // horizontal rule (incl. spaced)

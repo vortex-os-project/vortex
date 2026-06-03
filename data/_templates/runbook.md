@@ -11,23 +11,23 @@ related: []
 <!--
 Runbook skeleton for @vortex-os/runbooks.
 
-VortEX 컨벤션 위치: data/runbooks/<slug>.md
-  · 모듈 README의 `<rootDir>` = data/runbooks/ (VortEX instance default)
-  · 모듈 자체는 임의 rootDir로 동작; 본 컨벤션은 instance 측 정착
-  · flat layout — nested directories 안 씀
-  · slug: kebab-case-or-한글-단어로-된-슬러그
-  · 이름은 "무엇을 하는지" 기준 (사건 발생 시기·날짜 prefix 없음)
-  · 예) "network-outage-response.md", "service-restart-procedure.md"
+VortEX convention location: data/runbooks/<slug>.md
+  · The module README's `<rootDir>` = data/runbooks/ (VortEX instance default)
+  · The module itself works with any rootDir; this convention is settled on the instance side
+  · flat layout — no nested directories
+  · slug: kebab-case slug
+  · The name is based on "what it does" (no incident-time or date prefix)
+  · e.g. "network-outage-response.md", "service-restart-procedure.md"
 
 Frontmatter:
   · type: runbook  (required)
   · last_tested: ISO date of the most recent successful end-to-end dry-run
     · missing or stale `last_tested` triggers `getStaleByLastTested(N)` —
       treat absence as "never verified" (the most overdue case)
-  · incident-type: 자유 텍스트 (incident triage 검색용)
+  · incident-type: free text (used for incident-triage search)
 
-본 양식은 4 섹션 구조 — Symptom·Prerequisites·Procedure·Verification.
-"이 절차를 따라하면 누구든지 같은 결과에 도달" 검증 가능성이 핵심.
+This template has a 4-section structure — Symptom·Prerequisites·Procedure·Verification.
+Verifiability — "anyone following this procedure reaches the same result" — is the core.
 -->
 
 # Runbook — short descriptive title

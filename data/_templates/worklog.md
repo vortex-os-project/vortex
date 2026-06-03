@@ -11,17 +11,17 @@ related: []
 <!--
 Worklog skeleton for @vortex-os/worklog.
 
-VortEX 컨벤션 위치: data/worklog/YYYY/MM/YYYY-MM-DD-keyword.md
-  · 모듈 README의 `<rootDir>` = data/worklog/ (VortEX instance default)
-  · 모듈 자체는 임의 rootDir로 동작; 본 컨벤션은 instance 측 정착
-  · same-day 추가 주제는 본 파일에 `## 🔄 추가 — <topic>` 섹션으로 append
-  · 자정 넘긴 연속 작업은 다음 날 새 파일 + `## 🔄 이어서 — [[YYYY-MM-DD-prev]]` 섹션으로 연결
+VortEX convention location: data/worklog/YYYY/MM/YYYY-MM-DD-keyword.md
+  · The module README's `<rootDir>` = data/worklog/ (VortEX instance default)
+  · The module itself works with any rootDir; this convention is settled on the instance side
+  · Same-day additional topics are appended to this file as a `## 🔄 Update — <topic>` section
+  · Work continuing past midnight starts a new file the next day, linked with a `## 🔄 Continued — [[YYYY-MM-DD-prev]]` section
 
 Frontmatter:
-  · type: worklog  (required — WorklogStore.list/get 매칭 키)
+  · type: worklog  (required — the match key for WorklogStore.list/get)
   · privacy: public | internal | personal
-  · tags: 일/주/월 단위 검색용
-  · related: cross-day 위키링크 (이어서·추가·참조)
+  · tags: for day/week/month searches
+  · related: cross-day wiki links (continued·update·reference)
 -->
 
 # YYYY-MM-DD — Headline of the day
@@ -48,6 +48,6 @@ Numbered points, each with a short title and the **why** — not just what happe
 
 What changed by end of day. Files, services, configs. Link to follow-up worklogs or decision-log entries.
 
-## 🔄 변경 이력 (changelog)
+## 🔄 Changelog
 
 - YYYY-MM-DD v1.0 — initial entry.

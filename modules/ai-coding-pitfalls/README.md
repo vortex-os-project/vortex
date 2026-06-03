@@ -11,15 +11,15 @@ One pitfall per markdown file. Filename without `.md` is the id by default; the 
 ```markdown
 ---
 id: L-1
-title: PowerShell·Bash 도구 혼동
+title: Confusing PowerShell and Bash tooling
 category: shell
 severity: warning
-signal: 같은 명령을 둘 다로 시도해 결과가 어긋남
-cause: 두 셸의 문법·환경 변수 차이를 한 사이클 안에서 혼용
-mitigation: 작업 시작 시 한 셸을 고정하고, 도구 호출도 그것으로 일관
+signal: Trying the same command in both shells and getting mismatched results
+cause: Mixing the two shells' syntax and environment-variable differences within one cycle
+mitigation: Fix on one shell at the start of the work, and keep tool calls consistent with it
 ---
 
-추가 예시나 인용은 본문에 자유 형식으로 작성합니다.
+Add any extra examples or quotes in the body, free-form.
 ```
 
 ## Usage

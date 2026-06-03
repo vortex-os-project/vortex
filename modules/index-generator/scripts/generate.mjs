@@ -31,7 +31,7 @@ const targets = [
   {
     dir: "_memory",
     title: "Memory",
-    description: "세션 간 공유되는 영속 메모리 항목들. 본 _INDEX.md는 `reindex`가 생성하는 사람·Obsidian 친화 색인이며, 각 메모리 파일이 정본입니다.",
+    description: "Persistent memory entries shared across sessions — curated; loaded in two tiers.",
     privacy: "internal",
     recursive: false,
     skipPrefixes: [],
@@ -40,7 +40,7 @@ const targets = [
   {
     dir: "worklog",
     title: "Worklog",
-    description: "날짜별 작업 기록. `YYYY/MM/YYYY-MM-DD-keyword.md` 구조.",
+    description: "Daily work log. Structure: `YYYY/MM/YYYY-MM-DD-keyword.md`.",
     privacy: "internal",
     recursive: true,
     skipPrefixes: [],
@@ -49,7 +49,7 @@ const targets = [
   {
     dir: "decision-log",
     title: "Decision Log",
-    description: "개인 의사결정 기록 — 왜 그걸 골랐는지를 남깁니다.",
+    description: "Decision records — why a choice was made over the alternatives.",
     privacy: "personal",
     recursive: false,
     skipPrefixes: ["_TEMPLATE"],
@@ -58,7 +58,7 @@ const targets = [
   {
     dir: "runbooks",
     title: "Runbooks",
-    description: "장애 대응·정기 정비 절차. `last_tested`로 갱신 기한 추적.",
+    description: "Incident-response and routine-maintenance procedures; `last_tested` tracks freshness.",
     privacy: "internal",
     recursive: false,
     skipPrefixes: [],
@@ -67,7 +67,7 @@ const targets = [
   {
     dir: "hubs",
     title: "Hubs",
-    description: "주제별 진입점 — 관련 자료를 한 곳에서 묶는 인덱스 페이지 모음.",
+    description: "Topic landing pages — index pages that gather related material in one place.",
     privacy: "internal",
     recursive: false,
     skipPrefixes: [],
@@ -76,7 +76,7 @@ const targets = [
   {
     dir: "projects",
     title: "Projects",
-    description: "진행 중·완료 프로젝트 모음 (Work·Home). 본 _INDEX는 평탄 목록이며, 하위 프로젝트 폴더별 _INDEX가 더 유용할 수 있음 (다음 사이클 검토).",
+    description: "Active and completed projects.",
     privacy: "internal",
     recursive: true,
     skipPrefixes: [],
@@ -85,7 +85,7 @@ const targets = [
   {
     dir: "reference",
     title: "Reference",
-    description: "AI 규칙·기술 치트시트·장비·스킬 등 레퍼런스 자료 (AI-Rules·Games·Gear·Infra·Org·Skills·Tech).",
+    description: "Reference material — rules, cheat-sheets, and other look-ups.",
     privacy: "internal",
     recursive: true,
     skipPrefixes: [],
@@ -94,7 +94,7 @@ const targets = [
   {
     dir: "reports",
     title: "Reports",
-    description: "정기 건강검진 리포트 (Service-Health·Infra-Health). 시점 스냅샷 누적.",
+    description: "Shareable reports and write-ups.",
     privacy: "internal",
     recursive: true,
     skipPrefixes: [],
@@ -103,7 +103,7 @@ const targets = [
   {
     dir: "inbox",
     title: "Inbox",
-    description: "미분류 임시 메모·아이디어·백로그. 정식 분류 시 해당 카테고리로 이동.",
+    description: "Unfiled scratch notes, ideas, and backlog.",
     privacy: "internal",
     recursive: true,
     skipPrefixes: [],
@@ -112,7 +112,7 @@ const targets = [
   {
     dir: "_templates",
     title: "Templates",
-    description: "보고용·공유용 자료 템플릿 모음 (Sharing 등).",
+    description: "Reusable document templates.",
     privacy: "internal",
     recursive: true,
     skipPrefixes: [],

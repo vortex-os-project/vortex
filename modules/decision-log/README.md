@@ -46,8 +46,8 @@ await store.filter({ tag: "infra", fromDate: "2026-04-01" });
 
 const body = renderTemplate({
   date: "2026-05-25",
-  slug: "decision-log-모듈-도입",
-  title: "Decision Log 모듈 도입",
+  slug: "decision-log-module-adoption",
+  title: "Adopt the Decision Log module",
   area: "infra",
   tags: ["vortex", "phase-7c"],
 });

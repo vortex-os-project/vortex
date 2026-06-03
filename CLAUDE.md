@@ -23,4 +23,4 @@ Claude Code exposes a reasoning/effort level you cannot read as a value. When `A
 
 ## Status
 
-**Current phase: Phase 11 shipped** — `@vortex-os/memory-extended@0.5.0` + session catch-up (auto-archive at session start) + agent-mediated commands. Next: Phase 12 (dev-toolkit). See `AI-RULES.md` → "Current Phase".
+The framework ships as `@vortex-os/base` (currently **0.5.0**) plus its optional add-ons. For the current milestone and what's next, see `AI-RULES.md` → "Current Phase" and `docs/roadmap.md`.

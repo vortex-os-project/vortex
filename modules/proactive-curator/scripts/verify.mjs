@@ -75,14 +75,14 @@ class MockLLMJudge {
     turnIds: ["t1", "t2", "t3"],
     topic: "Proposer Design",
     actionKind: "append-section",
-    targetPath: "Projects/Home/vortex/proposer.md",
+    targetPath: "Notes/Topics/vortex/proposer.md",
   });
   const b = computeFingerprint({
     kind: "capture-insight",
     turnIds: ["t3", "t1", "t2"], // different order
     topic: "  proposer design  ", // different case + whitespace
     actionKind: "append-section",
-    targetPath: "Projects\\Home\\vortex\\proposer.md", // backslash
+    targetPath: "Notes\\Topics\\vortex\\proposer.md", // backslash
   });
   if (a !== b) {
     fail(`fingerprint stability — expected equal hashes for normalized-equivalent inputs, got a=${a} b=${b}`);
@@ -95,7 +95,7 @@ class MockLLMJudge {
     turnIds: ["t1", "t2", "t3"],
     topic: "Proposer Design",
     actionKind: "create-file", // different action
-    targetPath: "Projects/Home/vortex/proposer.md",
+    targetPath: "Notes/Topics/vortex/proposer.md",
   });
   if (c === a) {
     fail(`fingerprint action-sensitivity — same input with different actionKind produced same hash`);
@@ -195,9 +195,9 @@ class MockLLMJudge {
   const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-proposer-"));
   try {
     // Seed an existing topic tree so placement decisions have context.
-    await mkdir(join(tmp, "data", "Projects", "Home", "vortex-framework"), { recursive: true });
+    await mkdir(join(tmp, "data", "Notes", "Topics", "vortex-framework"), { recursive: true });
     await writeFile(
-      join(tmp, "data", "Projects", "Home", "vortex-framework", "proposer-design.md"),
+      join(tmp, "data", "Notes", "Topics", "vortex-framework", "proposer-design.md"),
       "---\ntopic: proactive-curator\ntags: [design]\n---\n\n# Proposer design\n\nInitial notes.\n",
       "utf8",
     );
@@ -259,7 +259,7 @@ class MockLLMJudge {
       llm.enqueue({
         actionKind: "append-section",
         rationale: "Existing proposer-design.md is the right home for this addition.",
-        filePath: "Projects/Home/vortex-framework/proposer-design.md",
+        filePath: "Notes/Topics/vortex-framework/proposer-design.md",
         sectionHeader: "Active-placement union",
       });
       const result = await proposer.evaluate(
@@ -293,7 +293,7 @@ class MockLLMJudge {
       llm.enqueue({
         actionKind: "create-folder",
         rationale: "No existing folder for priming hygiene — new topic.",
-        folderPath: "Projects/Home/priming-hygiene",
+        folderPath: "Notes/Topics/priming-hygiene",
         filename: "grep-ritual.md",
       });
       const result = await proposer.evaluate(
@@ -341,7 +341,7 @@ class MockLLMJudge {
       llm.enqueue({
         actionKind: "append-section",
         rationale: "Same target.",
-        filePath: "Projects/Home/vortex-framework/proposer-design.md",
+        filePath: "Notes/Topics/vortex-framework/proposer-design.md",
         sectionHeader: "Active-placement union",
       });
       // Compute the fingerprint the proposer will compute and pre-declined it.
@@ -350,7 +350,7 @@ class MockLLMJudge {
         turnIds: sharedTurns.map((t) => t.turnId),
         topic: "proactive-curator",
         actionKind: "append-section",
-        targetPath: "Projects/Home/vortex-framework/proposer-design.md",
+        targetPath: "Notes/Topics/vortex-framework/proposer-design.md",
       });
       const result = await proposer.evaluate(
         { recentTurns: sharedTurns, accumulatedTokens: 3000 },
@@ -761,9 +761,9 @@ class MockLLMJudge {
 {
   const tmp = await mkdtemp(join(tmpdir(), "proactive-curator-e2e-"));
   try {
-    await mkdir(join(tmp, "data", "Projects", "Home", "vortex"), { recursive: true });
+    await mkdir(join(tmp, "data", "Notes", "Topics", "vortex"), { recursive: true });
     await writeFile(
-      join(tmp, "data", "Projects", "Home", "vortex", "design.md"),
+      join(tmp, "data", "Notes", "Topics", "vortex", "design.md"),
       "---\ntopic: vortex-design\n---\n\n# Design\n",
       "utf8",
     );
@@ -785,8 +785,8 @@ class MockLLMJudge {
       if (prompt.includes("placement action")) {
         return JSON.stringify({
           actionKind: "append-section",
-          rationale: "Existing Projects/Home/vortex/design.md is the right home.",
-          filePath: "Projects/Home/vortex/design.md",
+          rationale: "Existing Notes/Topics/vortex/design.md is the right home.",
+          filePath: "Notes/Topics/vortex/design.md",
           sectionHeader: "End-to-end verification note",
         });
       }

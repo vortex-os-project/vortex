@@ -8,5 +8,5 @@ Cursor-specific config lives in .cursor/. Shared agent config lives in .agent/.
 Per-agent entry files (AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules) hold only that agent's
 own supplements; the shared rules live in AI-RULES.md, never duplicated per agent.
 
-Current phase: Phase 11 shipped (memory-extended + session catch-up + agent-mediated commands);
-Phase 12 (dev-toolkit) next. See AI-RULES.md for the full roadmap and design principles.
+The framework ships as @vortex-os/base (currently 0.5.0) plus its optional add-ons. See
+AI-RULES.md and docs/roadmap.md for the current milestone, full roadmap, and design principles.

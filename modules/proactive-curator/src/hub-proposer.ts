@@ -487,8 +487,9 @@ async function applyHubCreate(
   // Reject path separators, traversal, control chars, and the Windows-reserved
   // filename characters — notably ":" which would create an NTFS alternate data
   // stream (`_HUB-C:evil.md` → file `_HUB-C` stream `evil.md`) rather than a
-  // visible hub file. A denylist (not an ASCII allowlist) so non-Latin topics
-  // like "_HUB-불법촬영물검수.md" still pass.
+  // visible hub file. A denylist (not an ASCII allowlist) so non-Latin topic
+  // names (e.g. a hub titled in a non-ASCII script, such as "_HUB-quarterly-review.md"
+  // in another writing system) still pass — only the listed characters are rejected.
   // eslint-disable-next-line no-control-regex
   const unsafe = /[\u0000-\u001f<>:"/\\|?*]/;
   if (fn.trim().length === 0 || fn === "." || fn === ".." || unsafe.test(fn)) {

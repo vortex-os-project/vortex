@@ -47,9 +47,9 @@ const context = makeContext(process.cwd());
 
 await runSlash("/session-start", { registry, context });
 await runSlash("/reindex", { registry, context });
-await runSlash("/decision adopt-postgres Postgres 도입 확정", { registry, context });
-await runSlash("/log Phase 8 진입", { registry, context });
-await runSlash('/vortex init --name "Alex" --role "engineer" --task "초기 셋업"', { registry, context });
+await runSlash("/decision adopt-postgres Adopt Postgres", { registry, context });
+await runSlash("/log Phase 8 kickoff", { registry, context });
+await runSlash('/vortex init --name "Alex" --role "engineer" --task "initial setup"', { registry, context });
 ```
 
 To register only a subset, import the individual command exports and add them to your own registry.

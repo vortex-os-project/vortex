@@ -66,6 +66,6 @@ export interface RenderIndexInput {
   privacy?: "public" | "internal" | "personal" | string;
   /** Extra frontmatter tags besides the default `[index]`. */
   extraTags?: readonly string[];
-  /** Optional "관련" links rendered after the entry list. */
+  /** Optional "Related" links rendered after the entry list. */
   related?: readonly string[];
 }

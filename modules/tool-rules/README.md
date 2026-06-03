@@ -11,14 +11,14 @@ One rule per markdown file. Filename without `.md` is the id by default; the `id
 ```markdown
 ---
 id: A-8
-title: vault 외부 쓰기 작업 안전 절차
+title: Safe procedure for writes outside the working directory
 scope: file-write
 severity: absolute
-condition: 편집 대상이 활성 vault 외부 디렉토리일 때
-action: 사용자에게 경로 확인 + 양쪽 에디터·sync 도구 종료 안내 후 진행
+condition: When the edit target is a directory outside the active working directory
+action: Confirm the path with the user, advise closing any editor or sync tools on both sides, then proceed
 ---
 
-추가 배경이나 예시는 본문에 자유 형식으로 작성합니다.
+Add any extra background or examples in the body, free-form.
 ```
 
 ## Usage

@@ -46,7 +46,7 @@ A module is split-ready when its `README.md` makes sense to a reader who has nev
 
 ## Framework ↔ Instance update flow
 
-The framework repo (`dydan77/vortex`) is a GitHub Template. Instances (`dydan77/vortex-instance` and any future siblings) are created from this template and have **no shared git history** with it. Updates do not flow automatically in either direction.
+The framework repo (`vortex-os-project/vortex`) is a GitHub Template. Instances (an instance repo created from this template, and any future siblings) are created from this template and have **no shared git history** with it. Updates do not flow automatically in either direction.
 
 ### Forward flow — framework to instance (well-supported)
 
