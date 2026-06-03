@@ -410,6 +410,50 @@ try {
         log(`loadVortexConfig invalid-JSON → defaults OK`);
       }
 
+      // vectorizeAutoDownload — default on; explicit false off; malformed → fail-closed off; explicit true on.
+      {
+        await writeFile(cfgPath, "{ not json", "utf8");
+        const defOn = loadVortexConfig(cfgCtx); // invalid file → defaults
+        await writeFile(cfgPath, JSON.stringify({ autoRecord: { vectorizeAutoDownload: false } }), "utf8");
+        const off = loadVortexConfig(cfgCtx);
+        await writeFile(cfgPath, JSON.stringify({ autoRecord: { vectorizeAutoDownload: "off" } }), "utf8");
+        const bad = loadVortexConfig(cfgCtx);
+        await writeFile(cfgPath, JSON.stringify({ autoRecord: { vectorizeAutoDownload: true } }), "utf8");
+        const on = loadVortexConfig(cfgCtx);
+        if (defOn.autoRecord.vectorizeAutoDownload !== true) {
+          fail(`vectorizeAutoDownload default — expected true, got ${defOn.autoRecord.vectorizeAutoDownload}`);
+        } else if (off.autoRecord.vectorizeAutoDownload !== false) {
+          fail(`vectorizeAutoDownload explicit false — expected false, got ${off.autoRecord.vectorizeAutoDownload}`);
+        } else if (bad.autoRecord.vectorizeAutoDownload !== false) {
+          fail(`vectorizeAutoDownload malformed "off" — expected fail-closed false, got ${bad.autoRecord.vectorizeAutoDownload}`);
+        } else if (on.autoRecord.vectorizeAutoDownload !== true) {
+          fail(`vectorizeAutoDownload explicit true — expected true, got ${on.autoRecord.vectorizeAutoDownload}`);
+        } else {
+          log(`vectorizeAutoDownload OK (default on; explicit false off; malformed → fail-closed off; explicit true on)`);
+        }
+      }
+
+      // decideVectorizeAction — the pure session-start gate decision.
+      {
+        const { decideVectorizeAction } = await import("../dist/cli-dispatch.js");
+        const base = { vectorizeOn: true, dbExists: false, autoDownloadOn: true, addonPresent: true, setupInProgress: false };
+        const cases = [
+          [{ ...base, vectorizeOn: false }, "none", "vectorize off"],
+          [{ ...base, dbExists: true }, "inline", "db exists → incremental inline"],
+          [{ ...base }, "spawn-setup", "db missing + add-on + auto-download → spawn"],
+          [{ ...base, autoDownloadOn: false }, "none", "auto-download off → no spawn"],
+          [{ ...base, addonPresent: false }, "none", "no add-on → nothing"],
+          [{ ...base, setupInProgress: true }, "none", "setup already running → no duplicate spawn"],
+          [{ ...base, dbExists: true, autoDownloadOn: false, addonPresent: false }, "inline", "db exists wins over flags"],
+        ];
+        let ok = true;
+        for (const [flags, want, why] of cases) {
+          const got = decideVectorizeAction(flags);
+          if (got !== want) { fail(`decideVectorizeAction (${why}) — expected ${want}, got ${got}`); ok = false; }
+        }
+        if (ok) log(`decideVectorizeAction OK (${cases.length} cases: off / inline / spawn-setup gating)`);
+      }
+
       // resolveEnvironment — each signal kind + first-match + null.
       const cfg = {
         autoRecord: d.autoRecord,

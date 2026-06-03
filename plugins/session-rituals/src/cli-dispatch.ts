@@ -18,8 +18,19 @@
 //
 // Result JSON / reports go to stdout; diagnostics and errors go to stderr.
 
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  existsSync,
+  readFileSync,
+  mkdirSync,
+  openSync,
+  writeSync,
+  closeSync,
+  linkSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import {
@@ -27,6 +38,7 @@ import {
   loadVortexConfig,
   resolveEnvironment,
   type ModuleContext,
+  type VortexConfig,
 } from "@vortex-os/core";
 import {
   runSlash,
@@ -185,6 +197,15 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return 0;
     }
 
+    // `vortex vectorize` — build/refresh the semantic-recall index, downloading
+    // the embedding model on first run. Doubles as the background worker that
+    // session start spawns to set recall up the first time the add-on is present
+    // (see `runSessionStart`). No registry/embedder probe needed.
+    if (argv[0] === "vectorize") {
+      await runVectorizeSetup(repoRoot, out, err);
+      return 0;
+    }
+
     // Curate value-loop subcommands — deterministic, no LLM, no registry.
     // The agent makes the judgment; these do the safe filesystem work. Result
     // JSON to stdout. curate-candidates lists existing docs to choose among;
@@ -263,6 +284,262 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
   }
 }
 
+// ---------------------------------------------------------------------------
+// Auto-vectorize (recall setup) — first-time, non-blocking, opt-out-able.
+// ---------------------------------------------------------------------------
+
+/** What session start should do about vectorization. See {@link decideVectorizeAction}. */
+export type VectorizeAction = "inline" | "spawn-setup" | "none";
+
+/**
+ * Decide what session start does about vectorization. Pure (no fs / network /
+ * child process) so the gate logic is unit-testable in isolation:
+ *  - `vectorize` off                  → `"none"`.
+ *  - the recall index already exists  → `"inline"` (incremental, cache-only,
+ *    fast; folds new sessions/memories in without a download).
+ *  - index missing, but the add-on is present, auto-download is allowed, and no
+ *    setup is already running → `"spawn-setup"` (detached first-time build +
+ *    model download — installing the add-on is the opt-in).
+ *  - anything else (no add-on, auto-download off, setup in progress) → `"none"`.
+ */
+export function decideVectorizeAction(flags: {
+  readonly vectorizeOn: boolean;
+  readonly dbExists: boolean;
+  readonly autoDownloadOn: boolean;
+  readonly addonPresent: boolean;
+  readonly setupInProgress: boolean;
+}): VectorizeAction {
+  if (!flags.vectorizeOn) return "none";
+  if (flags.dbExists) return "inline";
+  if (flags.autoDownloadOn && flags.addonPresent && !flags.setupInProgress) {
+    return "spawn-setup";
+  }
+  return "none";
+}
+
+/** Off-values for the `VORTEX_VECTORIZE_AUTO_DOWNLOAD` env override. */
+const VECTORIZE_AUTODOWNLOAD_OFF = new Set(["0", "false", "off", "no"]);
+
+/**
+ * Whether the first-time model auto-download is enabled, combining the config
+ * flag with an env override. The env var lets CI / metered shells force it off
+ * without editing `vortex.json` (`VORTEX_VECTORIZE_AUTO_DOWNLOAD=0`).
+ */
+function vectorizeAutoDownloadEnabled(config: VortexConfig): boolean {
+  if (!config.autoRecord.vectorizeAutoDownload) return false;
+  const env = process.env.VORTEX_VECTORIZE_AUTO_DOWNLOAD;
+  if (env !== undefined && VECTORIZE_AUTODOWNLOAD_OFF.has(env.trim().toLowerCase())) {
+    return false;
+  }
+  return true;
+}
+
+/** Resolve-only presence check for the optional add-on; never imports it (no heavy deps pulled). */
+function memoryExtendedPresent(): boolean {
+  try {
+    createRequire(import.meta.url).resolve("@vortex-os/memory-extended");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A setup whose lock is older than this is treated as a crashed worker and the
+ * lock reclaimed. Generous on purpose: a first-time build over a large backlog
+ * can legitimately take a while, and reclaiming too eagerly would let two builds
+ * run at once.
+ */
+const VECTORIZE_LOCK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+function vectorizeLockPath(ctx: ModuleContext): string {
+  return join(ctx.dataDir, "_indexes", ".vectorize.lock");
+}
+
+/**
+ * Cheap "is a setup already running?" check for the session-start gate — only an
+ * optimization to avoid spawning duplicate workers. NOT the correctness guard:
+ * the worker itself acquires an atomic lock (see {@link runVectorizeSetup}).
+ */
+function vectorizeSetupInProgress(ctx: ModuleContext): boolean {
+  const lock = vectorizeLockPath(ctx);
+  try {
+    if (!existsSync(lock)) return false;
+    return Date.now() - statSync(lock).mtimeMs < VECTORIZE_LOCK_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Launch the first-time recall setup in the background and return immediately.
+ * Re-runs the SAME node + bin entry with the `vectorize` subcommand (never
+ * `npx`, which could drift PATH / package resolution). Detached + `unref()` so
+ * it outlives this short-lived session-start process; `stdio: "ignore"` so it
+ * holds no pipes open; `windowsHide` so no console window flashes on Windows.
+ */
+function spawnVectorizeSetup(repoRoot: string): void {
+  const child = spawn(process.execPath, [process.argv[1] ?? "", "vectorize"], {
+    cwd: repoRoot,
+    env: { ...process.env, VORTEX_REPO_ROOT: repoRoot },
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  // Swallow a spawn failure (e.g. ENOENT) so it never throws an unhandled
+  // 'error' event; the next session simply retries, or a manual `vortex
+  // vectorize` works.
+  child.on("error", () => {});
+  child.unref();
+}
+
+/**
+ * `vortex vectorize` — build the recall index, downloading the embedding model
+ * if it is not cached. Safe to run concurrently with session starts:
+ *   1. re-check the final index is absent (else exit — already set up);
+ *   2. acquire an ATOMIC lock (`open … "wx"`; reclaim only a stale one) so two
+ *      near-simultaneous runs can never both build;
+ *   3. build into a temp db, then PUBLISH with an atomic, no-clobber hard link
+ *      (`linkSync`) — so the inline path never observes a half-built index and a
+ *      db a concurrent `/recall` published is never overwritten;
+ *   4. on any failure, delete the temp db and leave the final index absent so
+ *      the next session retries cleanly.
+ */
+async function runVectorizeSetup(
+  repoRoot: string,
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<void> {
+  const ctx = makeContext(repoRoot);
+  const indexDir = join(ctx.dataDir, "_indexes");
+  const finalDb = join(indexDir, "memory.sqlite");
+
+  if (existsSync(finalDb)) {
+    out("recall index already present — nothing to do\n");
+    return;
+  }
+  mkdirSync(indexDir, { recursive: true });
+
+  // Acquire an ATOMIC lock. The lock FILE's existence is the cross-process gate
+  // (`open … "wx"` fails if it already exists); a unique token written into it
+  // proves OWNERSHIP, so a worker whose stale lock was reclaimed never deletes a
+  // newer worker's lock.
+  const lockPath = vectorizeLockPath(ctx);
+  const token = `${process.pid}-${process.hrtime.bigint()}`;
+  let lockFd: number;
+  try {
+    lockFd = openSync(lockPath, "wx");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    let stale = true;
+    try {
+      stale = Date.now() - statSync(lockPath).mtimeMs >= VECTORIZE_LOCK_TTL_MS;
+    } catch {
+      stale = true; // unreadable lock → treat as stale
+    }
+    if (!stale) {
+      out("another recall setup is already in progress — skipping\n");
+      return;
+    }
+    rmSync(lockPath, { force: true });
+    try {
+      lockFd = openSync(lockPath, "wx");
+    } catch {
+      out("another recall setup just started — skipping\n"); // lost the reclaim race
+      return;
+    }
+  }
+
+  const tmpDb = join(indexDir, `memory.sqlite.building-${process.pid}`);
+  const tmpSidecars = [tmpDb + "-wal", tmpDb + "-shm", tmpDb + "-journal"];
+  const cleanTmp = (): void => {
+    rmSync(tmpDb, { force: true });
+    for (const s of tmpSidecars) rmSync(s, { force: true });
+  };
+  // Release OUR lock on every exit. We own it (we created the file). Delete it
+  // when it still carries our token. An EMPTY lock is ours to clean ONLY if our
+  // OWN token write failed (`!tokenWritten`): if we DID write our token, an empty
+  // file means a newer worker just reclaimed a stale lock and hasn't written its
+  // token yet — never ours to delete. A DIFFERENT token is likewise not ours.
+  let tokenWritten = false;
+  const releaseLock = (): void => {
+    try {
+      const cur = existsSync(lockPath) ? readFileSync(lockPath, "utf8").trim() : "";
+      if (cur === token || (cur === "" && !tokenWritten)) rmSync(lockPath, { force: true });
+    } catch {
+      /* best effort — a stuck lock is reclaimed after the TTL */
+    }
+  };
+
+  // From here we hold the lock; the try/finally guarantees it is always released.
+  try {
+    try {
+      writeSync(lockFd, token + "\n");
+      tokenWritten = true;
+    } finally {
+      closeSync(lockFd); // close so the lock file can be deleted later (Windows)
+    }
+
+    // Re-check under the lock: a concurrent `/recall` may have just built it.
+    if (existsSync(finalDb)) {
+      out("recall index already present — nothing to do\n");
+      return;
+    }
+    cleanTmp(); // clear leftovers from a previous crashed attempt
+    const { vectorizeIndex } = await import("./vectorize.js");
+    const result = await vectorizeIndex(ctx, { dbPath: tmpDb, allowDownload: true });
+
+    // Consolidate: checkpoint the WAL into the main file and switch the temp db
+    // to a rollback journal, so there are NO -wal/-shm sidecars to carry across
+    // the publish (memory-extended forces WAL; this undoes it for a clean,
+    // single-file publish). better-sqlite3 is present whenever the add-on is; a
+    // runtime-resolved specifier keeps it off the build's type graph.
+    const sqliteSpecifier = "better-sqlite3";
+    const mod = (await import(sqliteSpecifier)) as {
+      default: new (p: string) => { pragma(s: string): unknown; close(): void };
+    };
+    const db = new mod.default(tmpDb);
+    try {
+      db.pragma("wal_checkpoint(TRUNCATE)");
+      db.pragma("journal_mode = DELETE");
+    } finally {
+      db.close();
+    }
+    if (existsSync(tmpDb + "-wal")) {
+      throw new Error("temp index retained a WAL sidecar after consolidation; refusing to publish");
+    }
+
+    // Atomic, no-clobber publish: `linkSync` fails with EEXIST if finalDb already
+    // exists (e.g. a concurrent `/recall` just built it), so we NEVER overwrite a
+    // db someone else published — there is no check-then-write window. On success
+    // finalDb is a hard link to the finished temp data; drop the temp name. We
+    // deliberately do NOT touch finalDb's sidecars: when finalDb is absent any
+    // are harmless orphans, and deleting them after publish could race a
+    // `/recall` that just opened finalDb. The published db is in rollback-journal
+    // mode, so it needs no sidecars of its own.
+    try {
+      linkSync(tmpDb, finalDb);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+        cleanTmp();
+        out("recall index already present — nothing to do\n");
+        return;
+      }
+      throw e;
+    }
+    rmSync(tmpDb, { force: true }); // remove the temp name; finalDb (the link) stays
+    out(
+      `recall index built — semantic search ready ` +
+        `(memories: ${result.memories}, conversation chunks: ${result.sessionChunks})\n`,
+    );
+  } catch (e) {
+    cleanTmp(); // leave finalDb absent → next session retries
+    err(`[vortex] recall setup failed (will retry next session): ${(e as Error)?.message ?? e}\n`);
+  } finally {
+    releaseLock();
+  }
+}
+
 /**
  * `vortex session-start` — the read-only start-of-session boot report. Mirrors
  * the `SessionStart` hook (`scripts/session-start-hook.mjs`): honor
@@ -324,18 +601,42 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
-  // Auto-vectorize the newly-caught-up text so semantic recall (and the ambient
-  // "did we discuss this?" path) stays current. Gated on the recall index
-  // already existing — until the user sets recall up once via `/recall` (which
-  // downloads the embedding model), this is a silent no-op, so session start
-  // never triggers a download on its own. Incremental + best-effort.
+  // Auto-vectorize so semantic recall (and the ambient "did we discuss this?"
+  // path) stays current:
+  //  - index already built → fold the new sessions/memories in INLINE (cache
+  //    only, fast, no download).
+  //  - index not built yet but the add-on is installed and auto-download is on →
+  //    installing the add-on is the opt-in, so kick off a DETACHED background
+  //    worker that downloads the model (~470 MB, once) and builds the index. It
+  //    never blocks session start; recall is ready from the next session.
+  //  - otherwise (no add-on, or auto-download off) → nothing; a manual
+  //    `vortex vectorize` / `/recall` still sets it up.
   let vectorized: { memories: number; sessionChunks: number } | null = null;
-  if (config.autoRecord.vectorize && existsSync(join(ctx.dataDir, "_indexes", "memory.sqlite"))) {
-    try {
-      const { vectorizeIndex } = await import("./vectorize.js");
-      vectorized = await vectorizeIndex(ctx);
-    } catch {
-      // model/add-on/index unavailable — skip; an explicit /recall will rebuild
+  let vectorizeSetupStarted = false;
+  if (config.autoRecord.vectorize) {
+    const dbExists = existsSync(join(ctx.dataDir, "_indexes", "memory.sqlite"));
+    const action = decideVectorizeAction({
+      vectorizeOn: true,
+      dbExists,
+      autoDownloadOn: vectorizeAutoDownloadEnabled(config),
+      // Only pay the resolve check when we might spawn (db missing).
+      addonPresent: dbExists ? true : memoryExtendedPresent(),
+      setupInProgress: vectorizeSetupInProgress(ctx),
+    });
+    if (action === "inline") {
+      try {
+        const { vectorizeIndex } = await import("./vectorize.js");
+        vectorized = await vectorizeIndex(ctx);
+      } catch {
+        // model/add-on/index unavailable — skip; an explicit /recall will rebuild
+      }
+    } else if (action === "spawn-setup") {
+      try {
+        spawnVectorizeSetup(repoRoot);
+        vectorizeSetupStarted = true;
+      } catch {
+        // spawn failed — best effort; a manual `vortex vectorize` still works
+      }
     }
   }
 
@@ -379,6 +680,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       missingWorklogDays,
       catchUp: catchUp ?? undefined,
       vectorized: vectorized ?? undefined,
+      vectorizeSetup: vectorizeSetupStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,
       updateCheck: updateCheck ?? undefined,
     }),

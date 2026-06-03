@@ -12,15 +12,19 @@ import type { vector } from "@vortex-os/memory-extended";
  * this?" path stay current without a manual rebuild.
  *
  * The heavy one-time cost (downloading the embedding model + embedding the
- * whole backlog) happens the first time the user sets recall up via an explicit
- * `/recall`. From then on the model is cached and this runs **incrementally** —
- * memory rows whose hash changed, plus sessions not yet vectorized
- * (`onlyMissing`) — so the per-session-start cost is small.
+ * whole backlog) happens the first time recall is set up — via an explicit
+ * `/recall`, or via the `vortex vectorize` setup worker that session start
+ * spawns in the background when the add-on is installed and
+ * `autoRecord.vectorizeAutoDownload` is on. From then on the model is cached
+ * and this runs **incrementally** — memory rows whose hash changed, plus
+ * sessions not yet vectorized (`onlyMissing`) — so the per-session-start cost
+ * is small.
  *
- * The caller gates this on the recall index already existing
- * (`_indexes/memory.sqlite`), so it never triggers a model download on its own,
- * and treats a throw as "skip" (best-effort): a missing model, a rebuild
- * hiccup, or the add-on being absent must never fail session start.
+ * `allowDownload` defaults false, so the automatic inline session-start call is
+ * cache-only and never triggers a model download on its own; only the explicit
+ * setup paths pass `allowDownload: true`. A throw is treated as "skip"
+ * (best-effort): a missing model, a rebuild hiccup, or the add-on being absent
+ * must never fail session start.
  */
 export interface VectorizeResult {
   /** Memory rows (re)embedded this run. */
@@ -38,6 +42,14 @@ export interface VectorizeOptions {
   readonly embed?: vector.EmbedFn;
   /** Override the index DB path. Default `<dataDir>/_indexes/memory.sqlite`. */
   readonly dbPath?: string;
+  /**
+   * Allow the embedder to DOWNLOAD the model when it is not cached. Default
+   * `false`: the automatic session-start path stays cache-only (a cache miss
+   * throws fast — no ~470 MB download). The explicit `vortex vectorize` setup
+   * worker passes `true` to bring the model into the cache the first time.
+   * Ignored when `embed` is supplied (tests inject their own embedder).
+   */
+  readonly allowDownload?: boolean;
 }
 
 export async function vectorizeIndex(
@@ -57,7 +69,7 @@ export async function vectorizeIndex(
   // can never trigger an unprompted download, even if the index db exists for
   // some other reason. The model is downloaded only by the explicit, consented
   // `/recall` setup, which uses the default network-enabled embedder.
-  const embed = opts?.embed ?? vector.createLocalEmbedder({ localFilesOnly: true });
+  const embed = opts?.embed ?? vector.createLocalEmbedder({ localFilesOnly: !opts?.allowDownload });
 
   const sqlStore = new sqlite.MemorySqliteStore(dbPath);
   const vecStore = new vector.MemoryVectorStore({ db: dbPath });

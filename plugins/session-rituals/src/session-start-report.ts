@@ -226,6 +226,11 @@ export function renderSessionStartReport(
       readonly sessionChunks: number;
     };
     /**
+     * A first-time recall setup (model download + index build) was just started
+     * in the background (the add-on is installed but the index didn't exist yet).
+     */
+    readonly vectorizeSetup?: boolean;
+    /**
      * Update lifecycle "signal 1" (local, no network): framework templates that
      * the installed package has but this instance hasn't applied yet. `pending`
      * = files that would be cleanly refreshed; `conflicts` = files the user
@@ -310,6 +315,12 @@ export function renderSessionStartReport(
   const vec = extras?.vectorized;
   if (vec && vec.sessionChunks > 0) {
     lines.push(`- indexed for search: ${vec.sessionChunks} new conversation chunk${vec.sessionChunks === 1 ? "" : "s"}`);
+  }
+
+  if (extras?.vectorizeSetup) {
+    lines.push(
+      "- setting up conversation search in the background (one-time model download, ~470 MB) — recall will be ready shortly",
+    );
   }
 
   const tu = extras?.templateUpdate;

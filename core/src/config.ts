@@ -38,6 +38,18 @@ export interface AutoRecordConfig {
    * `/recall` / rebuild.
    */
   readonly vectorize: boolean;
+  /**
+   * Auto-download the embedding model the FIRST time recall is set up. When
+   * `@vortex-os/memory-extended` is installed but the recall index does not
+   * exist yet, session start kicks off a **background** worker that downloads
+   * the model (~470 MB, once) and builds the index — so installing the add-on
+   * is itself the opt-in and search turns on without a manual `/recall`. The
+   * download never blocks session start (it runs detached). On by default; set
+   * `false` — or env `VORTEX_VECTORIZE_AUTO_DOWNLOAD=0` — to keep the first
+   * download manual (metered connections, CI). Independent of `vectorize`: if
+   * `vectorize` is off, nothing runs regardless.
+   */
+  readonly vectorizeAutoDownload: boolean;
 }
 
 /**
@@ -79,7 +91,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true },
   updates: { check: "session" },
   environments: [],
 };
@@ -153,8 +165,22 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         : typeof rawCheck === "string" && rawCheck.trim().toLowerCase() === "session"
           ? "session"
           : "off";
+    // `vectorizeAutoDownload` fails CLOSED toward NOT downloading: absent → on
+    // (the default opt-in); explicit `true` → on; ANY other explicit value
+    // (false, "off", a typo, a non-boolean) → off, so a mistyped opt-out never
+    // silently keeps the ~470 MB auto-download on.
+    const rawAuto =
+      raw.autoRecord && typeof raw.autoRecord === "object" && !Array.isArray(raw.autoRecord)
+        ? (raw.autoRecord as unknown as Record<string, unknown>)
+        : {};
+    const vectorizeAutoDownload =
+      rawAuto.vectorizeAutoDownload === undefined ? true : rawAuto.vectorizeAutoDownload === true;
     return {
-      autoRecord: { ...DEFAULT_CONFIG.autoRecord, ...(raw.autoRecord ?? {}) },
+      autoRecord: {
+        ...DEFAULT_CONFIG.autoRecord,
+        ...(raw.autoRecord ?? {}),
+        vectorizeAutoDownload,
+      },
       updates: { check },
       environments,
     };
