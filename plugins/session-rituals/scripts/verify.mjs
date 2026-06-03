@@ -183,6 +183,8 @@ try {
           fail("render missing the always-on rules line");
         } else if (!out.includes("rule body")) {
           fail("render must inject the always-on rule BODY, not just its name");
+        } else if (!out.includes("<always_on_rules>") || !out.includes("</always_on_rules>")) {
+          fail("render must wrap the always-on body block in <always_on_rules> salience delimiters");
         } else if (!out.includes("memory index may be stale")) {
           fail("render missing the stale-index warning");
         } else {

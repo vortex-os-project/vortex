@@ -421,11 +421,15 @@ export function renderSessionStartReport(
 
   // Always-on rules loaded into context, in a delimited section (bounded). The
   // compact report above stays a quick banner; these are the actual rule bodies.
+  // The `<always_on_rules>` wrapper is a NEUTRAL salience anchor — not
+  // `<critical_rules>` (that name is reserved for the short pre-send gate in
+  // AI-RULES.md; labelling this whole bounded dump "critical" would dilute it).
   if (report.alwaysOnRules.length > 0) {
-    lines.push("", "─── always-on rules (loaded every session) ───");
+    lines.push("", "<always_on_rules>", "─── always-on rules (loaded every session) ───");
     for (const r of report.alwaysOnRules) {
       lines.push("", `### ${r.slug}`, r.body + (r.truncated ? "\n…(truncated — keep always-on rules short)" : ""));
     }
+    lines.push("", "</always_on_rules>");
   }
 
   return lines.join("\n") + "\n";

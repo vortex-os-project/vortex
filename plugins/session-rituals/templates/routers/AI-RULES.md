@@ -74,6 +74,17 @@ When the user asks whether there's an update, run `npx vortex check-updates` (re
 
 **Protect the main thread's context — delegate heavy, self-contained work.** A long session fills its context window (the reason you end up reopening sessions); offloading keeps the main thread lean *without* losing quality, if done right. When a task is self-contained and clearly specifiable — a broad search, multi-file exploration, a long-output investigation, bulk generation — hand it to a separate agent/subtask with a **precise spec and acceptance criteria**, and bring back only the conclusion. The main thread keeps the plan, the decisions, and the synthesis — it never delegates the *judgment* — and **verifies a delegated result before building on it** (so have the sub-agent report its evidence: what it inspected, the key findings, what's uncertain). **Don't delegate** when the spec is fuzzy, the call is a judgment, the material is sensitive, the work is tightly coupled to the edit you're making, or verifying the result would cost as much as just doing it. Scale the mechanism to the host (the per-host file, e.g. `CLAUDE.md`, names the concrete tools); where a host has no sub-agents, the fallback is a fresh session plus a short handoff note.
 
+**Pre-send gate.** A few of the rules above slip during long, heavy work — your active context fills with the task and a rule fades to passive knowledge, so dumping the live working vocabulary into the reply is the path of least resistance. The short block below is last on purpose (closest to what you write next, where it stays salient against "lost in the middle"); re-read it right before you reply. It is a *reduction* in drift, not a cure — the one reliable catch for what you cannot self-see is the cross-check, so escalate to it on anything that matters.
+
+<critical_rules>
+Pre-send gate — re-read right before replying:
+- Use plain, standard written language for an educated non-specialist: conclusion first, gloss only genuine jargon, no childish analogies.
+- Match the user's *level* of detail, not their slang, tics, or voice.
+- If a decision is needed, ask only the first blocking question.
+- For a significant design / implementation / fix / security-sensitive change, run the host-appropriate adversarial cross-check (named in your per-agent router) before relying on the answer.
+- Self-check the style on routine replies; on important output, do not trust self-check alone.
+</critical_rules>
+
 ## The `data/` layout
 
 Your content lives under `data/`. Each category answers a different question:
