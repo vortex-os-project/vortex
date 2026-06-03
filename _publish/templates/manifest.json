@@ -18,6 +18,11 @@
       "sha256": "913451c33a6313c923e8433a198846bd5c6616234b1b1b337e15e0d5afe27337"
     },
     {
+      "templateId": "commands/resume.md",
+      "path": "commands/resume.md",
+      "sha256": "b83ca17624e90508eb913d8fc96164846570af1e6f3cc7f7d5f221f2f9e9c46d"
+    },
+    {
       "templateId": "config/vortex.json",
       "path": "config/vortex.json",
       "sha256": "71d629ce0038534dc3921a1c5e507897ec8754df50a76ad4e9da93327e84b4d6"
@@ -35,7 +40,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "4cbb4ca9b532244a55e9a6e5ea1f42e466b595e7712e5fda69acf246f183eda0"
+      "sha256": "b670a895bc98de1821fe99a7df95eac25ed1902a03384c2d7c21e616b020f764"
     },
     {
       "templateId": "routers/CLAUDE.md",

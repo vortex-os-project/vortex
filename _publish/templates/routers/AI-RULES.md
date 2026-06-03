@@ -109,6 +109,7 @@ These slash-commands are installed into `.claude/commands/` by `vortex init` (th
 | `/decision <slug> <title>` | Create a new Decision Log entry from the template. |
 | `/recall <query>` | Keyword + semantic (hybrid) search over your memories and past sessions; the agent picks the mode. *(Only when the optional `@vortex-os/memory-extended` add-on is installed.)* |
 | `/agenda` | "What should I focus on?" — synthesizes open tasks, decisions, recent activity. |
+| `/resume` | After a crash / abrupt close with no handoff: back-traces git state + the last session transcript to find what was in progress and whether it's wrapped up. Read-only; cheap signals first, transcript only if needed. |
 | `/reindex [dir]` | Regenerate `_INDEX.md` for a category (or all). Idempotent. |
 
 You can also run any of these directly: `npx vortex <command> [args]`.

@@ -714,12 +714,15 @@ try {
       const recallCmd = join(initTmp, ".claude", "commands", "recall.md");
       const agendaCmd = join(initTmp, ".claude", "commands", "agenda.md");
       const curateCmd = join(initTmp, ".claude", "commands", "curate.md");
+      const resumeCmd = join(initTmp, ".claude", "commands", "resume.md");
       if (!existsSync(recallCmd) || !existsSync(agendaCmd)) {
         fail("/vortex init should install .claude/commands/{recall,agenda}.md");
       } else if (!existsSync(curateCmd)) {
         fail("/vortex init should install .claude/commands/curate.md (the /curate value-loop template)");
+      } else if (!existsSync(resumeCmd)) {
+        fail("/vortex init should install .claude/commands/resume.md (the /resume crash-recovery skill)");
       } else {
-        log("/vortex init installs agent-mediated slash commands OK (recall + agenda + curate)");
+        log("/vortex init installs agent-mediated slash commands OK (recall + agenda + curate + resume)");
         // GOLDEN/static check: the installed curate.md states the invariants.
         const curateText = (await readFile(curateCmd, "utf8")).toLowerCase();
         const invariants = [
@@ -734,6 +737,23 @@ try {
           fail(`curate.md is missing invariant statement(s): ${missing.join("; ")}`);
         } else {
           log("curate.md golden invariants OK (never auto-write / ask before accept / documents only / no hubs / CLI path)");
+        }
+        // GOLDEN/static check: the installed resume.md states its safety + frugality invariants.
+        const resumeText = (await readFile(resumeCmd, "utf8")).toLowerCase();
+        const rInv = [
+          ["read-only", /read-only/],
+          ["offer-not-act", /offer, don't act|never act without/],
+          ["cheap-signals-first", /cheap signals first/],
+          ["transcript-gated", /read a transcript only if|only if they're inconclusive/],
+          ["tool-noise-dropped", /tool_use|tool noise|dropping every/],
+          ["bounded-extraction", /last ~?12|first user turn/],
+          ["excludes-current-session", /exclude it|cannot include the live/],
+        ];
+        const rMissing = rInv.filter(([, re]) => !re.test(resumeText)).map(([l]) => l);
+        if (rMissing.length > 0) {
+          fail(`resume.md is missing invariant statement(s): ${rMissing.join("; ")}`);
+        } else {
+          log("resume.md golden invariants OK (read-only / offer-not-act / cheap-first / transcript-gated / tool-noise-dropped / bounded / excludes-current)");
         }
       }
     } finally {
@@ -1807,8 +1827,8 @@ async function verifyVortex(log, fail) {
     );
     if (!full || full.status !== "completed") {
       fail(`/vortex init (full args) expected completed, got ${full?.status}`);
-    } else if (!Array.isArray(full.created) || full.created.length !== 6) {
-      fail(`/vortex init (full args) expected 6 created files (profile + worklog + settings + recall/agenda/curate commands), got ${full.created?.length}`);
+    } else if (!Array.isArray(full.created) || full.created.length !== 7) {
+      fail(`/vortex init (full args) expected 7 created files (profile + worklog + settings + recall/agenda/curate/resume commands), got ${full.created?.length}`);
     } else {
       // Verify files exist with expected content.
       const profile = await readFile(full.created[0], "utf8");
@@ -1833,7 +1853,7 @@ async function verifyVortex(log, fail) {
       if (full.externalFolders !== undefined) {
         fail(`/vortex init (full args) should have externalFolders=undefined in isolated fake-home, got: ${JSON.stringify(full.externalFolders)}`);
       } else {
-        log(`/vortex init (full args) OK (6 files: profile+worklog+settings hooks+recall/agenda/curate commands — no hub seeding, no external folders in isolated env)`);
+        log(`/vortex init (full args) OK (7 files: profile+worklog+settings hooks+recall/agenda/curate/resume commands — no hub seeding, no external folders in isolated env)`);
       }
     }
 
