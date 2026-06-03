@@ -1,6 +1,6 @@
 export { createRitualRegistry } from "./registry.js";
 export type { RitualRegistryOptions } from "./registry.js";
-export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash } from "./cli-dispatch.js";
+export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash, detectInterruptedGitOp, collectCarryover } from "./cli-dispatch.js";
 export type { CliIo } from "./cli-dispatch.js";
 export {
   applyGlobalSetup,
@@ -49,6 +49,7 @@ export {
   collectSessionStartReport,
   renderSessionStartReport,
   detectWorklogGaps,
+  countUncommitted,
 } from "./session-start-report.js";
 export type {
   GitPullResult,

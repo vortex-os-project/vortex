@@ -219,6 +219,16 @@ export function detectWorklogGaps(
 }
 
 /**
+ * Count changed paths in `git status --porcelain` output — one path per
+ * non-empty line. Pure: the hook runs git; this turns its stdout into the
+ * Tier-1 carryover count. (`--porcelain` emits exactly one line per changed
+ * path, including untracked, so a line count is the change count.)
+ */
+export function countUncommitted(porcelain: string): number {
+  return porcelain.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+}
+
+/**
  * Render a session-start report as a compact markdown block for a host hook
  * to inject as session context. A pull conflict and any worklog gaps are
  * surfaced as warnings (the agent acts on the gaps — see AI-RULES.md).
@@ -272,13 +282,25 @@ export function renderSessionStartReport(
      * global-setup`, on no → `vortex global-setup --decline` (so it stops asking).
      */
     readonly globalSetupOffer?: boolean;
+    /**
+     * Tier-1 session-resume signals (cheap, git-only; computed by the hook):
+     * work carried over from a prior session. `interrupted` names an in-progress
+     * git op (MERGE_HEAD / rebase / lock) — a near-certain crash signal, surfaced
+     * as ⚠️. `uncommitted` counts changed paths present at session start — common
+     * in normal WIP, so surfaced as a quiet informational line only. Both point at
+     * `/resume` (Tier 2). See decision-log 2026-06-04-session-recovery-two-tier.
+     */
+    readonly carryover?: {
+      readonly uncommitted: number;
+      readonly interrupted: string | null;
+    };
   },
 ): string {
   // The hook writes this report to stdout as CONTEXT INJECTION — the user does
   // not see it on their screen. Lead with an explicit relay directive so the
   // agent surfaces it in the first reply instead of assuming it was displayed.
   const lines: string[] = [
-    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), and any ⚠️ warnings. Don't assume this was displayed.]",
+    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), and any ⚠️ warnings. Don't assume this was displayed.]",
     "",
     BOOT_BANNER,
     "",
@@ -325,6 +347,23 @@ export function renderSessionStartReport(
   const gaps = extras?.missingWorklogDays ?? [];
   if (gaps.length) {
     lines.push(`- ⚠️ work without a worklog: ${gaps.join(", ")} — backfill from that day's commits`);
+  }
+
+  // Tier-1 carryover (cheap, git-only): an interrupted git op is a near-certain
+  // crash → ⚠️; uncommitted changes are common in normal WIP → a quiet info line,
+  // never an alarm. Both point at `/resume` (Tier 2) for the expensive recovery.
+  const carry = extras?.carryover;
+  if (carry?.interrupted) {
+    lines.push(
+      carry.interrupted === "index.lock"
+        ? `- ⚠️ a git lock (\`index.lock\`) is present — another git process may be running, or it is stale from a crash; remove it if nothing is using git. \`/resume\` shows what stopped.`
+        : `- ⚠️ interrupted git op (\`${carry.interrupted}\`) — likely a crashed prior session; finish or abort it before new work. Run \`/resume\` to see what stopped.`,
+    );
+  }
+  if (carry && carry.uncommitted > 0) {
+    lines.push(
+      `- ↩️ ${carry.uncommitted} uncommitted change(s) carried over from a prior session — run \`/resume\` if you're unsure they were meant to stay.`,
+    );
   }
 
   const cu = extras?.catchUp;

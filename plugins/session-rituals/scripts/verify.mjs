@@ -11,9 +11,10 @@
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
 import { runSlash } from "@vortex-os/slash-commands";
 import {
@@ -21,6 +22,9 @@ import {
   collectSessionStartReport,
   renderSessionStartReport,
   detectWorklogGaps,
+  countUncommitted,
+  detectInterruptedGitOp,
+  collectCarryover,
   ensureWorklogEntry,
   ensureVortexHooks,
   parseSettings,
@@ -317,6 +321,119 @@ try {
         fail("session-start render — template-update notice should be hidden when nothing is pending");
       } else {
         log("session-start template-update notice OK (signal 1: shows pending + conflicts; hidden when none)");
+      }
+
+      // ── Tier-1 carryover signals (decision-log 2026-06-04): interrupted git op
+      //    → ⚠️ (high signal); uncommitted → quiet ↩️ info; clean → neither. ──
+      const cleanMd = renderSessionStartReport(r, {});
+      const uncomMd = renderSessionStartReport(r, { carryover: { uncommitted: 3, interrupted: null } });
+      const interMd = renderSessionStartReport(r, { carryover: { uncommitted: 2, interrupted: "MERGE_HEAD" } });
+      const uncomLine = uncomMd.split("\n").find((l) => l.includes("uncommitted change")) ?? "";
+      const interLine = interMd.split("\n").find((l) => l.includes("interrupted git op")) ?? "";
+      if (cleanMd.includes("carried over") || cleanMd.includes("interrupted git op")) {
+        fail("session-start render — carryover lines must be ABSENT when there is no carryover (noise-minimal)");
+      } else if (!uncomLine.includes("↩️") || !/\b3 uncommitted change/.test(uncomLine) || !uncomLine.includes("/resume")) {
+        fail(`session-start render — uncommitted carryover info line missing/wrong: ${JSON.stringify(uncomLine)}`);
+      } else if (uncomLine.includes("⚠")) {
+        fail("session-start render — uncommitted carryover must be a quiet info line, NOT a ⚠️ alarm");
+      } else if (uncomMd.includes("interrupted git op")) {
+        fail("session-start render — uncommitted-only must NOT show the interrupted ⚠️ line");
+      } else if (!interLine.includes("⚠️") || !interLine.includes("`MERGE_HEAD`") || !interLine.includes("/resume")) {
+        fail(`session-start render — interrupted ⚠️ line missing/wrong: ${JSON.stringify(interLine)}`);
+      } else {
+        log("session-start carryover render OK (interrupted → ⚠️; uncommitted → quiet ↩️ info; clean → neither)");
+      }
+
+      // countUncommitted: one path per non-empty porcelain line.
+      if (countUncommitted("") !== 0 || countUncommitted(" M a\n?? b\n") !== 2 || countUncommitted("\n\n M a\n\n") !== 1) {
+        fail(`countUncommitted — expected 0/2/1, got ${countUncommitted("")}/${countUncommitted(" M a\n?? b\n")}/${countUncommitted("\n\n M a\n\n")}`);
+      } else {
+        log("countUncommitted OK (counts changed paths, ignores blank lines)");
+      }
+
+      // detectInterruptedGitOp against a REAL git repo: clean → null; a planted
+      // MERGE_HEAD → "MERGE_HEAD" (validates --git-path resolution, worktree-safe).
+      try {
+        const gitRepo = await mkdtemp(join(tmpdir(), "vortex-gitop-"));
+        try {
+          execFileSync("git", ["init", "-q"], { cwd: gitRepo, stdio: "ignore" });
+          if (detectInterruptedGitOp(gitRepo) !== null) {
+            fail("detectInterruptedGitOp — a clean repo must report no interrupted op");
+          } else {
+            const rel = execFileSync("git", ["rev-parse", "--git-path", "MERGE_HEAD"], { cwd: gitRepo, encoding: "utf8" }).trim();
+            await writeFile(isAbsolute(rel) ? rel : join(gitRepo, rel), "deadbeef\n", "utf8");
+            const got = detectInterruptedGitOp(gitRepo);
+            if (got !== "MERGE_HEAD") fail(`detectInterruptedGitOp — planted MERGE_HEAD should be detected, got ${JSON.stringify(got)}`);
+            else log("detectInterruptedGitOp OK (clean → null; planted MERGE_HEAD detected via --git-path)");
+          }
+        } finally {
+          await rm(gitRepo, { recursive: true, force: true });
+        }
+      } catch (e) {
+        log(`detectInterruptedGitOp SKIPPED (git unavailable: ${String(e?.message ?? e).slice(0, 60)})`);
+      }
+
+      // index.lock gets lock-specific wording (NOT the merge/rebase "finish or abort").
+      const lockMd = renderSessionStartReport(r, { carryover: { uncommitted: 0, interrupted: "index.lock" } });
+      const lockLine = lockMd.split("\n").find((l) => l.includes("index.lock")) ?? "";
+      if (!lockLine.includes("⚠️") || !/lock/i.test(lockLine) || lockLine.includes("finish or abort")) {
+        fail(`session-start render — index.lock should get lock-specific wording, got ${JSON.stringify(lockLine)}`);
+      } else {
+        log("session-start render OK (index.lock → lock-specific ⚠️ wording, not merge/rebase phrasing)");
+      }
+
+      // collectCarryover: the interrupted signal MUST survive a failing `git status`
+      // (a held index.lock) — the signal we most want must not be swallowed.
+      try {
+        const repo = await mkdtemp(join(tmpdir(), "vortex-carry-"));
+        try {
+          execFileSync("git", ["init", "-q"], { cwd: repo, stdio: "ignore" });
+          const gp = (m) => {
+            const rel = execFileSync("git", ["rev-parse", "--git-path", m], { cwd: repo, encoding: "utf8" }).trim();
+            return isAbsolute(rel) ? rel : join(repo, rel);
+          };
+          await writeFile(gp("MERGE_HEAD"), "deadbeef\n", "utf8");
+          await writeFile(gp("index.lock"), "", "utf8"); // makes `git status` fail
+          const c = collectCarryover(repo);
+          if (!c || c.interrupted !== "MERGE_HEAD") {
+            fail(`collectCarryover — interrupted op must survive a failing git status, got ${JSON.stringify(c)}`);
+          } else {
+            log("collectCarryover OK (interrupted signal survives a git-status failure from a held index.lock)");
+          }
+        } finally {
+          await rm(repo, { recursive: true, force: true });
+        }
+      } catch (e) {
+        log(`collectCarryover SKIPPED (git unavailable: ${String(e?.message ?? e).slice(0, 60)})`);
+      }
+
+      // detectInterruptedGitOp is worktree-safe: in a LINKED worktree `.git` is a
+      // FILE, yet `git rev-parse --git-path` still resolves the marker.
+      try {
+        const wtMain = await mkdtemp(join(tmpdir(), "vortex-wt-"));
+        try {
+          const g = (args) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: wtMain, stdio: "ignore" });
+          g(["init", "-q"]);
+          await writeFile(join(wtMain, "a.txt"), "x\n", "utf8");
+          g(["add", "-A"]);
+          g(["commit", "-qm", "init"]);
+          const linked = join(wtMain, "linked");
+          g(["worktree", "add", "-q", linked]);
+          const dotGit = (await readFile(join(linked, ".git"), "utf8")).trim();
+          if (!/^gitdir:/.test(dotGit)) {
+            log(`detectInterruptedGitOp worktree SKIPPED (.git not a gitdir file)`);
+          } else {
+            const rel = execFileSync("git", ["rev-parse", "--git-path", "MERGE_HEAD"], { cwd: linked, encoding: "utf8" }).trim();
+            await writeFile(isAbsolute(rel) ? rel : join(linked, rel), "deadbeef\n", "utf8");
+            const got = detectInterruptedGitOp(linked);
+            if (got !== "MERGE_HEAD") fail(`detectInterruptedGitOp worktree — MERGE_HEAD in a linked worktree should be detected, got ${JSON.stringify(got)}`);
+            else log("detectInterruptedGitOp worktree-safe OK (.git is a FILE; --git-path resolves the marker)");
+          }
+        } finally {
+          await rm(wtMain, { recursive: true, force: true });
+        }
+      } catch (e) {
+        log(`detectInterruptedGitOp worktree SKIPPED (${String(e?.message ?? e).slice(0, 60)})`);
       }
 
       // recentWorklogDates includes today's seeded worklog; detectWorklogGaps is a pure diff.

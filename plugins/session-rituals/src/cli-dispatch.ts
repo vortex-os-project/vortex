@@ -32,7 +32,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   makeContext,
   loadVortexConfig,
@@ -59,6 +59,7 @@ import {
   collectSessionStartReport,
   renderSessionStartReport,
   detectWorklogGaps,
+  countUncommitted,
 } from "./session-start-report.js";
 import { ensureWorklogEntry } from "./worklog-write.js";
 import {
@@ -628,6 +629,11 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     // not a git repo — skip silently
   }
 
+  // Tier-1 carryover signals (cheap, git-only): work left over from a prior
+  // session — surfaced in the report below. (Tier 2 is the `/resume` skill; see
+  // decision-log 2026-06-04-session-recovery-two-tier.)
+  const carryover = collectCarryover(repoRoot);
+
   const report = await collectSessionStartReport(ctx, { environment });
 
   // Backfill detection: days with commits but no worklog (git-based; no LLM).
@@ -747,6 +753,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       templateUpdate: templateUpdate ?? undefined,
       updateCheck: updateCheck ?? undefined,
       globalSetupOffer: globalSetupOffer || undefined,
+      carryover: carryover ?? undefined,
     }),
   );
 }
@@ -782,6 +789,59 @@ function gitOut(cwd: string, gitArgs: readonly string[]): string {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
+}
+
+/**
+ * Detect an interrupted git operation — a near-certain crashed-session signal:
+ * a merge / rebase / cherry-pick / revert / bisect left mid-flight, or a stray
+ * index lock. Uses `git rev-parse --git-path` so the marker resolves correctly
+ * even when `.git` is a FILE (a linked worktree or submodule), not a directory.
+ * Returns the FIRST matching marker name, or null when the tree is clean / not a
+ * git repo. Exported for tests. (Tier-1 carryover; decision-log 2026-06-04.)
+ */
+export function detectInterruptedGitOp(repoRoot: string): string | null {
+  const markers = [
+    "MERGE_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+    "index.lock",
+  ];
+  try {
+    const args = ["rev-parse", ...markers.flatMap((m) => ["--git-path", m])];
+    const resolved = gitOut(repoRoot, args).split(/\r?\n/).map((s) => s.trim());
+    for (let i = 0; i < markers.length; i++) {
+      const p = resolved[i];
+      if (p && existsSync(isAbsolute(p) ? p : join(repoRoot, p))) return markers[i]!;
+    }
+  } catch {
+    // not a git repo / git error — no signal
+  }
+  return null;
+}
+
+/**
+ * Assemble the Tier-1 carryover signal for the session-start report. The
+ * interrupted-op check and the uncommitted count are computed INDEPENDENTLY: a
+ * held/stale `index.lock` can make `git status` fail, and that must NOT suppress
+ * the interrupted-op signal — the very case we most want to surface. Returns
+ * null when there is nothing to report (clean tree / not a git repo). Exported
+ * for tests. (decision-log 2026-06-04-session-recovery-two-tier.)
+ */
+export function collectCarryover(
+  repoRoot: string,
+): { uncommitted: number; interrupted: string | null } | null {
+  const interrupted = detectInterruptedGitOp(repoRoot); // self-guarded; never throws
+  let uncommitted = 0;
+  try {
+    uncommitted = countUncommitted(gitOut(repoRoot, ["status", "--porcelain"]));
+  } catch {
+    // git status failed (a held index.lock, or not a git repo) — still surface
+    // the interrupted signal computed above; just report 0 uncommitted.
+  }
+  return uncommitted > 0 || interrupted ? { uncommitted, interrupted } : null;
 }
 
 function hadActivityToday(repoRoot: string): boolean {
