@@ -225,7 +225,11 @@ export const vortexCommand: Command<VortexResult> = {
     },
   ],
   handler: async (input: CommandInput): Promise<VortexResult> => {
-    const tokens = tokenize(input.rest);
+    // Prefer the caller's pre-split tokens (the CLI threads them via `argv`) over
+    // re-tokenizing the joined string — the latter round-trip can mis-split a
+    // value that contains a quote/space or is empty. Fall back to `tokenize` for
+    // the typed-slash path, where only `rest` is available.
+    const tokens = input.argv ?? tokenize(input.rest);
     const sub = (tokens[0] ?? "help") as string;
     const restAfterSub = tokens.slice(1);
 
@@ -327,6 +331,14 @@ interface InitArgs {
   task?: string;
   force?: boolean;
 }
+
+/**
+ * First-worklog seed used when init runs without a `--task`. Name and role
+ * identify the operator and stay required; the task is optional because at
+ * setup time many users have no concrete first task yet, and forcing one
+ * yields throwaway seeds. English by design — this is public framework output.
+ */
+const DEFAULT_INIT_TASK = "Setting up my VortEX instance";
 
 /**
  * Resolve the directory that ships the `init` assets (`templates/`). This file
@@ -540,27 +552,24 @@ async function runInit(
   }
 
   const missing: { name: string; prompt: string }[] = [];
-  if (!args.name) {
+  // name + role are required identity fields — reject whitespace-only answers
+  // (a non-empty but blank string would otherwise pass and render a blank field).
+  if (!args.name?.trim()) {
     missing.push({
       name: "name",
       prompt:
         'What name or handle should VortEX use for you? (e.g. "Alex" or "team-lead")',
     });
   }
-  if (!args.role) {
+  if (!args.role?.trim()) {
     missing.push({
       name: "role",
       prompt:
         'What is your main role in one word? (e.g. "engineer", "researcher", "writer")',
     });
   }
-  if (!args.task) {
-    missing.push({
-      name: "task",
-      prompt:
-        "What is one thing you're working on right now? (one sentence — this becomes your first worklog seed)",
-    });
-  }
+  // `task` is intentionally NOT collected here: it is optional and defaults to
+  // DEFAULT_INIT_TASK when omitted (resolved below). Only name + role block init.
 
   if (missing.length > 0) {
     return {
@@ -570,7 +579,8 @@ async function runInit(
       missingInputs: missing,
       nextActions: [
         "Ask the user the prompts in `missingInputs`, then re-run with the answers:",
-        '  /vortex init --name "<name>" --role "<role>" --task "<task>"',
+        '  /vortex init --name "<name>" --role "<role>"',
+        'Optional: add --task "<one sentence>" to seed your first worklog; omit it and it defaults to "Setting up my VortEX instance".',
         "Optional: append `--force` to overwrite an already-initialized instance.",
       ],
     };
@@ -586,9 +596,15 @@ async function runInit(
     scaffoldNotes.push(`Seeded instance scaffolding: ${names.join(", ")}.`);
   }
 
+  // Normalize the required identity fields (trim the surrounding whitespace the
+  // missing-check above already proved is non-blank) and resolve the first-worklog
+  // seed: the user's --task if given, else the default.
+  const name = args.name!.trim();
+  const role = args.role!.trim();
+  const task = args.task?.trim() || DEFAULT_INIT_TASK;
   await writeFile(
     profilePath,
-    renderUserProfile(args.name!, args.role!, args.task!, today),
+    renderUserProfile(name, role, task, today),
     "utf8",
   );
   created.push(profilePath);
@@ -599,7 +615,7 @@ async function runInit(
   const worklogPath = join(worklogDir, `${today}-vortex-init.md`);
   await writeFile(
     worklogPath,
-    renderFirstWorklog(args.name!, args.role!, args.task!, today),
+    renderFirstWorklog(name, role, task, today),
     "utf8",
   );
   created.push(worklogPath);
@@ -670,7 +686,7 @@ async function runInit(
     "  /log <one-line update>       — append a section to today's worklog",
     "  /decision <slug> <title>     — record a decision",
     "  /session-start               — daily start-of-session report",
-    `Open ${worklogPath} to see your first worklog — it already names "${args.task!}".`,
+    `Open ${worklogPath} to see your first worklog — it already names "${task}".`,
     "Hubs grow organically: once 3+ categories accumulate on the same topic, create `hubs/_HUB-<topic>.md` to cross-link them.",
   ];
 
@@ -904,7 +920,7 @@ async function runStatus(input: CommandInput): Promise<VortexStatusResult> {
 
   const nextActions: string[] = [];
   if (!initialized) {
-    nextActions.push("Run `/vortex init --name <name> --role <role> --task <task>` to set up this instance.");
+    nextActions.push("Run `/vortex init --name <name> --role <role>` to set up this instance (optional: add --task \"<first focus>\").");
   } else {
     nextActions.push(
       "Run `/session-start` for a fuller session-opening report.",

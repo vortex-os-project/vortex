@@ -18,20 +18,21 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 
 Lowers the entry barrier for fresh instances. Creates two files in one shot:
 
-- `data/_memory/user_profile.md` — operator profile memory (name, role, current focus)
-- `data/worklog/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` — first worklog seeded with the user's current focus
+- `data/_memory/user_profile.md` — operator profile memory (name, role, and an optional first focus)
+- `data/worklog/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` — first worklog seeded with the user's focus (or a default when none is given)
 
 Hubs are **not** seeded. Per `data/README.md`, `_HUB-<topic>.md` is a hand-curated cross-cut landing page created once 3+ categories accumulate on the same topic. `init` keeps to onboarding essentials and leaves hub authorship to the operator.
 
 Two call shapes:
 
 ```
-/vortex init                                                   # returns needs-input with 3 prompts (host asks user, re-calls)
-/vortex init --name "Alex" --role "engineer" --task "..."      # runs to completion immediately
-/vortex init --name ... --role ... --task ... --force          # overwrite an already-initialized instance
+/vortex init                                                   # returns needs-input with 2 prompts: name + role (host asks user, re-calls)
+/vortex init --name "Alex" --role "engineer"                   # runs to completion (task optional → defaults to a first-focus seed)
+/vortex init --name "Alex" --role "engineer" --task "..."      # optionally seed the first worklog focus
+/vortex init --name ... --role ... --force                     # overwrite an already-initialized instance
 ```
 
-When called with no input args, the command returns `status: "needs-input"` and a list of prompts. The host (Claude Code or another agent) is expected to ask the user those prompts and re-invoke `/vortex init` with the answers as flags. Hosts that already have the information can supply all three flags up front.
+When called with no input args, the command returns `status: "needs-input"` and a list of prompts. The host (Claude Code or another agent) is expected to ask the user those prompts and re-invoke `/vortex init` with the answers as flags. Hosts that already have the information can supply name + role (and optionally `--task`) up front.
 
 A repeat call without `--force` returns `already-initialized` instead of overwriting.
 

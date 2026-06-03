@@ -18,7 +18,8 @@ This instance was created from the `@vortex-os/base` framework. The framework co
 If `data/_memory/user_profile.md` is missing, this instance has not been set up yet. Run:
 
 ```
-npx vortex init --name "<your name>" --role "<your role>" --task "<what you're working on>"
+npx vortex init --name "<your name>" --role "<your role>"
+# optional: add --task "<what you're working on>" to seed your first worklog (otherwise it gets a default focus)
 ```
 
 `init` creates a user-profile memory, today's first worklog, the agent slash-commands, and wires the session hooks. Everything after that grows as you work.

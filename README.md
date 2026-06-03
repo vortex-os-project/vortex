@@ -71,7 +71,7 @@ Pick whichever shape matches your environment. All six shapes let you start with
 
 No clone, no build. `@vortex-os/base` ships a `vortex` CLI. Two ways:
 
-**Easiest — let your agent do it.** In a new folder, open your coding agent (Claude Code, Codex, …) and tell it: *"install `@vortex-os/base` and `@vortex-os/memory-extended`, then run `vortex init`."* The agent installs the packages and runs `init` (it asks you for name / role / task) — done. The agent runs npm in its own shell, so the Windows PowerShell gotcha below never comes up.
+**Easiest — let your agent do it.** In a new folder, open your coding agent (Claude Code, Codex, …) and tell it — **keep the literal `vortex init`, don't translate or paraphrase it**: *"install `@vortex-os/base` and `@vortex-os/memory-extended`, then run `vortex init`."* (Before the rule files exist the agent has no VortEX context, so a paraphrase like "initialize vortex" can be misread as a generic project setup; the exact `vortex init` avoids that.) The agent installs the packages and runs `init` (it asks you for your name and role; a first task is optional). **Then restart the agent in that folder** so it loads the freshly created rule files (`CLAUDE.md`, `AGENTS.md`, …) and session hooks — agents read those only at startup. The agent runs npm in its own shell, so the Windows PowerShell gotcha below never comes up.
 
 **Manual:**
 
@@ -80,12 +80,12 @@ No clone, no build. `@vortex-os/base` ships a `vortex` CLI. Two ways:
 mkdir my-vortex && cd my-vortex
 npm install @vortex-os/base @vortex-os/memory-extended
 
-# 2) initialize the instance (asks for name / role / task)
+# 2) initialize the instance (asks for name + role; a first task is optional)
 npx vortex init
 #  or inline:
 #    npx vortex init --name "Alex" --role "engineer" --task "set up my work notes"
 
-# 3) open your agent in that folder  (e.g. `claude`)
+# 3) open your agent in that folder (e.g. `claude`) — a fresh start loads the rules init just created
 ```
 
 > **On Windows PowerShell?** If `npm` fails with a script-execution / `UnauthorizedAccess` error, that's PowerShell's default policy blocking npm's wrapper script (it blocks *every* npm command, not just VortEX). Use `npm.cmd install …` instead of `npm install …`, or run it in `cmd.exe`, or enable scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force` and retry. (Or just use the agent route above, which sidesteps it.)
@@ -190,7 +190,7 @@ Installing the `@vortex-os/session-rituals` plugin gives you the five everyday s
 /curate [--insight|--hub|--reset-declined]   # surface proactive-curator proposals (registered when the LLMJudge adapter is injected)
 ```
 
-Right after you first clone an instance, start with a single `/vortex init`. The wizard asks for your name, role, and current task and creates the first worklog; from there, hubs and curated artifacts are created by proactive-curator through active proposal + user consent (the Proactive-Suggestion-First principle).
+Right after you first clone an instance, start with a single `/vortex init`. The wizard asks for your name and role (a first task is optional — it defaults if you skip it) and creates the first worklog; from there, hubs and curated artifacts are created by proactive-curator through active proposal + user consent (the Proactive-Suggestion-First principle).
 
 For detailed command behavior, see [`plugins/session-rituals/README.md`](./plugins/session-rituals/README.md). For how `/curate` is wired, see the "Opt-in /curate surface" section on the [`@vortex-os/base` npm page](https://www.npmjs.com/package/@vortex-os/base).
 

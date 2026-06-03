@@ -1,6 +1,6 @@
 export { createRitualRegistry } from "./registry.js";
 export type { RitualRegistryOptions } from "./registry.js";
-export { runVortexCli, buildRegistry, resolveRepoRoot } from "./cli-dispatch.js";
+export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash } from "./cli-dispatch.js";
 export type { CliIo } from "./cli-dispatch.js";
 export {
   computeCurateFingerprint,

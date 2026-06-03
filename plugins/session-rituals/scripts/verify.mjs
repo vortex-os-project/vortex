@@ -50,6 +50,8 @@ import {
   isNewer,
   isStableUpdate,
   readInstalledBaseVersion,
+  argvToSlash,
+  runVortexCli,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -1661,14 +1663,70 @@ async function verifyVortex(log, fail) {
       log(`/vortex update dispatch OK (routes to runUpdate; dev-tree status=${upDispatch.status})`);
     }
 
-    // 2) /vortex init (no args) — needs-input with 3 prompts.
+    // 1b) argvToSlash — reassembles argv for the NON-/vortex commands (which go
+    //     through the whitespace-split runner): spaced values re-quoted, empty
+    //     tokens dropped. `/vortex` no longer uses this — the CLI threads its
+    //     tokens straight to the handler; that path is covered end to end in 5c.
+    {
+      const eq = (got, want, label) =>
+        got === want
+          ? log(`argvToSlash ${label} OK`)
+          : fail(`argvToSlash ${label}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+      eq(argvToSlash(["agenda", "two words"]), '/agenda "two words"', "requotes a spaced value");
+      const dropped = argvToSlash(["agenda", "x", "", "y"]);
+      if (dropped.includes('""')) fail(`argvToSlash should drop empty token, got ${JSON.stringify(dropped)}`);
+      else if (dropped.replace(/\s+/g, " ") !== "/agenda x y") fail(`argvToSlash shape wrong: ${JSON.stringify(dropped)}`);
+      else log(`argvToSlash drops empty token OK`);
+    }
+
+    // 2) /vortex init (no args) — needs-input with 2 prompts (name + role).
+    //    task is optional (defaults when omitted) so it is NOT a required input.
     const needsInput = await runSlash("/vortex init", { registry, context });
     if (!needsInput || needsInput.status !== "needs-input") {
       fail(`/vortex init (no args) expected needs-input, got ${needsInput?.status}`);
-    } else if (needsInput.missingInputs?.length !== 3) {
-      fail(`needs-input expected 3 missing prompts, got ${needsInput.missingInputs?.length}`);
+    } else if (needsInput.missingInputs?.length !== 2) {
+      fail(`needs-input expected 2 missing prompts (name+role), got ${needsInput.missingInputs?.length}`);
+    } else if (needsInput.missingInputs.some((m) => m.name === "task")) {
+      fail(`needs-input should NOT require task (it is optional), got ${JSON.stringify(needsInput.missingInputs.map((m) => m.name))}`);
     } else {
-      log(`/vortex init (no args) OK (3 missingInputs)`);
+      log(`/vortex init (no args) OK (2 missingInputs: name+role; task optional)`);
+    }
+
+    // 2b) /vortex init with name + role but NO --task → completes (task is
+    //     optional) and seeds the first worklog with the default focus.
+    const noTaskTmp = await mkdtemp(join(tmpdir(), "vortex-init-notask-"));
+    try {
+      await mkdir(join(noTaskTmp, "data"), { recursive: true });
+      const noTask = await runSlash(
+        '/vortex init --name "Dana" --role "designer"',
+        { registry: createRitualRegistry(), context: makeContext(noTaskTmp) },
+      );
+      if (!noTask || noTask.status !== "completed") {
+        fail(`/vortex init (no task) expected completed, got ${noTask?.status}`);
+      } else {
+        const wl = noTask.created.find((p) => p.includes("vortex-init.md"));
+        const wlText = wl ? await readFile(wl, "utf8") : "";
+        if (!wlText.includes("Setting up my VortEX instance")) {
+          fail(`/vortex init (no task) first worklog should seed the default focus, got: ${wlText.slice(0, 120)}`);
+        } else {
+          log(`/vortex init (no task) OK (completed; first worklog seeded with default focus)`);
+        }
+      }
+    } finally {
+      await rm(noTaskTmp, { recursive: true, force: true });
+    }
+
+    // 2c) a whitespace-only required field is rejected, not treated as provided.
+    const blankName = await runSlash(
+      '/vortex init --name "   " --role "engineer"',
+      { registry, context },
+    );
+    if (!blankName || blankName.status !== "needs-input") {
+      fail(`/vortex init (blank name) expected needs-input, got ${blankName?.status}`);
+    } else if (!blankName.missingInputs?.some((m) => m.name === "name")) {
+      fail(`/vortex init (blank name) should still flag name as missing, got ${JSON.stringify(blankName.missingInputs?.map((m) => m.name))}`);
+    } else {
+      log(`/vortex init (blank name) OK (whitespace-only name rejected → still needs-input)`);
     }
 
     // 3) /vortex init --name "Alex" --role "engineer" --task "..."
@@ -1730,6 +1788,72 @@ async function verifyVortex(log, fail) {
       } else {
         log(`/vortex init --force OK (profile overwritten to Bob/writer)`);
       }
+    }
+
+    // 5b) End-to-end empty-task path: `--task ""` (explicit empty via quotes) +
+    //     trailing --force. The /vortex handler re-tokenizes "" back to an empty
+    //     string, which falls back to the default focus — and --force is NOT
+    //     swallowed into the task slot. Together with the argvToSlash test above,
+    //     this covers `vortex vortex init --task "" --force` end to end.
+    const emptyTaskTmp = await mkdtemp(join(tmpdir(), "vortex-init-emptytask-"));
+    try {
+      await mkdir(join(emptyTaskTmp, "data"), { recursive: true });
+      const emptyTask = await runSlash(
+        '/vortex init --name "Eve" --role "ops" --task "" --force',
+        { registry: createRitualRegistry(), context: makeContext(emptyTaskTmp) },
+      );
+      if (!emptyTask || emptyTask.status !== "completed") {
+        fail(`/vortex init (empty task + --force) expected completed, got ${emptyTask?.status}`);
+      } else {
+        const wl = emptyTask.created.find((p) => p.includes("vortex-init.md"));
+        const wlText = wl ? await readFile(wl, "utf8") : "";
+        if (!wlText.includes("Setting up my VortEX instance")) {
+          fail(`/vortex init (empty task) should fall back to default focus (not literal ""), got: ${wlText.slice(0, 120)}`);
+        } else {
+          log(`/vortex init (empty task + --force) OK (empty --task → default focus; --force honored, not swallowed)`);
+        }
+      }
+    } finally {
+      await rm(emptyTaskTmp, { recursive: true, force: true });
+    }
+
+    // 5c) Full CLI path through runVortexCli — proves the boundary bug is closed at
+    //     the real entry point for the pathological values Codex flagged. Every call
+    //     uses --force on an already-initialized repo, so if a value swallowed
+    //     --force the overwrite would NOT happen and the profile name would not
+    //     change. Covers a bare-quote value AND an empty value, on BOTH the
+    //     shorthand (`init …`) and the explicit (`vortex vortex init …`) forms.
+    const cliTmp = await mkdtemp(join(tmpdir(), "vortex-cli-e2e-"));
+    const prevRoot = process.env.VORTEX_REPO_ROOT;
+    try {
+      await mkdir(join(cliTmp, "data"), { recursive: true });
+      process.env.VORTEX_REPO_ROOT = cliTmp;
+      const sink = () => {};
+      const profilePath = join(cliTmp, "data", "_memory", "user_profile.md");
+      // [argv, expectedName, label] — argv[0] "init" = shorthand, "vortex" = explicit double word.
+      const cliCases = [
+        [["init", "--name", "Alpha", "--role", "r1"], "Alpha", "shorthand fresh init"],
+        [["vortex", "init", "--name", "Beta", "--role", "r2", "--task", '"', "--force"], "Beta", "explicit, bare-quote task + --force"],
+        [["init", "--name", "Gamma", "--role", "r3", "--task", "", "--force"], "Gamma", "shorthand, empty task + --force"],
+        [["vortex", "init", "--name", "Delta", "--role", "r4", "--task", "", "--force"], "Delta", "explicit, empty task + --force"],
+      ];
+      let cliOk = true;
+      for (const [argv, expected, label] of cliCases) {
+        const code = await runVortexCli(argv, { stdout: sink, stderr: sink });
+        const profile = existsSync(profilePath) ? await readFile(profilePath, "utf8") : "";
+        if (code !== 0 || !profile.includes(expected)) {
+          cliOk = false;
+          fail(`runVortexCli ${label}: exit ${code}, profile should hold "${expected}" (--force not swallowed), got: ${profile.slice(0, 80)}`);
+          break;
+        }
+      }
+      if (cliOk) {
+        log(`runVortexCli CLI path OK (shorthand + explicit "vortex vortex"; bare-quote and empty --task; --force honored every time)`);
+      }
+    } finally {
+      if (prevRoot === undefined) delete process.env.VORTEX_REPO_ROOT;
+      else process.env.VORTEX_REPO_ROOT = prevRoot;
+      await rm(cliTmp, { recursive: true, force: true });
     }
 
     // 6a) /vortex status — uninitialized (fresh temp tree, no user_profile).

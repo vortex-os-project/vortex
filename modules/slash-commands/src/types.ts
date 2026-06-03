@@ -23,12 +23,20 @@ export interface CommandArg {
  * - `rest` — the unparsed trailing portion of the input (everything after
  *   the command name), provided as-is for commands that prefer to handle
  *   their own parsing.
+ * - `argv` — pre-split argument tokens (everything after the command name),
+ *   present only when the caller already holds the shell-split argv (e.g. the
+ *   `vortex` CLI). A command that does its own quote-aware tokenization should
+ *   prefer this over re-parsing `rest`: it avoids the lossy
+ *   string-join-then-re-tokenize round-trip, so quotes/spaces/empty values in a
+ *   token can never shift the boundaries of later tokens. Absent for the
+ *   typed-slash path, where the command falls back to tokenizing `rest`.
  * - `context` — resolved repository paths from `@vortex-os/core.makeContext`.
  */
 export interface CommandInput {
   readonly raw: string;
   readonly args: Readonly<Record<string, string>>;
   readonly rest: string;
+  readonly argv?: readonly string[];
   readonly context: ModuleContext;
 }
 

@@ -88,7 +88,7 @@ Adopted 2026-05-28. VortEX's user-experience principle is that the agent **propo
 
 **The principle.** The framework starts visibly empty and grows through **agent-initiated proposals the user accepts**. Concretely:
 
-- `/vortex init` creates only what the user explicitly named (profile + today's worklog seeded with the stated focus). It does **not** pre-seed `_HUB-*` hubs, sample worklogs, category placeholders, or example memories. Empty `.gitkeep` directories exist because modules need them, but they are not the user's signal to start filling things in.
+- `/vortex init` creates only what the user explicitly named (profile + today's worklog seeded with the stated focus, or a default focus when none is given). It does **not** pre-seed `_HUB-*` hubs, sample worklogs, category placeholders, or example memories. Empty `.gitkeep` directories exist because modules need them, but they are not the user's signal to start filling things in.
 - As a session accumulates content (the live conversation produces an insight; multiple related docs land in the same category; a decision-shaped statement is made), the agent **detects the moment** and proposes the next structural step. Examples:
   - *"This conversation has built up a worth-capturing insight — want me to write it up as `data/work/<topic>.md`?"*
   - *"You now have 5 docs about `<topic>` across worklog and decision-log — make `_HUB-<topic>.md` to cross-link them?"*

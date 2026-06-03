@@ -26,14 +26,14 @@ npm install @vortex-os/base @vortex-os/memory-extended
 
 `@vortex-os/base` ships a `vortex` CLI. Two ways to a working instance:
 
-**Easiest — let your agent do it.** In a new folder, open your coding agent (Claude Code, Codex, …) and tell it: *"install `@vortex-os/base` and `@vortex-os/memory-extended`, then run `vortex init`."* The agent installs the packages and runs `init` (which asks for your name / role / what you're working on) — done. Bonus: the agent runs npm in its own shell, so the Windows PowerShell issue above never comes up.
+**Easiest — let your agent do it.** In a new folder, open your coding agent (Claude Code, Codex, …) and tell it — **keep the literal `vortex init`, don't translate or paraphrase it**: *"install `@vortex-os/base` and `@vortex-os/memory-extended`, then run `vortex init`."* (Before the rule files exist the agent has no VortEX context, so a paraphrase like "initialize vortex" can be misread as a generic project setup; the exact `vortex init` avoids that.) The agent installs the packages and runs `init` (which asks for your name and role; what you're working on is optional). **Then restart the agent in that folder** so it loads the freshly created rule files (`CLAUDE.md`, `AGENTS.md`, …) and session hooks — agents read those only at startup. Bonus: the agent runs npm in its own shell, so the Windows PowerShell issue above never comes up.
 
 **Manual — three steps:**
 
 ```bash
 npm install @vortex-os/base @vortex-os/memory-extended   # framework + semantic-recall add-on
-npx vortex init                                          # scaffold the instance (asks name / role / task)
-# then open your agent (e.g. `claude`) in that folder
+npx vortex init                                          # scaffold the instance (asks name + role; task optional)
+# then open your agent (e.g. `claude`) in that folder — a fresh start loads the rules init just created
 ```
 
 `npx vortex init` is non-destructive and creates, in the current folder:

@@ -42,6 +42,7 @@ import {
 } from "@vortex-os/core";
 import {
   runSlash,
+  runSlashArgv,
   CommandNotFoundError,
   type CommandRegistry,
 } from "@vortex-os/slash-commands";
@@ -104,16 +105,36 @@ export function resolveRepoRoot(): string {
 }
 
 /**
- * Re-quote a single shell-supplied argv token so the quote-aware slash
- * tokenizer treats it as one token again. The shell consumed the original
- * quotes, so a value with spaces (`try vortex`) would otherwise be re-split.
- * Wraps in double quotes when the token holds whitespace; uses single quotes
- * when it also contains a double quote.
+ * Wrap a shell-supplied argv token that contains whitespace in quotes, so the
+ * value stays visible as a single quoted span in the reassembled command string.
+ * Used only by `argvToSlash` for the non-`/vortex` commands; `/vortex` threads
+ * its tokens directly (see `runVortexCli`) and never round-trips through here.
+ * Note: the non-`/vortex` runner splits on whitespace only (it is not
+ * quote-aware), so this is best-effort preservation of the pre-existing
+ * behavior, not a guarantee of perfect token reunification.
  */
 function requote(token: string): string {
   if (!/\s/.test(token)) return token;
   if (token.includes('"') && !token.includes("'")) return `'${token}'`;
   return `"${token.replace(/"/g, '')}"`;
+}
+
+/**
+ * Reassemble shell-split argv into the `/`-command string `runSlash` expects,
+ * for every command EXCEPT `/vortex`. Whitespace-containing values are wrapped by
+ * `requote` so they stay visible as a quoted span, and empty tokens are dropped.
+ * `runSlash` then splits this on whitespace only (it is NOT quote-aware), so this
+ * path preserves the long-standing behavior of those commands rather than
+ * guaranteeing perfect token reunification.
+ *
+ * `/vortex` deliberately bypasses this: the CLI threads its tokens straight to
+ * the handler (`runSlashArgv` in runVortexCli), which is what fixes the
+ * quoted/empty-value boundary bug — no lossy join-then-resplit round-trip.
+ */
+export function argvToSlash(argv: readonly string[]): string {
+  const name = argv[0] ?? "";
+  const body = argv.slice(1).map(requote).join(" ");
+  return `/${name} ${body}`.trim();
 }
 
 /**
@@ -255,21 +276,30 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return 0;
     }
 
-    // `vortex init|status|import|doctor|sync` are shortcuts for the `/vortex`
-    // root command's subcommands — so `npx vortex init` works as documented,
-    // not just `npx vortex vortex init`. Anything else is dispatched as the
-    // slash command of the same name (e.g. `vortex agenda` → `/agenda`).
-    //
-    // The shell already split argv into tokens; the slash runner re-tokenizes
-    // the string (quote-aware), so any argv element containing whitespace must
-    // be re-quoted or it would be re-split (e.g. `--task "try vortex"` → two
-    // tokens). `requote` restores the boundary the shell consumed.
+    // `vortex init|status|import|doctor|update|sync` are shortcuts for the
+    // `/vortex` root command's subcommands — so `npx vortex init` works as
+    // documented, not just `npx vortex vortex init`. Anything else dispatches as
+    // the slash command of the same name (e.g. `vortex agenda` → `/agenda`).
     const name = argv[0]!;
     const isVortexSub = (VORTEX_SUBCOMMANDS as readonly string[]).includes(name);
-    const body = (isVortexSub ? argv : argv.slice(1)).map(requote).join(" ");
-    const slash = isVortexSub ? `/vortex ${body}` : `/${name} ${body}`;
     const context = makeContext(repoRoot);
-    const result = await runSlash(slash.trim(), { registry, context });
+
+    if (isVortexSub || name === "vortex") {
+      // Both forms target `/vortex`. Thread the already-split tokens straight to
+      // the handler rather than rebuilding a string the runner would re-split —
+      // that round-trip is lossy (a quoted/empty value can shift later token
+      // boundaries and swallow a following flag like `--force`). The shorthand
+      // keeps the full argv (argv[0] is the subcommand); the explicit
+      // `vortex vortex …` form drops the leading `vortex` word.
+      const subArgv = isVortexSub ? argv : argv.slice(1);
+      const result = await runSlashArgv("vortex", subArgv, { registry, context });
+      out(JSON.stringify(result, null, 2) + "\n");
+      return 0;
+    }
+
+    // Every other command goes through the whitespace-split runner; they don't
+    // re-tokenize, so `argvToSlash` re-quotes spaced values and drops empties.
+    const result = await runSlash(argvToSlash(argv), { registry, context });
     out(JSON.stringify(result, null, 2) + "\n");
     return 0;
   } catch (e) {

@@ -60,6 +60,40 @@ export async function runSlash(
   return command.handler(ci);
 }
 
+/**
+ * Dispatch a command by name with pre-split argument tokens, skipping the
+ * whitespace split `runSlash` does on a raw string. Use this when the caller
+ * already holds clean tokens (e.g. the shell-split `vortex` CLI argv): the
+ * tokens reach the handler verbatim via `CommandInput.argv`, so quotes, spaces,
+ * or empty values inside a token can never shift the boundaries of later tokens
+ * (the lossy hazard of joining argv into a string and re-tokenizing it).
+ *
+ * `argv` is the tokens AFTER the command name. `rest`/`args` are still derived
+ * for handlers that read them, but a quote-aware command should prefer `argv`.
+ */
+export async function runSlashArgv(
+  name: string,
+  argv: readonly string[],
+  { registry, context }: RunOptions,
+): Promise<unknown> {
+  if (name.length === 0) {
+    throw new Error("Empty command name");
+  }
+  const command = registry.get(name);
+  if (!command) {
+    throw new CommandNotFoundError(name);
+  }
+  const args = parseArgs(argv, command.args);
+  const ci: CommandInput = {
+    raw: [name, ...argv].join(" "),
+    args,
+    rest: argv.join(" "),
+    argv,
+    context,
+  };
+  return command.handler(ci);
+}
+
 function parseArgs(
   tokens: readonly string[],
   schema: readonly CommandArg[] | undefined,
