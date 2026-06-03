@@ -180,7 +180,8 @@ Installing the `@vortex-os/session-rituals` plugin gives you the five everyday s
 
 ```
 /vortex init                # first-run wizard — auto-creates user_profile + first worklog (hubs created via active proposal)
-/vortex help                # subcommand list (init/status/import/doctor/sync/help)
+/vortex global-setup        # use VortEX from ANY folder — merges an instance pointer + session hooks into your global ~/.claude (merge-safe; --decline to dismiss)
+/vortex help                # subcommand list (init/status/import/doctor/update/sync/global-setup/help)
 /vortex sync                # developer workflow — git pull → npm install → npm run build → npm run verify in one go
 /session-start              # reports the time + counts under data/{_memory,worklog,decision-log,runbooks,hubs}
 /reindex                    # regenerate all _INDEX.md files (10 categories)
@@ -191,6 +192,8 @@ Installing the `@vortex-os/session-rituals` plugin gives you the five everyday s
 ```
 
 Right after you first clone an instance, start with a single `/vortex init`. The wizard asks for your name and role (a first task is optional — it defaults if you skip it) and creates the first worklog; from there, hubs and curated artifacts are created by proactive-curator through active proposal + user consent (the Proactive-Suggestion-First principle).
+
+To use VortEX from **any** folder — not just the instance directory — run `/vortex global-setup` once. It merges an instance pointer + the session hooks into your global `~/.claude` (`settings.json`, `vortex-global.json`, and a small pointer block in `CLAUDE.md`); all writes are merge-safe and idempotent, and `vortex global-setup --decline` dismisses the one-time offer. (The global session hook fires wherever `@vortex-os/base` resolves; if a folder has no local install, `npm i -g @vortex-os/base` makes it resolve everywhere — the `CLAUDE.md` pointer works regardless.)
 
 For detailed command behavior, see [`plugins/session-rituals/README.md`](./plugins/session-rituals/README.md). For how `/curate` is wired, see the "Opt-in /curate surface" section on the [`@vortex-os/base` npm page](https://www.npmjs.com/package/@vortex-os/base).
 

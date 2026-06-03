@@ -102,7 +102,8 @@ These slash-commands are installed into `.claude/commands/` by `vortex init` (th
 
 | Command | What it does |
 |---|---|
-| `/vortex` | Instance operations: `init`, `status`, `import`, `doctor`, `update`, `help`. |
+| `/vortex` | Instance operations: `init`, `status`, `import`, `doctor`, `update`, `global-setup`, `help`. |
+| `/vortex global-setup` | Use VortEX from **any** folder — merges an instance pointer + session hooks into your global `~/.claude` (merge-safe, idempotent; `--decline` to dismiss the offer). |
 | `/session-start` | Start-of-session report — recent work, current counts, the time. |
 | `/log <section>` | Append a section to today's worklog (creates it if needed). |
 | `/decision <slug> <title>` | Create a new Decision Log entry from the template. |

@@ -10,7 +10,7 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 | `/reindex [dir]` | Regenerate `_INDEX.md` for one or all known data directories. Unchanged indexes are skipped. |
 | `/decision <slug> <title...>` | Create a new Decision Log entry from the template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite. |
 | `/log <section-title>` | Append a `## <section-title>` section to today's worklog entry. Errors if no entry exists for today (entry creation is the host's job). |
-| `/vortex <sub>` | Root command with subcommands. `init` = first-time setup wizard. `help` = list subcommands. `status`/`import`/`doctor`/`sync`. |
+| `/vortex <sub>` | Root command with subcommands. `init` = first-time setup wizard. `global-setup` = use VortEX from any folder. `help` = list subcommands. `status`/`import`/`doctor`/`update`/`sync`. |
 | `/curate [--insight\|--hub\|--reset-declined]` | Surface proactive-curator proposals (insight capture + hub curation). Opt-in: registered only when an `LLMJudge` is supplied to `createRitualRegistry`. |
 | `/recall <query> [--k N] [--source memory] [--no-filter]` | Hybrid semantic search over memories (`@vortex-os/memory-extended`). Returns structured hits, not a report. Opt-in: registered only when an embedder is supplied. |
 
@@ -35,6 +35,16 @@ Two call shapes:
 When called with no input args, the command returns `status: "needs-input"` and a list of prompts. The host (Claude Code or another agent) is expected to ask the user those prompts and re-invoke `/vortex init` with the answers as flags. Hosts that already have the information can supply name + role (and optionally `--task`) up front.
 
 A repeat call without `--force` returns `already-initialized` instead of overwriting.
+
+### `/vortex global-setup [--decline]` — use VortEX from any folder
+
+By default VortEX runs from the instance folder (where `init` wired the per-instance hooks). `global-setup` makes one instance reachable from **any** folder by merging into the user's global `~/.claude` (every write merge-safe and idempotent):
+
+- `~/.claude/settings.json` — the SessionStart/SessionEnd hooks, using the **same command string** as the per-instance hook so Claude Code's identical-hook dedup means the instance folder never double-fires.
+- `~/.claude/vortex-global.json` — an `{ instanceRoot }` pointer. `resolveRepoRoot()` reads it (precedence: `VORTEX_REPO_ROOT` env → cwd if it is itself an instance → this pointer → cwd), so commands run from any folder record to the one instance. With no pointer, resolution is unchanged (`env || cwd`).
+- `~/.claude/CLAUDE.md` — a marker-delimited pointer block (regenerated in place; other content preserved).
+
+The target must be an initialized instance (absolute path with `.agent/vortex.json` or `data/_memory/user_profile.md`) or the command refuses. `init` offers this on completion, and the session-start report offers it once to existing instances; `--decline` records a dismissal so it stops asking. The global hook fires wherever `@vortex-os/base` resolves — run `npm i -g @vortex-os/base` if a folder has no local install (the `CLAUDE.md` pointer works regardless). Returns `{ status: "completed" | "declined" | "error", created, modified, skipped, nextActions }`.
 
 ## Usage
 

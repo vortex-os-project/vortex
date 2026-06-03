@@ -65,6 +65,12 @@ To trim the surface area: delete the module folder under `modules/`, remove the 
 
 > **Phase 9 follow-ups** (see Phase 9 entry below) — `/vortex init` **no-hub-at-init** policy adopted 2026-05-28 (morning) after a definition↔code audit revealed the original `_HUB-<role>` seeding contradicted `data/README.md`'s topic-based hub definition. Hub *creation during normal use* is then handled by the `proactive-curator` module (2026-05-28 afternoon decision) — same-topic doc accumulation surfaces a hub proposal; the operator accepts to create. See [`proactive-curator-design.md`](./proactive-curator-design.md). `/til` command renamed to `/log` during 5/27 til→worklog framework-wide rename. `status` / `import` / `doctor` all promoted to active by 5/28; PLANNED_SUBS is now empty.
 
+**Global usage (`/vortex global-setup`).** Implemented 2026-06-04 (decision: default-on via consent, 2026-06-03).
+
+- [x] `vortex global-setup` (and `/vortex global-setup`) makes one instance reachable from **any** folder by merging into the user's global `~/.claude`: SessionStart/SessionEnd hooks in `settings.json` (same command string as the per-instance hook → Claude Code dedup, no double-fire), an `{ instanceRoot }` pointer in `vortex-global.json`, and a marker-delimited pointer block in `CLAUDE.md`. All writes merge-safe + idempotent.
+- [x] `resolveRepoRoot` precedence: `VORTEX_REPO_ROOT` env → cwd if it is an instance → global pointer → cwd. Identical to the prior `env || cwd` until a pointer exists (zero change for existing users). Decline (`--decline`) is persisted so the one-time offer stops; `init` offers it on completion and the session-start report offers it once to existing instances.
+- [x] Hardened via adversarial review (Codex ×3 rounds + a multi-agent panel): ENOENT-only reads (never clobber an unreadable file), target validated as a real absolute instance before any write, CRLF-tolerant line-anchored CLAUDE.md markers, both-hooks "done" check, pointer-before-hook write order, declinedAt cleared on setup. Known limit: the global hook fires only where `@vortex-os/base` resolves (`npm i -g` recommended); the `CLAUDE.md` pointer works regardless. Currently Claude Code only.
+
 **Phase 7n O — Roadmap reorder + Phase 11 design doc.** Completed 2026-05-26.
 
 - [x] Roadmap reordered — Phase 10 (per-module repo split + npm publish) is now the **1st-release milestone**. Memory-extended (was Phase 8) becomes Phase 11; development-toolkit cluster (was Phase 9) becomes Phase 12.
