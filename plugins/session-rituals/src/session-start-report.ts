@@ -266,13 +266,19 @@ export function renderSessionStartReport(
       readonly command: string | null;
       readonly registry: string;
     };
+    /**
+     * One-time offer: this machine has not enabled "VortEX from any folder" and
+     * the user hasn't declined. The agent asks once; on yes → `vortex
+     * global-setup`, on no → `vortex global-setup --decline` (so it stops asking).
+     */
+    readonly globalSetupOffer?: boolean;
   },
 ): string {
   // The hook writes this report to stdout as CONTEXT INJECTION — the user does
   // not see it on their screen. Lead with an explicit relay directive so the
   // agent surfaces it in the first reply instead of assuming it was displayed.
   const lines: string[] = [
-    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), and any ⚠️ warnings. Don't assume this was displayed.]",
+    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), and any ⚠️ warnings. Don't assume this was displayed.]",
     "",
     BOOT_BANNER,
     "",
@@ -362,6 +368,15 @@ export function renderSessionStartReport(
     lines.push(
       `- ⬆️ update available: ${uc.package} ${uc.installed ?? "?"} → ${uc.latest} (checked ${uc.registry}) — ` +
         `ask the user, then to apply: ${uc.command}`,
+    );
+  }
+
+  // One-time global-usage offer (existing-user path). Ask once; the agent runs
+  // `vortex global-setup` on yes, `vortex global-setup --decline` on no.
+  if (extras?.globalSetupOffer) {
+    lines.push(
+      "- 🌐 use VortEX from any folder? — enable with `vortex global-setup` (adds an instance pointer + session hook to your global ~/.claude, merge-safe). " +
+        "Ask the user once; on no, run `vortex global-setup --decline` so it stops asking.",
     );
   }
 

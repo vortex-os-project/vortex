@@ -52,6 +52,17 @@ import {
   readInstalledBaseVersion,
   argvToSlash,
   runVortexCli,
+  applyGlobalSetup,
+  recordGlobalSetupDecline,
+  inspectGlobalSetup,
+  readGlobalInstancePointer,
+  upsertGlobalBlock,
+  globalSettingsPath,
+  globalStatePath,
+  globalMemoryPath,
+  globalSettingsHasHook,
+  isInstanceRoot,
+  resolveRepoRoot,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -1612,12 +1623,12 @@ async function verifyVortex(log, fail) {
     const registry = createRitualRegistry();
     const context = makeContext(vortexTmp);
 
-    // 1) /vortex help — 7 subcommands + 4 sibling commands.
+    // 1) /vortex help — 8 subcommands + 4 sibling commands.
     const help = await runSlash("/vortex help", { registry, context });
     if (!help || help.subcommand !== "help") {
       fail(`/vortex help returned ${JSON.stringify(help)?.slice(0, 60)}`);
-    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 7) {
-      fail(`/vortex help expected 7 subcommands, got ${help.subcommands?.length}`);
+    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 8) {
+      fail(`/vortex help expected 8 subcommands, got ${help.subcommands?.length}`);
     } else if (!Array.isArray(help.siblingCommands) || help.siblingCommands.length !== 4) {
       fail(`/vortex help expected 4 siblingCommands (session-start/log/decision/reindex), got ${help.siblingCommands?.length}`);
     } else {
@@ -1854,6 +1865,302 @@ async function verifyVortex(log, fail) {
       if (prevRoot === undefined) delete process.env.VORTEX_REPO_ROOT;
       else process.env.VORTEX_REPO_ROOT = prevRoot;
       await rm(cliTmp, { recursive: true, force: true });
+    }
+
+    // 5d) global-setup — make the instance reachable from any folder by merging
+    //     into a FAKE global ~/.claude (the real ~/.claude is never touched).
+    //     Pure block upsert (incl. content above AND below), instance detection,
+    //     fresh-machine apply with classification, merge-safety, idempotence,
+    //     malformed-state tolerance, hook detection, whitespace pointer, decline,
+    //     and the decline→setup transition.
+    {
+      const mkInstanceDir = async (label) => {
+        const d = await mkdtemp(join(tmpdir(), label));
+        await mkdir(join(d, ".agent"), { recursive: true });
+        await writeFile(join(d, ".agent", "vortex.json"), "{}\n", "utf8");
+        return d;
+      };
+
+      // Pure CLAUDE.md block upsert: insert, preserve content above+below, idempotent, replace-in-place.
+      const ABS = "/abs/inst/A";
+      const ABS2 = "/abs/inst/B";
+      const blkEmpty = upsertGlobalBlock("", ABS);
+      const around = `# My rules\n\nkeep tests fast\n\n${upsertGlobalBlock("", ABS)}\n\n## Footer\n\nmore\n`;
+      const replaced = upsertGlobalBlock(around, ABS2);
+      if (!blkEmpty.includes("VORTEX-GLOBAL:BEGIN") || !blkEmpty.includes(ABS)) {
+        fail(`upsertGlobalBlock (empty): ${blkEmpty.slice(0, 80)}`);
+      } else if (upsertGlobalBlock(blkEmpty, ABS) !== blkEmpty) {
+        fail(`upsertGlobalBlock not idempotent`);
+      } else if (
+        !replaced.startsWith("# My rules") ||
+        !replaced.includes("## Footer") ||
+        !replaced.includes(ABS2) ||
+        replaced.includes(ABS) ||
+        (replaced.match(/VORTEX-GLOBAL:BEGIN/g) || []).length !== 1
+      ) {
+        fail(`upsertGlobalBlock replace-in-place lost content or duplicated: ${replaced}`);
+      } else {
+        log(`upsertGlobalBlock OK (insert / preserve above+below / idempotent / replace-in-place)`);
+      }
+
+      // CRLF managed block (Windows) must still match + replace in place, not duplicate.
+      {
+        const crlf = (`# Win rules\n\n${upsertGlobalBlock("", ABS)}\n\n## Tail\n`).replace(/\n/g, "\r\n");
+        const out = upsertGlobalBlock(crlf, ABS2);
+        if ((out.match(/VORTEX-GLOBAL:BEGIN/g) || []).length !== 1) {
+          fail(`CRLF upsert duplicated the block`);
+        } else if (!out.includes(ABS2) || out.includes(ABS) || !out.includes("# Win rules") || !out.includes("## Tail")) {
+          fail(`CRLF upsert lost content or kept old path: ${out.slice(0, 100)}`);
+        } else {
+          log(`upsertGlobalBlock CRLF OK (matches + replaces a CRLF block in place; no duplicate)`);
+        }
+      }
+
+      // isInstanceRoot predicate.
+      {
+        const i1 = await mkInstanceDir("vortex-isinst-agent-");
+        const i2 = await mkdtemp(join(tmpdir(), "vortex-isinst-mem-"));
+        await mkdir(join(i2, "data", "_memory"), { recursive: true });
+        await writeFile(join(i2, "data", "_memory", "user_profile.md"), "x", "utf8");
+        const i3 = await mkdtemp(join(tmpdir(), "vortex-isinst-none-"));
+        try {
+          if (!isInstanceRoot(i1) || !isInstanceRoot(i2) || isInstanceRoot(i3)) {
+            fail(`isInstanceRoot: agent=${isInstanceRoot(i1)} mem=${isInstanceRoot(i2)} none=${isInstanceRoot(i3)}`);
+          } else log(`isInstanceRoot OK (.agent/vortex.json or data/_memory/user_profile.md ⇒ true; bare dir ⇒ false)`);
+        } finally {
+          for (const d of [i1, i2, i3]) await rm(d, { recursive: true, force: true });
+        }
+      }
+
+      // Fresh-machine apply: home with NO .claude → all three files created; CLAUDE.md is only the block.
+      {
+        const fHome = await mkdtemp(join(tmpdir(), "vortex-freshhome-"));
+        const fInst = await mkInstanceDir("vortex-freshinst-");
+        try {
+          const r = await applyGlobalSetup({ instanceRoot: fInst, home: fHome });
+          const md = await readFile(globalMemoryPath(fHome), "utf8");
+          if (r.created.length !== 3 || r.modified.length !== 0 || r.skipped.length !== 0) {
+            fail(`fresh apply classification: ${JSON.stringify(r)}`);
+          } else if (!md.trimStart().startsWith("<!-- VORTEX-GLOBAL:BEGIN")) {
+            fail(`fresh CLAUDE.md should be only the block: ${md.slice(0, 60)}`);
+          } else if (!globalSettingsHasHook(fHome)) {
+            fail(`fresh apply did not wire both hooks`);
+          } else log(`applyGlobalSetup fresh-home OK (3 created; CLAUDE.md is just the block; both hooks wired)`);
+        } finally {
+          await rm(fHome, { recursive: true, force: true });
+          await rm(fInst, { recursive: true, force: true });
+        }
+      }
+
+      // Merge-safety + classification + idempotence against pre-existing hook + key + content.
+      const gHome = await mkdtemp(join(tmpdir(), "vortex-ghome-"));
+      const gInst = await mkInstanceDir("vortex-ginst-");
+      try {
+        await mkdir(join(gHome, ".claude"), { recursive: true });
+        await writeFile(
+          join(gHome, ".claude", "settings.json"),
+          JSON.stringify({ model: "sonnet", hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo other" }] }] } }, null, 2),
+          "utf8",
+        );
+        await writeFile(join(gHome, ".claude", "CLAUDE.md"), "# Existing global rules\n\nbe concise\n", "utf8");
+        if (inspectGlobalSetup(gHome, gInst).done) fail(`inspect before: should not be done`);
+
+        const r1 = await applyGlobalSetup({ instanceRoot: gInst, home: gHome });
+        const settings = JSON.parse(await readFile(globalSettingsPath(gHome), "utf8"));
+        const hasStart = settings.hooks?.SessionStart?.some((g) => g.hooks?.some((h) => h.command === SESSION_START_COMMAND));
+        const keptOther = settings.hooks?.SessionStart?.some((g) => g.hooks?.some((h) => h.command === "echo other"));
+        const md = await readFile(globalMemoryPath(gHome), "utf8");
+        const cls =
+          r1.created.includes(globalStatePath(gHome)) &&
+          r1.modified.includes(globalSettingsPath(gHome)) &&
+          r1.modified.includes(globalMemoryPath(gHome));
+        if (!hasStart || !keptOther || settings.model !== "sonnet") {
+          fail(`merge: start=${hasStart} other=${keptOther} key=${settings.model}`);
+        } else if (!cls) {
+          fail(`first-run classification: ${JSON.stringify(r1)}`);
+        } else if (!md.startsWith("# Existing global rules") || !md.includes(gInst)) {
+          fail(`CLAUDE.md merge: ${md.slice(0, 80)}`);
+        } else if (!inspectGlobalSetup(gHome, gInst).done || readGlobalInstancePointer(gHome) !== gInst) {
+          fail(`inspect/pointer after apply`);
+        } else {
+          const r2 = await applyGlobalSetup({ instanceRoot: gInst, home: gHome });
+          if (r2.created.length || r2.modified.length || r2.skipped.length !== 3) fail(`not idempotent: ${JSON.stringify(r2)}`);
+          else log(`applyGlobalSetup OK (merge preserves hook+key+content; classification; pointer; done; idempotent)`);
+        }
+      } finally {
+        await rm(gHome, { recursive: true, force: true });
+        await rm(gInst, { recursive: true, force: true });
+      }
+
+      // Malformed/whitespace state tolerated; hook-detection edges; apply recovers.
+      {
+        const mHome = await mkdtemp(join(tmpdir(), "vortex-mhome-"));
+        const mInst = await mkInstanceDir("vortex-minst-");
+        try {
+          await mkdir(join(mHome, ".claude"), { recursive: true });
+          await writeFile(globalStatePath(mHome), '{ "instanceRoot": ', "utf8");
+          if (readGlobalInstancePointer(mHome) !== null) fail(`malformed state should read as null`);
+          if (globalSettingsHasHook(mHome) !== false) fail(`no settings.json → hasHook false`);
+          await writeFile(globalStatePath(mHome), JSON.stringify({ instanceRoot: "   " }), "utf8");
+          if (readGlobalInstancePointer(mHome) !== null) fail(`whitespace pointer should read as null`);
+          await writeFile(globalStatePath(mHome), "{ bad", "utf8");
+          await applyGlobalSetup({ instanceRoot: mInst, home: mHome });
+          if (readGlobalInstancePointer(mHome) !== mInst) fail(`apply did not recover malformed state`);
+          else if (!globalSettingsHasHook(mHome)) fail(`apply did not wire hooks after malformed state`);
+          else log(`global state robustness OK (malformed→null; whitespace→null; no-settings→false; apply recovers)`);
+        } finally {
+          await rm(mHome, { recursive: true, force: true });
+          await rm(mInst, { recursive: true, force: true });
+        }
+      }
+
+      // Non-ENOENT read failure must ABORT (not clobber): settings.json is a directory.
+      {
+        const xHome = await mkdtemp(join(tmpdir(), "vortex-xhome-"));
+        const xInst = await mkInstanceDir("vortex-xinst-");
+        try {
+          await mkdir(globalSettingsPath(xHome), { recursive: true }); // a DIR where the file should be
+          let threw = false;
+          try {
+            await applyGlobalSetup({ instanceRoot: xInst, home: xHome });
+          } catch {
+            threw = true;
+          }
+          if (!threw) fail(`applyGlobalSetup should abort when settings.json is unreadable (a directory), not clobber`);
+          else log(`applyGlobalSetup abort-on-read-error OK (non-ENOENT read rethrows; no silent overwrite)`);
+        } finally {
+          await rm(xHome, { recursive: true, force: true });
+          await rm(xInst, { recursive: true, force: true });
+        }
+      }
+
+      // Decline, then setup → declinedAt cleared, done true.
+      {
+        const dHome = await mkdtemp(join(tmpdir(), "vortex-dhome-"));
+        const dInst = await mkInstanceDir("vortex-dinst-");
+        try {
+          await recordGlobalSetupDecline({ home: dHome });
+          const a = inspectGlobalSetup(dHome, dInst);
+          if (!a.declined || a.done || readGlobalInstancePointer(dHome) !== null) fail(`decline: ${JSON.stringify(a)}`);
+          else {
+            await applyGlobalSetup({ instanceRoot: dInst, home: dHome });
+            const b = inspectGlobalSetup(dHome, dInst);
+            if (!b.done || b.declined) fail(`decline→setup should clear decline + be done, got ${JSON.stringify(b)}`);
+            else log(`decline→setup OK (declined recorded; setup clears it and is done)`);
+          }
+        } finally {
+          await rm(dHome, { recursive: true, force: true });
+          await rm(dInst, { recursive: true, force: true });
+        }
+      }
+    }
+
+    // 5e) global-setup through the full CLI (runVortexCli) with a FAKE HOME via
+    //     env override. Real instance marker required; the guard must refuse a
+    //     non-instance target.
+    {
+      const cHome = await mkdtemp(join(tmpdir(), "vortex-cli-ghome-"));
+      const cInst = await mkdtemp(join(tmpdir(), "vortex-cli-ginst-"));
+      await mkdir(join(cInst, ".agent"), { recursive: true });
+      await writeFile(join(cInst, ".agent", "vortex.json"), "{}\n", "utf8");
+      const bad = await mkdtemp(join(tmpdir(), "vortex-cli-bad-")); // NOT an instance
+      const prevHome = process.env.HOME;
+      const prevUP = process.env.USERPROFILE;
+      const prevRoot = process.env.VORTEX_REPO_ROOT;
+      const sink = () => {};
+      try {
+        process.env.HOME = cHome;
+        process.env.USERPROFILE = cHome;
+        process.env.VORTEX_REPO_ROOT = cInst;
+        const code = await runVortexCli(["global-setup"], { stdout: sink, stderr: sink });
+        if (code !== 0) fail(`runVortexCli global-setup exit ${code}`);
+        else if (!globalSettingsHasHook(cHome)) fail(`CLI global-setup did not wire the global hook`);
+        else if (readGlobalInstancePointer(cHome) !== cInst) fail(`CLI global-setup pointer wrong`);
+        else {
+          const badHome = await mkdtemp(join(tmpdir(), "vortex-cli-badhome-"));
+          process.env.HOME = badHome;
+          process.env.USERPROFILE = badHome;
+          process.env.VORTEX_REPO_ROOT = bad;
+          try {
+            await runVortexCli(["global-setup"], { stdout: sink, stderr: sink });
+            if (readGlobalInstancePointer(badHome) !== null || globalSettingsHasHook(badHome)) {
+              fail(`guard: global-setup wrote state for a non-instance folder`);
+            } else log(`runVortexCli global-setup OK (wires a real instance; refuses a non-instance target)`);
+          } finally {
+            await rm(badHome, { recursive: true, force: true });
+          }
+        }
+      } finally {
+        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+        if (prevUP === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUP;
+        if (prevRoot === undefined) delete process.env.VORTEX_REPO_ROOT; else process.env.VORTEX_REPO_ROOT = prevRoot;
+        await rm(cHome, { recursive: true, force: true });
+        await rm(cInst, { recursive: true, force: true });
+        await rm(bad, { recursive: true, force: true });
+      }
+    }
+
+    // 5f) resolveRepoRoot precedence + the session-start global-setup offer render.
+    {
+      const origCwd = process.cwd();
+      const pHome = await mkdtemp(join(tmpdir(), "vortex-phome-"));
+      const eHome = await mkdtemp(join(tmpdir(), "vortex-ehome-"));
+      const instA = await mkdtemp(join(tmpdir(), "vortex-rA-"));
+      const instB = await mkdtemp(join(tmpdir(), "vortex-rB-"));
+      const nonInst = await mkdtemp(join(tmpdir(), "vortex-rN-"));
+      for (const d of [instA, instB]) {
+        await mkdir(join(d, ".agent"), { recursive: true });
+        await writeFile(join(d, ".agent", "vortex.json"), "{}\n", "utf8");
+      }
+      const prevHome = process.env.HOME;
+      const prevUP = process.env.USERPROFILE;
+      const prevRoot = process.env.VORTEX_REPO_ROOT;
+      try {
+        process.env.HOME = pHome;
+        process.env.USERPROFILE = pHome;
+        await applyGlobalSetup({ instanceRoot: instA, home: pHome }); // pointer → instA
+        delete process.env.VORTEX_REPO_ROOT;
+        process.chdir(instB);
+        const inInstance = resolveRepoRoot(); // cwd is an instance → cwd wins over pointer
+        process.chdir(nonInst);
+        const viaPointer = resolveRepoRoot(); // cwd not an instance → global pointer
+        process.env.VORTEX_REPO_ROOT = instB;
+        const viaEnv = resolveRepoRoot(); // env override wins
+        delete process.env.VORTEX_REPO_ROOT;
+        process.env.HOME = eHome;
+        process.env.USERPROFILE = eHome; // no pointer here
+        process.chdir(nonInst);
+        const viaCwd = resolveRepoRoot();
+        if (inInstance !== instB) fail(`resolveRepoRoot: cwd-instance should win, got ${inInstance}`);
+        else if (viaPointer !== instA) fail(`resolveRepoRoot: should use pointer, got ${viaPointer}`);
+        else if (viaEnv !== instB) fail(`resolveRepoRoot: env override should win, got ${viaEnv}`);
+        else if (viaCwd !== nonInst) fail(`resolveRepoRoot: no pointer → cwd, got ${viaCwd}`);
+        else log(`resolveRepoRoot precedence OK (env > cwd-instance > pointer > cwd)`);
+      } finally {
+        process.chdir(origCwd);
+        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+        if (prevUP === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUP;
+        if (prevRoot === undefined) delete process.env.VORTEX_REPO_ROOT; else process.env.VORTEX_REPO_ROOT = prevRoot;
+        for (const d of [pHome, eHome, instA, instB, nonInst]) await rm(d, { recursive: true, force: true });
+      }
+
+      // Offer render: present when globalSetupOffer true, absent otherwise.
+      {
+        const oTmp = await mkdtemp(join(tmpdir(), "vortex-offer-"));
+        try {
+          await mkdir(join(oTmp, "data"), { recursive: true });
+          const rep = await collectSessionStartReport(makeContext(oTmp));
+          const withOffer = renderSessionStartReport(rep, { globalSetupOffer: true });
+          const without = renderSessionStartReport(rep, {});
+          if (!withOffer.includes("vortex global-setup")) {
+            fail(`offer render should mention global-setup: ${withOffer.slice(0, 200)}`);
+          } else if (without.includes("vortex global-setup")) {
+            fail(`offer should be absent when not offered`);
+          } else log(`session-start offer render OK (present with globalSetupOffer; absent without)`);
+        } finally {
+          await rm(oTmp, { recursive: true, force: true });
+        }
+      }
     }
 
     // 6a) /vortex status — uninitialized (fresh temp tree, no user_profile).

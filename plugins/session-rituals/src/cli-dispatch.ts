@@ -51,6 +51,11 @@ import { resolveTemplatesDir } from "./commands/vortex.js";
 import { runTemplatesUpdate } from "./update.js";
 import { checkBaseUpdate } from "./update-check.js";
 import {
+  isInstanceRoot,
+  readGlobalInstancePointer,
+  inspectGlobalSetup,
+} from "./global-setup.js";
+import {
   collectSessionStartReport,
   renderSessionStartReport,
   detectWorklogGaps,
@@ -70,7 +75,7 @@ import {
  * `npx vortex init` / `status` / `doctor` working without the user typing the
  * `vortex vortex` double word.
  */
-const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync"] as const;
+const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup"] as const;
 
 export interface CliIo {
   /** Write a chunk to stdout. Default: `process.stdout.write`. */
@@ -99,9 +104,26 @@ export async function buildRegistry(): Promise<CommandRegistry> {
   }
 }
 
-/** Resolve the repo root the same way every entry point should: env override, else cwd. */
+/**
+ * Resolve the repo root every entry point should use. Precedence:
+ *   1. `VORTEX_REPO_ROOT` env — explicit override always wins.
+ *   2. cwd, if cwd is itself an initialized instance — running inside an instance
+ *      uses that instance (so multiple instances on one machine still work).
+ *   3. the global pointer (`~/.claude/vortex-global.json`), set by
+ *      `vortex global-setup` — so commands run from any other folder record to
+ *      the one central instance.
+ *   4. cwd — the original fallback.
+ * Until global-setup runs (no pointer), this is identical to the old behavior:
+ * env override, else cwd.
+ */
 export function resolveRepoRoot(): string {
-  return process.env.VORTEX_REPO_ROOT?.trim() || process.cwd();
+  const override = process.env.VORTEX_REPO_ROOT?.trim();
+  if (override) return override;
+  const cwd = process.cwd();
+  if (isInstanceRoot(cwd)) return cwd;
+  const pointer = readGlobalInstancePointer();
+  if (pointer) return pointer;
+  return cwd;
 }
 
 /**
@@ -704,6 +726,17 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Global-usage offer (existing-user path): if this machine has not enabled
+  // "VortEX from any folder" and the user has not declined, offer it once per
+  // session. Reads the global ~/.claude state; never blocks the report.
+  let globalSetupOffer = false;
+  try {
+    const gs = inspectGlobalSetup(undefined, repoRoot);
+    globalSetupOffer = !gs.done && !gs.declined;
+  } catch {
+    // never block the session report on the global-setup probe
+  }
+
   out(
     renderSessionStartReport(report, {
       git,
@@ -713,6 +746,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       vectorizeSetup: vectorizeSetupStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,
       updateCheck: updateCheck ?? undefined,
+      globalSetupOffer: globalSetupOffer || undefined,
     }),
   );
 }

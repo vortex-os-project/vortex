@@ -19,6 +19,7 @@ import {
   parseSettings,
   serializeSettings,
 } from "../ensure-hooks.js";
+import { applyGlobalSetup, recordGlobalSetupDecline, isSafeInstanceRoot } from "../global-setup.js";
 import {
   inspectOwnership,
   repairOwnershipManifest,
@@ -203,6 +204,15 @@ export interface VortexSyncResult {
   readonly nextActions: readonly string[];
 }
 
+export interface VortexGlobalSetupResult {
+  readonly subcommand: "global-setup";
+  readonly status: "completed" | "declined" | "error";
+  readonly created: readonly string[];
+  readonly modified: readonly string[];
+  readonly skipped: readonly string[];
+  readonly nextActions: readonly string[];
+}
+
 export type VortexResult =
   | VortexInitResult
   | VortexStatusResult
@@ -210,6 +220,7 @@ export type VortexResult =
   | VortexDoctorResult
   | VortexSyncResult
   | VortexUpdateResult
+  | VortexGlobalSetupResult
   | VortexPlannedResult
   | VortexHelpResult;
 
@@ -239,6 +250,7 @@ export const vortexCommand: Command<VortexResult> = {
     if (sub === "doctor") return runDoctor(input, restAfterSub);
     if (sub === "update") return runUpdate(input, restAfterSub);
     if (sub === "sync") return runSync(input, restAfterSub);
+    if (sub === "global-setup") return runGlobalSetup(input, restAfterSub);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
       return {
@@ -296,6 +308,12 @@ function runHelp(): VortexHelpResult {
         name: "sync",
         description:
           "Framework-developer workflow: git pull → npm install → npm run build → npm run verify. Stops on first failure. End users on npm registry do not need this.",
+        state: "active",
+      },
+      {
+        name: "global-setup",
+        description:
+          "Enable VortEX from ANY folder: merge a SessionStart/SessionEnd hook + instance pointer into your global ~/.claude (settings.json + vortex-global.json) and add a pointer block to ~/.claude/CLAUDE.md. Merge-safe and idempotent. Pass --decline to dismiss the offer so it stops appearing.",
         state: "active",
       },
       { name: "help", description: "Show this list.", state: "active" },
@@ -688,6 +706,8 @@ async function runInit(
     "  /session-start               — daily start-of-session report",
     `Open ${worklogPath} to see your first worklog — it already names "${task}".`,
     "Hubs grow organically: once 3+ categories accumulate on the same topic, create `hubs/_HUB-<topic>.md` to cross-link them.",
+    "",
+    "🌐 Optional — use VortEX from ANY folder, not just this one? Run `vortex global-setup` (adds an instance pointer + session hook to your global ~/.claude, merge-safe). Skip with `vortex global-setup --decline`.",
   ];
 
   const importPrompt: string[] = [];
@@ -714,6 +734,87 @@ async function runInit(
     created,
     externalFolders,
     nextActions: [...baseNext, ...importPrompt],
+  };
+}
+
+/**
+ * `/vortex global-setup [--decline]` — make this instance reachable from ANY
+ * folder by merging the VortEX hooks + an instance pointer into the user's
+ * global `~/.claude` config (settings.json + vortex-global.json + a CLAUDE.md
+ * pointer block). All writes are merge-safe and idempotent. `--decline` records
+ * a dismissal so the session-start offer stops appearing. See `../global-setup`.
+ */
+async function runGlobalSetup(
+  input: CommandInput,
+  tokens: readonly string[],
+): Promise<VortexGlobalSetupResult> {
+  const instanceRoot = input.context.repoRoot;
+
+  if (tokens.includes("--decline")) {
+    try {
+      const statePath = await recordGlobalSetupDecline();
+      return {
+        subcommand: "global-setup",
+        status: "declined",
+        created: [],
+        modified: [statePath],
+        skipped: [],
+        nextActions: [
+          "Noted — VortEX will not offer global usage again.",
+          "Changed your mind later? Run `vortex global-setup` any time to enable it.",
+        ],
+      };
+    } catch (e) {
+      return globalSetupError(`Could not record the decline: ${(e as Error)?.message ?? e}`);
+    }
+  }
+
+  // Guard: never write a global pointer to anything that is not an absolute,
+  // control-char-free, initialized VortEX instance — otherwise every any-folder
+  // command would mis-resolve to a bogus path, and a crafted path could corrupt
+  // the CLAUDE.md block.
+  if (!isSafeInstanceRoot(instanceRoot)) {
+    return globalSetupError(
+      `Refusing to enable global usage: "${instanceRoot}" is not a valid initialized VortEX instance ` +
+        `(need an absolute path containing .agent/vortex.json or data/_memory/user_profile.md, and no newlines). ` +
+        `Run this from your instance folder, or pass VORTEX_REPO_ROOT=<instance path>.`,
+    );
+  }
+
+  try {
+    const { created, modified, skipped } = await applyGlobalSetup({ instanceRoot });
+    const changed = created.length + modified.length;
+    return {
+      subcommand: "global-setup",
+      status: "completed",
+      created,
+      modified,
+      skipped,
+      nextActions: [
+        changed > 0
+          ? "Global usage enabled — VortEX now works from any folder."
+          : "Global usage was already set up — nothing to change.",
+        "Open a NEW agent session (in any folder) so the global rules + session hook load.",
+        `Records still go to this instance: ${instanceRoot}`,
+        "Note: the global session hook fires only where `@vortex-os/base` resolves. If a folder has no local install and the report doesn't appear, run `npm i -g @vortex-os/base` once — the ~/.claude/CLAUDE.md pointer works regardless.",
+        "Undo: delete the VortEX block from ~/.claude/CLAUDE.md and the VortEX hooks from ~/.claude/settings.json.",
+      ],
+    };
+  } catch (e) {
+    return globalSetupError(
+      `Global setup failed: ${(e as Error)?.message ?? e}. Your ~/.claude was not left mis-routing (the pointer is written before the hook).`,
+    );
+  }
+}
+
+function globalSetupError(message: string): VortexGlobalSetupResult {
+  return {
+    subcommand: "global-setup",
+    status: "error",
+    created: [],
+    modified: [],
+    skipped: [],
+    nextActions: [message],
   };
 }
 

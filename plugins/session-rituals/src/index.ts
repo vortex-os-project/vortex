@@ -3,6 +3,19 @@ export type { RitualRegistryOptions } from "./registry.js";
 export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash } from "./cli-dispatch.js";
 export type { CliIo } from "./cli-dispatch.js";
 export {
+  applyGlobalSetup,
+  recordGlobalSetupDecline,
+  inspectGlobalSetup,
+  readGlobalInstancePointer,
+  isInstanceRoot,
+  renderGlobalBlock,
+  upsertGlobalBlock,
+  globalSettingsPath,
+  globalStatePath,
+  globalMemoryPath,
+  globalSettingsHasHook,
+} from "./global-setup.js";
+export {
   computeCurateFingerprint,
   runCurateAccept,
   runCurateCandidates,
