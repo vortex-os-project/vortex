@@ -292,7 +292,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  status —  instance state report\n` +
           `  import —  bring an existing notes folder into data/\n` +
           `  doctor —  health diagnosis\n` +
-          `  update —  refresh framework templates from the installed package (hash-guarded; --dry-run to preview)\n\n` +
+          `  update —  refresh framework templates from the installed package (hash-guarded; --dry-run to preview; --adopt <path> to re-adopt a file you edited)\n\n` +
           `Usage: vortex <command> [args...]\n`,
       );
       return 0;

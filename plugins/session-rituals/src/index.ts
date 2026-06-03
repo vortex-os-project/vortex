@@ -86,7 +86,7 @@ export type {
   OpenDecision,
   CollectAgendaOptions,
 } from "./agenda.js";
-export { vortexCommand } from "./commands/vortex.js";
+export { vortexCommand, parseAdoptArgs } from "./commands/vortex.js";
 export type {
   VortexResult,
   VortexInitResult,

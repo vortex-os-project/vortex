@@ -52,6 +52,7 @@ import {
   readInstalledBaseVersion,
   argvToSlash,
   runVortexCli,
+  parseAdoptArgs,
   applyGlobalSetup,
   recordGlobalSetupDecline,
   inspectGlobalSetup,
@@ -1277,6 +1278,209 @@ try {
       else if (existsSync(join(inst, "AGENTS.md.new")))
         fail("unmanaged: should not even write a .new for an unmanaged slot");
       else log("update unmanaged OK (foreign AGENTS.md untouched even when its template changed upstream)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── update --adopt: re-adopt a divergent/foreign framework file to the
+  //    template (backed up), re-track it, and make the re-adoption stick. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-adopt-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", V2); // AGENTS.md changes upstream (v2)
+      await mkdir(inst, { recursive: true });
+      const owned = "my own AGENT, never VortEX's\n";
+      await writeFile(join(inst, "AGENTS.md"), owned, "utf8");
+      await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] });
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1); // AGENTS.md → installedSha256: null (foreign)
+      const mp = ownershipManifestPath(ctx);
+
+      const res = await runTemplatesUpdate(ctx, t2, { adopt: new Set(["AGENTS.md"]) });
+      const act = res.actions.find((a) => a.path === "AGENTS.md");
+      const onDisk = await readFile(join(inst, "AGENTS.md"), "utf8");
+      const agent = JSON.parse(await readFile(mp, "utf8")).files.find((f) => f.path === "AGENTS.md");
+      if (!act || act.action !== "adopt") fail(`adopt: AGENTS.md should be adopted, got ${JSON.stringify(act)}`);
+      else if (onDisk !== V2["routers/AGENTS.md"]) fail("adopt: AGENTS.md not refreshed to the v2 template");
+      else if (res.summary.adopted !== 1 || res.status !== "updated")
+        fail(`adopt: expected status updated + adopted=1, got ${res.status} / ${JSON.stringify(res.summary)}`);
+      else if (!act.backupPath || (await readFile(join(inst, act.backupPath), "utf8")) !== owned)
+        fail(`adopt: prior (owned) AGENTS.md was not backed up (backupPath: ${act.backupPath})`);
+      else if (!agent || agent.installedSha256 !== agent.sourceSha256 || agent.installedSha256 !== sha(V2["routers/AGENTS.md"]))
+        fail(`adopt: AGENTS.md should now be tracked (installed==source==hash(v2)), got ${JSON.stringify(agent)}`);
+      else {
+        // Re-adoption sticks: a plain update now sees it as pristine/unchanged.
+        const again = await runTemplatesUpdate(ctx, t2, {});
+        const a2 = again.actions.find((a) => a.path === "AGENTS.md");
+        // Idempotent: re-running --adopt on the now-stock file is a no-op (no 2nd backup).
+        const readopt = await runTemplatesUpdate(ctx, t2, { adopt: new Set(["AGENTS.md"]) });
+        const a3 = readopt.actions.find((a) => a.path === "AGENTS.md");
+        if (again.status !== "ok" || !a2 || a2.action !== "unchanged")
+          fail(`adopt: after re-adopt a plain update should be a no-op, got ${again.status} / ${JSON.stringify(a2)}`);
+        else if (!a3 || a3.action !== "unchanged" || readopt.summary.adopted !== 0 || a3.backupPath)
+          fail(`adopt: re-running --adopt on a stock file must be idempotent (unchanged, no new backup), got ${JSON.stringify(a3)}`);
+        else log("update --adopt OK (foreign → template, backed up, re-tracked; re-adoption sticks and re-running --adopt is idempotent)");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── auto re-track: a foreign slot whose on-disk file is now byte-identical to
+  //    the template is silently re-tracked by a plain update (no --adopt). ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-retrack-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", V2);
+      await mkdir(inst, { recursive: true });
+      await writeFile(join(inst, "AGENTS.md"), "divergent at first\n", "utf8");
+      await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] });
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1); // AGENTS.md → null (foreign)
+      // The user brings AGENTS.md in line with the NEW (v2) template by hand.
+      await writeFile(join(inst, "AGENTS.md"), V2["routers/AGENTS.md"], "utf8");
+      const mp = ownershipManifestPath(ctx);
+
+      const res = await runTemplatesUpdate(ctx, t2, {}); // no --adopt
+      const act = res.actions.find((a) => a.path === "AGENTS.md");
+      const agent = JSON.parse(await readFile(mp, "utf8")).files.find((f) => f.path === "AGENTS.md");
+      if (!act || act.action !== "unchanged")
+        fail(`retrack: byte-identical foreign file should be re-tracked as unchanged, got ${JSON.stringify(act)}`);
+      else if (res.summary.adopted !== 0)
+        fail(`retrack: should not count as an adopt (no overwrite), got adopted=${res.summary.adopted}`);
+      else if (!agent || agent.installedSha256 !== sha(V2["routers/AGENTS.md"]))
+        fail(`retrack: AGENTS.md should now be tracked (installed==hash(v2)), got ${JSON.stringify(agent)}`);
+      else log("update auto re-track OK (foreign file made identical to the template is silently re-tracked, no overwrite)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── update --adopt on config is refused (user-owned; settings must not be wiped). ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-adopt-config-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      const V2cfg = { ...V2, "config/vortex.json": '{"updates":{"check":"session"}}\n' };
+      await writeTemplates(t2, "2.0.0", V2cfg);
+      await mkdir(join(inst, ".agent"), { recursive: true });
+      const myCfg = '{"autoRecord":{"worklog":true}}\n';
+      await writeFile(join(inst, ".agent", "vortex.json"), myCfg, "utf8"); // user settings, divergent → foreign
+      await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] });
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      const res = await runTemplatesUpdate(ctx, t2, { adopt: new Set([".agent/vortex.json"]) });
+      const act = res.actions.find((a) => a.path === ".agent/vortex.json");
+      const onDisk = await readFile(join(inst, ".agent", "vortex.json"), "utf8");
+      const refused = res.nextActions.some((s) => s.includes("--adopt .agent/vortex.json") && s.includes("refused"));
+      if (act && act.action === "adopt") fail("adopt-config: config was adopted — must be refused");
+      else if (onDisk !== myCfg) fail("adopt-config: user settings were overwritten — must be untouched");
+      else if (res.summary.adopted !== 0) fail(`adopt-config: should not count an adopt, got ${res.summary.adopted}`);
+      else if (!refused) fail(`adopt-config: expected a refusal note in nextActions, got ${JSON.stringify(res.nextActions)}`);
+      else log("update --adopt config OK (refused; user settings untouched; refusal surfaced)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── update --adopt --dry-run: previews the adopt but writes nothing. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-adopt-dry-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await writeTemplates(t2, "2.0.0", V2);
+      await mkdir(inst, { recursive: true });
+      const owned = "my own AGENT\n";
+      await writeFile(join(inst, "AGENTS.md"), owned, "utf8");
+      await installInto(inst, t1, { "routers/CLAUDE.md": V1["routers/CLAUDE.md"] });
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+      const mp = ownershipManifestPath(ctx);
+      const before = await readFile(mp, "utf8");
+
+      const res = await runTemplatesUpdate(ctx, t2, { adopt: new Set(["AGENTS.md"]), dryRun: true });
+      const act = res.actions.find((a) => a.path === "AGENTS.md");
+      if (res.status !== "dry-run") fail(`adopt-dry: expected dry-run, got ${res.status}`);
+      else if (!act || act.action !== "adopt") fail(`adopt-dry: should plan an adopt, got ${JSON.stringify(act)}`);
+      else if (res.summary.adopted !== 1) fail(`adopt-dry: expected adopted=1 in plan, got ${res.summary.adopted}`);
+      else if ((await readFile(join(inst, "AGENTS.md"), "utf8")) !== owned) fail("adopt-dry: modified the file — must write nothing");
+      else if (act.backupPath) fail("adopt-dry: created a backup — must write nothing");
+      else if ((await readFile(mp, "utf8")) !== before) fail("adopt-dry: rewrote the manifest — must write nothing");
+      else log("update --adopt --dry-run OK (plans the adopt, writes nothing)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── update --adopt <unknown>: a path that is not a framework slot is reported. ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-adopt-unknown-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+
+      const res = await runTemplatesUpdate(ctx, t1, { adopt: new Set(["does/not/exist.md"]) });
+      const noted = res.nextActions.some((s) => s.includes("--adopt does/not/exist.md") && s.includes("not a framework-managed file"));
+      if (res.summary.adopted !== 0) fail(`adopt-unknown: should adopt nothing, got ${res.summary.adopted}`);
+      else if (!noted) fail(`adopt-unknown: expected an unknown-path note, got ${JSON.stringify(res.nextActions)}`);
+      else log("update --adopt unknown-path OK (matches no slot → reported, nothing written)");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── parseAdoptArgs: CLI `--adopt <path>` (repeatable) → normalized dest paths. ──
+  {
+    const got = parseAdoptArgs(["--dry-run", "--adopt", "AGENTS.md", "--adopt", ".claude\\commands\\recall.md", "--adopt", "./.agent/vortex.json"]);
+    const want = new Set(["AGENTS.md", ".claude/commands/recall.md", ".agent/vortex.json"]);
+    const same = got.size === want.size && [...want].every((p) => got.has(p));
+    const noFlag = parseAdoptArgs(["--dry-run"]).size === 0;
+    const danglingSafe = parseAdoptArgs(["--adopt"]).size === 0; // trailing flag, no value → ignored, no crash
+    if (!same) fail(`parseAdoptArgs: expected ${JSON.stringify([...want])}, got ${JSON.stringify([...got])}`);
+    else if (!noFlag) fail("parseAdoptArgs: no --adopt should yield an empty set");
+    else if (!danglingSafe) fail("parseAdoptArgs: a trailing --adopt with no value must be ignored");
+    else log("parseAdoptArgs OK (repeatable, backslashes→/ and leading ./ stripped, dangling flag safe)");
+  }
+
+  // ── update report splits divergent foreign files: adoptable framework files
+  //    (named + pointed to --adopt) vs user-owned config (kept as defaults). ──
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-update-split-"));
+    try {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      const V2cfg = { ...V2, "config/vortex.json": '{"updates":{"check":"session"}}\n' };
+      await writeTemplates(t2, "2.0.0", V2cfg);
+      await installInto(inst, t1, V1); // all pristine first
+      // Make exactly two slots foreign: one framework router + the config file.
+      await writeFile(join(inst, "AGENTS.md"), "my own AGENT\n", "utf8");
+      await writeFile(join(inst, ".agent", "vortex.json"), '{"autoRecord":{}}\n', "utf8");
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1); // AGENTS.md + vortex.json → foreign; rest pristine
+
+      const res = await runTemplatesUpdate(ctx, t2, {}); // no --adopt
+      const namesAdoptable = res.nextActions.some((s) => s.includes("diverged: AGENTS.md"));
+      const adoptHint = res.nextActions.some((s) => s.includes("--adopt <path>"));
+      const userOwnedNote = res.nextActions.some((s) => s.includes("user-owned file(s)"));
+      const configMisflagged = res.nextActions.some((s) => s.includes("diverged: .agent/vortex.json"));
+      if (!namesAdoptable || !adoptHint)
+        fail(`split: should name the adoptable framework file + point to --adopt, got ${JSON.stringify(res.nextActions)}`);
+      else if (!userOwnedNote)
+        fail(`split: should note the user-owned config separately, got ${JSON.stringify(res.nextActions)}`);
+      else if (configMisflagged)
+        fail("split: must NOT list config as adoptable (would nudge a refused --adopt)");
+      else log("update report split OK (adoptable framework file named + --adopt hint; user-owned config kept separate)");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -26,7 +26,11 @@
 // file on disk to `installedSha256` — equal ⇒ pristine ⇒ replaceable; diverged
 // ⇒ user-edited ⇒ conflict. `installedSha256: null` marks a slot whose on-disk
 // file diverges from the template (a foreign / user-owned file) — never auto-
-// replaced.
+// replaced. Two escape hatches keep a `null` slot from being stranded forever:
+// if its on-disk file later becomes byte-identical to the template, a plain
+// update silently re-tracks it (nothing to lose); and `update --adopt <path>`
+// force-refreshes a named diverged file to the template (backing up the prior
+// bytes first) and re-tracks it — config files are user-owned and refused.
 //
 // `--templates-only` is local and needs no network: the "newer templates" come
 // from the currently-installed package's `templates/` dir (the same dir `init`
@@ -83,6 +87,7 @@ export type UpdateFileActionKind =
   | "conflict" // user edited the file → new template written to `<file>.new`
   | "locally-modified" // user edited it but the template is unchanged → left alone
   | "unmanaged" // foreign slot (installedSha256 === null) → skipped
+  | "adopt" // user named it in --adopt → overwritten with the template and re-tracked
   | "removed-upstream" // template no longer shipped → file kept, dropped from manifest
   | "unchanged"; // already matches the current template
 
@@ -122,6 +127,8 @@ export interface VortexUpdateResult {
     readonly conflicts: number;
     readonly unchanged: number;
     readonly unmanaged: number;
+    /** Files force-refreshed to the template via `--adopt` (prior bytes backed up). */
+    readonly adopted: number;
     readonly locallyModified: number;
     readonly removedUpstream: number;
     /** Files whose apply threw (left unchanged) — surfaces a partial run. */
@@ -393,9 +400,13 @@ interface PlannedOp {
 export async function runTemplatesUpdate(
   ctx: ModuleContext,
   templatesDir: string | null,
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; adopt?: ReadonlySet<string> } = {},
 ): Promise<VortexUpdateResult> {
   const dryRun = options.dryRun ?? false;
+  // Dest paths (repoRoot-relative, POSIX) the user explicitly asked to re-adopt:
+  // force-refresh to the template and re-track, even if foreign/edited. Empty by
+  // default — adoption only ever happens on an explicit `--adopt`.
+  const adopt = options.adopt ?? new Set<string>();
   const base: Omit<VortexUpdateResult, "status" | "actions" | "summary" | "nextActions"> = {
     subcommand: "update",
     mode: "templates-only",
@@ -435,6 +446,10 @@ export async function runTemplatesUpdate(
   const ownByTemplateId = new Map(own.files.map((e) => [e.templateId, e]));
   const seenTemplateIds = new Set<string>();
   const seenDest = new Set<string>();
+  // `--adopt` bookkeeping: which named paths matched a real slot (so the rest are
+  // reported as unknown), and which were refused because they are user-owned config.
+  const adoptMatched = new Set<string>();
+  const adoptRefusedConfig: string[] = [];
 
   // ── PLAN ──
   const ops: PlannedOp[] = [];
@@ -455,6 +470,32 @@ export async function runTemplatesUpdate(
     const exists = existsSync(destAbs);
     const curHash = exists ? await sha256File(destAbs) : null;
     const prior = ownByTemplateId.get(templateId);
+
+    // Explicit `--adopt <path>`: the user chose to force this file back to the
+    // shipped template and re-track it, whatever its current state (foreign,
+    // edited, or conflicted). Config is user-owned (adoption would wipe live
+    // settings) — refuse and fall through to the file's normal (no-write) branch.
+    if (adopt.has(path)) {
+      adoptMatched.add(path);
+      if (!idx.path.startsWith("config/")) {
+        if (exists && curHash === newSource) {
+          // Already identical to the template — nothing to overwrite; just track.
+          ops.push({
+            action: { path, templateId, action: "unchanged", detail: "already matches the template — re-tracked" },
+            entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+          });
+        } else {
+          ops.push({
+            action: { path, templateId, action: "adopt", detail: "re-adopted to the template — your version is backed up" },
+            shippedAbs,
+            destAbs,
+            entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+          });
+        }
+        continue;
+      }
+      adoptRefusedConfig.push(path); // user-owned config — never adopt; fall through
+    }
 
     // New framework file in this version (no prior manifest entry).
     if (!prior) {
@@ -489,8 +530,19 @@ export async function runTemplatesUpdate(
     }
 
     // Foreign slot — on-disk diverges from the template (installedSha256===null).
-    // Never auto-managed (would clobber a user-owned file).
+    // Never auto-OVERWRITTEN (would clobber a user-owned file). But if the file is
+    // now byte-identical to the template, there is nothing to lose by tracking it,
+    // so re-adopt it automatically (mirrors buildOwnershipManifest's pristine
+    // detection) — this rescues a file the user manually brought back in line,
+    // which the old `=== null` short-circuit stranded from updates forever.
     if (prior.installedSha256 === null) {
+      if (exists && curHash === newSource) {
+        ops.push({
+          action: { path, templateId, action: "unchanged", detail: "matches the template — re-tracked" },
+          entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+        });
+        continue;
+      }
       ops.push({
         action: { path, templateId, action: "unmanaged", detail: "on-disk file diverges from the template — left untouched" },
         entry: { ...prior, sourceSha256: newSource },
@@ -645,6 +697,18 @@ export async function runTemplatesUpdate(
           await mkdir(dirname(destAbs), { recursive: true });
           const backupPath = await writeDotNew(destAbs, content);
           if (backupPath) action = { ...action, backupPath };
+        } else if (action.action === "adopt") {
+          // Explicit re-adopt: back up whatever the user has on disk, then
+          // overwrite with the template. No divert-to-`.new` — the user asked for
+          // the template. (The entry already records installedSha256 = newSource.)
+          if (existsSync(destAbs)) {
+            const backupAbs = join(backupRoot, action.path);
+            await mkdir(dirname(backupAbs), { recursive: true });
+            await copyFile(destAbs, backupAbs);
+            action = { ...action, backupPath: toPosix(relative(ctx.repoRoot, backupAbs)) };
+          }
+          await mkdir(dirname(destAbs), { recursive: true });
+          await atomicWriteFile(destAbs, content);
         }
       } catch (e) {
         applyError = true;
@@ -686,7 +750,7 @@ export async function runTemplatesUpdate(
   }
 
   const summary = summarize(appliedActions);
-  const changes = summary.replaced + summary.restored + summary.installed;
+  const changes = summary.replaced + summary.restored + summary.installed + summary.adopted;
   const status: VortexUpdateResult["status"] = dryRun
     ? "dry-run"
     : summary.conflicts > 0
@@ -702,18 +766,21 @@ export async function runTemplatesUpdate(
     toVersion,
     actions: appliedActions,
     summary,
-    nextActions: buildNextActions(status, summary, appliedActions, dryRun, fromVersion, toVersion),
+    nextActions: buildNextActions(status, summary, appliedActions, dryRun, fromVersion, toVersion, {
+      adoptRefusedConfig,
+      adoptUnknown: [...adopt].filter((p) => !adoptMatched.has(p)),
+    }),
   };
 }
 
 function emptySummary(): VortexUpdateResult["summary"] {
-  return { replaced: 0, restored: 0, installed: 0, conflicts: 0, unchanged: 0, unmanaged: 0, locallyModified: 0, removedUpstream: 0, errors: 0 };
+  return { replaced: 0, restored: 0, installed: 0, conflicts: 0, unchanged: 0, unmanaged: 0, adopted: 0, locallyModified: 0, removedUpstream: 0, errors: 0 };
 }
 
 function summarize(actions: readonly UpdateFileAction[]): VortexUpdateResult["summary"] {
   const s = {
     replaced: 0, restored: 0, installed: 0, conflicts: 0,
-    unchanged: 0, unmanaged: 0, locallyModified: 0, removedUpstream: 0, errors: 0,
+    unchanged: 0, unmanaged: 0, adopted: 0, locallyModified: 0, removedUpstream: 0, errors: 0,
   };
   for (const a of actions) {
     // An errored apply did NOT change the file destructively — count it as an
@@ -725,6 +792,7 @@ function summarize(actions: readonly UpdateFileAction[]): VortexUpdateResult["su
     else if (a.action === "conflict") s.conflicts++;
     else if (a.action === "unchanged") s.unchanged++;
     else if (a.action === "unmanaged") s.unmanaged++;
+    else if (a.action === "adopt") s.adopted++;
     else if (a.action === "locally-modified") s.locallyModified++;
     else if (a.action === "removed-upstream") s.removedUpstream++;
   }
@@ -738,10 +806,14 @@ function buildNextActions(
   dryRun: boolean,
   fromVersion: string,
   toVersion: string,
+  adopt: { adoptRefusedConfig: readonly string[]; adoptUnknown: readonly string[] } = {
+    adoptRefusedConfig: [],
+    adoptUnknown: [],
+  },
 ): string[] {
   const out: string[] = [];
   if (dryRun) {
-    const changes = summary.replaced + summary.restored + summary.installed;
+    const changes = summary.replaced + summary.restored + summary.installed + summary.adopted;
     out.push(
       changes + summary.conflicts === 0
         ? `Dry run: templates already current (base ${toVersion}). Nothing would change.`
@@ -750,7 +822,7 @@ function buildNextActions(
   } else if (status === "ok") {
     out.push(`Templates already current (base ${toVersion}). Nothing to do.`);
   } else if (status === "updated") {
-    const n = summary.replaced + summary.restored + summary.installed;
+    const n = summary.replaced + summary.restored + summary.installed + summary.adopted;
     out.push(
       summary.errors > 0
         ? `Refreshed ${n} framework file(s); ${summary.errors} could not be applied — base stays ${fromVersion} until those resolve. Backups under data/.vortex/backups/.`
@@ -762,10 +834,37 @@ function buildNextActions(
       if (a.action === "conflict" && a.newFilePath) out.push(`  conflict: ${a.path} — review ${a.newFilePath} and merge by hand.`);
     }
   }
+  if (summary.adopted > 0) {
+    out.push(
+      dryRun
+        ? `Would re-adopt ${summary.adopted} file(s) to the template (your versions would be backed up). Re-run without --dry-run to apply.`
+        : `Re-adopted ${summary.adopted} file(s) to the template — your prior versions are backed up under data/.vortex/backups/.`,
+    );
+  }
   if (summary.errors > 0) {
     out.push(`⚠️ ${summary.errors} file(s) could not be applied (left unchanged) — see the per-file \`error\`. Re-run after resolving; your files are intact.`);
   }
-  if (summary.unmanaged > 0) out.push(`${summary.unmanaged} file(s) diverge from the template and are not VortEX-managed — skipped.`);
+  // Divergent foreign files split into two kinds with different remedies: framework
+  // files the user can re-adopt to the template, and user-owned config that is
+  // intentionally never updated (new options fall back to defaults instead).
+  const unmanaged = actions.filter((a) => a.action === "unmanaged");
+  const adoptable = unmanaged.filter((a) => !a.path.startsWith(".agent/"));
+  const userOwned = unmanaged.filter((a) => a.path.startsWith(".agent/"));
+  if (adoptable.length > 0) {
+    out.push(
+      `${adoptable.length} framework file(s) diverge from the template and are NOT getting updates — run \`vortex update --adopt <path>\` to refresh one to the template (your version is backed up first):`,
+    );
+    for (const a of adoptable) out.push(`  diverged: ${a.path}`);
+  }
+  if (userOwned.length > 0) {
+    out.push(`${userOwned.length} user-owned file(s) (your settings) are intentionally not updated — new options fall back to defaults.`);
+  }
+  for (const p of adopt.adoptRefusedConfig) {
+    out.push(`--adopt ${p}: refused — that is your settings file; adopting would wipe your settings, and new options already fall back to defaults.`);
+  }
+  for (const p of adopt.adoptUnknown) {
+    out.push(`--adopt ${p}: not a framework-managed file — nothing to adopt.`);
+  }
   if (summary.locallyModified > 0) out.push(`${summary.locallyModified} file(s) you edited are unchanged upstream — kept as-is.`);
   return out;
 }

@@ -301,7 +301,7 @@ function runHelp(): VortexHelpResult {
       {
         name: "update",
         description:
-          "Refresh framework-owned templates (routers, slash-command prompts, config) from the installed package — hash-guarded so files you edited are never overwritten (a `<file>.new` is written instead). Pass --dry-run to preview. Local; no network.",
+          "Refresh framework-owned templates (routers, slash-command prompts, config) from the installed package — hash-guarded so files you edited are never overwritten (a `<file>.new` is written instead). Pass --dry-run to preview. Pass --adopt <path> (repeatable) to force a file you edited back to the template and re-track it (your version is backed up; config is refused). Local; no network.",
         state: "active",
       },
       {
@@ -819,20 +819,42 @@ function globalSetupError(message: string): VortexGlobalSetupResult {
 }
 
 /**
- * `/vortex update [--templates-only] [--dry-run]` — refresh framework-owned
- * templates from the currently-installed package, hash-guarded so user edits
- * are never overwritten. `--templates-only` is the only mode implemented today
- * (package upgrade + re-exec + version awareness are later build-order items);
- * it is the default, so a bare `/vortex update` runs it. `--dry-run` previews
- * the plan without writing anything.
+ * `/vortex update [--templates-only] [--dry-run] [--adopt <path>...]` — refresh
+ * framework-owned templates from the currently-installed package, hash-guarded so
+ * user edits are never overwritten. `--templates-only` is the only mode implemented
+ * today (package upgrade + re-exec + version awareness are later build-order items);
+ * it is the default, so a bare `/vortex update` runs it. `--dry-run` previews the
+ * plan without writing anything. `--adopt <path>` (repeatable) force-refreshes a
+ * named diverged/edited framework file back to the template and re-tracks it (its
+ * prior bytes are backed up; user-owned config is refused).
  */
 async function runUpdate(
   input: CommandInput,
   tokens: readonly string[],
 ): Promise<VortexUpdateResult> {
   const dryRun = tokens.includes("--dry-run");
+  const adopt = parseAdoptArgs(tokens);
   const templatesDir = resolveTemplatesDir();
-  return runTemplatesUpdate(input.context, templatesDir, { dryRun });
+  return runTemplatesUpdate(input.context, templatesDir, {
+    dryRun,
+    adopt: adopt.size > 0 ? adopt : undefined,
+  });
+}
+
+/**
+ * Parse `--adopt <path>` (repeatable) tokens into the POSIX, repoRoot-relative
+ * dest paths the ownership manifest uses, so a Windows-style argument
+ * (`.claude\commands\recall.md` or a leading `./`) still matches a slot. The
+ * value is the dest path shown in the update report. Exported for tests.
+ */
+export function parseAdoptArgs(tokens: readonly string[]): Set<string> {
+  const adopt = new Set<string>();
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] === "--adopt" && i + 1 < tokens.length) {
+      adopt.add(tokens[++i]!.replace(/\\/g, "/").replace(/^\.\//, ""));
+    }
+  }
+  return adopt;
 }
 
 function parseInitArgs(tokens: readonly string[]): InitArgs {
