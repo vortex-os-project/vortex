@@ -14,17 +14,25 @@ Base entry point for **VortEX** — a Multi-Agent Personal AI Work OS framework.
 
 ## Install
 
+Install the framework, plus the optional `@vortex-os/memory-extended` add-on for semantic recall (drop it if you don't want search):
+
 ```bash
-npm install @vortex-os/base
+npm install @vortex-os/base @vortex-os/memory-extended
 ```
 
-## Quick start — one install, then `init`
+> **On Windows PowerShell?** If `npm` fails with a script-execution / `UnauthorizedAccess` error, that's PowerShell's default policy blocking npm's wrapper script — not a VortEX problem (it blocks *every* npm command). Fix it one of these ways: run `npm.cmd install …` instead of `npm install …`, or use `cmd.exe`, or enable scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force` and retry.
 
-`@vortex-os/base` ships a `vortex` CLI, so a working instance is three steps:
+## Quick start
+
+`@vortex-os/base` ships a `vortex` CLI. Two ways to a working instance:
+
+**Easiest — let your agent do it.** In a new folder, open your coding agent (Claude Code, Codex, …) and tell it: *"install `@vortex-os/base` and `@vortex-os/memory-extended`, then run `vortex init`."* The agent installs the packages and runs `init` (which asks for your name / role / what you're working on) — done. Bonus: the agent runs npm in its own shell, so the Windows PowerShell issue above never comes up.
+
+**Manual — three steps:**
 
 ```bash
-npm install @vortex-os/base     # install the framework into a new folder
-npx vortex init                 # scaffold the instance (asks for name / role / task)
+npm install @vortex-os/base @vortex-os/memory-extended   # framework + semantic-recall add-on
+npx vortex init                                          # scaffold the instance (asks name / role / task)
 # then open your agent (e.g. `claude`) in that folder
 ```
 

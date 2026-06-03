@@ -69,21 +69,26 @@ Pick whichever shape matches your environment. All six shapes let you start with
 
 ### 0. npm single-install (simplest)
 
-No clone, no build. `@vortex-os/base` ships a `vortex` CLI, so a working instance is just install → `init` → open your agent.
+No clone, no build. `@vortex-os/base` ships a `vortex` CLI. Two ways:
+
+**Easiest — let your agent do it.** In a new folder, open your coding agent (Claude Code, Codex, …) and tell it: *"install `@vortex-os/base` and `@vortex-os/memory-extended`, then run `vortex init`."* The agent installs the packages and runs `init` (it asks you for name / role / task) — done. The agent runs npm in its own shell, so the Windows PowerShell gotcha below never comes up.
+
+**Manual:**
 
 ```bash
-# 1) install the framework into a new folder
+# 1) install the framework + the semantic-recall add-on into a new folder
 mkdir my-vortex && cd my-vortex
-npm install @vortex-os/base
+npm install @vortex-os/base @vortex-os/memory-extended
 
 # 2) initialize the instance (asks for name / role / task)
 npx vortex init
 #  or inline:
 #    npx vortex init --name "Alex" --role "engineer" --task "set up my work notes"
 
-# 3) open your agent in that folder
-#    e.g. `claude`
+# 3) open your agent in that folder  (e.g. `claude`)
 ```
+
+> **On Windows PowerShell?** If `npm` fails with a script-execution / `UnauthorizedAccess` error, that's PowerShell's default policy blocking npm's wrapper script (it blocks *every* npm command, not just VortEX). Use `npm.cmd install …` instead of `npm install …`, or run it in `cmd.exe`, or enable scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force` and retry. (Or just use the agent route above, which sidesteps it.)
 
 `npx vortex init` is non-destructive (skips existing files) and creates, in the current folder:
 
