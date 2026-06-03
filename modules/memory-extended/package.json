@@ -64,9 +64,9 @@
   "dependencies": {
     "yaml": "^2.6.0"
   },
-  "_releaseNote": "0.5.3: widened the @vortex-os/base peer to accept ^0.6.0 (base bumped to 0.6.0 as a minor for new features; mx 0.5.2's range topped out at ^0.5.0 and would ERESOLVE-conflict against base 0.6.0). @vortex-os/base is the only @vortex-os peer; it is published. The proactive-curator surface this add-on used is inlined (src/internal/proactive-curator-helpers.ts), so no separate @vortex-os/proactive-curator dependency is needed. better-sqlite3 / classic-level are native peers. (Consider a broader range like '>=0.3.0 <1.0.0' to avoid re-publishing mx on every base minor.)",
+  "_releaseNote": "0.5.3: broadened the @vortex-os/base peer to '>=0.3.0 <1.0.0' (any 0.x) so an mx republish is NOT needed on every base minor. The trigger was base 0.6.0 (a minor for new features): mx 0.5.2's range topped out at ^0.5.0 and ERESOLVE-conflicted against base 0.6.0. @vortex-os/base is the only @vortex-os peer; it is published. The proactive-curator surface this add-on used is inlined (src/internal/proactive-curator-helpers.ts), so no separate @vortex-os/proactive-curator dependency is needed. better-sqlite3 / classic-level are native peers.",
   "peerDependencies": {
-    "@vortex-os/base": "^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0",
+    "@vortex-os/base": ">=0.3.0 <1.0.0",
     "better-sqlite3": "^12.0.0",
     "classic-level": "^3.0.0"
   },
