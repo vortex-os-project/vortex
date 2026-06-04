@@ -19,6 +19,14 @@ Frontmatter (3 top-level fields required by verify.mjs):
   · description — one-liner surfaced in the index entry
   · type        — top-level, NOT nested under metadata
 
+Optional frontmatter (control how the memory loads at session start):
+  · scope: always   — always-on rule: full body injected every session (keep it small + short).
+                      Omit for the default on-demand tier (only the index one-liner loads; body read when relevant).
+  · load_policy     — for on-demand memories, whether they surface in the session-start action-trigger
+                      catalog (compact `slug — description` hints): action-trigger = include, topic = exclude.
+                      Omit to use the type default (feedback → include; user/project/reference → exclude).
+                      Ignored when scope: always (always-on rules are never also listed as hints).
+
 The body is free-form, but for feedback·project memories the skeleton below is recommended —
 a 4-part "rule/fact → Why → How to apply → Related" structure makes it easier for you or
 another agent to trace the basis for a judgment later.

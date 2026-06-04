@@ -180,9 +180,12 @@ If an instance uses the `memory-system` module, it reads `data/_memory/*.md` and
 name: Natural-language label       # rendered as the link label in MEMORY.md
 description: One-line summary      # surfaces in the index entry
 type: <user|feedback|project|reference>
+scope: always                      # optional — `always` injects the full body every session (always-on tier); omit for on-demand
+load_policy: action-trigger        # optional — `action-trigger` surfaces the description in the session-start catalog, `topic` excludes it; overrides the type default
 ---
 ```
 
+- `scope` and `load_policy` are optional tier controls. `scope: always` loads the memory's full body every session; without it the memory is on-demand. For on-demand memories, `load_policy` overrides the `type`-based default for the session-start action-trigger catalog (`action-trigger` includes the one-line hint, `topic` excludes it). See [memory-tiers-design.md](./memory-tiers-design.md) for the tiering and classifier rules.
 - `type` is top-level — not nested under `metadata`. `verify.mjs` checks `frontmatter.type` directly. Instances may extend the set (e.g. add `infra`, `work`) by typing their own `MemoryType` union; the built-in module accepts any string. `data-lint`'s `memory-frontmatter` rule (run by `vortex doctor`) enforces this — top-level `type`, no `metadata.type`, not the generic `note`.
 - `name` is a natural-language label, not a kebab-case slug. The filename carries the slug (snake_case); the `name` field carries the display label and may be in any language.
 - Two files in `_memory/` are excluded from the memory set by `MemoryStore.list()`: `MEMORY.md` (generated index) and `_INDEX.md` (Obsidian-friendly manual index). Both are derived views of the memory directory, not memories themselves.

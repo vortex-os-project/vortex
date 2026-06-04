@@ -6,7 +6,7 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 
 | Command | What it does |
 |---|---|
-| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{memory,worklog,decision-log}`. Pure read; no side effects. |
+| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{memory,worklog,decision-log}`, plus two memory tiers — always-on rules (`scope: always`) injected in full, and on-demand action-trigger memories surfaced as a compact `slug — description` hint catalog. See [memory-tiers-design.md](../../docs/memory-tiers-design.md). Pure read; no side effects. |
 | `/reindex [dir]` | Regenerate `_INDEX.md` for one or all known data directories. Unchanged indexes are skipped. |
 | `/decision <slug> <title...>` | Create a new Decision Log entry from the template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite. |
 | `/log <section-title>` | Append a `## <section-title>` section to today's worklog entry. Errors if no entry exists for today (entry creation is the host's job). |

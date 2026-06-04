@@ -26,6 +26,7 @@ Packaging: a single base (`@vortex-os/base` — 14 workspaces aggregated, proact
 - **Modular (capability-cluster)** — the base skeleton is bundled as a single package (`@vortex-os/base`); capability add-ons ship as separate packages and repos.
 - **Human-readable first** — automation is a helper, not a gatekeeper; you keep full freedom to edit the Markdown directly.
 - **Three-tier privacy** — public, internal, and personal frontmatter automatically filter what gets shared.
+- **Two-tier memory + action-trigger catalog** — `scope: always` rules load in full every session, while on-demand memories stay one-line index entries; action-trigger ones surface as a compact hint catalog at session start (see [`docs/memory-tiers-design.md`](docs/memory-tiers-design.md)).
 
 ## Layout
 

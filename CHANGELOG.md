@@ -1,0 +1,231 @@
+# Changelog
+
+All notable changes to the published VortEX packages are documented here.
+
+This changelog tracks the two packages published to npm:
+
+- **`@vortex-os/base`** — the framework (CLI, session rituals, routers, commands).
+- **`@vortex-os/memory-extended`** — the optional hybrid-recall add-on.
+
+The other `@vortex-os/*` modules (`core`, `proactive-curator`, the bundled
+plugins) are not published independently — they ship inside `@vortex-os/base` —
+so they do not get their own entries here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Entries are in reverse-chronological order (newest first).
+
+## [Unreleased]
+
+## [@vortex-os/base 0.7.0] — 2026-06-05
+
+Minor release. Backward-compatible; no migration (memories without the new field keep working).
+
+### Added
+
+- **On-demand action-trigger memory catalog at session start.** Session start
+  now classifies on-demand memories (those without `scope: always`) and surfaces
+  the behavioral ones as a compact `slug — description` HINT catalog, so the
+  agent knows a situational rule exists and opens it when its next action
+  matches — without paying the context cost of loading every memory body. The
+  full bodies still live behind `/recall`; this only adds the one-line pointers.
+- **`load_policy` frontmatter field** on memories, the explicit classifier
+  override for the catalog: `action-trigger` forces a memory into the catalog,
+  `topic` forces it out. With no `load_policy`, classification falls back to the
+  memory `type` (`feedback` is included; `project` / `reference` / `user` are
+  excluded), so existing memories keep working unchanged. `scope: always` rules
+  are never listed here (they are already injected in full, so listing them too
+  would duplicate).
+- **`<memory_action_triggers>` block** in the session-start report, rendered
+  before the `<always_on_rules>` block so the full-body always-on rules keep the
+  highest salience (last position). The catalog is double-capped (~15 rows and
+  ~1500 total characters, whichever bites first; ~120 chars per row) with a
+  separate overflow count, and is deterministically sorted by slug. Rows are
+  retrieval hints, not executable rules: each description is neutralized (control
+  bytes, table pipes, and angle brackets removed) and quoted as data, so a
+  memory cannot forge the report's own delimiters or a fake rules block.
+
+See [docs/memory-tiers-design.md](docs/memory-tiers-design.md).
+
+## [@vortex-os/base 0.6.0] — 2026-06-04
+
+Minor release (a batch of new features). Backward-compatible; no migration.
+
+### Added
+
+- **`vortex update --adopt <path>`** — re-adopt a framework file that had
+  diverged before the ownership manifest existed (recorded as foreign and
+  therefore silently skipped by every update). It force-refreshes the named file
+  to the current template and re-tracks it, backing up the prior bytes first.
+  User-owned config is refused. A foreign file that becomes byte-identical to the
+  template is also re-tracked automatically by a plain update.
+- **Visible drift reporting** — the session-start report now names diverged
+  framework files and points to `--adopt`, split from user-owned config.
+- **Tier-1 session-start carryover signals** — cheap, git-only checks surface
+  work carried over from a prior session: an interrupted git op
+  (`MERGE_HEAD` / rebase / `index.lock`) is flagged as a near-certain crash, and
+  uncommitted changes are noted as a quiet informational line. Both point at
+  `/resume`.
+- **`/resume` skill** — after a crash or abrupt close with no handoff, it
+  back-traces git state and the last session transcript to reconstruct what was
+  in progress and whether it was wrapped up. Read-only; cheap signals first,
+  transcript only if needed.
+- **`vortex global-setup`** — use VortEX from any folder by merging an instance
+  pointer plus self-silencing session hooks into the global `~/.claude`
+  (merge-safe and idempotent; `--decline` to dismiss the one-time offer).
+
+### Changed
+
+- **Pre-send `<critical_rules>` drift gate** added to the shared rules — a short,
+  last-position block re-read right before replying to reduce rule drift during
+  long, heavy sessions, with the cross-check named as the reliable catch for what
+  self-review misses.
+- The cross-check guidance in the router files now documents the Windows
+  PowerShell `codex exec` quoting caveat (pipe stdin instead of `< /dev/null`;
+  use a single-quoted here-string so backticks are not treated as escapes).
+
+## [@vortex-os/base 0.5.0] — 2026-06-03
+
+Minor release (the accumulated batch). Backward-compatible.
+
+### Added
+
+- **Update lifecycle (end-to-end).** `vortex init` writes an ownership manifest
+  (`data/.vortex/ownership.json`); `vortex update [--templates-only] [--dry-run]`
+  refreshes framework-owned templates (routers, slash-command prompts, config)
+  from the installed package, hash-guarded so a file you edited is never
+  overwritten (the new template is parked at `<file>.new` and the prior copy
+  backed up under `data/.vortex/backups/`). `vortex doctor` reports manifest
+  health and gained `--repair-manifest` to adopt instances that predate the
+  feature.
+- **Version awareness at session start** (both signals on by default, guarded):
+  a local "templates not yet applied" notice (no network) and a network "a newer
+  `@vortex-os/base` is published" notice (`updates.check: "session" | "off"`,
+  fail-fast offline, host disclosed, never installs). A read-only
+  `vortex check-updates` probe was added for on-demand checks. Updates are always
+  consent-gated.
+- **Import attachments (P1+P2).** `vortex import` no longer skips non-markdown
+  files: attachments (images, PDFs, docx, scripts) are copied byte-for-byte into
+  the preserved layout, credential material and oversized files are skipped and
+  surfaced plainly, and the post-import / `doctor` wiki-link checks now resolve
+  links to those attachments (`[[contract.pdf]]`, `![[diagram.png]]`).
+- **Multi-host session catch-up.** Start-of-session catch-up now archives
+  transcripts from every detected CLI host (Claude Code, Codex, Gemini), not just
+  Claude Code, into one searchable archive. Absent hosts cost nothing.
+- **Automatic session/memory vectorization** after catch-up, so recall stays
+  current with no manual `/recall`. Incremental (only new sessions / newly-added
+  memories) and gated so it can never trigger an unprompted model download (a
+  `localFilesOnly` embedder fails fast on a cache miss with no network).
+
+### Changed
+
+- **`AI-RULES.md` is now the single source of truth for shared rules** (router
+  split). Each agent's auto-loaded entry (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`,
+  `.cursorrules`) holds only that agent's supplements and pulls in `AI-RULES.md`.
+  The new "Before you modify a repo — check it's current" sync rule lives there.
+- **Session-start report is relayed, not assumed displayed** — the report is
+  context injection the user has not seen, so the agent is directed to relay its
+  key points in its first reply (P6).
+- The `_INDEX.md` description extraction (P4) skips non-prose so it picks a
+  meaningful one-line description.
+
+### Removed
+
+- **`CODEX.md`** is no longer shipped — Codex CLI auto-loads `AGENTS.md`, not
+  `CODEX.md`, so the file is dropped from the template set (existing instances
+  keep their copy as untracked / removed-upstream).
+- The statusLine auto-install (built and reviewed) was pulled from the package
+  to avoid redistributing an MIT-licensed reference script; it stays a documented
+  local-only status bar.
+
+### Fixed
+
+- **Session-archive Windows fix** — the Claude Code adapter now reproduces Claude
+  Code's project-dir slug exactly (every non-alphanumeric char → `-`, e.g.
+  `C:\…` → `C--…`). The drive colon was previously dropped, so the per-project
+  match never resolved on Windows and the archive stayed empty there.
+- Control characters in instance text files are written as escapes rather than
+  literal bytes, and `vortex doctor` flags stray control bytes.
+
+## [@vortex-os/base 0.4.0] — 2026-06-01
+
+Minor release. Released and verified alongside `@vortex-os/memory-extended`
+0.5.1.
+
+### Added
+
+- **`/curate` value loop (v1)** — propose capturing the current work into a
+  knowledge-base document (create-file / append-section), with a decline path and
+  30-day coarse-fingerprint suppression, all behind a path-safety gate enforced
+  at preview time.
+- **Two-tier memory loading.** `data/_memory/` loads as always-on rules
+  (`scope: always` frontmatter — session start injects their bodies) plus
+  on-demand (scan the one-line `_INDEX.md`, read a body only when relevant).
+  `reindex` emits a `scope` column in `_INDEX.md` and session start flags a stale
+  index.
+- `vortex init` seeds `AGENTS.md` so Codex CLI auto-loads the VortEX router.
+
+### Changed
+
+- Widened the `@vortex-os/base` peer range so the add-on accepts the new base
+  (`^0.3.0 || ^0.4.0`).
+
+### Fixed
+
+- Hardened proactive-curator and consolidate write paths (path traversal, NTFS
+  alternate-data-stream, overwrite); model-derived write paths are validated via
+  a shared `assertSafeBasename`.
+- `/curate` accept-refusal routes a path-safety failure to a path-fix hint rather
+  than overwrite advice.
+
+## [@vortex-os/base 0.3.0] — 2026-05-31
+
+First release published as an installable CLI.
+
+### Added
+
+- **Installable as a CLI** — `npm i @vortex-os/base` then `npx vortex init`; the
+  `vortex` bin is verified and the package is self-sufficient (bundles everything
+  except the optional add-on).
+- Start-of-session catch-up engine that auto-archives transcripts, plus session
+  rituals and the `SessionStart` / `SessionEnd` hooks.
+
+### Fixed
+
+- First security-audit hardening pass (7 fixes).
+
+## [@vortex-os/memory-extended 0.5.3] — 2026-06-04
+
+### Changed
+
+- **Broadened the `@vortex-os/base` peer dependency to `>=0.3.0 <1.0.0`** (any
+  0.x). Base 0.6.0 (a minor) had broken 0.5.2's `^0.5.0` peer and produced an
+  `ERESOLVE` conflict when installing base + memory-extended together; the broad
+  range resolves the combo again and means no add-on republish is needed on
+  future base minors.
+
+## [@vortex-os/memory-extended 0.5.2] — 2026-06-03
+
+### Added
+
+- **Hybrid recall engine (P3)** — keyword lanes (FTS5 over memories and session
+  transcripts, with a trigram migration) fused with semantic search via
+  reciprocal-rank fusion (RRF), powering richer `/recall` surfaces.
+- Automatic, incremental vectorization of pulled / archived transcripts so recall
+  stays current.
+
+### Fixed
+
+- Inherits the session-archive Windows project-dir slug fix, so the archive (and
+  therefore recall) populates correctly on Windows.
+- Cleared a stray NUL byte in a bundled design doc and threaded the MCP `dataDir`
+  correctly.
+
+[Unreleased]: https://www.npmjs.com/package/@vortex-os/base
+[@vortex-os/base 0.7.0]: https://www.npmjs.com/package/@vortex-os/base/v/0.7.0
+[@vortex-os/base 0.6.0]: https://www.npmjs.com/package/@vortex-os/base/v/0.6.0
+[@vortex-os/base 0.5.0]: https://www.npmjs.com/package/@vortex-os/base/v/0.5.0
+[@vortex-os/base 0.4.0]: https://www.npmjs.com/package/@vortex-os/base/v/0.4.0
+[@vortex-os/base 0.3.0]: https://www.npmjs.com/package/@vortex-os/base/v/0.3.0
+[@vortex-os/memory-extended 0.5.3]: https://www.npmjs.com/package/@vortex-os/memory-extended/v/0.5.3
+[@vortex-os/memory-extended 0.5.2]: https://www.npmjs.com/package/@vortex-os/memory-extended/v/0.5.2
