@@ -1875,7 +1875,10 @@ async function runDoctor(
  * user knows an update will refresh the stock ones and never overwrite edits.
  */
 async function checkOwnershipManifest(ctx: CommandInput["context"]): Promise<DoctorCheck> {
-  const d = await inspectOwnership(ctx);
+  // Pass the templates dir so a pre-v2 (raw-byte hash) manifest is migrated in
+  // memory before inspection — otherwise a Windows CRLF checkout over-reports
+  // "you-edited" until the first `vortex update`. Read-only: nothing is written.
+  const d = await inspectOwnership(ctx, resolveTemplatesDir());
   if (d.malformed) {
     return {
       id: "ownership-manifest",

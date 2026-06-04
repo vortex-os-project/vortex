@@ -43,8 +43,15 @@ import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { atomicWriteFile, type ModuleContext } from "@vortex-os/core";
 
-/** Schema tag for the ownership manifest; bump on a breaking shape change. */
-export const OWNERSHIP_SCHEMA = "vortex-ownership/1";
+/**
+ * Schema tag for the ownership manifest; bump on a breaking shape change.
+ * v2: hashes are EOL-normalized (LF) content hashes, not raw bytes — a pre-v2
+ * (raw-byte) manifest is migrated in memory on read (see `migrateOwnershipToV2`).
+ */
+export const OWNERSHIP_SCHEMA = "vortex-ownership/2";
+
+/** The pre-v2 schema (raw-byte hashes) — the ONLY schema we migrate from. */
+const OWNERSHIP_SCHEMA_V1 = "vortex-ownership/1";
 
 /** A single framework-owned file the instance tracks for updates. */
 export interface OwnershipEntry {
@@ -149,12 +156,43 @@ function toPosix(p: string): string {
   return p.split(sep).join("/");
 }
 
+/**
+ * Fold CRLF and lone CR to LF. The update hash-guard compares template CONTENT,
+ * not its line-ending encoding: a Windows (CRLF) checkout of a shipped LF
+ * template is the SAME file and must hash identically, or every router/command
+ * file would be misreported as `locally-modified`. Text-only — every tracked
+ * template is UTF-8 text (`routers/*`, `commands/*.md`, `config/*.json`); there
+ * are no binary templates, so decoding to a string is safe.
+ */
+function normalizeEol(input: Buffer | string): string {
+  const s = typeof input === "string" ? input : input.toString("utf8");
+  return s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
 function sha256(buf: Buffer | string): string {
-  return createHash("sha256").update(buf).digest("hex");
+  return createHash("sha256").update(normalizeEol(buf)).digest("hex");
 }
 
 async function sha256File(absPath: string): Promise<string> {
   return sha256(await readFile(absPath));
+}
+
+/**
+ * Does `bytes` reproduce a pre-v2 RAW-byte hash once you account for EOL? A v1
+ * ownership manifest stored `createHash(rawBytes)` — on Windows that captured
+ * CRLF, on Linux LF. To recognize "same content as when this hash was stored"
+ * without the original bytes, hash the current content in BOTH canonical EOL
+ * forms (raw, un-normalized) and see if either matches. Migration-only.
+ */
+function matchesLegacyRawHash(legacyRawHash: string, bytes: Buffer): boolean {
+  const raw = (s: Buffer | string): string => createHash("sha256").update(s).digest("hex");
+  // Exact raw-byte match first: the strongest "same content as recorded" signal,
+  // and the ONLY one that recognizes a v1 hash taken over mixed-EOL or lone-CR
+  // bytes (where neither the all-LF nor all-CRLF reconstruction reproduces it).
+  if (raw(bytes) === legacyRawHash) return true;
+  const lf = normalizeEol(bytes);
+  const crlf = lf.replace(/\n/g, "\r\n");
+  return raw(lf) === legacyRawHash || raw(crlf) === legacyRawHash;
 }
 
 /**
@@ -297,14 +335,24 @@ export interface OwnershipDiagnosis {
  * files are stock, user-edited, missing, or foreign. No template index needed
  * (it compares disk to the recorded `installedSha256`, not to a new template).
  */
-export async function inspectOwnership(ctx: ModuleContext): Promise<OwnershipDiagnosis> {
-  const own = await readOwnershipManifest(ctx);
+export async function inspectOwnership(
+  ctx: ModuleContext,
+  templatesDir?: string | null,
+): Promise<OwnershipDiagnosis> {
+  let own = await readOwnershipManifest(ctx);
   if (!own) {
     // Distinguish a missing manifest from one that exists but won't parse, so
     // doctor can tell the user to restore/delete a corrupt file rather than
     // "there is no manifest".
     const malformed = existsSync(ownershipManifestPath(ctx));
     return { present: false, malformed, total: 0, pristine: 0, modified: 0, missing: 0, unmanaged: 0 };
+  }
+  // Migrate a pre-v2 (raw-byte hash) manifest in memory so EOL-only differences
+  // are not reported as edits. Read-only by design: doctor never persists here
+  // (that is `vortex doctor --repair-manifest`); the rewrite lands on the next
+  // `vortex update`. Without a templates dir we cannot migrate — report as-is.
+  if (templatesDir && own.schema === OWNERSHIP_SCHEMA_V1) {
+    own = await migrateOwnershipToV2(own, ctx, templatesDir);
   }
   let pristine = 0;
   let modified = 0;
@@ -361,6 +409,11 @@ async function readOwnershipManifest(ctx: ModuleContext): Promise<OwnershipManif
   try {
     const parsed = JSON.parse(await readFile(mp, "utf8")) as OwnershipManifest;
     if (!parsed || !Array.isArray(parsed.files)) return null;
+    // Only known schemas are understood: v2 (current, EOL-normalized hashes) and
+    // v1 (legacy raw-byte hashes, migrated in memory on read). An unknown/newer
+    // schema (e.g. written by a future version) must NOT be assumed to be v2 —
+    // treat it as unreadable so we degrade safely instead of rewriting it wrong.
+    if (parsed.schema !== OWNERSHIP_SCHEMA && parsed.schema !== OWNERSHIP_SCHEMA_V1) return null;
     // Validate each entry's shape — a malformed entry (e.g. a null path) would
     // otherwise crash a later `join(repoRoot, e.path)`. Treat any malformation
     // as "unreadable" (return null) rather than as a healthy manifest.
@@ -379,6 +432,76 @@ async function readOwnershipManifest(ctx: ModuleContext): Promise<OwnershipManif
   } catch {
     return null;
   }
+}
+
+/**
+ * Migrate a pre-v2 ownership manifest (raw-byte hashes) to v2 (EOL-normalized
+ * hashes) IN MEMORY. v1 hashed raw bytes, so a Windows (CRLF) checkout stored a
+ * CRLF hash; once we hash CONTENT (LF-normalized), those stored hashes no longer
+ * match and every tracked file would look edited. We recover the true state from
+ * the bytes themselves — without needing the (unavailable) old template bytes:
+ *   - `srcUnchanged`: the CURRENT template reproduces the stored `sourceSha256`
+ *     in some EOL form → upstream content did not change since the manifest.
+ *   - `diskPristine`: the on-disk file reproduces the stored `installedSha256`
+ *     in some EOL form → the user has not edited it since install.
+ * The two v2 hashes are then chosen so the UNCHANGED plan logic — pristine ⟺
+ * `curHash === installedSha256`, templateChanged ⟺ `newSource !== sourceSha256`
+ * — classifies each file correctly (unchanged / replace / locally-modified /
+ * conflict), even when this same release changed the template content.
+ * `baseVersion` is preserved so the update report's fromVersion is intact; a
+ * successful update advances it as usual. Pure — the caller persists.
+ */
+async function migrateOwnershipToV2(
+  own: OwnershipManifest,
+  ctx: ModuleContext,
+  templatesDir: string,
+): Promise<OwnershipManifest> {
+  const index = await readTemplateIndex(templatesDir);
+  const tmplAbsById = new Map<string, string>();
+  if (index) {
+    for (const idx of index.files) {
+      if (templateDestRelPath(idx.path)) tmplAbsById.set(idx.templateId, join(templatesDir, idx.path));
+    }
+  }
+  const files: OwnershipEntry[] = [];
+  for (const e of own.files) {
+    const tmplAbs = tmplAbsById.get(e.templateId);
+    if (!tmplAbs || !existsSync(tmplAbs)) {
+      files.push(e); // template no longer ships → handled as removed-upstream; hashes unused
+      continue;
+    }
+    const tmplBuf = await readFile(tmplAbs);
+    const normTemplate = sha256(tmplBuf);
+    if (e.installedSha256 === null) {
+      files.push({ ...e, sourceSha256: normTemplate }); // foreign slot stays foreign
+      continue;
+    }
+    const srcUnchanged = matchesLegacyRawHash(e.sourceSha256, tmplBuf);
+    const destAbs = join(ctx.repoRoot, e.path);
+    let diskPristine = false;
+    let normDisk: string | null = null;
+    if (existsSync(destAbs)) {
+      try {
+        const diskBuf = await readFile(destAbs);
+        normDisk = sha256(diskBuf);
+        diskPristine = matchesLegacyRawHash(e.installedSha256, diskBuf);
+      } catch {
+        diskPristine = false; // unreadable → treat as edited (never auto-replaced)
+      }
+    }
+    // Choose hashes so the existing plan classifies correctly:
+    //   pristine + !templateChanged → unchanged ; pristine + templateChanged → replace
+    //   !pristine + !templateChanged → locally-modified ; !pristine + templateChanged → conflict
+    const installedSha256 = diskPristine && normDisk ? normDisk : normTemplate;
+    // Pure v2: never carry a legacy raw hash forward. `normDisk` is null only when
+    // the disk file is missing/unreadable — PLAN handles those via `restore` (or
+    // aborts before comparing), so this fallback's value never drives a decision;
+    // `normTemplate` keeps the persisted manifest in the normalized hash space.
+    const sourceSha256 = srcUnchanged ? normTemplate : (normDisk ?? normTemplate);
+    files.push({ templateId: e.templateId, path: e.path, sourceSha256, installedSha256 });
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return { schema: OWNERSHIP_SCHEMA, baseVersion: own.baseVersion, generatedAt: own.generatedAt, files };
 }
 
 /** A planned per-file operation (computed before any write so dry-run is free). */
@@ -413,7 +536,7 @@ export async function runTemplatesUpdate(
     dryRun,
   };
 
-  const own = await readOwnershipManifest(ctx);
+  let own = await readOwnershipManifest(ctx);
   if (!own) {
     return {
       ...base,
@@ -440,6 +563,13 @@ export async function runTemplatesUpdate(
       ],
     };
   }
+
+  // Migrate a pre-v2 (raw-byte hash) manifest to EOL-normalized hashing in
+  // memory before planning, so a CRLF checkout is not misread as edited. The
+  // migrated manifest is persisted by the manifest-LAST write below (only when
+  // !dryRun) — `migratedFromLegacy` forces that write even if entries are equal.
+  const migratedFromLegacy = own.schema === OWNERSHIP_SCHEMA_V1;
+  if (migratedFromLegacy) own = await migrateOwnershipToV2(own, ctx, templatesDir);
 
   const fromVersion = own.baseVersion;
   const toVersion = index.baseVersion;
@@ -738,7 +868,7 @@ export async function runTemplatesUpdate(
   // On a partial failure keep the recorded baseVersion (still mid-migration);
   // only advance it when the whole reconcile to the shipped version succeeded.
   const newBaseVersion = applyError ? fromVersion : toVersion;
-  if (!dryRun && (entriesChanged || newBaseVersion !== fromVersion)) {
+  if (!dryRun && (entriesChanged || newBaseVersion !== fromVersion || migratedFromLegacy)) {
     const manifest: OwnershipManifest = {
       schema: OWNERSHIP_SCHEMA,
       baseVersion: newBaseVersion,

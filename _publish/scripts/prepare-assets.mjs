@@ -45,7 +45,11 @@ async function indexFiles(dir, rel = "") {
       out.push(...(await indexFiles(join(dir, e.name), relPath)));
     } else if (e.isFile() && relPath !== MANIFEST_NAME) {
       const buf = await readFile(join(dir, e.name));
-      out.push({ path: relPath, sha256: createHash("sha256").update(buf).digest("hex") });
+      // Hash CONTENT, not line-ending encoding, so the shipped index agrees with
+      // the runtime guard's EOL-normalized hashing (all templates are text).
+      // Keep in sync with normalizeEol() in session-rituals/src/update.ts.
+      const normalized = buf.toString("utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      out.push({ path: relPath, sha256: createHash("sha256").update(normalized).digest("hex") });
     }
   }
   return out;

@@ -1634,6 +1634,193 @@ try {
     }
   }
 
+  // ── EOL-insensitive hashing + v1→v2 ownership migration (Windows CRLF) ──
+  const crlf = (s) => s.replace(/\n/g, "\r\n");
+  // Write a pre-v2 ownership manifest with RAW-byte hashes (what a v1 instance
+  // stored). `entries`: [{ templateId, path, sourceSha256, installedSha256 }].
+  const writeV1Manifest = async (ctx, version, entries) => {
+    const mp = ownershipManifestPath(ctx);
+    await mkdir(join(mp, ".."), { recursive: true });
+    await writeFile(
+      mp,
+      JSON.stringify({ schema: "vortex-ownership/1", baseVersion: version, generatedAt: "2026-01-01T00:00:00.000Z", files: entries }, null, 2) + "\n",
+      "utf8",
+    );
+    return mp;
+  };
+
+  // (1) A CRLF working-tree copy of an LF template is the SAME file → unchanged,
+  //     never a false locally-modified / .new. (Core normalization, no migration.)
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-eol-crlf-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1); // v2 manifest, normalized hashes
+      await writeFile(join(inst, "AGENTS.md"), crlf(V1["routers/AGENTS.md"]), "utf8"); // simulate Windows checkout
+      const res = await runTemplatesUpdate(ctx, t1, {});
+      const act = res.actions.find((a) => a.path === "AGENTS.md");
+      if (!act || act.action !== "unchanged")
+        fail(`eol: CRLF copy of an LF template must be unchanged, got ${JSON.stringify(act)}`);
+      else if (existsSync(join(inst, "AGENTS.md.new")))
+        fail("eol: must not write AGENTS.md.new for a pure CRLF/LF difference");
+      else log("EOL-insensitive OK (CRLF working-tree copy of an LF template → unchanged, no false locally-modified)");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
+  // (2) Migration of a Windows v1 instance (raw CRLF hashes), all files pristine
+  //     → no conflict/.new, and the manifest is persisted as v2.
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-mig-pristine-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      const routers = ["routers/AGENTS.md", "routers/AI-RULES.md", "routers/CLAUDE.md"];
+      await writeTemplates(t1, "1.0.0", V1);
+      for (const rel of routers) {
+        const dest = templateDestRelPath(rel);
+        await mkdir(join(inst, dest, ".."), { recursive: true });
+        await writeFile(join(inst, dest), crlf(V1[rel]), "utf8"); // CRLF on disk
+      }
+      const ctx = makeContext(inst);
+      await writeV1Manifest(ctx, "1.0.0", routers.map((rel) => {
+        const h = sha(crlf(V1[rel])); // raw CRLF hash, as a Windows v1 instance stored
+        return { templateId: rel, path: templateDestRelPath(rel), sourceSha256: h, installedSha256: h };
+      }));
+      const res = await runTemplatesUpdate(ctx, t1, {}); // same version — only hashing changed
+      const m = JSON.parse(await readFile(ownershipManifestPath(ctx), "utf8"));
+      const anyNew = ["AGENTS.md", "AI-RULES.md", "CLAUDE.md"].some((f) => existsSync(join(inst, f + ".new")));
+      if (res.summary.conflicts !== 0 || res.summary.locallyModified !== 0)
+        fail(`migrate-pristine: CRLF-pristine v1 files must not conflict/modify, got ${JSON.stringify(res.summary)}`);
+      else if (anyNew) fail("migrate-pristine: no .new files should be written");
+      else if (m.schema !== "vortex-ownership/2") fail(`migrate-pristine: manifest must be persisted as v2, got ${m.schema}`);
+      else log("v1→v2 migration OK (Windows CRLF-pristine → no conflict/.new; manifest persisted as v2)");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
+  // (3) Migration with a SAME-RELEASE template content change: a pristine file
+  //     whose template changed is still REPLACEd (the release-sequencing hole is
+  //     closed), while a genuine user edit stays locally-modified (not unmanaged).
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-mig-edit-"));
+    try {
+      const t2 = join(root, "t2"); const inst = join(root, "inst");
+      await writeTemplates(t2, "2.0.0", V2); // AGENTS.md changed vs v1; CLAUDE.md unchanged
+      await mkdir(inst, { recursive: true });
+      await writeFile(join(inst, "AGENTS.md"), crlf(V1["routers/AGENTS.md"]), "utf8");      // pristine-v1 (CRLF)
+      await writeFile(join(inst, "CLAUDE.md"), crlf("CLAUDE v1 + my edits\n"), "utf8");     // user-edited
+      await writeFile(join(inst, "AI-RULES.md"), crlf(V1["routers/AI-RULES.md"]), "utf8");  // pristine-v1
+      const ctx = makeContext(inst);
+      await writeV1Manifest(ctx, "1.0.0", [
+        ["routers/AGENTS.md", "AGENTS.md", V1["routers/AGENTS.md"]],
+        ["routers/CLAUDE.md", "CLAUDE.md", V1["routers/CLAUDE.md"]],
+        ["routers/AI-RULES.md", "AI-RULES.md", V1["routers/AI-RULES.md"]],
+      ].map(([templateId, path, v1body]) => {
+        const h = sha(crlf(v1body)); // baseline = v1 content, raw CRLF hash
+        return { templateId, path, sourceSha256: h, installedSha256: h };
+      }));
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      const agent = res.actions.find((a) => a.path === "AGENTS.md");
+      const claude = res.actions.find((a) => a.path === "CLAUDE.md");
+      const onDiskAgent = await readFile(join(inst, "AGENTS.md"), "utf8");
+      if (!agent || agent.action !== "replace")
+        fail(`migrate-edit: pristine file whose template changed must REPLACE, got ${JSON.stringify(agent)}`);
+      else if (onDiskAgent !== V2["routers/AGENTS.md"])
+        fail("migrate-edit: AGENTS.md should be refreshed to the v2 template content");
+      else if (!claude || claude.action !== "locally-modified")
+        fail(`migrate-edit: a genuine user edit must stay locally-modified (not unmanaged), got ${JSON.stringify(claude)}`);
+      else if (existsSync(join(inst, "CLAUDE.md.new")))
+        fail("migrate-edit: locally-modified must not write .new (template unchanged)");
+      else log("v1→v2 migration edits OK (pristine+changed→replace applies same-release content; genuine edit→locally-modified)");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
+  // (4) inspectOwnership (doctor) migrates a v1 manifest IN MEMORY when given the
+  //     templates dir — all-pristine, and read-only (the v1 file is NOT rewritten).
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-mig-inspect-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      const routers = ["routers/AGENTS.md", "routers/CLAUDE.md", "routers/AI-RULES.md"];
+      await writeTemplates(t1, "1.0.0", V1);
+      for (const rel of routers) {
+        const dest = templateDestRelPath(rel);
+        await mkdir(join(inst, dest, ".."), { recursive: true });
+        await writeFile(join(inst, dest), crlf(V1[rel]), "utf8"); // CRLF on disk
+      }
+      const ctx = makeContext(inst);
+      const mp = await writeV1Manifest(ctx, "1.0.0", routers.map((rel) => {
+        const h = sha(crlf(V1[rel]));
+        return { templateId: rel, path: templateDestRelPath(rel), sourceSha256: h, installedSha256: h };
+      }));
+      const before = await readFile(mp, "utf8");
+      const withTmpl = await inspectOwnership(ctx, t1); // migrate in memory
+      const without = await inspectOwnership(ctx);       // no templates → cannot reconcile raw v1 hashes
+      const after = await readFile(mp, "utf8");
+      if (withTmpl.pristine !== withTmpl.total || withTmpl.modified !== 0)
+        fail(`inspect-migrate: with templates a CRLF v1 instance must read all-pristine, got ${JSON.stringify(withTmpl)}`);
+      else if (after !== before)
+        fail("inspect-migrate: doctor must be read-only — the v1 manifest must NOT be rewritten");
+      else if (without.modified === 0)
+        fail("inspect-migrate: control — without templates the raw v1 hashes should over-report (proves migration is the fix)");
+      else log("inspectOwnership v1 migration OK (with templates → all-pristine in memory, no persist; read-only)");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
+  // (5) matchesLegacyRawHash exact-bytes path: a v1 hash taken over lone-CR (or
+  //     mixed) bytes is still recognized as pristine, so a pristine file whose
+  //     template content changed this release is REPLACEd, never a spurious .new.
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-mig-lonecr-"));
+    try {
+      const t2 = join(root, "t2"); const inst = join(root, "inst");
+      const oddV1 = "AGENT v1\rline2\r"; // lone-CR: neither all-LF nor all-CRLF
+      await writeTemplates(t2, "2.0.0", { "routers/AGENTS.md": "AGENT v2 CHANGED\n" }); // content changed
+      await mkdir(inst, { recursive: true });
+      await writeFile(join(inst, "AGENTS.md"), oddV1, "utf8"); // exactly the v1-installed bytes
+      const ctx = makeContext(inst);
+      const h = sha(oddV1); // v1 raw hash over the lone-CR bytes
+      await writeV1Manifest(ctx, "1.0.0", [{ templateId: "routers/AGENTS.md", path: "AGENTS.md", sourceSha256: h, installedSha256: h }]);
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      const act = res.actions.find((a) => a.path === "AGENTS.md");
+      const onDisk = await readFile(join(inst, "AGENTS.md"), "utf8");
+      if (!act || act.action !== "replace")
+        fail(`lonecr: pristine lone-CR file whose template changed must REPLACE (not conflict), got ${JSON.stringify(act)}`);
+      else if (existsSync(join(inst, "AGENTS.md.new")))
+        fail("lonecr: must not write AGENTS.md.new — the file is pristine modulo EOL");
+      else if (onDisk !== "AGENT v2 CHANGED\n")
+        fail("lonecr: AGENTS.md should be refreshed to the v2 template");
+      else log("matchesLegacyRawHash exact-bytes OK (lone-CR v1 hash recognized as pristine → replace, no spurious .new)");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
+  // (6) An unknown/newer ownership schema (e.g. a future v3) is NOT treated as v2:
+  //     it degrades to malformed (read-only safe), never silently rewritten.
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-mig-schema-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      const mp = ownershipManifestPath(ctx);
+      await mkdir(join(mp, ".."), { recursive: true });
+      await writeFile(mp, JSON.stringify({ schema: "vortex-ownership/3", baseVersion: "9.0.0", generatedAt: "2099-01-01T00:00:00.000Z", files: [] }, null, 2) + "\n", "utf8");
+      const before = await readFile(mp, "utf8");
+      const diag = await inspectOwnership(ctx, t1);
+      const upd = await runTemplatesUpdate(ctx, t1, {});
+      const after = await readFile(mp, "utf8");
+      if (diag.present || !diag.malformed)
+        fail(`schema: an unknown schema must read as malformed (not present), got ${JSON.stringify(diag)}`);
+      else if (upd.status !== "no-manifest")
+        fail(`schema: update on an unknown schema must report no-manifest (not migrate), got ${upd.status}`);
+      else if (after !== before)
+        fail("schema: an unknown-schema manifest must NOT be rewritten");
+      else log("unknown-schema degrade OK (future v3 → malformed/no-manifest, file untouched — no silent v2 rewrite)");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
   // ── doctor --repair-manifest (2): adopts an instance with no manifest, but
   //    is conservative (no-op) when one already exists. ──
   {
