@@ -1,6 +1,6 @@
 {
   "schema": "vortex-template-index/1",
-  "baseVersion": "0.5.0",
+  "baseVersion": "0.7.0",
   "files": [
     {
       "templateId": "commands/agenda.md",
@@ -10,12 +10,12 @@
     {
       "templateId": "commands/curate.md",
       "path": "commands/curate.md",
-      "sha256": "c00f7dc53c802b100a90354b9713191c9d4909e69ef2b57cc14b2c25eeec5c88"
+      "sha256": "6cbb7611841fa9f5109f81afadfa5fe85ae3d21049e9905c9e30a38c0483a536"
     },
     {
       "templateId": "commands/recall.md",
       "path": "commands/recall.md",
-      "sha256": "913451c33a6313c923e8433a198846bd5c6616234b1b1b337e15e0d5afe27337"
+      "sha256": "7064835c75ea0f2c72c52749ba0367163036ab911414470fea40d3a9b0bcf0f5"
     },
     {
       "templateId": "commands/resume.md",
@@ -40,12 +40,12 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "b670a895bc98de1821fe99a7df95eac25ed1902a03384c2d7c21e616b020f764"
+      "sha256": "a5fff6fc53ddc312fb744e2c53fb69e2f82e453716f8f3114716ce2503906302"
     },
     {
       "templateId": "routers/CLAUDE.md",
       "path": "routers/CLAUDE.md",
-      "sha256": "b778d6d322d7436d1391881fe9c9a16d17a99231bbd5fb6955c7bee1a08b5597"
+      "sha256": "36b1b475de280a8e36fe7562574af19a0820c89f4211bef00435ac00c6c95392"
     },
     {
       "templateId": "routers/GEMINI.md",

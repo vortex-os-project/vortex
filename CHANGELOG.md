@@ -45,6 +45,15 @@ Minor release. Backward-compatible; no migration (memories without the new field
   bytes, table pipes, and angle brackets removed) and quoted as data, so a
   memory cannot forge the report's own delimiters or a fake rules block.
 
+### Fixed
+
+- **Shipped templates were stale since 0.6.0.** The published `templates/` mirror
+  (`_publish/templates/`) had not been regenerated when 0.6.0's router-rule
+  changes landed, so the pre-send `<critical_rules>` gate and the
+  `vortex update --adopt` guidance were present in the source `AI-RULES.md` but
+  missing from the package. The release build re-syncs the mirror, so 0.7.0
+  ships them.
+
 See [docs/memory-tiers-design.md](docs/memory-tiers-design.md).
 
 ## [@vortex-os/base 0.6.0] — 2026-06-04
