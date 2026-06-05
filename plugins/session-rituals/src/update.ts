@@ -151,6 +151,51 @@ export function ownershipManifestPath(ctx: ModuleContext): string {
   return join(ctx.dataDir, ".vortex", "ownership.json");
 }
 
+/**
+ * The repoRoot-relative, POSIX, trailing-slash prefix of the framework's
+ * bookkeeping tree (`data/.vortex/` — the ownership manifest and update
+ * backups). This is framework-GENERATED plumbing the user never hand-edits, so:
+ *  - the session-start carryover warning excludes it (not the user's WIP), and
+ *  - `vortex update` auto-commits the manifest under it (see
+ *    `committableUpdatePaths`).
+ * Derived from `ctx.dataDir` (not hardcoded `data/`) so a non-default data dir
+ * still resolves correctly.
+ */
+export function frameworkBookkeepingPrefix(ctx: ModuleContext): string {
+  return toPosix(relative(ctx.repoRoot, join(ctx.dataDir, ".vortex"))) + "/";
+}
+
+/** True when a repoRoot-relative POSIX path lies in the bookkeeping tree above. */
+export function isFrameworkBookkeepingPath(ctx: ModuleContext, repoRelPosix: string): boolean {
+  const prefix = frameworkBookkeepingPrefix(ctx);
+  return repoRelPosix === prefix.slice(0, -1) || repoRelPosix.startsWith(prefix);
+}
+
+/**
+ * The repoRoot-relative, POSIX paths an update may safely commit so it leaves no
+ * uncommitted trail: the framework files it just (re)wrote to the shipped
+ * template — `replace` / `restore` / `install` / `adopt` (all now byte-identical
+ * to the template, with any prior bytes already backed up) — plus the ownership
+ * manifest it rewrote to record the new state. Deliberately EXCLUDES:
+ *  - `conflict` — the user's file is untouched and a `<file>.new` awaits a manual
+ *    merge; auto-committing the `.new` (or the unchanged user file) would be wrong;
+ *  - `locally-modified` / `unmanaged` — the user owns those bytes;
+ *  - errored ops — the file was not changed.
+ * The caller still checks `git status` per path, so a path with no actual change
+ * is a harmless no-op. Pure — never touches git or disk.
+ */
+export function committableUpdatePaths(ctx: ModuleContext, result: VortexUpdateResult): string[] {
+  const out = new Set<string>();
+  for (const a of result.actions) {
+    if (a.error) continue;
+    if (a.action === "replace" || a.action === "restore" || a.action === "install" || a.action === "adopt") {
+      out.add(a.path); // already repoRoot-relative POSIX
+    }
+  }
+  out.add(toPosix(relative(ctx.repoRoot, ownershipManifestPath(ctx))));
+  return [...out];
+}
+
 /** Forward-slash a path so the manifest is portable across OSes. */
 function toPosix(p: string): string {
   return p.split(sep).join("/");
@@ -208,6 +253,12 @@ function matchesLegacyRawHash(legacyRawHash: string, bytes: Buffer): boolean {
 export function templateDestRelPath(templateRelPath: string): string | null {
   const parts = templateRelPath.split("/");
   if (parts.length < 2) return null; // top-level file (e.g. manifest.json)
+  // Reject any `..` (or empty) segment: a legitimate template path is always a
+  // plain `<family>/<name>` with no traversal, so a `..` can only come from a
+  // malformed/hostile index trying to redirect a managed slot onto an arbitrary
+  // in-repo file (which `assertUnderRoot` would NOT catch when it stays inside
+  // the root). Defense-in-depth above the containment guard.
+  if (parts.some((p) => p === ".." || p === ".")) return null;
   const [top, ...rest] = parts;
   const tail = rest.join("/");
   if (top === "routers") return tail; // → instance root (AGENTS.md, .cursorrules, …)

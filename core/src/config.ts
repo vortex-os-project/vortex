@@ -50,6 +50,21 @@ export interface AutoRecordConfig {
    * `vectorize` is off, nothing runs regardless.
    */
   readonly vectorizeAutoDownload: boolean;
+  /**
+   * Auto-commit framework bookkeeping. When `vortex update` refreshes
+   * framework-owned files it also rewrites the ownership manifest
+   * (`data/.vortex/ownership.json`); on its own that leaves an uncommitted
+   * "trail" that the next session reports as carried-over work, even though it
+   * is plumbing the user never touched. With this on, `vortex update` commits
+   * exactly the framework files it changed (the manifest + the templates it
+   * refreshed) — and nothing else in the working tree — so an update leaves a
+   * clean tree. Best-effort: a non-git folder, or any git failure, is a silent
+   * no-op (the command still succeeds). On by default; set `false` to keep the
+   * commit manual (e.g. you prefer to review and commit framework changes
+   * yourself). Conflicts (`<file>.new`) are never auto-committed — those still
+   * wait for you to merge.
+   */
+  readonly commitFrameworkChanges: boolean;
 }
 
 /**
@@ -91,7 +106,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true },
   updates: { check: "session" },
   environments: [],
 };
@@ -175,11 +190,18 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         : {};
     const vectorizeAutoDownload =
       rawAuto.vectorizeAutoDownload === undefined ? true : rawAuto.vectorizeAutoDownload === true;
+    // `commitFrameworkChanges` fails CLOSED toward NOT committing: absent → on
+    // (the default), explicit `true` → on, ANY other explicit value (false,
+    // "off", a typo, a non-boolean) → off — so a mistyped opt-out never leaves
+    // the framework silently committing into the user's repo.
+    const commitFrameworkChanges =
+      rawAuto.commitFrameworkChanges === undefined ? true : rawAuto.commitFrameworkChanges === true;
     return {
       autoRecord: {
         ...DEFAULT_CONFIG.autoRecord,
         ...(raw.autoRecord ?? {}),
         vectorizeAutoDownload,
+        commitFrameworkChanges,
       },
       updates: { check },
       environments,

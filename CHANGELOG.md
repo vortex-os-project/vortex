@@ -17,6 +17,42 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.7.1] — 2026-06-05
+
+Patch release. Backward-compatible; no migration. Stops `vortex update` from
+leaving an uncommitted "trail" and stops session start from mistaking that trail
+for the user's carried-over work.
+
+### Added
+
+- **`autoRecord.commitFrameworkChanges` (default `true`).** When `vortex update`
+  refreshes framework-owned files it also rewrites the ownership manifest
+  (`data/.vortex/ownership.json`); previously those landed as uncommitted
+  changes, so the next session reported framework plumbing as carried-over work.
+  Now `vortex update` commits exactly the framework files it changed (the
+  manifest + the templates it refreshed) and nothing else in the working tree, so
+  an update leaves a clean tree. Best-effort — a non-git folder or any git
+  failure is a silent no-op and the command still succeeds. Conflicts
+  (`<file>.new`) are never auto-committed; they still wait for a manual merge.
+  Set `false` to keep the commit manual.
+
+### Fixed
+
+- **Session-start carryover ignores framework bookkeeping.** The "N uncommitted
+  change(s) carried over" line now excludes the auto-maintained ownership
+  manifest under `data/.vortex/` — it is plumbing the user never edits, not
+  work-in-progress — so a freshly-updated instance no longer opens with a
+  spurious carryover warning.
+
+### Security
+
+- **`vortex update` commits use literal git pathspecs** (`GIT_LITERAL_PATHSPECS`),
+  so a path carrying glob/magic bytes can only ever match the exact file named —
+  it can never widen the commit to other files.
+- **`templateDestRelPath` rejects `..`/`.` path segments**, so a malformed or
+  hostile template index cannot redirect a managed slot onto an arbitrary in-repo
+  file (defense-in-depth above the existing repo-root containment guard).
+
 ## [@vortex-os/base 0.7.0] — 2026-06-05
 
 Minor release. Backward-compatible; no migration (memories without the new field keep working).

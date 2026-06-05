@@ -317,13 +317,48 @@ export function detectWorklogGaps(
 }
 
 /**
+ * Extract the destination path from one `git status --porcelain` line. The
+ * format is `XY <path>` (two status chars, a space, then the path) — for a
+ * rename/copy it is `XY <orig> -> <path>`, where the path AFTER the arrow is the
+ * current name. git quotes paths with unusual bytes in double quotes; we strip a
+ * single surrounding pair (best-effort — the carryover use only needs to match a
+ * known-simple prefix like `data/.vortex/`, never to round-trip exotic names).
+ * Returns null for a too-short line. git always emits forward slashes.
+ */
+export function porcelainPath(line: string): string | null {
+  const body = line.slice(3); // past the 2 status chars + the separating space
+  if (!body) return null;
+  const arrow = body.indexOf(" -> ");
+  const raw = (arrow >= 0 ? body.slice(arrow + 4) : body).trim();
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) return raw.slice(1, -1);
+  return raw;
+}
+
+/**
  * Count changed paths in `git status --porcelain` output — one path per
  * non-empty line. Pure: the hook runs git; this turns its stdout into the
  * Tier-1 carryover count. (`--porcelain` emits exactly one line per changed
  * path, including untracked, so a line count is the change count.)
+ *
+ * `ignore`, when given, drops paths it returns true for from the count — used to
+ * exclude framework-generated bookkeeping (the ownership manifest under
+ * `data/.vortex/`), which is auto-maintained plumbing the user never edits, so
+ * it must not be reported as carried-over WIP. A line whose path can't be parsed
+ * is counted (fail toward surfacing, not hiding).
  */
-export function countUncommitted(porcelain: string): number {
-  return porcelain.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+export function countUncommitted(
+  porcelain: string,
+  ignore?: (repoRelPosixPath: string) => boolean,
+): number {
+  const lines = porcelain.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (!ignore) return lines.length;
+  let n = 0;
+  for (const l of lines) {
+    const p = porcelainPath(l);
+    if (p && ignore(p)) continue;
+    n++;
+  }
+  return n;
 }
 
 /**

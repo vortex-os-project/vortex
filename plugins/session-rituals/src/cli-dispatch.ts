@@ -48,7 +48,7 @@ import {
 } from "@vortex-os/slash-commands";
 import { createRitualRegistry } from "./registry.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
-import { runTemplatesUpdate } from "./update.js";
+import { frameworkBookkeepingPrefix, runTemplatesUpdate } from "./update.js";
 import { checkBaseUpdate } from "./update-check.js";
 import {
   isInstanceRoot,
@@ -631,8 +631,11 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
 
   // Tier-1 carryover signals (cheap, git-only): work left over from a prior
   // session — surfaced in the report below. (Tier 2 is the `/resume` skill; see
-  // decision-log 2026-06-04-session-recovery-two-tier.)
-  const carryover = collectCarryover(repoRoot);
+  // decision-log 2026-06-04-session-recovery-two-tier.) Framework bookkeeping
+  // (the ownership manifest under `data/.vortex/`) is auto-maintained plumbing,
+  // not the user's WIP, so it is excluded from the carryover count.
+  const bookkeepingPrefix = frameworkBookkeepingPrefix(ctx);
+  const carryover = collectCarryover(repoRoot, (p) => p.startsWith(bookkeepingPrefix));
 
   const report = await collectSessionStartReport(ctx, { environment });
 
@@ -832,11 +835,12 @@ export function detectInterruptedGitOp(repoRoot: string): string | null {
  */
 export function collectCarryover(
   repoRoot: string,
+  ignore?: (repoRelPosixPath: string) => boolean,
 ): { uncommitted: number; interrupted: string | null } | null {
   const interrupted = detectInterruptedGitOp(repoRoot); // self-guarded; never throws
   let uncommitted = 0;
   try {
-    uncommitted = countUncommitted(gitOut(repoRoot, ["status", "--porcelain"]));
+    uncommitted = countUncommitted(gitOut(repoRoot, ["status", "--porcelain"]), ignore);
   } catch {
     // git status failed (a held index.lock, or not a git repo) — still surface
     // the interrupted signal computed above; just report 0 uncommitted.

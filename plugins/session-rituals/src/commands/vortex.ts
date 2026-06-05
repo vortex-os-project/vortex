@@ -3,7 +3,7 @@ import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
+import { loadVortexConfig, parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import {
   lintDirectory,
   memoryFrontmatter,
@@ -21,12 +21,14 @@ import {
 } from "../ensure-hooks.js";
 import { applyGlobalSetup, recordGlobalSetupDecline, isSafeInstanceRoot } from "../global-setup.js";
 import {
+  committableUpdatePaths,
   inspectOwnership,
   repairOwnershipManifest,
   runTemplatesUpdate,
   writeOwnershipManifest,
   type VortexUpdateResult,
 } from "../update.js";
+import { commitFrameworkPaths } from "../git-commit.js";
 
 /**
  * `/vortex <sub>` — Root command for VortEX instance operations.
@@ -835,10 +837,32 @@ async function runUpdate(
   const dryRun = tokens.includes("--dry-run");
   const adopt = parseAdoptArgs(tokens);
   const templatesDir = resolveTemplatesDir();
-  return runTemplatesUpdate(input.context, templatesDir, {
+  const result = await runTemplatesUpdate(input.context, templatesDir, {
     dryRun,
     adopt: adopt.size > 0 ? adopt : undefined,
   });
+
+  // Auto-commit the framework files this update changed (the manifest + the
+  // templates it refreshed) so it leaves no uncommitted trail — gated by
+  // `autoRecord.commitFrameworkChanges` (default on). Never for a dry-run or a
+  // run that couldn't reconcile; best-effort (a non-git folder / git failure is
+  // a silent no-op). Conflicts (`<file>.new`) are intentionally NOT committed.
+  if (dryRun || result.status === "no-manifest" || result.status === "no-templates") return result;
+  if (!loadVortexConfig(input.context).autoRecord.commitFrameworkChanges) return result;
+  const paths = committableUpdatePaths(input.context, result);
+  const commit = commitFrameworkPaths(
+    input.context.repoRoot,
+    paths,
+    `chore(vortex): sync framework templates to base ${result.toVersion ?? "?"}`,
+  );
+  if (!commit.committed) return result;
+  return {
+    ...result,
+    nextActions: [
+      ...result.nextActions,
+      `Committed the framework changes so nothing is left uncommitted (autoRecord.commitFrameworkChanges; set false to commit these yourself).`,
+    ],
+  };
 }
 
 /**
