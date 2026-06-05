@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx --no-install -p @vortex-os/base vortex session-start || exit 0"
+            "command": "npx --no-install vortex session-start || exit 0"
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx --no-install -p @vortex-os/base vortex session-end || exit 0"
+            "command": "npx --no-install vortex session-end || exit 0"
           }
         ]
       }

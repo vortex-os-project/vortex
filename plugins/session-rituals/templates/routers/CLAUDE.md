@@ -15,7 +15,7 @@ This `CLAUDE.md` holds only Claude Code-specific supplements; everything shared 
 - Dedicated dir: `.claude/`
 - Shared dir: `.agent/`
 
-`.claude/settings.json` and `.claude/commands/` are populated by `vortex init` — it wires the SessionStart / SessionEnd hooks (`npx --no-install -p @vortex-os/base vortex session-start` / `… session-end`) and installs the agent-mediated slash-commands.
+`.claude/settings.json` and `.claude/commands/` are populated by `vortex init` — it wires the SessionStart / SessionEnd hooks (`npx --no-install vortex session-start` / `… session-end`) and installs the agent-mediated slash-commands.
 
 ## Reasoning effort
 

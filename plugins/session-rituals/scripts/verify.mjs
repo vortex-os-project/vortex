@@ -1013,6 +1013,26 @@ try {
     log(`ensureVortexHooks migrate OK (legacy rewritten to self-silencing, no duplicate)`);
   }
 
+  // legacy migration: the self-silencing `-p @vortex-os/base` form (the shape most
+  // already-installed instances carry) is rewritten to the current bin-resolved command.
+  const rMigP = ensureVortexHooks({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: "npx --no-install -p @vortex-os/base vortex session-start || exit 0" }] }],
+      SessionEnd: [{ hooks: [{ type: "command", command: "npx --no-install -p @vortex-os/base vortex session-end || exit 0" }] }],
+    },
+  });
+  const migPCmds = (rMigP.settings.hooks.SessionStart ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  const migPEndCmds = (rMigP.settings.hooks.SessionEnd ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  if (rMigP.alreadyWired) {
+    fail(`ensureVortexHooks migrate -p form — should be rewritten, not treated as already-wired`);
+  } else if (migPCmds.length !== 1 || migPCmds[0] !== SESSION_START_COMMAND) {
+    fail(`ensureVortexHooks migrate -p form — SessionStart: expected one current command, got ${JSON.stringify(migPCmds)}`);
+  } else if (migPEndCmds.length !== 1 || migPEndCmds[0] !== SESSION_END_COMMAND) {
+    fail(`ensureVortexHooks migrate -p form — SessionEnd: expected one current command, got ${JSON.stringify(migPEndCmds)}`);
+  } else {
+    log(`ensureVortexHooks migrate -p form OK (-p @vortex-os/base → bare bin name, deduped; start+end)`);
+  }
+
   // migrate edge: legacy + current together → dedup to a single current, legacy dropped
   const both = ensureVortexHooks({
     hooks: {

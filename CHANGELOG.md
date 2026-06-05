@@ -17,6 +17,39 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.7.2] — 2026-06-05
+
+Patch release. Backward-compatible — existing hooks migrate in place on the next
+`vortex update` / `vortex global-setup`. Makes `vortex global-setup`'s "use from
+any folder" promise actually hold.
+
+### Fixed
+
+- **`vortex global-setup` now fires the session ritual in every folder, not just
+  the instance.** The SessionStart/SessionEnd hook command was
+  `npx --no-install -p @vortex-os/base vortex …`, but `npx -p <pkg> --no-install`
+  resolves only a **local** install and ignores a global `npm i -g @vortex-os/base`
+  — so the global hook silently no-opped in any folder without a local install
+  (defeating global-setup's one job; it even failed inside the instance for a
+  global-only install). The command is now `npx --no-install vortex …`, which
+  resolves the `vortex` bin by name: the current folder's `node_modules/.bin`
+  first (so the instance's pinned version still wins there), then `PATH` (which
+  includes a global install) for every other folder. Hooks already wired with the
+  old `-p` form (with or without `|| exit 0`) migrate in place to the new command
+  on the next `vortex update` / `vortex global-setup`, kept byte-identical to the
+  global hook so Claude Code still de-duplicates them.
+
+### Security
+
+- **The auto-fired hook now resolves `vortex` by bin name** (local
+  `node_modules/.bin`, then `PATH`) instead of pinning `-p @vortex-os/base`. The
+  command stays static ASCII with no interpolation (no injection), and
+  `--no-install` still fails closed rather than installing from the registry on a
+  cache miss. The accepted trade: a `vortex` binary an attacker has already
+  written into a project's `node_modules/.bin` or earlier on `PATH` could be
+  auto-run at session start — bounded by that pre-existing write access, and a
+  deliberate trust-boundary choice for the any-folder guarantee.
+
 ## [@vortex-os/base 0.7.1] — 2026-06-05
 
 Patch release. Backward-compatible; no migration. Stops `vortex update` from

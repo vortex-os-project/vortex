@@ -12,39 +12,52 @@
 
 // Hook commands invoke the published CLI via `npx`, NOT checkout-relative
 // `node plugins/...` paths. An npm-installed instance (`npm i @vortex-os/base`)
-// has no monorepo checkout — but it does have `@vortex-os/base` on disk with the
-// `vortex` bin, so `npx --no-install -p @vortex-os/base vortex session-{start,end}`
-// runs that exact package's CLI. Two deliberate hardening choices:
+// has no monorepo checkout — but it does have the `vortex` bin on disk (the
+// instance's local `node_modules/.bin`, or the global npm bin on PATH), so
+// `npx --no-install vortex session-{start,end}` runs it. Two deliberate choices:
 //   • `--no-install` — a SessionStart/End hook fires automatically; bare
 //     `npx vortex` would silently install an arbitrary `vortex` package from the
 //     network on a cache miss. `--no-install` fails closed instead.
-//   • `-p @vortex-os/base` — pins resolution to the intended package (and runs
-//     its `vortex` bin) so a same-named bin elsewhere on PATH cannot shadow it.
-//     The explicit `-p` matters: `npx <pkg> vortex …` (without `-p`) treats the
-//     package id as the command to run, not the package to resolve.
+//   • Resolve by BIN NAME (no `-p @vortex-os/base`) — npx searches the current
+//     folder's `node_modules/.bin` FIRST, then PATH, which includes a global
+//     `npm i -g @vortex-os/base`. This is what makes `vortex global-setup` fire in
+//     EVERY folder: a `-p <pkg>` form (this command's earlier shape) resolves only
+//     a LOCAL install and ignores the global one — so the GLOBAL hook silently
+//     no-opped everywhere except the instance folder, defeating global-setup's one
+//     job. Resolving the bin instead keeps "local install wins" (so the instance's
+//     pinned version still runs there) while letting the global bin cover all other
+//     folders. The cost: a same-named `vortex` bin earlier on PATH/local could
+//     shadow ours — but `--no-install` still blocks the network-install case and a
+//     colliding bin is unlikely, an acceptable trade for the any-folder guarantee.
 // These map to the `session-start` / `session-end` subcommands of the CLI.
 //
-// The trailing `|| exit 0` makes the hook SELF-SILENCING: when the same hook is
-// installed GLOBALLY (`vortex global-setup`) it fires in every folder, but
-// `npx --no-install` fails in folders where `@vortex-os/base` is not installed —
-// and Claude Code surfaces a non-zero SessionStart hook as a "hook error" to the
-// user. `|| exit 0` swallows that (exit 0 → no error notice; stderr not injected)
-// so non-VortEX folders stay quiet. In the instance folder the package resolves,
-// so the report runs normally and `|| exit 0` never triggers. `||` + `exit 0` are
-// valid in both cmd.exe (the default Windows child-process shell) and POSIX sh.
-// Keeping the per-instance and global commands BYTE-IDENTICAL is what lets Claude
-// Code dedup them (no double session-start in the instance folder).
+// The trailing `|| exit 0` makes the hook SELF-SILENCING: the global hook fires in
+// every folder, but `npx --no-install` still fails where NO `vortex` is resolvable
+// (no local install AND nothing on PATH) — and Claude Code surfaces a non-zero
+// SessionStart hook as a "hook error" to the user. `|| exit 0` swallows that
+// (exit 0 → no error notice; stderr not injected) so such folders stay quiet.
+// `||` + `exit 0` are valid in both cmd.exe (the default Windows child-process
+// shell) and POSIX sh. Keeping the per-instance and global commands BYTE-IDENTICAL
+// is what lets Claude Code dedup them (no double session-start in the instance).
 export const SESSION_START_COMMAND =
-  "npx --no-install -p @vortex-os/base vortex session-start || exit 0";
+  "npx --no-install vortex session-start || exit 0";
 export const SESSION_END_COMMAND =
-  "npx --no-install -p @vortex-os/base vortex session-end || exit 0";
+  "npx --no-install vortex session-end || exit 0";
 
-// Pre-self-silencing forms (no `|| exit 0`). An instance wired before this change
-// carries these; `ensureVortexHooks` migrates them to the new commands in place,
-// so the per-instance hook keeps matching the global one (and stays dedup-able).
-const LEGACY_COMMANDS: Record<"SessionStart" | "SessionEnd", string> = {
-  SessionStart: "npx --no-install -p @vortex-os/base vortex session-start",
-  SessionEnd: "npx --no-install -p @vortex-os/base vortex session-end",
+// Older command shapes a prior `init`/`global-setup` may have written. On the next
+// `ensureVortexHooks` run each migrates IN PLACE to the current command, so the
+// per-instance hook keeps matching the global one (and stays dedup-able). Covers
+// the `-p @vortex-os/base` form (self-silencing and its pre-`|| exit 0` variant)
+// that this command carried before resolution moved to the bare bin name.
+const LEGACY_COMMANDS: Record<"SessionStart" | "SessionEnd", readonly string[]> = {
+  SessionStart: [
+    "npx --no-install -p @vortex-os/base vortex session-start || exit 0",
+    "npx --no-install -p @vortex-os/base vortex session-start",
+  ],
+  SessionEnd: [
+    "npx --no-install -p @vortex-os/base vortex session-end || exit 0",
+    "npx --no-install -p @vortex-os/base vortex session-end",
+  ],
 };
 
 interface HookCommand {
@@ -118,7 +131,7 @@ export function ensureVortexHooks(existing: ClaudeSettings | null | undefined): 
       for (const h of g.hooks ?? []) {
         // Migrate a LEGACY VortEX command to the current one (in place, so the
         // group's other hooks and its `matcher` are preserved).
-        const migrated = h.command === legacy;
+        const migrated = legacy.includes(h.command);
         const cmd = migrated ? command : h.command;
         if (cmd === command) {
           if (kept) {
