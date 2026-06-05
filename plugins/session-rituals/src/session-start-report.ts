@@ -370,6 +370,13 @@ export function renderSessionStartReport(
   report: SessionStartHookReport,
   extras?: {
     readonly git?: GitPullResult | null;
+    /**
+     * Installed `@vortex-os/base` version (resolved locally, no network — from
+     * the shipped template index). Rendered as an always-present line so the
+     * running framework version is visible EVERY session, not only when an
+     * update happens to be available (the 📦/⬆️ lines below appear only then).
+     */
+    readonly baseVersion?: string | null;
     readonly missingWorklogDays?: readonly string[];
     readonly catchUp?: {
       readonly ingestedLocal: number;
@@ -433,7 +440,7 @@ export function renderSessionStartReport(
   // not see it on their screen. Lead with an explicit relay directive so the
   // agent surfaces it in the first reply instead of assuming it was displayed.
   const lines: string[] = [
-    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), and any ⚠️ warnings. Don't assume this was displayed.]",
+    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time and framework version, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), and any ⚠️ warnings. Don't assume this was displayed.]",
     "",
     BOOT_BANNER,
     "",
@@ -448,6 +455,13 @@ export function renderSessionStartReport(
         ? `- git: ⚠️ ${git.summary} — resolve manually (not auto-resolved)`
         : `- git: ${git.summary}`,
     );
+  }
+
+  // Always-on version line (local, network-free): the running @vortex-os/base
+  // version, so it is visible every session — the 📦/⬆️ notices below only show
+  // when there is an update to act on. Honest-empty when it can't be resolved.
+  if (extras?.baseVersion) {
+    lines.push(`- version: @vortex-os/base ${extras.baseVersion}`);
   }
 
   const countStr = COUNTED_DIRS.map((d) => `${d} ${report.counts[d] ?? 0}`).join(" · ");

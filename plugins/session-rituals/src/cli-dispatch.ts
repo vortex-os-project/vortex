@@ -49,7 +49,7 @@ import {
 import { createRitualRegistry } from "./registry.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
 import { frameworkBookkeepingPrefix, runTemplatesUpdate } from "./update.js";
-import { checkBaseUpdate } from "./update-check.js";
+import { checkBaseUpdate, readInstalledBaseVersion } from "./update-check.js";
 import {
   isInstanceRoot,
   readGlobalInstancePointer,
@@ -746,9 +746,13 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     // never block the session report on the global-setup probe
   }
 
+  // Installed framework version — local, network-free; always shown in the report.
+  const baseVersion = readInstalledBaseVersion();
+
   out(
     renderSessionStartReport(report, {
       git,
+      baseVersion,
       missingWorklogDays,
       catchUp: catchUp ?? undefined,
       vectorized: vectorized ?? undefined,

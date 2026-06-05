@@ -17,6 +17,15 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Added
+
+- **Current `@vortex-os/base` version shown in the session-start report.** A
+  `- version: @vortex-os/base X` line now appears every session — resolved
+  locally from the shipped template index (no network) — so the running
+  framework version is always visible, not only when an update happens to be
+  available (the 📦/⬆️ update notices still appear only then). Honest-empty if
+  the version can't be resolved.
+
 ## [@vortex-os/base 0.7.2] — 2026-06-05
 
 Patch release. Backward-compatible — existing hooks migrate in place on the next
