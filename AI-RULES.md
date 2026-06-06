@@ -108,7 +108,7 @@ Two defaults for how the agent works, independent of what it builds:
 
 ## Current Phase
 
-The framework ships as the `@vortex-os/base` aggregate, currently at **0.5.0**, alongside its optional add-on packages (e.g. `@vortex-os/memory-extended` for hybrid recall and session archiving). The `core/` library, the bundled modules, and the session-rituals plugin are all in place. For the current milestone, the planned modules, and what's next, see `docs/roadmap.md`.
+The framework ships as the `@vortex-os/base` aggregate (latest published **0.7.2**; **0.8.0** in preparation), alongside its optional add-on packages (e.g. `@vortex-os/memory-extended` for hybrid recall and session archiving). The `core/` library, the bundled modules, and the session-rituals plugin are all in place. For the current milestone, the planned modules, and what's next, see `docs/roadmap.md`.
 
 ## Quick Start
 

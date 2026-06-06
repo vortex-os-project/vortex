@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-03 — base 0.5.0 + memory-extended 0.5.2 PREPARED for publish (version bumped, `npm pack` verified; not yet pushed to npm). The 0.5.0 batch: update lifecycle, multi-host catch-up, auto-vectorization, control-byte guards, index-generator P4, session-report relay P6, import attachments P1+P2, AI-RULES.md router split (per-agent entries load a shared `AI-RULES.md`) + CODEX.md removal. (statusLine P5 was built but pulled from the package — see below.) To publish: `cd _publish && npm publish` then bump/publish memory-extended (peer already widened).**
+> **Last updated: 2026-06-06 — base 0.8.0 PREPARED for publish (version bumped, `npm pack` verified, committed; not yet pushed). This batch: multi-per-day worklog surfacing at session start + report prompt-injection hardening, the always-visible version line, and a "Session hand-off" default behavior + `/handoff` command — see the top Done entry and CHANGELOG `[0.8.0]`. Last PUBLISHED: base 0.7.2 (2026-06-05), memory-extended 0.5.3 (2026-06-04). Per-version detail now lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
 
 ## What VortEX is
 
@@ -18,11 +18,11 @@ agent host (Claude Code / Codex / Gemini / Cursor) in it. Commands are
 agent-mediated: a router/prompt tells the agent to run the thin `vortex` CLI and
 present the JSON result.
 
-## Publish state (verified 2026-06-04)
+## Publish state (verified 2026-06-06)
 
 | Package | Version | npm | Notes |
 |---|---|---|---|
-| `@vortex-os/base` | **0.6.0** | **published — latest** (0.5.0 on 2026-06-03, 0.6.0 on 2026-06-04) | tsup bundle; bin `vortex` verified. 0.5.0 = the prior batch (update lifecycle, import attachments P1+P2, AI-RULES.md router split + CODEX.md removal, multi-host catch-up, auto-vectorization, control-byte guards). 0.6.0 = `update --adopt` + auto re-track + visible drift, Tier-1 session-start carryover, `/resume` skill, `global-setup`, the Windows-PowerShell codex-exec note, the pre-send `<critical_rules>` drift gate. (statusLine P5 built but pulled — not bundled.) |
+| `@vortex-os/base` | **0.7.2** published · **0.8.0** prepared | **0.7.2 = latest on npm** (0.6.0 2026-06-04 → 0.7.0/0.7.1/0.7.2 all 2026-06-05); **0.8.0 committed, not yet pushed/published** | tsup bundle; bin `vortex` verified. Full per-version history in `CHANGELOG.md`. Recent: 0.6.0 = `update --adopt` + auto re-track + visible drift, Tier-1 carryover, `/resume`, `global-setup`. 0.7.0 = action-trigger memory catalog. 0.7.1/0.7.2 = global-setup hook resolved by bin name (fires in any folder). 0.8.0 = multi-per-day worklog session-start surfacing + report hardening + always-visible version line + `/handoff` (this batch). (statusLine P5 built but pulled — not bundled.) |
 | `@vortex-os/memory-extended` | **0.5.3** | **published — latest** (0.5.2 on 2026-06-03, 0.5.3 on 2026-06-04) | 0.5.2 carries the session-archive Windows fix + auto-vectorization. **0.5.3 broadens the base peer to `>=0.3.0 <1.0.0`** (any 0.x), so base 0.6.0 installs alongside it AND no mx republish is needed on future base minors — fixes the ERESOLVE conflict that base 0.6.0 (a minor) created against 0.5.2's `^0.5.0` peer. `npm i @vortex-os/base @vortex-os/memory-extended` resolves cleanly again. |
 | `@vortex-os/core` | 0.1.1 | **private (intentional)** | bundled into base; never needs publishing. |
 | `@vortex-os/proactive-curator` | 0.0.1 | not published | bundled into base; never needs publishing. |
