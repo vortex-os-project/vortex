@@ -17,6 +17,15 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.8.0] — 2026-06-06
+
+Minor release. Backward-compatible. The headline change: when a day has more
+than one worklog (one per topic/session is now encouraged), the session-start
+report surfaces ALL of them and aggregates their hand-off sections, instead of
+showing only one — so a hand-off can no longer be buried behind another. Also
+adds the always-visible version line, a "Session hand-off" default behavior, and
+hardening of the worklog text that the session report injects.
+
 ### Added
 
 - **Current `@vortex-os/base` version shown in the session-start report.** A
@@ -25,6 +34,48 @@ Entries are in reverse-chronological order (newest first).
   framework version is always visible, not only when an update happens to be
   available (the 📦/⬆️ update notices still appear only then). Honest-empty if
   the version can't be resolved.
+- **Multiple worklogs on the same day all surface at session start.** The most
+  recent *day* is chosen by the filename date (`YYYY-MM-DD`, stable across
+  machines — not file mtime, which a `git` clone/pull does not preserve), then
+  **every** worklog sharing that day is listed and their hand-off (`## 다음 작업`
+  / `## Next`) sections are aggregated round-robin into the `⏭️ next` pointer, so
+  each contributes. Previously only the one lexically-greatest filename showed —
+  which silently hid, for example, an English-named hand-off behind a
+  Korean-named one written the same day. A folder-consistency guard keeps a
+  misfiled or typo'd file from hijacking "latest", and the number of same-day
+  worklogs opened is bounded (the rest are still counted honestly). `/agenda`
+  aggregates the latest day the same way.
+- **"Session hand-off" default behavior (`AI-RULES.md`).** When you wind down or
+  ask to hand off / continue later, the agent now ensures today's worklog carries
+  a clearly-headed `## 다음 작업` / `## Next` section (concrete next steps as
+  unchecked `- [ ]` items, current state, and the pointers to resume from), which
+  the next session's start report surfaces automatically.
+
+### Changed
+
+- **`AI-RULES.md`: worklog is no longer described as "one entry per day".** The
+  `data/` layout now states one **or more** entries per day — one per
+  topic/session is fine and encouraged. The worklog module README is updated to
+  match.
+
+### Fixed
+
+- **Completed `- [x]` hand-off steps no longer appear as "next up".** The
+  hand-off extractor kept checked items; it now skips them (for `- [x]`, `1. [x]`,
+  and label-less `- [x]` forms) and surfaces only pending work. Identical steps
+  repeated across same-day worklogs are de-duplicated, and a `- [ ]` written
+  inside a `## Next` section is no longer double-listed under `/agenda`'s open
+  tasks.
+
+### Security
+
+- **Worklog-derived text injected into the session report is angle-bracket
+  defanged.** Hand-off lines, worklog titles, and paths shown in the privileged
+  session-start report (and `/agenda` output) now have `<` / `>` stripped, so a
+  crafted worklog can't forge the report's structural delimiters
+  (`<always_on_rules>`, `<critical_rules>`, `<memory_action_triggers>`) — closing
+  a prompt-injection vector via untrusted worklog content (e.g. synced from
+  another machine).
 
 ## [@vortex-os/base 0.7.2] — 2026-06-05
 

@@ -80,6 +80,7 @@ export {
   renderAgenda,
   extractOpenTasks,
   extractNextUp,
+  aggregateHandoff,
 } from "./agenda.js";
 export type {
   AgendaReport,

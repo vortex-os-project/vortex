@@ -81,7 +81,9 @@ function worklogTitle(entry: WorklogEntry): string {
  * Korean: "next", "next up", "todo", "다음 작업", "다음 세션", "후속", "📋").
  * Returns the section's content lines (bullets de-marked, blanks dropped),
  * capped. Empty if no such section. Stops at the next heading of the
- * same-or-higher level.
+ * same-or-higher level. A CHECKED checkbox (`- [x]`) under the heading is
+ * completed work, not "next up", so it is skipped; an unchecked `- [ ]` and
+ * plain bullets/prose are kept.
  */
 export function extractNextUp(body: string, max = 8): string[] {
   const lines = body.split(/\r?\n/);
@@ -106,9 +108,18 @@ export function extractNextUp(body: string, max = 8): string[] {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
     if (trimmed.startsWith(">")) continue; // skip callout/quote framing
+    // A checkbox carries completion state: a CHECKED item (`[x]`/`[X]`) is done
+    // work, not "next up" — skip it. An unchecked `[ ]` is pending → keep it
+    // (de-marked below). The marker may follow a bullet (`- [x]`) OR a numbered
+    // prefix (`1. [x]`), and may have NO trailing label (`- [x]`). Non-checkbox
+    // bullets/prose are unaffected.
+    const checkbox = trimmed.match(/^(?:[-*]|\d+[.)])\s+\[([ xX])\](?:\s+|$)/);
+    if (checkbox && checkbox[1] !== " ") continue;
     // De-mark common bullet / numbered / checkbox prefixes for a clean line.
+    // A bare checkbox (`- [ ]`, no label) de-marks to empty and is dropped by
+    // the `cleaned.length === 0` guard below.
     const cleaned = trimmed
-      .replace(/^[-*]\s+\[[ xX]\]\s+/, "")
+      .replace(/^(?:[-*]|\d+[.)])\s+\[[ xX]\](?:\s+|$)/, "")
       .replace(/^[-*]\s+/, "")
       .replace(/^\d+[.)]\s+/, "")
       .trim();
@@ -128,6 +139,50 @@ export function extractOpenTasks(body: string): string[] {
   for (const line of body.split(/\r?\n/)) {
     const m = line.match(/^\s*[-*]\s+\[\s\]\s+(.+\S)\s*$/);
     if (m) out.push(m[1]!.trim());
+  }
+  return out;
+}
+
+/**
+ * Merge the "next up" pointers of SEVERAL worklogs (e.g. every entry sharing the
+ * latest day) into one bounded, fair list — so a day with multiple topic/session
+ * worklogs doesn't bury all but one hand-off (the old "pick the single
+ * lexically-greatest file" bug). Per worklog the hand-off section
+ * (`extractNextUp`) is preferred; with `fallbackToOpenTasks` (default on) a
+ * worklog lacking a `## Next`-style heading contributes its own unchecked tasks
+ * instead, so it still surfaces. The per-worklog queues are merged ROUND-ROBIN
+ * (one item from each, then the seconds, …) up to `maxTotal`, so every worklog
+ * gets its top step in before any gets a second. Order across worklogs follows
+ * the input order — callers pass a deterministic (path-sorted) group.
+ *
+ * `fallbackToOpenTasks: false` is for callers (like `/agenda`) that already list
+ * open tasks separately, to avoid showing the same task twice.
+ */
+export function aggregateHandoff(
+  bodies: readonly string[],
+  maxTotal: number,
+  opts?: { readonly fallbackToOpenTasks?: boolean },
+): string[] {
+  if (maxTotal <= 0) return [];
+  const fallback = opts?.fallbackToOpenTasks ?? true;
+  const queues = bodies.map((b) => {
+    const nu = extractNextUp(b, maxTotal);
+    if (nu.length > 0) return nu;
+    return fallback ? extractOpenTasks(b) : [];
+  });
+  const out: string[] = [];
+  const seen = new Set<string>(); // a step copied into two same-day worklogs surfaces once
+  const rounds = queues.reduce((m, q) => Math.max(m, q.length), 0);
+  for (let i = 0; i < rounds && out.length < maxTotal; i++) {
+    for (const q of queues) {
+      if (i < q.length) {
+        const item = q[i]!;
+        if (seen.has(item)) continue;
+        seen.add(item);
+        out.push(item);
+        if (out.length >= maxTotal) break;
+      }
+    }
   }
   return out;
 }
@@ -168,11 +223,30 @@ export async function collectAgenda(
     if (openTasks.length >= maxTasks) break;
   }
 
-  // Planned work: the hand-off section of the MOST RECENT worklog (only — older
-  // worklogs' "next up" are superseded). Mirrors the vault TIL hand-off block.
+  // Planned work: the hand-off of the most recent DAY — aggregated across ALL
+  // worklogs sharing that latest date (a day can hold several topic/session
+  // worklogs), so no same-day hand-off is buried behind another. Older days are
+  // superseded. Sort the day's worklogs by path so the round-robin order matches
+  // the session-start report (which sorts its same-day group the same way).
+  // Don't fall back to open tasks here (the open-tasks list below covers those);
+  // any `- [ ]` that IS in a cue section is de-duplicated out of that list.
   const newest = sortedWorklogs[0];
-  const nextUp = newest ? extractNextUp(newest.body, maxTasks) : [];
+  const latestDay = newest
+    ? sortedWorklogs
+        .filter((w) => w.date === newest.date)
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    : [];
+  const nextUp = aggregateHandoff(
+    latestDay.map((w) => w.body),
+    maxTasks,
+    { fallbackToOpenTasks: false },
+  );
   const nextUpFrom = newest && nextUp.length > 0 ? newest.date : null;
+
+  // A hand-off step written as `- [ ]` under a `## Next` cue is BOTH a next-up
+  // line and an open task — surface it once (under next-up), not twice.
+  const nextUpSet = new Set(nextUp);
+  const visibleOpenTasks = openTasks.filter((t) => !nextUpSet.has(t.text));
 
   const allDecisions = await decisionStore.list();
   const active = allDecisions.filter((d: DecisionEntry) => {
@@ -190,13 +264,13 @@ export async function collectAgenda(
   const decisionCount = allDecisions.length;
   const isEmpty = worklogCount === 0 && decisionCount === 0;
   const nothingOpen =
-    !isEmpty && openTasks.length === 0 && openDecisions.length === 0 && nextUp.length === 0;
+    !isEmpty && visibleOpenTasks.length === 0 && openDecisions.length === 0 && nextUp.length === 0;
 
   return {
     lastWorklog,
     nextUp,
     nextUpFrom,
-    openTasks,
+    openTasks: visibleOpenTasks,
     openDecisions,
     worklogCount,
     decisionCount,
@@ -223,6 +297,18 @@ function decisionTitle(d: DecisionEntry): string {
  *   - records but nothing open   → "you're clear" + last activity
  *   - open tasks / decisions     → an actionable list
  */
+/**
+ * Neutralize worklog-derived text before it enters the rendered agenda (which
+ * the agent reads as context): strip angle brackets `<`/`>` → space so a crafted
+ * worklog can't forge a framing/section delimiter, plus control bytes, and
+ * collapse whitespace. Mirrors the session-start report's neutralizer; /agenda
+ * is a lower-trust on-demand surface, but it's the same untrusted-content path.
+ */
+function neutralizeAgendaText(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[<>]/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
 export function renderAgenda(report: AgendaReport): string {
   const lines: string[] = ["## What should I do today?", ""];
 
@@ -234,28 +320,28 @@ export function renderAgenda(report: AgendaReport): string {
   }
 
   if (report.lastWorklog) {
-    lines.push(`- last active: ${report.lastWorklog.date} — ${report.lastWorklog.title}`);
+    lines.push(`- last active: ${report.lastWorklog.date} — ${neutralizeAgendaText(report.lastWorklog.title)}`);
   }
 
   // Planned work first — it's the explicit hand-off of "what's next".
   if (report.nextUp.length > 0) {
     lines.push(`- next up (planned, from ${report.nextUpFrom}):`);
     for (const n of report.nextUp) {
-      lines.push(`  - ${n}`);
+      lines.push(`  - ${neutralizeAgendaText(n)}`);
     }
   }
 
   if (report.openTasks.length > 0) {
     lines.push(`- open tasks (${report.openTasks.length}):`);
     for (const t of report.openTasks) {
-      lines.push(`  - [ ] ${t.text}  (${t.fromDate})`);
+      lines.push(`  - [ ] ${neutralizeAgendaText(t.text)}  (${t.fromDate})`);
     }
   }
 
   if (report.openDecisions.length > 0) {
     lines.push(`- open decisions (${report.openDecisions.length}):`);
     for (const d of report.openDecisions) {
-      lines.push(`  - ${d.title}  (${d.date})`);
+      lines.push(`  - ${neutralizeAgendaText(d.title)}  (${d.date})`);
     }
   }
 

@@ -13,7 +13,7 @@ This module manages a directory of daily markdown logs organized by year and mon
         └── YYYY-MM-DD-keyword.md
 ```
 
-One entry per day is the default. Same-day additional topics go into a `## 🔄 Update — <topic>` section appended to the existing file. Work that crosses midnight starts a new file the next day and opens with a `## 🔄 Continued` section referencing the previous entry.
+One or more entries per day — one per topic/session is fine and encouraged (each its own `YYYY-MM-DD-keyword.md`). Multiple files with the same date but different keywords are allowed and all surfaced. To continue the *same* entry, append a `## 🔄 Update — <topic>` section to it rather than starting a new file. Work that crosses midnight starts a new file the next day and opens with a `## 🔄 Continued` section referencing the previous entry.
 
 ## Frontmatter
 
