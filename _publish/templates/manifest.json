@@ -13,6 +13,11 @@
       "sha256": "6cbb7611841fa9f5109f81afadfa5fe85ae3d21049e9905c9e30a38c0483a536"
     },
     {
+      "templateId": "commands/handoff.md",
+      "path": "commands/handoff.md",
+      "sha256": "0b37e280b53713eda5e6ca6f60535b5b549e5e823f8d0f549bd952f289c18b44"
+    },
+    {
       "templateId": "commands/recall.md",
       "path": "commands/recall.md",
       "sha256": "7064835c75ea0f2c72c52749ba0367163036ab911414470fea40d3a9b0bcf0f5"
@@ -40,7 +45,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "6eb18266b14fd9871dc60faa8357607e8770a6743b47ff96b662522de98afbfa"
+      "sha256": "f82bcdf6b55ca1f4ba59f940ff38947138815e095d8905658fcb0a300fe67d0e"
     },
     {
       "templateId": "routers/CLAUDE.md",

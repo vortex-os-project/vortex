@@ -45,11 +45,14 @@ hardening of the worklog text that the session report injects.
   misfiled or typo'd file from hijacking "latest", and the number of same-day
   worklogs opened is bounded (the rest are still counted honestly). `/agenda`
   aggregates the latest day the same way.
-- **"Session hand-off" default behavior (`AI-RULES.md`).** When you wind down or
-  ask to hand off / continue later, the agent now ensures today's worklog carries
-  a clearly-headed `## 다음 작업` / `## Next` section (concrete next steps as
-  unchecked `- [ ]` items, current state, and the pointers to resume from), which
-  the next session's start report surfaces automatically.
+- **"Session hand-off" — a default behavior AND a `/handoff` command.** When you
+  wind down or ask to hand off / continue later, the agent ensures today's worklog
+  carries a clearly-headed `## 다음 작업` / `## Next` section (concrete next steps
+  as unchecked `- [ ]` items, current state, and the pointers to resume from),
+  which the next session's start report surfaces automatically. It fires on the
+  natural-language signals ("hand off", "wrap up", "인수인계", …) and is also
+  available explicitly as the new `/handoff` slash-command (installed by
+  `vortex init`; added to existing instances on `vortex update`).
 
 ### Changed
 
