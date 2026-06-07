@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-07 — base 0.9.0 prepared for publish. This batch: session hand-offs moved into a dedicated `data/_handoff/` store (one file per session, auto-archived by age) + the `/handoff` code command, and worklog filenames gain an optional `_HHMM` segment so same-day entries sort in order — see the top Done entry and CHANGELOG `[0.9.0]`. Last PUBLISHED: base 0.8.0 (2026-06-06), memory-extended 0.5.3 (2026-06-04). Per-version detail now lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
+> **Last updated: 2026-06-07 — base 0.9.0 PUBLISHED 2026-06-07. This batch: session hand-offs moved into a dedicated `data/_handoff/` store (one file per session, auto-archived by age) + the `/handoff` code command, and worklog filenames gain an optional `_HHMM` segment so same-day entries sort in order — see the top Done entry and CHANGELOG `[0.9.0]`. Last PUBLISHED: base 0.9.0 (2026-06-07), memory-extended 0.5.3 (2026-06-04). Per-version detail now lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
 
 ## What VortEX is
 
@@ -22,7 +22,7 @@ present the JSON result.
 
 | Package | Version | npm | Notes |
 |---|---|---|---|
-| `@vortex-os/base` | **0.8.0** published · **0.9.0** prepared | **0.8.0 = latest on npm** (2026-06-06); **0.9.0 this batch (publishing)** | tsup bundle; bin `vortex` verified. Full per-version history in `CHANGELOG.md`. Recent: 0.6.0 = `update --adopt` + auto re-track + visible drift, Tier-1 carryover, `/resume`, `global-setup`. 0.7.0 = action-trigger memory catalog. 0.7.1/0.7.2 = global-setup hook by bin name. 0.8.0 = multi-per-day worklog session-start surfacing + report hardening + always-visible version line + `/handoff`. 0.9.0 = dedicated `_handoff/` hand-off store (auto-archived) + worklog filename time segment (this batch). (statusLine P5 built but pulled — not bundled.) |
+| `@vortex-os/base` | **0.9.0** published | **0.9.0 = latest on npm** (2026-06-07) | tsup bundle; bin `vortex` verified. Full per-version history in `CHANGELOG.md`. Recent: 0.6.0 = `update --adopt` + auto re-track + visible drift, Tier-1 carryover, `/resume`, `global-setup`. 0.7.0 = action-trigger memory catalog. 0.7.1/0.7.2 = global-setup hook by bin name. 0.8.0 = multi-per-day worklog session-start surfacing + report hardening + always-visible version line + `/handoff`. 0.9.0 = dedicated `_handoff/` hand-off store (auto-archived) + worklog filename time segment (this batch). (statusLine P5 built but pulled — not bundled.) |
 | `@vortex-os/memory-extended` | **0.5.3** | **published — latest** (0.5.2 on 2026-06-03, 0.5.3 on 2026-06-04) | 0.5.2 carries the session-archive Windows fix + auto-vectorization. **0.5.3 broadens the base peer to `>=0.3.0 <1.0.0`** (any 0.x), so base 0.6.0 installs alongside it AND no mx republish is needed on future base minors — fixes the ERESOLVE conflict that base 0.6.0 (a minor) created against 0.5.2's `^0.5.0` peer. `npm i @vortex-os/base @vortex-os/memory-extended` resolves cleanly again. |
 | `@vortex-os/core` | 0.1.1 | **private (intentional)** | bundled into base; never needs publishing. |
 | `@vortex-os/proactive-curator` | 0.0.1 | not published | bundled into base; never needs publishing. |
