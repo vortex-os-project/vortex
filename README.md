@@ -48,7 +48,7 @@ vortex/
 
 Two packages are on npm:
 
-- **`@vortex-os/base@0.8.0`** — 14-workspace aggregate. Capability-cluster shell + **proactive-curator** module (in-session insight capture + hub auto-curation + Claude Code `LLMJudge` adapter), the update lifecycle, the action-trigger memory catalog, and multi-per-day worklog hand-offs at session start (with a `/handoff` command).
+- **`@vortex-os/base@0.9.0`** — 14-workspace aggregate. Capability-cluster shell + **proactive-curator** module (in-session insight capture + hub auto-curation + Claude Code `LLMJudge` adapter), the update lifecycle, the action-trigger memory catalog, a dedicated `data/_handoff/` session hand-off store (one file per session, auto-archived by age) with the `/handoff` command, and time-stamped worklog filenames so same-day entries sort in order.
 - **`@vortex-os/memory-extended@0.5.3`** — add-on that peer-depends on base (`>=0.3.0 <1.0.0`, any 0.x). **All six namespaces shipped** — `sqlite` (structured index + drift), `vector` (brute-force cosine, local `multilingual-e5-small` embedder), `recall` (two-stage hybrid + `/recall`), `sessionArchive` (four host adapters), `consolidate` (post-session memory proposer), and `mcp` (the `vortex-mcp-recall` MCP server). Conversation sessions are vectorized at turn granularity and searchable via `recall`.
 
 On the instance side, Markdown content can be migrated in and the Proactive-Suggestion-First UX principle is settled. A developer workflow command, `/vortex sync`, is also available. Phase 11 (11a–d + 11c) all landed and published. Next candidates: Phase 12 (dev-toolkit), embedder-quality upgrade (`bge-m3` via remote GPU `EmbedFn`). See [`AI-RULES.md`](./AI-RULES.md) and [`docs/roadmap.md`](./docs/roadmap.md).
@@ -189,7 +189,7 @@ Installing the `@vortex-os/session-rituals` plugin gives you the everyday sessio
 /reindex _memory            # regenerate a single category
 /decision <slug> <title>    # new Decision Log entry (auto renderTemplate)
 /log <section-title>        # append a ## section to today's worklog
-/handoff                    # leave a hand-off (## 다음 작업 / ## Next) in today's worklog so the next session resumes cleanly
+/handoff                    # leave a hand-off under data/_handoff/ (one file per session) so the next session resumes cleanly
 /agenda                     # what to focus on — open tasks + decisions + what's queued next
 /resume                     # after a crash/abrupt close: reconstruct what the previous session was doing
 /curate [--insight|--hub|--reset-declined]   # surface proactive-curator proposals (registered when the LLMJudge adapter is injected)

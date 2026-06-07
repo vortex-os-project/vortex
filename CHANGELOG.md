@@ -17,6 +17,13 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.9.0] — 2026-06-07
+
+Minor release. Backward-compatible. Headline: session hand-offs move into a
+dedicated `data/_handoff/` store (one file per session, auto-archived by age),
+and worklog filenames gain an optional time segment so same-day entries sort in
+order.
+
 ### Added
 
 - **Dedicated session hand-off store (`data/_handoff/`).** Hand-offs are now a
