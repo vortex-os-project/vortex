@@ -17,6 +17,35 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Added
+
+- **Dedicated session hand-off store (`data/_handoff/`).** Hand-offs are now a
+  forward-looking baton kept SEPARATE from the worklog (the permanent record):
+  one file per session, `YYYY-MM-DD_HHMM.md` (a `-2` suffix is added atomically
+  only when two sessions wrap in the same minute, so a concurrent session never
+  clobbers another's baton). `/handoff` (and `npx vortex handoff "<title>"`) now
+  creates the file safely and the agent fills it; no carry-forward, no per-topic
+  splitting. The session-start report surfaces the active hand-off(s) — multiple
+  are normal for concurrent sessions — with the same injection-safe sanitization
+  as worklog content. Old hand-offs are swept to `_handoff/_archive/`
+  automatically at session start (deterministic, age-based — git keeps the
+  history), controlled by `autoRecord.handoff` (default on) and
+  `autoRecord.handoffRetentionDays` (default 7). Falls back to the legacy
+  `## 다음 작업` worklog section when `_handoff/` is empty (backward-compatible).
+  Design + rejected alternatives: instance decision-log
+  `2026-06-07-핸드오프-세션단위-분리-자동정리`.
+- **Optional creation-time segment in worklog filenames.** Worklogs may now be
+  named `YYYY-MM-DD_HHMM-keyword.md`, so several entries on the same day sort in
+  work order in a file browser. The `_HHMM` is optional and the parser still
+  reads the legacy `YYYY-MM-DD-keyword.md` form; same-day entries sort by time
+  then keyword. Framework-created worklogs include the time.
+
+### Fixed
+
+- **`/vortex init` verify count.** The init self-test expected 7 created files
+  but init has shipped the `/handoff` command (8 files) since 0.8.0 — the
+  expectation is corrected so `verify` is green again.
+
 ## [@vortex-os/base 0.8.0] — 2026-06-06
 
 Minor release. Backward-compatible. The headline change: when a day has more

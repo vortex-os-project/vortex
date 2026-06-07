@@ -47,6 +47,7 @@ import {
   type CommandRegistry,
 } from "@vortex-os/slash-commands";
 import { createRitualRegistry } from "./registry.js";
+import { pruneHandoffs } from "./handoff.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
 import { frameworkBookkeepingPrefix, runTemplatesUpdate } from "./update.js";
 import { checkBaseUpdate, readInstalledBaseVersion } from "./update-check.js";
@@ -662,6 +663,22 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Hand-off tidy: sweep hand-offs older than the retention window into
+  // `_handoff/_archive/` (deterministic, age-based — git keeps the history, so
+  // this is a working-tree tidy, not a destructive delete). Best-effort; a
+  // failure here must never break session start.
+  let handoffPrune: { archived: number } | null = null;
+  if (config.autoRecord.handoff) {
+    try {
+      handoffPrune = await pruneHandoffs(ctx.dataDir, {
+        now: new Date(),
+        retentionDays: config.autoRecord.handoffRetentionDays,
+      });
+    } catch {
+      // best-effort tidy — ignore
+    }
+  }
+
   // Auto-vectorize so semantic recall (and the ambient "did we discuss this?"
   // path) stays current:
   //  - index already built → fold the new sessions/memories in INLINE (cache
@@ -761,6 +778,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       updateCheck: updateCheck ?? undefined,
       globalSetupOffer: globalSetupOffer || undefined,
       carryover: carryover ?? undefined,
+      handoffPrune: handoffPrune ?? undefined,
     }),
   );
 }

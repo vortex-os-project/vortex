@@ -268,7 +268,7 @@ async function walk(
 
 function extractFilenameKeywords(filename: string): string[] {
   const stem = filename.replace(/\.md$/i, "");
-  const withoutDate = stem.replace(/^\d{4}-\d{2}-\d{2}-/, "");
+  const withoutDate = stem.replace(/^\d{4}-\d{2}-\d{2}(?:_\d{4})?-/, "");
   return withoutDate
     .split(/[-_\s]+/)
     .map((s) => s.toLowerCase())

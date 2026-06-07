@@ -1255,7 +1255,7 @@ const LEGACY_WORKLOG_TYPES = new Set([
   "log",
 ]);
 
-const FILENAME_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}-/;
+const FILENAME_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:_\d{4})?-/;
 
 function parseImportArgs(tokens: readonly string[]): ImportArgs {
   const args: ImportArgs = {};

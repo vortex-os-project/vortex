@@ -31,7 +31,9 @@ export async function ensureWorklogEntry(
     readonly body?: string;
   },
 ): Promise<EnsureWorklogResult> {
-  const date = isoDate(opts?.now ?? new Date());
+  const now = opts?.now ?? new Date();
+  const date = isoDate(now);
+  const time = isoTime(now);
   const keyword = (opts?.keyword ?? "worklog").trim() || "worklog";
   const store = new WorklogStore(join(ctx.dataDir, "worklog"));
 
@@ -41,7 +43,7 @@ export async function ensureWorklogEntry(
     return { path: existing.path, date: existing.date, keyword: existing.keyword, created: false };
   }
 
-  const path = store.pathFor(date, keyword);
+  const path = store.pathFor(date, keyword, time);
   const title = opts?.title ?? `${date} worklog`;
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, renderWorklogFile(date, title, opts?.body ?? ""), "utf8");
@@ -67,4 +69,10 @@ function isoDate(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function isoTime(d: Date): string {
+  const h = String(d.getHours()).padStart(2, "0");
+  const m = String(d.getMinutes()).padStart(2, "0");
+  return `${h}${m}`;
 }

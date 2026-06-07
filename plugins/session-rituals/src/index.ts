@@ -74,6 +74,16 @@ export { decisionCommand } from "./commands/decision.js";
 export type { NewDecisionResult } from "./commands/decision.js";
 export { logCommand } from "./commands/log.js";
 export type { WorklogAppendResult } from "./commands/log.js";
+export { handoffCommand } from "./commands/handoff.js";
+export type { HandoffCreateResult } from "./commands/handoff.js";
+export {
+  createHandoffSkeleton,
+  scanHandoffs,
+  pruneHandoffs,
+  HANDOFF_DIR,
+  HANDOFF_ARCHIVE_DIR,
+} from "./handoff.js";
+export type { HandoffWriteResult, HandoffSummary } from "./handoff.js";
 export { agendaCommand } from "./commands/agenda.js";
 export {
   collectAgenda,

@@ -3,7 +3,11 @@ import { join, resolve, sep } from "node:path";
 import { parseFrontmatter } from "@vortex-os/core";
 import type { WorklogEntry, WorklogFrontmatter } from "./types.js";
 
-const FILENAME_PATTERN = /^(\d{4}-\d{2}-\d{2})-(.+)\.md$/;
+// `YYYY-MM-DD-keyword.md` (legacy) or `YYYY-MM-DD_HHMM-keyword.md` (with an
+// optional creation-time segment so same-day entries sort chronologically in a
+// file browser). The `_` before HHMM (vs the `-` before the keyword) keeps a
+// keyword that itself starts with four digits from being misread as a time.
+const FILENAME_PATTERN = /^(\d{4}-\d{2}-\d{2})(?:_(\d{4}))?-(.+)\.md$/;
 const MONTH_PATTERN = /^\d{2}$/;
 const YEAR_PATTERN = /^\d{4}$/;
 
@@ -27,9 +31,7 @@ export class WorklogStore {
         entries.push(...(await this.entriesIn(join(yearDir, month))));
       }
     }
-    return entries.sort((a, b) =>
-      a.date === b.date ? a.keyword.localeCompare(b.keyword) : a.date.localeCompare(b.date),
-    );
+    return entries.sort(compareWorklog);
   }
 
   /** Entries within one calendar month. */
@@ -40,9 +42,7 @@ export class WorklogStore {
       String(month).padStart(2, "0"),
     );
     const entries = await this.entriesIn(monthDir);
-    return entries.sort((a, b) =>
-      a.date === b.date ? a.keyword.localeCompare(b.keyword) : a.date.localeCompare(b.date),
-    );
+    return entries.sort(compareWorklog);
   }
 
   /**
@@ -56,7 +56,7 @@ export class WorklogStore {
     const monthDir = join(this.rootDir, year, month);
     const entries = (await this.entriesIn(monthDir))
       .filter((e) => e.date === date)
-      .sort((a, b) => a.keyword.localeCompare(b.keyword));
+      .sort(compareWorklog);
     return entries[0];
   }
 
@@ -68,13 +68,17 @@ export class WorklogStore {
   }
 
   /** Resolve the file path for a given (date, keyword), without creating it. */
-  pathFor(date: string, keyword: string): string {
+  pathFor(date: string, keyword: string, time?: string): string {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       throw new Error(`Invalid date: ${date} (expected YYYY-MM-DD)`);
     }
+    if (time !== undefined && !/^\d{4}$/.test(time)) {
+      throw new Error(`Invalid time: ${time} (expected HHMM)`);
+    }
     const [year, month] = date.split("-");
     validateSegment("keyword", keyword);
-    const abs = join(this.rootDir, year!, month!, `${date}-${keyword}.md`);
+    const stem = time ? `${date}_${time}-${keyword}` : `${date}-${keyword}`;
+    const abs = join(this.rootDir, year!, month!, `${stem}.md`);
     assertContained(abs, this.rootDir);
     return abs;
   }
@@ -114,11 +118,25 @@ export class WorklogStore {
       const raw = await readFile(path, "utf8");
       const { frontmatter, body } = parseFrontmatter<WorklogFrontmatter>(raw);
       const date = match[1] ?? "";
-      const keyword = match[2] ?? "";
-      out.push({ date, keyword, path, frontmatter, body });
+      const time = match[2]; // optional HHMM segment, undefined for legacy names
+      const keyword = match[3] ?? "";
+      out.push({ date, ...(time ? { time } : {}), keyword, path, frontmatter, body });
     }
     return out;
   }
+}
+
+/**
+ * Sort worklog entries chronologically: by date, then by the optional HHMM time
+ * segment (entries without a time sort first, preserving legacy ordering), then
+ * by keyword for a stable tiebreak.
+ */
+function compareWorklog(a: WorklogEntry, b: WorklogEntry): number {
+  if (a.date !== b.date) return a.date.localeCompare(b.date);
+  const ta = a.time ?? "";
+  const tb = b.time ?? "";
+  if (ta !== tb) return ta.localeCompare(tb);
+  return a.keyword.localeCompare(b.keyword);
 }
 
 /**

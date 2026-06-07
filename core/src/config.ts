@@ -65,6 +65,20 @@ export interface AutoRecordConfig {
    * wait for you to merge.
    */
   readonly commitFrameworkChanges: boolean;
+  /**
+   * Use the dedicated session hand-off store (`data/_handoff/`) — a forward-
+   * looking baton kept separate from the worklog. On by default. When off,
+   * hand-offs fall back to the legacy `## 다음 작업` worklog section and no
+   * auto-archiving runs.
+   */
+  readonly handoff: boolean;
+  /**
+   * Days a hand-off stays "active" before session start sweeps it to
+   * `_handoff/_archive/` (deterministic, age-based — git keeps the history).
+   * Default 7 (covers a week-long absence); set lower to tidy faster, higher to
+   * keep more around. A non-positive / malformed value falls back to the default.
+   */
+  readonly handoffRetentionDays: number;
 }
 
 /**
@@ -106,7 +120,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7 },
   updates: { check: "session" },
   environments: [],
 };
@@ -196,12 +210,25 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
     // the framework silently committing into the user's repo.
     const commitFrameworkChanges =
       rawAuto.commitFrameworkChanges === undefined ? true : rawAuto.commitFrameworkChanges === true;
+    // `handoff` fails CLOSED toward the legacy worklog-section behavior: absent →
+    // on (the default), explicit `true` → on, ANY other explicit value → off.
+    const handoff = rawAuto.handoff === undefined ? true : rawAuto.handoff === true;
+    // `handoffRetentionDays`: a positive finite number is honored (floored);
+    // anything else falls back to the default, so a typo never disables pruning
+    // silently or sets a nonsensical window.
+    const rawDays = rawAuto.handoffRetentionDays;
+    const handoffRetentionDays =
+      typeof rawDays === "number" && Number.isFinite(rawDays) && rawDays > 0
+        ? Math.floor(rawDays)
+        : DEFAULT_CONFIG.autoRecord.handoffRetentionDays;
     return {
       autoRecord: {
         ...DEFAULT_CONFIG.autoRecord,
         ...(raw.autoRecord ?? {}),
         vectorizeAutoDownload,
         commitFrameworkChanges,
+        handoff,
+        handoffRetentionDays,
       },
       updates: { check },
       environments,

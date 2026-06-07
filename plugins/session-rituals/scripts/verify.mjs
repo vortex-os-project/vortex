@@ -26,6 +26,9 @@ import {
   detectInterruptedGitOp,
   collectCarryover,
   ensureWorklogEntry,
+  createHandoffSkeleton,
+  scanHandoffs,
+  pruneHandoffs,
   ensureVortexHooks,
   parseSettings,
   serializeSettings,
@@ -726,6 +729,73 @@ try {
       }
     } finally {
       await rm(wlTmp, { recursive: true, force: true });
+    }
+  }
+
+  // session hand-off store — createHandoffSkeleton / scanHandoffs / pruneHandoffs.
+  {
+    const hoTmp = await mkdtemp(join(tmpdir(), "vortex-handoff-"));
+    try {
+      const hoCtx = makeContext(hoTmp);
+      const dataDir = hoCtx.dataDir;
+      const now = new Date("2026-05-30T09:00:00Z");
+
+      // A second skeleton created in the same minute must NOT clobber the first —
+      // it gets a numeric suffix (atomic exclusive create, not an LLM ritual).
+      const h1 = await createHandoffSkeleton(dataDir, { now, title: "alpha" });
+      const h2 = await createHandoffSkeleton(dataDir, { now, title: "beta" });
+      if (!existsSync(h1.path) || !existsSync(h2.path)) {
+        fail(`createHandoffSkeleton — both files should exist`);
+      } else if (h1.path === h2.path || !/-2\.md$/.test(h2.name)) {
+        fail(`createHandoffSkeleton — same-minute collision should add -2, got ${h1.name} / ${h2.name}`);
+      } else {
+        log(`createHandoffSkeleton collision OK (${h1.name} + ${h2.name}, no clobber)`);
+      }
+
+      // scan: a hand-off with a `## 다음 작업` step surfaces title + open next-up.
+      const hdir = join(dataDir, "_handoff");
+      await writeFile(
+        join(hdir, "2026-05-29_1000.md"),
+        "---\ntype: handoff\n---\n\n# 핸드오프 · 2026-05-29 10:00 — gamma\n\n## 다음 작업\n- [ ] wire the thing\n- [x] done already\n",
+        "utf8",
+      );
+      const scan = await scanHandoffs(dataDir);
+      const gamma = scan.active.find((h) => h.relPath.endsWith("2026-05-29_1000.md"));
+      if (!gamma) {
+        fail(`scanHandoffs — gamma not found among ${scan.active.map((h) => h.relPath).join(", ")}`);
+      } else if (!gamma.title.includes("gamma") || !gamma.nextUp.includes("wire the thing") || gamma.nextUp.includes("done already")) {
+        fail(`scanHandoffs — title/nextUp wrong: ${JSON.stringify(gamma)}`);
+      } else {
+        log(`scanHandoffs OK (title + open next-up; completed [x] skipped)`);
+      }
+
+      // prune: a hand-off older than the window moves to _archive; recent stays.
+      await writeFile(join(hdir, "2026-01-01_0900.md"), "---\ntype: handoff\n---\n\n# old\n", "utf8");
+      const pr = await pruneHandoffs(dataDir, { now, retentionDays: 7 });
+      const archived = join(hdir, "_archive", "2026-01-01_0900.md");
+      if (pr.archived !== 1 || existsSync(join(hdir, "2026-01-01_0900.md")) || !existsSync(archived)) {
+        fail(`pruneHandoffs — expected old one archived (archived=${pr.archived})`);
+      } else if (!existsSync(h1.path)) {
+        fail(`pruneHandoffs — recent hand-off must NOT be archived`);
+      } else {
+        log(`pruneHandoffs OK (age-based: old → _archive, recent kept, git keeps history)`);
+      }
+
+      // report surfacing: collect → handoffs present; render shows the section,
+      // and a pruned count renders the tidy notice.
+      const rep = await collectSessionStartReport(hoCtx, { now });
+      if (!Array.isArray(rep.handoffs) || rep.handoffs.length === 0) {
+        fail(`collectSessionStartReport — expected handoffs surfaced, got ${rep.handoffs?.length}`);
+      } else {
+        const rendered = renderSessionStartReport(rep, { handoffPrune: { archived: 1 } });
+        if (!rendered.includes("이어갈 작업 — 핸드오프") || !rendered.includes("_handoff/_archive")) {
+          fail(`renderSessionStartReport — handoff section / prune notice missing`);
+        } else {
+          log(`session-start surfaces hand-offs OK (collect + render + prune notice)`);
+        }
+      }
+    } finally {
+      await rm(hoTmp, { recursive: true, force: true });
     }
   }
 
@@ -2643,8 +2713,8 @@ async function verifyVortex(log, fail) {
     );
     if (!full || full.status !== "completed") {
       fail(`/vortex init (full args) expected completed, got ${full?.status}`);
-    } else if (!Array.isArray(full.created) || full.created.length !== 7) {
-      fail(`/vortex init (full args) expected 7 created files (profile + worklog + settings + recall/agenda/curate/resume commands), got ${full.created?.length}`);
+    } else if (!Array.isArray(full.created) || full.created.length !== 8) {
+      fail(`/vortex init (full args) expected 8 created files (profile + worklog + settings + recall/agenda/curate/handoff/resume commands), got ${full.created?.length}`);
     } else {
       // Verify files exist with expected content.
       const profile = await readFile(full.created[0], "utf8");
@@ -2669,7 +2739,7 @@ async function verifyVortex(log, fail) {
       if (full.externalFolders !== undefined) {
         fail(`/vortex init (full args) should have externalFolders=undefined in isolated fake-home, got: ${JSON.stringify(full.externalFolders)}`);
       } else {
-        log(`/vortex init (full args) OK (7 files: profile+worklog+settings hooks+recall/agenda/curate/resume commands — no hub seeding, no external folders in isolated env)`);
+        log(`/vortex init (full args) OK (8 files: profile+worklog+settings hooks+recall/agenda/curate/handoff/resume commands — no hub seeding, no external folders in isolated env)`);
       }
     }
 
