@@ -50,6 +50,8 @@ export {
   renderSessionStartReport,
   detectWorklogGaps,
   countUncommitted,
+  DEFAULT_GAP_WINDOW_DAYS,
+  gapWindowSinceArg,
 } from "./session-start-report.js";
 export type {
   GitPullResult,
@@ -68,7 +70,7 @@ export {
   SESSION_END_COMMAND,
 } from "./ensure-hooks.js";
 export type { ClaudeSettings, EnsureHooksResult } from "./ensure-hooks.js";
-export { reindexCommand } from "./commands/reindex.js";
+export { reindexCommand, autoReindexMemory } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";
 export type { NewDecisionResult } from "./commands/decision.js";

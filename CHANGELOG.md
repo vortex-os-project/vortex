@@ -17,6 +17,49 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Added
+
+- **Auto-reindex the memory index at session start.** When `_memory/_INDEX.md`
+  looks stale (a memory file is newer than the index), the SessionStart ritual
+  regenerates it automatically — mechanical and idempotent: it only rewrites the
+  index from each memory's frontmatter, and refreshes the index mtime so the
+  stale flag clears even when the rendered index was unchanged (a memory body
+  changed but its one-line row did not). Runs after a clean pull, never on a
+  diverged tree. Replaces the old "memory index may be stale — run …" nudge.
+- **`autoRecord.reindex` and `autoRecord.backfill` toggles** (both default on).
+  `backfill` is additionally gated by `worklog` — turning worklog off suppresses
+  backfill too.
+
+### Changed
+
+- **The SessionEnd worklog "net" is gone — gap handling now lives solely at
+  SessionStart.** `vortex session-end` (and the `SessionEnd` hook script) used to
+  drop an *empty placeholder* worklog when a day had git activity but no worklog.
+  That backfired: an empty stub is still a worklog file *by date*, so
+  SessionStart's gap detection (`detectWorklogGaps`) treated the day as logged and
+  never surfaced it — the stub masked the very gap it was meant to flag, and left
+  empty files to clean up. `session-end` is now a no-op (the command and hook are
+  kept so an existing instance's `SessionEnd` wiring still resolves). The net is
+  the next session's start report, which flags days that had commits but no
+  worklog for the in-session agent to backfill.
+- **Worklog backfill is now an explicit, bounded agent protocol.** For each day
+  the start report flags, the in-session agent reconstructs the worklog from that
+  day's archived session (or its commits/diffs when no archive is present), newest
+  first and at most 3 per session, opening the file with a note that it was
+  reconstructed after the fact — never an empty placeholder.
+- **Plainer, agent-mediated start-report wording.** The carried-over-changes,
+  stale-index, and missing-worklog lines no longer tell the user to run a
+  slash-command they may not know; the agent explains them plainly and offers to
+  handle them.
+
+### Fixed
+
+- **Worklog gap detection now uses one consistent window.** The commit-day lookup
+  was hardcoded to `--since=7 days ago` while present-worklog dates were kept for
+  30 days, so a gap 8–30 days old was invisible. Both now use the shared
+  `DEFAULT_GAP_WINDOW_DAYS` (30) via `gapWindowSinceArg()`. Now that the
+  start-report nudge is the only net, this closes the blind spot.
+
 ## [@vortex-os/base 0.9.0] — 2026-06-07
 
 Minor release. Backward-compatible. Headline: session hand-offs move into a

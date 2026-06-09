@@ -58,7 +58,7 @@ npx vortex --list           # list available commands
 npx vortex status           # instance state report
 npx vortex import --from X  # bring an existing notes folder into data/
 npx vortex session-start    # start-of-session boot report (git pull + counts + catch-up)
-npx vortex session-end      # worklog safety net
+npx vortex session-end      # no-op (kept for hook compatibility; gap handling is at session-start)
 npx vortex doctor           # health diagnosis
 npx vortex update           # refresh framework templates (never clobbers your edits)
 ```

@@ -79,6 +79,25 @@ export interface AutoRecordConfig {
    * keep more around. A non-positive / malformed value falls back to the default.
    */
   readonly handoffRetentionDays: number;
+  /**
+   * Auto-reindex the on-demand memory index (`_memory/_INDEX.md`) at session
+   * start when it looks stale (a memory file is newer than the index).
+   * Mechanical and idempotent — it only rewrites `_INDEX.md` from each memory's
+   * frontmatter, never a memory's content, and writes only when the rendered
+   * index actually changes (then refreshes the index's mtime so the stale flag
+   * clears). On by default; off → the start report just flags the stale index
+   * for the agent to fix instead of fixing it automatically.
+   */
+  readonly reindex: boolean;
+  /**
+   * Auto-backfill a missed worklog. When a past day had commits but no worklog,
+   * the in-session agent reconstructs and writes it at the next session start
+   * (zero-worklog days only, capped, labeled as reconstructed — see AI-RULES.md
+   * "Default behaviors"). Gated by `worklog` as well: turning `worklog` off
+   * suppresses backfill too. On by default; off → the start report still flags
+   * the gap but the agent leaves it for you.
+   */
+  readonly backfill: boolean;
 }
 
 /**
@@ -120,7 +139,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7 },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true },
   updates: { check: "session" },
   environments: [],
 };
@@ -213,6 +232,12 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
     // `handoff` fails CLOSED toward the legacy worklog-section behavior: absent →
     // on (the default), explicit `true` → on, ANY other explicit value → off.
     const handoff = rawAuto.handoff === undefined ? true : rawAuto.handoff === true;
+    // `reindex` / `backfill` fail CLOSED toward NOT auto-writing: absent → on
+    // (the default), explicit `true` → on, ANY other explicit value (false,
+    // "off", a typo, a non-boolean) → off — so a mistyped opt-out never leaves
+    // the framework auto-writing the memory index or a backfilled worklog.
+    const reindex = rawAuto.reindex === undefined ? true : rawAuto.reindex === true;
+    const backfill = rawAuto.backfill === undefined ? true : rawAuto.backfill === true;
     // `handoffRetentionDays`: a positive finite number is honored (floored);
     // anything else falls back to the default, so a typo never disables pruning
     // silently or sets a nonsensical window.
@@ -229,6 +254,8 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         commitFrameworkChanges,
         handoff,
         handoffRetentionDays,
+        reindex,
+        backfill,
       },
       updates: { check },
       environments,

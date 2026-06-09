@@ -49,6 +49,7 @@ import {
 import { createRitualRegistry } from "./registry.js";
 import { pruneHandoffs } from "./handoff.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
+import { autoReindexMemory } from "./commands/reindex.js";
 import { frameworkBookkeepingPrefix, runTemplatesUpdate } from "./update.js";
 import { checkBaseUpdate, readInstalledBaseVersion } from "./update-check.js";
 import {
@@ -61,8 +62,8 @@ import {
   renderSessionStartReport,
   detectWorklogGaps,
   countUncommitted,
+  gapWindowSinceArg,
 } from "./session-start-report.js";
-import { ensureWorklogEntry } from "./worklog-write.js";
 import {
   runCurateAccept,
   runCurateCandidates,
@@ -287,7 +288,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       err(
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
           `  session-start  —  emit the start-of-session boot report (git pull + data counts + catch-up)\n` +
-          `  session-end    —  worklog safety net (create today's worklog if work happened and none exists)\n` +
+          `  session-end    —  no-op (kept for hook compatibility; worklog gap handling is at session-start)\n` +
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n\n` +
           `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
@@ -638,16 +639,31 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   const bookkeepingPrefix = frameworkBookkeepingPrefix(ctx);
   const carryover = collectCarryover(repoRoot, (p) => p.startsWith(bookkeepingPrefix));
 
+  // Auto-reindex the on-demand memory index when stale (mechanical, idempotent;
+  // gated by autoRecord.reindex). Runs AFTER pull (a freshly-pulled memory gets
+  // indexed) and BEFORE collecting the report (staleness is computed during
+  // collection, so the report reflects the fresh index). Skipped when the pull
+  // diverged — never write into a tree the user must reconcile first.
+  if (config.autoRecord.reindex && !git?.conflict) {
+    await autoReindexMemory(ctx);
+  }
+
   const report = await collectSessionStartReport(ctx, { environment });
 
-  // Backfill detection: days with commits but no worklog (git-based; no LLM).
+  // Backfill detection: days with commits but no worklog (git-based; no LLM) —
+  // the agent reconstructs those worklogs (AI-RULES.md "Default behaviors").
+  // Gated on worklog + backfill being on, and on a clean pull (don't surface a
+  // backfill target while the tree is diverged; the same day may already be
+  // logged on the unmerged side).
   let missingWorklogDays: string[] = [];
-  try {
-    const log = gitOut(repoRoot, ["log", "--since=7 days ago", "--pretty=%cd", "--date=short"]);
-    const commitDays = log.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    missingWorklogDays = detectWorklogGaps(commitDays, report.recentWorklogDates);
-  } catch {
-    // no git / no history — skip gap detection
+  if (config.autoRecord.worklog && config.autoRecord.backfill && !git?.conflict) {
+    try {
+      const log = gitOut(repoRoot, ["log", `--since=${gapWindowSinceArg()}`, "--pretty=%cd", "--date=short"]);
+      const commitDays = log.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      missingWorklogDays = detectWorklogGaps(commitDays, report.recentWorklogDates);
+    } catch {
+      // no git / no history — skip gap detection
+    }
   }
 
   // Catch-up: fold not-yet-archived transcripts into the local search archive.
@@ -784,22 +800,18 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
 }
 
 /**
- * `vortex session-end` — the worklog safety net. Mirrors the `SessionEnd` hook
- * (`scripts/session-end-hook.mjs`): if `autoRecord.worklog` is on and the
- * session did persistent work (uncommitted changes or a commit dated today),
- * ensure today's worklog exists (idempotent — at most one entry per day).
+ * `vortex session-end` — intentionally a no-op. The worklog "net" used to drop
+ * an empty placeholder worklog here, but an empty stub backfires: it is still a
+ * worklog file *by date*, so SessionStart's git-based backfill detection
+ * (`detectWorklogGaps`, which keys off worklog dates) treats the day as logged
+ * and never surfaces it — the stub masks the very gap it was meant to flag, and
+ * leaves empty files to clean up. The net now lives solely at SessionStart (see
+ * `runSessionStart` / `detectWorklogGaps`); the in-session agent remains the
+ * primary path for the rich worklog. Kept as a resolvable command (rather than
+ * removed) so existing instances' `SessionEnd` wiring still succeeds.
  */
-async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promise<void> {
-  const ctx = makeContext(repoRoot);
-  const config = loadVortexConfig(ctx);
-  if (config.autoRecord.worklog && hadActivityToday(repoRoot)) {
-    const res = await ensureWorklogEntry(ctx, {
-      body:
-        "_Auto-created at session end (work detected but no worklog written). " +
-        "Enrich with the session's work, or remove if there is nothing to log._",
-    });
-    if (res.created) out(`VortEX: created worklog ${res.path}\n`);
-  }
+async function runSessionEnd(_repoRoot: string, _out: (s: string) => void): Promise<void> {
+  // no-op — worklog gap handling moved entirely to SessionStart (no empty stubs).
 }
 
 /**
@@ -868,19 +880,6 @@ export function collectCarryover(
     // the interrupted signal computed above; just report 0 uncommitted.
   }
   return uncommitted > 0 || interrupted ? { uncommitted, interrupted } : null;
-}
-
-function hadActivityToday(repoRoot: string): boolean {
-  try {
-    const dirty = gitOut(repoRoot, ["status", "--porcelain"]).trim();
-    if (dirty) return true;
-    const since = new Date();
-    since.setHours(0, 0, 0, 0);
-    const commits = gitOut(repoRoot, ["log", "--oneline", `--since=${since.toISOString()}`]).trim();
-    return commits.length > 0;
-  } catch {
-    return false; // not a git repo (or git unavailable) — skip the net
-  }
 }
 
 /** Environment label: config signal rules → VORTEX_ENV → `.agent/environment` first line. */

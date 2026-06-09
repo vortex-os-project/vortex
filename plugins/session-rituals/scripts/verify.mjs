@@ -22,6 +22,7 @@ import {
   collectSessionStartReport,
   renderSessionStartReport,
   detectWorklogGaps,
+  autoReindexMemory,
   countUncommitted,
   detectInterruptedGitOp,
   collectCarryover,
@@ -189,7 +190,7 @@ try {
           fail("render must inject the always-on rule BODY, not just its name");
         } else if (!out.includes("<always_on_rules>") || !out.includes("</always_on_rules>")) {
           fail("render must wrap the always-on body block in <always_on_rules> salience delimiters");
-        } else if (!out.includes("memory index may be stale")) {
+        } else if (!out.includes("memory index is stale")) {
           fail("render missing the stale-index warning");
         } else {
           log("memory two-tier OK (always-on body injected, on-demand excluded, stale flagged)");
@@ -197,6 +198,64 @@ try {
       }
     } finally {
       await rm(mtRoot, { recursive: true, force: true });
+    }
+  }
+
+  // autoReindexMemory: regenerates a stale `_memory/_INDEX.md` (writes when the
+  // rendered index changes) AND always refreshes the index mtime so the stale
+  // flag clears even when the content was unchanged — the subtle edge: a memory
+  // body changed but its one-line index row did not.
+  {
+    const arRoot = await mkdtemp(join(tmpdir(), "vortex-autoreindex-"));
+    try {
+      const md = join(arRoot, "data", "_memory");
+      await mkdir(md, { recursive: true });
+      await writeFile(join(md, "alpha.md"), "---\nname: alpha\ndescription: first memory\n---\n\nbody\n", "utf8");
+      // A stale, wrong-content index, backdated so the memory counts as newer.
+      await writeFile(join(md, "_INDEX.md"), "# stale placeholder\n", "utf8");
+      const past = new Date(Date.now() - 60_000);
+      await utimes(join(md, "_INDEX.md"), past, past);
+
+      const before = await collectSessionStartReport(makeContext(arRoot), { environment: null });
+      const status = await autoReindexMemory(makeContext(arRoot));
+      const after = await collectSessionStartReport(makeContext(arRoot), { environment: null });
+      const idx = await readFile(join(md, "_INDEX.md"), "utf8");
+      if (!before.memoryIndexStale) {
+        fail("autoReindexMemory setup — index should start stale");
+      } else if (status !== "written") {
+        fail(`autoReindexMemory — expected status 'written' (placeholder differs from rendered), got ${status}`);
+      } else if (!idx.includes("alpha") || idx.includes("stale placeholder")) {
+        fail(`autoReindexMemory — _INDEX.md not regenerated from frontmatter:\n${idx}`);
+      } else if (after.memoryIndexStale) {
+        fail("autoReindexMemory — stale flag must clear after a regenerating reindex");
+      } else {
+        log("autoReindexMemory OK (regenerates index, clears stale flag)");
+      }
+
+      // Cross-day churn guard: same listing but an OLDER frontmatter `updated:`
+      // date must NOT rewrite the content (only refresh mtime) — otherwise the
+      // index churns in git every day, since renderIndex stamps today by default.
+      const correct = await readFile(join(md, "_INDEX.md"), "utf8");
+      const backdated = correct.replace(/^updated: .*$/m, "updated: 2000-01-01");
+      await writeFile(join(md, "_INDEX.md"), backdated, "utf8");
+      await utimes(join(md, "_INDEX.md"), past, past);
+      const staleAgain = await collectSessionStartReport(makeContext(arRoot), { environment: null });
+      const status2 = await autoReindexMemory(makeContext(arRoot));
+      const after2 = await collectSessionStartReport(makeContext(arRoot), { environment: null });
+      const idx2 = await readFile(join(md, "_INDEX.md"), "utf8");
+      if (!staleAgain.memoryIndexStale) {
+        fail("autoReindexMemory cross-day setup — index should read stale after backdating");
+      } else if (status2 !== "unchanged") {
+        fail(`autoReindexMemory — same listing with an older date must be 'unchanged', got ${status2}`);
+      } else if (!idx2.includes("updated: 2000-01-01")) {
+        fail("autoReindexMemory — must NOT rewrite the index or bump its date when the listing is unchanged (git churn guard)");
+      } else if (after2.memoryIndexStale) {
+        fail("autoReindexMemory — stale flag must clear even when content is UNCHANGED (mtime touch)");
+      } else {
+        log("autoReindexMemory churn-guard OK (same listing + older date → not rewritten; mtime refreshed; stale cleared)");
+      }
+    } finally {
+      await rm(arRoot, { recursive: true, force: true });
     }
   }
 
@@ -402,8 +461,13 @@ try {
       const interLine = interMd.split("\n").find((l) => l.includes("interrupted git op")) ?? "";
       if (cleanMd.includes("carried over") || cleanMd.includes("interrupted git op")) {
         fail("session-start render — carryover lines must be ABSENT when there is no carryover (noise-minimal)");
-      } else if (!uncomLine.includes("↩️") || !/\b3 uncommitted change/.test(uncomLine) || !uncomLine.includes("/resume")) {
-        fail(`session-start render — uncommitted carryover info line missing/wrong: ${JSON.stringify(uncomLine)}`);
+      } else if (
+        !uncomLine.includes("↩️") ||
+        !/\b3 uncommitted change/.test(uncomLine) ||
+        !uncomLine.includes("likely normal work in progress") ||
+        uncomLine.includes("/resume")
+      ) {
+        fail(`session-start render — uncommitted carryover info line missing/wrong (plain, no command): ${JSON.stringify(uncomLine)}`);
       } else if (uncomLine.includes("⚠")) {
         fail("session-start render — uncommitted carryover must be a quiet info line, NOT a ⚠️ alarm");
       } else if (uncomMd.includes("interrupted git op")) {

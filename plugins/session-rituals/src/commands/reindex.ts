@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { renderIndex, scanDirectory } from "@vortex-os/index-generator";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
+import type { ModuleContext } from "@vortex-os/core";
 
 interface ReindexTarget {
   readonly dir: string;
@@ -194,3 +195,77 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
     return results;
   },
 };
+
+/**
+ * Auto-reindex `_memory/_INDEX.md` at session start (gated by
+ * `autoRecord.reindex`). Mechanical and idempotent: it rewrites the index only
+ * when the rendered content changes, then refreshes the index file's mtime so
+ * the stale flag — newest `_memory/*.md` mtime > `_INDEX.md` mtime, see
+ * `scanMemoryTiers` — clears even when the content was unchanged (a memory's
+ * BODY changed but its one-line index row did not). Touching identical content
+ * changes only mtime, so there is no git churn. Best-effort: any error returns
+ * `"error"` and never blocks session start.
+ */
+export async function autoReindexMemory(
+  ctx: ModuleContext,
+): Promise<ReindexResult["status"] | "error"> {
+  try {
+    const target = TARGETS.find((t) => t.dir === "_memory");
+    if (!target) return "missing";
+    const dir = join(ctx.dataDir, target.dir);
+    if (!existsSync(dir)) return "missing";
+    const entries = await scanDirectory(dir, {
+      recursive: target.recursive,
+      skipPrefixes: target.skipPrefixes,
+      skipFilenames: target.skipFilenames,
+    });
+    const body = renderIndex({
+      title: target.title,
+      description: target.description,
+      entries,
+      privacy: target.privacy,
+    });
+    const indexPath = join(dir, "_INDEX.md");
+    let existing: string | undefined;
+    try {
+      existing = await readFile(indexPath, "utf8");
+    } catch {
+      existing = undefined;
+    }
+    // Compare IGNORING the frontmatter `updated:` date. `renderIndex` stamps it
+    // with today by default, so an unchanged listing on a new day would otherwise
+    // re-render to different bytes and rewrite the file EVERY day — daily git
+    // churn. We only rewrite when the actual listing changes (and let that write
+    // carry today's date); an unchanged listing keeps its file (and its date) and
+    // we just refresh the mtime below.
+    const sameListing =
+      existing !== undefined && stripIndexDate(existing) === stripIndexDate(body);
+    let status: ReindexResult["status"];
+    if (sameListing) {
+      status = "unchanged";
+    } else {
+      await writeFile(indexPath, body, "utf8");
+      status = "written";
+    }
+    // Refresh the index mtime so `memoryIndexStale` clears even when the listing
+    // was unchanged (content identical → git sees no diff, only the mtime moves).
+    if (existsSync(indexPath)) {
+      const now = new Date();
+      await utimes(indexPath, now, now);
+    }
+    return status;
+  } catch {
+    return "error";
+  }
+}
+
+/**
+ * Drop the volatile frontmatter `updated:` line so an index whose listing is
+ * unchanged is not treated as different just because `renderIndex` stamped a new
+ * date. Only the top-level frontmatter line starts with `updated: ` at column 0;
+ * the per-entry "Updated" column lives inside `| … |` table rows, so it is left
+ * intact (a changed entry date is a real content change worth recording).
+ */
+function stripIndexDate(body: string): string {
+  return body.replace(/^updated: .*$/m, "updated:");
+}

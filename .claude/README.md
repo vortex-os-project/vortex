@@ -25,18 +25,20 @@ auto-behavior off, and declare how this machine's environment is detected.
 Environment label resolution order: config `environments` signal rules →
 `VORTEX_ENV` → the first line of `.agent/environment`.
 
-## SessionEnd worklog net
+## SessionEnd is a no-op; the worklog net is at SessionStart
 
-`session-end-hook.mjs` is the worklog safety net. The in-session agent is the
-primary path — it writes the rich worklog at wind-down (it has the
-conversation and can summarize). This hook only catches the gap: if the
-session did **persistent work** (uncommitted changes, or a commit dated today)
-and the day has **no** worklog, it creates one — at most one entry per day.
-Trivial chat-only sessions (clean tree, no commits) create nothing; a non-git
-instance skips the net entirely (agent-only).
+`session-end-hook.mjs` (and `vortex session-end`) do nothing. An earlier version
+dropped an empty placeholder worklog here as a "net," but an empty stub is still
+a worklog file *by date*, so SessionStart's gap detection (`detectWorklogGaps`)
+treated the day as logged and never surfaced it — the stub masked the very gap
+it was meant to flag, and left empty files to clean up. The script and command
+are kept (no-op) so an existing instance's SessionEnd wiring still resolves.
 
-Still later: historical backfill from the session archive (summarizing past
-archived sessions into worklogs).
+The net now lives solely at **SessionStart**: it flags days that had commits but
+no worklog (git-based, over the gap window), and the in-session agent backfills
+them — reconstructing from the session archive when present, or from git history
+otherwise. The agent remains the primary path, writing the rich worklog at
+wind-down.
 
 ## Config (`.agent/vortex.json`)
 

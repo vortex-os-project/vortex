@@ -18,7 +18,20 @@ import { scanHandoffs } from "./handoff.js";
  */
 
 const COUNTED_DIRS = ["_memory", "worklog", "decision-log"] as const;
-const DEFAULT_GAP_WINDOW_DAYS = 30;
+
+/**
+ * The single gap-detection window (days). Worklog-gap detection compares two
+ * sets over the SAME span: worklog dates present (filtered here) and commit days
+ * (the hook supplies them). The commit lookup MUST use this same window — see
+ * `gapWindowSinceArg()` — or gaps older than the commit lookup are invisible
+ * while younger-than-the-worklog-window dates leak in. Keep them aligned.
+ */
+export const DEFAULT_GAP_WINDOW_DAYS = 30;
+
+/** `git log --since=<this>` argument for commit-day lookup — aligned to the worklog window. */
+export function gapWindowSinceArg(): string {
+  return `${DEFAULT_GAP_WINDOW_DAYS} days ago`;
+}
 
 /**
  * Boot banner for the start-of-session report — a small cosmetic that gives the
@@ -530,7 +543,7 @@ export function renderSessionStartReport(
     lines.push(`- always-on rules (loaded below): ${slugs}${over}`);
   }
   if (report.memoryIndexStale) {
-    lines.push("- ⚠️ memory index may be stale — run `npx vortex reindex _memory`");
+    lines.push("- ℹ️ memory index is stale (auto-reindex off or failed) — recent memories may be missing from the index.");
   }
 
   // Resume surface. Active hand-offs (the dedicated baton) take precedence; the
@@ -584,7 +597,7 @@ export function renderSessionStartReport(
 
   const gaps = extras?.missingWorklogDays ?? [];
   if (gaps.length) {
-    lines.push(`- ⚠️ work without a worklog: ${gaps.join(", ")} — backfill from that day's commits`);
+    lines.push(`- ↩️ no worklog yet for: ${gaps.join(", ")} — backfill from that day's session archive or commits.`);
   }
 
   // Tier-1 carryover (cheap, git-only): an interrupted git op is a near-certain
@@ -600,7 +613,7 @@ export function renderSessionStartReport(
   }
   if (carry && carry.uncommitted > 0) {
     lines.push(
-      `- ↩️ ${carry.uncommitted} uncommitted change(s) carried over from a prior session — run \`/resume\` if you're unsure they were meant to stay.`,
+      `- ↩️ ${carry.uncommitted} uncommitted change(s) carried over from a prior session — likely normal work in progress.`,
     );
   }
 

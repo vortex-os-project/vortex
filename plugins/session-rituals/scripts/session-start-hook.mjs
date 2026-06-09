@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// VortEX SessionStart hook — read-only start-of-session report.
+// VortEX SessionStart hook — start-of-session report (+ idempotent memory-index reindex).
 //
 // Register it from an instance's `.claude/settings.json` (see
 // `.claude/settings.example.json` at the framework root). At session start it:
@@ -7,11 +7,17 @@
 //   2. resolves an environment label (config signal rules > VORTEX_ENV > .agent/environment),
 //   3. fast-forward pulls when a remote exists (conflicts reported, NEVER
 //      resolved; `git push` is never run here),
-//   4. emits a read-only report (data counts + most recent worklog) to stdout
-//      so the host injects it as session context.
+//   4. auto-reindexes a stale memory index (idempotent, gated by
+//      `autoRecord.reindex`, skipped on a diverged pull),
+//   5. folds not-yet-archived transcripts into the local search archive
+//      (catch-up; gated by `autoRecord.archive`),
+//   6. emits the start-of-session report (data counts + most recent worklog) to
+//      stdout so the host injects it as session context.
 //
 // Operational session ritual (auto, not proposed — AI-RULES.md "Default
-// behaviors"). Auto *writes* are the SessionEnd hook's job, not this one.
+// behaviors"). Writes here are operational plumbing only — the idempotent
+// memory-index reindex and session catch-up/archive (both gated by config);
+// worklog backfill is left to the in-session agent (it has the context).
 // Requires the workspace built (`npm run build`) so `@vortex-os/*` resolve.
 
 import { execFileSync } from "node:child_process";
@@ -23,6 +29,8 @@ import {
   collectSessionStartReport,
   renderSessionStartReport,
   detectWorklogGaps,
+  gapWindowSinceArg,
+  autoReindexMemory,
   catchUpSessions,
 } from "@vortex-os/session-rituals";
 
@@ -64,21 +72,31 @@ try {
   // not a git repo — skip silently
 }
 
+// Auto-reindex the on-demand memory index when stale (mechanical, idempotent;
+// gated by autoRecord.reindex). After pull, before the report (staleness is
+// computed during collection). Skipped when the pull diverged.
+if (config.autoRecord.reindex && !git?.conflict) {
+  await autoReindexMemory(ctx);
+}
+
 const report = await collectSessionStartReport(ctx, { environment });
 
 // Backfill detection: days with commits but no worklog (git-based; no LLM).
-// The agent backfills the flagged days (AI-RULES.md "Default behaviors").
+// The agent reconstructs those worklogs (AI-RULES.md "Default behaviors").
+// Gated on worklog + backfill being on and a clean pull.
 let missingWorklogDays = [];
-try {
-  const out = execFileSync(
-    "git",
-    ["log", "--since=7 days ago", "--pretty=%cd", "--date=short"],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
-  const commitDays = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  missingWorklogDays = detectWorklogGaps(commitDays, report.recentWorklogDates);
-} catch {
-  // no git / no history — skip gap detection
+if (config.autoRecord.worklog && config.autoRecord.backfill && !git?.conflict) {
+  try {
+    const out = execFileSync(
+      "git",
+      ["log", `--since=${gapWindowSinceArg()}`, "--pretty=%cd", "--date=short"],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+    const commitDays = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    missingWorklogDays = detectWorklogGaps(commitDays, report.recentWorklogDates);
+  } catch {
+    // no git / no history — skip gap detection
+  }
 }
 
 // Catch-up: archive this machine's not-yet-archived transcripts and index any
