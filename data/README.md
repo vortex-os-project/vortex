@@ -63,7 +63,7 @@ If you have the `plugins/session-rituals` plugin enabled, four data-focused comm
 
 | Command | Acts on | What it does |
 |---|---|---|
-| `/session-start` | `_memory/`, `worklog/` | Read-only report — most recent worklog, current memory count, suggested context for the new session. |
+| `/session-start` | `_memory/`, `worklog/` | Start-of-session report — most recent worklog, current memory count, suggested context for the new session (plus an idempotent reindex of a stale memory index). |
 | `/reindex [dir]` | Any indexable category | Regenerate `_INDEX.md` for one directory (or all configured `TARGETS` if no arg). Idempotent. |
 | `/decision <slug> <title>` | `decision-log/` | Create a new decision entry from the template; refuses to overwrite an existing slug. |
 | `/log <section-title>` | `worklog/` (today's file) | Append a `## <section>` section to today's worklog entry, creating the file if needed. |

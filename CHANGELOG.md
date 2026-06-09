@@ -17,6 +17,15 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.10.0] — 2026-06-10
+
+Minor release. Backward-compatible. Headline: the SessionEnd empty-worklog "net"
+is removed — an empty stub is still a worklog file *by date*, so it masked the
+very gap SessionStart's detection was meant to flag. Gap handling now lives
+solely at SessionStart, the memory index auto-reindexes when stale, worklog
+backfill is an explicit bounded agent protocol, and the start-report wording is
+plainer.
+
 ### Added
 
 - **Auto-reindex the memory index at session start.** When `_memory/_INDEX.md`

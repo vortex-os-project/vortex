@@ -6,10 +6,11 @@ Per-instance Claude Code configuration. The framework repo ships only an
 ## SessionStart report hook
 
 `settings.example.json` registers a `SessionStart` hook that runs the
-**read-only** start-of-session report (`plugins/session-rituals/scripts/session-start-hook.mjs`):
+start-of-session ritual (`plugins/session-rituals/scripts/session-start-hook.mjs`):
 fast-forward `git pull` (conflicts reported, never resolved; push never run),
-an optional environment label, and the data-tree report injected as session
-context. This is the operational session ritual — auto, not proposed (see
+an optional environment label, an idempotent reindex of a stale memory index
+(the one write here, gated by `autoRecord.reindex`), session catch-up, and the
+data-tree report injected as session context. This is the operational session ritual — auto, not proposed (see
 `AGENTS.md` → "Default behaviors").
 
 To enable it in your instance:

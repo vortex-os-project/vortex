@@ -18,7 +18,7 @@ What the agent does at session boundaries: context preparation, ritual orchestra
 
 | # | Concept | Location | Status | Role |
 |---|---|---|---|---|
-| 1 | `/session-start` slash command | `plugins/session-rituals/src/commands/session-start.ts` | Implemented | Emit a pure-data report at session start: time, repo root, data dir, markdown counts per content directory, list of missing dirs. No side effects. |
+| 1 | `/session-start` slash command | `plugins/session-rituals/src/commands/session-start.ts` | Implemented | Emit a start-of-session report: time, repo root, data dir, markdown counts per content directory, list of missing dirs. Side effect: an idempotent reindex of a stale memory index (gated by `autoRecord.reindex`). |
 | 2 | `session-rituals` plugin | `plugins/session-rituals/` | Implemented | Bundles `/session-start`, `/reindex`, `/decision`, `/log` (plus `/vortex` root). Agent-driven self-help commands. |
 | 3 | Cosmetic boot sequence — Tier 1 (markdown-streamed) | `plugins/session-rituals/` (planned, see [session-start-cosmetics-design.md](./session-start-cosmetics-design.md)) | Designed | Add VortEX banner + 8-line ritual checkpoint readout to `/session-start` output. Renders in any host that supports markdown. Diff-style `+`/`-` coloring only. |
 | 4 | Cosmetic boot sequence — Tier 2 (terminal-hooked) | Per-host wrapper (planned, no phase pin) | Designed | OS-level wrapper around the host launcher writes ANSI-colored output to the terminal at session start, before the model's first message. Full color (cyan logo, violet arrows, yellow blink). Terminal hosts only. |
