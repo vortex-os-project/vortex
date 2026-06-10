@@ -73,6 +73,16 @@ import {
   globalSettingsHasHook,
   isInstanceRoot,
   resolveRepoRoot,
+  parseStatuslineInput,
+  renderStatusline,
+  effortMeter,
+  formatTokens,
+  formatWindow,
+  makeBar,
+  ensureStatusline,
+  statuslineCommand,
+  sniffEffortFromTranscript,
+  safeSegment,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -393,6 +403,9 @@ try {
 
   // /curate — opt-in command exposed only when an LLMJudge is supplied.
   await verifyCurate(log, fail);
+
+  // statusline — pure render/composition + settings merge.
+  await verifyStatusline(log, fail);
 
   // session-start report (SessionStart hook helper) — collect + render.
   // Own isolated tree so earlier tests' writes (e.g. /decision) don't skew counts.
@@ -4156,6 +4169,178 @@ async function verifyCurateCli(log, fail) {
       }, new Date("2026-05-31T13:01:00Z"));
       if (okPreview.status !== "ok") fail(`curate-preview clean path — expected ok, got ${okPreview.status} (${okPreview.errors?.join("; ")})`);
       else log(`curate-preview clean path still previews OK (layer 2 not over-rejecting) OK`);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+}
+
+// ── statusline: pure parse/render/composition + the merge-safe settings install ──
+async function verifyStatusline(log, fail) {
+  const strip = (s) => s.replace(/\u001b\[[0-9;]*m/g, "");
+  const now = new Date("2026-06-10T22:25:30+09:00");
+  const nowSec = Math.floor(now.getTime() / 1000);
+
+  const input = JSON.stringify({
+    transcript_path: "C:/tmp/none.jsonl",
+    cwd: "C:/tmp/proj",
+    effort: { level: "max" },
+    model: { id: "claude-fable-5", display_name: "Fable 5" },
+    workspace: { current_dir: "C:/tmp/proj" },
+    cost: { total_cost_usd: 5.962, total_duration_ms: 5160737, total_lines_added: 90, total_lines_removed: 49 },
+    context_window: {
+      context_window_size: 1000000,
+      current_usage: { cache_creation_input_tokens: 1000, cache_read_input_tokens: 99000 },
+      used_percentage: 12.000000000001, // float noise must not leak into the bar
+    },
+    rate_limits: {
+      five_hour: { used_percentage: 25, resets_at: nowSec + 4140 },
+      seven_day: { used_percentage: 4, resets_at: nowSec + 27000 },
+    },
+  });
+
+  const data = parseStatuslineInput(input);
+  if (data.modelName !== "Fable 5") fail(`statusline parse modelName: ${data.modelName}`);
+  if (data.effortLevel !== "max") fail(`statusline parse effortLevel: ${data.effortLevel}`);
+  if (data.contextWindowSize !== 1000000) fail(`statusline parse window: ${data.contextWindowSize}`);
+  const prefixed = parseStatuslineInput(JSON.stringify({ model: { display_name: "Claude Haiku 4.5" } }));
+  if (prefixed.modelName !== "Haiku 4.5") fail(`statusline parse Claude prefix: ${prefixed.modelName}`);
+  log("statusline parse OK (fields, defaults, Claude-prefix strip)");
+
+  const probes = {
+    gitBranch: "main",
+    gitHash: "abc1234",
+    sessionCount: 2,
+    vortex: { version: "0.11.0", lastWorklog: "2026-06-10_0452-sample.md" },
+    effortLevel: null,
+    now,
+  };
+  const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+
+  const full = strip(renderStatusline(data, probes, "full"));
+  const lines = full.split("\n");
+  if (lines.length !== 4) fail(`statusline full expected 4 lines, got ${lines.length}`);
+  const l1Wants = ["Fable 5", "█ max", "12%", "120K/1M", hhmm, "$5.96"];
+  for (const w of l1Wants) if (!lines[0].includes(w)) fail(`statusline L1 missing "${w}": ${lines[0]}`);
+  const l2Wants = ["5h", "75%", "(1h9m)", "7d", "96%", "(7h30m)", "cache 99%"];
+  for (const w of l2Wants) if (!lines[1].includes(w)) fail(`statusline L2 missing "${w}": ${lines[1]}`);
+  const l3Wants = ["proj", "⎇ main abc1234", "1h26m", "+90", "-49", "⧉ 2"];
+  for (const w of l3Wants) if (!lines[2].includes(w)) fail(`statusline L3 missing "${w}": ${lines[2]}`);
+  const l4Wants = ["VortEX v0.11.0", "last:", "2026-06-10_0452-sample.md"];
+  for (const w of l4Wants) if (!lines[3].includes(w)) fail(`statusline L4 missing "${w}": ${lines[3]}`);
+  log("statusline full render OK (4 lines, all segments)");
+
+  const noVx = strip(renderStatusline(data, { ...probes, vortex: null }, "full"));
+  if (noVx.split("\n").length !== 3) fail("statusline full without VortEX expected 3 lines");
+  if (noVx.includes("VortEX")) fail("statusline full without VortEX must not mention VortEX");
+  log("statusline full render OK (VortEX line only inside an instance)");
+
+  const lite = strip(renderStatusline(data, probes, "lite"));
+  if (lite.includes("\n")) fail("statusline lite must be a single line");
+  for (const w of ["proj", "⎇ main", "Fable 5", "█ max", "12%", "120K/1M", "5h 75%", "7d 96%", "⧉ 2", "v0.11.0", hhmm]) {
+    if (!lite.includes(w)) fail(`statusline lite missing "${w}": ${lite}`);
+  }
+  if (lite.includes("$")) fail("statusline lite must not show cost");
+  if (lite.includes("abc1234")) fail("statusline lite must not show the commit hash");
+  log("statusline lite render OK (1 line, trimmed segments)");
+
+  // ultracode override comes from the probes (transcript sniff), not the data
+  const ultra = strip(renderStatusline(data, { ...probes, effortLevel: "ultracode" }, "full"));
+  if (!ultra.includes("█✦ ultracode")) fail(`statusline ultracode override missing: ${ultra.split("\n")[0]}`);
+  log("statusline ultracode override render OK");
+
+  // effort meter: six tiers + unknown
+  const tiers = { low: "▂", medium: "▄", high: "▆", xhigh: "▇", max: "█", ultracode: "█✦" };
+  for (const [level, meter] of Object.entries(tiers)) {
+    const m = effortMeter(level);
+    if (!m || m.meter !== meter) fail(`effortMeter(${level}) expected "${meter}", got ${JSON.stringify(m)}`);
+  }
+  if (effortMeter("weird") !== null || effortMeter(null) !== null) fail("effortMeter unknown level must be null");
+  log("statusline effort meter OK (6 tiers + unknown→null)");
+
+  // formatting helpers
+  if (formatTokens(0) !== "0" || formatTokens(999) !== "999" || formatTokens(70000) !== "70K" || formatTokens(1234567) !== "1.2M") {
+    fail(`formatTokens: ${formatTokens(0)},${formatTokens(999)},${formatTokens(70000)},${formatTokens(1234567)}`);
+  }
+  if (formatWindow(1000000) !== "1M" || formatWindow(200000) !== "200K") {
+    fail(`formatWindow: ${formatWindow(1000000)},${formatWindow(200000)}`);
+  }
+  if (makeBar(0, 10) !== "░".repeat(10)) fail("makeBar(0) not empty");
+  if (makeBar(100, 8) !== "█".repeat(8)) fail("makeBar(100) not full");
+  if (makeBar(50, 10) !== "█".repeat(5) + "░".repeat(5)) fail("makeBar(50) not half");
+  if (makeBar(7, 10) !== "░".repeat(10)) fail("makeBar(7,10) should floor to 0 cells");
+  log("statusline format helpers OK (tokens, window, bar)");
+
+  // ensureStatusline — merge-safe settings wiring
+  {
+    const fresh = ensureStatusline({}, false);
+    if (fresh.status !== "installed") fail(`ensureStatusline fresh: ${fresh.status}`);
+    if (fresh.settings.statusLine?.command !== statuslineCommand(false)) fail("ensureStatusline fresh command mismatch");
+    const again = ensureStatusline(fresh.settings, false);
+    if (again.status !== "already-ours") fail(`ensureStatusline idempotent: ${again.status}`);
+    const toLite = ensureStatusline(fresh.settings, true);
+    if (toLite.status !== "installed" || toLite.settings.statusLine?.command !== statuslineCommand(true)) {
+      fail(`ensureStatusline full→lite: ${toLite.status}`);
+    }
+    const foreign = { statusLine: { type: "command", command: "bash ~/.claude/my-bar.sh" }, theme: "dark" };
+    const kept = ensureStatusline(foreign, false);
+    if (kept.status !== "kept-existing" || kept.settings.statusLine.command !== "bash ~/.claude/my-bar.sh") {
+      fail(`ensureStatusline must keep a foreign bar: ${kept.status}`);
+    }
+    const forced = ensureStatusline(foreign, false, true);
+    if (forced.status !== "installed" || forced.settings.statusLine?.command !== statuslineCommand(false)) {
+      fail(`ensureStatusline --force: ${forced.status}`);
+    }
+    if (forced.settings.theme !== "dark") fail("ensureStatusline must preserve unrelated settings keys");
+    log("statusline settings merge OK (fresh, idempotent, full↔lite, keep-foreign, force)");
+  }
+
+  // sanitization — control chars / ANSI / newlines in dynamic text never break the bar
+  {
+    const esc = String.fromCharCode(27);
+    const dirty = `evil${esc}[31m${String.fromCharCode(7)}branch\nname\twith  spaces`;
+    const safe = safeSegment(dirty);
+    if (safe !== "evil [31m branch name with spaces") fail(`safeSegment cleanup: ${JSON.stringify(safe)}`);
+    if (safeSegment("x".repeat(100), 20).length !== 20) fail("safeSegment must truncate to max");
+    const dirtyRender = strip(
+      renderStatusline(data, { ...probes, gitBranch: `ma${esc}[2Jin\nx`, gitHash: "h\rash" }, "full"),
+    );
+    if (dirtyRender.split("\n").length !== 4) fail("statusline render with dirty git text must stay 4 lines");
+    log("statusline sanitization OK (control chars stripped, length capped, line count stable)");
+  }
+
+  // numeric clamps — garbage percentages/counters never distort the bar
+  {
+    const wild = parseStatuslineInput(JSON.stringify({
+      model: { display_name: "X" },
+      context_window: { context_window_size: -5, used_percentage: 250 },
+      cost: { total_cost_usd: -3, total_duration_ms: -1, total_lines_added: -2, total_lines_removed: -2 },
+      rate_limits: { five_hour: { used_percentage: 180 }, seven_day: { used_percentage: -40 } },
+    }));
+    if (wild.contextWindowSize !== 200000) fail(`clamp window fallback: ${wild.contextWindowSize}`);
+    if (wild.usedPercentage !== 100) fail(`clamp used pct: ${wild.usedPercentage}`);
+    if (wild.costUsd !== 0 || wild.durationMs !== 0) fail("clamp cost/duration to non-negative");
+    if (wild.fiveHourUsedPct !== 100 || wild.sevenDayUsedPct !== 0) fail("clamp rate-limit pcts");
+    const wildLine = strip(renderStatusline(wild, { ...probes, vortex: null }, "full"));
+    if (!wildLine.includes("100%") || wildLine.includes("250") || wildLine.includes("-3")) {
+      fail(`clamped render leaked garbage: ${wildLine.split("\n")[0]}`);
+    }
+    log("statusline numeric clamps OK (pct 0..100, non-negative counters, window fallback)");
+  }
+
+  // transcript sniff — last /effort change notice wins; absent → null
+  {
+    const tmp = await mkdtemp(join(tmpdir(), "vortex-statusline-sniff-"));
+    try {
+      const t1 = join(tmp, "t1.jsonl");
+      const marker = ["Set", "effort", "level", "to"].join(" "); // avoid the verify source itself matching
+      await writeFile(t1, `{"x":"${marker} medium"}\n{"y":"${marker} ultracode (this session only)"}\n`, "utf8");
+      if (sniffEffortFromTranscript(t1) !== "ultracode") fail("sniffEffort expected ultracode (last notice wins)");
+      const t2 = join(tmp, "t2.jsonl");
+      await writeFile(t2, '{"x":"no notices here"}\n', "utf8");
+      if (sniffEffortFromTranscript(t2) !== null) fail("sniffEffort expected null without notices");
+      if (sniffEffortFromTranscript(join(tmp, "absent.jsonl")) !== null) fail("sniffEffort expected null for a missing file");
+      log("statusline transcript sniff OK (last notice, none, missing file)");
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

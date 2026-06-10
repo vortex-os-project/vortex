@@ -1,0 +1,543 @@
+/**
+ * `vortex statusline` — a Claude Code statusLine renderer.
+ *
+ * Claude Code pipes a JSON snapshot of the session (model, context window,
+ * cost, rate limits, workspace) to the configured statusLine command on every
+ * refresh and renders whatever the command prints. This module turns that
+ * snapshot into a colored status bar:
+ *
+ *   full (default, 3 lines + a VortEX line inside an instance):
+ *     🧠 Fable 5 │ █ max │ █░░░░░░░░░ 12% · 120K/1M │ 🕐 22:25 │ 💰 $9.22
+ *     5h ██████░░ 75%(2h13m) │ 7d ███████░ 96%(0d8h) │ 📦 cache 98%
+ *     📁 my-project │ ⎇ main 2b0949d │ ⏱ 1h19m │ +78 -38 │ ⧉ 1
+ *     🌀 VortEX v0.11.0 │ last: 2026-06-10_0452-….md
+ *
+ *   lite (1 line):
+ *     📁 my-project │ ⎇ main │ 🧠 Fable 5 │ █ max │ ░░░░░░░░ 12% · 120K/1M │ 5h 75% · 7d 96% │ ⧉ 1 │ 🌀 v0.11.0 │ 🕐 22:25
+ *
+ * Design notes:
+ *  - Rendering is PURE (`renderStatusline(data, probes, mode)`) — every
+ *    environment lookup (git, process list, clock, VortEX instance files) is
+ *    collected separately in `collectStatuslineProbes`, so the composition is
+ *    unit-testable without a repo or a terminal.
+ *  - Reasoning effort is shown as one bar whose height + color encode the
+ *    level. Claude Code reports `ultracode` as plain `xhigh` (ultracode is
+ *    "xhigh + workflow orchestration"), so when the level reads `xhigh` we
+ *    additionally sniff the session transcript for the last `/effort` change
+ *    notice — a best-effort heuristic that degrades to showing `xhigh`.
+ *  - Every probe is wrapped: a statusline must NEVER throw or block the bar —
+ *    on any failure a segment silently falls back to a neutral value.
+ */
+
+import { execFileSync } from "node:child_process";
+import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { parseSettings, serializeSettings, type ClaudeSettings } from "./ensure-hooks.js";
+
+// --- ANSI palette (kept as raw escapes so the bar renders in any ANSI terminal) ---
+const RST = "\x1b[0m";
+const CYAN = "\x1b[36m";
+const GREEN = "\x1b[32m";
+const YELLOW = "\x1b[33m";
+const RED = "\x1b[31m";
+const DIM = "\x1b[2m";
+const BOLD = "\x1b[1m";
+const WHITE = "\x1b[37m";
+const MAGENTA = "\x1b[35m";
+const BLUE = "\x1b[34m";
+const GREY = "\x1b[38;5;242m";
+const ORANGE = "\x1b[38;5;208m";
+
+const SEP = ` ${DIM}│${RST} `;
+
+/** The slice of Claude Code's statusLine input JSON this renderer consumes. */
+export interface StatuslineData {
+  readonly modelName: string;
+  /** Reasoning effort level as reported (`effort.level`), or null. */
+  readonly effortLevel: string | null;
+  readonly transcriptPath: string | null;
+  /** Project directory (workspace.current_dir, falling back to cwd). */
+  readonly dir: string | null;
+  readonly contextWindowSize: number;
+  /** Context used, percent — kept as reported (may be fractional). */
+  readonly usedPercentage: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly costUsd: number;
+  readonly durationMs: number;
+  readonly linesAdded: number;
+  readonly linesRemoved: number;
+  readonly fiveHourUsedPct: number;
+  readonly fiveHourResetsAt: number;
+  readonly sevenDayUsedPct: number;
+  readonly sevenDayResetsAt: number;
+}
+
+/** Environment lookups the renderer composes in — collected impurely, injected purely. */
+export interface StatuslineProbes {
+  readonly gitBranch: string;
+  readonly gitHash: string;
+  readonly sessionCount: number;
+  /** Set when `dir` is a VortEX instance root; lastWorklog is the newest worklog file name. */
+  readonly vortex: { readonly version: string | null; readonly lastWorklog: string | null } | null;
+  /** Effort level after the ultracode transcript sniff (null → use data.effortLevel). */
+  readonly effortLevel: string | null;
+  readonly now: Date;
+}
+
+function num(v: unknown, fallback = 0): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+/** Non-negative numeric field (counters, costs, sizes — a negative is sender garbage). */
+function nonneg(v: unknown, fallback = 0): number {
+  return Math.max(0, num(v, fallback));
+}
+/** Clamp a reported percentage into the displayable 0..100 range. */
+function clampPct(v: number): number {
+  return Math.min(100, Math.max(0, v));
+}
+/**
+ * Make a dynamic string safe to put in a single-line ANSI bar: drop control
+ * chars (incl. ESC — no injected sequences/newlines), collapse whitespace, and
+ * truncate long values. The bar must render intact whatever a branch name,
+ * model name, or worklog filename contains.
+ */
+export function safeSegment(s: string, max = 60): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return cleaned.length > max ? cleaned.slice(0, max - 1) + "…" : cleaned;
+}
+function str(v: unknown): string | null {
+  return typeof v === "string" && v.length > 0 ? v : null;
+}
+function obj(v: unknown): Record<string, unknown> {
+  return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+}
+
+/** Parse Claude Code's statusLine stdin JSON into the fields the bar uses. Never throws on shape — only on non-JSON. */
+export function parseStatuslineInput(text: string): StatuslineData {
+  const root = obj(JSON.parse(text));
+  const model = obj(root.model);
+  const effort = obj(root.effort);
+  const workspace = obj(root.workspace);
+  const cost = obj(root.cost);
+  const ctx = obj(root.context_window);
+  const usage = obj(ctx.current_usage);
+  const limits = obj(root.rate_limits);
+  const five = obj(limits.five_hour);
+  const seven = obj(limits.seven_day);
+
+  const rawName = str(model.display_name) ?? "Claude";
+  const windowSize = nonneg(ctx.context_window_size, 200_000);
+  return {
+    modelName: rawName.replace(/^Claude\s+/, ""),
+    effortLevel: str(effort.level),
+    transcriptPath: str(root.transcript_path),
+    dir: str(workspace.current_dir) ?? str(root.cwd),
+    contextWindowSize: windowSize > 0 ? windowSize : 200_000,
+    usedPercentage: clampPct(num(ctx.used_percentage)),
+    cacheReadTokens: nonneg(usage.cache_read_input_tokens),
+    cacheCreationTokens: nonneg(usage.cache_creation_input_tokens),
+    costUsd: nonneg(cost.total_cost_usd),
+    durationMs: nonneg(cost.total_duration_ms),
+    linesAdded: nonneg(cost.total_lines_added),
+    linesRemoved: nonneg(cost.total_lines_removed),
+    fiveHourUsedPct: clampPct(num(five.used_percentage)),
+    fiveHourResetsAt: nonneg(five.resets_at),
+    sevenDayUsedPct: clampPct(num(seven.used_percentage)),
+    sevenDayResetsAt: nonneg(seven.resets_at),
+  };
+}
+
+/** One-character effort meter: height + color encode the level (`█✦` for ultracode). */
+export function effortMeter(level: string | null): { meter: string; color: string } | null {
+  switch (level) {
+    case "low":
+      return { meter: "▂", color: GREY };
+    case "medium":
+      return { meter: "▄", color: GREEN };
+    case "high":
+      return { meter: "▆", color: YELLOW };
+    case "xhigh":
+      return { meter: "▇", color: ORANGE };
+    case "max":
+      return { meter: "█", color: RED };
+    case "ultracode":
+      return { meter: "█✦", color: MAGENTA };
+    default:
+      return null;
+  }
+}
+
+/** `7` → `7`, `70_000` → `70K`, `1_200_000` → `1.2M` (token quantities). */
+export function formatTokens(t: number): string {
+  if (t >= 1_000_000) return `${Math.floor(t / 1_000_000)}.${Math.floor((t % 1_000_000) / 100_000)}M`;
+  if (t >= 1_000) return `${Math.floor(t / 1_000)}K`;
+  return String(Math.floor(t));
+}
+
+/** Window sizes render without a decimal: `200_000` → `200K`, `1_000_000` → `1M`. */
+export function formatWindow(t: number): string {
+  if (t >= 1_000_000) return `${Math.floor(t / 1_000_000)}M`;
+  if (t >= 1_000) return `${Math.floor(t / 1_000)}K`;
+  return String(Math.floor(t));
+}
+
+/** `█`-filled gauge, `width` cells, floor-scaled so 100% and only 100% fills it. */
+export function makeBar(pct: number, width: number): string {
+  const filled = Math.min(width, Math.max(0, Math.floor((pct * width) / 100)));
+  return "█".repeat(filled) + "░".repeat(width - filled);
+}
+
+/** Color for a USAGE percentage (high = bad): <50 green, <80 yellow, else red. */
+function usageColor(pct: number): string {
+  if (pct >= 80) return RED;
+  if (pct >= 50) return YELLOW;
+  return GREEN;
+}
+
+/** Color for a REMAINING percentage (low = bad): <=30 red, <=60 yellow, else green. */
+function healthColor(remaining: number): string {
+  if (remaining <= 30) return RED;
+  if (remaining <= 60) return YELLOW;
+  return GREEN;
+}
+
+function formatDuration(ms: number): string {
+  const totalMin = Math.floor(ms / 60_000);
+  if (totalMin >= 60) return `${Math.floor(totalMin / 60)}h${totalMin % 60}m`;
+  return `${totalMin}m${Math.floor(ms / 1000) % 60}s`;
+}
+
+/** `(2h13m)` until an epoch-seconds reset, or "" when absent/past. */
+function untilReset(resetsAtSec: number, now: Date): string {
+  if (resetsAtSec <= 0) return "";
+  const diffSec = resetsAtSec - Math.floor(now.getTime() / 1000);
+  if (diffSec <= 0) return "";
+  if (diffSec >= 86_400) return `${Math.floor(diffSec / 86_400)}d${Math.floor((diffSec % 86_400) / 3600)}h`;
+  return `${Math.floor(diffSec / 3600)}h${Math.floor((diffSec % 3600) / 60)}m`;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** Compose the status bar. Pure — see `collectStatuslineProbes` for the impure half. */
+export function renderStatusline(
+  d: StatuslineData,
+  p: StatuslineProbes,
+  mode: "full" | "lite" = "full",
+): string {
+  const usedPctDisplay = Math.round(d.usedPercentage);
+  const ctxColor = usageColor(usedPctDisplay);
+  const ctxUsedTokens = Math.round((d.usedPercentage * d.contextWindowSize) / 100);
+  const ctxText = `${WHITE}${formatTokens(ctxUsedTokens)}/${formatWindow(d.contextWindowSize)}${RST}`;
+  const clock = `🕐 ${WHITE}${pad2(p.now.getHours())}:${pad2(p.now.getMinutes())}${RST}`;
+
+  const level = p.effortLevel ?? d.effortLevel;
+  const effort = effortMeter(level);
+  const effortSeg = effort
+    ? `${effort.color}${effort.meter}${RST} ${GREY}${safeSegment(level ?? "")}${RST}`
+    : null;
+  const modelSeg = `🧠 ${BOLD}${CYAN}${safeSegment(d.modelName, 30)}${RST}`;
+
+  const fiveRemain = Math.max(0, 100 - Math.round(d.fiveHourUsedPct));
+  const sevenRemain = Math.max(0, 100 - Math.round(d.sevenDayUsedPct));
+  const fiveColor = healthColor(fiveRemain);
+  const sevenColor = healthColor(sevenRemain);
+  const sessionSeg = `${WHITE}⧉ ${Math.max(1, Math.floor(p.sessionCount))}${RST}`;
+
+  const project = safeSegment(
+    p.vortex || d.dir ? (d.dir ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "?" : "?",
+    40,
+  );
+  const gitBranch = safeSegment(p.gitBranch, 40);
+  const gitHash = safeSegment(p.gitHash, 16);
+
+  if (mode === "lite") {
+    const parts = [
+      `📁 ${BLUE}${project}${RST}`,
+      `${WHITE}⎇${RST} ${YELLOW}${gitBranch}${RST}`,
+      effortSeg ? `${modelSeg}${SEP}${effortSeg}` : modelSeg,
+      `${ctxColor}${makeBar(usedPctDisplay, 8)} ${usedPctDisplay}%${RST} ${DIM}·${RST} ${ctxText}`,
+      `${GREY}5h${RST} ${fiveColor}${fiveRemain}%${RST} ${DIM}·${RST} ${GREY}7d${RST} ${sevenColor}${sevenRemain}%${RST}`,
+      sessionSeg,
+      ...(p.vortex?.version ? [`🌀 ${MAGENTA}v${safeSegment(p.vortex.version, 20)}${RST}`] : []),
+      clock,
+    ];
+    return parts.join(SEP);
+  }
+
+  const l1 = [
+    effortSeg ? `${modelSeg}${SEP}${effortSeg}` : modelSeg,
+    `${ctxColor}${makeBar(usedPctDisplay, 10)} ${usedPctDisplay}%${RST} ${DIM}·${RST} ${ctxText}`,
+    clock,
+    `💰 ${BOLD}${YELLOW}$${d.costUsd.toFixed(2)}${RST}`,
+  ].join(SEP);
+
+  const cacheTotal = d.cacheReadTokens + d.cacheCreationTokens;
+  const cachePct = cacheTotal > 0 ? Math.floor((d.cacheReadTokens * 100) / cacheTotal) : 0;
+  const fiveReset = untilReset(d.fiveHourResetsAt, p.now);
+  const sevenReset = untilReset(d.sevenDayResetsAt, p.now);
+  const l2 = [
+    `${GREY}5h${RST} ${fiveColor}${makeBar(fiveRemain, 8)} ${fiveRemain}%${RST}` +
+      (fiveReset ? `${GREY}(${fiveReset})${RST}` : ""),
+    `${GREY}7d${RST} ${sevenColor}${makeBar(sevenRemain, 8)} ${sevenRemain}%${RST}` +
+      (sevenReset ? `${GREY}(${sevenReset})${RST}` : ""),
+    `📦 ${GREEN}cache ${cachePct}%${RST}`,
+  ].join(SEP);
+
+  const l3 = [
+    `📁 ${BLUE}${project}${RST}`,
+    `${WHITE}⎇${RST} ${YELLOW}${gitBranch}${RST} ${GREY}${gitHash}${RST}`,
+    `⏱ ${MAGENTA}${formatDuration(d.durationMs)}${RST}`,
+    `${GREEN}+${d.linesAdded}${RST} ${RED}-${d.linesRemoved}${RST}`,
+    sessionSeg,
+  ].join(SEP);
+
+  const lines = [l1, l2, l3];
+  if (p.vortex) {
+    let vx = `🌀 ${BOLD}${MAGENTA}VortEX${RST}`;
+    if (p.vortex.version) vx += ` ${GREY}v${safeSegment(p.vortex.version, 20)}${RST}`;
+    if (p.vortex.lastWorklog) vx += `${SEP}${GREY}last:${RST} ${safeSegment(p.vortex.lastWorklog, 70)}`;
+    lines.push(vx);
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Impure probes — every lookup is individually guarded; a failure falls back.
+// ---------------------------------------------------------------------------
+
+function gitOut(dir: string, args: readonly string[]): string {
+  return execFileSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+}
+
+/**
+ * Claude Code reports `ultracode` as `xhigh`; the transcript keeps the last
+ * `/effort` change notice. Read the transcript tail and return the level named
+ * by the LAST such notice, or null. Best-effort by design — a format change
+ * simply degrades the display to `xhigh`.
+ */
+export function sniffEffortFromTranscript(transcriptPath: string, maxBytes = 4_000_000): string | null {
+  try {
+    const size = statSync(transcriptPath).size;
+    const start = Math.max(0, size - maxBytes);
+    const length = size - start;
+    if (length <= 0) return null;
+    const buf = Buffer.alloc(length);
+    const fd = openSync(transcriptPath, "r");
+    try {
+      readSync(fd, buf, 0, length, start);
+    } finally {
+      closeSync(fd);
+    }
+    const text = buf.toString("utf8");
+    const matches = text.match(/Set effort level to [a-z]+/g);
+    if (!matches || matches.length === 0) return null;
+    return matches[matches.length - 1]!.slice("Set effort level to ".length);
+  } catch {
+    return null;
+  }
+}
+
+/** Count open Claude Code sessions (one `claude` process per session). Falls back to 1. */
+function countClaudeSessions(): number {
+  try {
+    if (process.platform === "win32") {
+      const out = execFileSync("tasklist", [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const n = (out.match(/claude\.exe/gi) ?? []).length;
+      return n > 0 ? n : 1;
+    }
+    const out = execFileSync("pgrep", ["-x", "claude"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const n = out.split(/\r?\n/).filter(Boolean).length;
+    return n > 0 ? n : 1;
+  } catch {
+    return 1;
+  }
+}
+
+/** Newest worklog file name under `data/worklog` — by name, which sorts chronologically. */
+function newestWorklogName(repoRoot: string): string | null {
+  try {
+    const dir = join(repoRoot, "data", "worklog");
+    const entries = readdirSync(dir, { recursive: true }) as string[];
+    let best: string | null = null;
+    for (const rel of entries) {
+      const s = String(rel);
+      if (!s.endsWith(".md") || s.endsWith("_INDEX.md")) continue;
+      if (best === null || s > best) best = s;
+    }
+    return best ? best.replace(/\\/g, "/").split("/").pop()! : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Collect every environment lookup the renderer needs for this input. */
+export function collectStatuslineProbes(d: StatuslineData, now = new Date()): StatuslineProbes {
+  const dir = d.dir ?? process.cwd();
+
+  let gitBranch = "-";
+  let gitHash = "-";
+  try {
+    const branch = gitOut(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    gitBranch = branch === "HEAD" ? "detached" : branch || "-";
+    gitHash = gitOut(dir, ["rev-parse", "--short", "HEAD"]) || "-";
+  } catch {
+    // not a git repo / git absent — keep "-"
+  }
+
+  let vortex: StatuslineProbes["vortex"] = null;
+  try {
+    if (existsSync(join(dir, ".agent", "vortex.json"))) {
+      let version: string | null = null;
+      try {
+        const pkg = JSON.parse(
+          readFileSync(join(dir, "node_modules", "@vortex-os", "base", "package.json"), "utf8"),
+        ) as { version?: string };
+        version = typeof pkg.version === "string" ? pkg.version : null;
+      } catch {
+        // base not installed locally — show the VortEX line without a version
+      }
+      vortex = { version, lastWorklog: newestWorklogName(dir) };
+    }
+  } catch {
+    vortex = null;
+  }
+
+  let effortLevel: string | null = null;
+  if (d.effortLevel === "xhigh" && d.transcriptPath) {
+    const sniffed = sniffEffortFromTranscript(d.transcriptPath);
+    if (sniffed === "ultracode") effortLevel = "ultracode";
+  }
+
+  return {
+    gitBranch,
+    gitHash,
+    sessionCount: countClaudeSessions(),
+    vortex,
+    effortLevel,
+    now,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// `vortex statusline install [--lite]` — merge-safe settings wiring.
+// ---------------------------------------------------------------------------
+
+/** The statusLine command written by `install`. Mirrors the session hooks: bin-name resolution, fail-closed, self-silencing. */
+export function statuslineCommand(lite: boolean): string {
+  return `npx --no-install vortex statusline${lite ? " lite" : ""} || exit 0`;
+}
+
+export interface StatuslineInstallResult {
+  readonly status: "installed" | "already-ours" | "kept-existing";
+  readonly settingsPath: string;
+  readonly command?: string;
+  /** Present when status is "kept-existing": the command we refused to overwrite. */
+  readonly existing?: string;
+}
+
+/**
+ * Merge `statusLine` into a settings object. NON-DESTRUCTIVE: an existing
+ * statusLine that is not ours is kept (the user owns their bar) unless `force`.
+ * Switching full↔lite of our own command counts as ours and is updated.
+ */
+export function ensureStatusline(
+  existing: ClaudeSettings,
+  lite: boolean,
+  force = false,
+): { settings: ClaudeSettings; status: StatuslineInstallResult["status"]; existing?: string } {
+  const command = statuslineCommand(lite);
+  const current = existing.statusLine as { type?: string; command?: string } | undefined;
+  const currentCmd = typeof current?.command === "string" ? current.command : undefined;
+  const isOurs =
+    currentCmd === statuslineCommand(false) || currentCmd === statuslineCommand(true);
+  // `already-ours` requires the whole entry to be well-formed — a matching
+  // command under a wrong/missing `type` is rewritten (repaired) below.
+  if (currentCmd === command && current?.type === "command") {
+    return { settings: existing, status: "already-ours" };
+  }
+  if (current && !isOurs && !force) {
+    return { settings: existing, status: "kept-existing", existing: currentCmd ?? JSON.stringify(current) };
+  }
+  return {
+    settings: { ...existing, statusLine: { type: "command", command } },
+    status: "installed",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CLI entry — `vortex statusline [lite] [install [--lite] [--force]]`
+// ---------------------------------------------------------------------------
+
+/**
+ * Run the statusline CLI. `install` wires `.claude/settings.json` (at
+ * `repoRoot`); anything else renders the bar from stdin JSON. A render must
+ * never break the bar: bad/absent input prints nothing and exits 0.
+ */
+export async function runStatuslineCli(
+  argv: readonly string[],
+  repoRoot: string,
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  if (argv[0] === "install") {
+    const lite = argv.includes("--lite");
+    const force = argv.includes("--force");
+    const settingsPath = join(repoRoot, ".claude", "settings.json");
+    const existingText = existsSync(settingsPath) ? readFileSync(settingsPath, "utf8") : null;
+    const parsed = parseSettings(existingText);
+    const result = ensureStatusline(parsed, lite, force);
+    if (result.status === "installed") {
+      const { mkdirSync, writeFileSync } = await import("node:fs");
+      mkdirSync(join(repoRoot, ".claude"), { recursive: true });
+      writeFileSync(settingsPath, serializeSettings(result.settings), "utf8");
+    }
+    const payload: StatuslineInstallResult = {
+      status: result.status,
+      settingsPath,
+      ...(result.status !== "kept-existing" ? { command: statuslineCommand(lite) } : {}),
+      ...(result.existing !== undefined ? { existing: result.existing } : {}),
+    };
+    out(JSON.stringify(payload, null, 2) + "\n");
+    if (result.status === "kept-existing") {
+      err(
+        "[vortex] statusLine already configured with a different command — kept it. Re-run with --force to replace.\n",
+      );
+    }
+    return 0;
+  }
+
+  const mode: "full" | "lite" = argv[0] === "lite" ? "lite" : "full";
+  if (process.stdin.isTTY) {
+    // Typed by hand with no piped JSON — don't block waiting on stdin.
+    err(
+      "[vortex] statusline renders Claude Code's statusLine stdin JSON — pipe it in, " +
+        "or wire it up with `vortex statusline install [--lite]`.\n",
+    );
+    return 0;
+  }
+  let raw = "";
+  try {
+    raw = readFileSync(0, "utf8");
+  } catch {
+    raw = "";
+  }
+  if (!raw.trim()) return 0; // no input — print nothing, never an error in the bar
+  let data: StatuslineData;
+  try {
+    data = parseStatuslineInput(raw);
+  } catch {
+    return 0; // malformed input — keep the bar blank rather than erroring
+  }
+  out(renderStatusline(data, collectStatuslineProbes(data), mode));
+  return 0;
+}

@@ -14,6 +14,8 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 | `/curate [--insight\|--hub\|--reset-declined]` | Surface proactive-curator proposals (insight capture + hub curation). Opt-in: registered only when an `LLMJudge` is supplied to `createRitualRegistry`. |
 | `/recall <query> [--k N] [--source memory] [--no-filter]` | Hybrid semantic search over memories (`@vortex-os/memory-extended`). Returns structured hits, not a report. Opt-in: registered only when an embedder is supplied. |
 
+CLI-only (not a slash command): `vortex statusline [lite]` renders a colored Claude Code status bar from the statusLine stdin JSON (model + reasoning-effort meter, context gauge, rate limits, cache, project/git/session segments, and a VortEX version line inside an instance); `vortex statusline install [--lite] [--force]` wires it into the current project's `.claude/settings.json` non-destructively (an existing bar is kept unless `--force`). Hot path: it dispatches before the registry is built, and a render never exits non-zero — bad input draws a blank bar instead of an error. See `src/statusline.ts`.
+
 ### `/vortex init` — first-time setup wizard
 
 Lowers the entry barrier for fresh instances. Creates two files in one shot:

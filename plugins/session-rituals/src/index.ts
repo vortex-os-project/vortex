@@ -70,6 +70,25 @@ export {
   SESSION_END_COMMAND,
 } from "./ensure-hooks.js";
 export type { ClaudeSettings, EnsureHooksResult } from "./ensure-hooks.js";
+export {
+  parseStatuslineInput,
+  renderStatusline,
+  collectStatuslineProbes,
+  effortMeter,
+  formatTokens,
+  formatWindow,
+  makeBar,
+  sniffEffortFromTranscript,
+  safeSegment,
+  ensureStatusline,
+  statuslineCommand,
+  runStatuslineCli,
+} from "./statusline.js";
+export type {
+  StatuslineData,
+  StatuslineProbes,
+  StatuslineInstallResult,
+} from "./statusline.js";
 export { reindexCommand, autoReindexMemory } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";

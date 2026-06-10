@@ -61,6 +61,25 @@ npx vortex session-start    # start-of-session boot report (git pull + counts + 
 npx vortex session-end      # no-op (kept for hook compatibility; gap handling is at session-start)
 npx vortex doctor           # health diagnosis
 npx vortex update           # refresh framework templates (never clobbers your edits)
+npx vortex statusline       # Claude Code status-bar renderer (see below)
+```
+
+## Claude Code status bar (optional)
+
+`vortex statusline` renders a colored status bar for Claude Code's `statusLine` setting — model + a reasoning-effort meter (one bar whose height/color encode `low`→`ultracode`), a context-window gauge with used/total tokens, a clock, session cost, the 5-hour/7-day rate-limit gauges with time-to-reset, cache hit-rate, project + git branch/commit, session duration, lines changed, the number of open Claude Code sessions (best-effort process count) — and, inside a VortEX instance, the framework version and the latest worklog file:
+
+```
+🧠 Fable 5 │ █ max │ █░░░░░░░░░ 12% · 120K/1M │ 🕐 22:25 │ 💰 $9.22
+5h ██████░░ 75%(1h9m) │ 7d ███████░ 96%(7h30m) │ 📦 cache 99%
+📁 my-project │ ⎇ main 2b0949d │ ⏱ 1h26m │ +90 -49 │ ⧉ 1
+🌀 VortEX v0.11.0 │ last: 2026-06-10_0452-notes.md
+```
+
+Wire it up once — this writes the `statusLine` entry into the **current folder's** `.claude/settings.json` and **keeps any bar you already configured** (replace it explicitly with `--force`):
+
+```bash
+npx vortex statusline install          # full bar (4 lines inside an instance, 3 outside)
+npx vortex statusline install --lite   # compact 1-line bar
 ```
 
 ## Library usage

@@ -17,6 +17,36 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.11.0] — 2026-06-10
+
+Minor release. Backward-compatible. Headline: the Claude Code status bar
+returns to the package — this time as a clean-room TypeScript implementation of
+a layout designed in-instance (the earlier prototype was pulled on 2026-06-02
+because it adapted an MIT-licensed reference script; this one shares no code
+with it, so no third-party notice is needed — see `docs/STATUS.md` P5 history).
+
+### Added
+
+- **`vortex statusline [lite]`** — renders a colored Claude Code status bar from
+  the statusLine stdin JSON: model + a one-bar reasoning-effort meter whose
+  height/color encode the level (`low ▂` → `max █`, `ultracode █✦`; ultracode —
+  which Claude Code reports as plain `xhigh` — is told apart by the last
+  `/effort` change notice in the session transcript, best-effort), a
+  context-window gauge with used/total tokens, a clock, session cost, the
+  5-hour/7-day rate-limit gauges with time-to-reset, cache hit-rate, project +
+  git branch/commit, session duration, lines changed, and a best-effort count
+  of open Claude Code sessions. Inside a VortEX instance a fourth line shows the
+  framework version + the newest worklog file. `lite` renders a compact 1-line
+  variant. A render never exits non-zero — bad or absent input draws a blank
+  bar rather than an error in the host UI, and every environment probe (git,
+  process list, instance files) falls back silently.
+- **`vortex statusline install [--lite] [--force]`** — wires the `statusLine`
+  entry into the current project's `.claude/settings.json`, merge-safe like the session hooks (bare
+  bin-name resolution so a global install covers any folder; `npx --no-install`
+  fail-closed; `|| exit 0` self-silencing). An existing differently-configured
+  bar is KEPT unless `--force`; re-running is idempotent and switches
+  full↔lite in place.
+
 ## [@vortex-os/base 0.10.0] — 2026-06-10
 
 Minor release. Backward-compatible. Headline: the SessionEnd empty-worklog "net"

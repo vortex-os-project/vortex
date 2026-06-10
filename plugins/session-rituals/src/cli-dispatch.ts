@@ -217,9 +217,23 @@ function readCuratePayload(args: readonly string[]): CuratePayload {
 export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise<number> {
   const out = io?.stdout ?? ((s: string) => process.stdout.write(s));
   const err = io?.stderr ?? ((s: string) => process.stderr.write(s));
-  const repoRoot = resolveRepoRoot();
 
   try {
+    // `vortex statusline [lite|install]` — the Claude Code statusLine renderer
+    // (and its settings wiring). Hot path: Claude Code re-runs this on every
+    // statusline refresh, so it dispatches FIRST — before the repo-root
+    // resolver and the registry/embedder probe — and the module loads lazily.
+    if (argv[0] === "statusline") {
+      const { runStatuslineCli } = await import("./statusline.js");
+      // `install` targets the CURRENT project (env override honored) — NOT the
+      // global-pointer instance resolveRepoRoot() may select: a status bar
+      // belongs to the folder you run the command in.
+      const statuslineRoot = process.env.VORTEX_REPO_ROOT?.trim() || process.cwd();
+      return runStatuslineCli(argv.slice(1), statuslineRoot, out, err);
+    }
+
+    const repoRoot = resolveRepoRoot();
+
     // Ritual subcommands that run a hook-style report rather than a slash
     // command. These do NOT need the registry/embedder, so probe is skipped.
     if (argv[0] === "session-start") {
@@ -289,7 +303,8 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
           `  session-start  —  emit the start-of-session boot report (git pull + data counts + catch-up)\n` +
           `  session-end    —  no-op (kept for hook compatibility; worklog gap handling is at session-start)\n` +
-          `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n\n` +
+          `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
+          `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n\n` +
           `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
