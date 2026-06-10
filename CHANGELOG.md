@@ -17,6 +17,17 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.13.1] — 2026-06-11
+
+Patch. One fix found dogfooding 0.13.0 within the hour:
+
+- **Archive auto-commit survives a gitignored `raw/`**: `git add` is a fatal
+  error when a pathspec names only ignored files, so an instance that
+  gitignores `data/_session-archive/raw/` (the local-only raw policy the
+  migration notes recommend) lost the whole archive commit — normalized files
+  stayed staged but uncommitted. The commit step now only passes subtrees with
+  visible `git status` changes, which drops empty and ignored-only pathspecs.
+
 ## [@vortex-os/base 0.13.0] — 2026-06-11
 
 Minor. The conversation archive now syncs itself — archived transcripts stop
