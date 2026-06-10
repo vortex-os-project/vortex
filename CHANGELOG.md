@@ -17,6 +17,74 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.12.0] — 2026-06-11
+
+Minor release. Backward-compatible. Headline: the **self-improvement loop** —
+a machine-counted failure ledger with an escalation ladder, plus the first
+deterministic write guard. Rules registered in `_memory/` are passive knowledge
+that slips at action time (the documented repeat-failure mode); this release
+makes recurrence countable and escalation automatic-to-propose, while keeping
+every promotion human-approved.
+
+### Added
+
+- **Failure ledger — `vortex failure record|list`** and `data/_failures/`: one
+  append-only markdown file per occurrence, grouped by a stable kebab-case
+  `recurrence_key` naming the ROOT CAUSE. `record` returns the post-write open
+  count and the **escalation-ladder stage**: 1st occurrence = recorded; 2nd
+  while a covering rule exists = that rule's write-time gate is mandatory; 3rd+
+  = PROPOSE a deterministic guard to the user (never self-installed). Resolved
+  entries stop counting; malformed files are skipped (the ledger can never
+  break session start).
+- **Session-start recurrence warnings**: the boot report now surfaces keys with
+  2+ open occurrences and their ladder stage (capped, with an omitted count) —
+  escalation runs on machine counts, not on anyone's memory. Gated by the new
+  `autoRecord.failures` toggle (default on, fail-closed like its siblings).
+- **Write guard — `vortex guard write`**: a Claude Code PreToolUse hook body
+  that DENIES Write/Edit/MultiEdit/NotebookEdit calls whose NEW text contains a
+  literal control character (below U+0020 except tab/LF/CR, or U+007F) — the
+  class has zero legitimate uses in text writes (escape notation always works)
+  and the documented failures happen exactly when context is too saturated for
+  rule recall. `old_string` is deliberately not scanned so cleaning an already
+  polluted file stays possible; anything unparseable fails OPEN (a guard bug
+  must never block a write). `vortex init` wires the hook into the instance's
+  `.claude/settings.json` (matcher-scoped, idempotent, command-keyed so a
+  user-customized matcher is respected; remove the PreToolUse group to opt
+  out). `vortex global-setup` deliberately does NOT wire it machine-globally.
+- **Guard self-recording**: a denial also appends a ledger entry itself
+  (VortEX instances only, 10-minute dedup so a retried incident counts once) —
+  deterministic failures are counted even when the agent does not notice its
+  own miss, closing the self-report gap.
+- **AI-RULES template**: a "Failure ledger" default behavior (when to record,
+  how to choose keys, the ladder, the promotion checklist — evidence links,
+  replay check, conflict check, diff proposal), a `_failures/` row in the
+  `data/` layout table, and the new CLI-only commands listed.
+
+### Changed
+
+- **`vortex statusline install` writes a cwd-proof, fast direct command** when
+  the package is installed locally: `node "<absolute project path>/node_modules/
+  @vortex-os/base/bin/vortex.mjs" statusline || npx --no-install vortex
+  statusline || exit 0`. Two observed disappearing-bar failure modes drove
+  this: (a) the host runs the statusLine command in the session's CURRENT
+  working directory, which follows the shell as it `cd`s — so the old bare-npx
+  lookup silently resolved nothing whenever the session worked in another
+  folder; (b) npx adds ~0.5s per refresh, enough for the host to skip drawing
+  under load. The absolute path is immune to both, the npx lookup stays
+  chained as a fallback (e.g. repo moved), and global-only installs keep the
+  plain npx form. Re-running `install` upgrades any of our earlier command
+  shapes in place — including one written on another machine — while a foreign
+  bar is still kept unless `--force`.
+
+### Upgrade notes
+
+- Existing instances: run `npx vortex update` for the refreshed AI-RULES
+  template, and re-run `npx vortex init` once (idempotent, non-destructive) to
+  wire the write-guard hook; or add the PreToolUse group by hand. Without that
+  step everything else still works — the guard is simply absent.
+- Statusline users (0.11.0): re-run `npx vortex statusline install [--lite]`
+  once to switch to the faster direct-node command.
+
 ## [@vortex-os/base 0.11.0] — 2026-06-10
 
 Minor release. Backward-compatible. Headline: the Claude Code status bar

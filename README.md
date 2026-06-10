@@ -95,7 +95,7 @@ npx vortex init
 
 - the per-agent files — `AGENTS.md` (Codex auto-loads), `CLAUDE.md`, `GEMINI.md`, `.cursorrules` — all pointing at `AI-RULES.md` (the single source of truth);
 - the `data/` skeleton + user-profile memory + today's first worklog;
-- `.claude/settings.json` (session hooks wired to `npx vortex session-start` / `npx vortex session-end`) + the slash-commands in `.claude/commands/`;
+- `.claude/settings.json` (session hooks wired to `npx vortex session-start` / `npx vortex session-end`, plus the write-guard hook that denies literal control bytes in file writes) + the slash-commands in `.claude/commands/`;
 - `.agent/vortex.json` + a minimal `package.json` with `"type":"module"` (only when missing).
 
 `/recall` lights up only when the optional `@vortex-os/memory-extended` add-on is installed alongside base; every other command works base-only.

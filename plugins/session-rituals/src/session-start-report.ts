@@ -503,6 +503,24 @@ export function renderSessionStartReport(
       readonly uncommitted: number;
       readonly interrupted: string | null;
     };
+    /**
+     * Failure-ledger recurrence warnings (`data/_failures/`, gated by
+     * `autoRecord.failures`): keys with 2+ open occurrences and their
+     * escalation-ladder stage — 2nd occurrence = the covering rule's gate is
+     * mandatory this session; 3rd+ = propose a deterministic guard (proposal
+     * only). Machine-counted so escalation never depends on anyone remembering.
+     */
+    readonly failures?: {
+      readonly warnings: readonly {
+        readonly key: string;
+        readonly count: number;
+        readonly stage: "recorded" | "gate" | "promote";
+        readonly rule: string | null;
+        readonly lastDate: string;
+      }[];
+      readonly totalOpen: number;
+      readonly omitted: number;
+    };
   },
 ): string {
   // The hook writes this report to stdout as CONTEXT INJECTION — the user does
@@ -615,6 +633,21 @@ export function renderSessionStartReport(
     lines.push(
       `- ↩️ ${carry.uncommitted} uncommitted change(s) carried over from a prior session — likely normal work in progress.`,
     );
+  }
+
+  // Failure-ledger recurrence warnings: surfaced every session while open, so
+  // the escalation ladder runs on machine counts, not on anyone's memory.
+  const fl = extras?.failures;
+  if (fl && fl.warnings.length > 0) {
+    lines.push(`- 🔁 recurring failures (open ledger entries: ${fl.totalOpen}):`);
+    for (const w of fl.warnings) {
+      const stageText =
+        w.stage === "promote"
+          ? "3rd+ occurrence — PROPOSE a deterministic guard to the user (ladder: promote; never self-install)"
+          : `2nd occurrence — the covering rule's write-time gate is MANDATORY this session${w.rule ? ` (rule: ${w.rule})` : ""}`;
+      lines.push(`  - ${w.key} ×${w.count} (last ${w.lastDate}) — ${stageText}`);
+    }
+    if (fl.omitted > 0) lines.push(`  - …(+${fl.omitted} more — \`vortex failure list\`)`);
   }
 
   const cu = extras?.catchUp;

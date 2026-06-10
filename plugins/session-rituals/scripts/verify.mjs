@@ -83,6 +83,19 @@ import {
   statuslineCommand,
   sniffEffortFromTranscript,
   safeSegment,
+  ladderStage,
+  isValidFailureKey,
+  recordFailure,
+  recordGuardDenial,
+  scanFailures,
+  failureReportSlice,
+  runFailureCli,
+  findControlChar,
+  scanToolInput,
+  guardWriteDecision,
+  resolveInstanceRoot,
+  GUARD_WRITE_COMMAND,
+  GUARD_WRITE_MATCHER,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -406,6 +419,10 @@ try {
 
   // statusline — pure render/composition + settings merge.
   await verifyStatusline(log, fail);
+
+  // failure ledger + write guard — the self-improvement loop primitives.
+  await verifyFailureLoop(log, fail);
+  await verifyGuard(log, fail);
 
   // session-start report (SessionStart hook helper) — collect + render.
   // Own isolated tree so earlier tests' writes (e.g. /decision) don't skew counts.
@@ -4292,7 +4309,28 @@ async function verifyStatusline(log, fail) {
       fail(`ensureStatusline --force: ${forced.status}`);
     }
     if (forced.settings.theme !== "dark") fail("ensureStatusline must preserve unrelated settings keys");
-    log("statusline settings merge OK (fresh, idempotent, full↔lite, keep-foreign, force)");
+    const root = "C:\\inst\\my repo";
+    const directCmd = statuslineCommand(false, root);
+    if (!directCmd.startsWith('node "C:/inst/my repo/node_modules/@vortex-os/base/bin/vortex.mjs" statusline')) {
+      fail(`direct command shape wrong: ${directCmd}`);
+    }
+    if (!directCmd.includes("|| npx --no-install vortex statusline || exit 0")) fail("direct command must chain the npx fallback");
+    const direct = ensureStatusline({}, false, false, root);
+    if (direct.status !== "installed" || direct.settings.statusLine?.command !== directCmd) {
+      fail(`ensureStatusline direct form: ${JSON.stringify(direct.settings.statusLine)}`);
+    }
+    const upgraded = ensureStatusline(fresh.settings, false, false, root);
+    if (upgraded.status !== "installed" || upgraded.settings.statusLine?.command !== directCmd) {
+      fail("npx-form bar must count as ours and upgrade to the direct form");
+    }
+    const directIdem = ensureStatusline(upgraded.settings, false, false, root);
+    if (directIdem.status !== "already-ours") fail("direct form must be idempotent");
+    const otherMachine = ensureStatusline(
+      { statusLine: { type: "command", command: statuslineCommand(true, "D:/elsewhere") } },
+      false, false, root,
+    );
+    if (otherMachine.status !== "installed") fail("another machine's direct form must count as ours and update");
+    log("statusline settings merge OK (fresh, idempotent, full↔lite, keep-foreign, force, npx↔direct, cross-machine)");
   }
 
   // sanitization — control chars / ANSI / newlines in dynamic text never break the bar
@@ -4342,6 +4380,206 @@ async function verifyStatusline(log, fail) {
       if (sniffEffortFromTranscript(join(tmp, "absent.jsonl")) !== null) fail("sniffEffort expected null for a missing file");
       log("statusline transcript sniff OK (last notice, none, missing file)");
     } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+}
+
+
+// ── failure ledger: keys, ladder, record/scan, report slice, CLI ──
+async function verifyFailureLoop(log, fail) {
+  if (ladderStage(1) !== "recorded" || ladderStage(2) !== "gate" || ladderStage(3) !== "promote" || ladderStage(9) !== "promote") {
+    fail(`ladderStage mapping wrong: ${ladderStage(1)},${ladderStage(2)},${ladderStage(3)}`);
+  } else log("failure ladderStage OK (1=recorded, 2=gate, 3+=promote)");
+
+  const good = ["literal-control-bytes", "abc", "a1-b2"];
+  const bad = ["ab", "Bad-Key", "-abc", "abc-", "a--b", "a_b", "key with space", "a".repeat(70)];
+  for (const k of good) if (!isValidFailureKey(k)) fail(`key should be valid: ${k}`);
+  for (const k of bad) if (isValidFailureKey(k)) fail(`key should be invalid: ${k}`);
+  log("failure key validation OK (kebab-case, length, no doubles)");
+
+  const tmp = await mkdtemp(join(tmpdir(), "vortex-failures-"));
+  try {
+    const r1 = await recordFailure(tmp, { key: "sample-cause", what: "first occurrence", signal: "tool_error", rule: "some_rule" }, new Date("2026-06-11T02:30:00"));
+    if (r1.count !== 1 || r1.stage !== "recorded") fail(`record #1: count=${r1.count} stage=${r1.stage}`);
+    const raw1 = await readFile(r1.path, "utf8");
+    if (!raw1.includes("recurrence_key: sample-cause") || !raw1.includes("status: open") || !raw1.includes("# first occurrence")) {
+      fail("record #1 file missing expected frontmatter/body");
+    }
+    const r2 = await recordFailure(tmp, { key: "sample-cause", what: "second occurrence" }, new Date("2026-06-11T02:31:00"));
+    if (r2.count !== 2 || r2.stage !== "gate" || !r2.note.includes("some_rule")) fail(`record #2: count=${r2.count} stage=${r2.stage} note=${r2.note}`);
+    const r3 = await recordFailure(tmp, { key: "sample-cause", what: "third occurrence" }, new Date("2026-06-11T02:32:00"));
+    if (r3.count !== 3 || r3.stage !== "promote") fail(`record #3: count=${r3.count} stage=${r3.stage}`);
+    log("failure record OK (counts climb, gate notes the covering rule, 3rd promotes)");
+
+    const c1 = await recordFailure(tmp, { key: "clash-key", what: "one" }, new Date("2026-06-11T02:33:00"));
+    const c2 = await recordFailure(tmp, { key: "clash-key", what: "two" }, new Date("2026-06-11T02:33:30"));
+    if (c1.path === c2.path) fail("same-minute records must not collide");
+    if ((await readFile(c1.path, "utf8")).includes("# two")) fail("collision overwrote the first record");
+    if (!c2.note.includes("no covering rule")) fail(`rule-less 2nd occurrence must say no covering rule: ${c2.note}`);
+    log("failure record OK (same-minute collision suffixes, no overwrite, rule-less gate note)");
+
+    let threw = false;
+    try { await recordFailure(tmp, { key: "Bad Key", what: "x" }); } catch { threw = true; }
+    if (!threw) fail("invalid key must throw");
+    threw = false;
+    try { await recordFailure(tmp, { key: "valid-key", what: "   " }); } catch { threw = true; }
+    if (!threw) fail("empty what must throw");
+    log("failure record OK (invalid key / empty what rejected)");
+
+    await writeFile(r3.path, (await readFile(r3.path, "utf8")).replace("status: open", "status: resolved"), "utf8");
+    await writeFile(join(tmp, "_failures", "garbage.md"), "no frontmatter here", "utf8");
+    const scan = await scanFailures(tmp);
+    const grp = scan.groups.find((g) => g.key === "sample-cause");
+    if (!grp || grp.count !== 2 || grp.stage !== "gate") fail(`resolved entry still counted: ${JSON.stringify(grp)}`);
+    if (scan.totalResolved !== 1) fail(`totalResolved expected 1, got ${scan.totalResolved}`);
+    log("failure scan OK (resolved excluded, malformed skipped, groups stable)");
+
+    const slice = failureReportSlice(scan);
+    if (!slice.warnings.some((w) => w.key === "sample-cause") || !slice.warnings.some((w) => w.key === "clash-key")) {
+      fail(`report slice missing hot keys: ${JSON.stringify(slice.warnings)}`);
+    }
+    await recordFailure(tmp, { key: "lonely-cause", what: "only once" }, new Date("2026-06-11T02:40:00"));
+    const slice2 = failureReportSlice(await scanFailures(tmp));
+    if (slice2.warnings.some((w) => w.key === "lonely-cause")) fail("1-occurrence key must not warn");
+    log("failure report slice OK (2+ occurrences only)");
+
+    let cliOut = "";
+    const collect = (s) => { cliOut += s; };
+    const code = await runFailureCli(["record", "--key", "cli-cause", "--what", "via cli", "--evidence", "worklog/x.md"], tmp, collect, collect);
+    const parsed = JSON.parse(cliOut);
+    if (code !== 0 || parsed.key !== "cli-cause" || parsed.count !== 1) fail(`failure CLI record: ${cliOut}`);
+    cliOut = "";
+    const code2 = await runFailureCli(["list"], tmp, collect, collect);
+    const listed = JSON.parse(cliOut);
+    if (code2 !== 0 || !listed.groups.some((g) => g.key === "cli-cause")) fail("failure CLI list: missing group");
+    log("failure CLI OK (record + list JSON round-trip)");
+
+    const inst = await mkdtemp(join(tmpdir(), "vortex-failrender-"));
+    try {
+      await mkdir(join(inst, "data"), { recursive: true });
+      const report = await collectSessionStartReport(makeContext(inst));
+      const rendered = renderSessionStartReport(report, {
+        failures: { warnings: [
+          { key: "sample-cause", count: 2, stage: "gate", rule: "some_rule", lastDate: "2026-06-11" },
+          { key: "other-cause", count: 3, stage: "promote", rule: null, lastDate: "2026-06-10" },
+        ], totalOpen: 5, omitted: 1 },
+      });
+      if (!rendered.includes("recurring failures")) fail("render missing recurring-failures section");
+      if (!rendered.includes("sample-cause ×2") || !rendered.includes("MANDATORY") || !rendered.includes("some_rule")) fail("render missing gate line detail");
+      if (!rendered.includes("other-cause ×3") || !rendered.includes("PROPOSE")) fail("render missing promote line detail");
+      if (!rendered.includes("+1 more")) fail("render missing omitted suffix");
+      log("failure report render OK (gate + promote lines, omitted suffix)");
+    } finally {
+      await rm(inst, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+// ── write guard: control-byte detection, deny decision, hook wiring ──
+async function verifyGuard(log, fail) {
+  const ESC = String.fromCharCode(27);
+  const NUL = String.fromCharCode(0);
+
+  if (findControlChar("clean text\twith\r\nallowed whitespace") !== null) fail("guard must allow tab/CR/LF");
+  const hit = findControlChar("ab" + ESC + "cd");
+  if (!hit || hit.index !== 2 || hit.codePoint !== 27) fail(`findControlChar wrong: ${JSON.stringify(hit)}`);
+  log("guard detection OK (tab/LF/CR allowed, ESC found with offset)");
+
+  if (scanToolInput({ content: "fine" }) !== null) fail("clean content must pass");
+  if (scanToolInput({ old_string: ESC, new_string: "clean" }) !== null) fail("old_string must NOT be scanned (cleanup path)");
+  const multi = scanToolInput({ edits: [ { old_string: ESC + "x", new_string: "ok" }, { new_string: "bad" + NUL } ] });
+  if (!multi || multi.field !== "edits[1].new_string") fail(`MultiEdit scan wrong: ${JSON.stringify(multi)}`);
+  const nb = scanToolInput({ new_source: "cell" + ESC });
+  if (!nb || nb.field !== "new_source") fail("NotebookEdit new_source not scanned");
+  log("guard scan OK (content/new_string/edits/new_source; old_string exempt)");
+
+  const deny = guardWriteDecision(JSON.stringify({ tool_name: "Write", tool_input: { file_path: "x.ts", content: "a" + ESC + "[0m" } }));
+  if (!deny) fail("polluted Write must be denied");
+  else {
+    const d = JSON.parse(deny);
+    const o = d.hookSpecificOutput;
+    if (!o || o.permissionDecision !== "deny" || o.hookEventName !== "PreToolUse") fail(`deny shape wrong: ${deny}`);
+    else if (!o.permissionDecisionReason.includes("U+001B") || !o.permissionDecisionReason.includes("ESC")) fail("deny reason must name the character");
+  }
+  if (guardWriteDecision(JSON.stringify({ tool_input: { content: "clean" } })) !== null) fail("clean payload must stay silent");
+  if (guardWriteDecision("not json at all") !== null) fail("malformed payload must fail OPEN (silent)");
+  if (guardWriteDecision(JSON.stringify({ tool_input: null })) !== null) fail("null tool_input must stay silent");
+  if (guardWriteDecision(JSON.stringify({ tool_name: "Task", tool_input: { content: "x" + ESC } })) !== null) {
+    fail("an out-of-scope tool routed here by a custom matcher must stay silent");
+  }
+  if (guardWriteDecision(JSON.stringify({ tool_name: "Edit", tool_input: { new_string: "x" + ESC } })) === null) {
+    fail("an in-scope named tool must still be denied");
+  }
+  log("guard decision OK (deny JSON, named char, fail-open on garbage, out-of-scope tool ignored)");
+
+  const w1 = ensureVortexHooks({}, { guard: true });
+  if (!w1.added.includes("PreToolUse")) fail("guard wiring must add PreToolUse");
+  const grp = (w1.settings.hooks?.PreToolUse ?? []).find((g) => (g.hooks ?? []).some((h) => h.command === GUARD_WRITE_COMMAND));
+  if (!grp || grp.matcher !== GUARD_WRITE_MATCHER) fail("guard group missing or matcher wrong");
+  const w2 = ensureVortexHooks(w1.settings, { guard: true });
+  if (!w2.alreadyWired) fail("guard wiring must be idempotent");
+  const custom = ensureVortexHooks({
+    hooks: {
+      ...w1.settings.hooks,
+      PreToolUse: [ { matcher: "Write", hooks: [ { type: "command", command: GUARD_WRITE_COMMAND } ] } ],
+    },
+  }, { guard: true });
+  if (!custom.alreadyWired) fail("a user-customized matcher carrying our command must count as wired");
+  const noGuard = ensureVortexHooks({});
+  if ((noGuard.settings.hooks?.PreToolUse ?? []).length > 0) fail("without opts.guard no PreToolUse must be added");
+  log("guard wiring OK (added once, idempotent, custom matcher respected, opt-in only)");
+
+  // self-recording denials: counted once per incident (10-min dedup window)
+  {
+    const tmp = await mkdtemp(join(tmpdir(), "vortex-guard-ledger-"));
+    try {
+      const first = await recordGuardDenial(tmp, "denied once", new Date("2026-06-11T03:00:00"));
+      if (!first || first.key !== "literal-control-bytes" || first.count !== 1) fail(`guard denial record #1: ${JSON.stringify(first)}`);
+      const dup = await recordGuardDenial(tmp, "denied retry", new Date("2026-06-11T03:05:00"));
+      if (dup !== null) fail("denial 5 min later must dedup to the same incident");
+      const later = await recordGuardDenial(tmp, "denied later", new Date("2026-06-11T03:20:00"));
+      if (!later || later.count !== 2 || later.stage !== "gate") fail(`guard denial record #2: ${JSON.stringify(later)}`);
+      log("guard self-recording OK (ledger entry per incident, retry dedup, count climbs)");
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // instance-root resolution: upward walk, marker required, env not leaking
+  {
+    const savedRepoRoot = process.env.VORTEX_REPO_ROOT;
+    const savedProjectDir = process.env.CLAUDE_PROJECT_DIR;
+    delete process.env.VORTEX_REPO_ROOT;
+    delete process.env.CLAUDE_PROJECT_DIR;
+    const tmp = await mkdtemp(join(tmpdir(), "vortex-guard-root-"));
+    try {
+      await mkdir(join(tmp, ".agent"), { recursive: true });
+      await writeFile(join(tmp, ".agent", "vortex.json"), "{}", "utf8");
+      await mkdir(join(tmp, "src", "deep"), { recursive: true });
+      if (resolveInstanceRoot(join(tmp, "src", "deep")) !== tmp) fail("resolveInstanceRoot must walk up to the marker");
+      if (resolveInstanceRoot(tmp) !== tmp) fail("resolveInstanceRoot must accept the root itself");
+      const plain = await mkdtemp(join(tmpdir(), "vortex-guard-noroot-"));
+      try {
+        if (resolveInstanceRoot(plain) !== null) fail("resolveInstanceRoot must be null outside an instance");
+      } finally {
+        await rm(plain, { recursive: true, force: true });
+      }
+      process.env.VORTEX_REPO_ROOT = tmp;
+      const elsewhere = await mkdtemp(join(tmpdir(), "vortex-guard-else-"));
+      try {
+        if (resolveInstanceRoot(elsewhere) !== tmp) fail("explicit VORTEX_REPO_ROOT pointing at an instance must win");
+      } finally {
+        await rm(elsewhere, { recursive: true, force: true });
+      }
+      log("guard root resolution OK (upward walk, marker required, env override honored)");
+    } finally {
+      if (savedRepoRoot === undefined) delete process.env.VORTEX_REPO_ROOT;
+      else process.env.VORTEX_REPO_ROOT = savedRepoRoot;
+      if (savedProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+      else process.env.CLAUDE_PROJECT_DIR = savedProjectDir;
       await rm(tmp, { recursive: true, force: true });
     }
   }

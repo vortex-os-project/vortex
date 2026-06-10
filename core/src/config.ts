@@ -98,6 +98,17 @@ export interface AutoRecordConfig {
    * the gap but the agent leaves it for you.
    */
   readonly backfill: boolean;
+  /**
+   * The failure ledger (`data/_failures/`) — the self-improvement loop's
+   * evidence store. With this on, the agent records noticed failures
+   * (append-only, one file per occurrence) and the session-start report
+   * surfaces recurring keys with their escalation-ladder stage (2nd occurrence
+   * → the covering rule's gate is mandatory; 3rd+ → propose a deterministic
+   * guard — always a proposal, never auto-installed). On by default; off → no
+   * recording ritual and no report section ( `vortex failure` still works when
+   * invoked explicitly).
+   */
+  readonly failures: boolean;
 }
 
 /**
@@ -139,7 +150,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
   updates: { check: "session" },
   environments: [],
 };
@@ -238,6 +249,10 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
     // the framework auto-writing the memory index or a backfilled worklog.
     const reindex = rawAuto.reindex === undefined ? true : rawAuto.reindex === true;
     const backfill = rawAuto.backfill === undefined ? true : rawAuto.backfill === true;
+    // `failures` (the failure ledger) fails CLOSED toward NOT auto-writing,
+    // same shape as reindex/backfill: absent → on, explicit `true` → on, ANY
+    // other explicit value → off.
+    const failures = rawAuto.failures === undefined ? true : rawAuto.failures === true;
     // `handoffRetentionDays`: a positive finite number is honored (floored);
     // anything else falls back to the default, so a typo never disables pruning
     // silently or sets a nonsensical window.
@@ -256,6 +271,7 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         handoffRetentionDays,
         reindex,
         backfill,
+        failures,
       },
       updates: { check },
       environments,

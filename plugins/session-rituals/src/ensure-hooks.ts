@@ -44,6 +44,14 @@ export const SESSION_START_COMMAND =
 export const SESSION_END_COMMAND =
   "npx --no-install vortex session-end || exit 0";
 
+// PreToolUse guard wired by `vortex init` (NOT global-setup — see
+// `ensureVortexHooks`): denies literal control bytes in to-be-written text.
+// Same conventions as the session hooks: bare bin name, `--no-install`
+// fail-closed, `|| exit 0` self-silencing (a deny is JSON on stdout, exit 0,
+// so the wrapper never masks it). Kept in sync with guard.ts.
+export { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER } from "./guard.js";
+import { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER } from "./guard.js";
+
 // Older command shapes a prior `init`/`global-setup` may have written. On the next
 // `ensureVortexHooks` run each migrates IN PLACE to the current command, so the
 // per-instance hook keeps matching the global one (and stays dedup-able). Covers
@@ -84,7 +92,7 @@ export interface EnsureHooksResult {
    * migrated/de-duplicated in place (empty when nothing changed). Callers should
    * key "did we need to write?" off `alreadyWired`, not the name "added".
    */
-  readonly added: readonly ("SessionStart" | "SessionEnd")[];
+  readonly added: readonly string[];
   /** True when nothing changed — every VortEX hook was already present. */
   readonly alreadyWired: boolean;
 }
@@ -114,11 +122,20 @@ export function parseSettings(text: string | null | undefined): ClaudeSettings {
  * Merge the VortEX hooks into an existing settings object WITHOUT mutating the
  * input. A hook event is left untouched if it already references our command
  * (idempotent); otherwise our group is appended alongside any existing groups.
+ *
+ * `opts.guard` additionally wires the PreToolUse control-byte guard
+ * (`vortex guard write`) for the file-writing tools. It is requested by
+ * `vortex init` (instance settings) but NOT by `vortex global-setup`: a
+ * machine-global deny hook would fire in every project on the machine, which
+ * is a stronger default than "the instance opted into VortEX conventions".
  */
-export function ensureVortexHooks(existing: ClaudeSettings | null | undefined): EnsureHooksResult {
+export function ensureVortexHooks(
+  existing: ClaudeSettings | null | undefined,
+  opts?: { readonly guard?: boolean },
+): EnsureHooksResult {
   const base: ClaudeSettings = existing && typeof existing === "object" ? existing : {};
   const hooks = { ...(base.hooks ?? {}) };
-  const added: ("SessionStart" | "SessionEnd")[] = [];
+  const added: string[] = [];
 
   const wire = (event: "SessionStart" | "SessionEnd", command: string) => {
     const legacy = LEGACY_COMMANDS[event];
@@ -158,6 +175,22 @@ export function ensureVortexHooks(existing: ClaudeSettings | null | undefined): 
 
   wire("SessionStart", SESSION_START_COMMAND);
   wire("SessionEnd", SESSION_END_COMMAND);
+
+  // PreToolUse control-byte guard (matcher-scoped to the file-writing tools).
+  // Idempotency is by COMMAND: if any PreToolUse group already carries our
+  // command — even under a user-customized matcher — it counts as wired and is
+  // left exactly as the user shaped it.
+  if (opts?.guard) {
+    const src = hooks.PreToolUse ?? [];
+    const wired = src.some((g) => (g.hooks ?? []).some((h) => h.command === GUARD_WRITE_COMMAND));
+    if (!wired) {
+      hooks.PreToolUse = [
+        ...src,
+        { matcher: GUARD_WRITE_MATCHER, hooks: [{ type: "command", command: GUARD_WRITE_COMMAND }] },
+      ];
+      added.push("PreToolUse");
+    }
+  }
 
   const settings: ClaudeSettings = { ...base, hooks };
   return { settings, added, alreadyWired: added.length === 0 };

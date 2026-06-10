@@ -648,13 +648,16 @@ async function runInit(
   try {
     const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
     const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
-    const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText));
+    const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), { guard: true });
     if (!alreadyWired) {
       await mkdir(join(input.context.repoRoot, ".claude"), { recursive: true });
       await writeFile(settingsPath, serializeSettings(settings), "utf8");
       created.push(settingsPath);
       hookNotes.push(
-        `Wired ${added.join(" + ")} hook(s) into .claude/settings.json — the VortEX boot report runs automatically at session start.`,
+        `Wired ${added.join(" + ")} hook(s) into .claude/settings.json — the VortEX boot report runs automatically at session start` +
+          (added.includes("PreToolUse")
+            ? ", and the write guard now denies literal control bytes in file writes (remove the PreToolUse group to opt out)."
+            : "."),
       );
     } else {
       hookNotes.push("Session hooks already wired in .claude/settings.json.");

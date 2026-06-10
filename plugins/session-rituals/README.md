@@ -16,6 +16,8 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 
 CLI-only (not a slash command): `vortex statusline [lite]` renders a colored Claude Code status bar from the statusLine stdin JSON (model + reasoning-effort meter, context gauge, rate limits, cache, project/git/session segments, and a VortEX version line inside an instance); `vortex statusline install [--lite] [--force]` wires it into the current project's `.claude/settings.json` non-destructively (an existing bar is kept unless `--force`). Hot path: it dispatches before the registry is built, and a render never exits non-zero — bad input draws a blank bar instead of an error. See `src/statusline.ts`.
 
+Also CLI-only — the self-improvement loop: `vortex failure record --key <root-cause-key> --what "<one line>" [--signal …] [--severity …] [--rule <memory-slug>] [--evidence <p>]…` appends one occurrence to the append-only ledger `data/_failures/` and returns the open count + escalation-ladder stage (1st = recorded, 2nd with a covering rule = the rule's gate is mandatory, 3rd+ = propose a deterministic guard — proposal only); `vortex failure list` prints the grouped open ledger. The session-start report surfaces keys at 2+ open occurrences (gated by `autoRecord.failures`). `vortex guard write` is the PreToolUse hook body `vortex init` wires: it denies Write/Edit/MultiEdit/NotebookEdit calls whose NEW text contains a literal control character (old_string exempt; unparseable payloads fail open) and self-records the denial into the ledger with a 10-minute incident dedup. See `src/failures.ts` / `src/guard.ts`.
+
 ### `/vortex init` — first-time setup wizard
 
 Lowers the entry barrier for fresh instances. Creates two files in one shot:

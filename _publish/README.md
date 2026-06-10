@@ -40,7 +40,7 @@ npx vortex init                                          # scaffold the instance
 
 - the per-agent files — `AGENTS.md` (the thin Codex-CLI entry, auto-loaded by Codex and other `AGENTS.md`-aware tools) plus thin routers `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, all pointing at `AI-RULES.md` (the single source of truth for shared rules) — so any agent host finds VortEX's behavior contract (these are generic templates you personalize over time);
 - the `data/` skeleton (`_memory/`, `worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`), your user-profile memory, and today's first worklog;
-- `.claude/settings.json` with the session hooks wired as `npx --no-install vortex session-start` / `… session-end` (the `--no-install` flag makes the auto-firing hook fail closed rather than install on a cache miss; resolving the bare `vortex` bin — local `node_modules/.bin` first, then PATH — lets the `global-setup` hook fire from any folder, not only where a local install exists), plus the agent-mediated slash-commands in `.claude/commands/`;
+- `.claude/settings.json` with the session hooks wired as `npx --no-install vortex session-start` / `… session-end` (the `--no-install` flag makes the auto-firing hook fail closed rather than install on a cache miss; resolving the bare `vortex` bin — local `node_modules/.bin` first, then PATH — lets the `global-setup` hook fire from any folder, not only where a local install exists), the write-guard hook (`vortex guard write` — denies literal control bytes in file writes; remove its `PreToolUse` group to opt out), plus the agent-mediated slash-commands in `.claude/commands/`;
 - `.agent/vortex.json` (auto-record config) and a minimal `package.json` with `"type":"module"` if none exists.
 
 `vortex import --from <folder>` brings an existing notes folder in — markdown is auto-classified (worklog / decision-log / …) and **attachments (PDFs, images, …) are copied byte-for-byte** into the same layout; credential files (`*.key`, `.env`, `secrets/` …) and oversized files are skipped and reported. As the framework improves, `vortex update` refreshes the installed templates **without ever overwriting a file you edited** (your edit is parked at `<file>.new`); `vortex doctor` checks instance health.
@@ -62,7 +62,35 @@ npx vortex session-end      # no-op (kept for hook compatibility; gap handling i
 npx vortex doctor           # health diagnosis
 npx vortex update           # refresh framework templates (never clobbers your edits)
 npx vortex statusline       # Claude Code status-bar renderer (see below)
+npx vortex failure          # failure ledger: record / list (the self-improvement loop)
 ```
+
+## Self-improvement loop (failure ledger)
+
+Rules saved in `data/_memory/` are loaded at session start — but at action time
+the model's attention is on the task, and a registered rule can still slip.
+VortEX therefore counts: when the agent's own failure becomes visible (you
+correct it, a test disproves it, a cross-check catches it), the agent records
+it with `vortex failure record --key <root-cause-key> --what "<one line>"`
+into `data/_failures/` (append-only, one file per occurrence). Recurrence is
+machine-counted per key and escalates on a ladder:
+
+1. **1st occurrence** — recorded.
+2. **2nd, while a rule already covers it** — that rule's write-time gate
+   becomes mandatory.
+3. **3rd+** — the agent must **propose** a deterministic defense (a hook, a
+   pre-commit check, a wrapper) — proposals only, nothing self-installs.
+
+The session-start report surfaces recurring keys automatically, and promoting
+a lesson into `_memory/` requires evidence links, a replay check ("would this
+rule have prevented the recorded cases?") and your approval. Disable with
+`autoRecord.failures: false` in `.agent/vortex.json`.
+
+The first guard ships in the box: `vortex init` wires a Claude Code hook
+(`vortex guard write`) that **denies file writes containing literal control
+bytes** (escape notation always works instead) — a denial also records itself
+into the ledger. Remove the `PreToolUse` group in `.claude/settings.json` to
+opt out.
 
 ## Claude Code status bar (optional)
 

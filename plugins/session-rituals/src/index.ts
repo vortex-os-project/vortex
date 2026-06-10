@@ -89,6 +89,37 @@ export type {
   StatuslineProbes,
   StatuslineInstallResult,
 } from "./statusline.js";
+export {
+  FAILURES_DIR,
+  GUARD_DENIAL_KEY,
+  ladderStage,
+  isValidFailureKey,
+  recordFailure,
+  recordGuardDenial,
+  scanFailures,
+  failureReportSlice,
+  runFailureCli,
+} from "./failures.js";
+export type {
+  FailureEntry,
+  FailureGroup,
+  FailureScan,
+  FailureReportSlice,
+  LadderStage,
+  RecordFailureInput,
+  RecordFailureResult,
+} from "./failures.js";
+export {
+  GUARD_WRITE_COMMAND,
+  GUARD_WRITE_MATCHER,
+  findControlChar,
+  scanToolInput,
+  buildDenyDecision,
+  guardWriteDecision,
+  resolveInstanceRoot,
+  runGuardCli,
+} from "./guard.js";
+export type { GuardFinding } from "./guard.js";
 export { reindexCommand, autoReindexMemory } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";

@@ -232,7 +232,31 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return runStatuslineCli(argv.slice(1), statuslineRoot, out, err);
     }
 
+    // `vortex guard write` — the PreToolUse hook body (deny literal control
+    // bytes in to-be-written text). Hot path like statusline: fires on every
+    // file-writing tool call, so it dispatches before the repo-root resolver
+    // and the registry probe; the module loads lazily and always exits 0.
+    if (argv[0] === "guard") {
+      const { runGuardCli } = await import("./guard.js");
+      return runGuardCli(argv.slice(1), out, err);
+    }
+
     const repoRoot = resolveRepoRoot();
+
+    // `vortex failure record|list` — the failure ledger (`data/_failures/`),
+    // the evidence store of the self-improvement loop (see failures.ts).
+    // Deterministic, no LLM, no registry; results are JSON on stdout. The
+    // ledger roots at the NEAREST instance above cwd (same upward marker walk
+    // as the guard — an agent may run this from a subfolder), falling back to
+    // the normal resolver (global pointer et al.) so it also works from any
+    // folder `global-setup` covers.
+    if (argv[0] === "failure") {
+      const { runFailureCli } = await import("./failures.js");
+      const { resolveInstanceRoot } = await import("./guard.js");
+      const root = resolveInstanceRoot(process.cwd()) ?? repoRoot;
+      const ctx = makeContext(root);
+      return runFailureCli(argv.slice(1), ctx.dataDir, out, err);
+    }
 
     // Ritual subcommands that run a hook-style report rather than a slash
     // command. These do NOT need the registry/embedder, so probe is skipped.
@@ -304,7 +328,9 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  session-start  —  emit the start-of-session boot report (git pull + data counts + catch-up)\n` +
           `  session-end    —  no-op (kept for hook compatibility; worklog gap handling is at session-start)\n` +
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
-          `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n\n` +
+          `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
+          `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
+          `  guard          —  deterministic write-time guards (\`write\` = PreToolUse hook body; wired by \`vortex init\`)\n\n` +
           `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
@@ -749,6 +775,21 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Failure-ledger recurrence warnings (gated by autoRecord.failures): read
+  // `data/_failures/` and surface keys at 2+ open occurrences with their
+  // escalation-ladder stage. Read-only and best-effort — a ledger problem must
+  // never break session start.
+  let failures: import("./failures.js").FailureReportSlice | null = null;
+  if (config.autoRecord.failures) {
+    try {
+      const { scanFailures, failureReportSlice } = await import("./failures.js");
+      const slice = failureReportSlice(await scanFailures(ctx.dataDir));
+      if (slice.warnings.length > 0) failures = slice;
+    } catch {
+      // best-effort — skip the section
+    }
+  }
+
   // Update lifecycle — signal 1 (local, no network): are there framework
   // template updates the installed package has but this instance hasn't applied
   // yet? A dry-run of the templates update is a cheap local hash compare; shown
@@ -810,6 +851,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       globalSetupOffer: globalSetupOffer || undefined,
       carryover: carryover ?? undefined,
       handoffPrune: handoffPrune ?? undefined,
+      failures: failures ?? undefined,
     }),
   );
 }

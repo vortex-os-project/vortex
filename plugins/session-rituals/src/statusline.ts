@@ -432,9 +432,45 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
 // `vortex statusline install [--lite]` — merge-safe settings wiring.
 // ---------------------------------------------------------------------------
 
-/** The statusLine command written by `install`. Mirrors the session hooks: bin-name resolution, fail-closed, self-silencing. */
-export function statuslineCommand(lite: boolean): string {
-  return `npx --no-install vortex statusline${lite ? " lite" : ""} || exit 0`;
+/**
+ * The statusLine command written by `install`.
+ *
+ * The host runs the statusLine command in the session's CURRENT working
+ * directory — which MOVES as the session `cd`s around (measured: the hook cwd
+ * followed the shell into a sibling repo). Anything cwd-relative (bare `npx`
+ * lookup, `./node_modules/...`) therefore silently resolves nothing the moment
+ * the session leaves the project, and the bar just vanishes. So:
+ *  - with a local install (`directRoot`): invoke the bin by ABSOLUTE path —
+ *    immune to cwd, and ~0.5s faster per refresh than npx (the other observed
+ *    disappearing-bar mode: npx latency under load) — with the npx lookup
+ *    chained as a fallback for when the repo has moved;
+ *  - global-only installs: the npx form alone (cwd-sensitive, but there is no
+ *    local path to pin).
+ * Always self-silencing (`|| exit 0`).
+ */
+export function statuslineCommand(lite: boolean, directRoot?: string): string {
+  const sub = `statusline${lite ? " lite" : ""}`;
+  const npxForm = `npx --no-install vortex ${sub}`;
+  if (directRoot) {
+    const bin = `${directRoot.replace(/\\/g, "/").replace(/\/+$/, "")}/node_modules/@vortex-os/base/bin/vortex.mjs`;
+    return `node "${bin}" ${sub} || ${npxForm} || exit 0`;
+  }
+  return `${npxForm} || exit 0`;
+}
+
+/** Relative path of the locally-installed bin, probed by `install` to pick the direct form. */
+export const LOCAL_BIN_RELPATH = ["node_modules", "@vortex-os", "base", "bin", "vortex.mjs"] as const;
+
+/**
+ * Is this `statusLine.command` one of OURS (any machine's absolute direct form,
+ * with or without the npx fallback, full or lite — or the plain npx form)?
+ * Used so `install` updates our own bar in place but never clobbers a foreign one.
+ */
+export function isOurStatuslineCommand(cmd: string | undefined): boolean {
+  if (typeof cmd !== "string") return false;
+  return /^(?:node ".*\/node_modules\/@vortex-os\/base\/bin\/vortex\.mjs" statusline(?: lite)? \|\| )?npx --no-install vortex statusline(?: lite)? \|\| exit 0$/.test(
+    cmd,
+  );
 }
 
 export interface StatuslineInstallResult {
@@ -454,12 +490,14 @@ export function ensureStatusline(
   existing: ClaudeSettings,
   lite: boolean,
   force = false,
+  directRoot?: string,
 ): { settings: ClaudeSettings; status: StatuslineInstallResult["status"]; existing?: string } {
-  const command = statuslineCommand(lite);
+  const command = statuslineCommand(lite, directRoot);
   const current = existing.statusLine as { type?: string; command?: string } | undefined;
   const currentCmd = typeof current?.command === "string" ? current.command : undefined;
-  const isOurs =
-    currentCmd === statuslineCommand(false) || currentCmd === statuslineCommand(true);
+  // Ours = any of our shapes (full/lite × npx/any-machine-direct) — switching
+  // between them (incl. the npx→direct upgrade) is an update, never a "foreign bar".
+  const isOurs = isOurStatuslineCommand(currentCmd);
   // `already-ours` requires the whole entry to be well-formed — a matching
   // command under a wrong/missing `type` is rewritten (repaired) below.
   if (currentCmd === command && current?.type === "command") {
@@ -492,10 +530,14 @@ export async function runStatuslineCli(
   if (argv[0] === "install") {
     const lite = argv.includes("--lite");
     const force = argv.includes("--force");
+    // Prefer the absolute direct-node form when the package is installed
+    // locally — immune to the host's cwd-following statusline execution and
+    // ~0.5s faster per refresh than npx. Global-only installs keep npx.
+    const directRoot = existsSync(join(repoRoot, ...LOCAL_BIN_RELPATH)) ? repoRoot : undefined;
     const settingsPath = join(repoRoot, ".claude", "settings.json");
     const existingText = existsSync(settingsPath) ? readFileSync(settingsPath, "utf8") : null;
     const parsed = parseSettings(existingText);
-    const result = ensureStatusline(parsed, lite, force);
+    const result = ensureStatusline(parsed, lite, force, directRoot);
     if (result.status === "installed") {
       const { mkdirSync, writeFileSync } = await import("node:fs");
       mkdirSync(join(repoRoot, ".claude"), { recursive: true });
@@ -504,7 +546,7 @@ export async function runStatuslineCli(
     const payload: StatuslineInstallResult = {
       status: result.status,
       settingsPath,
-      ...(result.status !== "kept-existing" ? { command: statuslineCommand(lite) } : {}),
+      ...(result.status !== "kept-existing" ? { command: statuslineCommand(lite, directRoot) } : {}),
       ...(result.existing !== undefined ? { existing: result.existing } : {}),
     };
     out(JSON.stringify(payload, null, 2) + "\n");
