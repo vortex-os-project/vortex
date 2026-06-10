@@ -56,7 +56,12 @@ export interface StatuslineData {
   /** Reasoning effort level as reported (`effort.level`), or null. */
   readonly effortLevel: string | null;
   readonly transcriptPath: string | null;
-  /** Project directory (workspace.current_dir, falling back to cwd). */
+  /**
+   * Project ROOT directory. `workspace.project_dir` first — `current_dir` and
+   * `cwd` FOLLOW the session shell as it `cd`s (measured), which made the bar
+   * show a sibling repo and lose the VortEX line mid-session. The bar's
+   * identity (project name, git, instance line) stays pinned to the project.
+   */
   readonly dir: string | null;
   readonly contextWindowSize: number;
   /** Context used, percent — kept as reported (may be fractional). */
@@ -133,7 +138,7 @@ export function parseStatuslineInput(text: string): StatuslineData {
     modelName: rawName.replace(/^Claude\s+/, ""),
     effortLevel: str(effort.level),
     transcriptPath: str(root.transcript_path),
-    dir: str(workspace.current_dir) ?? str(root.cwd),
+    dir: str(workspace.project_dir) ?? str(workspace.current_dir) ?? str(root.cwd),
     contextWindowSize: windowSize > 0 ? windowSize : 200_000,
     usedPercentage: clampPct(num(ctx.used_percentage)),
     cacheReadTokens: nonneg(usage.cache_read_input_tokens),

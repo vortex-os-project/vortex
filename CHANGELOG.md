@@ -17,6 +17,25 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.12.1] — 2026-06-11
+
+Patch. Two fixes found dogfooding 0.12.0 within the hour:
+
+- **Upgrade path for EXISTING instances**: the write-guard hook was wired only
+  by `vortex init`, which short-circuits on an already-initialized instance —
+  so the documented "re-run init" step silently did nothing. `vortex update`
+  now also ensures the VortEX hooks are wired (same merge-safe ensure as init:
+  only missing entries are added, user customizations and foreign hooks stay
+  untouched; skipped on `--dry-run`; a malformed settings file is reported,
+  never overwritten). Upgrading is now just the normal
+  `npm i @vortex-os/base@latest && npx vortex update`.
+- **Statusline identity pinned to the project root**: the renderer used
+  `workspace.current_dir`, which FOLLOWS the session shell as it `cd`s — so
+  mid-session the bar could show a sibling repo's name/git and silently drop
+  the VortEX instance line. It now prefers `workspace.project_dir` (falling
+  back to `current_dir`/`cwd`), keeping the project name, git segment, and
+  instance line stable wherever the session works.
+
 ## [@vortex-os/base 0.12.0] — 2026-06-11
 
 Minor release. Backward-compatible. Headline: the **self-improvement loop** —
@@ -79,11 +98,11 @@ every promotion human-approved.
 ### Upgrade notes
 
 - Existing instances: run `npx vortex update` for the refreshed AI-RULES
-  template, and re-run `npx vortex init` once (idempotent, non-destructive) to
-  wire the write-guard hook; or add the PreToolUse group by hand. Without that
-  step everything else still works — the guard is simply absent.
+  template. (This release told you to also re-run `init` for the write-guard
+  hook — that step did not work on an initialized instance; fixed in 0.12.1,
+  where `vortex update` wires the hook itself.)
 - Statusline users (0.11.0): re-run `npx vortex statusline install [--lite]`
-  once to switch to the faster direct-node command.
+  once to switch to the faster cwd-proof direct command.
 
 ## [@vortex-os/base 0.11.0] — 2026-06-10
 

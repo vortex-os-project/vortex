@@ -840,10 +840,46 @@ async function runUpdate(
   const dryRun = tokens.includes("--dry-run");
   const adopt = parseAdoptArgs(tokens);
   const templatesDir = resolveTemplatesDir();
-  const result = await runTemplatesUpdate(input.context, templatesDir, {
+  let result = await runTemplatesUpdate(input.context, templatesDir, {
     dryRun,
     adopt: adopt.size > 0 ? adopt : undefined,
   });
+
+  // Hook wiring is part of the upgrade path: `init` short-circuits on an
+  // already-initialized instance, so hooks added in NEWER framework versions
+  // (e.g. the 0.12.0 write guard) would otherwise never reach existing
+  // instances. Same merge-safe ensure as init — only missing entries are
+  // added, user customizations and foreign hooks stay untouched. Never for a
+  // dry-run; a malformed settings file is reported, not overwritten.
+  if (!dryRun) {
+    try {
+      const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
+      const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
+      const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), { guard: true });
+      if (!alreadyWired) {
+        await mkdir(join(input.context.repoRoot, ".claude"), { recursive: true });
+        await writeFile(settingsPath, serializeSettings(settings), "utf8");
+        result = {
+          ...result,
+          nextActions: [
+            ...result.nextActions,
+            `Wired missing ${added.join(" + ")} hook(s) into .claude/settings.json` +
+              (added.includes("PreToolUse")
+                ? " — the write guard now denies literal control bytes in file writes (remove the PreToolUse group to opt out)."
+                : "."),
+          ],
+        };
+      }
+    } catch (e) {
+      result = {
+        ...result,
+        nextActions: [
+          ...result.nextActions,
+          `⚠️ Could not verify/wire session hooks: ${(e as Error).message}`,
+        ],
+      };
+    }
+  }
 
   // Auto-commit the framework files this update changed (the manifest + the
   // templates it refreshed) so it leaves no uncommitted trail — gated by

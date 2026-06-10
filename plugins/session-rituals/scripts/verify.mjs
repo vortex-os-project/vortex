@@ -4222,7 +4222,12 @@ async function verifyStatusline(log, fail) {
   if (data.contextWindowSize !== 1000000) fail(`statusline parse window: ${data.contextWindowSize}`);
   const prefixed = parseStatuslineInput(JSON.stringify({ model: { display_name: "Claude Haiku 4.5" } }));
   if (prefixed.modelName !== "Haiku 4.5") fail(`statusline parse Claude prefix: ${prefixed.modelName}`);
-  log("statusline parse OK (fields, defaults, Claude-prefix strip)");
+  const roaming = parseStatuslineInput(JSON.stringify({
+    cwd: "C:/somewhere/else",
+    workspace: { current_dir: "C:/somewhere/else", project_dir: "C:/tmp/proj" },
+  }));
+  if (roaming.dir !== "C:/tmp/proj") fail(`statusline dir must pin to project_dir, got ${roaming.dir}`);
+  log("statusline parse OK (fields, defaults, Claude-prefix strip, project_dir pinning)");
 
   const probes = {
     gitBranch: "main",
