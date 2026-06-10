@@ -1,6 +1,6 @@
 {
   "schema": "vortex-template-index/1",
-  "baseVersion": "0.12.1",
+  "baseVersion": "0.13.0",
   "files": [
     {
       "templateId": "commands/agenda.md",
@@ -30,7 +30,7 @@
     {
       "templateId": "config/vortex.json",
       "path": "config/vortex.json",
-      "sha256": "71d629ce0038534dc3921a1c5e507897ec8754df50a76ad4e9da93327e84b4d6"
+      "sha256": "95a0be5c447beefcf274108e45ed76644222bf6c16ab85cbb9fe8e77ab6778d2"
     },
     {
       "templateId": "routers/.cursorrules",
@@ -45,7 +45,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "44f41b61ef2e25f833d6cb58e27f7e43883c5256a482935ae68bf8f839d0479a"
+      "sha256": "e434c141420559a23aff3161813a0ef6148e6c2f9fa6422659c02969a9c036b8"
     },
     {
       "templateId": "routers/CLAUDE.md",

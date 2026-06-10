@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-10 — base 0.10.0 PUBLISHED 2026-06-10. This batch: the SessionEnd empty-worklog "net" is removed (an empty stub masked the very gap SessionStart flags) — gap handling lives solely at SessionStart, the memory index auto-reindexes when stale, worklog backfill is an explicit bounded agent protocol, and the start-report wording is plainer — see the top Done entry and CHANGELOG `[0.10.0]`. Last PUBLISHED: base 0.10.0 (2026-06-10), memory-extended 0.5.3 (2026-06-04). Per-version detail now lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
+> **Last updated: 2026-06-11 — base 0.13.0 + memory-extended 0.6.0 PUBLISHED 2026-06-11. This batch: the conversation archive syncs itself — auto-commit of `raw/`+`normalized/` at session start AND end (SessionEnd is no longer a no-op), a new `vortex catch-up` CLI for explicit syncs, raw-copy retention (default 30 days; normalized is the forever source of truth), opt-in `sync.autoPush`, empty sessions (zero user messages) excluded from the archive, atomic archive writes via a `.tmp/` staging dir, and the session-start carryover count no longer flags archive bookkeeping as uncommitted work — see CHANGELOG `[0.13.0]` / `[mx 0.6.0]`. Per-version detail lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
 
 ## What VortEX is
 

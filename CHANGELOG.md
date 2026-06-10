@@ -17,6 +17,58 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.13.0] — 2026-06-11
+
+Minor. The conversation archive now syncs itself — archived transcripts stop
+lingering as "N uncommitted change(s)" noise, and a day's closed sessions land
+in the archive the moment you wrap up instead of at the next session start.
+
+- **Archive auto-commit** (`autoRecord.archiveCommit`, default on): after
+  catch-up, session start/end commit exactly the archive's `raw/` +
+  `normalized/` subtrees — never the whole `_session-archive/` dir, so the
+  derived sqlite index, the sync lock, and atomic-write temps are structurally
+  uncommittable even on an instance with no `.gitignore`. A user's staged or
+  working-tree changes are never swept in (partial pathspec commit). Skipped
+  while a merge/rebase/index.lock is in flight or HEAD is detached; a non-git
+  instance skips silently (everything else still works).
+- **Session end is no longer a no-op** (`autoRecord.archiveAtEnd`, default on):
+  a lean best-effort archive sync (ingest closed sessions → sweep → commit →
+  opt-in push). Crash-safe by design — if the hook never fires, session-start
+  repeats every step. The ending session itself is usually skipped by the
+  live-session guard and self-heals via source-mtime re-ingest if not.
+- **`vortex catch-up`** — explicit on-demand archive sync; the agent runs it
+  first when asked to sync/push, so only the still-open session waits.
+- **Raw-copy retention** (`autoRecord.archiveRawRetentionDays`, default 30,
+  `0`/`false` = off): raw transcript copies are local byte-for-byte duplicates
+  kept for debugging; recall/reindex/cross-machine sync read only the
+  normalized files (kept forever), so sweeping raw loses nothing and roughly
+  halves archive growth.
+- **Opt-in auto-push** (`sync.autoPush`, default off; only an explicit `true`
+  enables): the one configured exception to "push stays explicit". Documented
+  caveat: git pushes the whole branch, not just archive commits.
+- **Carryover noise fix**: the session-start "N uncommitted change(s)" count
+  now excludes `data/_session-archive/` bookkeeping.
+- Concurrent sessions are serialized by a repo-level lock (atomic create +
+  ownership token + 10-minute TTL, rename-based stale reclaim so a reclaim can
+  never delete another process's fresh lock). All steps are best-effort; a
+  lean install without the add-on still runs the sweep/commit steps.
+- Templates: AI-RULES documents the archive-sync behaviors, `catch-up`, and
+  the auto-push exception; the config template ships the new keys.
+
+## [@vortex-os/memory-extended 0.6.0] — 2026-06-11
+
+Minor. Companion to base 0.13.0 (the broad base peer range still applies).
+
+- **Empty sessions are no longer archived**: ingest skips sessions with zero
+  `user_message` events (`minUserMessages`, default 1; set `0` to restore the
+  old archive-everything behavior). An opened-and-abandoned session leaves no
+  archive footprint and no recall noise.
+- **Atomic archive writes**: normalized/raw files are written to a
+  `_session-archive/.tmp/` staging dir and renamed into place, so a process
+  killed mid-write (e.g. a hook timeout) can never leave a torn transcript at
+  the real name — and a crash-orphaned temp can never sit in a subtree the
+  archive sync commits.
+
 ## [@vortex-os/base 0.12.1] — 2026-06-11
 
 Patch. Two fixes found dogfooding 0.12.0 within the hour:
