@@ -452,6 +452,20 @@ export function renderSessionStartReport(
       readonly indexedPulled: number;
       readonly errors: number;
     };
+    /**
+     * Archive-sync outcome beyond the ingest itself: the pathspec auto-commit
+     * of `data/_session-archive/` (so archived conversations never count as
+     * carried-over noise), the raw-copy retention sweep, and the opt-in push.
+     * `pushSkipped` is surfaced ONLY when auto-push is enabled but could not
+     * push (a quiet heads-up; "off" — the default — renders nothing).
+     */
+    readonly archiveSync?: {
+      readonly committed: boolean;
+      readonly pushed: boolean;
+      readonly pushSkipped?: string;
+      readonly rawPruned: number;
+      readonly retentionDays: number;
+    };
     readonly vectorized?: {
       readonly memories: number;
       readonly sessionChunks: number;
@@ -651,14 +665,30 @@ export function renderSessionStartReport(
   }
 
   const cu = extras?.catchUp;
+  const as = extras?.archiveSync;
   if (cu && (cu.ingestedLocal > 0 || cu.indexedPulled > 0 || cu.errors > 0)) {
     const parts: string[] = [];
     if (cu.ingestedLocal > 0) parts.push(`${cu.ingestedLocal} new`);
     if (cu.indexedPulled > 0) parts.push(`${cu.indexedPulled} pulled`);
     const n = cu.ingestedLocal + cu.indexedPulled;
     let line = `- caught up: archived ${parts.join(" + ")} conversation${n === 1 ? "" : "s"}`;
+    if (as?.committed) line += as.pushed ? " · committed & pushed" : " · committed";
     if (cu.errors > 0) line += ` (${cu.errors} error${cu.errors === 1 ? "" : "s"})`;
     lines.push(line);
+  } else if (as?.committed) {
+    // Committed without a fresh ingest (e.g. leftover archive files from before
+    // this feature, or sweep deletions) — still worth one quiet line.
+    lines.push(`- archive: changes committed${as.pushed ? " & pushed" : ""}`);
+  }
+  if (as && as.rawPruned > 0) {
+    lines.push(
+      `- 🧹 archive: removed ${as.rawPruned} raw transcript cop${as.rawPruned === 1 ? "y" : "ies"} older than ${as.retentionDays}d (local duplicates; the normalized archive keeps everything)`,
+    );
+  }
+  if (as && !as.pushed && as.pushSkipped && as.pushSkipped !== "off" && as.pushSkipped !== "no-commit") {
+    lines.push(
+      `- ⚠️ auto-push is on but could not push (${as.pushSkipped}) — push manually or check the remote.`,
+    );
   }
 
   const vec = extras?.vectorized;

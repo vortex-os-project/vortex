@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { MAX_TRANSCRIPT_BYTES } from "./types.js";
 import type { HostId, VortexTranscriptEvent, VortexTranscriptSession } from "./types.js";
@@ -542,7 +542,21 @@ export class SessionArchiveStore {
     const ext = sourcePath.toLowerCase().endsWith(".json") ? ".json" : ".jsonl";
     const target = join(hostDir, `${sessionId}${ext}`);
     assertContained(target, this.rawDir);
-    copyFileSync(sourcePath, target);
+    // Copy-temp-then-rename, same rationale as writeNormalized: never leave a
+    // torn raw copy at the real name if this process is killed mid-copy. The
+    // temp lives in the `.tmp/` staging dir, outside the committed subtrees.
+    const tmp = this.stagingTempPath(`raw-${host}-${sessionId}${ext}`);
+    try {
+      copyFileSync(sourcePath, tmp);
+      renameSync(tmp, target);
+    } catch (e) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        /* best-effort tmp cleanup */
+      }
+      throw e;
+    }
     chmodFileQuietly(target); // 0o600 — verbatim copy of the host transcript
     return target;
   }
@@ -593,8 +607,49 @@ export class SessionArchiveStore {
       cliVersion: session.cliVersion,
     });
     const eventLines = session.events.map((ev) => JSON.stringify(ev));
-    writeFileSync(target, [headerLine, ...eventLines].join("\n") + "\n", { encoding: "utf8", mode: 0o600 });
+    // Write-temp-then-rename: the normalized file is the synced source of
+    // truth, and a hook process can be killed mid-write (e.g. Claude Code's
+    // SessionEnd timeout) — a torn write must never leave a half transcript at
+    // the real name. The temp lives in the `.tmp/` STAGING dir (never inside
+    // `normalized/` itself), so a crash orphan can never sit in a subtree that
+    // gets committed/synced; see {@link stagingTempPath}. Same volume, so the
+    // rename replaces atomically on POSIX and on Windows (libuv uses
+    // MOVEFILE_REPLACE_EXISTING).
+    const tmp = this.stagingTempPath(`${session.host}-${session.sessionId}.jsonl`);
+    try {
+      writeFileSync(tmp, [headerLine, ...eventLines].join("\n") + "\n", {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      renameSync(tmp, target);
+    } catch (e) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        /* best-effort tmp cleanup */
+      }
+      throw e;
+    }
     chmodFileQuietly(target); // ensure 0o600 even if the file pre-existed with looser perms
+    return target;
+  }
+
+  /**
+   * Path for an atomic-write temp file in the archive's staging dir
+   * (`_session-archive/.tmp/`). Temps deliberately never live inside `raw/` or
+   * `normalized/`: those subtrees are committed/synced by the archive sync, and
+   * a temp orphaned by a crash (created, never renamed) must not be eligible
+   * for that commit under ANY timing. The name carries the pid for
+   * cross-process uniqueness; one process writes sessions sequentially.
+   */
+  private stagingTempPath(name: string): string {
+    const dir = join(this.archiveDir, ".tmp");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodDirQuietly(dir);
+    const target = join(dir, `${name}.tmp-${process.pid}`);
+    // Same containment check as the real write targets: `name` derives from
+    // validated host/sessionId segments, but keep the belt with the suspenders.
+    assertContained(target, this.archiveDir);
     return target;
   }
 }

@@ -28,6 +28,37 @@ export interface AutoRecordConfig {
    */
   readonly archive: boolean;
   /**
+   * Auto-commit the conversation archive. After catch-up writes new transcripts
+   * into `data/_session-archive/`, commit exactly that pathspec — and nothing
+   * else in the working tree — so archived conversations never linger as the
+   * "N uncommitted change(s)" noise in the next session-start report. Runs at
+   * session start, session end, and `vortex catch-up`; gated additionally on a
+   * healthy repo (no in-progress merge/rebase/lock, not a detached HEAD).
+   * Best-effort: any git failure is a silent skip. On by default; off → the
+   * archive still grows but you commit it yourself.
+   */
+  readonly archiveCommit: boolean;
+  /**
+   * Run catch-up (ingest + the auto-commit above) at session END too, not only
+   * at start. The ending session itself is usually still skipped (its
+   * transcript was just written, so the live-session guard catches it; if it
+   * is ingested after a long idle pause, later transcript writes advance the
+   * source mtime and the next catch-up re-ingests — the archive self-heals),
+   * but every OTHER session closed earlier lands in the archive the moment you
+   * wrap up, instead of waiting for the next session start. Crash-safe: if the
+   * end hook never fires, the next start catches up as before. On by default.
+   */
+  readonly archiveAtEnd: boolean;
+  /**
+   * Days to keep the RAW transcript copies (`_session-archive/raw/`) before the
+   * sweep deletes them from the local working tree. Raw files are byte-for-byte
+   * duplicates kept for debugging/fidelity; recall, reindex, and cross-machine
+   * sync all use only the NORMALIZED files (which are kept forever), so this
+   * deletion loses nothing. Default 30; `0` disables the sweep entirely. A
+   * malformed value falls back to the default.
+   */
+  readonly archiveRawRetentionDays: number;
+  /**
    * Auto-vectorize: at session start (after catch-up), embed any
    * newly-archived sessions and memories so semantic recall — including the
    * ambient "did we discuss this?" path — stays current without a manual
@@ -143,15 +174,30 @@ export interface UpdatesConfig {
   readonly check: "session" | "off";
 }
 
+/**
+ * Git-sync behavior. `autoPush` is the ONE exception to the "push stays
+ * explicit" default, and only when you opt in: after an archive auto-commit
+ * (session start/end, `vortex catch-up`), fast-forward-pull then `git push`.
+ * IMPORTANT semantics: git cannot push a single commit — a push sends EVERY
+ * unpushed commit on the current branch, including your own manual ones. Off
+ * by default; only an explicit `true` enables it (fail-closed: any other
+ * value, typo included, keeps push manual).
+ */
+export interface SyncConfig {
+  readonly autoPush: boolean;
+}
+
 export interface VortexConfig {
   readonly autoRecord: AutoRecordConfig;
   readonly updates: UpdatesConfig;
+  readonly sync: SyncConfig;
   readonly environments: readonly EnvironmentRule[];
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
   updates: { check: "session" },
+  sync: { autoPush: false },
   environments: [],
 };
 
@@ -253,6 +299,31 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
     // same shape as reindex/backfill: absent → on, explicit `true` → on, ANY
     // other explicit value → off.
     const failures = rawAuto.failures === undefined ? true : rawAuto.failures === true;
+    // `archiveCommit` / `archiveAtEnd` fail CLOSED toward NOT auto-writing into
+    // the user's git history / NOT running work at session end: absent → on
+    // (the default), explicit `true` → on, ANY other explicit value → off.
+    const archiveCommit =
+      rawAuto.archiveCommit === undefined ? true : rawAuto.archiveCommit === true;
+    const archiveAtEnd = rawAuto.archiveAtEnd === undefined ? true : rawAuto.archiveAtEnd === true;
+    // `archiveRawRetentionDays`: a finite number ≥ 0 is honored (floored; 0 =
+    // sweep off). Anything else falls back to the default — EXCEPT explicit
+    // `false`, which reads as "don't delete" and maps to 0, because the risky
+    // side of this option is deletion, so an opt-out spelled as a boolean must
+    // not silently fall back to the deleting default.
+    const rawRetention = rawAuto.archiveRawRetentionDays;
+    const archiveRawRetentionDays =
+      typeof rawRetention === "number" && Number.isFinite(rawRetention) && rawRetention >= 0
+        ? Math.floor(rawRetention)
+        : rawRetention === false
+          ? 0
+          : DEFAULT_CONFIG.autoRecord.archiveRawRetentionDays;
+    // `sync.autoPush` fails CLOSED toward NOT pushing (the network-visible,
+    // hardest-to-undo action here): only an explicit `true` enables it.
+    const rawSync =
+      raw.sync && typeof raw.sync === "object" && !Array.isArray(raw.sync)
+        ? (raw.sync as unknown as Record<string, unknown>)
+        : {};
+    const autoPush = rawSync.autoPush === true;
     // `handoffRetentionDays`: a positive finite number is honored (floored);
     // anything else falls back to the default, so a typo never disables pruning
     // silently or sets a nonsensical window.
@@ -272,8 +343,12 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         reindex,
         backfill,
         failures,
+        archiveCommit,
+        archiveAtEnd,
+        archiveRawRetentionDays,
       },
       updates: { check },
+      sync: { autoPush },
       environments,
     };
   } catch {

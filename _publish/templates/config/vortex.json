@@ -4,10 +4,16 @@
     "worklog": true,
     "decision": true,
     "ambientRecall": true,
-    "archive": true
+    "archive": true,
+    "archiveCommit": true,
+    "archiveAtEnd": true,
+    "archiveRawRetentionDays": 30
   },
   "updates": {
     "check": "session"
+  },
+  "sync": {
+    "autoPush": false
   },
   "environments": []
 }

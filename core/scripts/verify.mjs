@@ -224,6 +224,45 @@ const fail = (...a) => {
     } else {
       log("loadVortexConfig updates.check OK (default session; off/normalized honored; explicit-unknown → fail-closed off; non-object → session)");
     }
+
+    // ---- archive sync options (0.13.0) ----
+    // Defaults (no file → already covered above; empty file):
+    await writeFile(cfgPath, JSON.stringify({}), "utf8");
+    {
+      const d = loadVortexConfig(ctx);
+      if (d.autoRecord.archiveCommit !== true) fail("archiveCommit default should be true");
+      if (d.autoRecord.archiveAtEnd !== true) fail("archiveAtEnd default should be true");
+      if (d.autoRecord.archiveRawRetentionDays !== 30) fail("archiveRawRetentionDays default should be 30");
+      if (d.sync.autoPush !== false) fail("sync.autoPush default should be false");
+    }
+    // Fail-closed booleans: any non-true explicit value disables.
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { archiveCommit: "yes", archiveAtEnd: 0 } }), "utf8");
+    {
+      const d = loadVortexConfig(ctx);
+      if (d.autoRecord.archiveCommit !== false) fail("archiveCommit 'yes' should FAIL CLOSED to false");
+      if (d.autoRecord.archiveAtEnd !== false) fail("archiveAtEnd 0 should FAIL CLOSED to false");
+    }
+    // Retention: number honored (floored), 0 = off, false = off (deletion is the
+    // risky side — a boolean opt-out must not fall back to the deleting default),
+    // junk → default.
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { archiveRawRetentionDays: 7.9 } }), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.archiveRawRetentionDays !== 7) fail("archiveRawRetentionDays 7.9 should floor to 7");
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { archiveRawRetentionDays: 0 } }), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.archiveRawRetentionDays !== 0) fail("archiveRawRetentionDays 0 should disable (stay 0)");
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { archiveRawRetentionDays: false } }), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.archiveRawRetentionDays !== 0) fail("archiveRawRetentionDays false should map to 0 (off), not the deleting default");
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { archiveRawRetentionDays: "soon" } }), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.archiveRawRetentionDays !== 30) fail("archiveRawRetentionDays junk should fall back to 30");
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { archiveRawRetentionDays: -3 } }), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.archiveRawRetentionDays !== 30) fail("archiveRawRetentionDays negative should fall back to 30");
+    // autoPush: ONLY explicit true enables; junk/strings/non-object sync stay off.
+    await writeFile(cfgPath, JSON.stringify({ sync: { autoPush: true } }), "utf8");
+    if (loadVortexConfig(ctx).sync.autoPush !== true) fail("sync.autoPush true should enable");
+    await writeFile(cfgPath, JSON.stringify({ sync: { autoPush: "true" } }), "utf8");
+    if (loadVortexConfig(ctx).sync.autoPush !== false) fail("sync.autoPush 'true' (string) should FAIL CLOSED to false");
+    await writeFile(cfgPath, JSON.stringify({ sync: [] }), "utf8");
+    if (loadVortexConfig(ctx).sync.autoPush !== false) fail("sync as array should FAIL CLOSED to autoPush false");
+    log("loadVortexConfig archive-sync options OK (defaults on/30/push-off; fail-closed booleans; retention floor/0/false/junk; autoPush only true)");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

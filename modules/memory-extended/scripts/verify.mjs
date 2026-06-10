@@ -512,7 +512,7 @@ await checkAsync("ingest idempotent — second call skips already-ingested", asy
         sessionId: "idemp-1",
         cwd: "/x",
         startedAt: "2026-05-28T12:00:00Z",
-        events: [],
+        events: [{ kind: "user_message", turnId: "t0", at: "2026-05-28T12:00:00Z", text: "hi" }],
       };
     },
   };
@@ -571,13 +571,53 @@ await checkAsync("ingest still reads an at-cap descriptor (boundary is inclusive
       readCalled = true;
       return {
         host: "atcap-host", sessionId: "atcap-1", cwd: "/x",
-        startedAt: "2026-05-28T12:00:00Z", events: [],
+        startedAt: "2026-05-28T12:00:00Z",
+        events: [{ kind: "user_message", turnId: "t0", at: "2026-05-28T12:00:00Z", text: "hi" }],
       };
     },
   };
   const result = await ingest({ adapters: [atCapAdapter], dataDir: tmp });
   assert.equal(readCalled, true, "at-cap descriptor should still be read");
   assert.equal(result.sessionsIngested, 1);
+});
+
+await checkAsync("ingest skips a session with no user input (opened-and-closed noise)", async () => {
+  const makeAdapter = (sessionId) => ({
+    host: "empty-host",
+    async detect() { return true; },
+    async list() {
+      return [{
+        host: "empty-host",
+        sessionId,
+        cwd: "/x",
+        path: join(tmp, "empty.jsonl"),
+        mtimeMs: 500,
+        bytes: 1,
+      }];
+    },
+    async read() {
+      return {
+        host: "empty-host",
+        sessionId,
+        cwd: "/x",
+        startedAt: "2026-05-28T12:00:00Z",
+        // Assistant/meta noise only — the user never typed.
+        events: [{ kind: "assistant_message", turnId: "t0", at: "2026-05-28T12:00:00Z", text: "boot report" }],
+      };
+    },
+  });
+  const skips = [];
+  const r1 = await ingest({
+    adapters: [makeAdapter("empty-1")],
+    dataDir: tmp,
+    onProgress: (e) => { if (e.kind === "skip") skips.push(e.reason); },
+  });
+  assert.equal(r1.sessionsIngested, 0, "no-user-input session must not be archived");
+  assert.equal(r1.sessionsSkipped, 1);
+  assert.ok(skips.includes("no-user-input"), `expected a 'no-user-input' skip event, got ${skips.join(",")}`);
+  // Opt-out: minUserMessages 0 archives everything (the pre-filter behavior).
+  const r2 = await ingest({ adapters: [makeAdapter("empty-2")], dataDir: tmp, minUserMessages: 0 });
+  assert.equal(r2.sessionsIngested, 1, "minUserMessages:0 must archive the same session");
 });
 
 await checkAsync("adapter detect throwing → error recorded, not fatal", async () => {

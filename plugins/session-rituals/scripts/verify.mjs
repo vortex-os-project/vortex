@@ -96,6 +96,10 @@ import {
   resolveInstanceRoot,
   GUARD_WRITE_COMMAND,
   GUARD_WRITE_MATCHER,
+  runArchiveSync,
+  sweepRawArchive,
+  sweepOrphanTempFiles,
+  archiveRelPath,
 } from "@vortex-os/session-rituals";
 
 let failed = false;
@@ -2643,6 +2647,127 @@ try {
     } finally {
       await rm(aTmp, { recursive: true, force: true });
     }
+  }
+}
+
+// ---------- archive sync (0.13.0): raw sweep, pathspec commit, lock, busy-skip ----------
+{
+  const tmp = await mkdtemp(join(tmpdir(), "vortex-archive-sync-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: tmp });
+    execFileSync("git", ["config", "user.email", "verify@example.com"], { cwd: tmp });
+    execFileSync("git", ["config", "user.name", "verify"], { cwd: tmp });
+    const dd = join(tmp, "data");
+    const arch = join(dd, "_session-archive");
+    await mkdir(join(arch, "raw", "claude-code"), { recursive: true });
+    await mkdir(join(arch, "normalized", "2026", "06", "claude-code"), { recursive: true });
+
+    const oldRaw = join(arch, "raw", "claude-code", "ancient.jsonl");
+    const newRaw = join(arch, "raw", "claude-code", "fresh.jsonl");
+    const norm = join(arch, "normalized", "2026", "06", "claude-code", "s1.jsonl");
+    await writeFile(oldRaw, "{}\n", "utf8");
+    await writeFile(newRaw, "{}\n", "utf8");
+    await writeFile(norm, '{"kind":"session_header"}\n', "utf8");
+    const fortyDaysAgo = (Date.now() - 40 * 86_400_000) / 1000;
+    await utimes(oldRaw, fortyDaysAgo, fortyDaysAgo);
+    // User WIP that the pathspec commit must NEVER sweep in — even when staged.
+    const userFile = join(tmp, "notes.md");
+    await writeFile(userFile, "my own WIP\n", "utf8");
+    execFileSync("git", ["add", "--", "notes.md"], { cwd: tmp });
+
+    // (1) sweep unit: 30d window deletes only the aged raw copy; 0 disables.
+    const prunedOff = sweepRawArchive(dd, 0);
+    if (prunedOff !== 0 || !existsSync(oldRaw)) fail("sweepRawArchive(0) must be a no-op");
+    const pruned = sweepRawArchive(dd, 30);
+    if (pruned !== 1) fail(`sweepRawArchive should prune exactly the aged file, got ${pruned}`);
+    if (existsSync(oldRaw)) fail("sweepRawArchive left the aged raw copy behind");
+    if (!existsSync(newRaw) || !existsSync(norm)) fail("sweepRawArchive must not touch fresh raw / normalized");
+
+    // (2) full sync: commits raw/+normalized/ ONLY (not the user's staged WIP,
+    // not derived sqlite), under the defaults config. Sandbox home → adapters
+    // detect nothing, so this never reads the real machine's transcripts.
+    const ctx = makeContext(tmp);
+    const config = loadVortexConfig(ctx); // defaults: archive on, commit on, 30d, push off
+    const sandbox = { catchUp: { env: { home: join(tmp, "fake-home") } } };
+    const r1 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (!r1.ran) fail("runArchiveSync should run (no lock held)");
+    if (!r1.committed) fail(`runArchiveSync should commit archive changes (skip=${r1.commitSkipped})`);
+    if (r1.pushed !== false || r1.pushSkipped !== "off") fail("push must stay off by default");
+    const lastMsg = execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: tmp, encoding: "utf8" }).trim();
+    if (!lastMsg.includes("session archive sync")) fail(`unexpected archive commit message: ${lastMsg}`);
+    const tracked = execFileSync("git", ["ls-files"], { cwd: tmp, encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
+    if (!tracked.some((p) => p.endsWith("s1.jsonl"))) fail("normalized file should be committed");
+    if (!tracked.some((p) => p.endsWith("fresh.jsonl"))) fail("fresh raw file should be committed");
+    if (tracked.some((p) => p.includes("metadata.sqlite") || p.endsWith(".sync.lock"))) {
+      fail(`derived/lock files must never be committed: ${tracked.join(", ")}`);
+    }
+    const porcelain = execFileSync("git", ["status", "--porcelain"], { cwd: tmp, encoding: "utf8" });
+    if (!/^A\s+notes\.md/m.test(porcelain)) fail(`user's staged WIP must stay staged and uncommitted, got: ${porcelain}`);
+    if (existsSync(join(arch, ".sync.lock"))) fail("sync lock must be released after the run");
+    if (archiveRelPath(ctx) !== "data/_session-archive") fail(`archiveRelPath unexpected: ${archiveRelPath(ctx)}`);
+
+    // (3) idempotent re-run → nothing to commit.
+    const r2 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (r2.committed !== false || r2.commitSkipped !== "nothing-to-commit") {
+      fail(`second run should find nothing to commit, got ${JSON.stringify(r2)}`);
+    }
+
+    // (4) held lock → whole run skips (and does not delete the foreign lock).
+    await writeFile(join(arch, ".sync.lock"), "someone-else\n", "utf8");
+    const r3 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (r3.ran !== false || r3.lockSkipped !== true) fail("a fresh foreign lock must make the run skip");
+    if (!existsSync(join(arch, ".sync.lock"))) fail("a skipped run must not delete the foreign lock");
+    await rm(join(arch, ".sync.lock"), { force: true });
+
+    // (5) interrupted git op (index.lock) → ingest/sweep proceed, commit skips.
+    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: tmp, encoding: "utf8" }).trim();
+    const idxLock = join(isAbsolute(gitDir) ? gitDir : join(tmp, gitDir), "index.lock");
+    await writeFile(idxLock, "", "utf8");
+    await writeFile(join(arch, "normalized", "2026", "06", "claude-code", "s2.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const r4 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (r4.committed !== false || r4.commitSkipped !== "git-busy") {
+      fail(`commit must skip while index.lock is held, got ${JSON.stringify({ committed: r4.committed, skip: r4.commitSkipped })}`);
+    }
+    await rm(idxLock, { force: true });
+
+    // (6) archiveCommit off → ingest/sweep still run, commit reports "off".
+    const offConfig = { ...config, autoRecord: { ...config.autoRecord, archiveCommit: false } };
+    const r5 = await runArchiveSync(ctx, offConfig, "manual", sandbox);
+    if (r5.committed !== false || r5.commitSkipped !== "off") fail("archiveCommit:false must skip the commit with reason 'off'");
+
+    // (7) crash-orphaned atomic-write temp files. The store stages temps in
+    // `.tmp/` (outside the committed subtrees), so anything matching the temp
+    // pattern inside raw/normalized is a stray by definition → removed on
+    // sight (no age gate), even FRESH ones — closing every crash-timing window
+    // for committing a temp. The `.tmp/` staging dir itself is housekeeping:
+    // aged entries removed, fresh (possibly in-flight) ones kept.
+    const strayFresh = join(arch, "normalized", "2026", "06", "claude-code", "s9.jsonl.tmp-4242");
+    await writeFile(strayFresh, "half-written, seconds old\n", "utf8");
+    const stagingDir = join(arch, ".tmp");
+    await mkdir(stagingDir, { recursive: true });
+    const stagingAged = join(stagingDir, "claude-code-s9.jsonl.tmp-4242");
+    const stagingFresh = join(stagingDir, "claude-code-s10.jsonl.tmp-4243");
+    await writeFile(stagingAged, "abandoned\n", "utf8");
+    await writeFile(stagingFresh, "in flight\n", "utf8");
+    const elevenMinAgo = (Date.now() - 11 * 60_000) / 1000;
+    await utimes(stagingAged, elevenMinAgo, elevenMinAgo);
+    const sweptDirect = sweepOrphanTempFiles(dd);
+    if (sweptDirect !== 2) fail(`sweep should remove the stray + the aged staging temp (2), got ${sweptDirect}`);
+    if (existsSync(strayFresh)) fail("a temp inside a committed subtree must be removed even when fresh");
+    if (existsSync(stagingAged)) fail("an aged staging temp must be removed");
+    if (!existsSync(stagingFresh)) fail("a fresh staging temp (possibly in-flight) must be kept");
+    // Full run: plant another fresh stray right before — it must never reach git.
+    await writeFile(strayFresh, "half-written again\n", "utf8");
+    const r6 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (existsSync(strayFresh)) fail("runArchiveSync must remove stray temps before committing");
+    const tracked2 = execFileSync("git", ["ls-files"], { cwd: tmp, encoding: "utf8" });
+    if (/\.tmp-\d+/.test(tracked2)) fail(`no temp file may ever be committed, got: ${tracked2}`);
+    if (r6.committed !== true) fail("the run after planting temps should still commit the real archive change (s2.jsonl from step 5)");
+    await rm(stagingFresh, { force: true });
+
+    log("archive sync OK (sweep 30d/0d, pathspec commit excludes user WIP + derived files, idempotent, foreign-lock skip, git-busy skip, commit-off, orphan-temp sweep)");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 }
 

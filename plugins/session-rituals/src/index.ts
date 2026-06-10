@@ -62,6 +62,8 @@ export { ensureWorklogEntry } from "./worklog-write.js";
 export type { EnsureWorklogResult } from "./worklog-write.js";
 export { catchUpSessions } from "./catch-up.js";
 export type { CatchUpResult, CatchUpOptions } from "./catch-up.js";
+export { runArchiveSync, sweepRawArchive, sweepOrphanTempFiles, archiveRelPath, gitOut } from "./archive-sync.js";
+export type { ArchiveSyncResult, ArchiveCommitSkip, ArchivePushSkip } from "./archive-sync.js";
 export {
   ensureVortexHooks,
   parseSettings,

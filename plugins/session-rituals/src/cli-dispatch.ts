@@ -18,7 +18,7 @@
 //
 // Result JSON / reports go to stdout; diagnostics and errors go to stderr.
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   readFileSync,
@@ -32,7 +32,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import {
   makeContext,
   loadVortexConfig,
@@ -47,6 +47,13 @@ import {
   type CommandRegistry,
 } from "@vortex-os/slash-commands";
 import { createRitualRegistry } from "./registry.js";
+import {
+  runArchiveSync,
+  archiveRelPath,
+  gitOut,
+  detectInterruptedGitOp,
+  type ArchiveSyncResult,
+} from "./archive-sync.js";
 import { pruneHandoffs } from "./handoff.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
 import { autoReindexMemory } from "./commands/reindex.js";
@@ -269,6 +276,14 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return 0;
     }
 
+    // `vortex catch-up` — explicit archive sync (ingest closed sessions, sweep
+    // raw, auto-commit, opt-in push). The agent's first step when the user asks
+    // to sync; also handy manually. No registry/embedder probe needed.
+    if (argv[0] === "catch-up") {
+      await runCatchUpCli(repoRoot, out);
+      return 0;
+    }
+
     // `vortex check-updates` — on-demand network check for a newer
     // @vortex-os/base (the agent's re-check after "not now", and the post-
     // install confirmation). Read-only, no registry/embedder needed; forces the
@@ -325,8 +340,9 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
         .join("\n");
       err(
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
-          `  session-start  —  emit the start-of-session boot report (git pull + data counts + catch-up)\n` +
-          `  session-end    —  no-op (kept for hook compatibility; worklog gap handling is at session-start)\n` +
+          `  session-start  —  emit the start-of-session boot report (git pull + data counts + archive sync)\n` +
+          `  session-end    —  best-effort archive sync at wind-down (ingest closed sessions + auto-commit; crash-safe — session-start repeats it)\n` +
+          `  catch-up       —  explicit archive sync now (ingest closed sessions, sweep raw copies, auto-commit, opt-in push); run before a manual sync\n` +
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
           `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
@@ -675,10 +691,17 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // Tier-1 carryover signals (cheap, git-only): work left over from a prior
   // session — surfaced in the report below. (Tier 2 is the `/resume` skill; see
   // decision-log 2026-06-04-session-recovery-two-tier.) Framework bookkeeping
-  // (the ownership manifest under `data/.vortex/`) is auto-maintained plumbing,
-  // not the user's WIP, so it is excluded from the carryover count.
+  // is auto-maintained plumbing, not the user's WIP, so it is excluded from the
+  // carryover count: the ownership manifest under `data/.vortex/`, and the
+  // conversation archive under `data/_session-archive/` (auto-committed by the
+  // archive sync below — and even when that commit is off or fails, archive
+  // files are bookkeeping, not work the user left behind).
   const bookkeepingPrefix = frameworkBookkeepingPrefix(ctx);
-  const carryover = collectCarryover(repoRoot, (p) => p.startsWith(bookkeepingPrefix));
+  const archivePrefix = archiveRelPath(ctx) + "/";
+  const carryover = collectCarryover(
+    repoRoot,
+    (p) => p.startsWith(bookkeepingPrefix) || p.startsWith(archivePrefix),
+  );
 
   // Auto-reindex the on-demand memory index when stale (mechanical, idempotent;
   // gated by autoRecord.reindex). Runs AFTER pull (a freshly-pulled memory gets
@@ -707,18 +730,21 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
-  // Catch-up: fold not-yet-archived transcripts into the local search archive.
-  // Best-effort and lazily loaded — a lean base install (no memory-extended)
-  // simply skips it.
-  let catchUp: { ingestedLocal: number; indexedPulled: number; errors: number } | null = null;
+  // Archive sync: fold not-yet-archived transcripts into the local search
+  // archive, sweep expired raw copies, and auto-commit the archive pathspec so
+  // archived conversations never surface as uncommitted noise. Best-effort and
+  // lock-guarded (a concurrent session's sync makes this one skip; the next
+  // start repeats it). A lean base install (no memory-extended) still runs the
+  // sweep/commit steps — only the ingest is skipped.
+  let archiveSync: ArchiveSyncResult | null = null;
   if (config.autoRecord.archive) {
     try {
-      const { catchUpSessions } = await import("./catch-up.js");
-      catchUp = await catchUpSessions(ctx);
+      archiveSync = await runArchiveSync(ctx, config, "start");
     } catch {
-      // archive backend unavailable (add-on absent or sqlite not built) — skip
+      // never block session start on the archive
     }
   }
+  const catchUp = archiveSync?.catchUp ?? null;
 
   // Hand-off tidy: sweep hand-offs older than the retention window into
   // `_handoff/_archive/` (deterministic, age-based — git keeps the history, so
@@ -844,6 +870,15 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       baseVersion,
       missingWorklogDays,
       catchUp: catchUp ?? undefined,
+      archiveSync: archiveSync
+        ? {
+            committed: archiveSync.committed,
+            pushed: archiveSync.pushed,
+            pushSkipped: archiveSync.pushSkipped,
+            rawPruned: archiveSync.rawPruned,
+            retentionDays: archiveSync.retentionDays,
+          }
+        : undefined,
       vectorized: vectorized ?? undefined,
       vectorizeSetup: vectorizeSetupStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,
@@ -857,64 +892,85 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
 }
 
 /**
- * `vortex session-end` — intentionally a no-op. The worklog "net" used to drop
- * an empty placeholder worklog here, but an empty stub backfires: it is still a
- * worklog file *by date*, so SessionStart's git-based backfill detection
- * (`detectWorklogGaps`, which keys off worklog dates) treats the day as logged
- * and never surfaces it — the stub masks the very gap it was meant to flag, and
- * leaves empty files to clean up. The net now lives solely at SessionStart (see
- * `runSessionStart` / `detectWorklogGaps`); the in-session agent remains the
- * primary path for the rich worklog. Kept as a resolvable command (rather than
- * removed) so existing instances' `SessionEnd` wiring still succeeds.
+ * `vortex session-end` — best-effort archive sync at wind-down (gated by
+ * `autoRecord.archive` + `autoRecord.archiveAtEnd`): ingest the day's CLOSED
+ * sessions, sweep expired raw copies, auto-commit the archive pathspec, and —
+ * only with `sync.autoPush` opted in — push. The session that is ending right
+ * now is USUALLY still skipped (its transcript was just written, so the 30s
+ * live-session guard catches it) and lands at the next session start. That is
+ * a heuristic, not a guarantee — after a long idle pause before exiting, the
+ * ending session can be ingested here; that is safe, because any transcript
+ * bytes the host appends afterwards advance the source mtime and the next
+ * catch-up re-ingests (the archive self-heals to the complete copy). This
+ * hook is a NET, not a guarantee: a killed terminal / crash means it never
+ * runs, and session-start repeats every step — so a failure or skip here is
+ * always silent and harmless.
+ *
+ * Deliberately lean (a SessionEnd hook should finish in seconds): no report, no
+ * reindex, no vectorize, no update checks.
+ *
+ * History: this used to drop an empty placeholder worklog, which backfired (a
+ * stub by date masks the very gap SessionStart's `detectWorklogGaps` should
+ * flag), then became a pure no-op; the worklog net lives at SessionStart.
  */
-async function runSessionEnd(_repoRoot: string, _out: (s: string) => void): Promise<void> {
-  // no-op — worklog gap handling moved entirely to SessionStart (no empty stubs).
-}
-
-/**
- * Run a git command, returning its stdout. git's own stderr is suppressed
- * (`stdio[2] = "ignore"`) so the common non-git instance — `npm i` in a plain
- * folder — does not leak `fatal: not a git repository` to the session report;
- * the surrounding `try/catch` already treats a non-zero exit as "no git".
- */
-function gitOut(cwd: string, gitArgs: readonly string[]): string {
-  return execFileSync("git", [...gitArgs], {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-}
-
-/**
- * Detect an interrupted git operation — a near-certain crashed-session signal:
- * a merge / rebase / cherry-pick / revert / bisect left mid-flight, or a stray
- * index lock. Uses `git rev-parse --git-path` so the marker resolves correctly
- * even when `.git` is a FILE (a linked worktree or submodule), not a directory.
- * Returns the FIRST matching marker name, or null when the tree is clean / not a
- * git repo. Exported for tests. (Tier-1 carryover; decision-log 2026-06-04.)
- */
-export function detectInterruptedGitOp(repoRoot: string): string | null {
-  const markers = [
-    "MERGE_HEAD",
-    "rebase-merge",
-    "rebase-apply",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "BISECT_LOG",
-    "index.lock",
-  ];
+async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promise<void> {
   try {
-    const args = ["rev-parse", ...markers.flatMap((m) => ["--git-path", m])];
-    const resolved = gitOut(repoRoot, args).split(/\r?\n/).map((s) => s.trim());
-    for (let i = 0; i < markers.length; i++) {
-      const p = resolved[i];
-      if (p && existsSync(isAbsolute(p) ? p : join(repoRoot, p))) return markers[i]!;
+    const ctx = makeContext(repoRoot);
+    const config = loadVortexConfig(ctx);
+    if (!config.autoRecord.archive || !config.autoRecord.archiveAtEnd) return;
+    const r = await runArchiveSync(ctx, config, "end");
+    if (r.lockSkipped) {
+      out("archive sync skipped (another session is syncing)\n");
+      return;
     }
+    const parts: string[] = [];
+    if (r.catchUp) parts.push(`${r.catchUp.ingestedLocal} archived`);
+    if (r.rawPruned > 0) parts.push(`${r.rawPruned} raw pruned`);
+    if (r.committed) parts.push("committed");
+    if (r.pushed) parts.push("pushed");
+    out(`session-end archive sync: ${parts.length ? parts.join(", ") : "nothing to do"}\n`);
   } catch {
-    // not a git repo / git error — no signal
+    // never block shutdown on the archive
   }
-  return null;
 }
+
+/**
+ * `vortex catch-up` — the explicit, on-demand archive sync (same steps as the
+ * hooks: ingest closed sessions → sweep raw → auto-commit → opt-in push). The
+ * agent runs this FIRST when the user asks to sync, so the day's closed
+ * sessions are archived and committed before the user's own commit/push flow;
+ * only the still-open session(s) wait for the next hook. Prints a JSON summary.
+ */
+async function runCatchUpCli(repoRoot: string, out: (s: string) => void): Promise<void> {
+  const ctx = makeContext(repoRoot);
+  const config = loadVortexConfig(ctx);
+  const r = await runArchiveSync(ctx, config, "manual");
+  out(
+    JSON.stringify(
+      {
+        ran: r.ran,
+        lockSkipped: r.lockSkipped,
+        ingested: r.catchUp?.ingestedLocal ?? 0,
+        indexedPulled: r.catchUp?.indexedPulled ?? 0,
+        ingestErrors: r.catchUp?.errors ?? 0,
+        rawPruned: r.rawPruned,
+        rawRetentionDays: r.retentionDays,
+        committed: r.committed,
+        ...(r.commitSkipped ? { commitSkipped: r.commitSkipped } : {}),
+        pushed: r.pushed,
+        ...(r.pushSkipped ? { pushSkipped: r.pushSkipped } : {}),
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+}
+
+// `gitOut` / `detectInterruptedGitOp` moved to ./archive-sync.js (the archive
+// sync needs them and cli-dispatch imports archive-sync, so they live at the
+// bottom of that dependency edge). Re-exported here so the package surface
+// (`index.ts` → cli-dispatch) and existing tests keep working unchanged.
+export { detectInterruptedGitOp } from "./archive-sync.js";
 
 /**
  * Assemble the Tier-1 carryover signal for the session-start report. The

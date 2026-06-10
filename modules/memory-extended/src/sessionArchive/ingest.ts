@@ -26,6 +26,15 @@ export interface IngestParams {
   readonly options?: AdapterOptions;
   /** Skip sessions whose source mtime is within this many ms of `now`. Default 30 seconds. */
   readonly liveSessionSkipMs?: number;
+  /**
+   * Skip sessions with fewer than this many `user_message` events (default 1):
+   * a session that was opened and closed without the user ever typing has no
+   * recall value and would only pollute the archive and search results. Set 0
+   * to archive everything. Note a skipped-as-empty session is re-listed and
+   * re-read on every run (it never gets a store row) — acceptable because such
+   * transcripts are tiny and the host prunes them on its own schedule.
+   */
+  readonly minUserMessages?: number;
   /** Optional progress callback for UI / logging. */
   readonly onProgress?: (event: ProgressEvent) => void;
   /** Optional env overrides — for testing or running against a fake home. */
@@ -36,7 +45,12 @@ export type ProgressEvent =
   | { kind: "detect"; host: HostId; present: boolean }
   | { kind: "list"; host: HostId; count: number }
   | { kind: "read"; host: HostId; sessionId: string }
-  | { kind: "skip"; host: HostId; sessionId: string; reason: "live" | "already-ingested" | "oversize" }
+  | {
+      kind: "skip";
+      host: HostId;
+      sessionId: string;
+      reason: "live" | "already-ingested" | "oversize" | "no-user-input";
+    }
   | { kind: "host-skip"; host: HostId; reason: string }
   | { kind: "error"; host: HostId; sessionId?: string; error: Error };
 
@@ -64,6 +78,7 @@ export async function ingest(params: IngestParams): Promise<IngestResult> {
     now: params.env?.now ?? (() => new Date()),
   };
   const liveSkipMs = params.liveSessionSkipMs ?? DEFAULT_LIVE_SKIP_MS;
+  const minUserMessages = params.minUserMessages ?? 1;
   const nowMs = env.now().getTime();
   const emit = params.onProgress ?? (() => {});
 
@@ -156,6 +171,22 @@ export async function ingest(params: IngestParams): Promise<IngestResult> {
         emit({ kind: "read", host: adapter.host, sessionId: descriptor.sessionId });
         try {
           const session = await adapter.read(descriptor, env);
+          // Empty-session gate: nothing the user ever said → nothing to recall.
+          // Checked after read (the descriptor can't know) and before any write,
+          // so an opened-and-abandoned session leaves no archive footprint.
+          if (
+            minUserMessages > 0 &&
+            session.events.filter((e) => e.kind === "user_message").length < minUserMessages
+          ) {
+            sessionsSkipped++;
+            emit({
+              kind: "skip",
+              host: adapter.host,
+              sessionId: descriptor.sessionId,
+              reason: "no-user-input",
+            });
+            continue;
+          }
           const normalized = applyRedact(session, params.options);
           store.writeSession(normalized, descriptor.path, descriptor.mtimeMs);
           sessionsIngested++;
