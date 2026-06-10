@@ -2765,7 +2765,22 @@ try {
     if (r6.committed !== true) fail("the run after planting temps should still commit the real archive change (s2.jsonl from step 5)");
     await rm(stagingFresh, { force: true });
 
-    log("archive sync OK (sweep 30d/0d, pathspec commit excludes user WIP + derived files, idempotent, foreign-lock skip, git-busy skip, commit-off, orphan-temp sweep)");
+    // (8) raw/ gitignored (local-only raw policy, the 0.13.0 migration docs
+    // recommend it): naming an ignored path in `git add` is a fatal git error,
+    // so the commit step must drop the raw pathspec and still commit
+    // normalized/. Regression for the 0.13.0 dogfooding failure.
+    await writeFile(join(tmp, ".gitignore"), "data/_session-archive/raw/\n", "utf8");
+    execFileSync("git", ["rm", "-r", "-q", "--cached", "data/_session-archive/raw"], { cwd: tmp });
+    execFileSync("git", ["commit", "-q", "-m", "untrack raw"], { cwd: tmp });
+    await writeFile(join(arch, "raw", "claude-code", "ignored-new.jsonl"), "{}\n", "utf8");
+    await writeFile(join(arch, "normalized", "2026", "06", "claude-code", "s3.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const r7 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (r7.committed !== true) fail(`gitignored raw/ must not break the normalized commit, got skip=${r7.commitSkipped}`);
+    const tracked3 = execFileSync("git", ["ls-files"], { cwd: tmp, encoding: "utf8" });
+    if (!tracked3.includes("s3.jsonl")) fail("normalized s3.jsonl should be committed despite ignored raw/");
+    if (tracked3.includes("ignored-new.jsonl")) fail("an ignored raw file must never be committed");
+
+    log("archive sync OK (sweep 30d/0d, pathspec commit excludes user WIP + derived files, idempotent, foreign-lock skip, git-busy skip, commit-off, orphan-temp sweep, gitignored-raw commit)");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

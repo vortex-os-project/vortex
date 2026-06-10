@@ -397,11 +397,21 @@ export async function runArchiveSync(
       commitSkipped = "detached-head";
     } else {
       const rel = archiveRelPath(ctx);
-      // Only pass subtrees that exist: `git add` fails on a pathspec matching
-      // nothing, and a fresh instance may not have raw/ or normalized/ yet.
-      const paths = [`${rel}/raw`, `${rel}/normalized`].filter((p) =>
-        existsSync(join(ctx.repoRoot, ...p.split("/"))),
-      );
+      // Only pass subtrees that actually have a visible change. Two `git add`
+      // failure modes hide here: a pathspec matching NOTHING (fresh instance,
+      // raw/ or normalized/ not created yet) is a fatal error, and a pathspec
+      // naming only IGNORED files errors too — a user who gitignores raw/
+      // (local-only copies) must not break the commit of normalized/. An
+      // ignored or unchanged subtree shows nothing in `git status --porcelain`,
+      // so filtering on that covers both.
+      const paths = [`${rel}/raw`, `${rel}/normalized`].filter((p) => {
+        if (!existsSync(join(ctx.repoRoot, ...p.split("/")))) return false;
+        try {
+          return gitOut(ctx.repoRoot, ["status", "--porcelain", "--", p]).trim().length > 0;
+        } catch {
+          return false;
+        }
+      });
       const ingested = catchUp?.ingestedLocal ?? 0;
       const result = commitFrameworkPaths(
         ctx.repoRoot,
