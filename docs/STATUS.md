@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-11 — base 0.13.1 (+0.13.0) + memory-extended 0.6.0 PUBLISHED 2026-06-11. This batch: the conversation archive syncs itself — auto-commit of `raw/`+`normalized/` at session start AND end (SessionEnd is no longer a no-op), a new `vortex catch-up` CLI for explicit syncs, raw-copy retention (default 30 days; normalized is the forever source of truth), opt-in `sync.autoPush`, empty sessions (zero user messages) excluded from the archive, atomic archive writes via a `.tmp/` staging dir, and the session-start carryover count no longer flags archive bookkeeping as uncommitted work — see CHANGELOG `[0.13.0]` / `[mx 0.6.0]`. Per-version detail lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
+> **Last updated: 2026-06-11 — base 0.14.0 PUBLISHED 2026-06-11. This batch: the Claude Code status bar ships wired-by-default (`init`/`update` write `statusLine` merge-safe and ONE-SHOT — state in `data/.vortex/statusline.json`, so a deleted entry stays deleted and a user's own bar is always kept), the Windows ⧉ session count no longer counts Claude Desktop's 6–12 Electron processes (identity-filtered CIM query served stale-while-revalidate from a 30s temp cache — the render hot path never waits), and `/log` now creates today's worklog when missing instead of throwing (matches its docs; reports `createdEntry`). Codex-cross-checked R1→R3 (SHIP) — see CHANGELOG `[0.14.0]`. Per-version detail lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
 
 ## What VortEX is
 
