@@ -523,27 +523,31 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
 // ---------------------------------------------------------------------------
 
 /**
- * The statusLine command written by `install`.
- *
- * The host runs the statusLine command in the session's CURRENT working
- * directory — which MOVES as the session `cd`s around (measured: the hook cwd
- * followed the shell into a sibling repo). Anything cwd-relative (bare `npx`
- * lookup, `./node_modules/...`) therefore silently resolves nothing the moment
- * the session leaves the project, and the bar just vanishes. So:
- *  - with a local install (`directRoot`): invoke the bin by ABSOLUTE path —
- *    immune to cwd, and ~0.5s faster per refresh than npx (the other observed
- *    disappearing-bar mode: npx latency under load) — with the npx lookup
- *    chained as a fallback for when the repo has moved;
- *  - global-only installs: the npx form alone (cwd-sensitive, but there is no
- *    local path to pin).
+ * The statusLine command written by `install`. MACHINE-NEUTRAL on purpose:
+ * `.claude/settings.json` is git-synced across an instance's machines, so any
+ * machine-specific absolute path breaks the bar on every OTHER machine.
+ * Measured 2026-06-11 (0.14.2): a second machine pulled the first machine's
+ * absolute-path command and its bar vanished mid-session — the `node` leg can
+ * never succeed there, so every render pays the slow npx leg (or times out).
+ * History: 0.14.0 chose the absolute path deliberately, because the host runs
+ * the statusLine command in the session's CURRENT working directory, which
+ * follows the shell around (also measured) — but that fix optimized the
+ * single-machine case at the cost of silently breaking the multi-machine one.
+ * So now:
+ *  - with a local install (`directRoot` truthy — the value is only a signal;
+ *    no path is embedded): invoke the bin by cwd-RELATIVE path — fast
+ *    (~180ms) and identical on every machine — with the npx lookup chained
+ *    behind it. Residual (accepted): while the session shell sits OUTSIDE the
+ *    project, both legs can miss and the bar blanks until the shell returns;
+ *    that beats a bar that is permanently degraded on every other machine.
+ *  - global-only installs: the npx form alone (there is no local bin).
  * Always self-silencing (`|| exit 0`).
  */
 export function statuslineCommand(lite: boolean, directRoot?: string): string {
   const sub = `statusline${lite ? " lite" : ""}`;
   const npxForm = `npx --no-install vortex ${sub}`;
   if (directRoot) {
-    const bin = `${directRoot.replace(/\\/g, "/").replace(/\/+$/, "")}/node_modules/@vortex-os/base/bin/vortex.mjs`;
-    return `node "${bin}" ${sub} || ${npxForm} || exit 0`;
+    return `node "node_modules/@vortex-os/base/bin/vortex.mjs" ${sub} || ${npxForm} || exit 0`;
   }
   return `${npxForm} || exit 0`;
 }
@@ -552,13 +556,17 @@ export function statuslineCommand(lite: boolean, directRoot?: string): string {
 export const LOCAL_BIN_RELPATH = ["node_modules", "@vortex-os", "base", "bin", "vortex.mjs"] as const;
 
 /**
- * Is this `statusLine.command` one of OURS (any machine's absolute direct form,
- * with or without the npx fallback, full or lite — or the plain npx form)?
- * Used so `install` updates our own bar in place but never clobbers a foreign one.
+ * Is this `statusLine.command` one of OURS — the current relative direct form,
+ * any machine's LEGACY absolute direct form (≤0.14.1 — recognizing those is
+ * what lets `install` migrate them to the machine-neutral form in place), or
+ * the plain npx form; each full or lite? Used so `install` updates our own
+ * bar but never clobbers a foreign one.
  */
 export function isOurStatuslineCommand(cmd: string | undefined): boolean {
   if (typeof cmd !== "string") return false;
-  return /^(?:node ".*\/node_modules\/@vortex-os\/base\/bin\/vortex\.mjs" statusline(?: lite)? \|\| )?npx --no-install vortex statusline(?: lite)? \|\| exit 0$/.test(
+  // `[^"]*` (not `.*`): the optional path prefix must stay inside the quoted
+  // argument — `.*` could cross quotes and claim a wrapper command as ours.
+  return /^(?:node "(?:[^"]*\/)?node_modules\/@vortex-os\/base\/bin\/vortex\.mjs" statusline(?: lite)? \|\| )?npx --no-install vortex statusline(?: lite)? \|\| exit 0$/.test(
     cmd,
   );
 }
@@ -620,9 +628,9 @@ export async function runStatuslineCli(
   if (argv[0] === "install") {
     const lite = argv.includes("--lite");
     const force = argv.includes("--force");
-    // Prefer the absolute direct-node form when the package is installed
-    // locally — immune to the host's cwd-following statusline execution and
-    // ~0.5s faster per refresh than npx. Global-only installs keep npx.
+    // Prefer the cwd-relative direct-node form when the package is installed
+    // locally — machine-neutral (settings.json is git-synced) and ~0.5s faster
+    // per refresh than npx. Global-only installs keep npx.
     const directRoot = existsSync(join(repoRoot, ...LOCAL_BIN_RELPATH)) ? repoRoot : undefined;
     const settingsPath = join(repoRoot, ".claude", "settings.json");
     const existingText = existsSync(settingsPath) ? readFileSync(settingsPath, "utf8") : null;
