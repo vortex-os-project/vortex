@@ -23,13 +23,14 @@ import type { EmbedFn, VectorBackend } from "./types.js";
  */
 export const SESSION_CHUNK_SCHEMA = `
 CREATE TABLE IF NOT EXISTS session_chunks (
-  id          TEXT PRIMARY KEY,
-  host        TEXT NOT NULL,
-  session_id  TEXT NOT NULL,
-  chunk_idx   INTEGER NOT NULL,
-  started_at  TEXT,
-  ended_at    TEXT,
-  excerpt     TEXT NOT NULL DEFAULT ''
+  id                 TEXT PRIMARY KEY,
+  host               TEXT NOT NULL,
+  session_id         TEXT NOT NULL,
+  chunk_idx          INTEGER NOT NULL,
+  started_at         TEXT,
+  ended_at           TEXT,
+  excerpt            TEXT NOT NULL DEFAULT '',
+  source_ingested_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_session_chunks_session ON session_chunks(host, session_id);
 `;
@@ -42,6 +43,15 @@ export interface SessionChunkRow {
   readonly startedAt: string | null;
   readonly endedAt: string | null;
   readonly excerpt: string;
+  /**
+   * The archive row's `ingested_at` AT EMBED TIME — the staleness marker that
+   * lets an `onlyMissing` rebuild notice a session whose content was
+   * re-ingested after its vectors were built (mid-life streaming updates the
+   * same session repeatedly). Null on rows embedded before this column
+   * existed; those keep the legacy skip behavior until a full rebuild stamps
+   * them.
+   */
+  readonly sourceIngestedAt: string | null;
 }
 
 /** Metadata store for session chunks — lives alongside the vectors in memory.sqlite. */
@@ -63,14 +73,22 @@ export class SessionChunkStore {
       this.ownsHandle = false;
     }
     this.db.exec(SESSION_CHUNK_SCHEMA);
+    // Additive migration for DBs created before `source_ingested_at` existed
+    // (derived store — an added column starts null, which the staleness check
+    // treats as "legacy, keep the old skip behavior").
+    try {
+      this.db.exec("ALTER TABLE session_chunks ADD COLUMN source_ingested_at TEXT");
+    } catch {
+      // column already exists — fresh schema or already migrated
+    }
   }
 
   upsert(row: SessionChunkRow): void {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO session_chunks
-         (id, host, session_id, chunk_idx, started_at, ended_at, excerpt)
-         VALUES (@id, @host, @sessionId, @chunkIdx, @startedAt, @endedAt, @excerpt)`,
+         (id, host, session_id, chunk_idx, started_at, ended_at, excerpt, source_ingested_at)
+         VALUES (@id, @host, @sessionId, @chunkIdx, @startedAt, @endedAt, @excerpt, @sourceIngestedAt)`,
       )
       .run(row);
   }
@@ -78,11 +96,25 @@ export class SessionChunkStore {
   getById(id: string): SessionChunkRow | null {
     const r = this.db
       .prepare(
-        `SELECT id, host, session_id, chunk_idx, started_at, ended_at, excerpt
+        `SELECT id, host, session_id, chunk_idx, started_at, ended_at, excerpt, source_ingested_at
          FROM session_chunks WHERE id = ?`,
       )
       .get(id) as RawChunkRow | undefined;
     return r ? hydrate(r) : null;
+  }
+
+  /**
+   * The `source_ingested_at` this session's chunks were embedded against
+   * (MAX across chunks — they are written in one pass, so any of them works).
+   * Null when the session has no chunks or only pre-migration ones.
+   */
+  sessionSourceIngestedAt(host: string, sessionId: string): string | null {
+    const r = this.db
+      .prepare(
+        `SELECT MAX(source_ingested_at) AS v FROM session_chunks WHERE host = ? AND session_id = ?`,
+      )
+      .get(host, sessionId) as { v: string | null } | undefined;
+    return r?.v ?? null;
   }
 
   /** Distinct (host, sessionId) keys currently indexed. */
@@ -120,6 +152,7 @@ interface RawChunkRow {
   started_at: string | null;
   ended_at: string | null;
   excerpt: string;
+  source_ingested_at: string | null;
 }
 
 function hydrate(r: RawChunkRow): SessionChunkRow {
@@ -131,6 +164,7 @@ function hydrate(r: RawChunkRow): SessionChunkRow {
     startedAt: r.started_at,
     endedAt: r.ended_at,
     excerpt: r.excerpt,
+    sourceIngestedAt: r.source_ingested_at,
   };
 }
 
@@ -275,8 +309,16 @@ export async function rebuildSessionVectors(
   let chunkCount = 0;
 
   for (const m of metas) {
-    // Lazy backlog: leave already-vectorized sessions untouched.
-    if (options?.onlyMissing && chunks.chunkIds(m.host, m.sessionId).length > 0) continue;
+    // Lazy backlog: leave already-vectorized sessions untouched — UNLESS the
+    // archive row was re-ingested after the chunks were embedded (mid-life
+    // streaming re-ingests the same session as it grows; before this check,
+    // semantic recall stayed stuck on the first embedded snapshot forever).
+    // Legacy chunks with no marker (null) keep the old skip behavior and get
+    // stamped by the next full rebuild.
+    if (options?.onlyMissing && chunks.chunkIds(m.host, m.sessionId).length > 0) {
+      const embeddedFor = chunks.sessionSourceIngestedAt(m.host, m.sessionId);
+      if (embeddedFor === null || embeddedFor >= m.ingestedAt) continue;
+    }
     const units = buildTurnUnits(sessions.readSessionEvents(m.host, m.sessionId));
     if (units.length === 0) continue;
     const segs = (options?.granularity ?? "turn") === "turn"
@@ -301,6 +343,7 @@ export async function rebuildSessionVectors(
         startedAt: seg.startedAt ?? m.startedAt,
         endedAt: seg.endedAt ?? m.endedAt,
         excerpt: excerpt(seg.text),
+        sourceIngestedAt: m.ingestedAt,
       });
       chunkCount++;
     });

@@ -17,6 +17,71 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.15.0] — 2026-06-12
+
+Minor. **Opt-in mid-session archive streaming** — the structural answer to
+"the day's conversations should reach the remote the same day". 0.14.3/0.14.4
+made the SessionEnd hook commit reliably inside the host's exit grace, but a
+WAN push physically does not fit those ~3 seconds. The fix is to stop betting
+on the exit moment at all: while a session is ALIVE there is no kill window.
+
+- **`autoRecord.archiveTickMinutes` (default 0 = off)**: when set, `vortex
+  init`/`vortex update` wire a Stop hook (`vortex session-tick`, `async: true`
+  — the user never waits on it) that runs after each assistant turn. At most
+  once per the configured interval it archives the live session so far,
+  commits the archive subtrees, and — with `sync.autoPush` — pushes. A line
+  written after the last tick still lands via the end hook or the next start
+  (the standing self-heal re-ingests the complete copy). Setting the value
+  back to 0 and re-running `vortex update` removes the hook again; foreign
+  Stop hooks are never touched.
+- **The tick is the strictest pusher in the system** (it is the most
+  autonomous): it auto-pushes ONLY when every unpushed commit is
+  archive-only, judged per commit by the PATHS it touches (never by message;
+  merge/empty/root commits classify conservatively as human). One human
+  commit in the range → the tick commits the archive but HOLDS the push,
+  reporting `non-archive-commits-pending` — human work travels on a human
+  act or the documented session-boundary autoPush, never on a background
+  timer. The push is SHA-pinned (`<checked-sha>:<branch>`), so a commit that
+  lands between the check and the push can never ride along; and the tick
+  NEVER touches the working tree (no pull of any kind mid-session — on
+  rejection it fetches, retries only if the new remote tip is contained in
+  what it checked, else reports `diverged`).
+- **SessionEnd now waits briefly (≤1.5s) for a held archive lock** instead of
+  skipping — with ticks, the likeliest holder at exit is a mid-flight tick of
+  the dying session; the wait re-runs the dead-holder reclaim each attempt.
+  All other phases keep skip-don't-wait.
+- **Worklog-gap detection counts human commits only**: days whose commits are
+  all archive-only auto-syncs (ticks can produce many) no longer flag
+  phantom "missing worklog" days. Same path-based classifier as the tick.
+- Requires `@vortex-os/memory-extended` 0.7.0 for full effect (see below):
+  without it, a machine that PULLS mid-life snapshots keeps its search index
+  and semantic vectors on the first snapshot it saw.
+
+## [@vortex-os/memory-extended 0.7.0] — 2026-06-12
+
+Minor. Two staleness fixes that mid-session streaming exposed (both apply to
+ordinary cross-machine sync too), plus a latent filter bug:
+
+- **Pulled sessions now re-index on update**: `reindexFromNormalized` used to
+  skip any `(host, sessionId)` it had ever seen, so a session that kept
+  growing on its home machine stayed frozen at the first pulled snapshot in
+  the other machine's local index forever. Pulled rows (no raw copy) now
+  re-index when the normalized file's mtime is strictly newer than what was
+  indexed; locally-ingested rows are untouched (their stored clock is the
+  source transcript's — the local ingest path already handles their updates,
+  and raw-less local rows now store the normalized file's own clock so they
+  can never spuriously refresh).
+- **Semantic vectors follow re-ingests**: session chunks now record the
+  archive row's `ingested_at` at embed time (additive `source_ingested_at`
+  column, auto-migrated), and an `onlyMissing` rebuild re-embeds a session
+  whose archive row is newer than its chunks. Pre-migration chunks (no
+  marker) keep the old skip behavior until a full rebuild stamps them.
+- **`listSessions({ sinceMs })` actually filters now**: the epoch-ms bound
+  was compared against an ISO-text column, which SQLite type-orders as
+  "every text is greater" — the filter silently matched everything. The
+  bound is now converted to ISO before binding, and `ingestedAt` is typed as
+  the ISO string it has always been at runtime (was declared `number`).
+
 ## [@vortex-os/base 0.14.4] — 2026-06-12
 
 Patch. Follow-up to 0.14.3, from same-day field tests on two machines: one

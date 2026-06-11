@@ -136,6 +136,7 @@ export type ArchivePushSkip =
   | "no-remote"
   | "no-upstream"
   | "diverged" // behind upstream and not fast-forwardable — user must reconcile
+  | "non-archive-commits-pending" // tick only: a human commit sits unpushed — the tick yields
   | "git-error";
 
 export interface ArchiveSyncResult {
@@ -177,6 +178,17 @@ const NOTHING: ArchiveSyncResult = {
  * TTL covers locks with no readable PID and same-machine PID reuse.
  */
 const ARCHIVE_SYNC_LOCK_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * How long the END phase (only) waits for a held lock before giving up.
+ * Everywhere else the lock is skip-don't-wait — the next sync repeats the
+ * work. At SessionEnd that net is weakest (the final tail would wait until
+ * the next session), and with mid-session ticks the likeliest holder is an
+ * async tick of THIS dying session: killed with the host moments later, its
+ * lock is then dead-PID-reclaimed by one of the retry attempts. Bounded so
+ * the exit grace is spent committing, not queueing.
+ */
+const END_LOCK_WAIT_MS = 1_500;
 
 /**
  * True only when the lock file names a PID that provably no longer runs. The
@@ -394,6 +406,105 @@ function pushCurrentBranch(repoRoot: string): { pushed: boolean; skip?: ArchiveP
 }
 
 /**
+ * Classify one commit: does it touch ONLY the archive subtrees
+ * (`<archiveRel>/raw/`, `<archiveRel>/normalized/`)? This is the ground-truth
+ * separator between the framework's own auto-sync commits and human-intended
+ * work — judged by PATHS, never by commit-message convention (messages are
+ * spoofable and drift). Conservative on anything unusual: a merge commit
+ * (multiple parents) or an empty commit classifies as NOT archive-only.
+ * Exported for tests and for git-reading features (e.g. worklog-gap
+ * detection) that must not mistake auto-sync commits for human activity.
+ */
+export function isArchiveOnlyCommit(repoRoot: string, sha: string, archiveRel: string): boolean {
+  try {
+    const parents = gitOut(repoRoot, ["rev-list", "--parents", "-n", "1", sha])
+      .trim()
+      .split(/\s+/);
+    if (parents.length !== 2) return false; // root commit (1) or merge (3+) — conservative
+    const paths = gitOut(repoRoot, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha])
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (paths.length === 0) return false; // empty commit — conservative
+    const rawPrefix = `${archiveRel}/raw/`;
+    const normPrefix = `${archiveRel}/normalized/`;
+    return paths.every((p) => p.startsWith(rawPrefix) || p.startsWith(normPrefix));
+  } catch {
+    return false; // unreadable commit — conservative
+  }
+}
+
+/**
+ * The TICK's push step — the strict, autonomous variant of the boundary push.
+ * A mid-session tick is the most autonomous actor in the system, so it gets
+ * the narrowest mandate (decision-log 2026-06-12, hard constraints):
+ *
+ *   - it pushes ONLY when every unpushed commit is archive-only (per-commit
+ *     path classification; one human commit in the range → hold and report
+ *     `non-archive-commits-pending` — human work travels on a human act or
+ *     the session-boundary autoPush contract, never on a background timer);
+ *   - it pushes the CHECKED SHA explicitly (`<sha>:refs/heads/<branch>`), so
+ *     a human commit landing between the check and the push can never ride
+ *     along (the boundary push's bare `git push` would take HEAD);
+ *   - it NEVER touches the working tree: no pull of any kind mid-session (a
+ *     background ff-pull could move files under the user's feet). On
+ *     rejection it fetches once, retries only if the new remote tip is an
+ *     ancestor of the checked SHA, else reports `diverged` and yields to the
+ *     next session boundary.
+ */
+function pushArchiveOnly(
+  repoRoot: string,
+  archiveRel: string,
+): { pushed: boolean; skip?: ArchivePushSkip } {
+  try {
+    if (!gitOut(repoRoot, ["remote"]).trim()) return { pushed: false, skip: "no-remote" };
+  } catch {
+    return { pushed: false, skip: "git-error" };
+  }
+  let upstream: string;
+  try {
+    upstream = gitOut(repoRoot, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).trim();
+  } catch {
+    return { pushed: false, skip: "no-upstream" };
+  }
+  const slash = upstream.indexOf("/");
+  if (slash <= 0) return { pushed: false, skip: "git-error" };
+  const remote = upstream.slice(0, slash);
+  const branch = upstream.slice(slash + 1);
+  try {
+    const checkedHead = gitOut(repoRoot, ["rev-parse", "HEAD"]).trim();
+    const unpushed = gitOut(repoRoot, ["rev-list", `${upstream}..${checkedHead}`])
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (unpushed.length === 0) return { pushed: false, skip: "no-commit" };
+    for (const sha of unpushed) {
+      if (!isArchiveOnlyCommit(repoRoot, sha, archiveRel)) {
+        return { pushed: false, skip: "non-archive-commits-pending" };
+      }
+    }
+    const refspec = `${checkedHead}:refs/heads/${branch}`;
+    try {
+      gitNet(repoRoot, ["push", remote, refspec]);
+      return { pushed: true };
+    } catch {
+      gitNet(repoRoot, ["fetch", remote]);
+      try {
+        // Retry only when the moved remote tip is contained in what we
+        // checked — a pure fast-forward for the remote, nothing unclassified.
+        gitOut(repoRoot, ["merge-base", "--is-ancestor", upstream, checkedHead]);
+      } catch {
+        return { pushed: false, skip: "diverged" };
+      }
+      gitNet(repoRoot, ["push", remote, refspec]);
+      return { pushed: true };
+    }
+  } catch {
+    return { pushed: false, skip: "git-error" };
+  }
+}
+
+/**
  * Run the archive sync (ingest → sweep → commit → optional push) under the
  * repo-level lock. `phase` picks the config gates the CALLER applies
  * (start/end honor `autoRecord.archive` / `archiveAtEnd`; "manual" = the
@@ -409,22 +520,22 @@ function pushCurrentBranch(repoRoot: string): { pushed: boolean; skip?: ArchiveP
 export async function runArchiveSync(
   ctx: ModuleContext,
   config: VortexConfig,
-  phase: "start" | "end" | "manual",
+  phase: "start" | "end" | "manual" | "tick",
   opts?: {
     /** Catch-up overrides — tests inject a sandbox home/fake adapters here. */
     readonly catchUp?: CatchUpOptions;
   },
 ): Promise<ArchiveSyncResult> {
-  // ---- lock (skip-don't-wait; a skipped run is repeated at the next start) ----
+  // ---- lock (skip-don't-wait; a skipped run is repeated at the next start;
+  // the END phase alone retries briefly — see END_LOCK_WAIT_MS) ----
   const lock = lockPath(ctx.dataDir);
   const token = `${process.pid}-${process.hrtime.bigint()}`;
-  let lockFd: number;
-  try {
-    mkdirSync(join(ctx.dataDir, "_session-archive"), { recursive: true });
-    lockFd = openSync(lock, "wx");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
-      return { ...NOTHING, lockSkipped: true };
+  const tryAcquire = (): number | "held" | "error" => {
+    try {
+      mkdirSync(join(ctx.dataDir, "_session-archive"), { recursive: true });
+      return openSync(lock, "wx");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") return "error";
     }
     let stale = true;
     try {
@@ -433,27 +544,38 @@ export async function runArchiveSync(
     } catch {
       stale = true; // unreadable lock → treat as stale
     }
-    if (!stale) return { ...NOTHING, lockSkipped: true };
+    if (!stale) return "held";
     // Reclaim the stale lock via RENAME, not delete: between a stat and an
     // unlink another process could have reclaimed and re-created the lock, and
     // a blind delete would destroy that ACTIVE lock (two syncs would then run
     // at once — the race this lock exists to prevent). Rename is atomic and
-    // exactly one reclaimer wins; the losers see ENOENT and skip. The winner
-    // still acquires through `open("wx")` below, so even a third process that
-    // slips in with a fresh lock first simply wins instead of us.
+    // exactly one reclaimer wins; the losers see ENOENT and treat the lock as
+    // held by the winner. The winner still acquires through `open("wx")`, so
+    // even a third process that slips in with a fresh lock first simply wins
+    // instead of us.
     const claimed = `${lock}.stale-${process.pid}`;
     try {
       renameSync(lock, claimed);
       rmSync(claimed, { force: true });
     } catch {
-      return { ...NOTHING, lockSkipped: true }; // lost the reclaim race
+      return "held"; // lost the reclaim race — another acquirer is active
     }
     try {
-      lockFd = openSync(lock, "wx");
+      return openSync(lock, "wx");
     } catch {
-      return { ...NOTHING, lockSkipped: true }; // lost the re-acquire race
+      return "held"; // lost the re-acquire race
+    }
+  };
+  let acquired = tryAcquire();
+  if (acquired === "held" && phase === "end") {
+    const deadline = Date.now() + END_LOCK_WAIT_MS;
+    while (acquired === "held" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+      acquired = tryAcquire();
     }
   }
+  if (typeof acquired !== "number") return { ...NOTHING, lockSkipped: true };
+  const lockFd: number = acquired;
   let tokenWritten = false;
   const releaseLock = (): void => {
     try {
@@ -473,25 +595,28 @@ export async function runArchiveSync(
     }
 
     // ---- 1. ingest (best-effort; lean install without the add-on → null) ----
-    // At "end", pulled-file indexing is deferred (skipPulledIndex) — see
-    // CatchUpOptions; the next start runs it unconditionally.
+    // At "end" and "tick", pulled-file indexing is deferred (skipPulledIndex)
+    // — see CatchUpOptions; the next start runs it unconditionally. The end
+    // hook defers it for the kill-window budget; the tick defers it to keep
+    // the per-turn background cost at "this session only".
     let catchUp: CatchUpResult | null = null;
+    const slim = phase === "end" || phase === "tick";
     try {
       const { catchUpSessions } = await import("./catch-up.js");
       catchUp = await catchUpSessions(
         ctx,
-        phase === "end" ? { ...opts?.catchUp, skipPulledIndex: true } : opts?.catchUp,
+        slim ? { ...opts?.catchUp, skipPulledIndex: true } : opts?.catchUp,
       );
     } catch {
       // archive backend unavailable (add-on absent or sqlite not built) — skip
     }
 
     // ---- 2. raw retention sweep (local-only duplicates) ----
-    // Housekeeping, not correctness — skipped at "end" to keep the kill-window
-    // budget on the commit/push; the next start sweeps the same files.
+    // Housekeeping, not correctness — skipped at "end"/"tick"; the next start
+    // sweeps the same files.
     const retentionDays = config.autoRecord.archiveRawRetentionDays;
     let rawPruned = 0;
-    if (phase !== "end") {
+    if (!slim) {
       try {
         rawPruned = sweepRawArchive(ctx.dataDir, retentionDays);
       } catch {
@@ -551,10 +676,16 @@ export async function runArchiveSync(
     }
 
     // ---- 4. opt-in push ----
+    // Boundary phases (start/end/manual) keep the documented autoPush
+    // contract: push the branch, every unpushed commit included. The TICK —
+    // the autonomous mid-session actor — uses the strict archive-only path
+    // instead (see pushArchiveOnly).
     let pushed = false;
     let pushSkipped: ArchivePushSkip | undefined;
     if (!config.sync.autoPush) {
       pushSkipped = "off";
+    } else if (phase === "tick") {
+      ({ pushed, skip: pushSkipped } = pushArchiveOnly(ctx.repoRoot, archiveRelPath(ctx)));
     } else {
       ({ pushed, skip: pushSkipped } = pushCurrentBranch(ctx.repoRoot));
     }

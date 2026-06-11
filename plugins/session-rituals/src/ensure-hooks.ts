@@ -54,6 +54,16 @@ export const SESSION_START_COMMAND =
 export const SESSION_END_COMMAND =
   'node "node_modules/@vortex-os/base/bin/vortex.mjs" session-end || npx --no-install vortex session-end || exit 0';
 
+// Mid-session archive streaming (opt-in, `autoRecord.archiveTickMinutes` > 0):
+// a Stop hook that fires after every assistant turn. Direct-node only as the
+// primary leg (same rationale as above), `async: true` in the hook entry so
+// the user never waits on it, and the same self-silencing tail. Wired by
+// init/update ONLY when the instance config enables ticks, and removed when
+// it is disabled again — never part of global-setup (the feature is
+// instance-scoped; the global file has no instance config to consult).
+export const SESSION_TICK_COMMAND =
+  'node "node_modules/@vortex-os/base/bin/vortex.mjs" session-tick || npx --no-install vortex session-tick || exit 0';
+
 // PreToolUse guard wired by `vortex init` (NOT global-setup — see
 // `ensureVortexHooks`): denies literal control bytes in to-be-written text.
 // Same conventions as the session hooks: bare bin name, `--no-install`
@@ -84,6 +94,8 @@ const LEGACY_COMMANDS: Record<"SessionStart" | "SessionEnd", readonly string[]> 
 interface HookCommand {
   readonly type: "command";
   readonly command: string;
+  /** Claude Code async hook — returns immediately, completes in background. */
+  readonly async?: boolean;
 }
 interface HookGroup {
   readonly hooks: readonly HookCommand[];
@@ -188,7 +200,16 @@ function migrateEvent(
 
 export function ensureVortexHooks(
   existing: ClaudeSettings | null | undefined,
-  opts?: { readonly guard?: boolean },
+  opts?: {
+    readonly guard?: boolean;
+    /**
+     * Mid-session tick (Stop hook): `true` wires it, `false` REMOVES our
+     * entry (config turned back off), `undefined` leaves the Stop event
+     * completely untouched — global-setup and any caller without access to
+     * the instance config must not unwire what init/update manage.
+     */
+    readonly tick?: boolean;
+  },
 ): EnsureHooksResult {
   const base: ClaudeSettings = existing && typeof existing === "object" ? existing : {};
   const hooks = { ...(base.hooks ?? {}) };
@@ -202,6 +223,35 @@ export function ensureVortexHooks(
 
   wire("SessionStart", SESSION_START_COMMAND);
   wire("SessionEnd", SESSION_END_COMMAND);
+
+  // Stop-hook tick — see opts.tick. Idempotency is by COMMAND (like the
+  // guard); a user-customized group carrying our command counts as wired and
+  // is left exactly as the user shaped it.
+  if (opts?.tick === true) {
+    const src = hooks.Stop ?? [];
+    const wired = src.some((g) => (g.hooks ?? []).some((h) => h.command === SESSION_TICK_COMMAND));
+    if (!wired) {
+      hooks.Stop = [
+        ...src,
+        { hooks: [{ type: "command", command: SESSION_TICK_COMMAND, async: true }] },
+      ];
+      added.push("Stop");
+    }
+  } else if (opts?.tick === false) {
+    const src = hooks.Stop ?? [];
+    let changed = false;
+    const groups: HookGroup[] = [];
+    for (const g of src) {
+      const kept = (g.hooks ?? []).filter((h) => h.command !== SESSION_TICK_COMMAND);
+      if (kept.length !== (g.hooks ?? []).length) changed = true;
+      if (kept.length > 0) groups.push(kept.length === (g.hooks ?? []).length ? g : { ...g, hooks: kept });
+    }
+    if (changed) {
+      if (groups.length > 0) hooks.Stop = groups;
+      else delete hooks.Stop;
+      added.push("Stop");
+    }
+  }
 
   // PreToolUse control-byte guard (matcher-scoped to the file-writing tools).
   // Idempotency is by COMMAND: if any PreToolUse group already carries our

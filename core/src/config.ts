@@ -50,6 +50,21 @@ export interface AutoRecordConfig {
    */
   readonly archiveAtEnd: boolean;
   /**
+   * Mid-session archive streaming ("tick"): when > 0, a Stop-hook tick runs
+   * the archive sync at most once per this many minutes WHILE a session is
+   * alive — so the day's conversations reach the archive (and, with
+   * `sync.autoPush`, the remote) continuously instead of only at session
+   * boundaries. The tick is the stricter autonomous actor: it commits ONLY
+   * the archive subtrees (as every auto-commit does), and it auto-pushes ONLY
+   * when every unpushed commit is archive-only — one human-made commit in the
+   * range and the tick holds its push and says so. 0 (the default) disables
+   * the tick entirely; the Stop hook is wired/unwired by `vortex init` /
+   * `vortex update` based on this value. Trade-offs the user opts into:
+   * more (uniform, filterable) sync commits in history, and a shorter window
+   * to retract something said mid-conversation.
+   */
+  readonly archiveTickMinutes: number;
+  /**
    * Days to keep the RAW transcript copies (`_session-archive/raw/`) before the
    * sweep deletes them from the local working tree. Raw files are byte-for-byte
    * duplicates kept for debugging/fidelity; recall, reindex, and cross-machine
@@ -195,7 +210,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
   updates: { check: "session" },
   sync: { autoPush: false },
   environments: [],
@@ -310,6 +325,14 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
     // `false`, which reads as "don't delete" and maps to 0, because the risky
     // side of this option is deletion, so an opt-out spelled as a boolean must
     // not silently fall back to the deleting default.
+    // `archiveTickMinutes`: opt-in streaming — fails CLOSED toward OFF. Only a
+    // finite number > 0 enables it (floored); 0, negatives, booleans, typos,
+    // and absence all read as disabled.
+    const rawTick = rawAuto.archiveTickMinutes;
+    const archiveTickMinutes =
+      typeof rawTick === "number" && Number.isFinite(rawTick) && rawTick > 0
+        ? Math.floor(rawTick)
+        : 0;
     const rawRetention = rawAuto.archiveRawRetentionDays;
     const archiveRawRetentionDays =
       typeof rawRetention === "number" && Number.isFinite(rawRetention) && rawRetention >= 0
@@ -345,6 +368,7 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         failures,
         archiveCommit,
         archiveAtEnd,
+        archiveTickMinutes,
         archiveRawRetentionDays,
       },
       updates: { check },

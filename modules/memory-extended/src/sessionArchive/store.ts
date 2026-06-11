@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS ingested_sessions (
   ingested_at      TEXT NOT NULL,
   reviewed_at      TEXT,
   source_mtime_ms  INTEGER NOT NULL,
+  origin           TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (host, session_id)
 );
 
@@ -72,7 +73,13 @@ export interface SessionMetadataRow {
   readonly endedAt: string | null;
   readonly model: string | null;
   readonly eventCount: number;
-  readonly ingestedAt: number;
+  /**
+   * ISO-8601 of the LAST (re-)ingest — `indexSession` rewrites it on every
+   * refresh, so a session whose content was updated carries a newer value.
+   * (Was typed `number` before 0.7.0, but the column has always stored ISO
+   * text; the type now tells the truth.)
+   */
+  readonly ingestedAt: string;
   /** ISO-8601 of the last curate review, or null if not yet reviewed. */
   readonly reviewedAt: string | null;
 }
@@ -177,8 +184,11 @@ export class SessionArchiveStore {
     const wheres: string[] = [];
     const params: unknown[] = [];
     if (options?.sinceMs !== undefined) {
+      // `ingested_at` stores ISO text; bind ISO text. Binding the raw number
+      // compared INTEGER-vs-TEXT, which SQLite orders as "every text is
+      // greater" — the filter silently matched everything.
       wheres.push("ingested_at > ?");
-      params.push(options.sinceMs);
+      params.push(new Date(options.sinceMs).toISOString());
     }
     if (options?.hosts && options.hosts.length > 0) {
       wheres.push(`host IN (${options.hosts.map(() => "?").join(", ")})`);
@@ -205,7 +215,7 @@ export class SessionArchiveStore {
       ended_at: string | null;
       model: string | null;
       event_count: number;
-      ingested_at: number;
+      ingested_at: string;
       reviewed_at: string | null;
     }>;
     return rows.map((r) => ({
@@ -266,7 +276,12 @@ export class SessionArchiveStore {
     // writeRawCopy returns "" when the source is a directory or missing — treat as no raw.
     const rawRel = rawAbs ? relative(this.archiveDir, rawAbs).replace(/\\/g, "/") : "";
     const normalizedRel = relative(this.archiveDir, normalizedAbs).replace(/\\/g, "/");
-    this.indexSession(session, rawRel, normalizedRel, sourceMtimeMs);
+    // The stored clock is ALWAYS the source's own (possibly LOGICAL — a
+    // directory-backed host parses times from content) so `hasIngested` keeps
+    // detecting later source updates exactly as the adapter reports them.
+    // Pulled-vs-local is carried by `origin`, never inferred from clocks or
+    // from raw_path.
+    this.indexSession(session, rawRel, normalizedRel, sourceMtimeMs, "local");
   }
 
   /**
@@ -283,13 +298,14 @@ export class SessionArchiveStore {
     rawRel: string,
     normalizedRel: string,
     sourceMtimeMs: number,
+    origin: "local" | "pulled",
   ): void {
     const deleteOld = this.db.prepare(`DELETE FROM events WHERE host = ? AND session_id = ?`);
     const insertSession = this.db.prepare(`
       INSERT OR REPLACE INTO ingested_sessions
       (host, session_id, cwd, started_at, ended_at, model, event_count,
-       raw_path, normalized_path, ingested_at, source_mtime_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       raw_path, normalized_path, ingested_at, source_mtime_ms, origin)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertEvent = this.db.prepare(`
       INSERT INTO events (host, session_id, idx, turn_id, kind, at, text, tool_use_id)
@@ -310,6 +326,7 @@ export class SessionArchiveStore {
         normalizedRel,
         new Date().toISOString(),
         sourceMtimeMs,
+        origin,
       );
       session.events.forEach((ev, idx) => {
         insertEvent.run(
@@ -335,10 +352,29 @@ export class SessionArchiveStore {
    * sqlite DB is local, derived, and gitignored. So a session created on another
    * machine arrives here as a normalized file (via git pull) with no DB row
    * until this runs — this is what makes a pulled conversation searchable on
-   * this machine. Already-indexed sessions are skipped by `(host, sessionId)`.
+   * this machine. A PULLED row (`origin = 'pulled'` — stamped by this method;
+   * `writeSession` stamps 'local') is re-indexed when its normalized file
+   * mtime is strictly newer than the stored one - a session streamed mid-life
+   * from its home machine keeps growing, and before this check the local
+   * index stayed stuck on the first snapshot forever. LOCAL rows are skipped
+   * unconditionally: their stored clock is the SOURCE's own (possibly a
+   * LOGICAL time a directory-backed adapter parsed from content, nothing to
+   * do with any file's wall clock), and the local ingest path handles their
+   * updates via `hasIngested`. Never inferred from `raw_path` — a local row
+   * can legitimately have no raw copy.
    */
   reindexFromNormalized(): { indexed: number; sessionIds: readonly string[] } {
-    const known = new Set(this.listIngested().map((r) => `${r.host}\u0000${r.sessionId}`));
+    const knownRows = this.db
+      .prepare("SELECT host, session_id, source_mtime_ms, origin FROM ingested_sessions")
+      .all() as ReadonlyArray<{
+        host: string;
+        session_id: string;
+        source_mtime_ms: number;
+        origin: string;
+      }>;
+    const known = new Map(
+      knownRows.map((r) => [`${r.host}\u0000${r.session_id}`, { mtimeMs: r.source_mtime_ms, pulled: r.origin === "pulled" }]),
+    );
     // Choose at most one file per (host, sessionId): a host-segregated path
     // (`normalized/YYYY/MM/<host>/<id>.jsonl`) deterministically wins over a
     // legacy host-less sibling, so a stale pre-upgrade copy can never shadow the
@@ -362,7 +398,13 @@ export class SessionArchiveStore {
       const session = readNormalizedSession(file);
       if (!session) continue;
       const key = `${session.host}\u0000${session.sessionId}`;
-      if (known.has(key)) continue;
+      // Skip locally-owned rows always; skip pulled rows unless the file is
+      // strictly newer than what was indexed (mtime 0 = unreadable stat -
+      // never treated as newer). Locally-owned rows store the SOURCE
+      // transcript mtime (a different clock than this file) and are
+      // re-ingested by the local path instead.
+      const existing = known.get(key);
+      if (existing && (!existing.pulled || !(mtimeMs > existing.mtimeMs))) continue;
       // Host-segregated iff the file's parent directory is named for its host.
       const hostSegregated = basename(dirname(file)) === session.host;
       const prev = chosen.get(key);
@@ -373,7 +415,7 @@ export class SessionArchiveStore {
     const ids: string[] = [];
     for (const { session, file, mtimeMs } of chosen.values()) {
       const normalizedRel = relative(this.archiveDir, file).replace(/\\/g, "/");
-      this.indexSession(session, "", normalizedRel, mtimeMs);
+      this.indexSession(session, "", normalizedRel, mtimeMs, "pulled");
       ids.push(session.sessionId);
     }
     return { indexed: ids.length, sessionIds: ids };
@@ -475,6 +517,28 @@ export class SessionArchiveStore {
       .all() as ReadonlyArray<{ name: string }>;
     if (!cols.some((c) => c.name === "reviewed_at")) {
       this.db.exec("ALTER TABLE ingested_sessions ADD COLUMN reviewed_at TEXT");
+    }
+
+    // `origin` ('local' | 'pulled'; '' = unknown) — the ownership marker
+    // reindex uses for update detection. raw_path="" is NOT a reliable
+    // discriminator: a LOCAL ingest whose source has no copyable raw file
+    // (e.g. a directory-backed host like Claude Desktop, whose mtimes are
+    // LOGICAL times parsed from content) also stores "". One-time backfill
+    // for pre-existing rows: a raw copy proves local; raw-less rows of
+    // FILE-backed hosts are overwhelmingly pulled (the rare vanished-source
+    // misread costs one redundant re-index, after which file-clock advance
+    // still detects local updates); raw-less rows of the directory-backed
+    // host are left UNKNOWN ('') on purpose — both readings are plausible
+    // there and both wrong stampings can silently miss updates, so unknowns
+    // keep the exact pre-`origin` behavior (no mid-life refresh) until the
+    // row's home machine re-ingests it and stamps it 'local' for real.
+    // Update detection consults `origin = 'pulled'` ONLY; unknowns are never
+    // refreshed and never hijacked.
+    if (!cols.some((c) => c.name === "origin")) {
+      this.db.exec("ALTER TABLE ingested_sessions ADD COLUMN origin TEXT NOT NULL DEFAULT ''");
+      this.db.exec(
+        "UPDATE ingested_sessions SET origin = CASE WHEN raw_path <> '' THEN 'local' WHEN host = 'claude-desktop' THEN '' ELSE 'pulled' END WHERE origin = ''",
+      );
     }
 
     // events_fts tokenizer upgrade (unicode61 -> trigram) for P3 keyword search.

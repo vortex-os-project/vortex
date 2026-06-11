@@ -10,7 +10,7 @@
 //   node plugins/session-rituals/scripts/verify.mjs
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,6 +36,10 @@ import {
   serializeSettings,
   SESSION_START_COMMAND,
   SESSION_END_COMMAND,
+  SESSION_TICK_COMMAND,
+  tickIsDue,
+  humanCommitDates,
+  isArchiveOnlyCommit,
   collectAgenda,
   renderAgenda,
   extractOpenTasks,
@@ -3168,6 +3172,149 @@ try {
     log("push-first reconcile OK (clean push, stale-ref rejection → diverged + no force, post-reconcile push, idle no-commit, known-behind realign)");
   } finally {
     await rm(tmpPush, { recursive: true, force: true });
+  }
+}
+
+// ---------- mid-session tick (0.15): throttle, Stop wiring, archive-only classifier, strict tick push, end-phase lock wait ----------
+{
+  // (1) tickIsDue — disabled/absent/fresh/aged.
+  const tmpDue = await mkdtemp(join(tmpdir(), "vortex-tick-due-"));
+  try {
+    const stamp = join(tmpDue, ".last-tick");
+    if (tickIsDue(stamp, 0)) fail("tick disabled (0 min) must never be due");
+    if (!tickIsDue(stamp, 10)) fail("no stamp yet → first tick is due");
+    await writeFile(stamp, "x\n", "utf8");
+    if (tickIsDue(stamp, 10)) fail("fresh stamp → not due");
+    const aged = (Date.now() - 11 * 60_000) / 1000;
+    await utimes(stamp, aged, aged);
+    if (!tickIsDue(stamp, 10)) fail("aged stamp → due again");
+  } finally {
+    await rm(tmpDue, { recursive: true, force: true });
+  }
+
+  // (2) Stop-hook wiring tri-state: true wires (async), false removes OURS only,
+  // undefined leaves the Stop event untouched (global-setup safety).
+  const wiredTick = ensureVortexHooks(null, { tick: true });
+  const stopHooks = (wiredTick.settings.hooks.Stop ?? []).flatMap((g) => g.hooks);
+  const tickEntry = stopHooks.find((h) => h.command === SESSION_TICK_COMMAND);
+  if (!tickEntry) fail("tick:true must wire the Stop hook");
+  if (tickEntry && tickEntry.async !== true) fail("the tick Stop hook must carry async:true");
+  const wiredAgain = ensureVortexHooks(wiredTick.settings, { tick: true });
+  if (!wiredAgain.alreadyWired) fail("tick wiring must be idempotent");
+  const mixedStop = {
+    hooks: {
+      Stop: [{ hooks: [
+        { type: "command", command: SESSION_TICK_COMMAND, async: true },
+        { type: "command", command: "node other-stop.mjs" },
+      ] }],
+    },
+  };
+  const unwired = ensureVortexHooks(mixedStop, { tick: false });
+  const leftover = (unwired.settings.hooks.Stop ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  if (leftover.includes(SESSION_TICK_COMMAND)) fail("tick:false must remove our Stop entry");
+  if (!leftover.includes("node other-stop.mjs")) fail("tick:false must preserve foreign Stop hooks");
+  const untouched = ensureVortexHooks(mixedStop);
+  const stillThere = (untouched.settings.hooks.Stop ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  if (!stillThere.includes(SESSION_TICK_COMMAND) || untouched.added.includes("Stop")) {
+    fail("tick:undefined must leave the Stop event untouched");
+  }
+
+  // (3) classifier + strict tick push + boundary contrast + humanCommitDates,
+  // on a real two-repo rig.
+  const tmpTick = await mkdtemp(join(tmpdir(), "vortex-tickpush-"));
+  try {
+    const bare = join(tmpTick, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    const work = join(tmpTick, "work");
+    await mkdir(work, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", work]);
+    execFileSync("git", ["config", "user.email", "verify@example.com"], { cwd: work });
+    execFileSync("git", ["config", "user.name", "verify"], { cwd: work });
+    execFileSync("git", ["remote", "add", "origin", bare], { cwd: work });
+    await writeFile(join(work, "README.md"), "base\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: work });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: work });
+    execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: work });
+
+    const arch = join(work, "data", "_session-archive");
+    const normDir = join(arch, "normalized", "2026", "06");
+    await mkdir(join(arch, "raw", "claude-code"), { recursive: true });
+    await mkdir(normDir, { recursive: true });
+    const agedRaw = join(arch, "raw", "claude-code", "ancient.jsonl");
+    await writeFile(agedRaw, "{}\n", "utf8");
+    const fortyDays = (Date.now() - 40 * 86_400_000) / 1000;
+    await utimes(agedRaw, fortyDays, fortyDays);
+
+    const ctx = makeContext(work);
+    const base = loadVortexConfig(ctx);
+    const config = { ...base, sync: { ...base.sync, autoPush: true } };
+    const sandbox = { catchUp: { env: { home: join(tmpTick, "fake-home") } } };
+    const rel = archiveRelPath(ctx);
+
+    // tick with only archive changes → slim run, commit, STRICT push succeeds
+    await writeFile(join(normDir, "a.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const t1 = await runArchiveSync(ctx, config, "tick", sandbox);
+    if (!t1.committed || !t1.pushed) fail(`archive-only tick should push, got ${JSON.stringify({ committed: t1.committed, pushed: t1.pushed, skip: t1.pushSkipped })}`);
+    if (t1.rawPruned !== 0 || !existsSync(agedRaw)) fail("tick must defer the raw retention sweep");
+    if (t1.catchUp && t1.catchUp.indexedPulled !== 0) fail("tick must defer pulled-file indexing");
+    const syncSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work, encoding: "utf8" }).trim();
+    if (!isArchiveOnlyCommit(work, syncSha, rel)) fail("the sync commit must classify archive-only");
+    const baseSha = execFileSync("git", ["rev-parse", "HEAD~1"], { cwd: work, encoding: "utf8" }).trim();
+    if (isArchiveOnlyCommit(work, baseSha, rel)) fail("a human commit must NOT classify archive-only");
+
+    // a human commit lands; the next tick must commit the archive but HOLD the push
+    await writeFile(join(work, "notes.md"), "human WIP\n", "utf8");
+    execFileSync("git", ["add", "notes.md"], { cwd: work });
+    execFileSync("git", ["commit", "-q", "-m", "human work"], { cwd: work });
+    const bareTipBefore = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: bare, encoding: "utf8" }).trim();
+    await writeFile(join(normDir, "b.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const t2 = await runArchiveSync(ctx, config, "tick", sandbox);
+    if (!t2.committed) fail("the tick must still commit the archive while holding the push");
+    if (t2.pushed !== false || t2.pushSkipped !== "non-archive-commits-pending") {
+      fail(`a human commit in the range must hold the tick push, got ${JSON.stringify({ pushed: t2.pushed, skip: t2.pushSkipped })}`);
+    }
+    const bareTipAfter = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: bare, encoding: "utf8" }).trim();
+    if (bareTipBefore !== bareTipAfter) fail("a held tick push must not move the remote at all");
+
+    // the BOUNDARY contract is unchanged: a manual/boundary sync pushes everything
+    const m1 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (!m1.pushed) fail(`the boundary push must still carry human commits, got ${JSON.stringify({ skip: m1.pushSkipped })}`);
+
+    // a merge commit classifies conservatively (not archive-only)
+    execFileSync("git", ["checkout", "-q", "-b", "side"], { cwd: work });
+    await writeFile(join(normDir, "c.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    // normalized/ ONLY — the rig has no .gitignore, and staging the whole
+    // archive dir would sweep the derived metadata.sqlite in (correctly
+    // classified as non-archive content; the real instance gitignores it).
+    execFileSync("git", ["add", "--", "data/_session-archive/normalized"], { cwd: work });
+    execFileSync("git", ["commit", "-q", "-m", "side archive"], { cwd: work });
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: work });
+    execFileSync("git", ["merge", "-q", "--no-ff", "-m", "merge side", "side"], { cwd: work });
+    const mergeSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work, encoding: "utf8" }).trim();
+    if (isArchiveOnlyCommit(work, mergeSha, rel)) fail("a merge commit must classify conservatively");
+
+    // humanCommitDates: counts base + human + merge days, excludes pure sync commits
+    const dates = humanCommitDates(work, "30 days ago", rel);
+    // commits so far: base(H), sync(A), human(H), sync(A), side archive(A), merge(H by convention)
+    if (dates.length !== 3) {
+      const diag = execFileSync("git", ["log", "--name-only", "--date=short", "--pretty=format:@@COMMIT@@ %h %cd %s"], { cwd: work, encoding: "utf8" });
+      fail(`humanCommitDates should count 3 human-ish commits, got ${dates.length}: ${JSON.stringify(dates)}\n--- raw log ---\n${diag}`);
+    }
+
+    // (4) end-phase lock wait: a lock held by a LIVE pid that clears within the
+    // bound must not cost the end phase its run; manual still skips instantly.
+    const lockFile = join(arch, ".sync.lock");
+    await writeFile(lockFile, `${process.pid}-999\n`, "utf8");
+    const skippedNow = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (skippedNow.ran !== false) fail("manual must stay skip-dont-wait on a live lock");
+    const release = setTimeout(() => { rmSync(lockFile, { force: true }); }, 400);
+    const endRun = await runArchiveSync(ctx, config, "end", sandbox);
+    clearTimeout(release);
+    if (!endRun.ran || endRun.lockSkipped) fail("the end phase must wait out a briefly-held lock");
+
+    log("mid-session tick OK (throttle, Stop wiring tri-state, archive-only classifier incl. merge, strict hold + no remote movement, boundary contract intact, deferred sweeps, end lock wait)");
+  } finally {
+    await rm(tmpTick, { recursive: true, force: true });
   }
 }
 

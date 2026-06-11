@@ -696,7 +696,10 @@ async function runInit(
   try {
     const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
     const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
-    const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), { guard: true });
+    const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), {
+      guard: true,
+      tick: loadVortexConfig(input.context).autoRecord.archiveTickMinutes > 0,
+    });
     // One-shot: only offer the bar if this instance was never offered it
     // before — see statuslineStatePath (deleting the entry then stays deleted).
     let slStatus: StatuslineInstallResult["status"] | "skipped" = "skipped";
@@ -939,7 +942,12 @@ async function runUpdate(
     try {
       const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
       const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
-      const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), { guard: true });
+      const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), {
+        guard: true,
+        // Wire/unwire the mid-session tick from the CURRENT instance config —
+        // enabling it is "set archiveTickMinutes, run `vortex update`".
+        tick: loadVortexConfig(input.context).autoRecord.archiveTickMinutes > 0,
+      });
       // One-shot: only offer the bar if this instance was never offered it
       // before — a statusLine the user deleted stays deleted on every later
       // update (see statuslineStatePath).

@@ -1,6 +1,6 @@
 export { createRitualRegistry } from "./registry.js";
 export type { RitualRegistryOptions } from "./registry.js";
-export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash, detectInterruptedGitOp, collectCarryover } from "./cli-dispatch.js";
+export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash, detectInterruptedGitOp, collectCarryover, tickIsDue, humanCommitDates } from "./cli-dispatch.js";
 export type { CliIo } from "./cli-dispatch.js";
 export {
   applyGlobalSetup,
@@ -64,7 +64,7 @@ export { catchUpSessions } from "./catch-up.js";
 export type { CatchUpResult, CatchUpOptions } from "./catch-up.js";
 export { parseHookStdin, readHookStream, waitForTranscriptStability, liveSkipForFinalize } from "./finalize.js";
 export type { HookStdinPayload, HookInputStream, StabilityOptions } from "./finalize.js";
-export { runArchiveSync, sweepRawArchive, sweepOrphanTempFiles, archiveRelPath, gitOut } from "./archive-sync.js";
+export { runArchiveSync, sweepRawArchive, sweepOrphanTempFiles, archiveRelPath, gitOut, isArchiveOnlyCommit } from "./archive-sync.js";
 export type { ArchiveSyncResult, ArchiveCommitSkip, ArchivePushSkip } from "./archive-sync.js";
 export {
   ensureVortexHooks,
@@ -73,6 +73,7 @@ export {
   serializeSettings,
   SESSION_START_COMMAND,
   SESSION_END_COMMAND,
+  SESSION_TICK_COMMAND,
 } from "./ensure-hooks.js";
 export type { ClaudeSettings, EnsureHooksResult } from "./ensure-hooks.js";
 export {

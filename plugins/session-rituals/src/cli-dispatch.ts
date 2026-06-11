@@ -22,6 +22,7 @@ import { spawn } from "node:child_process";
 import {
   existsSync,
   readFileSync,
+  writeFileSync,
   mkdirSync,
   openSync,
   writeSync,
@@ -277,6 +278,10 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       await runSessionEnd(repoRoot, out);
       return 0;
     }
+    if (argv[0] === "session-tick") {
+      await runSessionTick(repoRoot, out);
+      return 0;
+    }
 
     // `vortex catch-up` — explicit archive sync (ingest closed sessions, sweep
     // raw, auto-commit, opt-in push). The agent's first step when the user asks
@@ -344,6 +349,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
           `  session-start  —  emit the start-of-session boot report (git pull + data counts + archive sync)\n` +
           `  session-end    —  best-effort archive sync at wind-down, incl. the ending session itself when the host pipes its hook payload (crash-safe — session-start repeats it)\n` +
+          `  session-tick   —  mid-session archive streaming (Stop hook; opt-in via autoRecord.archiveTickMinutes — throttled, archive-only push, never pulls)\n` +
           `  catch-up       —  explicit archive sync now (ingest closed sessions, sweep raw copies, auto-commit, opt-in push); run before a manual sync\n` +
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
@@ -726,8 +732,10 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   let missingWorklogDays: string[] = [];
   if (config.autoRecord.worklog && config.autoRecord.backfill && !git?.conflict) {
     try {
-      const log = gitOut(repoRoot, ["log", `--since=${gapWindowSinceArg()}`, "--pretty=%cd", "--date=short"]);
-      const commitDays = log.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      // Count HUMAN activity only: a day whose commits are all archive-only
+      // auto-syncs (mid-session ticks can produce many) holds no work to
+      // backfill — counting them would flag phantom "missing worklog" days.
+      const commitDays = humanCommitDates(repoRoot, gapWindowSinceArg(), archiveRelPath(ctx));
       missingWorklogDays = detectWorklogGaps(commitDays, report.recentWorklogDates);
     } catch {
       // no git / no history — skip gap detection
@@ -977,6 +985,132 @@ async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promis
   } catch {
     // never block shutdown on the archive
   }
+}
+
+/** The mid-session tick's throttle stamp (mtime = last successful tick sync). */
+function tickStampPath(ctx: ModuleContext): string {
+  return join(ctx.dataDir, "_session-archive", ".last-tick");
+}
+
+/**
+ * Throttle check for the mid-session tick: due when the stamp is absent or
+ * older than the configured interval. Pure on injected `nowMs` for tests.
+ * Exported for tests.
+ */
+export function tickIsDue(stampPath: string, minutes: number, nowMs: number = Date.now()): boolean {
+  if (!(minutes > 0)) return false;
+  try {
+    return nowMs - statSync(stampPath).mtimeMs >= minutes * 60_000;
+  } catch {
+    return true; // no stamp yet — first tick is due
+  }
+}
+
+/**
+ * `vortex session-tick` — the Stop-hook body for mid-session archive
+ * streaming (opt-in via `autoRecord.archiveTickMinutes`; the hook is wired by
+ * init/update only when enabled, and carries `async: true` so the user never
+ * waits on it). At most once per configured interval it runs the archive sync
+ * in the "tick" phase: ingest (this session admitted via the finalize-style
+ * live-guard override — its transcript just settled when the turn ended),
+ * commit the archive subtrees, and the STRICT archive-only push (see
+ * pushArchiveOnly). While a session is alive there is no host kill window, so
+ * a WAN push has all the time it needs — this is what makes the day's
+ * conversations reach the remote continuously instead of betting everything
+ * on the exit grace.
+ *
+ * Cost discipline: the not-due path must stay near-free (config + one stat),
+ * because it runs after EVERY assistant turn.
+ */
+async function runSessionTick(repoRoot: string, out: (s: string) => void): Promise<void> {
+  try {
+    const ctx = makeContext(repoRoot);
+    const config = loadVortexConfig(ctx);
+    const minutes = config.autoRecord.archiveTickMinutes;
+    if (!config.autoRecord.archive || minutes <= 0) return; // feature off — silent, fast
+    const stamp = tickStampPath(ctx);
+    if (!tickIsDue(stamp, minutes)) return; // not due — silent, fast
+
+    // Admit THIS session's transcript (the host pipes its path into the Stop
+    // hook): it just settled when the assistant turn completed, so the wait
+    // is typically instant via the already-elapsed-quiet credit.
+    let live: { liveSessionSkipMs: number } | undefined;
+    try {
+      const payload = parseHookStdin(await readHookStream(process.stdin));
+      const tp = payload.transcriptPath;
+      if (tp && isAbsolute(tp) && existsSync(tp)) {
+        const mtimeMs = await waitForTranscriptStability(tp, { stableForMs: 500 });
+        if (mtimeMs !== null) live = { liveSessionSkipMs: liveSkipForFinalize(mtimeMs) };
+      }
+    } catch {
+      // any stdin/stat oddity → plain sync
+    }
+
+    const r = await runArchiveSync(ctx, config, "tick", live ? { catchUp: live } : undefined);
+    if (r.lockSkipped) {
+      out("session-tick: skipped (another sync is running)\n");
+      return;
+    }
+    // Stamp only a run that actually ran — a skipped run must leave the next
+    // turn's tick due, not silently swallow the interval.
+    try {
+      writeFileSync(stamp, new Date().toISOString() + "\n", "utf8");
+    } catch {
+      // stamp is best-effort; worst case the next tick runs early
+    }
+    const parts: string[] = [];
+    if (r.catchUp) parts.push(`${r.catchUp.ingestedLocal} archived`);
+    if (r.committed) parts.push("committed");
+    if (r.pushed) parts.push("pushed");
+    if (!r.committed && r.commitSkipped && r.commitSkipped !== "nothing-to-commit") {
+      parts.push(`commit skipped: ${r.commitSkipped}`);
+    }
+    if (!r.pushed && r.pushSkipped && r.pushSkipped !== "off" && r.pushSkipped !== "no-commit") {
+      parts.push(`push skipped: ${r.pushSkipped}`);
+    }
+    out(`session-tick archive sync: ${parts.length ? parts.join(", ") : "nothing to do"}\n`);
+  } catch {
+    // never disturb the live session
+  }
+}
+
+/**
+ * Commit dates (`--date=short`, newest first, one per commit) counting HUMAN
+ * activity only: commits that touch nothing outside the archive subtrees are
+ * the framework's own auto-syncs and are excluded. One git call for the whole
+ * window; merge/empty commits (no listed paths) count as human, mirroring
+ * isArchiveOnlyCommit's conservatism. Exported for tests.
+ */
+export function humanCommitDates(repoRoot: string, sinceArg: string, archiveRel: string): string[] {
+  const raw = gitOut(repoRoot, [
+    "log",
+    `--since=${sinceArg}`,
+    "--date=short",
+    "--name-only",
+    "--pretty=format:@@COMMIT@@ %cd",
+  ]);
+  const rawPrefix = `${archiveRel}/raw/`;
+  const normPrefix = `${archiveRel}/normalized/`;
+  const dates: string[] = [];
+  let cur: string | null = null;
+  let paths: string[] = [];
+  const flush = (): void => {
+    if (cur === null) return;
+    const archiveOnly =
+      paths.length > 0 && paths.every((p) => p.startsWith(rawPrefix) || p.startsWith(normPrefix));
+    if (!archiveOnly) dates.push(cur);
+  };
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.startsWith("@@COMMIT@@ ")) {
+      flush();
+      cur = line.slice("@@COMMIT@@ ".length).trim();
+      paths = [];
+    } else if (line.trim()) {
+      paths.push(line.trim());
+    }
+  }
+  flush();
+  return dates;
 }
 
 /**

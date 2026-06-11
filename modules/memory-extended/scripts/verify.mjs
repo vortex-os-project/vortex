@@ -3,7 +3,7 @@
 // Run after `npm run build`. Exits 0 on full pass, 1 if any scenario fails.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, cpSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, cpSync, rmSync, readFileSync, writeFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
@@ -189,8 +189,15 @@ try {
     ],
   };
 
+  // A REAL raw source file: rows WITH a raw copy store the source clock
+  // verbatim, which is what the exact-mtime assertions below pin. (A raw-less
+  // row intentionally stores the normalized file's own clock instead — see
+  // writeSession — covered by the reindex tests.)
+  const rawSrc = join(tmp, "src-test-session-1.jsonl");
+  writeFileSync(rawSrc, '{"type":"x"}\n', "utf8");
+
   check("writeSession persists + hasIngested true at same mtime", () => {
-    store.writeSession(session, null, 1000);
+    store.writeSession(session, rawSrc, 1000);
     assert.equal(store.hasIngested("claude-code", "test-session-1", 1000), true);
   });
 
@@ -214,7 +221,7 @@ try {
         { kind: "user_message", turnId: "turn-1", at: "2026-05-28T12:01:00Z", text: "follow-up" },
       ],
     };
-    store.writeSession(updated, null, 2000);
+    store.writeSession(updated, rawSrc, 2000);
     const rows = store.listIngested();
     const match = rows.find((r) => r.sessionId === "test-session-1");
     assert.equal(match.mtimeMs, 2000);
@@ -313,6 +320,103 @@ try {
     s2.close();
     rmSync(srcDir, { recursive: true, force: true });
     rmSync(dstDir, { recursive: true, force: true });
+  });
+
+  check("reindexFromNormalized refreshes a PULLED session whose file grew; local rows untouched", () => {
+    // A pulled session (raw_path "") whose normalized file is updated by a
+    // later git pull (mid-life streaming) must be re-indexed; a locally
+    // ingested session (raw_path set) must never be refreshed by this path.
+    const root = mkdtempSync(join(tmpdir(), "vortex-reindex-upd-"));
+    const mm = join(root, "_session-archive", "normalized", "2026", "09", "claude-code");
+    mkdirSync(mm, { recursive: true });
+    const header = JSON.stringify({
+      kind: "session_header", host: "claude-code", sessionId: "upd-1", cwd: "/x",
+      startedAt: "2026-09-01T00:00:00Z", endedAt: "2026-09-01T00:01:00Z", model: "m",
+    });
+    const ev = (i) => JSON.stringify({ kind: "user_message", turnId: `t${i}`, at: "2026-09-01T00:00:00Z", text: `line ${i}` });
+    const file = join(mm, "upd-1.jsonl");
+    writeFileSync(file, header + "\n" + ev(0) + "\n", "utf8");
+    const past = (Date.now() - 60_000) / 1000;
+    utimesSync(file, past, past);
+
+    const s = new SessionArchiveStore(root);
+    try {
+      assert.equal(s.reindexFromNormalized().indexed, 1, "first snapshot indexed");
+      assert.equal(s.readSessionEvents("claude-code", "upd-1").length, 1);
+      assert.equal(s.reindexFromNormalized().indexed, 0, "unchanged file is skipped");
+
+      // the file GROWS (a later pull) — strictly newer mtime
+      writeFileSync(file, header + "\n" + ev(0) + "\n" + ev(1) + "\n", "utf8");
+      const now = Date.now() / 1000;
+      utimesSync(file, now, now);
+      const r = s.reindexFromNormalized();
+      assert.equal(r.indexed, 1, "updated pulled file must be re-indexed");
+      assert.equal(s.readSessionEvents("claude-code", "upd-1").length, 2, "events refreshed to the new snapshot");
+      assert.equal(s.reindexFromNormalized().indexed, 0, "idempotent after refresh");
+
+      // locally-ingested row (raw copy present): touching its normalized file must NOT refresh it
+      const rawSrc = join(root, "local-src.jsonl");
+      writeFileSync(rawSrc, '{"type":"x"}\n', "utf8");
+      s.writeSession({
+        host: "claude-code", sessionId: "local-1", cwd: "/x",
+        startedAt: "2026-09-01T01:00:00Z", endedAt: "2026-09-01T01:01:00Z", model: "m",
+        events: [{ kind: "user_message", turnId: "t0", at: "2026-09-01T01:00:00Z", text: "local" }],
+      }, rawSrc, 1_000);
+      const localFile = join(root, "_session-archive", "normalized", "2026", "09", "claude-code", "local-1.jsonl");
+      const future = (Date.now() + 60_000) / 1000;
+      utimesSync(localFile, future, future);
+      assert.equal(s.reindexFromNormalized().indexed, 0, "local rows are never refreshed by reindex");
+      assert.equal(s.readSessionEvents("claude-code", "local-1").length, 1);
+
+      // RAW-LESS local row (directory-backed host: no raw copy, LOGICAL source
+      // clock): origin='local' must keep it out of reindex update detection,
+      // and its stored clock must stay the source's own — a logical time the
+      // wall clock has nothing to do with — so hasIngested still sees later
+      // source updates (the Claude Desktop regression a review caught).
+      s.writeSession({
+        host: "claude-desktop", sessionId: "rawless-1", cwd: "/x",
+        startedAt: "2026-09-01T02:00:00Z", endedAt: "2026-09-01T02:01:00Z", model: "m",
+        events: [{ kind: "user_message", turnId: "t0", at: "2026-09-01T02:00:00Z", text: "desktop" }],
+      }, null, 5_000);
+      const rl = s.listIngested().find((r) => r.sessionId === "rawless-1");
+      assert.equal(rl.mtimeMs, 5_000, "raw-less local row must keep the SOURCE (logical) clock");
+      assert.equal(s.hasIngested("claude-desktop", "rawless-1", 6_000), false, "a later logical update must still be detected");
+      assert.equal(s.reindexFromNormalized().indexed, 0, "a raw-less LOCAL row must not be treated as pulled");
+    } finally {
+      s.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  check("origin backfill: raw copy→local, raw-less file-host→pulled, raw-less desktop→unknown", () => {
+    // A pre-`origin` DB: the column is added and backfilled on first open.
+    const migDir = mkdtempSync(join(tmpdir(), "vortex-origin-mig-"));
+    mkdirSync(join(migDir, "_session-archive"), { recursive: true });
+    const dbPath = join(migDir, "_session-archive", "metadata.sqlite");
+    const legacy = new Database(dbPath);
+    legacy.exec(`CREATE TABLE ingested_sessions (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT NOT NULL,
+      started_at TEXT NOT NULL, ended_at TEXT, model TEXT,
+      event_count INTEGER NOT NULL, raw_path TEXT NOT NULL,
+      normalized_path TEXT NOT NULL, ingested_at TEXT NOT NULL,
+      reviewed_at TEXT, source_mtime_ms INTEGER NOT NULL,
+      PRIMARY KEY (host, session_id));`);
+    const ins = legacy.prepare("INSERT INTO ingested_sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+    ins.run("claude-code", "m-raw", "/x", "2026-01-01T00:00:00Z", null, null, 1, "raw/claude-code/m-raw.jsonl", "normalized/x.jsonl", "2026-01-01T00:00:00Z", null, 1000);
+    ins.run("claude-code", "m-pulled", "/x", "2026-01-01T00:00:00Z", null, null, 1, "", "normalized/y.jsonl", "2026-01-01T00:00:00Z", null, 1000);
+    ins.run("claude-desktop", "m-desk", "/x", "2026-01-01T00:00:00Z", null, null, 1, "", "normalized/z.jsonl", "2026-01-01T00:00:00Z", null, 1000);
+    legacy.close();
+    const migStore = new SessionArchiveStore(migDir);
+    migStore.close();
+    const probe = new Database(dbPath, { readonly: true });
+    const rows = Object.fromEntries(
+      probe.prepare("SELECT session_id, origin FROM ingested_sessions").all().map((r) => [r.session_id, r.origin]),
+    );
+    probe.close();
+    rmSync(migDir, { recursive: true, force: true });
+    assert.equal(rows["m-raw"], "local", "raw copy proves local");
+    assert.equal(rows["m-pulled"], "pulled", "raw-less file-host row backfills as pulled");
+    assert.equal(rows["m-desk"], "", "ambiguous desktop row stays unknown (status-quo, never hijacked)");
   });
 
   check("writeSession rejects a path-traversal sessionId (no file escapes the archive)", () => {
@@ -1432,6 +1536,31 @@ try {
       const r3 = await vec.rebuildSessions(arch, fakeEmbed, { onlyMissing: true });
       assert.equal(r3.sessions, 0);
       assert.equal(r3.prunedSessions, 0);
+
+      // STALENESS: re-ingest om-1 with MORE content (mid-life streaming pushes
+      // the same session repeatedly) — its ingested_at advances, so onlyMissing
+      // must re-embed om-1 even though chunks already exist; om-2 stays put.
+      await new Promise((r) => setTimeout(r, 10)); // ensure a strictly newer ingested_at
+      arch.writeSession({
+        host: "claude-code", sessionId: "om-1", cwd: "/x", startedAt: "2026-05-21T10:00:00Z",
+        endedAt: "2026-05-21T10:45:00Z", model: "m",
+        events: [
+          mk2("t1", "user_message", "alpha topic one design question"),
+          mk2("t1", "assistant_message", "alpha topic one detailed answer"),
+          mk2("t2", "user_message", "alpha follow-up about the second design point"),
+          mk2("t2", "assistant_message", "alpha second detailed answer with more depth"),
+        ],
+      }, null, 2000);
+      const r4 = await vec.rebuildSessions(arch, fakeEmbed, { onlyMissing: true });
+      assert.equal(r4.sessions, 1, "the re-ingested session must be re-embedded");
+      assert.ok(
+        chunks.chunkIds("claude-code", "om-1").length > om1,
+        "om-1 chunks must reflect the grown content",
+      );
+
+      // And once refreshed, another pass is a no-op again.
+      const r5 = await vec.rebuildSessions(arch, fakeEmbed, { onlyMissing: true });
+      assert.equal(r5.sessions, 0, "refreshed marker makes the next pass skip");
     } finally {
       chunks.close();
       vec.close();
