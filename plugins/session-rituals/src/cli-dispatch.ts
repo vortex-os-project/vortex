@@ -32,7 +32,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   makeContext,
   loadVortexConfig,
@@ -54,6 +54,7 @@ import {
   detectInterruptedGitOp,
   type ArchiveSyncResult,
 } from "./archive-sync.js";
+import { parseHookStdin, readHookStream, waitForTranscriptStability, liveSkipForFinalize } from "./finalize.js";
 import { pruneHandoffs } from "./handoff.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
 import { autoReindexMemory } from "./commands/reindex.js";
@@ -341,7 +342,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       err(
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
           `  session-start  —  emit the start-of-session boot report (git pull + data counts + archive sync)\n` +
-          `  session-end    —  best-effort archive sync at wind-down (ingest closed sessions + auto-commit; crash-safe — session-start repeats it)\n` +
+          `  session-end    —  best-effort archive sync at wind-down, incl. the ending session itself when the host pipes its hook payload (crash-safe — session-start repeats it)\n` +
           `  catch-up       —  explicit archive sync now (ingest closed sessions, sweep raw copies, auto-commit, opt-in push); run before a manual sync\n` +
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
@@ -893,21 +894,27 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
 
 /**
  * `vortex session-end` — best-effort archive sync at wind-down (gated by
- * `autoRecord.archive` + `autoRecord.archiveAtEnd`): ingest the day's CLOSED
- * sessions, sweep expired raw copies, auto-commit the archive pathspec, and —
- * only with `sync.autoPush` opted in — push. The session that is ending right
- * now is USUALLY still skipped (its transcript was just written, so the 30s
- * live-session guard catches it) and lands at the next session start. That is
- * a heuristic, not a guarantee — after a long idle pause before exiting, the
- * ending session can be ingested here; that is safe, because any transcript
- * bytes the host appends afterwards advance the source mtime and the next
- * catch-up re-ingests (the archive self-heals to the complete copy). This
- * hook is a NET, not a guarantee: a killed terminal / crash means it never
- * runs, and session-start repeats every step — so a failure or skip here is
- * always silent and harmless.
+ * `autoRecord.archive` + `autoRecord.archiveAtEnd`): ingest closed sessions,
+ * sweep expired raw copies, auto-commit the archive pathspec, and — only with
+ * `sync.autoPush` opted in — push.
  *
- * Deliberately lean (a SessionEnd hook should finish in seconds): no report, no
- * reindex, no vectorize, no update checks.
+ * Finalize (0.14.2): the ENDING session itself is now included. The host pipes
+ * the hook payload into stdin; when it names a `transcript_path`, the hook
+ * waits for that file to stop changing (size+mtime stable ~1.2s, capped 12s —
+ * typically ~1.5s total) and lowers the ingest live-guard to the transcript's
+ * verified age, so the day's last session is archived and pushed before the
+ * process exits instead of waiting for tomorrow's session-start. Deliberately
+ * NOT a detached background worker: measured 2026-06-11 (statusline 0.14.1
+ * fix), a detached child dies with its Claude Code host. See finalize.ts.
+ *
+ * Still a NET, not a guarantee: no payload / an unstable file / a killed
+ * terminal / crash all degrade to the pre-0.14.2 behavior, and session-start
+ * repeats every step — a failure or skip here is always silent and harmless.
+ * Self-heal is unchanged: transcript bytes the host appends after the hook
+ * advance the source mtime and the next catch-up re-ingests the complete copy.
+ *
+ * Deliberately lean otherwise (a SessionEnd hook should finish in seconds): no
+ * report, no reindex, no vectorize, no update checks.
  *
  * History: this used to drop an empty placeholder worklog, which backfired (a
  * stub by date masks the very gap SessionStart's `detectWorklogGaps` should
@@ -918,7 +925,23 @@ async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promis
     const ctx = makeContext(repoRoot);
     const config = loadVortexConfig(ctx);
     if (!config.autoRecord.archive || !config.autoRecord.archiveAtEnd) return;
-    const r = await runArchiveSync(ctx, config, "end");
+
+    // Finalize the ending session when the host tells us which one it is.
+    // Absolute paths only — the host always sends one; a relative path would
+    // resolve against whatever cwd the hook ran in, which is never intended.
+    let finalize: { liveSessionSkipMs: number } | undefined;
+    try {
+      const payload = parseHookStdin(await readHookStream(process.stdin));
+      const tp = payload.transcriptPath;
+      if (tp && isAbsolute(tp) && existsSync(tp)) {
+        const mtimeMs = await waitForTranscriptStability(tp);
+        if (mtimeMs !== null) finalize = { liveSessionSkipMs: liveSkipForFinalize(mtimeMs) };
+      }
+    } catch {
+      // any stdin/stat oddity → plain sync, exactly the pre-finalize behavior
+    }
+
+    const r = await runArchiveSync(ctx, config, "end", finalize ? { catchUp: finalize } : undefined);
     if (r.lockSkipped) {
       out("archive sync skipped (another session is syncing)\n");
       return;
@@ -928,6 +951,9 @@ async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promis
     if (r.rawPruned > 0) parts.push(`${r.rawPruned} raw pruned`);
     if (r.committed) parts.push("committed");
     if (r.pushed) parts.push("pushed");
+    // Honest label: the override was APPLIED; whether the ending session was
+    // actually ingested shows in the archived count above.
+    if (finalize) parts.push(`finalize guard ${finalize.liveSessionSkipMs}ms`);
     out(`session-end archive sync: ${parts.length ? parts.join(", ") : "nothing to do"}\n`);
   } catch {
     // never block shutdown on the archive

@@ -47,6 +47,13 @@ export interface CatchUpOptions {
   readonly adapters?: sessionArchive.IngestParams["adapters"];
   /** Adapter environment override (e.g. a sandbox HOME). Tests use this. */
   readonly env?: sessionArchive.IngestParams["env"];
+  /**
+   * Live-guard override for the ingest (ms). The session-end finalize path
+   * lowers this to the ending transcript's verified age so that one session is
+   * admitted in the same hook run; everything else keeps the stock 30s guard
+   * (`undefined` = ingest default). See finalize.ts for the safety argument.
+   */
+  readonly liveSessionSkipMs?: number;
 }
 
 export async function catchUpSessions(
@@ -71,7 +78,13 @@ export async function catchUpSessions(
   // (a) Ingest this machine's not-yet-archived transcripts for the current
   // project. Writes the normalized copy into the archive (which git syncs) and
   // a local DB row. Text only — no vectorization here.
-  const ingestResult = await sessionArchive.ingest({ adapters, dataDir, cwd, env: opts?.env });
+  const ingestResult = await sessionArchive.ingest({
+    adapters,
+    dataDir,
+    cwd,
+    env: opts?.env,
+    ...(opts?.liveSessionSkipMs !== undefined ? { liveSessionSkipMs: opts.liveSessionSkipMs } : {}),
+  });
 
   // (b) Index normalized transcripts that arrived from another machine via git
   // pull — their text is on disk but this machine's DB has no row yet.

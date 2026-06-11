@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
@@ -101,7 +101,12 @@ import {
   sweepRawArchive,
   sweepOrphanTempFiles,
   archiveRelPath,
+  parseHookStdin,
+  readHookStream,
+  waitForTranscriptStability,
+  liveSkipForFinalize,
 } from "@vortex-os/session-rituals";
+import { PassThrough } from "node:stream";
 
 let failed = false;
 const log = (...a) => console.log("[verify-session-rituals]", ...a);
@@ -2815,6 +2820,124 @@ try {
   }
 }
 
+// ---------- session-end finalize (0.14.2): payload parse, stability wait, live-guard clamp ----------
+{
+  // (1) parseHookStdin — the happy path and every junk shape degrade safely.
+  const p1 = parseHookStdin(
+    JSON.stringify({ session_id: "s1", transcript_path: "C:/tmp/t.jsonl", reason: "exit", hook_event_name: "SessionEnd" }),
+  );
+  if (p1.transcriptPath !== "C:/tmp/t.jsonl" || p1.reason !== "exit") {
+    fail(`parseHookStdin should pick transcript_path+reason, got ${JSON.stringify(p1)}`);
+  }
+  for (const junk of ["", "   ", "not json {", "42", '"str"', "null", "[1,2]", '{"transcript_path":7}', '{"transcript_path":"  "}']) {
+    const p = parseHookStdin(junk);
+    if (p.transcriptPath !== null) fail(`parseHookStdin must yield null transcriptPath for junk ${JSON.stringify(junk)}`);
+  }
+
+  // (1b) readHookStream — normal payload resolves on end; byte cap truncates,
+  // destroys the stream, and stops accumulating; a held-open pipe resolves at
+  // the time bound; a TTY resolves "" immediately.
+  {
+    const s1 = new PassThrough();
+    const p1r = readHookStream(s1, { maxMs: 2_000 });
+    s1.end('{"transcript_path":"C:/t.jsonl"}');
+    if ((await p1r) !== '{"transcript_path":"C:/t.jsonl"}') fail("readHookStream should return the piped payload");
+
+    const s2 = new PassThrough();
+    const p2r = readHookStream(s2, { maxMs: 2_000, maxBytes: 10 });
+    s2.write("0123456789ABCDEF"); // 16 bytes > cap 10
+    const capped = await p2r;
+    if (capped.length !== 10) fail(`readHookStream must truncate at the byte cap, got ${capped.length}`);
+    if (!s2.destroyed) fail("readHookStream must destroy the stream on cap");
+    // late writes after settle must not grow the result (listeners removed)
+    try {
+      s2.write("more");
+    } catch {
+      // destroyed stream may reject writes — that is the point
+    }
+
+    const s3 = new PassThrough();
+    const t3 = Date.now();
+    s3.write('{"partial":'); // never ended
+    const timed = await readHookStream(s3, { maxMs: 300 });
+    if (Date.now() - t3 < 280) fail("readHookStream must wait for the time bound on a held-open pipe");
+    if (!timed.startsWith('{"partial":')) fail("readHookStream should return what arrived before the timeout");
+
+    const s4 = new PassThrough();
+    s4.isTTY = true;
+    if ((await readHookStream(s4, { maxMs: 5_000 })) !== "") fail("a TTY stream must resolve empty immediately");
+  }
+
+  // (2) liveSkipForFinalize — age passes through, floored at 1s, capped at 30s.
+  const now = Date.now();
+  if (liveSkipForFinalize(now - 5_000, now) !== 5_000) fail("liveSkip should equal the transcript age");
+  if (liveSkipForFinalize(now - 100, now) !== 1_000) fail("liveSkip must floor at 1s");
+  if (liveSkipForFinalize(now - 120_000, now) !== 30_000) fail("liveSkip must cap at the stock 30s");
+
+  // (3) waitForTranscriptStability — quiet file resolves to its mtime; a file
+  // still being appended resolves only after the writes stop; absent file and
+  // a never-quiet file (cap expiry) resolve null. Loose timing bounds: this
+  // must not flake on a slow machine.
+  const tmpFin = await mkdtemp(join(tmpdir(), "vortex-finalize-"));
+  try {
+    const quiet = join(tmpFin, "quiet.jsonl");
+    await writeFile(quiet, '{"kind":"session_header"}\n', "utf8");
+    const mQuiet = await waitForTranscriptStability(quiet, { pollMs: 40, stableForMs: 150, maxWaitMs: 3_000 });
+    if (mQuiet === null) fail("a quiet file must stabilize");
+
+    const busy = join(tmpFin, "busy.jsonl");
+    await writeFile(busy, "start\n", "utf8");
+    const writerDone = (async () => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise((r) => setTimeout(r, 70));
+        await appendFile(busy, `line ${i}\n`, "utf8");
+      }
+      return Date.now();
+    })();
+    const mBusy = await waitForTranscriptStability(busy, { pollMs: 40, stableForMs: 250, maxWaitMs: 6_000 });
+    const resolvedAt = Date.now();
+    const lastWriteAt = await writerDone;
+    if (mBusy === null) fail("a file whose writes stop must stabilize within the cap");
+    if (resolvedAt < lastWriteAt) fail("stability resolved while the writer was still appending");
+
+    const mAbsent = await waitForTranscriptStability(join(tmpFin, "absent.jsonl"), { pollMs: 40, stableForMs: 100, maxWaitMs: 500 });
+    if (mAbsent !== null) fail("an absent file must yield null (caller falls back to the plain sync)");
+
+    const never = join(tmpFin, "never.jsonl");
+    await writeFile(never, "start\n", "utf8");
+    let keepWriting = true;
+    const noisy = (async () => {
+      while (keepWriting) {
+        await new Promise((r) => setTimeout(r, 50));
+        await appendFile(never, "x\n", "utf8");
+      }
+    })();
+    const mNever = await waitForTranscriptStability(never, { pollMs: 40, stableForMs: 400, maxWaitMs: 700 });
+    keepWriting = false;
+    await noisy;
+    if (mNever !== null) fail("a never-quiet file must hit the cap and yield null");
+
+    // (4) plumbing: runArchiveSync accepts the finalize override end-to-end
+    // (sandbox home → adapters detect nothing; this asserts the option is
+    // passed through without breaking the sync, not the guard semantics —
+    // those are covered in memory-extended's own verify).
+    execFileSync("git", ["init", "-q"], { cwd: tmpFin });
+    execFileSync("git", ["config", "user.email", "verify@example.com"], { cwd: tmpFin });
+    execFileSync("git", ["config", "user.name", "verify"], { cwd: tmpFin });
+    await mkdir(join(tmpFin, "data", "_session-archive"), { recursive: true });
+    const ctxFin = makeContext(tmpFin);
+    const configFin = loadVortexConfig(ctxFin);
+    const rFin = await runArchiveSync(ctxFin, configFin, "end", {
+      catchUp: { env: { home: join(tmpFin, "fake-home") }, liveSessionSkipMs: 2_000 },
+    });
+    if (!rFin.ran) fail("runArchiveSync must run with the finalize live-guard override");
+
+    log("session-end finalize OK (stream end/cap/timeout/TTY, payload parse tolerant, live-guard clamp 1s..30s, stability quiet/busy/absent/cap, override plumbs through sync)");
+  } finally {
+    await rm(tmpFin, { recursive: true, force: true });
+  }
+}
+
 if (failed) {
   process.exit(1);
 } else {
@@ -4559,9 +4682,12 @@ async function verifyStatusline(log, fail) {
     if (forced.settings.theme !== "dark") fail("ensureStatusline must preserve unrelated settings keys");
     const root = "C:\\inst\\my repo";
     const directCmd = statuslineCommand(false, root);
-    if (!directCmd.startsWith('node "C:/inst/my repo/node_modules/@vortex-os/base/bin/vortex.mjs" statusline')) {
+    // Machine-neutral (0.14.2): the direct leg is cwd-relative — NO absolute
+    // path may appear, or a git-synced settings.json breaks every other machine.
+    if (!directCmd.startsWith('node "node_modules/@vortex-os/base/bin/vortex.mjs" statusline')) {
       fail(`direct command shape wrong: ${directCmd}`);
     }
+    if (/node "(?:[A-Za-z]:|\/|\\\\)/.test(directCmd)) fail(`direct command must not embed a machine path: ${directCmd}`);
     if (!directCmd.includes("|| npx --no-install vortex statusline || exit 0")) fail("direct command must chain the npx fallback");
     const direct = ensureStatusline({}, false, false, root);
     if (direct.status !== "installed" || direct.settings.statusLine?.command !== directCmd) {
@@ -4577,8 +4703,30 @@ async function verifyStatusline(log, fail) {
       { statusLine: { type: "command", command: statuslineCommand(true, "D:/elsewhere") } },
       false, false, root,
     );
-    if (otherMachine.status !== "installed") fail("another machine's direct form must count as ours and update");
-    log("statusline settings merge OK (fresh, idempotent, full↔lite, keep-foreign, force, npx↔direct, cross-machine)");
+    if (otherMachine.status !== "installed") fail("our lite direct form must count as ours and update to full");
+    // Legacy ≤0.14.1 absolute form (any machine's) must be recognized as ours
+    // and migrate in place to the machine-neutral form — the cross-machine
+    // disappearing-bar regression this exists for (measured 2026-06-11).
+    const legacyAbs =
+      'node "C:/Users/someone/projects/inst/node_modules/@vortex-os/base/bin/vortex.mjs" statusline || npx --no-install vortex statusline || exit 0';
+    if (!isOurStatuslineCommand(legacyAbs)) fail("legacy absolute direct form must still count as ours");
+    const migrated = ensureStatusline({ statusLine: { type: "command", command: legacyAbs } }, false, false, root);
+    if (migrated.status !== "installed" || migrated.settings.statusLine?.command !== directCmd) {
+      fail(`legacy absolute form must migrate to the machine-neutral command, got ${JSON.stringify(migrated.settings.statusLine)}`);
+    }
+    // Legacy lite with a SPACE in the path, and the current relative lite.
+    const legacyLiteSpaces =
+      'node "C:/Users/some one/my inst/node_modules/@vortex-os/base/bin/vortex.mjs" statusline lite || npx --no-install vortex statusline lite || exit 0';
+    if (!isOurStatuslineCommand(legacyLiteSpaces)) fail("legacy absolute LITE form (path with spaces) must count as ours");
+    if (!isOurStatuslineCommand(statuslineCommand(true, root))) fail("current relative lite form must count as ours");
+    // A wrapper that merely CALLS our bin is NOT ours — never clobber it.
+    const wrapper =
+      'node "setup.js" && node "node_modules/@vortex-os/base/bin/vortex.mjs" statusline || npx --no-install vortex statusline || exit 0';
+    if (isOurStatuslineCommand(wrapper)) fail("a wrapper command must not be claimed as ours");
+    if (ensureStatusline({ statusLine: { type: "command", command: wrapper } }, false).status !== "kept-existing") {
+      fail("a wrapper command must be kept, not replaced");
+    }
+    log("statusline settings merge OK (fresh, idempotent, full↔lite, keep-foreign, force, npx↔direct, machine-neutral, legacy-absolute migrates)");
   }
 
   // sanitization — control chars / ANSI / newlines in dynamic text never break the bar
