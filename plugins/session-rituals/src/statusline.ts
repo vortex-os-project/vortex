@@ -29,7 +29,7 @@
  *    on any failure a segment silently falls back to a neutral value.
  */
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -389,38 +389,49 @@ function countClaudeSessionsWin32(): number {
     // no/torn cache — first render serves the floor and kicks off a refresh
   }
 
-  // Stale or missing — serve the last known value NOW and refresh in the
-  // background (stale-while-revalidate): the render path never waits on
-  // PowerShell. Re-writing the cache with a bumped timestamp BEFORE spawning
-  // doubles as the refresh lock — concurrent sessions hitting the same expiry
-  // see a fresh cache and don't stampede one spawn each. The detached child
-  // overwrites it with the real count when the query lands (~0.5–1s later).
+  // Stale or missing — refresh now, ONCE per TTL window, with a hard time
+  // bound. (0.14.0 tried a detached background PowerShell here so the render
+  // path never waited at all; measured 2026-06-11, the detached child is
+  // killed when the bar process exits — under Claude Code's statusLine host
+  // too — so the refresh never landed and a stale count pinned forever.)
+  // Bumping the cache timestamp BEFORE the query is both the stampede lock
+  // (concurrent sessions hitting the same expiry see a fresh cache) and the
+  // failure backoff (a failed query retries no sooner than the next TTL).
+  // Cost honestly stated: at most ONE render per TTL window blocks ≤1.5s
+  // (a warm CIM query measures ~0.3–0.7s); every other render reads the file.
   const fallback = lastKnown ?? 1;
   try {
     writeFileSync(cachePath, JSON.stringify({ count: fallback, at: Date.now() }), "utf8");
+  } catch {
+    // cache write failure — fall through; worst case the query runs per render
+  }
+  let count = fallback;
+  try {
     // Residual known limits (accepted): a Desktop installed OUTSIDE the
     // default `AnthropicClaude` dir keeps its MAIN process counted (children
     // still drop via `--type=`), and an elevated process with unreadable
     // fields counts — `-notmatch` on $null is true, so unreadable rows
     // over-count toward the old behavior, never under-count a real session.
-    // `$c -lt 1 → 1`: an npm-installed Claude Code runs under node.exe, so
-    // zero `claude.exe` matches is normal for the very session rendering this.
-    const psPath = cachePath.replace(/'/g, "''");
     const script =
-      "$c = @(Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | " +
-      "Where-Object { $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=' }).Count; " +
-      "if ($c -lt 1) { $c = 1 }; " +
-      `[IO.File]::WriteAllText('${psPath}', '{"count":' + $c + ',"at":' + [DateTimeOffset]::Now.ToUnixTimeMilliseconds() + '}')`;
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      detached: true,
-      stdio: "ignore",
+      "@(Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | " +
+      "Where-Object { $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=' }).Count";
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 1_500,
       windowsHide: true,
     });
-    child.unref(); // the bar process exits immediately; the refresh lands on its own
+    const n = Number.parseInt(out.trim(), 10);
+    // 0 still renders as 1 ("this session"): an npm-installed Claude Code runs
+    // under node.exe, not claude.exe, so the current session may match nothing.
+    count = Number.isFinite(n) && n > 0 ? n : 1;
+    writeFileSync(cachePath, JSON.stringify({ count, at: Date.now() }), "utf8");
   } catch {
-    // cache write / spawn failure — keep serving the fallback, retry next expiry
+    // PowerShell unavailable/timed out — serve the fallback; the bump above
+    // already deferred the next attempt by one TTL. Never fall back to the
+    // bare name count (that is the Desktop ⧉ 10 bug this replaces).
   }
-  return fallback;
+  return count;
 }
 
 /**

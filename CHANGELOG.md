@@ -17,6 +17,23 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.14.1] — 2026-06-11
+
+Patch. One fix found dogfooding 0.14.0 within the hour (the 0.13.1 pattern —
+live verification caught what the suite could not):
+
+- **Windows ⧉ count refresh actually lands now**: 0.14.0 refreshed the
+  session count from a DETACHED background PowerShell so the render never
+  waited — measured on the real Claude Code statusLine host, that detached
+  child is killed the moment the bar process exits, so the refresh never
+  wrote and a stale count pinned forever. The refresh is now a bounded
+  synchronous query: at most ONE render per 30s window runs the identity
+  query (≤1.5s hard timeout; measured ~1.1s cold, 179ms for every other
+  render off the warm cache), the timestamp bump doubles as stampede lock
+  and failure backoff, and a failed query never falls back to the bare name
+  count (the Desktop ⧉ 10 bug). Self-heals a poisoned/stale cache in the
+  first render after expiry.
+
 ## [@vortex-os/base 0.14.0] — 2026-06-11
 
 Minor. The status bar now ships wired-by-default, plus two fixes reported from
