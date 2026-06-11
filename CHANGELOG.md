@@ -17,6 +17,60 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.14.2] — 2026-06-11
+
+Patch. The day's LAST session now reaches the archive (and, with
+`sync.autoPush`, the remote) the same day instead of waiting for the next
+session start:
+
+- **SessionEnd finalizes the ending session itself**: the hook now reads the
+  host's hook payload from stdin (Claude Code pipes `transcript_path` +
+  `reason` into SessionEnd), waits for that one transcript to stop changing
+  (size+mtime stable for ~1.2s, polled, hard-capped at 12s — measured ~1.5s
+  added to exit), and runs the archive sync with the ingest live-guard lowered
+  to the transcript's VERIFIED age (floored 1s, capped at the stock 30s). The
+  closing session is admitted in the same hook run. The lowered guard applies
+  to that whole ingest pass, so another session AT LEAST AS QUIET as the
+  ending one can ride along — the same by-design behavior the stock guard
+  already has for any session idle >30s, covered by the same mtime self-heal;
+  a transcript still being actively written stays excluded either way. Before
+  this, the ending transcript was always <30s fresh at hook time, so "wrap up
+  and leave" never pushed the final conversation — the user-visible symptom
+  this patch removes.
+- **Deliberately NOT a detached background worker** (the design review's first
+  suggestion): measured 2026-06-11 on the statusline (0.14.0→0.14.1), a
+  detached child is killed the moment its Claude Code host exits — a finalizer
+  spawned from a SessionEnd hook would die exactly when needed. Bounded
+  in-hook work is the variant that actually runs.
+- **Every safety property is preserved**: no payload / junk JSON / missing or
+  never-stable file degrade to the exact pre-0.14.2 sync (verified); a killed
+  terminal / crash skips the hook entirely and the next session-start net
+  ingests as before; bytes the host appends after the hook advance the source
+  mtime and the next catch-up re-ingests (self-heal unchanged). A manual
+  `vortex session-end` on a TTY never waits for stdin.
+- Plumbing: `CatchUpOptions.liveSessionSkipMs` passes through to the ingest's
+  existing `liveSessionSkipMs` (memory-extended API, already published — no
+  add-on release needed). New `finalize.ts` helpers (`readHookStream`,
+  `parseHookStdin`, `waitForTranscriptStability`, `liveSkipForFinalize`) are
+  exported and covered in verify (stream cap/timeout/TTY, parse tolerance,
+  clamp bounds, quiet/busy/absent/cap stability, end-to-end override through
+  `runArchiveSync`). Only absolute `transcript_path`s are honored.
+- **statusLine command is machine-neutral now**: `statusline install` (and the
+  init/update one-shot wiring) used to embed the installing machine's ABSOLUTE
+  bin path — but `.claude/settings.json` is git-synced, so on every OTHER
+  machine of the same instance the `node` leg could never succeed and the bar
+  degraded to the slow npx leg or vanished (measured 2026-06-11: machine B's
+  bar disappeared mid-session right after pulling machine A's path). The
+  direct leg is now cwd-RELATIVE (`node "node_modules/.../vortex.mjs"`) —
+  identical on every machine, same ~180ms in-project speed; npx stays chained
+  behind it. Accepted residual: with the session shell parked OUTSIDE the
+  project both legs can miss and the bar blanks until the shell returns.
+  Legacy absolute commands (≤0.14.1, any machine's) are still recognized as
+  ours — **existing instances: run `vortex statusline install` once** (the
+  one-shot init/update wiring deliberately won't re-touch a configured bar)
+  and commit; the same settings then work on all machines, ending the
+  path ping-pong.
+
 ## [@vortex-os/base 0.14.1] — 2026-06-11
 
 Patch. One fix found dogfooding 0.14.0 within the hour (the 0.13.1 pattern —

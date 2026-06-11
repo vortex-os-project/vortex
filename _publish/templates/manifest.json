@@ -1,6 +1,6 @@
 {
   "schema": "vortex-template-index/1",
-  "baseVersion": "0.14.1",
+  "baseVersion": "0.14.2",
   "files": [
     {
       "templateId": "commands/agenda.md",
@@ -45,7 +45,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "e434c141420559a23aff3161813a0ef6148e6c2f9fa6422659c02969a9c036b8"
+      "sha256": "5ce21fa319e9d5cfa0ac5da0b6db7c90f75efb641d33c14b5128153e4e76938d"
     },
     {
       "templateId": "routers/CLAUDE.md",
