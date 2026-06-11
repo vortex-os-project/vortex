@@ -100,7 +100,7 @@ npx vortex init
 
 `/recall` lights up only when the optional `@vortex-os/memory-extended` add-on is installed alongside base; every other command works base-only.
 
-CLI entry points: `npx vortex --list`, `npx vortex status`, `npx vortex session-start`, `npx vortex doctor`. Optional eye-candy: `npx vortex statusline install` wires a colored Claude Code status bar (model + effort meter, context gauge, rate limits, git, VortEX version; `--lite` for a 1-line variant) into `.claude/settings.json` — non-destructive, an existing bar is kept.
+CLI entry points: `npx vortex --list`, `npx vortex status`, `npx vortex session-start`, `npx vortex doctor`. Eye-candy included by default since 0.14.0: `init`/`update` wire a colored Claude Code status bar (model + effort meter, context gauge, rate limits, git, VortEX version) into `.claude/settings.json` — non-destructive (an existing bar is kept) and one-shot (delete the `statusLine` entry and it stays deleted). `npx vortex statusline install [--lite|--force]` still wires/switches it by hand.
 
 ### A. GitHub instance (recommended)
 
