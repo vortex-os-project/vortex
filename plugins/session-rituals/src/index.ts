@@ -84,6 +84,8 @@ export {
   safeSegment,
   ensureStatusline,
   statuslineCommand,
+  isOurStatuslineCommand,
+  LOCAL_BIN_RELPATH,
   runStatuslineCli,
 } from "./statusline.js";
 export type {

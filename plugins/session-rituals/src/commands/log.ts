@@ -1,26 +1,30 @@
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import { WorklogStore, appendSection } from "@vortex-os/worklog";
+import { ensureWorklogEntry } from "../worklog-write.js";
 
 export interface WorklogAppendResult {
   readonly path: string;
   readonly date: string;
   readonly keyword: string;
   readonly sectionTitle: string;
+  /** True when this call had to create today's worklog file first. */
+  readonly createdEntry: boolean;
 }
 
 /**
  * `/log <section-title>` — Append a `## <section-title>` section to today's
- * worklog entry. If no worklog exists for today, the command errors (entry
- * creation with frontmatter is left to the host so it can apply
- * project-specific conventions). The body of the new section is left empty
- * for the caller to fill in.
+ * worklog entry, creating the entry first when none exists yet (via
+ * `ensureWorklogEntry`, the same create primitive the auto-worklog paths use —
+ * so the documented "creates it if needed" contract holds on a fresh day).
+ * The body of the new section is left empty for the caller to fill in.
  *
  * This is a deliberately small command — the goal is to make "add a quick
  * note to today's worklog" a one-liner, not to replace a real editor.
  */
 export const logCommand: Command<WorklogAppendResult> = {
   name: "log",
-  description: "Append a `## <section-title>` section to today's worklog entry. Throws if today's worklog does not exist (run `/vortex init` once to bootstrap).",
+  description:
+    "Append a `## <section-title>` section to today's worklog entry (creates the entry first if none exists yet today).",
   args: [
     {
       name: "section",
@@ -34,13 +38,14 @@ export const logCommand: Command<WorklogAppendResult> = {
       throw new Error("`/log` requires a section title.");
     }
 
-    const date = todayIso();
+    const ensured = await ensureWorklogEntry(input.context);
+    // Re-read through the store for the full WorklogEntry shape appendSection
+    // takes (frontmatter + body) — ensureWorklogEntry returns only the pointer.
     const store = new WorklogStore(`${input.context.dataDir}/worklog`);
-    const todayEntry = await store.get(date);
+    const todayEntry = await store.get(ensured.date);
     if (!todayEntry) {
-      throw new Error(
-        `No worklog entry exists for ${date}. Create one first; this command only appends sections.`,
-      );
+      // ensureWorklogEntry just wrote it — only a racing delete gets here.
+      throw new Error(`Could not read back today's worklog at ${ensured.path}.`);
     }
 
     await appendSection(todayEntry, sectionTitle, "");
@@ -49,14 +54,7 @@ export const logCommand: Command<WorklogAppendResult> = {
       date: todayEntry.date,
       keyword: todayEntry.keyword,
       sectionTitle,
+      createdEntry: ensured.created,
     };
   },
 };
-
-function todayIso(): string {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}

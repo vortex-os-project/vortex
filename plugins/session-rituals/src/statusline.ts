@@ -29,8 +29,9 @@
  *    on any failure a segment silently falls back to a neutral value.
  */
 
-import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSettings, serializeSettings, type ClaudeSettings } from "./ensure-hooks.js";
 
@@ -349,14 +350,87 @@ export function sniffEffortFromTranscript(transcriptPath: string, maxBytes = 4_0
   }
 }
 
-/** Count open Claude Code sessions (one `claude` process per session). Falls back to 1. */
+/** How long a Windows session count may be served from the temp-dir cache. */
+const CLAUDE_COUNT_TTL_MS = 30_000;
+
+/**
+ * Windows session count. A bare name count is wrong here: Claude DESKTOP's
+ * executable is also `claude.exe`, and as an Electron app ONE window runs
+ * 6–12 same-named processes (main + renderer/GPU/network children) — counting
+ * tasklist matches showed ⧉ 10 with zero CLI sessions (user report,
+ * 2026-06-11). So filter by process identity instead: anything installed
+ * under `AnthropicClaude` (the Desktop app's install dir) or carrying an
+ * Electron child marker (`--type=`) is not a Claude Code session. That
+ * identity query (CIM via PowerShell) costs ~0.5–1s — too slow for the
+ * per-refresh hot path — so the result is cached in the user temp dir for
+ * CLAUDE_COUNT_TTL_MS: most refreshes read a tiny JSON file, and the real
+ * query runs at most ~2×/minute.
+ */
+function countClaudeSessionsWin32(): number {
+  const cachePath = join(tmpdir(), "vortex-statusline-claude-count.json");
+  let lastKnown: number | null = null;
+  try {
+    const cached = JSON.parse(readFileSync(cachePath, "utf8")) as { count?: unknown; at?: unknown };
+    if (
+      typeof cached.count === "number" &&
+      Number.isFinite(cached.count) &&
+      cached.count >= 1 &&
+      typeof cached.at === "number"
+    ) {
+      if (
+        Date.now() >= cached.at && // a clock that moved backwards invalidates, never pins
+        Date.now() - cached.at < CLAUDE_COUNT_TTL_MS
+      ) {
+        return Math.floor(cached.count);
+      }
+      lastKnown = Math.floor(cached.count); // stale but servable while we revalidate
+    }
+  } catch {
+    // no/torn cache — first render serves the floor and kicks off a refresh
+  }
+
+  // Stale or missing — serve the last known value NOW and refresh in the
+  // background (stale-while-revalidate): the render path never waits on
+  // PowerShell. Re-writing the cache with a bumped timestamp BEFORE spawning
+  // doubles as the refresh lock — concurrent sessions hitting the same expiry
+  // see a fresh cache and don't stampede one spawn each. The detached child
+  // overwrites it with the real count when the query lands (~0.5–1s later).
+  const fallback = lastKnown ?? 1;
+  try {
+    writeFileSync(cachePath, JSON.stringify({ count: fallback, at: Date.now() }), "utf8");
+    // Residual known limits (accepted): a Desktop installed OUTSIDE the
+    // default `AnthropicClaude` dir keeps its MAIN process counted (children
+    // still drop via `--type=`), and an elevated process with unreadable
+    // fields counts — `-notmatch` on $null is true, so unreadable rows
+    // over-count toward the old behavior, never under-count a real session.
+    // `$c -lt 1 → 1`: an npm-installed Claude Code runs under node.exe, so
+    // zero `claude.exe` matches is normal for the very session rendering this.
+    const psPath = cachePath.replace(/'/g, "''");
+    const script =
+      "$c = @(Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | " +
+      "Where-Object { $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=' }).Count; " +
+      "if ($c -lt 1) { $c = 1 }; " +
+      `[IO.File]::WriteAllText('${psPath}', '{"count":' + $c + ',"at":' + [DateTimeOffset]::Now.ToUnixTimeMilliseconds() + '}')`;
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref(); // the bar process exits immediately; the refresh lands on its own
+  } catch {
+    // cache write / spawn failure — keep serving the fallback, retry next expiry
+  }
+  return fallback;
+}
+
+/**
+ * Count open Claude Code sessions (one `claude` process per session). Falls
+ * back to 1. macOS/Linux stay on `pgrep -x claude`: the exact-name match
+ * already excludes the Desktop app there (`Claude`, `Claude Helper (…)`).
+ */
 function countClaudeSessions(): number {
   try {
-    if (process.platform === "win32") {
-      const out = execFileSync("tasklist", [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      const n = (out.match(/claude\.exe/gi) ?? []).length;
-      return n > 0 ? n : 1;
-    }
+    if (process.platform === "win32") return countClaudeSessionsWin32();
     const out = execFileSync("pgrep", ["-x", "claude"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

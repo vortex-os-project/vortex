@@ -81,6 +81,7 @@ import {
   makeBar,
   ensureStatusline,
   statuslineCommand,
+  isOurStatuslineCommand,
   sniffEffortFromTranscript,
   safeSegment,
   ladderStage,
@@ -405,12 +406,40 @@ try {
   const logResult = await runSlash("/log Appended by verify", { registry, context });
   if (!logResult || !logResult.path) {
     fail("log did not return a path");
+  } else if (logResult.createdEntry !== false) {
+    fail(`/log with an existing entry should report createdEntry:false, got ${logResult.createdEntry}`);
   } else {
     const updated = await readFile(logResult.path, "utf8");
     if (!updated.includes("## Appended by verify")) {
       fail("worklog file missing appended section header");
     } else {
       log(`log appended section to ${logResult.date}-${logResult.keyword}`);
+    }
+  }
+
+  // /log on a day with NO worklog yet — creates the entry first, then appends
+  // (0.14.0: the code now matches the documented "creates it if needed"
+  // contract instead of throwing).
+  {
+    const logTmp = await mkdtemp(join(tmpdir(), "vortex-log-create-"));
+    try {
+      await mkdir(join(logTmp, "data"), { recursive: true });
+      const createdLog = await runSlash("/log First section of the day", {
+        registry: createRitualRegistry(),
+        context: makeContext(logTmp),
+      });
+      if (!createdLog || !createdLog.path || createdLog.createdEntry !== true) {
+        fail(`/log on empty day — expected createdEntry:true + a path, got ${JSON.stringify(createdLog)?.slice(0, 140)}`);
+      } else {
+        const text = await readFile(createdLog.path, "utf8");
+        if (!text.includes("type: worklog") || !text.includes("## First section of the day")) {
+          fail(`/log on empty day — created file malformed: ${text.slice(0, 140)}`);
+        } else {
+          log(`/log on empty day OK (entry created with frontmatter, then section appended)`);
+        }
+      }
+    } finally {
+      await rm(logTmp, { recursive: true, force: true });
     }
   }
 
@@ -2874,6 +2903,76 @@ async function verifyVortex(log, fail) {
       log(`/vortex update dispatch OK (routes to runUpdate; dev-tree status=${upDispatch.status})`);
     }
 
+    // 1c) A NON-dry-run /vortex update wires missing hooks + the status bar
+    //     into .claude/settings.json even when templates can't run (the
+    //     0.12.1 upgrade-path guarantee, extended to statusLine in 0.14.0).
+    //     The bar is offered ONCE (state in data/.vortex/statusline.json):
+    //     deleting the entry afterwards is a durable opt-out, and a foreign
+    //     bar is KEPT, never replaced.
+    {
+      const upTmp = await mkdtemp(join(tmpdir(), "vortex-update-wires-"));
+      try {
+        await mkdir(join(upTmp, "data"), { recursive: true });
+        const upCtx = makeContext(upTmp);
+        await runSlash("/vortex update", { registry: createRitualRegistry(), context: upCtx });
+        const upSettings = JSON.parse(await readFile(join(upTmp, ".claude", "settings.json"), "utf8"));
+        const upSs = upSettings.hooks?.SessionStart?.[0]?.hooks?.[0]?.command ?? "";
+        if (upSs !== SESSION_START_COMMAND) {
+          fail(`/vortex update (bare tree) — SessionStart hook not wired, got: ${upSs}`);
+        } else if (upSettings.statusLine?.type !== "command" || !isOurStatuslineCommand(upSettings.statusLine?.command)) {
+          fail(`/vortex update (bare tree) — VortEX statusLine not wired, got: ${JSON.stringify(upSettings.statusLine)}`);
+        } else if (!existsSync(join(upTmp, "data", ".vortex", "statusline.json"))) {
+          fail(`/vortex update — statusline one-shot state file not written`);
+        } else {
+          log(`/vortex update wires hooks + statusLine OK (bare tree gains both + one-shot state)`);
+        }
+        // Delete the bar and update again — it must STAY deleted (opt-out).
+        const { statusLine: _dropped, ...withoutBar } = upSettings;
+        await writeFile(
+          join(upTmp, ".claude", "settings.json"),
+          JSON.stringify(withoutBar, null, 2) + "\n",
+          "utf8",
+        );
+        await runSlash("/vortex update", { registry: createRitualRegistry(), context: upCtx });
+        const afterOptOut = JSON.parse(await readFile(join(upTmp, ".claude", "settings.json"), "utf8"));
+        if (afterOptOut.statusLine !== undefined) {
+          fail(`/vortex update — deleted statusLine was resurrected: ${JSON.stringify(afterOptOut.statusLine)}`);
+        } else {
+          log(`/vortex update honors statusLine opt-out OK (deleted entry stays deleted)`);
+        }
+      } finally {
+        await rm(upTmp, { recursive: true, force: true });
+      }
+    }
+
+    // 1d) A FOREIGN statusLine survives the one-time offer untouched, and the
+    //     offer is still recorded (no retry on the next update).
+    {
+      const fbTmp = await mkdtemp(join(tmpdir(), "vortex-update-foreign-"));
+      try {
+        await mkdir(join(fbTmp, "data"), { recursive: true });
+        await mkdir(join(fbTmp, ".claude"), { recursive: true });
+        const foreignCmd = "my-own-statusline --flag";
+        await writeFile(
+          join(fbTmp, ".claude", "settings.json"),
+          JSON.stringify({ statusLine: { type: "command", command: foreignCmd } }, null, 2) + "\n",
+          "utf8",
+        );
+        await runSlash("/vortex update", { registry: createRitualRegistry(), context: makeContext(fbTmp) });
+        const kept = JSON.parse(await readFile(join(fbTmp, ".claude", "settings.json"), "utf8"));
+        const state = JSON.parse(await readFile(join(fbTmp, "data", ".vortex", "statusline.json"), "utf8"));
+        if (kept.statusLine?.command !== foreignCmd) {
+          fail(`/vortex update — foreign statusLine was replaced: ${JSON.stringify(kept.statusLine)}`);
+        } else if (state.result !== "kept-existing") {
+          fail(`/vortex update — foreign-bar offer should record kept-existing, got: ${state.result}`);
+        } else {
+          log(`/vortex update keeps a foreign statusLine OK (user bar untouched, offer recorded)`);
+        }
+      } finally {
+        await rm(fbTmp, { recursive: true, force: true });
+      }
+    }
+
     // 1b) argvToSlash — reassembles argv for the NON-/vortex commands (which go
     //     through the whitespace-split runner): spaced values re-quoted, empty
     //     tokens dropped. `/vortex` no longer uses this — the CLI threads its
@@ -2968,6 +3067,10 @@ async function verifyVortex(log, fail) {
         const ssCmd = settings.hooks?.SessionStart?.[0]?.hooks?.[0]?.command ?? "";
         if (ssCmd !== SESSION_START_COMMAND) {
           fail(`/vortex init — settings.json missing SessionStart hook, got: ${ssCmd}`);
+        }
+        // 0.14.0: init wires the status bar by default (merge-safe).
+        if (settings.statusLine?.type !== "command" || !isOurStatuslineCommand(settings.statusLine?.command)) {
+          fail(`/vortex init — settings.json missing the VortEX statusLine, got: ${JSON.stringify(settings.statusLine)}`);
         }
       }
       if (full.externalFolders !== undefined) {

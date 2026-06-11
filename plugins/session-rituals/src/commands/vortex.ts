@@ -19,6 +19,7 @@ import {
   parseSettings,
   serializeSettings,
 } from "../ensure-hooks.js";
+import { LOCAL_BIN_RELPATH, ensureStatusline, type StatuslineInstallResult } from "../statusline.js";
 import { applyGlobalSetup, recordGlobalSetupDecline, isSafeInstanceRoot } from "../global-setup.js";
 import {
   committableUpdatePaths,
@@ -329,7 +330,7 @@ function runHelp(): VortexHelpResult {
       {
         name: "log",
         description:
-          "Append a `## <section-title>` section to today's worklog entry. Throws if today's worklog does not exist (run `/vortex init` once to bootstrap).",
+          "Append a `## <section-title>` section to today's worklog entry (creates the entry first if none exists yet today).",
       },
       {
         name: "decision",
@@ -359,6 +360,40 @@ interface InitArgs {
  * yields throwaway seeds. English by design — this is public framework output.
  */
 const DEFAULT_INIT_TASK = "Setting up my VortEX instance";
+
+/**
+ * One-shot gate for the DEFAULT statusline wiring (init/update). The settings
+ * merge alone cannot honor "delete the statusLine entry to opt out": a deleted
+ * entry is indistinguishable from a never-wired one, so a bare re-ensure would
+ * resurrect it on every `vortex update`. This state file records "VortEX
+ * already offered the bar once for this instance" — once present, init/update
+ * never auto-wire again (the explicit `vortex statusline install` keeps
+ * working any time). It sits in data/.vortex/ next to the ownership manifest
+ * (instance-committed) so the opt-out survives cross-machine syncs. Known
+ * residual: a bar wired MANUALLY before any init/update wrote this state can
+ * be re-offered once — then the state exists and the opt-out holds.
+ */
+function statuslineStatePath(ctx: { readonly dataDir: string }): string {
+  return join(ctx.dataDir, ".vortex", "statusline.json"); // ctx.dataDir, not a hardcoded data/ — non-default data dirs resolve too
+}
+
+async function recordStatuslineOffered(
+  ctx: { readonly dataDir: string },
+  by: "init" | "update",
+  result: string,
+): Promise<void> {
+  const p = statuslineStatePath(ctx);
+  await mkdir(dirname(p), { recursive: true });
+  await writeFile(
+    p,
+    JSON.stringify(
+      { schema: "vortex-statusline-state/1", offeredAt: new Date().toISOString(), by, result },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+}
 
 /**
  * Resolve the directory that ships the `init` assets (`templates/`). This file
@@ -648,23 +683,53 @@ async function runInit(
   // boot report + worklog net fire automatically — without the user knowing any
   // command. Non-destructive: only adds our entries if absent; a malformed
   // settings file is reported (never overwritten) and init still completes.
+  // The status bar ships wired-by-default under the same merge-safe rule: a
+  // bar the user already configured is KEPT (`vortex statusline install
+  // --force` replaces it explicitly; deleting the statusLine entry opts out).
   const hookNotes: string[] = [];
   try {
     const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
     const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
     const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), { guard: true });
-    if (!alreadyWired) {
+    // One-shot: only offer the bar if this instance was never offered it
+    // before — see statuslineStatePath (deleting the entry then stays deleted).
+    let slStatus: StatuslineInstallResult["status"] | "skipped" = "skipped";
+    let nextSettings = settings;
+    if (!existsSync(statuslineStatePath(input.context))) {
+      const directRoot = existsSync(join(input.context.repoRoot, ...LOCAL_BIN_RELPATH))
+        ? input.context.repoRoot
+        : undefined;
+      const sl = ensureStatusline(settings, false, false, directRoot);
+      slStatus = sl.status;
+      nextSettings = sl.settings;
+    }
+    if (!alreadyWired || slStatus === "installed") {
       await mkdir(join(input.context.repoRoot, ".claude"), { recursive: true });
-      await writeFile(settingsPath, serializeSettings(settings), "utf8");
-      created.push(settingsPath);
-      hookNotes.push(
-        `Wired ${added.join(" + ")} hook(s) into .claude/settings.json — the VortEX boot report runs automatically at session start` +
-          (added.includes("PreToolUse")
-            ? ", and the write guard now denies literal control bytes in file writes (remove the PreToolUse group to opt out)."
-            : "."),
-      );
+      await writeFile(settingsPath, serializeSettings(nextSettings), "utf8");
+      if (existingText === null) created.push(settingsPath); // pre-existing file = modified, not created
+      if (!alreadyWired) {
+        hookNotes.push(
+          `Wired ${added.join(" + ")} hook(s) into .claude/settings.json — the VortEX boot report runs automatically at session start` +
+            (added.includes("PreToolUse")
+              ? ", and the write guard now denies literal control bytes in file writes (remove the PreToolUse group to opt out)."
+              : "."),
+        );
+      }
+      if (slStatus === "installed") {
+        hookNotes.push(
+          "Wired the VortEX status bar (statusLine) into .claude/settings.json — shows model/context/limits/git at a glance (delete the statusLine entry to opt out for good; `vortex statusline install --lite` for the 1-line form).",
+        );
+      }
     } else {
       hookNotes.push("Session hooks already wired in .claude/settings.json.");
+    }
+    if (slStatus === "kept-existing") {
+      hookNotes.push(
+        "Kept your existing statusLine (not VortEX's) — switch with `vortex statusline install --force` if you want the VortEX bar.",
+      );
+    }
+    if (slStatus !== "skipped") {
+      await recordStatuslineOffered(input.context, "init", slStatus);
     }
   } catch (e) {
     hookNotes.push(
@@ -855,24 +920,64 @@ async function runUpdate(
   // instances. Same merge-safe ensure as init — only missing entries are
   // added, user customizations and foreign hooks stay untouched. Never for a
   // dry-run; a malformed settings file is reported, not overwritten.
+  // The status bar rides the same path (wired-by-default since 0.14.0): an
+  // existing instance gains it on its next `vortex update`, while a bar the
+  // user configured themselves is kept untouched.
   if (!dryRun) {
     try {
       const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
       const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
       const { settings, added, alreadyWired } = ensureVortexHooks(parseSettings(existingText), { guard: true });
-      if (!alreadyWired) {
+      // One-shot: only offer the bar if this instance was never offered it
+      // before — a statusLine the user deleted stays deleted on every later
+      // update (see statuslineStatePath).
+      let slStatus: StatuslineInstallResult["status"] | "skipped" = "skipped";
+      let nextSettings = settings;
+      if (!existsSync(statuslineStatePath(input.context))) {
+        const directRoot = existsSync(join(input.context.repoRoot, ...LOCAL_BIN_RELPATH))
+          ? input.context.repoRoot
+          : undefined;
+        const sl = ensureStatusline(settings, false, false, directRoot);
+        slStatus = sl.status;
+        nextSettings = sl.settings;
+      }
+      if (!alreadyWired || slStatus === "installed") {
         await mkdir(join(input.context.repoRoot, ".claude"), { recursive: true });
-        await writeFile(settingsPath, serializeSettings(settings), "utf8");
-        result = {
-          ...result,
-          nextActions: [
-            ...result.nextActions,
+        await writeFile(settingsPath, serializeSettings(nextSettings), "utf8");
+        const notes: string[] = [];
+        if (!alreadyWired) {
+          notes.push(
             `Wired missing ${added.join(" + ")} hook(s) into .claude/settings.json` +
               (added.includes("PreToolUse")
                 ? " — the write guard now denies literal control bytes in file writes (remove the PreToolUse group to opt out)."
                 : "."),
-          ],
+          );
+        }
+        if (slStatus === "installed") {
+          notes.push(
+            "Wired the VortEX status bar (statusLine) into .claude/settings.json — shows model/context/limits/git at a glance (delete the statusLine entry to opt out for good; `vortex statusline install --lite` for the 1-line form).",
+          );
+        }
+        result = {
+          ...result,
+          nextActions: [...result.nextActions, ...notes],
         };
+      }
+      if (slStatus !== "skipped") {
+        await recordStatuslineOffered(input.context, "update", slStatus);
+        // Commit the one-shot state on its own, NOT via committableUpdatePaths:
+        // the opt-out must survive a cross-machine sync (an uncommitted state
+        // file + a synced settings deletion would resurrect the bar on the
+        // other machine), and this must hold even when the template update
+        // itself reports no-manifest/no-templates (which return before the
+        // template auto-commit below). Same gate, best-effort, non-git no-op.
+        if (loadVortexConfig(input.context).autoRecord.commitFrameworkChanges) {
+          commitFrameworkPaths(
+            input.context.repoRoot,
+            [relative(input.context.repoRoot, statuslineStatePath(input.context)).replace(/\\/g, "/")],
+            "chore(vortex): record the one-shot statusline offer",
+          );
+        }
       }
     } catch (e) {
       result = {
