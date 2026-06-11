@@ -92,7 +92,7 @@ bytes** (escape notation always works instead) — a denial also records itself
 into the ledger. Remove the `PreToolUse` group in `.claude/settings.json` to
 opt out.
 
-## Claude Code status bar (optional)
+## Claude Code status bar (on by default)
 
 `vortex statusline` renders a colored status bar for Claude Code's `statusLine` setting — model + a reasoning-effort meter (one bar whose height/color encode `low`→`ultracode`), a context-window gauge with used/total tokens, a clock, session cost, the 5-hour/7-day rate-limit gauges with time-to-reset, cache hit-rate, project + git branch/commit, session duration, lines changed, the number of open Claude Code sessions (best-effort process count) — and, inside a VortEX instance, the framework version and the latest worklog file:
 
@@ -103,11 +103,12 @@ opt out.
 🌀 VortEX v0.11.0 │ last: 2026-06-10_0452-notes.md
 ```
 
-Wire it up once — this writes the `statusLine` entry into the **current folder's** `.claude/settings.json` and **keeps any bar you already configured** (replace it explicitly with `--force`):
+Since 0.14.0 the bar is **wired automatically** by `vortex init` (new instances) and `vortex update` (existing instances) — merge-safe: a bar you already configured is kept untouched, and it is offered only **once** (delete the `statusLine` entry from `.claude/settings.json` and it stays deleted). To wire it by hand, switch forms, or replace a foreign bar:
 
 ```bash
 npx vortex statusline install          # full bar (4 lines inside an instance, 3 outside)
 npx vortex statusline install --lite   # compact 1-line bar
+npx vortex statusline install --force  # replace a non-VortEX bar explicitly
 ```
 
 ## Library usage

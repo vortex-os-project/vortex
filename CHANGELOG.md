@@ -17,6 +17,47 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.14.0] — 2026-06-11
+
+Minor. The status bar now ships wired-by-default, plus two fixes reported from
+the field.
+
+### Added
+
+- **Status bar wired by default**: `vortex init` (new instances) and
+  `vortex update` (existing instances, on their next update) write the
+  `statusLine` entry into `.claude/settings.json` — same merge-safe rule as
+  the session hooks: a bar you configured yourself is always kept
+  (`vortex statusline install --force` replaces it explicitly). The offer is
+  **one-shot** (state in `data/.vortex/statusline.json`): delete the
+  `statusLine` entry and it stays deleted on every later update.
+
+### Fixed
+
+- **⧉ session count no longer counts Claude Desktop (Windows)**: the bar
+  counted every process named `claude.exe`; Claude Desktop is an Electron app
+  that runs 6–12 same-named processes for ONE window, so Desktop users saw
+  `⧉ 10` with no CLI session open. The counter now filters by process
+  identity (Desktop's `AnthropicClaude` install dir + Electron `--type=`
+  child markers) and serves the count **stale-while-revalidate**: the render
+  path reads a 30s temp-dir cache and never waits — the identity query runs
+  in a detached background process that refreshes the cache for the next
+  paint. Known residual: a Desktop installed outside the default dir keeps
+  its main process counted (children still drop). macOS/Linux were already
+  correct (`pgrep -x claude` never matched the Desktop's process names).
+- **`/log` now matches its documentation**: documented as appending to
+  today's worklog "creating it if needed", the command errored when the day
+  had no entry yet. It now creates the entry first (the same
+  `ensureWorklogEntry` primitive the auto-worklog paths use), then appends;
+  the result reports `createdEntry` so callers can tell. The
+  `vortex --list` / `/vortex help` descriptions follow.
+
+### Upgrade notes
+
+- Existing instances: `npm i @vortex-os/base@latest && npx vortex update` —
+  the update wires the status bar once (delete the `statusLine` entry to opt
+  out for good; your own bar, if any, is kept).
+
 ## [@vortex-os/base 0.13.1] — 2026-06-11
 
 Patch. One fix found dogfooding 0.13.0 within the hour:
