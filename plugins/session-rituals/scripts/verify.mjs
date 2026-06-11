@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -2935,6 +2935,188 @@ try {
     log("session-end finalize OK (stream end/cap/timeout/TTY, payload parse tolerant, live-guard clamp 1s..30s, stability quiet/busy/absent/cap, override plumbs through sync)");
   } finally {
     await rm(tmpFin, { recursive: true, force: true });
+  }
+}
+
+// ---------- session-end kill-window hardening (0.14.3): stability credit, end-phase slimming, dead-PID lock reclaim, push-first reconcile ----------
+{
+  // (1) Stability credit — a transcript that has ALREADY been quiet for
+  // stableForMs returns immediately instead of re-waiting (the 0.14.2 end hook
+  // paid the full wait every time and lost the kill window to it).
+  const tmpCred = await mkdtemp(join(tmpdir(), "vortex-stab-credit-"));
+  try {
+    const aged = join(tmpCred, "aged.jsonl");
+    await writeFile(aged, "done\n", "utf8");
+    const tenSecAgo = (Date.now() - 10_000) / 1000;
+    await utimes(aged, tenSecAgo, tenSecAgo);
+    const t0 = Date.now();
+    const m = await waitForTranscriptStability(aged, { pollMs: 100, stableForMs: 5_000, maxWaitMs: 9_000 });
+    const took = Date.now() - t0;
+    if (m === null) fail("an already-quiet file must stabilize");
+    if (took >= 2_500) fail(`already-elapsed quiet time must be credited — returned in ${took}ms, expected immediate`);
+
+    // A FUTURE mtime (clock skew) earns no credit — the wait must still prove
+    // quiet by polling forward.
+    const future = join(tmpCred, "future.jsonl");
+    await writeFile(future, "x\n", "utf8");
+    const aheadSec = (Date.now() + 60_000) / 1000;
+    await utimes(future, aheadSec, aheadSec);
+    const t1 = Date.now();
+    const mf = await waitForTranscriptStability(future, { pollMs: 50, stableForMs: 300, maxWaitMs: 3_000 });
+    if (mf === null) fail("a future-mtime file should still stabilize by polling");
+    if (Date.now() - t1 < 280) fail("a future mtime must not be credited as elapsed quiet time");
+  } finally {
+    await rm(tmpCred, { recursive: true, force: true });
+  }
+
+  // (2) End-phase slimming — at phase "end" the raw-retention sweep and the
+  // pulled-file indexing are deferred to the next start; the commit still runs.
+  // (3) Dead-PID lock reclaim — "exit, then immediately reopen" must not lose
+  // the start sync to a lock left by the killed end hook.
+  const tmpSlim = await mkdtemp(join(tmpdir(), "vortex-end-slim-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: tmpSlim });
+    execFileSync("git", ["config", "user.email", "verify@example.com"], { cwd: tmpSlim });
+    execFileSync("git", ["config", "user.name", "verify"], { cwd: tmpSlim });
+    const dd = join(tmpSlim, "data");
+    const arch = join(dd, "_session-archive");
+    await mkdir(join(arch, "raw", "claude-code"), { recursive: true });
+    const normDir = join(arch, "normalized", "2026", "06");
+    await mkdir(normDir, { recursive: true });
+    const agedRaw = join(arch, "raw", "claude-code", "ancient.jsonl");
+    await writeFile(agedRaw, "{}\n", "utf8");
+    const fortyDaysAgo = (Date.now() - 40 * 86_400_000) / 1000;
+    await utimes(agedRaw, fortyDaysAgo, fortyDaysAgo);
+    const header = JSON.stringify({
+      kind: "session_header", host: "claude-code", sessionId: "pulled-end",
+      cwd: "/another-pc", startedAt: "2026-06-01T09:00:00Z",
+      endedAt: "2026-06-01T09:01:00Z", model: "m", cliVersion: "1",
+    });
+    const pev = JSON.stringify({ kind: "user_message", turnId: "t0", at: "2026-06-01T09:00:00Z", text: "pulled text" });
+    await writeFile(join(normDir, "pulled-end.jsonl"), header + "\n" + pev + "\n", "utf8");
+
+    const ctx = makeContext(tmpSlim);
+    const config = loadVortexConfig(ctx);
+    const sandbox = { catchUp: { env: { home: join(tmpSlim, "fake-home") } } };
+
+    const rEnd = await runArchiveSync(ctx, config, "end", sandbox);
+    if (!rEnd.ran) fail("end-phase sync should run");
+    if (rEnd.rawPruned !== 0 || !existsSync(agedRaw)) fail("end phase must DEFER the raw retention sweep");
+    if (rEnd.catchUp && rEnd.catchUp.indexedPulled !== 0) {
+      fail(`end phase must DEFER pulled-file indexing, indexed ${rEnd.catchUp.indexedPulled}`);
+    }
+    if (!rEnd.committed) fail(`end phase must still commit (skip=${rEnd.commitSkipped})`);
+
+    const rManual = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (rManual.rawPruned !== 1 || existsSync(agedRaw)) fail("the next non-end sync must run the deferred raw sweep");
+    if (!rManual.catchUp || rManual.catchUp.indexedPulled !== 1) {
+      fail(`the next non-end sync must index the deferred pulled file, got ${rManual.catchUp?.indexedPulled}`);
+    }
+
+    // (3) lock reclaim by holder liveness, mtime still fresh in both cases:
+    // a live holder is respected; a provably dead holder is reclaimed at once.
+    const lockFile = join(arch, ".sync.lock");
+    await writeFile(lockFile, `${process.pid}-999\n`, "utf8");
+    const rAlive = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (rAlive.ran !== false || rAlive.lockSkipped !== true) fail("a fresh lock held by a LIVE pid must make the run skip");
+    const gone = spawnSync(process.execPath, ["-e", ""]);
+    if (typeof gone.pid !== "number" || gone.pid <= 0) fail("could not spawn a probe process for the dead-pid case");
+    await writeFile(lockFile, `${gone.pid}-999\n`, "utf8");
+    const rDead = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (!rDead.ran || rDead.lockSkipped) fail("a fresh lock held by a DEAD pid must be reclaimed immediately");
+    if (existsSync(lockFile)) fail("the reclaimed lock must be released after the run");
+
+    log("end-phase slimming OK (raw sweep + pulled indexing deferred to next sync, commit still lands; dead-pid lock reclaimed, live-pid respected)");
+  } finally {
+    await rm(tmpSlim, { recursive: true, force: true });
+  }
+
+  // (4) Push-first reconcile — the 0.14.2 field failure: ahead/behind read from
+  // a STALE remote ref said "not behind", the blind push was rejected, and the
+  // skip surfaced as an opaque git-error. Now: push decides; a rejection buys
+  // one fetch; both-sides-moved classifies as "diverged" (never auto-rebased,
+  // never forced); a reconciled tree pushes again.
+  const tmpPush = await mkdtemp(join(tmpdir(), "vortex-pushfirst-"));
+  try {
+    const bare = join(tmpPush, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    const work = join(tmpPush, "work");
+    await mkdir(work, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", work]);
+    execFileSync("git", ["config", "user.email", "verify@example.com"], { cwd: work });
+    execFileSync("git", ["config", "user.name", "verify"], { cwd: work });
+    execFileSync("git", ["remote", "add", "origin", bare], { cwd: work });
+    await writeFile(join(work, "README.md"), "base\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: work });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: work });
+    execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: work });
+
+    const dd = join(work, "data");
+    const arch = join(dd, "_session-archive");
+    const normDir = join(arch, "normalized", "2026", "06");
+    await mkdir(normDir, { recursive: true });
+    const ctx = makeContext(work);
+    const base = loadVortexConfig(ctx);
+    const config = { ...base, sync: { ...base.sync, autoPush: true } };
+    const sandbox = { catchUp: { env: { home: join(tmpPush, "fake-home") } } };
+
+    // clean push — the common case stays one network op
+    await writeFile(join(normDir, "a.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const r1 = await runArchiveSync(ctx, config, "end", sandbox);
+    if (!r1.committed || !r1.pushed) fail(`clean autoPush should push, got ${JSON.stringify({ committed: r1.committed, pushed: r1.pushed, skip: r1.pushSkipped })}`);
+
+    // peer machine advances origin while our remote ref goes stale
+    const peer = join(tmpPush, "peer");
+    execFileSync("git", ["clone", "-q", bare, peer]);
+    execFileSync("git", ["config", "user.email", "peer@example.com"], { cwd: peer });
+    execFileSync("git", ["config", "user.name", "peer"], { cwd: peer });
+    await writeFile(join(peer, "peer.md"), "peer work\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: peer });
+    execFileSync("git", ["commit", "-q", "-m", "peer commit"], { cwd: peer });
+    execFileSync("git", ["push", "-q"], { cwd: peer });
+    const peerTip = execFileSync("git", ["rev-parse", "HEAD"], { cwd: peer, encoding: "utf8" }).trim();
+
+    // our next end-sync commits locally, push is rejected → fetch → diverged
+    await writeFile(join(normDir, "b.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const r2 = await runArchiveSync(ctx, config, "end", sandbox);
+    if (!r2.committed) fail("the local commit must land even when the push cannot");
+    if (r2.pushed !== false || r2.pushSkipped !== "diverged") {
+      fail(`both-sides-moved must classify as diverged, got ${JSON.stringify({ pushed: r2.pushed, skip: r2.pushSkipped })}`);
+    }
+    const bareTip = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: bare, encoding: "utf8" }).trim();
+    if (bareTip !== peerTip) fail("a diverged push must never rewrite the remote (no force)");
+
+    // user (or agent) reconciles once; the next sync pushes the backlog
+    execFileSync("git", ["pull", "-q", "--rebase"], { cwd: work });
+    await writeFile(join(normDir, "c.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const r3 = await runArchiveSync(ctx, config, "end", sandbox);
+    if (!r3.committed || !r3.pushed) fail(`after reconcile the sync should push again, got ${JSON.stringify({ committed: r3.committed, pushed: r3.pushed, skip: r3.pushSkipped })}`);
+
+    // nothing new → honest "no-commit", no network thrash
+    const r4 = await runArchiveSync(ctx, config, "end", sandbox);
+    if (r4.pushed !== false || r4.pushSkipped !== "no-commit") {
+      fail(`an idle sync must report no-commit, got ${JSON.stringify({ pushed: r4.pushed, skip: r4.pushSkipped })}`);
+    }
+
+    // KNOWN behind, nothing to push → realign by fast-forward (the 0.14.2
+    // behavior the push-first rewrite must keep for non-end syncs).
+    execFileSync("git", ["pull", "-q", "--rebase"], { cwd: peer }); // catch up with work's pushes first
+    await writeFile(join(peer, "peer2.md"), "more peer work\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: peer });
+    execFileSync("git", ["commit", "-q", "-m", "peer commit 2"], { cwd: peer });
+    execFileSync("git", ["push", "-q"], { cwd: peer });
+    const peerTip2 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: peer, encoding: "utf8" }).trim();
+    execFileSync("git", ["fetch", "-q"], { cwd: work }); // the ref now KNOWS we are behind
+    const r5 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (r5.pushed !== false || r5.pushSkipped !== "no-commit") {
+      fail(`behind-only idle sync must report no-commit, got ${JSON.stringify({ pushed: r5.pushed, skip: r5.pushSkipped })}`);
+    }
+    const workTip = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work, encoding: "utf8" }).trim();
+    if (workTip !== peerTip2) fail("a known-behind, nothing-to-push sync must fast-forward the local branch");
+
+    log("push-first reconcile OK (clean push, stale-ref rejection → diverged + no force, post-reconcile push, idle no-commit, known-behind realign)");
+  } finally {
+    await rm(tmpPush, { recursive: true, force: true });
   }
 }
 

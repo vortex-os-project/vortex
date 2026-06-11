@@ -150,6 +150,15 @@ const STABILITY_DEFAULTS = { pollMs: 300, stableForMs: 1_200, maxWaitMs: 12_000 
  * A fixed sleep was rejected here on review: it is a guess, not a proof, and
  * it spends its full duration even when the file settled instantly. This
  * polls, so the typical cost is just `stableForMs` (+ one poll).
+ *
+ * Already-elapsed quiet time is CREDITED (0.14.3): if the file's mtime says it
+ * has been still for `stableForMs` already, that is the same backward-looking
+ * guarantee the polling loop would buy by waiting — so the wait returns
+ * immediately instead of re-waiting on top of it. Measured 2026-06-11: the
+ * end hook always paid the full 1.2 s here even though an exiting session's
+ * transcript had typically been quiet for seconds, and that delay pushed the
+ * commit/push tail past the host's undocumented kill window at exit. A future
+ * mtime (clock skew) earns no credit — the loop then polls exactly as before.
  */
 export async function waitForTranscriptStability(
   path: string,
@@ -171,7 +180,7 @@ export async function waitForTranscriptStability(
   const start = Date.now();
   let last = probe();
   if (!last) return null;
-  let quietSince = start;
+  let quietSince = start - Math.max(0, start - last.mtimeMs);
   for (;;) {
     if (Date.now() - quietSince >= stableForMs) return last.mtimeMs;
     const elapsed = Date.now() - start;

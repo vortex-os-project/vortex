@@ -50,11 +50,41 @@ import type { CatchUpOptions, CatchUpResult } from "./catch-up.js";
  * Run a git command, returning its stdout; git's own stderr is suppressed so a
  * plain non-git folder never leaks `fatal: not a git repository` into hook
  * output. Callers treat a non-zero exit (throw) as "no git" / "step skipped".
+ *
+ * `GIT_TERMINAL_PROMPT=0` because every caller is a hook or agent path with no
+ * human attached: a git that decides to ASK (credentials, host key) would
+ * otherwise hang the hook until the host kills it — fail fast instead and let
+ * the skip-reason surface in the report.
  */
 export function gitOut(cwd: string, gitArgs: readonly string[]): string {
   return execFileSync("git", [...gitArgs], {
     cwd,
     encoding: "utf8",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+}
+
+/**
+ * Network-touching git (fetch / pull / push) gets a time bound on top: a
+ * stalled remote inside a SessionEnd hook would otherwise eat the whole
+ * exit-kill window (and a session-start hook's patience) with nothing to show.
+ * On expiry execFileSync signals the direct git child and throws — callers
+ * already treat a throw as "step skipped". (Best-effort, not a guaranteed
+ * process-TREE kill: a credential helper or ssh child git spawned can outlive
+ * the bound on Windows — but git itself stops driving the operation.)
+ */
+const GIT_NET_TIMEOUT_MS = 15_000;
+export function gitNet(
+  cwd: string,
+  gitArgs: readonly string[],
+  timeoutMs: number = GIT_NET_TIMEOUT_MS,
+): string {
+  return execFileSync("git", [...gitArgs], {
+    cwd,
+    encoding: "utf8",
+    timeout: timeoutMs,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     stdio: ["ignore", "pipe", "ignore"],
   });
 }
@@ -138,8 +168,41 @@ const NOTHING: ArchiveSyncResult = {
  * A sync whose lock is older than this is treated as crashed and reclaimed.
  * Long enough for a worst-case backlog ingest; short enough that a killed hook
  * (Claude Code's 60s hook timeout) never blocks archiving for a whole day.
+ *
+ * The TTL is the FALLBACK. The host is documented to kill SessionEnd hooks at
+ * exit without waiting (claude-code #41577), and "exit, then immediately open
+ * a new session" is a normal move — a TTL-only reclaim would make that new
+ * session's start hook skip archiving for up to 10 minutes. So a lock whose
+ * recorded PID is provably dead is reclaimed at once (`lockHolderDead`); the
+ * TTL covers locks with no readable PID and same-machine PID reuse.
  */
 const ARCHIVE_SYNC_LOCK_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * True only when the lock file names a PID that provably no longer runs. The
+ * token is `<pid>-<hrtime>` written by the holder right after acquiring; an
+ * empty/foreign/unreadable lock yields false (fall back to the TTL). `kill(0)`
+ * probes existence without signaling; EPERM means "exists, not ours" → alive.
+ * The lock lives in the (uncommitted) local archive dir, so the PID is always
+ * a this-machine PID — never one synced from another machine.
+ */
+function lockHolderDead(lock: string): boolean {
+  let pid = 0;
+  try {
+    const m = /^(\d+)-/.exec(readFileSync(lock, "utf8").trim());
+    if (!m) return false;
+    pid = Number(m[1]);
+  } catch {
+    return false;
+  }
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false; // signal delivered — still running
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
 
 function lockPath(dataDir: string): string {
   return join(dataDir, "_session-archive", ".sync.lock");
@@ -249,9 +312,31 @@ function isDetachedHead(repoRoot: string): boolean {
 }
 
 /**
- * The opt-in push step: fast-forward pull when behind, then push when ahead.
- * Never throws; returns why it did not push. A diverged branch is reported and
- * left for the user — exactly like the session-start pull.
+ * The opt-in push step — push FIRST, reconcile only on rejection.
+ *
+ * The 0.14.2 shape (consult ahead/behind, ff-pull when behind, then push) was
+ * disproved in the field 2026-06-11: ahead/behind against `@{upstream}` reads
+ * the LAST-FETCHED remote ref, so after the other machine pushed, this machine
+ * saw `behind=0` (stale), pushed blind, and the rejection surfaced as an
+ * opaque "git-error". Only the push itself (or a fetch) talks to the remote —
+ * so let the push decide, and spend a fetch only when it is rejected:
+ *
+ *   1. `ahead === 0` → nothing to push; but when the (possibly stale) ref
+ *      already KNOWS we are behind, fast-forward first so non-end syncs keep
+ *      realigning the local branch exactly as 0.14.2 did.
+ *   2. `git push` → done in one network op in the common case.
+ *   3. Rejected → `git fetch` once, recount against the now-true remote:
+ *      - behind>0, ahead===0 — remote absorbed our commits some other way;
+ *        ff-pull to realign, nothing left to push.
+ *      - behind>0, ahead>0  — true divergence (both machines committed). NEVER
+ *        auto-rebase here: a hook killed mid-rebase leaves an interrupted-op
+ *        state that blocks every future auto-commit (detectInterruptedGitOp).
+ *        Report "diverged"; the session-start report tells the user.
+ *      - behind===0, ahead>0 — remote unchanged, so the failure was transient
+ *        (network blip / lock on the server): retry the push ONCE.
+ *   Never force-pushes, never retries more than once.
+ *
+ * Never throws; returns why it did not push.
  */
 function pushCurrentBranch(repoRoot: string): { pushed: boolean; skip?: ArchivePushSkip } {
   try {
@@ -271,18 +356,38 @@ function pushCurrentBranch(repoRoot: string): { pushed: boolean; skip?: ArchiveP
     return { ahead: Number(a ?? 0) || 0, behind: Number(b ?? 0) || 0 };
   };
   try {
-    let { ahead, behind } = counts();
-    if (behind > 0) {
-      try {
-        gitOut(repoRoot, ["pull", "--ff-only"]);
-      } catch {
-        return { pushed: false, skip: "diverged" };
+    // `ahead` is reliable even against a stale ref (local commits only ever
+    // raise it); `behind` is NOT trusted to say "not behind" — the push itself
+    // decides that. A stale ref that already says behind>0 is still actionable:
+    // with nothing to push, realign by fast-forward (the 0.14.2 behavior).
+    const before = counts();
+    if (before.ahead === 0) {
+      if (before.behind > 0) {
+        try {
+          gitNet(repoRoot, ["pull", "--ff-only"]);
+        } catch {
+          return { pushed: false, skip: "git-error" };
+        }
       }
-      ({ ahead, behind } = counts());
+      return { pushed: false, skip: "no-commit" };
     }
-    if (ahead === 0) return { pushed: false, skip: "no-commit" };
-    gitOut(repoRoot, ["push"]);
-    return { pushed: true };
+    try {
+      gitNet(repoRoot, ["push"]);
+      return { pushed: true };
+    } catch {
+      gitNet(repoRoot, ["fetch"]);
+      const after = counts();
+      if (after.behind > 0 && after.ahead > 0) return { pushed: false, skip: "diverged" };
+      if (after.behind > 0) {
+        gitNet(repoRoot, ["pull", "--ff-only"]);
+        return { pushed: false, skip: "no-commit" }; // realigned; nothing left to push
+      }
+      if (after.ahead > 0) {
+        gitNet(repoRoot, ["push"]); // transient failure — one retry
+        return { pushed: true };
+      }
+      return { pushed: false, skip: "git-error" };
+    }
   } catch {
     return { pushed: false, skip: "git-error" };
   }
@@ -290,15 +395,21 @@ function pushCurrentBranch(repoRoot: string): { pushed: boolean; skip?: ArchiveP
 
 /**
  * Run the archive sync (ingest → sweep → commit → optional push) under the
- * repo-level lock. `phase` only affects which config gates the CALLER applies
+ * repo-level lock. `phase` picks the config gates the CALLER applies
  * (start/end honor `autoRecord.archive` / `archiveAtEnd`; "manual" = the
- * explicit `vortex catch-up`, which always ingests) — the steps themselves
- * behave identically.
+ * explicit `vortex catch-up`, which always ingests) — and at `"end"` it also
+ * slims the run itself: the host kills SessionEnd hooks after a short,
+ * undocumented grace at exit (claude-code #41577; field-confirmed 2026-06-11
+ * on two machines, where the hook wrote the archive files but the commit/push
+ * tail never ran). Everything deferrable is therefore deferred to the next
+ * session start, so the time that remains goes to ingest → commit → push, in
+ * that order — the commit is the durability step; a killed push leaves a
+ * local commit the next sync pushes.
  */
 export async function runArchiveSync(
   ctx: ModuleContext,
   config: VortexConfig,
-  _phase: "start" | "end" | "manual",
+  phase: "start" | "end" | "manual",
   opts?: {
     /** Catch-up overrides — tests inject a sandbox home/fake adapters here. */
     readonly catchUp?: CatchUpOptions;
@@ -317,7 +428,8 @@ export async function runArchiveSync(
     }
     let stale = true;
     try {
-      stale = Date.now() - statSync(lock).mtimeMs >= ARCHIVE_SYNC_LOCK_TTL_MS;
+      stale =
+        Date.now() - statSync(lock).mtimeMs >= ARCHIVE_SYNC_LOCK_TTL_MS || lockHolderDead(lock);
     } catch {
       stale = true; // unreadable lock → treat as stale
     }
@@ -361,21 +473,30 @@ export async function runArchiveSync(
     }
 
     // ---- 1. ingest (best-effort; lean install without the add-on → null) ----
+    // At "end", pulled-file indexing is deferred (skipPulledIndex) — see
+    // CatchUpOptions; the next start runs it unconditionally.
     let catchUp: CatchUpResult | null = null;
     try {
       const { catchUpSessions } = await import("./catch-up.js");
-      catchUp = await catchUpSessions(ctx, opts?.catchUp);
+      catchUp = await catchUpSessions(
+        ctx,
+        phase === "end" ? { ...opts?.catchUp, skipPulledIndex: true } : opts?.catchUp,
+      );
     } catch {
       // archive backend unavailable (add-on absent or sqlite not built) — skip
     }
 
     // ---- 2. raw retention sweep (local-only duplicates) ----
+    // Housekeeping, not correctness — skipped at "end" to keep the kill-window
+    // budget on the commit/push; the next start sweeps the same files.
     const retentionDays = config.autoRecord.archiveRawRetentionDays;
     let rawPruned = 0;
-    try {
-      rawPruned = sweepRawArchive(ctx.dataDir, retentionDays);
-    } catch {
-      // best-effort tidy — ignore
+    if (phase !== "end") {
+      try {
+        rawPruned = sweepRawArchive(ctx.dataDir, retentionDays);
+      } catch {
+        // best-effort tidy — ignore
+      }
     }
 
     // ---- 3. pathspec auto-commit (raw/ + normalized/ ONLY — see header) ----

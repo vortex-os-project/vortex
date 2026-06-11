@@ -54,6 +54,17 @@ export interface CatchUpOptions {
    * (`undefined` = ingest default). See finalize.ts for the safety argument.
    */
   readonly liveSessionSkipMs?: number;
+  /**
+   * Skip step (b) — indexing pulled normalized transcripts into the local DB.
+   * The session-end path sets this (0.14.3): the host kills the SessionEnd
+   * hook after an undocumented short grace at exit, and every millisecond
+   * spent here is taken from the commit/push that must land inside that
+   * window. Pulled-file indexing is a purely local, derived step (the DB is
+   * never synced) and the next session start runs it unconditionally — so at
+   * end it is deferred, never lost. Local ingest (a) is NOT affected: it
+   * indexes its own sessions as part of writing them.
+   */
+  readonly skipPulledIndex?: boolean;
 }
 
 export async function catchUpSessions(
@@ -88,12 +99,15 @@ export async function catchUpSessions(
 
   // (b) Index normalized transcripts that arrived from another machine via git
   // pull — their text is on disk but this machine's DB has no row yet.
-  const store = new sessionArchive.SessionArchiveStore(dataDir);
+  // Deferred at session end (see CatchUpOptions.skipPulledIndex).
   let indexedPulled = 0;
-  try {
-    indexedPulled = store.reindexFromNormalized().indexed;
-  } finally {
-    store.close();
+  if (!opts?.skipPulledIndex) {
+    const store = new sessionArchive.SessionArchiveStore(dataDir);
+    try {
+      indexedPulled = store.reindexFromNormalized().indexed;
+    } finally {
+      store.close();
+    }
   }
 
   return {

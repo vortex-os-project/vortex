@@ -51,6 +51,7 @@ import {
   runArchiveSync,
   archiveRelPath,
   gitOut,
+  gitNet,
   detectInterruptedGitOp,
   type ArchiveSyncResult,
 } from "./archive-sync.js";
@@ -669,12 +670,14 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   const environment = resolveSessionEnvironment(ctx, config);
 
   // Fast-forward pull when a remote exists. Conflicts reported, never resolved.
+  // gitNet (30s bound): the start hook BLOCKS session startup, so a stalled
+  // remote must degrade to "pull failed" instead of hanging the whole start.
   let git: { ran: boolean; summary: string; conflict: boolean } | null = null;
   try {
     const remotes = gitOut(repoRoot, ["remote"]).trim();
     if (remotes) {
       try {
-        const pulled = gitOut(repoRoot, ["pull", "--ff-only"]);
+        const pulled = gitNet(repoRoot, ["pull", "--ff-only"], 30_000);
         const lastLine = pulled.trim().split(/\r?\n/).pop() || "up to date";
         git = { ran: true, summary: lastLine, conflict: false };
       } catch {
@@ -951,6 +954,14 @@ async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promis
     if (r.rawPruned > 0) parts.push(`${r.rawPruned} raw pruned`);
     if (r.committed) parts.push("committed");
     if (r.pushed) parts.push("pushed");
+    // Failure reasons stay visible: the 0.14.2 field diagnosis stalled on an
+    // output that never said WHICH step skipped or why.
+    if (!r.committed && r.commitSkipped && r.commitSkipped !== "nothing-to-commit") {
+      parts.push(`commit skipped: ${r.commitSkipped}`);
+    }
+    if (!r.pushed && r.pushSkipped && r.pushSkipped !== "off" && r.pushSkipped !== "no-commit") {
+      parts.push(`push skipped: ${r.pushSkipped}`);
+    }
     // Honest label: the override was APPLIED; whether the ending session was
     // actually ingested shows in the archived count above.
     if (finalize) parts.push(`finalize guard ${finalize.liveSessionSkipMs}ms`);

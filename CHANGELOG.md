@@ -17,6 +17,53 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.14.3] — 2026-06-12
+
+Patch. 0.14.2's session-end finalizer wrote the archive files but never reached
+its commit/push: the host kills SessionEnd hooks after a short, undocumented
+grace at exit (claude-code #41577 / #32712 — it does not wait), and the hook
+spent that grace on a fixed stability wait plus indexing that sat BEFORE the
+commit. Field-confirmed on two machines on the same day; a full sync cycle
+measures ~2s, so the work fits the window — it was just ordered wrong. The end
+path now does the durable work first, and the push step reconciles honestly:
+
+- **Stability wait credits already-elapsed quiet time**: if the ending
+  transcript's mtime shows it has been still for the required window, the wait
+  returns immediately instead of re-waiting (~1.2s saved at every exit). A
+  future mtime (clock skew) earns no credit and polls as before.
+- **End phase defers the deferrable**: pulled-file indexing
+  (`CatchUpOptions.skipPulledIndex`) and the raw-retention sweep are skipped at
+  `phase === "end"` and run at the next session start instead (which already
+  repeats both unconditionally). The orphan temp sweep stays — it is commit
+  safety, not housekeeping. Order at end: ingest → commit → push; the commit
+  is the durability step, a killed push leaves a local commit the next sync
+  pushes.
+- **Push-first reconcile**: the old push step trusted ahead/behind counts from
+  the last-fetched upstream ref, so after the other machine pushed it saw
+  "not behind", pushed blind, and surfaced the rejection as an opaque
+  `git-error`. Now it pushes first (one network op in the common case); on
+  rejection it fetches once and classifies: behind-only → `--ff-only` pull
+  (keeping the known-behind realign behavior); both-sides-moved → reported as
+  `diverged` (NEVER auto-rebased — a hook killed mid-rebase would leave an
+  interrupted-op state that blocks every future auto-commit); remote unmoved →
+  one retry. Never force-pushes.
+- **Dead-holder lock reclaim**: a lock whose recorded PID provably no longer
+  runs is reclaimed immediately, so "exit, then immediately reopen" cannot
+  lose the new session's archive sync to a lock the killed end hook left
+  behind (the 10-minute TTL stays as the fallback for unreadable locks).
+- **Hook-safe git**: all archive-sync git calls set `GIT_TERMINAL_PROMPT=0`
+  (a credential prompt inside a hook is a silent hang); fetch/pull/push get a
+  15s bound (session-start's pull 30s, so a stalled remote degrades to "pull
+  failed" instead of hanging startup). The session-end summary line now prints
+  commit/push skip reasons — the 0.14.2 field diagnosis stalled on an output
+  that never said which step failed or why.
+- Verified by new `verify.mjs` cases (immediate return on already-quiet
+  transcript, end-phase deferrals, dead/live lock-holder reclaim, and a
+  two-clone push matrix: clean push, stale-ref rejection → diverged with no
+  force, post-reconcile push, idle no-commit, known-behind realign) plus a
+  live host-exit test where the ending session was committed AND pushed by its
+  own SessionEnd hook — the exact path 0.14.2 shipped unobserved.
+
 ## [@vortex-os/base 0.14.2] — 2026-06-11
 
 Patch. The day's LAST session now reaches the archive (and, with
