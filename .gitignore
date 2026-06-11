@@ -69,3 +69,6 @@ out/
 **/*.sqlite-wal
 **/*.sqlite-shm
 data/_session-archive/
+
+# release gate stamp - never committed; each release re-verifies on a real host
+_publish/.release-verified

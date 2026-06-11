@@ -50,7 +50,7 @@
   "scripts": {
     "prepare-assets": "node scripts/prepare-assets.mjs",
     "build": "npm run prepare-assets && tsup --config tsup.config.ts",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "node scripts/require-release-verification.mjs && npm run build"
   },
   "dependencies": {
     "yaml": "^2.6.0"
