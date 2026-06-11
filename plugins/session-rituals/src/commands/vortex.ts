@@ -16,11 +16,17 @@ import { WorklogStore } from "@vortex-os/worklog";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import {
   ensureVortexHooks,
+  migrateVortexHookCommands,
   parseSettings,
   serializeSettings,
 } from "../ensure-hooks.js";
 import { LOCAL_BIN_RELPATH, ensureStatusline, type StatuslineInstallResult } from "../statusline.js";
-import { applyGlobalSetup, recordGlobalSetupDecline, isSafeInstanceRoot } from "../global-setup.js";
+import {
+  applyGlobalSetup,
+  recordGlobalSetupDecline,
+  isSafeInstanceRoot,
+  globalSettingsPath,
+} from "../global-setup.js";
 import {
   committableUpdatePaths,
   inspectOwnership,
@@ -924,6 +930,12 @@ async function runUpdate(
   // existing instance gains it on its next `vortex update`, while a bar the
   // user configured themselves is kept untouched.
   if (!dryRun) {
+    // Gate for the global migration below: the global file may only move to
+    // the current command shape once the INSTANCE hooks verifiably carry it
+    // (ensure succeeded or was already wired) — migrating global while the
+    // instance write failed would create the same mismatched-commands
+    // double-fire this migration exists to prevent, mirrored.
+    let instanceHooksOk = false;
     try {
       const settingsPath = join(input.context.repoRoot, ".claude", "settings.json");
       const existingText = existsSync(settingsPath) ? await readFile(settingsPath, "utf8") : null;
@@ -979,6 +991,7 @@ async function runUpdate(
           );
         }
       }
+      instanceHooksOk = true;
     } catch (e) {
       result = {
         ...result,
@@ -987,6 +1000,33 @@ async function runUpdate(
           `⚠️ Could not verify/wire session hooks: ${(e as Error).message}`,
         ],
       };
+    }
+
+    // The GLOBAL hooks (if `vortex global-setup` ever wrote them) must keep
+    // matching the instance hooks byte-for-byte: Claude Code dedups identical
+    // commands, so leaving the old shape there while the instance migrates
+    // would DOUBLE-FIRE every session hook in the instance folder. Migrate-
+    // only — legacy VortEX commands are rewritten in place; on a machine that
+    // never ran global-setup this file has no VortEX entries and nothing is
+    // added. Best-effort: a missing/malformed global file is left alone.
+    // Gated on `instanceHooksOk`: see the flag above.
+    try {
+      const gsPath = globalSettingsPath();
+      if (instanceHooksOk && existsSync(gsPath)) {
+        const migrated = migrateVortexHookCommands(parseSettings(await readFile(gsPath, "utf8")));
+        if (migrated.changed) {
+          await writeFile(gsPath, serializeSettings(migrated.settings), "utf8");
+          result = {
+            ...result,
+            nextActions: [
+              ...result.nextActions,
+              "Updated the global VortEX session hooks (~/.claude/settings.json) to the current command shape, so they keep deduping against the instance hooks.",
+            ],
+          };
+        }
+      }
+    } catch {
+      // best-effort — global-setup can rewire it explicitly at any time
     }
   }
 

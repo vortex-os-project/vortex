@@ -932,12 +932,20 @@ async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promis
     // Finalize the ending session when the host tells us which one it is.
     // Absolute paths only — the host always sends one; a relative path would
     // resolve against whatever cwd the hook ran in, which is never intended.
+    // stableForMs 500 (0.14.4, down from the 1.2s default): at exit the host
+    // writes the transcript's last lines moments before this hook runs, so the
+    // already-quiet credit is ~0 and the wait is paid IN FULL — out of the
+    // same short kill-window grace the commit/push tail needs (one machine
+    // missed the commit by about that much). 0.5s of proven quiet is enough
+    // here because a straggler line only advances mtime and the next sync
+    // re-ingests the complete copy (the standing self-heal). The 12s hard cap
+    // stays for a transcript still being flushed.
     let finalize: { liveSessionSkipMs: number } | undefined;
     try {
       const payload = parseHookStdin(await readHookStream(process.stdin));
       const tp = payload.transcriptPath;
       if (tp && isAbsolute(tp) && existsSync(tp)) {
-        const mtimeMs = await waitForTranscriptStability(tp);
+        const mtimeMs = await waitForTranscriptStability(tp, { stableForMs: 500 });
         if (mtimeMs !== null) finalize = { liveSessionSkipMs: liveSkipForFinalize(mtimeMs) };
       }
     } catch {

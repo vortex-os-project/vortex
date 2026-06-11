@@ -17,6 +17,40 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.14.4] — 2026-06-12
+
+Patch. Follow-up to 0.14.3, from same-day field tests on two machines: one
+machine's interactive exit completed the whole finalize (ingest → commit →
+push) but the other still lost the commit by about a second. This buys that
+second back at the two remaining fixed costs:
+
+- **Hooks invoke the CLI directly**: the SessionStart/SessionEnd commands are
+  now `node "node_modules/@vortex-os/base/bin/vortex.mjs" … || npx
+  --no-install vortex … || exit 0` — npx bin resolution costs ~0.5-1s of
+  startup, paid out of the SessionEnd kill window. The direct call hits an
+  instance's local install immediately; in global-setup folders the file is
+  absent and the npx fallback resolves exactly as before (same self-silencing
+  tail, same byte-identical dedup between instance and global hooks; the
+  chain shape is the one the statusLine command already uses). The ≤0.14.3
+  npx-only commands joined the legacy-migration list, so existing instances
+  are rewritten in place on their next `vortex update` or `global-setup` —
+  and `vortex update` now also rewrites the GLOBAL `~/.claude/settings.json`
+  hooks when global-setup had written them (migrate-only, never adds): the
+  instance and global commands must stay byte-identical or Claude Code's
+  hook dedup breaks and every session hook double-fires in the instance
+  folder. The global rewrite is gated on the instance hooks having been
+  ensured successfully, so a failed instance write can never leave the two
+  files mismatched in the other direction.
+- **End-phase stability window 1.2s → 0.5s**: at exit the host writes the
+  transcript's final lines moments before the hook runs, so the
+  already-elapsed-quiet credit (0.14.3) is ~0 there and the wait was paid in
+  full. 0.5s of proven quiet still guards the ingest, and a straggler line
+  appended after the wait only advances mtime — the standing self-heal
+  re-ingests the complete copy at the next sync. The live-guard floor tracks
+  the window (1s → 0.5s; they must move together, or the guard can outgrow
+  the just-verified age and the ingest's own re-check would skip the session
+  the wait admitted).
+
 ## [@vortex-os/base 0.14.3] — 2026-06-12
 
 Patch. 0.14.2's session-end finalizer wrote the archive files but never reached

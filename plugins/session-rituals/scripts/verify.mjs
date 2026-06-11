@@ -31,6 +31,7 @@ import {
   scanHandoffs,
   pruneHandoffs,
   ensureVortexHooks,
+  migrateVortexHookCommands,
   parseSettings,
   serializeSettings,
   SESSION_START_COMMAND,
@@ -1387,6 +1388,55 @@ try {
     fail(`ensureVortexHooks migrate -p form — SessionEnd: expected one current command, got ${JSON.stringify(migPEndCmds)}`);
   } else {
     log(`ensureVortexHooks migrate -p form OK (-p @vortex-os/base → bare bin name, deduped; start+end)`);
+  }
+
+  // legacy migration: the npx-only bin-name form (≤0.14.3 — what every instance
+  // installed before the direct-node fast path carries) is rewritten in place.
+  const rMigNpx = ensureVortexHooks({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: "npx --no-install vortex session-start || exit 0" }] }],
+      SessionEnd: [{ hooks: [{ type: "command", command: "npx --no-install vortex session-end || exit 0" }] }],
+    },
+  });
+  const migNpxStart = (rMigNpx.settings.hooks.SessionStart ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  const migNpxEnd = (rMigNpx.settings.hooks.SessionEnd ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  if (rMigNpx.alreadyWired) {
+    fail(`ensureVortexHooks migrate npx form — should be rewritten, not treated as already-wired`);
+  } else if (migNpxStart.length !== 1 || migNpxStart[0] !== SESSION_START_COMMAND) {
+    fail(`ensureVortexHooks migrate npx form — SessionStart: expected one current command, got ${JSON.stringify(migNpxStart)}`);
+  } else if (migNpxEnd.length !== 1 || migNpxEnd[0] !== SESSION_END_COMMAND) {
+    fail(`ensureVortexHooks migrate npx form — SessionEnd: expected one current command, got ${JSON.stringify(migNpxEnd)}`);
+  } else {
+    log(`ensureVortexHooks migrate npx form OK (≤0.14.3 npx-only → direct-node-first; start+end)`);
+  }
+
+  // migrate-only (global settings): legacy rewritten in place; a file with NO
+  // VortEX entries is untouched (never adds hooks the user didn't opt into).
+  const gmig = migrateVortexHookCommands({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: "npx --no-install vortex session-start || exit 0" }] }],
+      SessionEnd: [{ hooks: [{ type: "command", command: "npx --no-install vortex session-end || exit 0" }] }],
+    },
+  });
+  const gmigStart = (gmig.settings.hooks.SessionStart ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  const gmigEnd = (gmig.settings.hooks.SessionEnd ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+  if (!gmig.changed || gmigStart[0] !== SESSION_START_COMMAND || gmigEnd[0] !== SESSION_END_COMMAND || gmigStart.length !== 1 || gmigEnd.length !== 1) {
+    fail(`migrateVortexHookCommands — legacy global hooks not rewritten: ${JSON.stringify({ changed: gmig.changed, gmigStart, gmigEnd })}`);
+  }
+  const gnone = migrateVortexHookCommands({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "node other.mjs" }] }] }, model: "m" });
+  if (gnone.changed || gnone.settings.hooks.SessionEnd !== undefined || (gnone.settings.hooks.SessionStart ?? []).length !== 1) {
+    fail(`migrateVortexHookCommands — must not add hooks to a non-VortEX file: ${JSON.stringify(gnone)}`);
+  }
+  const gcur = migrateVortexHookCommands({
+    hooks: { SessionStart: [{ hooks: [{ type: "command", command: SESSION_START_COMMAND }] }], SessionEnd: [{ hooks: [{ type: "command", command: SESSION_END_COMMAND }] }] },
+  });
+  if (gcur.changed) {
+    fail(`migrateVortexHookCommands — current commands must be a no-op`);
+  }
+  if (!gmig.changed || gnone.changed || gcur.changed) {
+    // failure already reported above with detail
+  } else {
+    log(`migrateVortexHookCommands OK (legacy global → current; non-VortEX file untouched; current = no-op)`);
   }
 
   // migrate edge: legacy + current together → dedup to a single current, legacy dropped
@@ -2868,10 +2918,11 @@ try {
     if ((await readHookStream(s4, { maxMs: 5_000 })) !== "") fail("a TTY stream must resolve empty immediately");
   }
 
-  // (2) liveSkipForFinalize — age passes through, floored at 1s, capped at 30s.
+  // (2) liveSkipForFinalize — age passes through, floored at 0.5s (tracks the
+  // end-phase stability window — see finalize.ts), capped at 30s.
   const now = Date.now();
   if (liveSkipForFinalize(now - 5_000, now) !== 5_000) fail("liveSkip should equal the transcript age");
-  if (liveSkipForFinalize(now - 100, now) !== 1_000) fail("liveSkip must floor at 1s");
+  if (liveSkipForFinalize(now - 100, now) !== 500) fail("liveSkip must floor at 0.5s");
   if (liveSkipForFinalize(now - 120_000, now) !== 30_000) fail("liveSkip must cap at the stock 30s");
 
   // (3) waitForTranscriptStability — quiet file resolves to its mtime; a file
@@ -2932,7 +2983,7 @@ try {
     });
     if (!rFin.ran) fail("runArchiveSync must run with the finalize live-guard override");
 
-    log("session-end finalize OK (stream end/cap/timeout/TTY, payload parse tolerant, live-guard clamp 1s..30s, stability quiet/busy/absent/cap, override plumbs through sync)");
+    log("session-end finalize OK (stream end/cap/timeout/TTY, payload parse tolerant, live-guard clamp 0.5s..30s, stability quiet/busy/absent/cap, override plumbs through sync)");
   } finally {
     await rm(tmpFin, { recursive: true, force: true });
   }

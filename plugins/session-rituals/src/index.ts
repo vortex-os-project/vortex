@@ -68,6 +68,7 @@ export { runArchiveSync, sweepRawArchive, sweepOrphanTempFiles, archiveRelPath, 
 export type { ArchiveSyncResult, ArchiveCommitSkip, ArchivePushSkip } from "./archive-sync.js";
 export {
   ensureVortexHooks,
+  migrateVortexHookCommands,
   parseSettings,
   serializeSettings,
   SESSION_START_COMMAND,

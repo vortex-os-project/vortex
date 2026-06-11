@@ -198,12 +198,20 @@ export async function waitForTranscriptStability(
 
 /**
  * The ingest live-guard override that admits the ending transcript: its age at
- * sync time, floored at 1s (never pass a degenerate guard) and capped at the
+ * sync time, floored at 0.5s (never pass a degenerate guard) and capped at the
  * stock 30s (an older transcript needs no override at all). Ingest re-checks
  * `now - mtime >= guard` with a LATER `now`, so the age computed here only
  * grows by then — the target stays admitted.
+ *
+ * The floor tracks the end-phase stability window (0.14.4: both 0.5s, down
+ * from 1s/1.2s). They must move together: with a floor ABOVE the stability
+ * window, a transcript that stabilized quickly gets a guard larger than its
+ * age and the ingest's own `now - mtime >= guard` re-check can race to a SKIP
+ * — the finalize would wait, pass, and then archive nothing. 0.5s is still a
+ * meaningful guard (stability just proved that much quiet), and a line the
+ * host appends after the wait is covered by the standing mtime self-heal.
  */
 export function liveSkipForFinalize(mtimeMs: number, nowMs: number = Date.now()): number {
   const age = Math.floor(nowMs - mtimeMs);
-  return Math.max(1_000, Math.min(age, 30_000));
+  return Math.max(500, Math.min(age, 30_000));
 }

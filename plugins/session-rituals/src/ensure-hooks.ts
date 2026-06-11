@@ -31,8 +31,18 @@
 //     colliding bin is unlikely, an acceptable trade for the any-folder guarantee.
 // These map to the `session-start` / `session-end` subcommands of the CLI.
 //
+// The DIRECT `node node_modules/...` invocation comes FIRST (0.14.4): npx bin
+// resolution costs ~0.5-1s of startup, and at SessionEnd that time is taken
+// straight out of the short, undocumented grace the host gives the hook before
+// killing it at exit (field-measured 2026-06-12: one machine's exit window was
+// ~1s too short for the commit with the npx path). In an instance folder the
+// direct call hits the local install immediately; anywhere else (global-setup
+// folders) the file is absent, node fails, and the npx fallback resolves the
+// bin exactly as before — same semantics, faster where it matters. The same
+// chain shape is already proven by the statusLine command.
+//
 // The trailing `|| exit 0` makes the hook SELF-SILENCING: the global hook fires in
-// every folder, but `npx --no-install` still fails where NO `vortex` is resolvable
+// every folder, but the chain still fails where NO `vortex` is resolvable
 // (no local install AND nothing on PATH) — and Claude Code surfaces a non-zero
 // SessionStart hook as a "hook error" to the user. `|| exit 0` swallows that
 // (exit 0 → no error notice; stderr not injected) so such folders stay quiet.
@@ -40,9 +50,9 @@
 // shell) and POSIX sh. Keeping the per-instance and global commands BYTE-IDENTICAL
 // is what lets Claude Code dedup them (no double session-start in the instance).
 export const SESSION_START_COMMAND =
-  "npx --no-install vortex session-start || exit 0";
+  'node "node_modules/@vortex-os/base/bin/vortex.mjs" session-start || npx --no-install vortex session-start || exit 0';
 export const SESSION_END_COMMAND =
-  "npx --no-install vortex session-end || exit 0";
+  'node "node_modules/@vortex-os/base/bin/vortex.mjs" session-end || npx --no-install vortex session-end || exit 0';
 
 // PreToolUse guard wired by `vortex init` (NOT global-setup — see
 // `ensureVortexHooks`): denies literal control bytes in to-be-written text.
@@ -56,13 +66,16 @@ import { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER } from "./guard.js";
 // `ensureVortexHooks` run each migrates IN PLACE to the current command, so the
 // per-instance hook keeps matching the global one (and stays dedup-able). Covers
 // the `-p @vortex-os/base` form (self-silencing and its pre-`|| exit 0` variant)
-// that this command carried before resolution moved to the bare bin name.
+// that this command carried before resolution moved to the bare bin name, and the
+// npx-only bin-name form (≤0.14.3) from before the direct-node fast path.
 const LEGACY_COMMANDS: Record<"SessionStart" | "SessionEnd", readonly string[]> = {
   SessionStart: [
+    "npx --no-install vortex session-start || exit 0",
     "npx --no-install -p @vortex-os/base vortex session-start || exit 0",
     "npx --no-install -p @vortex-os/base vortex session-start",
   ],
   SessionEnd: [
+    "npx --no-install vortex session-end || exit 0",
     "npx --no-install -p @vortex-os/base vortex session-end || exit 0",
     "npx --no-install -p @vortex-os/base vortex session-end",
   ],
@@ -129,6 +142,50 @@ export function parseSettings(text: string | null | undefined): ClaudeSettings {
  * machine-global deny hook would fire in every project on the machine, which
  * is a stronger default than "the instance opted into VortEX conventions".
  */
+/**
+ * Migrate/dedup one hook event's groups. Legacy VortEX commands are rewritten
+ * to `command` IN PLACE (preserving the group's other hooks and `matcher`);
+ * duplicates of `command` collapse to one. `appendIfMissing` is the difference
+ * between ENSURE (instance/global-setup: wire it if absent) and MIGRATE-ONLY
+ * (foreign settings files: never add what the user didn't opt into).
+ */
+function migrateEvent(
+  src: readonly HookGroup[] | undefined,
+  event: "SessionStart" | "SessionEnd",
+  command: string,
+  appendIfMissing: boolean,
+): { groups: HookGroup[]; changed: boolean } {
+  const legacy = LEGACY_COMMANDS[event];
+  let changed = false;
+  let kept = false; // already retained one entry with the current command?
+  const groups: HookGroup[] = [];
+  for (const g of src ?? []) {
+    const hookList: HookCommand[] = [];
+    for (const h of g.hooks ?? []) {
+      const migrated = legacy.includes(h.command);
+      const cmd = migrated ? command : h.command;
+      if (cmd === command) {
+        if (kept) {
+          changed = true; // drop a duplicate VortEX hook (e.g. legacy + current)
+          continue;
+        }
+        kept = true;
+        if (migrated) changed = true;
+        hookList.push(migrated ? { ...h, command } : h);
+      } else {
+        hookList.push(h);
+      }
+    }
+    if (hookList.length > 0) groups.push({ ...g, hooks: hookList });
+    else changed = true; // group held only legacy/duplicate VortEX hooks → drop it
+  }
+  if (!kept && appendIfMissing) {
+    groups.push({ hooks: [{ type: "command", command }] });
+    changed = true;
+  }
+  return { groups, changed };
+}
+
 export function ensureVortexHooks(
   existing: ClaudeSettings | null | undefined,
   opts?: { readonly guard?: boolean },
@@ -138,39 +195,9 @@ export function ensureVortexHooks(
   const added: string[] = [];
 
   const wire = (event: "SessionStart" | "SessionEnd", command: string) => {
-    const legacy = LEGACY_COMMANDS[event];
-    const src = hooks[event] ?? [];
-    let changed = false;
-    let kept = false; // already retained one entry with the current command?
-    const groups: HookGroup[] = [];
-    for (const g of src) {
-      const hookList: HookCommand[] = [];
-      for (const h of g.hooks ?? []) {
-        // Migrate a LEGACY VortEX command to the current one (in place, so the
-        // group's other hooks and its `matcher` are preserved).
-        const migrated = legacy.includes(h.command);
-        const cmd = migrated ? command : h.command;
-        if (cmd === command) {
-          if (kept) {
-            changed = true; // drop a duplicate VortEX hook (e.g. legacy + current)
-            continue;
-          }
-          kept = true;
-          if (migrated) changed = true;
-          hookList.push(migrated ? { ...h, command } : h);
-        } else {
-          hookList.push(h);
-        }
-      }
-      if (hookList.length > 0) groups.push({ ...g, hooks: hookList });
-      else changed = true; // group held only legacy/duplicate VortEX hooks → drop it
-    }
-    if (!kept) {
-      groups.push({ hooks: [{ type: "command", command }] });
-      changed = true;
-    }
-    hooks[event] = groups;
-    if (changed) added.push(event);
+    const r = migrateEvent(hooks[event], event, command, true);
+    hooks[event] = r.groups;
+    if (r.changed) added.push(event);
   };
 
   wire("SessionStart", SESSION_START_COMMAND);
@@ -194,6 +221,35 @@ export function ensureVortexHooks(
 
   const settings: ClaudeSettings = { ...base, hooks };
   return { settings, added, alreadyWired: added.length === 0 };
+}
+
+/**
+ * Migrate-only variant for settings files OUTSIDE the instance — the global
+ * `~/.claude/settings.json` that `vortex global-setup` may have written.
+ * Legacy VortEX session-hook commands are rewritten in place so the global
+ * entries stay BYTE-IDENTICAL with the instance hooks: Claude Code dedups
+ * identical commands, so a version skew between the two files would make
+ * every session hook double-fire in the instance folder — at SessionEnd that
+ * burns the very exit grace the direct-node command exists to recover.
+ * Nothing is ever ADDED here: a machine that never ran global-setup has no
+ * VortEX entries in this file and must stay that way.
+ */
+export function migrateVortexHookCommands(existing: ClaudeSettings | null | undefined): {
+  settings: ClaudeSettings;
+  changed: boolean;
+} {
+  const base: ClaudeSettings = existing && typeof existing === "object" ? existing : {};
+  const hooks = { ...(base.hooks ?? {}) };
+  let changed = false;
+  for (const event of ["SessionStart", "SessionEnd"] as const) {
+    const command = event === "SessionStart" ? SESSION_START_COMMAND : SESSION_END_COMMAND;
+    const r = migrateEvent(hooks[event], event, command, false);
+    if (r.changed) {
+      hooks[event] = r.groups;
+      changed = true;
+    }
+  }
+  return { settings: { ...base, hooks }, changed };
 }
 
 /** Serialize settings the way Claude writes them (2-space, trailing newline). */
