@@ -17,6 +17,28 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **`vortex update` now leaves NO uncommitted trail** (closing the residue that
+  diverged two machines' histories twice on 2026-06-12). On top of the existing
+  template auto-commit, ONE combined commit (`chore(vortex): framework update
+  (…)`) now also takes: `.claude/settings.json` when the update's own hook /
+  statusline / tick wiring wrote it AND the file was clean beforehand (a
+  pre-dirty file is left and reported); the statusline one-shot offer state
+  (previously its own commit); and the package pins `npm i @vortex-os/…`
+  leaves behind — committed only when the diff PROVABLY stays inside the
+  `@vortex-os` scope (package.json compared structurally; package-lock.json
+  parsed and scope-proven too, including the root entry; a lockfile carrying
+  any other change — e.g. the user's own drift, a hoisted transitive — is left
+  and reported; pnpm/yarn lockfiles ride only when brand-new). Same opt-out as
+  before: `autoRecord.commitFrameworkChanges: false`.
+- **Release gate: the verification stamp now records WHERE and WHAT.**
+  `.release-verified` is JSON written by the new `_publish/scripts/
+  stamp-release.mjs` (refuses to stamp without at least one check description;
+  records host/platform/node/time automatically; re-stamping the same version
+  APPENDS, so multi-machine coverage accumulates). At `npm publish` the gate
+  prints the full verification scope, warns when publishing from an unverified
+  host, and notes single-machine coverage; legacy bare-version stamps and any
+  malformed record are refused.
+
 ## [@vortex-os/base 0.15.0] — 2026-06-12
 
 Minor. **Opt-in mid-session archive streaming** — the structural answer to
