@@ -201,6 +201,146 @@ function toPosix(p: string): string {
   return p.split(sep).join("/");
 }
 
+/** The npm scope whose dependency pins `vortex update` may auto-commit. */
+const VORTEX_SCOPE = "@vortex-os/";
+
+/** The package.json sections where a framework install rewrites pins. */
+const PIN_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Structural equality over JSON-parsed values (objects/arrays/primitives). */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
+  }
+  return false;
+}
+
+/**
+ * `obj` minus the `@vortex-os/*` entries of the three pin sections. A section
+ * left EMPTY by that filter is removed entirely, so "no dependencies key" and
+ * "dependencies that were all vortex pins" normalize to the same shape — a
+ * fresh instance whose first `npm i @vortex-os/base` CREATES the dependencies
+ * section must still compare equal to a HEAD that never had one. The kept maps
+ * are null-prototype: a JSON key literally named `__proto__` must remain an
+ * ordinary, comparable data property (on a `{}` map, `kept["__proto__"] = v`
+ * silently sets the prototype instead, which would HIDE a foreign change to
+ * that key from the comparison).
+ */
+function stripVortexPins(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...obj };
+  for (const section of PIN_SECTIONS) {
+    const deps = out[section];
+    if (!isPlainObject(deps)) continue;
+    const kept: Record<string, unknown> = Object.create(null);
+    for (const [name, range] of Object.entries(deps)) {
+      if (!name.startsWith(VORTEX_SCOPE)) kept[name] = range;
+    }
+    if (Object.keys(kept).length === 0) delete out[section];
+    else out[section] = kept;
+  }
+  return out;
+}
+
+/**
+ * Is the difference between two package.json texts confined to `@vortex-os/*`
+ * dependency pins (changed, added, or removed in dependencies/devDependencies/
+ * optionalDependencies)? That is the safety test behind auto-committing the
+ * pin change `npm i @vortex-os/...` leaves in the instance repo: everything
+ * OUTSIDE that scope must be structurally identical (key order and EOL are
+ * irrelevant — both sides are parsed, not text-diffed). Unparseable input is
+ * `false` (never auto-commit what we cannot read). NOTE this proves the diff
+ * is vortex-SCOPED, not machine-MADE — a hand-edited pin that npm then
+ * installed is indistinguishable and gets committed too; that residue risk is
+ * accepted (the commit is scoped, transparent, and revertable in git).
+ */
+export function isVortexScopedPackageDiff(headText: string, worktreeText: string): boolean {
+  let head: unknown;
+  let worktree: unknown;
+  try {
+    head = JSON.parse(headText);
+    worktree = JSON.parse(worktreeText);
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(head) || !isPlainObject(worktree)) return false;
+  return deepEqual(stripVortexPins(head), stripVortexPins(worktree));
+}
+
+/**
+ * Is the difference between two package-lock.json texts confined to
+ * `@vortex-os/*` package entries and lockfile metadata? Used for the
+ * lockfile-ONLY residue (package.json untouched — e.g. npm refreshing
+ * metadata, the 2026-06-12 divergence) AND as the companion check when a
+ * vortex-scoped package.json change brings the lockfile along: entries under
+ * `node_modules/@vortex-os/` (at any nesting), the root `""` entry's
+ * `@vortex-os/*` pins, the legacy v1 `dependencies` map's `@vortex-os/*` keys,
+ * and `lockfileVersion` may differ; anything else — a hoisted transitive dep
+ * (`node_modules/yaml`), a foreign pin inside the root entry — must be
+ * identical, because a change there could be the user's own unrelated work.
+ * Unparseable input is `false`. pnpm/yarn lockfiles are NOT parsed by this
+ * (YAML/custom formats) — their lockfile-only changes are reported, not
+ * committed.
+ */
+export function isVortexScopedLockfileDiff(headText: string, worktreeText: string): boolean {
+  let head: unknown;
+  let worktree: unknown;
+  try {
+    head = JSON.parse(headText);
+    worktree = JSON.parse(worktreeText);
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(head) || !isPlainObject(worktree)) return false;
+  return deepEqual(stripVortexLockEntries(head), stripVortexLockEntries(worktree));
+}
+
+/**
+ * `lock` minus vortex-scoped package entries and metadata. The root `""` entry
+ * is NOT dropped wholesale — it mirrors package.json, so only its `@vortex-os/*`
+ * pins are filtered (via `stripVortexPins`) and everything else in it still
+ * has to match: dropping the whole entry would let a foreign root change
+ * (`packages[""].dependencies.lodash`) ride a "vortex-scoped" verdict. Kept
+ * maps are null-prototype for the same `__proto__` reason as stripVortexPins.
+ */
+function stripVortexLockEntries(lock: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...lock };
+  delete out["lockfileVersion"];
+  const packages = out["packages"];
+  if (isPlainObject(packages)) {
+    const kept: Record<string, unknown> = Object.create(null);
+    for (const [path, entry] of Object.entries(packages)) {
+      if (path === "") {
+        kept[path] = isPlainObject(entry) ? stripVortexPins(entry) : entry;
+        continue;
+      }
+      if (path.startsWith("node_modules/" + VORTEX_SCOPE)) continue;
+      if (path.includes("/node_modules/" + VORTEX_SCOPE)) continue;
+      kept[path] = entry;
+    }
+    out["packages"] = kept;
+  }
+  const legacy = out["dependencies"];
+  if (isPlainObject(legacy)) {
+    const kept: Record<string, unknown> = Object.create(null);
+    for (const [name, entry] of Object.entries(legacy)) {
+      if (!name.startsWith(VORTEX_SCOPE)) kept[name] = entry;
+    }
+    out["dependencies"] = kept;
+  }
+  return out;
+}
+
 /**
  * Fold CRLF and lone CR to LF. The update hash-guard compares template CONTENT,
  * not its line-ending encoding: a Windows (CRLF) checkout of a shipped LF

@@ -47,6 +47,39 @@ export interface CommitResult {
  * throws. No-op (and `committed:false`) when there are no paths, the folder is
  * not a git repo, or none of the paths actually changed.
  */
+/**
+ * The subset of `paths` (repoRoot-relative) that `git status --porcelain`
+ * reports as changed (modified, deleted, or untracked). Pre-filtering with
+ * this keeps a path that does not exist anywhere (e.g. `pnpm-lock.yaml` on an
+ * npm instance) out of the later `git add`, which would otherwise fail the
+ * WHOLE pathspec-limited commit. Best-effort: a git error drops the path.
+ */
+export function changedFrameworkPaths(repoRoot: string, paths: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const p of paths) {
+    try {
+      if (git(repoRoot, ["status", "--porcelain", "--", p]).trim()) out.push(p);
+    } catch {
+      // unreadable status for this path — leave it uncommitted rather than guess
+    }
+  }
+  return out;
+}
+
+/**
+ * The committed (HEAD) text of `relPath` (repoRoot-relative, forward-slashed),
+ * or `null` when it cannot be read — file not in HEAD, unborn HEAD (fresh repo
+ * with no commits), or not a git repo. `null` means "no baseline to compare
+ * against", so callers must NOT auto-commit on it.
+ */
+export function readHeadFileText(repoRoot: string, relPath: string): string | null {
+  try {
+    return git(repoRoot, ["show", `HEAD:${relPath}`]);
+  } catch {
+    return null;
+  }
+}
+
 export function commitFrameworkPaths(
   repoRoot: string,
   paths: readonly string[],

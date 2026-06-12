@@ -30,12 +30,14 @@ import {
 import {
   committableUpdatePaths,
   inspectOwnership,
+  isVortexScopedLockfileDiff,
+  isVortexScopedPackageDiff,
   repairOwnershipManifest,
   runTemplatesUpdate,
   writeOwnershipManifest,
   type VortexUpdateResult,
 } from "../update.js";
-import { commitFrameworkPaths } from "../git-commit.js";
+import { changedFrameworkPaths, commitFrameworkPaths, readHeadFileText } from "../git-commit.js";
 
 /**
  * `/vortex <sub>` — Root command for VortEX instance operations.
@@ -918,6 +920,15 @@ async function runUpdate(
   const dryRun = tokens.includes("--dry-run");
   const adopt = parseAdoptArgs(tokens);
   const templatesDir = resolveTemplatesDir();
+  const cfg = loadVortexConfig(input.context);
+  // Paths beyond the template set that THIS run wrote (or vetted) and may
+  // auto-commit — hook wiring, the statusline offer state, npm package pins.
+  // Collected here and committed ONCE at the bottom together with the template
+  // changes, so one update leaves one commit. Unlike the template paths, these
+  // must land even when the template pass reports `no-manifest`/`no-templates`
+  // (the wiring and the pins happen regardless), so the final commit runs for
+  // those statuses too.
+  const autoCommitExtras: string[] = [];
   let result = await runTemplatesUpdate(input.context, templatesDir, {
     dryRun,
     adopt: adopt.size > 0 ? adopt : undefined,
@@ -946,7 +957,7 @@ async function runUpdate(
         guard: true,
         // Wire/unwire the mid-session tick from the CURRENT instance config —
         // enabling it is "set archiveTickMinutes, run `vortex update`".
-        tick: loadVortexConfig(input.context).autoRecord.archiveTickMinutes > 0,
+        tick: cfg.autoRecord.archiveTickMinutes > 0,
       });
       // One-shot: only offer the bar if this instance was never offered it
       // before — a statusLine the user deleted stays deleted on every later
@@ -961,10 +972,26 @@ async function runUpdate(
         slStatus = sl.status;
         nextSettings = sl.settings;
       }
+      // Pre-write cleanliness proof for the auto-commit below: only when
+      // `.claude/settings.json` carried NO uncommitted change before this run
+      // wrote it (tracked-clean, or not existing yet so we create it whole) is
+      // the post-write diff provably machine-made and safe to commit. A
+      // pre-dirty file — the user's own uncommitted edit, or an existing
+      // never-committed file — is left for the user, with a note.
+      const settingsRel = ".claude/settings.json";
+      const settingsPreClean =
+        changedFrameworkPaths(input.context.repoRoot, [settingsRel]).length === 0;
       if (!alreadyWired || slStatus === "installed") {
         await mkdir(join(input.context.repoRoot, ".claude"), { recursive: true });
         await writeFile(settingsPath, serializeSettings(nextSettings), "utf8");
         const notes: string[] = [];
+        if (settingsPreClean) {
+          autoCommitExtras.push(settingsRel);
+        } else if (cfg.autoRecord.commitFrameworkChanges) {
+          notes.push(
+            ".claude/settings.json had uncommitted changes from before this update, so the new wiring was NOT auto-committed — review and commit it together with your edits.",
+          );
+        }
         if (!alreadyWired) {
           notes.push(
             `Wired missing ${added.join(" + ")} hook(s) into .claude/settings.json` +
@@ -985,19 +1012,15 @@ async function runUpdate(
       }
       if (slStatus !== "skipped") {
         await recordStatuslineOffered(input.context, "update", slStatus);
-        // Commit the one-shot state on its own, NOT via committableUpdatePaths:
-        // the opt-out must survive a cross-machine sync (an uncommitted state
-        // file + a synced settings deletion would resurrect the bar on the
-        // other machine), and this must hold even when the template update
-        // itself reports no-manifest/no-templates (which return before the
-        // template auto-commit below). Same gate, best-effort, non-git no-op.
-        if (loadVortexConfig(input.context).autoRecord.commitFrameworkChanges) {
-          commitFrameworkPaths(
-            input.context.repoRoot,
-            [relative(input.context.repoRoot, statuslineStatePath(input.context)).replace(/\\/g, "/")],
-            "chore(vortex): record the one-shot statusline offer",
-          );
-        }
+        // The one-shot offer state rides the combined auto-commit at the
+        // bottom — it MUST reach git: an uncommitted state file + a synced
+        // settings deletion would resurrect the bar on the other machine. That
+        // guarantee still holds on a `no-manifest`/`no-templates` run, because
+        // the combined commit (unlike the old template-only one) runs for
+        // those statuses too.
+        autoCommitExtras.push(
+          relative(input.context.repoRoot, statuslineStatePath(input.context)).replace(/\\/g, "/"),
+        );
       }
       instanceHooksOk = true;
     } catch (e) {
@@ -1036,27 +1059,129 @@ async function runUpdate(
     } catch {
       // best-effort — global-setup can rewire it explicitly at any time
     }
+
+    // The package pins a framework install leaves behind: the agent runs
+    // `npm i @vortex-os/...` right before `vortex update`, so that rewrite of
+    // package.json / the lockfile is sitting uncommitted right now — the exact
+    // residue that diverged two machines' histories on 2026-06-12. Auto-commit
+    // it only when the diff PROVABLY stays inside the @vortex-os scope;
+    // anything else is (or may contain) the user's own work and is reported
+    // instead. npm runs before this command ever starts, so a pre-write
+    // cleanliness proof (like settings.json above) is impossible here — the
+    // scope test is the safety line.
+    if (cfg.autoRecord.commitFrameworkChanges) {
+      try {
+        const repoRoot = input.context.repoRoot;
+        const pkgRel = "package.json";
+        const lockRels = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
+        const changed = new Set(changedFrameworkPaths(repoRoot, [pkgRel, ...lockRels]));
+        const pinNote = (msg: string) => {
+          result = { ...result, nextActions: [...result.nextActions, msg] };
+        };
+        if (changed.has(pkgRel)) {
+          const headPkg = readHeadFileText(repoRoot, pkgRel);
+          const wtPkg = existsSync(join(repoRoot, pkgRel))
+            ? await readFile(join(repoRoot, pkgRel), "utf8")
+            : null;
+          if (headPkg !== null && wtPkg !== null && isVortexScopedPackageDiff(headPkg, wtPkg)) {
+            autoCommitExtras.push(pkgRel);
+            // A changed lockfile does NOT ride package.json's verdict blindly —
+            // it may carry the user's own pre-existing drift on top of this
+            // install. Each one must qualify on its own: brand-new (npm just
+            // created it whole — pure machine output), or scope-proven for the
+            // parseable package-lock.json. A changed pre-existing pnpm/yarn
+            // lockfile cannot be proven (unparsed formats) and is reported.
+            for (const l of lockRels.filter((x) => changed.has(x))) {
+              const headLock = readHeadFileText(repoRoot, l);
+              if (headLock === null) {
+                if (existsSync(join(repoRoot, l))) autoCommitExtras.push(l);
+                continue;
+              }
+              const wtLock = existsSync(join(repoRoot, l))
+                ? await readFile(join(repoRoot, l), "utf8")
+                : null;
+              if (
+                l === "package-lock.json" &&
+                wtLock !== null &&
+                isVortexScopedLockfileDiff(headLock, wtLock)
+              ) {
+                autoCommitExtras.push(l);
+              } else {
+                pinNote(
+                  `${l} changed beyond what this framework install accounts for — left for you to commit.`,
+                );
+              }
+            }
+          } else {
+            pinNote(
+              "package.json has uncommitted changes beyond the @vortex-os pins — left for you to commit (the auto-commit only takes provably framework-scoped changes).",
+            );
+          }
+        } else if (changed.has("package-lock.json")) {
+          // Lockfile-only change (package.json untouched) — e.g. npm
+          // refreshing lockfile metadata. Parse and prove the scope; a change
+          // touching anything outside the @vortex-os entries could be the
+          // user's own unrelated work, so it is reported, never swept.
+          const headLock = readHeadFileText(repoRoot, "package-lock.json");
+          const wtLock = existsSync(join(repoRoot, "package-lock.json"))
+            ? await readFile(join(repoRoot, "package-lock.json"), "utf8")
+            : null;
+          if (headLock !== null && wtLock !== null && isVortexScopedLockfileDiff(headLock, wtLock)) {
+            autoCommitExtras.push("package-lock.json");
+          } else {
+            pinNote(
+              "package-lock.json changed beyond the @vortex-os entries (package.json untouched) — left for you to commit.",
+            );
+          }
+        } else if (changed.size > 0) {
+          // pnpm/yarn lockfile-only change — those formats are not parsed, so
+          // the scope cannot be proven. Report, never sweep.
+          pinNote(
+            `${[...changed].join(", ")} changed without package.json — left for you to commit (cannot prove the change is framework-scoped).`,
+          );
+        }
+      } catch {
+        // best-effort: failing to assess the pins must never fail the update
+      }
+    }
   }
 
-  // Auto-commit the framework files this update changed (the manifest + the
-  // templates it refreshed) so it leaves no uncommitted trail — gated by
-  // `autoRecord.commitFrameworkChanges` (default on). Never for a dry-run or a
-  // run that couldn't reconcile; best-effort (a non-git folder / git failure is
-  // a silent no-op). Conflicts (`<file>.new`) are intentionally NOT committed.
-  if (dryRun || result.status === "no-manifest" || result.status === "no-templates") return result;
-  if (!loadVortexConfig(input.context).autoRecord.commitFrameworkChanges) return result;
-  const paths = committableUpdatePaths(input.context, result);
-  const commit = commitFrameworkPaths(
-    input.context.repoRoot,
-    paths,
-    `chore(vortex): sync framework templates to base ${result.toVersion ?? "?"}`,
-  );
+  // Auto-commit everything this update changed — the refreshed templates + the
+  // ownership manifest (full runs only) plus the extras collected above (hook
+  // wiring, statusline offer state, package pins) — as ONE commit, so an
+  // update never leaves an uncommitted trail. Gated by
+  // `autoRecord.commitFrameworkChanges` (default on); never for a dry-run;
+  // best-effort (a non-git folder / git failure is a silent no-op). Conflicts
+  // (`<file>.new`) are intentionally NOT committed. This commit ALSO runs when
+  // the template pass reported `no-manifest`/`no-templates` — the extras must
+  // land regardless (see the statusline state note above).
+  if (dryRun) return result;
+  if (!cfg.autoRecord.commitFrameworkChanges) return result;
+  const fullRun = result.status !== "no-manifest" && result.status !== "no-templates";
+  const candidates = new Set([
+    ...(fullRun ? committableUpdatePaths(input.context, result) : []),
+    ...autoCommitExtras,
+  ]);
+  const paths = changedFrameworkPaths(input.context.repoRoot, [...candidates]);
+  if (paths.length === 0) return result;
+  const extras = new Set(autoCommitExtras);
+  const isPinPath = (p: string) =>
+    p === "package.json" || p === "package-lock.json" || p === "pnpm-lock.yaml" || p === "yarn.lock";
+  const parts: string[] = [];
+  if (paths.some((p) => !extras.has(p))) parts.push(`templates to base ${result.toVersion ?? "?"}`);
+  if (paths.includes(".claude/settings.json")) parts.push("hook wiring");
+  if (paths.some(isPinPath)) parts.push("package pins");
+  const message =
+    parts.length > 0
+      ? `chore(vortex): framework update (${parts.join(" + ")})`
+      : "chore(vortex): framework update bookkeeping";
+  const commit = commitFrameworkPaths(input.context.repoRoot, paths, message);
   if (!commit.committed) return result;
   return {
     ...result,
     nextActions: [
       ...result.nextActions,
-      `Committed the framework changes so nothing is left uncommitted (autoRecord.commitFrameworkChanges; set false to commit these yourself).`,
+      `Committed the framework changes (${parts.join(", ") || "bookkeeping"}) so nothing is left uncommitted (autoRecord.commitFrameworkChanges; set false to commit these yourself).`,
     ],
   };
 }

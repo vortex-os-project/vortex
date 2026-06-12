@@ -172,6 +172,8 @@ export type {
 export {
   buildOwnershipManifest,
   inspectOwnership,
+  isVortexScopedLockfileDiff,
+  isVortexScopedPackageDiff,
   ownershipManifestPath,
   repairOwnershipManifest,
   runTemplatesUpdate,
@@ -179,6 +181,8 @@ export {
   writeOwnershipManifest,
   OWNERSHIP_SCHEMA,
 } from "./update.js";
+export { changedFrameworkPaths, commitFrameworkPaths, readHeadFileText } from "./git-commit.js";
+export type { CommitResult } from "./git-commit.js";
 export type {
   OwnershipDiagnosis,
   OwnershipEntry,

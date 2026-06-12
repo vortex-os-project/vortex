@@ -54,6 +54,10 @@ import {
   runCurateDecline,
   buildOwnershipManifest,
   inspectOwnership,
+  isVortexScopedLockfileDiff,
+  isVortexScopedPackageDiff,
+  changedFrameworkPaths,
+  readHeadFileText,
   ownershipManifestPath,
   repairOwnershipManifest,
   runTemplatesUpdate,
@@ -3315,6 +3319,288 @@ try {
     log("mid-session tick OK (throttle, Stop wiring tri-state, archive-only classifier incl. merge, strict hold + no remote movement, boundary contract intact, deferred sweeps, end lock wait)");
   } finally {
     await rm(tmpTick, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Update auto-commit residue (0.16.0): scope predicates, git path helpers, and
+// the end-to-end "an update leaves no uncommitted trail" guarantee.
+{
+  // (1) isVortexScopedPackageDiff — only @vortex-os pin changes may pass.
+  const dep = (deps, extra = {}) =>
+    JSON.stringify({ name: "x", version: "1.0.0", ...extra, dependencies: deps });
+  const base = dep({ "@vortex-os/base": "^0.15.0", yaml: "^2.6.0" });
+  if (!isVortexScopedPackageDiff(base, dep({ "@vortex-os/base": "^0.16.0", yaml: "^2.6.0" })))
+    fail("pkg-diff: a vortex pin bump must be in scope");
+  if (
+    !isVortexScopedPackageDiff(
+      base,
+      dep({ "@vortex-os/base": "^0.16.0", "@vortex-os/memory-extended": "^0.8.0", yaml: "^2.6.0" }),
+    )
+  )
+    fail("pkg-diff: adding a vortex pin must be in scope");
+  if (!isVortexScopedPackageDiff(base, dep({ yaml: "^2.6.0" })))
+    fail("pkg-diff: removing a vortex pin must be in scope");
+  if (isVortexScopedPackageDiff(base, dep({ "@vortex-os/base": "^0.16.0", yaml: "^2.7.0" })))
+    fail("pkg-diff: a foreign dep bump must be OUT of scope");
+  if (
+    isVortexScopedPackageDiff(
+      base,
+      dep({ "@vortex-os/base": "^0.15.0", yaml: "^2.6.0" }, { scripts: { x: "echo" } }),
+    )
+  )
+    fail("pkg-diff: a non-dependency change must be OUT of scope");
+  if (isVortexScopedPackageDiff(base, "not json")) fail("pkg-diff: unparseable input must be OUT of scope");
+  // Key order and EOL are irrelevant — both sides are parsed.
+  const reordered =
+    '{\r\n  "version": "1.0.0",\r\n  "dependencies": { "yaml": "^2.6.0", "@vortex-os/base": "^0.16.0" },\r\n  "name": "x"\r\n}\r\n';
+  if (!isVortexScopedPackageDiff(base, reordered))
+    fail("pkg-diff: key order / EOL differences must not block a vortex-scoped diff");
+  // A fresh install CREATES the dependencies section; its disappearance when
+  // the last vortex pin is removed is the mirror case.
+  const noDeps = JSON.stringify({ name: "x", version: "1.0.0" });
+  if (!isVortexScopedPackageDiff(noDeps, dep({ "@vortex-os/base": "^0.16.0" })))
+    fail("pkg-diff: npm creating the dependencies section with only vortex pins must be in scope");
+  if (!isVortexScopedPackageDiff(dep({ "@vortex-os/base": "^0.15.0" }), noDeps))
+    fail("pkg-diff: removing the last vortex pin (section disappears) must be in scope");
+  // A foreign key literally named __proto__ must stay comparable — on a plain
+  // {} map it would silently set the prototype and VANISH from the comparison.
+  const protoA =
+    '{"name":"x","version":"1.0.0","dependencies":{"@vortex-os/base":"^0.15.0","__proto__":"1.0.0"}}';
+  const protoB =
+    '{"name":"x","version":"1.0.0","dependencies":{"@vortex-os/base":"^0.16.0","__proto__":"2.0.0"}}';
+  if (isVortexScopedPackageDiff(protoA, protoB))
+    fail("pkg-diff: a foreign __proto__ dependency change must be OUT of scope");
+  log("isVortexScopedPackageDiff OK (pin bump/add/remove in, foreign dep/scripts/garbage out, order+EOL immune, fresh/vanishing section in, __proto__ trick out)");
+
+  // (2) isVortexScopedLockfileDiff — vortex entries + metadata may pass; a
+  //     hoisted transitive change may not.
+  const lock = (pkgs, extra = {}) =>
+    JSON.stringify({ name: "x", version: "1.0.0", lockfileVersion: 3, ...extra, packages: pkgs });
+  const lockBase = lock({
+    "": { name: "x", dependencies: { "@vortex-os/base": "^0.15.0" } },
+    "node_modules/@vortex-os/base": { version: "0.15.0" },
+    "node_modules/yaml": { version: "2.6.0" },
+  });
+  if (
+    !isVortexScopedLockfileDiff(
+      lockBase,
+      lock(
+        {
+          "": { name: "x", dependencies: { "@vortex-os/base": "^0.15.0" } },
+          "node_modules/@vortex-os/base": { version: "0.15.0" },
+          "node_modules/yaml": { version: "2.6.0" },
+        },
+        { lockfileVersion: 2 },
+      ),
+    )
+  )
+    fail("lock-diff: a lockfileVersion-only change must be in scope");
+  if (
+    !isVortexScopedLockfileDiff(
+      lockBase,
+      lock({
+        "": { name: "x", dependencies: { "@vortex-os/base": "^0.16.0" } },
+        "node_modules/@vortex-os/base": { version: "0.15.0" },
+        "node_modules/yaml": { version: "2.6.0" },
+      }),
+    )
+  )
+    fail("lock-diff: a vortex pin change inside the root entry must be in scope");
+  if (
+    isVortexScopedLockfileDiff(
+      lockBase,
+      lock({
+        "": { name: "x", dependencies: { "@vortex-os/base": "^0.15.0", lodash: "^5.0.0" } },
+        "node_modules/@vortex-os/base": { version: "0.15.0" },
+        "node_modules/yaml": { version: "2.6.0" },
+      }),
+    )
+  )
+    fail("lock-diff: a foreign dep change inside the root entry must be OUT of scope");
+  if (
+    isVortexScopedLockfileDiff(
+      lockBase,
+      lock({
+        "": { name: "x", dependencies: { "@vortex-os/base": "^0.15.0" }, license: "MIT" },
+        "node_modules/@vortex-os/base": { version: "0.15.0" },
+        "node_modules/yaml": { version: "2.6.0" },
+      }),
+    )
+  )
+    fail("lock-diff: a non-pin root-entry change must be OUT of scope (conservative mirror rule)");
+  if (
+    !isVortexScopedLockfileDiff(
+      lockBase,
+      lock({
+        "": { name: "x", dependencies: { "@vortex-os/base": "^0.15.0" } },
+        "node_modules/@vortex-os/base": { version: "0.15.1" },
+        "node_modules/@vortex-os/base/node_modules/yaml": { version: "2.7.0" },
+        "node_modules/yaml": { version: "2.6.0" },
+      }),
+    )
+  )
+    fail("lock-diff: vortex entries (incl. nested node_modules) must be in scope");
+  if (
+    isVortexScopedLockfileDiff(
+      lockBase,
+      lock({
+        "": { name: "x", dependencies: { "@vortex-os/base": "^0.15.0" } },
+        "node_modules/@vortex-os/base": { version: "0.15.0" },
+        "node_modules/yaml": { version: "2.7.0" },
+      }),
+    )
+  )
+    fail("lock-diff: a hoisted transitive change must be OUT of scope (could be the user's)");
+  const legacyA = JSON.stringify({ lockfileVersion: 1, dependencies: { "@vortex-os/base": { version: "0.15.0" }, yaml: { version: "2.6.0" } } });
+  const legacyVortex = JSON.stringify({ lockfileVersion: 1, dependencies: { "@vortex-os/base": { version: "0.15.1" }, yaml: { version: "2.6.0" } } });
+  const legacyForeign = JSON.stringify({ lockfileVersion: 1, dependencies: { "@vortex-os/base": { version: "0.15.0" }, yaml: { version: "2.7.0" } } });
+  if (!isVortexScopedLockfileDiff(legacyA, legacyVortex)) fail("lock-diff: legacy v1 vortex entry must be in scope");
+  if (isVortexScopedLockfileDiff(legacyA, legacyForeign)) fail("lock-diff: legacy v1 foreign entry must be OUT of scope");
+  if (isVortexScopedLockfileDiff(lockBase, "{nope")) fail("lock-diff: unparseable input must be OUT of scope");
+  log("isVortexScopedLockfileDiff OK (lockfileVersion+vortex entries+root pins in, root foreign/non-pin+hoisted transitive+garbage out, legacy v1 covered)");
+
+  // (3) changedFrameworkPaths / readHeadFileText — against a real temp repo.
+  const gtmp = await mkdtemp(join(tmpdir(), "vortex-gitcommit-helpers-"));
+  try {
+    const g = (args) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd: gtmp,
+        stdio: ["ignore", "pipe", "ignore"],
+        encoding: "utf8",
+      });
+    g(["init", "-q"]);
+    if (readHeadFileText(gtmp, "package.json") !== null)
+      fail("readHeadFileText must be null on an unborn HEAD");
+    await writeFile(join(gtmp, "package.json"), '{"a":1}', "utf8");
+    await writeFile(join(gtmp, "clean.txt"), "same", "utf8");
+    g(["add", "."]);
+    g(["commit", "-q", "-m", "base"]);
+    if (readHeadFileText(gtmp, "package.json") !== '{"a":1}')
+      fail("readHeadFileText must return the committed text");
+    if (readHeadFileText(gtmp, "missing.json") !== null)
+      fail("readHeadFileText must be null for a path not in HEAD");
+    await writeFile(join(gtmp, "package.json"), '{"a":2}', "utf8"); // modified
+    await writeFile(join(gtmp, "new.txt"), "n", "utf8"); // untracked
+    const got = changedFrameworkPaths(gtmp, ["package.json", "clean.txt", "new.txt", "pnpm-lock.yaml"]);
+    if (JSON.stringify(got) !== JSON.stringify(["package.json", "new.txt"]))
+      fail(`changedFrameworkPaths: want modified+untracked only, got ${JSON.stringify(got)}`);
+    const plain = await mkdtemp(join(tmpdir(), "vortex-gitcommit-plain-"));
+    try {
+      if (changedFrameworkPaths(plain, ["x.txt"]).length !== 0)
+        fail("changedFrameworkPaths must be empty outside a git repo");
+    } finally {
+      await rm(plain, { recursive: true, force: true });
+    }
+    log("changedFrameworkPaths/readHeadFileText OK (modified+untracked in, clean/absent/non-git out, unborn HEAD null)");
+  } finally {
+    await rm(gtmp, { recursive: true, force: true });
+  }
+
+  // (4) End to end: a non-dry `/vortex update` in a git instance must leave a
+  //     CLEAN tree — hook wiring, statusline state, and a vortex-scoped pin
+  //     change land in ONE commit; a foreign package.json change is left
+  //     alone and reported instead.
+  const e2e = await mkdtemp(join(tmpdir(), "vortex-update-autocommit-"));
+  try {
+    const g = (args) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd: e2e,
+        stdio: ["ignore", "pipe", "ignore"],
+        encoding: "utf8",
+      });
+    g(["init", "-q"]);
+    await mkdir(join(e2e, "data"), { recursive: true });
+    await writeFile(
+      join(e2e, "package.json"),
+      JSON.stringify({ name: "inst", version: "1.0.0", dependencies: { "@vortex-os/base": "^0.15.0" } }, null, 2),
+      "utf8",
+    );
+    g(["add", "."]);
+    g(["commit", "-q", "-m", "instance base"]);
+    // npm's residue: a vortex-scoped pin bump sitting uncommitted.
+    await writeFile(
+      join(e2e, "package.json"),
+      JSON.stringify({ name: "inst", version: "1.0.0", dependencies: { "@vortex-os/base": "^0.16.0" } }, null, 2),
+      "utf8",
+    );
+    const e2eRes = await runSlash("/vortex update", { registry: createRitualRegistry(), context: makeContext(e2e) });
+    const porcelain = g(["status", "--porcelain"]).trim();
+    if (porcelain !== "")
+      fail(`update auto-commit must leave a clean tree, got:\n${porcelain}`);
+    const subject = g(["log", "-1", "--pretty=%s"]).trim();
+    if (subject !== "chore(vortex): framework update (hook wiring + package pins)")
+      fail(`update auto-commit subject mismatch, got: ${subject}`);
+    const shown = g(["show", "--name-only", "--pretty=format:", "HEAD"]).trim().split(/\r?\n/).sort();
+    const wanted = [".claude/settings.json", "data/.vortex/statusline.json", "package.json"];
+    if (JSON.stringify(shown) !== JSON.stringify(wanted))
+      fail(`update auto-commit files mismatch, got: ${JSON.stringify(shown)}`);
+    if (!(e2eRes.nextActions ?? []).some((n) => n.includes("Committed the framework changes")))
+      fail("update auto-commit must report itself in nextActions");
+
+    // Foreign change: a non-vortex dep bump must be left uncommitted + noted.
+    await writeFile(
+      join(e2e, "package.json"),
+      JSON.stringify(
+        { name: "inst", version: "1.0.0", dependencies: { "@vortex-os/base": "^0.16.0", lodash: "^4.0.0" } },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const e2eRes2 = await runSlash("/vortex update", { registry: createRitualRegistry(), context: makeContext(e2e) });
+    const porcelain2 = g(["status", "--porcelain"]).trim();
+    if (!porcelain2.includes("package.json"))
+      fail("a foreign package.json change must stay uncommitted");
+    if (!(e2eRes2.nextActions ?? []).some((n) => n.includes("beyond the @vortex-os pins")))
+      fail(`a foreign package.json change must be reported, got: ${JSON.stringify(e2eRes2.nextActions)}`);
+
+    // Lockfile companion: a lockfile carrying the user's own pre-existing
+    // drift must NOT ride a clean vortex pin bump — the pin commits, the
+    // lockfile stays and is reported. Once the lockfile change is itself
+    // scope-clean (lockfile-only case), it commits alone.
+    g(["checkout", "--", "package.json"]);
+    const mkLock = (rootPin, vortexVer, yamlVer) =>
+      JSON.stringify(
+        {
+          name: "inst",
+          version: "1.0.0",
+          lockfileVersion: 3,
+          packages: {
+            "": { name: "inst", dependencies: { "@vortex-os/base": rootPin } },
+            "node_modules/@vortex-os/base": { version: vortexVer },
+            "node_modules/yaml": { version: yamlVer },
+          },
+        },
+        null,
+        2,
+      );
+    await writeFile(join(e2e, "package-lock.json"), mkLock("^0.16.0", "0.16.0", "2.6.0"), "utf8");
+    g(["add", "package-lock.json"]);
+    g(["commit", "-q", "-m", "lockfile base"]);
+    await writeFile(
+      join(e2e, "package.json"),
+      JSON.stringify({ name: "inst", version: "1.0.0", dependencies: { "@vortex-os/base": "^0.17.0" } }, null, 2),
+      "utf8",
+    );
+    // npm's vortex bump PLUS the user's earlier yaml drift in one dirty lockfile:
+    await writeFile(join(e2e, "package-lock.json"), mkLock("^0.17.0", "0.17.0", "2.7.0"), "utf8");
+    const e2eRes3 = await runSlash("/vortex update", { registry: createRitualRegistry(), context: makeContext(e2e) });
+    const porcelain3 = g(["status", "--porcelain"]).trim().split(/\r?\n/);
+    if (porcelain3.length !== 1 || !porcelain3[0].endsWith("package-lock.json"))
+      fail(`pin must commit while ONLY the drifted lockfile stays, got:\n${porcelain3.join("\n")}`);
+    if (g(["log", "-1", "--pretty=%s"]).trim() !== "chore(vortex): framework update (package pins)")
+      fail(`pin-only commit subject mismatch: ${g(["log", "-1", "--pretty=%s"]).trim()}`);
+    if (!(e2eRes3.nextActions ?? []).some((n) => n.includes("accounts for")))
+      fail(`the held-back lockfile must be reported, got: ${JSON.stringify(e2eRes3.nextActions)}`);
+    // User reverts their drift → the remaining lockfile-only diff is scope-clean → commits alone.
+    await writeFile(join(e2e, "package-lock.json"), mkLock("^0.17.0", "0.17.0", "2.6.0"), "utf8");
+    await runSlash("/vortex update", { registry: createRitualRegistry(), context: makeContext(e2e) });
+    if (g(["status", "--porcelain"]).trim() !== "")
+      fail(`a scope-clean lockfile-only diff must auto-commit, got:\n${g(["status", "--porcelain"]).trim()}`);
+    log("update auto-commit e2e OK (one clean commit: wiring+state+pins; foreign pkg left+reported; drifted lockfile held; scope-clean lockfile-only committed)");
+  } finally {
+    await rm(e2e, { recursive: true, force: true });
   }
 }
 
