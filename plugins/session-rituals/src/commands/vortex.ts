@@ -37,6 +37,7 @@ import {
   writeOwnershipManifest,
   type VortexUpdateResult,
 } from "../update.js";
+import { wireAddonMcpServers } from "../mcp-autowire.js";
 import { changedFrameworkPaths, commitFrameworkPaths, readHeadFileText } from "../git-commit.js";
 
 /**
@@ -968,6 +969,25 @@ async function runUpdate(
     dryRun,
     adopt: adopt.size > 0 ? adopt : undefined,
   });
+
+  // Stage 2 — wire installed add-ons' declared MCP servers into the instance `.mcp.json`
+  // (one-shot, add-only, reserved-name-guarded). Distinct from the template/hook wiring below;
+  // it NEVER auto-commits `.mcp.json` (that is the user's project config — reported, not committed).
+  // Best-effort: a failure here never blocks the update. Skipped on `no-templates` (the installed
+  // base is incomplete/suspect — don't wire executable config off a broken install).
+  if (result.status !== "no-templates") {
+    try {
+      const wire = await wireAddonMcpServers(input.context, { dryRun });
+      if (wire.notes.length > 0) {
+        result = { ...result, nextActions: [...result.nextActions, ...wire.notes] };
+      }
+    } catch (e) {
+      result = {
+        ...result,
+        nextActions: [...result.nextActions, `⚠️ Could not wire add-on MCP servers: ${(e as Error).message}`],
+      };
+    }
+  }
 
   // Hook wiring is part of the upgrade path: `init` short-circuits on an
   // already-initialized instance, so hooks added in NEWER framework versions

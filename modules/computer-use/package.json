@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/computer-use",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Add-on — read-only screen perception (structured UIA tree + pixel fallback + change watch) exposed as an MCP server, layered on @vortex-os/base. Windows-first. Control (mouse/keyboard) is intentionally out of scope.",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -23,6 +23,14 @@
   ],
   "bin": {
     "vortex-mcp-computer-use": "scripts/mcp-stdio.mjs"
+  },
+  "vortex": {
+    "mcpServers": {
+      "vortex-computer-use": {
+        "command": "node",
+        "args": ["node_modules/@vortex-os/computer-use/scripts/mcp-stdio.mjs"]
+      }
+    }
   },
   "scripts": {
     "verify": "node scripts/verify.mjs"

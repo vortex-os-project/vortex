@@ -18,6 +18,35 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.18.0] — 2026-06-14
+
+- **Statusline shows add-on VERSIONS.** The VortEX line now renders each installed add-on with its
+  version — `🌀 VortEX v0.18.0 │ 🧩 cu 0.2.0·mx 0.7.0 │ last: …` — read from each add-on's
+  package.json (null-safe; the bar never throws). Full mode only.
+
+- **Auto-wire add-on MCP servers on `vortex update` (stage 2).** An add-on declares its MCP server
+  in its own package.json under `vortex.mcpServers`; `vortex update` reads that from every installed
+  `@vortex-os/*` add-on and merges it into the instance `.mcp.json` — so "install the add-on +
+  update" registers it with no hand-editing. base hardcodes nothing about its add-ons. Deliberately
+  NARROW and safe by construction: ONE-SHOT (a key is wired at most once — `data/.vortex/
+  mcp-autowire.json`; user removal is a permanent opt-out), ADD-ONLY (never clobbers an existing
+  entry), and the wired entry is constrained to `node <a script under the declaring add-on's own
+  node_modules dir>` — no arbitrary command/args, no `..`/absolute paths, `env` dropped, so a
+  compromised add-on cannot turn auto-wiring into a persistent host-executed command. Reserved /
+  malformed / prototype-polluting server keys are refused (the host reserves `computer-use`); a
+  malformed or unreadable `.mcp.json` is reported and left untouched; `.mcp.json` is never
+  auto-committed (it is the user's project config). Cross-checked with Codex over two rounds.
+
+## [@vortex-os/computer-use 0.2.0] — 2026-06-14
+
+- **Self-registration: `vortex-mcp-computer-use install`.** Registers the server into the project
+  `.mcp.json` under the non-reserved key `vortex-computer-use` (the host reserves `computer-use`).
+  Merge-safe: ADD-ONLY (never clobbers an existing entry — re-running reports `already-present`),
+  preserves every other server and top-level field, refuses to overwrite a malformed `.mcp.json`
+  or a non-object `mcpServers`, and writes atomically (temp + rename). Pairs with base 0.18.0's
+  `vortex update` auto-wiring (the package now declares its server under `vortex.mcpServers`), so
+  registration is automatic on update or one-line on demand. Cross-checked with Codex over two rounds.
+
 ## [@vortex-os/base 0.17.0] — 2026-06-14
 
 - **Statusline shows installed add-ons.** The VortEX line (4th, full mode) now lists installed

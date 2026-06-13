@@ -84,11 +84,11 @@ export interface StatuslineProbes {
   readonly gitBranch: string;
   readonly gitHash: string;
   readonly sessionCount: number;
-  /** Set when `dir` is a VortEX instance root; lastWorklog is the newest worklog file name; addons are installed @vortex-os/* add-on labels. */
+  /** Set when `dir` is a VortEX instance root; lastWorklog is the newest worklog file name; addons are installed @vortex-os/* add-ons (label + version). */
   readonly vortex: {
     readonly version: string | null;
     readonly lastWorklog: string | null;
-    readonly addons: readonly string[];
+    readonly addons: readonly { readonly label: string; readonly version: string | null }[];
   } | null;
   /** Effort level after the ultracode transcript sniff (null → use data.effortLevel). */
   readonly effortLevel: string | null;
@@ -309,8 +309,11 @@ export function renderStatusline(
   if (p.vortex) {
     let vx = `🌀 ${BOLD}${MAGENTA}VortEX${RST}`;
     if (p.vortex.version) vx += ` ${GREY}v${safeSegment(p.vortex.version, 20)}${RST}`;
-    // Installed add-ons sit next to the version — together they read as "the installed stack".
-    if (p.vortex.addons?.length) vx += `${SEP}🧩 ${CYAN}${safeSegment(p.vortex.addons.join("·"), 30)}${RST}`;
+    // Installed add-ons (with versions) sit next to the version — together they read as "the installed stack".
+    if (p.vortex.addons?.length) {
+      const seg = p.vortex.addons.map((a) => (a.version ? `${a.label} ${a.version}` : a.label)).join("·");
+      vx += `${SEP}🧩 ${CYAN}${safeSegment(seg, 48)}${RST}`;
+    }
     if (p.vortex.lastWorklog) vx += `${SEP}${GREY}last:${RST} ${safeSegment(p.vortex.lastWorklog, 70)}`;
     lines.push(vx);
   }
@@ -485,19 +488,31 @@ function addonLabel(name: string): string {
 }
 
 /**
- * Installed `@vortex-os/*` ADD-ONS as short labels — everything under the scope except the
- * framework itself (`base`) and its internal core (`core`). Sorted, de-duplicated. These are the
- * independently-published packages a user layers on (memory-extended, computer-use, …); the
- * bundled internal modules ship inside `base` and are not present as separate scope entries.
+ * Installed `@vortex-os/*` ADD-ONS as `{label, version}` — everything under the scope except the
+ * framework itself (`base`) and its internal core (`core`). Sorted by package name, de-duplicated.
+ * These are the independently-published packages a user layers on (memory-extended, computer-use,
+ * …); the bundled internal modules ship inside `base` and are not present as separate scope entries.
+ * `version` is read from each add-on's package.json (null if unreadable).
  */
-function detectAddons(dir: string): string[] {
+function detectAddons(dir: string): { label: string; version: string | null }[] {
   try {
     const scope = join(dir, "node_modules", "@vortex-os");
     const names = (readdirSync(scope, { withFileTypes: true }) as import("node:fs").Dirent[])
       .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && e.name !== "base" && e.name !== "core")
       .map((e) => e.name)
       .filter((n) => existsSync(join(scope, n, "package.json")));
-    return [...new Set(names.sort().map(addonLabel))];
+    const out: { label: string; version: string | null }[] = [];
+    for (const n of [...new Set(names)].sort()) {
+      let version: string | null = null;
+      try {
+        const v = (JSON.parse(readFileSync(join(scope, n, "package.json"), "utf8")) as { version?: unknown }).version;
+        version = typeof v === "string" ? v : null;
+      } catch {
+        // unreadable package.json — show the label without a version
+      }
+      out.push({ label: addonLabel(n), version });
+    }
+    return out;
   } catch {
     return [];
   }

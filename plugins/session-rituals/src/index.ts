@@ -183,6 +183,16 @@ export {
 } from "./update.js";
 export { changedFrameworkPaths, commitFrameworkPaths, readHeadFileText } from "./git-commit.js";
 export type { CommitResult } from "./git-commit.js";
+export {
+  planMcpWiring,
+  readAddonMcpDeclarations,
+  wireAddonMcpServers,
+  sanitizeAddonEntry,
+  isSafeServerKey,
+  mcpAutowireStatePath,
+  RESERVED_MCP_KEYS,
+} from "./mcp-autowire.js";
+export type { AddonMcpDeclaration, McpConfig, McpWirePlan, WireAddonMcpResult } from "./mcp-autowire.js";
 export type {
   OwnershipDiagnosis,
   OwnershipEntry,
