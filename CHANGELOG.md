@@ -18,20 +18,20 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
-- **New add-on: `@vortex-os/computer-use` 0.1.0 (read-only screen perception, Windows-first).**
-  An MCP server exposing six read-only perception tools — `probe`, `read_ui` (structured
-  UI Automation tree, ~0 image tokens), `capture_screen` (pixel fallback for canvases/games),
-  `watch_capture`, `poll_change`, `beep`. Mouse/keyboard **control is intentionally out of
-  scope**. Structure-first, pixels-as-fallback. Volatile captures (held only to send, then
-  deleted — never persisted). Ships the `vortex-mcp-computer-use` bin; register manually via
-  `.mcp.json` (auto-registration is a later item). **Security gate (§21.4d)**: a backend
-  **denylist** (window-title/process, enforced before capture across every mode and every
-  watch frame, fail-closed) refuses any capture whose region contains a listed window;
-  `read_ui` masks OS-reported password fields; a metadata+HMAC audit log (no raw images, no
-  plaintext titles) is written under user-local app data. Honest limits documented: not
-  comprehensive secret-scanning, pixel password-box masking out of scope, macOS/Linux not yet
-  implemented. Redaction/audit design cross-checked with Codex over three rounds; verified live
-  (20/20) including the non-main-window region-capture bypass.
+## [@vortex-os/base 0.17.0] — 2026-06-14
+
+- **Statusline shows installed add-ons.** The VortEX line (4th, full mode) now lists installed
+  `@vortex-os/*` add-ons between the version and `last:` — e.g. `🌀 VortEX v0.17.0 │ 🧩 mx·cu │
+  last: …` — so the version and what's layered on it read as one "installed stack". Detection
+  scans `node_modules/@vortex-os`, excludes `base`/`core`, and labels via canonical aliases
+  (`memory-extended`→`mx`, `computer-use`→`cu`) falling back to hyphen-part initials for unknown
+  add-ons (new add-ons display with no code change). Full mode only; lite unchanged. Render is
+  defensive (no segment when none installed, never throws on a missing field). Real-host render
+  verified in a clean-room instance.
+
+- **Pre-publish leak scan in the release gate.** `_publish`'s `prepublishOnly` now runs
+  `scan-leaks.mjs` over the public file surface — blocks publishing if a secret, a never-publish
+  file, or a PII/company-name denylist entry would ship. Denylist is local + example-seeded.
 
 - **Hand-offs: archive a carried-over baton once it's verifiably complete.** A completed
   hand-off previously kept re-surfacing in every start report until it aged out (retention,
@@ -73,6 +73,23 @@ Entries are in reverse-chronological order (newest first).
   The heavier formal machinery (full scored readiness rubric with pre-set
   thresholds, staged gates, role-separated orchestration) is intentionally
   deferred to a future opt-in dev add-on, not baked into the base.
+
+## [@vortex-os/computer-use 0.1.0] — 2026-06-14
+
+- **New add-on: read-only screen perception (Windows-first).** An MCP server exposing six
+  read-only perception tools — `probe`, `read_ui` (structured UI Automation tree, ~0 image
+  tokens), `capture_screen` (pixel fallback for canvases/games), `watch_capture`, `poll_change`,
+  `beep`. Mouse/keyboard **control is intentionally out of scope**. Structure-first,
+  pixels-as-fallback. Volatile captures (held only to send, then deleted — never persisted).
+  Ships the `vortex-mcp-computer-use` bin; register manually via `.mcp.json` (auto-registration
+  is a later item). `os: win32` (mac/Linux backends not yet implemented). **Security gate
+  (§21.4d)**: a backend **denylist** (window-title/process, enforced before capture across every
+  mode and every watch frame, fail-closed) refuses any capture whose region contains a listed
+  window; `read_ui` masks OS-reported password fields; a metadata+HMAC audit log (no raw images,
+  no plaintext titles) is written under user-local app data. Honest limits documented: not
+  comprehensive secret-scanning, pixel password-box masking out of scope, macOS/Linux not yet
+  implemented. Redaction/audit design cross-checked with Codex over three rounds; verified live
+  (20/20) including the non-main-window region-capture bypass.
 
 ## [@vortex-os/base 0.16.0] — 2026-06-13
 

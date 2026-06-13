@@ -1,6 +1,6 @@
 {
   "schema": "vortex-template-index/1",
-  "baseVersion": "0.16.0",
+  "baseVersion": "0.17.0",
   "files": [
     {
       "templateId": "commands/agenda.md",
@@ -15,7 +15,7 @@
     {
       "templateId": "commands/handoff.md",
       "path": "commands/handoff.md",
-      "sha256": "0c37bdbd9760db355c9584c58808838c084353b1b19710105ae37eee539bd81a"
+      "sha256": "83982a0df2955e3ed7f06fa20b208f3a7275b5fc47e8eea09308a37f2a0171f9"
     },
     {
       "templateId": "commands/recall.md",
@@ -65,7 +65,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "cd83327b0dcf2a4b407087c855d5a88cc18c46a82cd83cb86759b841345d2278"
+      "sha256": "71c1f93a43159e4246d0919a0ba68947524179fbdfdeece62155eaab17791420"
     },
     {
       "templateId": "routers/CLAUDE.md",

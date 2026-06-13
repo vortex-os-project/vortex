@@ -7,7 +7,7 @@
 > feature-level; detailed per-session rationale lives in the maintainer's work
 > log (dated TILs), not here.
 >
-> **Last updated: 2026-06-11 — base 0.14.2. This patch: SessionEnd now finalizes the ENDING session itself — the hook reads the host's stdin payload (`transcript_path`, absolute-only, stream read capped in time+bytes), waits for that transcript to settle (stable ~1.2s, hard-capped 12s; ~1.5s measured at exit), and lowers the ingest live-guard to the transcript's verified age (the lowered guard spans that ingest pass — an equally-quiet concurrent session can ride along, same self-heal as the stock 30s idle case), so the day's last session is archived + (with `sync.autoPush`) pushed the same day instead of tomorrow. Deliberately in-hook, NOT a detached worker (0.14.1 measurement: detached children die with the Claude Code host). All nets preserved: junk/missing payload → exact pre-0.14.2 behavior; crash → next session-start ingests; append-after-hook → mtime self-heal. Also 0.14.2: the statusLine command is machine-neutral (cwd-relative bin leg, no absolute path) — a git-synced settings.json no longer breaks the bar on the instance's other machines (existing installs: `vortex statusline install` once). See CHANGELOG `[0.14.2]`. Earlier 0.14.x: status bar wired-by-default, Windows ⧉ count fix, `/log` creates-when-missing. Per-version detail lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
+> **Last updated: 2026-06-14 — base 0.17.0 + new add-on `@vortex-os/computer-use` 0.1.0. This release bundles: the statusline now lists installed add-ons on the VortEX line (`🌀 VortEX v0.17.0 │ 🧩 mx·cu │ last: …`); a pre-publish leak scan in the release gate; and `AI-RULES.md` codifies the default working method (plan→do→independent check→verify→proceed; scale-the-plan; own-routine-sequencing autonomy posture) + the verifiably-complete hand-off archive rule. Separately, `@vortex-os/computer-use` 0.1.0 ships as a read-only screen-perception MCP add-on (Windows-first, `os: win32`): six perception tools, control out of scope, with the §21.4d security gate (backend denylist + password-field masking + metadata/HMAC audit), Codex-reviewed over 3 rounds and verified live 20/20. Per-version detail (incl. the 0.15/0.16 features not yet folded into this tracker) lives in `CHANGELOG.md` (authoritative); this tracker stays feature-level.**
 
 ## What VortEX is
 
@@ -18,15 +18,16 @@ agent host (Claude Code / Codex / Gemini / Cursor) in it. Commands are
 agent-mediated: a router/prompt tells the agent to run the thin `vortex` CLI and
 present the JSON result.
 
-## Publish state (verified 2026-06-11)
+## Publish state (verified 2026-06-14)
 
 | Package | Version | npm | Notes |
 |---|---|---|---|
-| `@vortex-os/base` | **0.14.2** ready to publish | 0.14.1 = latest on npm (2026-06-11) | tsup bundle; bin `vortex` verified. Full per-version history in `CHANGELOG.md`. Recent: 0.12.x = self-improvement loop (`data/_failures/` ledger + escalation ladder + `vortex guard write`). 0.13.x = archive sync (raw retention sweep, pathspec auto-commit, opt-in `sync.autoPush`, gitignored-raw fix). 0.14.0/0.14.1 = status bar wired-by-default + Windows ⧉ count fix (bounded sync refresh — detached spawn dies with the host) + `/log` creates-when-missing. 0.14.2 = SessionEnd finalizes the ending session (stdin payload + transcript stability wait + scoped-by-age live-guard). |
-| `@vortex-os/memory-extended` | **0.6.0** | **published — latest** (0.6.0 on 2026-06-10) | 0.6.0 pairs with base 0.13.0's archive sync. `liveSessionSkipMs` (ingest) is public API since the sessionArchive engine — base 0.14.2's finalize uses it, no mx release needed. Peer stays `>=0.3.0 <1.0.0` (any base 0.x). |
+| `@vortex-os/base` | **0.17.0** ready to publish | 0.16.0 = latest on npm (2026-06-14) | tsup bundle; bin `vortex` verified. Full per-version history in `CHANGELOG.md`. 0.15.0 = opt-in mid-session archive streaming. 0.16.0 = first-steps coach + leak-scan gate groundwork. 0.17.0 = statusline lists installed add-ons + pre-publish leak scan + AI-RULES default-working-method & hand-off archive rule. Clean-room verified (install + init + check-updates + real-host statusline render). |
+| `@vortex-os/computer-use` | **0.1.0** ready to publish | **new — not yet on npm** | Read-only screen-perception MCP add-on, Windows-first (`os: win32`). bin `vortex-mcp-computer-use`; peer `@vortex-os/base >=0.3.0 <1.0.0`; optional `@modelcontextprotocol/sdk`. §21.4d security gate done (denylist + password masking + meta/HMAC audit), Codex 3 rounds, live 20/20. mac/Linux backends pending (§21.4b). |
+| `@vortex-os/memory-extended` | **0.7.0** | **published — latest** (0.7.0) | Pairs with base archive sync. Peer stays `>=0.3.0 <1.0.0` (any base 0.x). |
 | `@vortex-os/core` | 0.1.1 | **private (intentional)** | bundled into base; never needs publishing. |
 | `@vortex-os/proactive-curator` | 0.0.1 | not published | bundled into base; never needs publishing. |
-| all other modules + session-rituals | 0.1.0 | not published | bundled into base. |
+| all other modules + session-rituals | 0.1.0 | not published | bundled into base (note: `modules/computer-use` is published SEPARATELY, not bundled). |
 
 ## Dependency model (one-liner — full detail in `architecture.md`)
 
