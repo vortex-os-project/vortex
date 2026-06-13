@@ -178,18 +178,21 @@ entirely if the host denies git or the folder is not a repo:
 ```json
 {
   "declined": "2026-06-15",
+  "logUntil": "2026-08-12",
   "events": [
     { "kind": "proposed", "at": "2026-06-13" },
-    { "kind": "deferred", "at": "2026-06-13" }
+    { "kind": "deferred", "at": "2026-06-13", "n": 1 }
   ]
 }
 ```
 
 (State right after the FIRST soft decline: 1 `deferred` event recorded, and
-`declined` set +2 days (06-13 → 06-15). To pick a gap, count the `deferred`
+`declined` set +2 days (06-13 → 06-15). `n` is this deferral's ORDINAL (1st,
+2nd, …), mirroring the +2/+5/+6 step. To pick the gap, count the `deferred`
 events that ALREADY exist: 0 prior → this decline is the 1st → +2; 1 prior →
 2nd → +5; 2+ prior → 3rd-or-later → +6. So the NEXT soft decline here, seeing
-1 prior event, will use +5.)
+1 prior event, will use +5. `logUntil` (top-level, beside `declined`) is set
+once on the first event — see the self-capping rule below.)
 
 ALWAYS write this file on the SUCCESS path too, not only on declines — the
 events are how the maintainer later sees whether coaching worked. After a
@@ -198,10 +201,26 @@ completed first mission it looks like:
 ```json
 {
   "declined": false,
+  "logUntil": "2026-08-12",
   "events": [
     { "kind": "proposed", "at": "2026-06-13" },
     { "kind": "accepted", "at": "2026-06-13" },
     { "kind": "mission-completed", "at": "2026-06-13" }
+  ]
+}
+```
+
+And after an EXPLICIT off ("stop asking / turn this off") — `declined: true`,
+NOT a date; the coach goes silent until the user re-enables (then clear to
+`false`):
+
+```json
+{
+  "declined": true,
+  "logUntil": "2026-08-12",
+  "events": [
+    { "kind": "proposed", "at": "2026-06-13" },
+    { "kind": "declined-off", "at": "2026-06-13" }
   ]
 }
 ```
