@@ -1,34 +1,35 @@
-// Pre-publish leak scan: REFUSE to publish if the package that will ship
-// contains a secret-shaped string or a never-publish file. Publishing to a
-// public registry is effectively irreversible, so this is a mechanical gate,
-// not a checklist item.
+// Pre-publish leak scan: REFUSE to publish if anything that becomes PUBLIC on a
+// release contains a secret, a never-publish file, or one of the operator's
+// personal/company markers. Publishing to a public registry / pushing a public
+// repo is effectively irreversible, so this is a mechanical gate, not a thing
+// you remember to check.
 //
-// It scans ONLY the files npm will actually include — the `files` whitelist
-// plus the always-included package.json / README / LICENSE — so it sees
-// exactly what would reach the registry (not repo cruft, and it still catches
-// anything the whitelist accidentally lets through). Wired into
-// `prepublishOnly` AFTER `npm run build`, so it scans the freshly-built dist.
+// PUBLIC SURFACE scanned = the files npm will ship (the `files` whitelist +
+// package.json / README / LICENSE) UNION the git-tracked files of this repo
+// (which is a PUBLIC GitHub repo: README, CHANGELOG, data/ docs, templates,
+// source). So it covers exactly what reaches a public place on a release.
 //
-// Patterns are deliberately PRECISE — known credential formats and explicit
-// `secret = "…"` assignments — so the word "token" used all over normal code
-// (CLI arg tokens, tokenizers, cache_*_tokens) does not trip a false positive.
+// THREE checks:
+//   1. never-publish FILENAMES (.release-verified, .env*, ssh keys, *.pem …);
+//   2. secret-shaped CONTENT — precise credential formats + explicit `secret=…`
+//      assignments, so the word "token" all over normal code never trips it;
+//   3. the operator's PII / company DENYLIST (leak-denylist.json, gitignored
+//      because it holds the very terms to guard) — literals + regex patterns
+//      (e.g. internal domains, private IPs, real name, company name). Absent
+//      file → checks 1-2 still run; only the personal markers are skipped.
 //
-// Known limits (acceptable for a first-iteration gate): scanning is LINE-
-// oriented, so a secret split across lines or hidden in an arbitrary base64
-// blob is not caught; it relies on known credential SHAPES, not entropy.
+// Known limit (fine for this gate): scanning is line-oriented, so a secret
+// split across lines or hidden in a base64 blob is not caught.
 
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join, basename, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const publishRoot = fileURLToPath(new URL("..", import.meta.url));
+const repoRoot = join(publishRoot, "..");
 const pkg = JSON.parse(readFileSync(join(publishRoot, "package.json"), "utf8"));
 
-// What npm publishes: package.json/README/LICENSE are always included; the rest
-// is the `files` whitelist. Mirror that exactly.
-const shipEntries = ["package.json", "README.md", "LICENSE", ...(pkg.files ?? [])];
-
-// Filenames that must NEVER ship (presence in the package = block).
 const DENY_FILENAME = [
   /^\.release-verified$/,
   /^\.env(\..+)?$/,
@@ -40,8 +41,6 @@ const DENY_FILENAME = [
   /^\.npmrc$/,
 ];
 
-// Secret-shaped CONTENT — specific credential formats + explicit secret
-// assignments. Each must be tight enough not to match ordinary prose/code.
 const SECRET_PATTERNS = [
   { name: "private key block", re: /-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----/ },
   { name: "GitHub token", re: /\bgh[posru]_[A-Za-z0-9]{30,}\b/ },
@@ -53,64 +52,105 @@ const SECRET_PATTERNS = [
   { name: "Google API key", re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   {
     name: "secret assignment",
-    // a credential-ish KEY immediately assigned a 12+ char opaque literal —
-    // `apiKey: "abc123…"` and prefixed env names (`AWS_SECRET_ACCESS_KEY="…"`,
-    // `STRIPE_SECRET_KEY=…`) match; `tokens.slice()` / `cacheReadTokens:` do not
-    // (bare "token" is intentionally NOT a key here). The optional
-    // `(WORD[_-])*` prefix is what reaches inside SCREAMING_SNAKE env names.
     re: /(?:[A-Za-z0-9]+[_-])*(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|master[_-]?key|private[_-]?key)(?:[_-][A-Za-z0-9]+)*["'`]?\s*[:=]\s*["'`][^"'`\s]{12,}["'`]/i,
   },
 ];
 
-// NOTE: an absolute-home-path check (`/Users/<name>/`, `C:\Users\<name>\`) was
-// considered but DROPPED — shipped docs legitimately use example paths like
-// `C:/Users/me/notes`, so it false-positives and would block every publish.
-// Instance/config leakage is already prevented structurally by the `files`
-// whitelist; the real protection here is the secret-format + never-publish-file
-// checks above, which are precise.
-
-const TEXT_EXT = /\.(js|mjs|cjs|ts|tsx|d\.ts|json|md|map|txt|yml|yaml|cursorrules|sh)$/i;
-
-function collectFiles(entry) {
-  const abs = join(publishRoot, entry);
-  if (!existsSync(abs)) return [];
-  const st = statSync(abs);
-  if (st.isFile()) return [abs];
-  const out = [];
-  for (const name of readdirSync(abs)) out.push(...collectFiles(join(entry, name)));
-  return out;
-}
+// True binaries to skip from CONTENT scanning; everything else is read as text.
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|woff2?|ttf|eot|otf|zip|gz|tgz|tar|7z|pdf|wasm|mp[34]|wav|ogg|mov|node|exe|dll|so|dylib|class|jar)$/i;
+// The denylist files themselves hold the terms to guard / placeholder patterns —
+// scanning them would self-trigger, so they are never scanned.
+const SKIP_NAMES = new Set(["leak-denylist.json", "leak-denylist.example.json"]);
 
 const findings = [];
-const files = [...new Set(shipEntries.flatMap(collectFiles))];
 
+// --- load the operator's PII/company denylist (optional, gitignored) ---
+// FAIL CLOSED: a present-but-broken denylist (bad JSON or bad regex) is a
+// BLOCKING finding, not a silent skip — the operator meant to guard PII, so a
+// broken guard must STOP the publish, not quietly pass. Only an ABSENT denylist
+// is a deliberate opt-out of the personal-marker checks (secrets/files still run).
+let denyLiterals = [];
+let denyPatterns = [];
+let denylistLoaded = false;
+const denylistPath = join(publishRoot, "scripts", "leak-denylist.json");
+if (existsSync(denylistPath)) {
+  try {
+    const dl = JSON.parse(readFileSync(denylistPath, "utf8"));
+    denyLiterals = (dl.literals ?? []).filter((s) => typeof s === "string" && s.trim());
+    denyPatterns = (dl.patterns ?? [])
+      .filter((s) => typeof s === "string" && s.trim())
+      .map((s) => ({ src: s, re: new RegExp(s) }));
+    denylistLoaded = true;
+  } catch (e) {
+    findings.push(`leak-denylist.json is present but invalid (${e.message}) — fix or remove it before publishing`);
+  }
+}
+
+// --- file set = npm ship-set UNION git-tracked files (the public surface) ---
+function collectShip(entry) {
+  const abs = join(publishRoot, entry);
+  if (!existsSync(abs)) return [];
+  if (statSync(abs).isFile()) return [abs];
+  return readdirSync(abs).flatMap((n) => collectShip(join(entry, n)));
+}
+const shipEntries = ["package.json", "README.md", "LICENSE", ...(pkg.files ?? [])];
+const shipFiles = shipEntries.flatMap(collectShip);
+
+let trackedFiles = [];
+try {
+  trackedFiles = execFileSync("git", ["ls-files"], { cwd: repoRoot, encoding: "utf8" })
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((p) => join(repoRoot, p));
+} catch {
+  // not a git repo / git unavailable — the ship-set is still scanned
+}
+
+// The denylist must NEVER be committed (it holds the PII). If it is tracked,
+// SKIP_NAMES would hide it from the content scan, so flag it BEFORE that filter.
+if (trackedFiles.some((f) => basename(f) === "leak-denylist.json")) {
+  findings.push("leak-denylist.json is git-tracked — it must stay gitignored (it holds your PII); untrack it before publishing");
+}
+
+const files = [...new Set([...shipFiles, ...trackedFiles])].filter((f) => !SKIP_NAMES.has(basename(f)));
+
+// --- scan ---
 for (const abs of files) {
-  const rel = relative(publishRoot, abs);
   const name = basename(abs);
+  const rel = relative(repoRoot, abs);
   for (const re of DENY_FILENAME) {
     if (re.test(name)) findings.push(`never-publish file: ${rel}`);
   }
-  if (!TEXT_EXT.test(name) && name !== ".cursorrules") continue;
+  // Skip true binaries (by extension); scan everything else as text — so
+  // extensionless public files (LICENSE / NOTICE / Dockerfile) are scanned,
+  // not silently passed. A binary read as utf8 just won't match the precise
+  // patterns, so it is harmless.
+  if (BINARY_EXT.test(name)) continue;
   let text;
   try {
     text = readFileSync(abs, "utf8");
   } catch {
     continue;
   }
-  const lines = text.split(/\r?\n/);
-  lines.forEach((line, i) => {
+  text.split(/\r?\n/).forEach((line, i) => {
     for (const { name: pname, re } of SECRET_PATTERNS) {
       if (re.test(line)) findings.push(`possible ${pname} — ${rel}:${i + 1}`);
+    }
+    const lower = line.toLowerCase();
+    for (const lit of denyLiterals) {
+      if (lower.includes(lit.toLowerCase())) findings.push(`personal/company term "${lit}" — ${rel}:${i + 1}`);
+    }
+    for (const { src, re } of denyPatterns) {
+      if (re.test(line)) findings.push(`denylist pattern /${src}/ — ${rel}:${i + 1}`);
     }
   });
 }
 
 if (findings.length > 0) {
-  console.error(`\n[leak-scan] REFUSING to publish ${pkg.name}@${pkg.version}: ${findings.length} finding(s) in the shipped files:`);
-  for (const f of findings) console.error(`[leak-scan]   ✗ ${f}`);
-  console.error(
-    `[leak-scan] Remove the secret/file (or, if it is a genuine false positive, tighten scan-leaks.mjs) before publishing.\n`,
-  );
+  console.error(`\n[leak-scan] REFUSING to publish ${pkg.name}@${pkg.version}: ${findings.length} finding(s) in public-facing files:`);
+  for (const f of [...new Set(findings)]) console.error(`[leak-scan]   ✗ ${f}`);
+  console.error(`[leak-scan] Remove it before publishing (or, if a genuine false positive, tighten scan-leaks.mjs / leak-denylist.json).\n`);
   process.exit(1);
 }
-console.log(`[leak-scan] clean — scanned ${files.length} shipped file(s), no secrets or never-publish files.`);
+const dl = denylistLoaded ? `${denyLiterals.length} literal(s) + ${denyPatterns.length} pattern(s)` : "no denylist (personal-marker checks OFF — add leak-denylist.json)";
+console.log(`[leak-scan] clean — scanned ${files.length} public file(s); secrets + never-publish files + PII denylist [${dl}].`);

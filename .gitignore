@@ -72,3 +72,8 @@ data/_session-archive/
 
 # release gate stamp - never committed; each release re-verifies on a real host
 _publish/.release-verified
+
+# pre-publish PII/company denylist — contains the very personal/company terms to
+# guard, so it must NEVER be committed to this PUBLIC repo. Local-only; the
+# leak scan reads it if present. Copy leak-denylist.example.json to start.
+_publish/scripts/leak-denylist.json
