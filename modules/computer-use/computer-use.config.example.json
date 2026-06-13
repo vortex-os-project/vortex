@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy to computer-use.config.json to enable redaction. Empty by default — nothing is blocked until you add entries. The denylist is the primary control: any listed window/process that appears inside a capture region makes the whole capture fail-closed (no image, no structured text). Matching is case-insensitive substring. This is NOT comprehensive secret-scanning: plaintext secrets visible in non-listed windows (editors, terminals) are still captured. Env overrides: VORTEX_CU_DENY_TITLES / VORTEX_CU_DENY_PROCS (JSON arrays).",
+  "_restart": "The denylist is read once at server start; RESTART the MCP server (restart the agent / reload its MCP servers) after changing this file or the env vars for the change to take effect.",
+  "redaction": {
+    "denyWindowTitles": [],
+    "denyProcesses": []
+  },
+  "_examples": {
+    "denyWindowTitles": ["Bitwarden", "1Password", "KeePass", "Online Banking"],
+    "denyProcesses": ["Bitwarden", "1Password", "KeePassXC", "keeper"]
+  }
+}

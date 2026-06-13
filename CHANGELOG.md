@@ -2,10 +2,11 @@
 
 All notable changes to the published VortEX packages are documented here.
 
-This changelog tracks the two packages published to npm:
+This changelog tracks the packages published to npm:
 
 - **`@vortex-os/base`** — the framework (CLI, session rituals, routers, commands).
 - **`@vortex-os/memory-extended`** — the optional hybrid-recall add-on.
+- **`@vortex-os/computer-use`** — the optional read-only screen-perception add-on (MCP server).
 
 The other `@vortex-os/*` modules (`core`, `proactive-curator`, the bundled
 plugins) are not published independently — they ship inside `@vortex-os/base` —
@@ -16,6 +17,21 @@ and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
+
+- **New add-on: `@vortex-os/computer-use` 0.1.0 (read-only screen perception, Windows-first).**
+  An MCP server exposing six read-only perception tools — `probe`, `read_ui` (structured
+  UI Automation tree, ~0 image tokens), `capture_screen` (pixel fallback for canvases/games),
+  `watch_capture`, `poll_change`, `beep`. Mouse/keyboard **control is intentionally out of
+  scope**. Structure-first, pixels-as-fallback. Volatile captures (held only to send, then
+  deleted — never persisted). Ships the `vortex-mcp-computer-use` bin; register manually via
+  `.mcp.json` (auto-registration is a later item). **Security gate (§21.4d)**: a backend
+  **denylist** (window-title/process, enforced before capture across every mode and every
+  watch frame, fail-closed) refuses any capture whose region contains a listed window;
+  `read_ui` masks OS-reported password fields; a metadata+HMAC audit log (no raw images, no
+  plaintext titles) is written under user-local app data. Honest limits documented: not
+  comprehensive secret-scanning, pixel password-box masking out of scope, macOS/Linux not yet
+  implemented. Redaction/audit design cross-checked with Codex over three rounds; verified live
+  (20/20) including the non-main-window region-capture bypass.
 
 - **Hand-offs: archive a carried-over baton once it's verifiably complete.** A completed
   hand-off previously kept re-surfacing in every start report until it aged out (retention,

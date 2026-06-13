@@ -1,0 +1,50 @@
+{
+  "name": "@vortex-os/computer-use",
+  "version": "0.1.0",
+  "description": "Add-on — read-only screen perception (structured UIA tree + pixel fallback + change watch) exposed as an MCP server, layered on @vortex-os/base. Windows-first. Control (mouse/keyboard) is intentionally out of scope.",
+  "license": "MIT",
+  "author": "vortex-os-project",
+  "homepage": "https://github.com/vortex-os-project/vortex#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vortex-os-project/vortex.git",
+    "directory": "modules/computer-use"
+  },
+  "type": "module",
+  "files": [
+    "scripts/mcp-stdio.mjs",
+    "scripts/worker.ps1",
+    "scripts/lib.ps1",
+    "scripts/probe.ps1",
+    "scripts/read-ui.ps1",
+    "scripts/point-to-ask.ps1",
+    "computer-use.config.example.json",
+    "README.md"
+  ],
+  "bin": {
+    "vortex-mcp-computer-use": "scripts/mcp-stdio.mjs"
+  },
+  "scripts": {
+    "verify": "node scripts/verify.mjs"
+  },
+  "peerDependencies": {
+    "@vortex-os/base": ">=0.3.0 <1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@vortex-os/base": {
+      "optional": false
+    }
+  },
+  "optionalDependencies": {
+    "@modelcontextprotocol/sdk": "^1.21.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "win32"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
