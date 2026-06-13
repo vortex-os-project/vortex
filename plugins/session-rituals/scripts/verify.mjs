@@ -5448,7 +5448,7 @@ async function verifyStatusline(log, fail) {
     gitBranch: "main",
     gitHash: "abc1234",
     sessionCount: 2,
-    vortex: { version: "0.11.0", lastWorklog: "2026-06-10_0452-sample.md" },
+    vortex: { version: "0.11.0", lastWorklog: "2026-06-10_0452-sample.md", addons: ["mx", "cu"] },
     effortLevel: null,
     now,
   };
@@ -5463,9 +5463,16 @@ async function verifyStatusline(log, fail) {
   for (const w of l2Wants) if (!lines[1].includes(w)) fail(`statusline L2 missing "${w}": ${lines[1]}`);
   const l3Wants = ["proj", "⎇ main abc1234", "1h26m", "+90", "-49", "⧉ 2"];
   for (const w of l3Wants) if (!lines[2].includes(w)) fail(`statusline L3 missing "${w}": ${lines[2]}`);
-  const l4Wants = ["VortEX v0.11.0", "last:", "2026-06-10_0452-sample.md"];
+  const l4Wants = ["VortEX v0.11.0", "🧩", "mx·cu", "last:", "2026-06-10_0452-sample.md"];
   for (const w of l4Wants) if (!lines[3].includes(w)) fail(`statusline L4 missing "${w}": ${lines[3]}`);
-  log("statusline full render OK (4 lines, all segments)");
+  // add-on segment sits between the version and last: (the "installed stack" cluster)
+  if (lines[3].indexOf("mx·cu") > lines[3].indexOf("last:")) fail("statusline L4 add-ons must precede last:");
+  log("statusline full render OK (4 lines, all segments incl. add-ons)");
+
+  // no add-ons installed → no 🧩 segment, still 4 lines
+  const noAddons = strip(renderStatusline(data, { ...probes, vortex: { ...probes.vortex, addons: [] } }, "full"));
+  if (noAddons.includes("🧩")) fail("statusline must omit the add-on segment when none are installed");
+  log("statusline full render OK (add-on segment omitted when empty)");
 
   const noVx = strip(renderStatusline(data, { ...probes, vortex: null }, "full"));
   if (noVx.split("\n").length !== 3) fail("statusline full without VortEX expected 3 lines");

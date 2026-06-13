@@ -84,8 +84,12 @@ export interface StatuslineProbes {
   readonly gitBranch: string;
   readonly gitHash: string;
   readonly sessionCount: number;
-  /** Set when `dir` is a VortEX instance root; lastWorklog is the newest worklog file name. */
-  readonly vortex: { readonly version: string | null; readonly lastWorklog: string | null } | null;
+  /** Set when `dir` is a VortEX instance root; lastWorklog is the newest worklog file name; addons are installed @vortex-os/* add-on labels. */
+  readonly vortex: {
+    readonly version: string | null;
+    readonly lastWorklog: string | null;
+    readonly addons: readonly string[];
+  } | null;
   /** Effort level after the ultracode transcript sniff (null → use data.effortLevel). */
   readonly effortLevel: string | null;
   readonly now: Date;
@@ -305,6 +309,8 @@ export function renderStatusline(
   if (p.vortex) {
     let vx = `🌀 ${BOLD}${MAGENTA}VortEX${RST}`;
     if (p.vortex.version) vx += ` ${GREY}v${safeSegment(p.vortex.version, 20)}${RST}`;
+    // Installed add-ons sit next to the version — together they read as "the installed stack".
+    if (p.vortex.addons?.length) vx += `${SEP}🧩 ${CYAN}${safeSegment(p.vortex.addons.join("·"), 30)}${RST}`;
     if (p.vortex.lastWorklog) vx += `${SEP}${GREY}last:${RST} ${safeSegment(p.vortex.lastWorklog, 70)}`;
     lines.push(vx);
   }
@@ -470,6 +476,33 @@ function newestWorklogName(repoRoot: string): string | null {
   }
 }
 
+/** Canonical short nicknames for known add-ons; unknown ones fall back to the initials of their hyphen parts. */
+const ADDON_ALIASES: Readonly<Record<string, string>> = { "memory-extended": "mx", "computer-use": "cu" };
+function addonLabel(name: string): string {
+  if (ADDON_ALIASES[name]) return ADDON_ALIASES[name]!;
+  const initials = name.split("-").map((p) => p[0] ?? "").join("");
+  return initials.length >= 2 ? initials : name;
+}
+
+/**
+ * Installed `@vortex-os/*` ADD-ONS as short labels — everything under the scope except the
+ * framework itself (`base`) and its internal core (`core`). Sorted, de-duplicated. These are the
+ * independently-published packages a user layers on (memory-extended, computer-use, …); the
+ * bundled internal modules ship inside `base` and are not present as separate scope entries.
+ */
+function detectAddons(dir: string): string[] {
+  try {
+    const scope = join(dir, "node_modules", "@vortex-os");
+    const names = (readdirSync(scope, { withFileTypes: true }) as import("node:fs").Dirent[])
+      .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && e.name !== "base" && e.name !== "core")
+      .map((e) => e.name)
+      .filter((n) => existsSync(join(scope, n, "package.json")));
+    return [...new Set(names.sort().map(addonLabel))];
+  } catch {
+    return [];
+  }
+}
+
 /** Collect every environment lookup the renderer needs for this input. */
 export function collectStatuslineProbes(d: StatuslineData, now = new Date()): StatuslineProbes {
   const dir = d.dir ?? process.cwd();
@@ -496,7 +529,7 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
       } catch {
         // base not installed locally — show the VortEX line without a version
       }
-      vortex = { version, lastWorklog: newestWorklogName(dir) };
+      vortex = { version, lastWorklog: newestWorklogName(dir), addons: detectAddons(dir) };
     }
   } catch {
     vortex = null;
