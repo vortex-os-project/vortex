@@ -17,6 +17,18 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **Hand-offs: archive a carried-over baton once it's verifiably complete.** A completed
+  hand-off previously kept re-surfacing in every start report until it aged out (retention,
+  default 7 days). The "Session hand-off" rule now tells the agent to deliberately move a
+  PRIOR session's hand-off to `_handoff/_archive/` once **every** unchecked next-step item is
+  done with concrete evidence (commit / changed file / passing check / artifact) or explicitly
+  obsolete — opening the full file (not the capped start-report summary), leaving it active on
+  any doubt, and never touching the current session's own baton (best-effort, non-destructive,
+  reported). This is a deliberate, evidence-gated tidy — explicitly NOT the automatic
+  carry-forward / archive-on-consume that 0.9.0 rejected as race-prone and unreliable. The
+  `/handoff` command template's "you never tidy by hand" note is updated to match. Cross-checked
+  with Codex over two rounds.
+
 - **Default working method codified in `AI-RULES.md` (shared across all agents).**
   The router template's "Working style" gains an explicit default working loop
   and a sharper autonomy posture — grounded in adversarially fact-checked

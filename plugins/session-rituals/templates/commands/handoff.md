@@ -4,7 +4,7 @@ allowed-tools: Bash(npx vortex:*), Bash(git add:*), Bash(git commit:*), Read, Ed
 ---
 Capture a hand-off so the NEXT session — a fresh, empty context window — can resume exactly where this one stops, instead of re-deriving everything. Use this at wind-down, or whenever the user says "hand off / wrap up so I can resume / 이어가게 정리 / 인수인계". (This is also a default behavior on those phrases — the command just makes it explicit.)
 
-A hand-off is a **forward-looking baton**, kept SEPARATE from the worklog (the permanent, backward-looking "what happened" record). It lives in `data/_handoff/`, one file per session, and is disposable: old ones are swept to `_handoff/_archive/` automatically at session start, so you never tidy them by hand.
+A hand-off is a **forward-looking baton**, kept SEPARATE from the worklog (the permanent, backward-looking "what happened" record). It lives in `data/_handoff/`, one file per session, and is disposable: old ones are swept to `_handoff/_archive/` automatically at session start, so you don't tidy them by hand — the one exception is deliberately archiving a PRIOR session's hand-off once ALL its items are verifiably complete (see AI-RULES.md → "Session hand-off").
 
 INVARIANTS (never break):
 - **One file per SESSION, covering everything you touched.** A single session that worked on topic A, then B, then back to A writes ONE hand-off with all of it — do NOT split per topic, and do NOT create a "hand-off" worklog file.
