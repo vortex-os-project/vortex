@@ -365,10 +365,10 @@ try {
     }
   }
 
-  // /reindex (all) — 5 seeded + 5 missing (projects/reference/reports/inbox/templates).
+  // /reindex (all) — 5 seeded + 7 missing (projects/reference/reports/tools/personal-records/inbox/templates).
   const reindexResults = await runSlash("/reindex", { registry, context });
-  if (!Array.isArray(reindexResults) || reindexResults.length !== 10) {
-    fail(`reindex expected 10 results, got ${reindexResults?.length}`);
+  if (!Array.isArray(reindexResults) || reindexResults.length !== 12) {
+    fail(`reindex expected 12 results, got ${reindexResults?.length}`);
   } else {
     const seeded = new Set(["_memory", "worklog", "decision-log", "runbooks", "hubs"]);
     for (const r of reindexResults) {
@@ -395,6 +395,29 @@ try {
     fail(`reindex _memory expected 1 result with dir=_memory, got ${JSON.stringify(single)}`);
   } else {
     log(`reindex single target: dir=${single[0].dir} status=${single[0].status}`);
+  }
+
+  // /reindex case-insensitive dir resolution (0.16.0): a capitalized bucket
+  // (Tools/, as a user/imported vault may create) must still be indexed. On a
+  // case-insensitive FS (Windows/macOS) the exact join hides the bug; this test
+  // exercises the resolver directly so the Linux behavior is verified anywhere.
+  {
+    const ciTmp = await mkdtemp(join(tmpdir(), "vortex-reindex-ci-"));
+    try {
+      const ciData = join(ciTmp, "data");
+      await mkdir(join(ciData, "Tools"), { recursive: true });
+      await writeFile(join(ciData, "Tools", "cleanup.md"), "---\ntitle: cleanup\n---\n\nbody\n", "utf8");
+      const ciRes = await runSlash("/reindex tools", { registry: createRitualRegistry(), context: makeContext(ciTmp) });
+      if (!Array.isArray(ciRes) || ciRes.length !== 1 || ciRes[0].status !== "written" || ciRes[0].entries !== 1) {
+        fail(`reindex case-insensitive: Tools/ should index as written/1, got ${JSON.stringify(ciRes)}`);
+      } else if (!existsSync(join(ciData, "Tools", "_INDEX.md"))) {
+        fail("reindex case-insensitive: _INDEX.md must be written inside the actual Tools/ dir");
+      } else {
+        log("reindex case-insensitive OK (capitalized Tools/ resolved and indexed)");
+      }
+    } finally {
+      await rm(ciTmp, { recursive: true, force: true });
+    }
   }
 
   // /decision — create a fresh entry, then verify it was written.

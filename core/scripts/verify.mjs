@@ -242,6 +242,15 @@ const fail = (...a) => {
       if (d.autoRecord.archiveCommit !== false) fail("archiveCommit 'yes' should FAIL CLOSED to false");
       if (d.autoRecord.archiveAtEnd !== false) fail("archiveAtEnd 0 should FAIL CLOSED to false");
     }
+    // coachMetrics (0.16.0): default on; fail-closed to off on any non-true value.
+    await writeFile(cfgPath, JSON.stringify({}), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.coachMetrics !== true) fail("coachMetrics default should be true");
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { coachMetrics: false } }), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.coachMetrics !== false) fail("coachMetrics false should disable");
+    await writeFile(cfgPath, JSON.stringify({ autoRecord: { coachMetrics: "yes" } }), "utf8");
+    if (loadVortexConfig(ctx).autoRecord.coachMetrics !== false) fail("coachMetrics 'yes' should FAIL CLOSED to false");
+    log("coachMetrics OK (default on; false off; non-true fail-closed)");
+
     // Retention: number honored (floored), 0 = off, false = off (deletion is the
     // risky side — a boolean opt-out must not fall back to the deleting default),
     // junk → default.

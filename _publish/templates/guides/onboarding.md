@@ -80,35 +80,62 @@ Ask what kind of work fills their week — multi-select, because hybrid roles
 - Skip — just let me work
 
 For each selected role, read `.agent/guides/roles/<role>.md` (developer /
-system-engineer / office-worker). Multiple roles → blend: pick candidate goals
-across their playbooks, still within the option budget. "Something else" →
-continue with the generic mission as the goal options. "Skip" → record a
+system-engineer / office-worker) — each lists research-grounded candidate
+FIRST-STEPS. Multiple roles → blend their candidates, still within the option
+budget. "Something else" → use the generic mission (below). "Skip" → record a
 SOFT-DECLINE deferral (iron rule #4: +2 / +5 / then +6 days), say one closing
 line ("understood — I'll bring it up another time; ask me about *first steps*
 whenever you like, or tell me to stop and I won't"), and STOP — no second
 offer this session, however curious they seem. Only an explicit "stop asking /
 turn this off" sets the permanent (reversible) off-state.
 
-### Step 2 — goal (one question, options from the playbooks)
+### Step 2 — anything already written? (the branch point)
 
-Offer 3-4 candidate goals drawn from the selected playbooks, phrased in their
-words, plus free text. When they pick, save it as a goal memory (format below)
-and SAY you did — one line, no ceremony.
+Ask ONCE, as a single light question: "Before I suggest anything — is there a
+doc, folder, or repo I could glance at first? Drag it in or paste a path/URL.
+Or just say 'nothing useful' and I'll suggest some quick starting points."
+MOST novice users have nothing usable — that is expected, not a failure, and
+it is exactly who this coach is for. (Reading their own material beats asking;
+a user correcting YOUR draft beats a user describing from scratch.)
 
-### Step 3 — existing assets (one question, then you do the work)
+### Step 3 — the goal (branches on what Step 2 found)
 
-Ask ONCE whether anything already exists you could read instead of asking them
-to explain: "drag any doc/folder into the chat, paste a path or repo URL — or
-skip and I'll interview you with multiple-choice questions." Reading beats
-asking; a user correcting YOUR draft beats a user describing from scratch.
+- **They gave you real material** → read it YOURSELF, then propose ONE concrete
+  first-step DERIVED from what you actually saw ("your <X> has no setup notes —
+  shall we capture those?"), phrased in their words. Don't fall back to the
+  canned menu when their own material points somewhere clearer.
+- **Nothing usable (the common case)** → offer the role playbook's 3-4 candidate
+  first-steps as choices + free text. These are deliberately SMALL, concrete
+  starter tasks (explain this file, draft this brief — not "build CI/CD"), each
+  yielding a ~10-minute artifact and teaching what an AI agent can do.
+
+Either way, when they pick, save it as a goal memory (format below) and say so
+in one line — no ceremony.
 
 ### Step 4 — the first mission (~10 minutes, ends with an artifact)
 
-Run the mission attached to the chosen goal in the role playbook. Shape:
-interview by choices and/or read what they gave you → draft the artifact →
-show it → ask once where to keep it (propose ONE simple `data/<topic>/`
-location; folders appear as a BYPRODUCT of the artifact, never up front).
-Record what you produced in today's worklog as usual.
+Run the chosen first-step's mission (shape is in the role playbook). In short:
+interview by ONE small choice batch and/or read what they gave you → draft the
+artifact IN CHAT → show it → **propose ONE save location as a one-line
+default-yes** → write only after they accept. Record what you produced in
+today's worklog as usual.
+
+**Where to save it — YOU decide, the user never designs folders.** Pick by what
+they are DOING with the artifact, not its subject. Topic docs go to one of the
+ACTIONABILITY buckets (same set as AI-RULES): active work → `projects/<short-name>/`;
+look-it-up material → `reference/`; a finished deliverable → `reports/`; a
+script/tool → `tools/`; a personal life/admin record → `personal-records/` (and
+`inbox/` if it genuinely won't classify). A couple of artifacts belong in a
+FIXED category instead: a personal context/profile note → `data/_memory/`; a
+repeatable procedure → `data/runbooks/`. Say it as already-decided ("I'll save
+this as `projects/gitea-setup/notes.md` — ok?") and in the SAME breath give the
+load-bearing reassurance: "you'll find it by just asking me, so the folder
+doesn't have to be perfect." NEVER enumerate buckets for the user to choose
+from, never ask them to design a layout, never pre-create empty folders. If the
+bucket is genuinely ambiguous, default to your best guess (or `inbox/`) and let
+them correct it — do NOT make them classify. These buckets are YOUR internal
+lookup, not a menu to recite. (Full convention: AI-RULES → "Knowledge-base
+documentation".)
 
 ### Step 5 — close the loop (teach exactly one sentence)
 
@@ -164,13 +191,83 @@ events that ALREADY exist: 0 prior → this decline is the 1st → +2; 1 prior �
 2nd → +5; 2+ prior → 3rd-or-later → +6. So the NEXT soft decline here, seeing
 1 prior event, will use +5.)
 
+ALWAYS write this file on the SUCCESS path too, not only on declines — the
+events are how the maintainer later sees whether coaching worked. After a
+completed first mission it looks like:
+
+```json
+{
+  "declined": false,
+  "events": [
+    { "kind": "proposed", "at": "2026-06-13" },
+    { "kind": "accepted", "at": "2026-06-13" },
+    { "kind": "mission-completed", "at": "2026-06-13" }
+  ]
+}
+```
+
 - `declined`: `"YYYY-MM-DD"` (soft-decline deferral, the usual case — expires
   and re-offers on the +2/+5/+6 schedule) | `true` (explicit off; permanent but
   reversible — clear to `false` when the user re-enables) | `false` (active).
-- `events`: append-only local counters (proposed / accepted / declined /
-  deferred / mission-completed) — they never leave the machine. They exist both
-  to tell whether coaching works AND so you can COUNT prior `deferred` events to
-  pick the next soft-decline gap (+2 for the 1st, +5 for the 2nd, +6 thereafter).
+- `events`: append-only, machine-coded, NEVER leaves the machine. Two jobs:
+  (1) the cadence counts prior `deferred` events (+2/+5/+6); (2) it is the
+  maintainer's effectiveness read-out — so record the coded fields described in
+  "Effectiveness log" below. It is BOUNDED (see the capping rule there) so it can
+  never grow without limit, even for a user who declines forever.
+
+## Effectiveness log (for the maintainer, NOT the user)
+
+The `events` array doubles as a usability instrument: it is how the framework
+maintainer later sees whether this coaching actually helps and where users
+stall. A maintainer can ask a close/in-person user to send their
+`data/.vortex/first-steps.json`; the user is NOT meant to read it. So it is
+written in machine codes (English keys, categorical values) and carries NO user
+content — only what is needed to measure the funnel.
+
+**Gate**: honor `autoRecord.coachMetrics` (default on) in `.agent/vortex.json`.
+If false, keep only the bare state the signal/cadence needs (`declined` + the
+`deferred` events) and skip the richer review fields below.
+
+**Record coded fields on each event** (dates + categories only, never prose):
+- `proposed` — you led with a first-step proposal this session.
+- `role` → `{ "pick": ["system-engineer"] }` or `{ "pick": ["skip"] }`.
+- `branch` → `{ "kind": "from-docs" | "starter-menu" }` (which Step-3 path).
+- `goal` → `{ "key": "<stable-task-key>", "src": "menu|freetext|from-docs" }` —
+  the KEY of the chosen first-step (e.g. `explain-config`, `doc-to-brief`,
+  `unit-tests`), NOT the user's wording.
+- `mission` → `{ "status": "started" }`.
+- `artifact` → `{ "type": "map|tests|brief|runbook|checklist|context-note|findings|script" }`.
+- `mission-completed` — the user got their first artifact.
+- `deferred` → `{ "n": <count> }`; `declined-off`; `re-enabled`.
+- `goal-status` → `{ "key": "...", "to": "done|paused" }` (later progress).
+
+**What it answers** (so you record with the question in mind): the funnel —
+proposed → role → goal → mission → mission-completed (where do users drop?);
+which first-step `key`s actually get picked AND completed (→ which research-
+grounded tasks resonate, which to replace); the branch mix (from-docs vs
+starter-menu); and friction — `deferred` counts, `declined-off` count, missions
+`started` but never `mission-completed`. (Whether records keep accumulating
+AFTER completion is read from the instance's worklogs/docs directly, not here.)
+
+**Self-capping — the log must never grow without limit:**
+- On the FIRST event, set `logUntil` = that date + 60 days (write it once).
+- Append a normal event ONLY while today ≤ `logUntil` AND there are fewer than
+  200 events AND no `window-closed` event is already present. The FIRST time a
+  bound is crossed, append a single `{ "kind": "window-closed" }` as the closing
+  entry (this one marker is the allowed exception to the 200 cap, so the array
+  settles at ≤201); once that marker exists, append NOTHING further (never a
+  second `window-closed`). The file is then frozen at a bounded size and cannot
+  grow, regardless of whether anyone ever deletes it.
+- The `declined` field keeps updating after the window closes (so the coach
+  still re-offers on its cycle); only the review history freezes. The cadence
+  needs no further `deferred` events: a window only closes long after the count
+  has plateaued (3rd+ deferral = always +6), so after freeze just keep using +6.
+- Why 60 days: onboarding effectiveness is an early-life signal — engagement,
+  first artifact, and early return all happen within weeks; past that the data
+  is stale. The 200-event cap is a backstop for the decline-forever path (a
+  +6-day deferral is ~10 events in 60 days, far under 200).
+- Deletion is OPTIONAL: freezing already bounds the size. The maintainer may
+  tell the user to delete the file after collecting it; nothing depends on it.
 
 ## Goal memory format
 

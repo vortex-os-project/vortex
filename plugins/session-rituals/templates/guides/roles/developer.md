@@ -1,43 +1,43 @@
 # Role playbook — developer
 
 Read when the first-steps flow (or a goal proposal) involves someone who
-writes or reviews code. Their daily reality: context scattered across repos,
-PRs, and chat; the same questions re-answered; "why did we do it this way?"
-lost to history. Material for YOU to localize and adapt — never quote verbatim.
+writes or reviews code AND has little/no useful documentation yet (the common
+novice case). The candidate first-steps below are research-grounded STARTER
+tasks for a developer NEW to working with an AI agent — each is read-only or
+low-risk and yields a concrete artifact in ~10 minutes. Material for YOU to
+localize and adapt — never quote verbatim.
 
-## Candidate goals (offer 3-4, their wording, free text allowed)
+## Candidate first-steps (offer 3-4 as choices + free text; each IS both the goal and its ~10-min mission)
 
-- "Keep a decision trail for <project> — why we chose what we chose"
-- "Get a codebase I inherited mapped so I can work on it confidently"
-- "Standardize the team's repeating dev chores (setup, release, review)"
-- "Track my own work so handovers and standups write themselves"
+1. **Explain code I don't fully understand** → a plain-English overview of a
+   module (purpose, main parts, how they fit). Read-only, zero-risk — the
+   strongest first task; needs no docs to exist first. *(grounding: GitHub
+   Copilot legacy-code guide.)*
+2. **Generate unit tests for one existing function** → a runnable test set
+   (incl. edge cases) as a safety net the user can verify by running it.
+   *(grounding: Osmani AI coding workflow.)*
+3. **Diagnose an error** — paste the message, have the AI walk through the
+   likely causes BEFORE the fix → a short root-cause note + the fix. A daily
+   need, immediate payoff. *(grounding: Osmani.)*
+4. **Draft a commit / PR message from my staged changes** → a ready-to-use
+   message. Routine, well-defined, the classic safe first delegation.
+   *(grounding: practitioner agent-workflow writeups.)*
 
-## Interview items (ask as CHOICES; a repo path/URL beats any answer)
+Mission shape (all): read what they point you at, or interview with ONE small
+choice batch → draft IN CHAT with explicit "unknown — verify" marks → show it →
+**propose saving the result as their first `data/` record**, in the right
+actionability bucket (see AI-RULES → "Knowledge-base documentation"): the code
+overview under `projects/<name>/` (or `reference/` if it's pure look-up); the
+root-cause note under `reference/`. Tests and the commit message live in their
+own git repo, so don't file those — just note in the worklog that you did them.
+→ write only after they accept. The quick win is the hook; the saved record is
+the flywheel seed.
 
-Where does the code live (path/URL — may just drag the folder in) · solo or
-team · what slows them down most (finding context / repeated setup / reviews /
-releases) · is there an existing README/wiki worth reading first.
+## Where these lead (name only if they ask "then what?")
 
-## First missions (~10 min each — pick the one matching the chosen goal)
-
-1. **Codebase map** (inherited-code goal). Take the repo path and explore it
-   YOURSELF (structure, entry points, key flows, test layout); draft the map
-   IN CHAT with explicit "uncertain — verify" marks, and let them correct it —
-   their correction round IS the onboarding. Then propose saving it (e.g.
-   `data/<project>/codebase-map.md`) and write the file only after they accept.
-2. **Decision log seed** (decision-trail goal). Interview for the 2-3 biggest
-   recent technical decisions (choices given: framework / architecture /
-   tooling / process) and write each as a proper decision-log entry (context,
-   options, why). Show how the next "why did we…?" becomes a lookup.
-3. **Chore runbook** (repeating-chores goal). Pick their most-hated repeating
-   task (options: env setup / release steps / review checklist / dependency
-   updates), distill it into a runbook with numbered steps + verification,
-   then note: "from now on '<do the X chore>' is a one-liner."
-
-## Folder suggestion (byproduct of the first artifact, 2-3 max)
-
-`data/<project>/` for the map · `data/runbooks/` once a chore lands · the
-decision log is already there (`data/decision-log/`).
+Starter wins open onto bigger goals — a decision trail for the project, a full
+map of an inherited codebase, standardized team chores. Do NOT propose these
+first: they are projects, not first steps.
 
 ## What accumulates for them (your talking points, one line at a time)
 

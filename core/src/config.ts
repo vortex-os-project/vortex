@@ -112,6 +112,16 @@ export interface AutoRecordConfig {
    */
   readonly commitFrameworkChanges: boolean;
   /**
+   * Record the first-steps coach's effectiveness events (the coded `events` log
+   * in `data/.vortex/first-steps.json` — the offer→engage→complete funnel, which
+   * starter tasks get picked/completed, and friction points). Local only, never
+   * transmitted, and self-capping (60-day window + 200-event backstop; see the
+   * onboarding guide). On by default; set `false` to keep only the minimal state
+   * the coach signal/cadence needs (`declined` + `deferred` events) and skip the
+   * richer review fields.
+   */
+  readonly coachMetrics: boolean;
+  /**
    * Use the dedicated session hand-off store (`data/_handoff/`) — a forward-
    * looking baton kept separate from the worklog. On by default. When off,
    * hand-offs fall back to the legacy `## 다음 작업` worklog section and no
@@ -210,7 +220,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, coachMetrics: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
   updates: { check: "session" },
   sync: { autoPush: false },
   environments: [],
@@ -301,6 +311,10 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
     // the framework silently committing into the user's repo.
     const commitFrameworkChanges =
       rawAuto.commitFrameworkChanges === undefined ? true : rawAuto.commitFrameworkChanges === true;
+    // `coachMetrics` fails CLOSED toward NOT recording the richer review events:
+    // absent → on (the default), explicit `true` → on, ANY other explicit value
+    // (false, "off", a typo, a non-boolean) → off.
+    const coachMetrics = rawAuto.coachMetrics === undefined ? true : rawAuto.coachMetrics === true;
     // `handoff` fails CLOSED toward the legacy worklog-section behavior: absent →
     // on (the default), explicit `true` → on, ANY other explicit value → off.
     const handoff = rawAuto.handoff === undefined ? true : rawAuto.handoff === true;
@@ -361,6 +375,7 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         ...(raw.autoRecord ?? {}),
         vectorizeAutoDownload,
         commitFrameworkChanges,
+        coachMetrics,
         handoff,
         handoffRetentionDays,
         reindex,

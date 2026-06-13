@@ -35,22 +35,22 @@
     {
       "templateId": "guides/onboarding.md",
       "path": "guides/onboarding.md",
-      "sha256": "992c13bc216e7f0e91b133fd133f12978bbc00a55e4b52b3854d907f2a257582"
+      "sha256": "1320116c6785b6c1cf12f91b99852c53c011e0892162d21794f24a8a85f2478d"
     },
     {
       "templateId": "guides/roles/developer.md",
       "path": "guides/roles/developer.md",
-      "sha256": "75f47d99fa163cced2ec8be4c609b1a2081511672c81d5224e66cf43432c6381"
+      "sha256": "dc084e55163ad19978d4fde16f2929a80fcdf8d9ba63799fee170289ef68d491"
     },
     {
       "templateId": "guides/roles/office-worker.md",
       "path": "guides/roles/office-worker.md",
-      "sha256": "fa303bbc620b2d299977cf3596a4e43cd2ae0f61eeab99b7ac77a09db88457ff"
+      "sha256": "d9c169d05f27942fba0bb979a2ebd55b034e12618da01d929bf45c1013a993b1"
     },
     {
       "templateId": "guides/roles/system-engineer.md",
       "path": "guides/roles/system-engineer.md",
-      "sha256": "183a22cd1a7fcd840a3582c93c753262ece4ab76141a506b0ade908aa19e0935"
+      "sha256": "fea32eebd4a611272d15493f616dae3f68857deabb94030eac291f0de204ee85"
     },
     {
       "templateId": "routers/.cursorrules",
@@ -65,7 +65,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "3ff13ea937b3eacc9004417cf308d940c0afad89fb81e861b50f07510008f101"
+      "sha256": "cd83327b0dcf2a4b407087c855d5a88cc18c46a82cd83cb86759b841345d2278"
     },
     {
       "templateId": "routers/CLAUDE.md",

@@ -33,7 +33,25 @@ Entries are in reverse-chronological order (newest first).
   (`.agent/guides/roles/` — developer, system-engineer, office-worker;
   multi-select roles blend). Installed by `vortex init`, refreshed
   hash-guarded by `vortex update` (template family `guides/` →
-  `.agent/guides/`).
+  `.agent/guides/`). The role playbooks' first-steps are RESEARCH-GROUNDED
+  (small, novice, artifact-yielding tasks — explain a file, draft a brief —
+  not project-sized goals); when the user has usable material the coach derives
+  the goal from reading it, otherwise it offers the starter menu. The coach's
+  effectiveness is recorded as coded, local-only, self-capping events in
+  `first-steps.json` (60-day window + 200-event cap, then frozen), gated by the
+  new `autoRecord.coachMetrics` (default on) — a maintainer can ask a pilot user
+  to send that one file.
+- **`data/` placement convention — a non-organizer never designs folders.**
+  Topic docs sort by ACTIONABILITY, not subject — `projects/` (active work),
+  `reference/` (look-it-up), `reports/` (deliverables), `tools/` (scripts),
+  `personal-records/` (life/admin), with `inbox/` as the no-decision fallback.
+  The AGENT picks the bucket and proposes ONE location as a default-yes; it
+  never asks the user to design folders or pre-creates empty ones; sub-folders
+  and hubs emerge from real piles. Because recall finds files by content, a
+  mis-filed file is still found. Codified in `AI-RULES.md` (cross-agent) and the
+  coach guide. `vortex reindex` now also covers `tools/` and `personal-records/`
+  and resolves bucket dirs case-INSENSITIVELY, so a capitalized or imported
+  `Tools/` is indexed on every OS.
 - **`vortex update` now leaves NO uncommitted trail** (closing the residue that
   diverged two machines' histories twice on 2026-06-12). On top of the existing
   template auto-commit, ONE combined commit (`chore(vortex): framework update

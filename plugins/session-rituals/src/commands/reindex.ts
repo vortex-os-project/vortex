@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { readFile, writeFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { renderIndex, scanDirectory } from "@vortex-os/index-generator";
@@ -90,6 +90,24 @@ const TARGETS: readonly ReindexTarget[] = [
     skipFilenames: [],
   },
   {
+    dir: "tools",
+    title: "Tools",
+    description: "Scripts and small tools the user keeps.",
+    privacy: "internal",
+    recursive: true,
+    skipPrefixes: [],
+    skipFilenames: [],
+  },
+  {
+    dir: "personal-records",
+    title: "Personal Records",
+    description: "Personal life/admin records (credentials, employment, certs).",
+    privacy: "personal",
+    recursive: true,
+    skipPrefixes: [],
+    skipFilenames: [],
+  },
+  {
     dir: "inbox",
     title: "Inbox",
     description: "Unfiled scratch notes, ideas, and backlog.",
@@ -108,6 +126,33 @@ const TARGETS: readonly ReindexTarget[] = [
     skipFilenames: [],
   },
 ];
+
+/**
+ * Resolve a target dir under `dataDir`, matching case-INSENSITIVELY. Targets are
+ * lowercase (`tools`, `personal-records`, …) but a user-created or imported vault
+ * may capitalize them (`Tools/`, `Personal-Records/`). On a case-insensitive FS
+ * (Windows/macOS) the exact join happens to match; on Linux it would not, so a
+ * capitalized bucket would silently never get an `_INDEX.md`. Prefer the exact
+ * path; else scan for a directory whose name lowercases to the target. Returns
+ * the actual path, or null when no such dir exists.
+ */
+function resolveDataDir(dataDir: string, name: string): string | null {
+  const exact = join(dataDir, name);
+  if (existsSync(exact)) return exact;
+  try {
+    const lower = name.toLowerCase();
+    // DETERMINISTIC: if a (degenerate) FS holds several dirs that differ only in
+    // case, sort and take the first rather than trusting readdir order, so the
+    // same dir is chosen every run.
+    const matches = readdirSync(dataDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.toLowerCase() === lower)
+      .map((e) => e.name)
+      .sort();
+    return matches.length > 0 ? join(dataDir, matches[0]) : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface ReindexResult {
   readonly dir: string;
@@ -149,8 +194,8 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
 
     const results: ReindexResult[] = [];
     for (const t of targets) {
-      const dir = join(input.context.dataDir, t.dir);
-      if (!existsSync(dir)) {
+      const dir = resolveDataDir(input.context.dataDir, t.dir);
+      if (!dir) {
         results.push({ dir: t.dir, status: "missing", entries: 0, bytes: 0 });
         continue;
       }
