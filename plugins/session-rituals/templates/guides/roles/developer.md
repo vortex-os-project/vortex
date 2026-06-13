@@ -9,19 +9,19 @@ localize and adapt — never quote verbatim.
 
 ## Candidate first-steps (offer 3-4 as choices + free text; each IS both the goal and its ~10-min mission)
 
-1. **Explain code I don't fully understand** → a plain-English overview of a
-   module (purpose, main parts, how they fit). Read-only, zero-risk — the
-   strongest first task; needs no docs to exist first. *(grounding: GitHub
-   Copilot legacy-code guide.)*
-2. **Generate unit tests for one existing function** → a runnable test set
-   (incl. edge cases) as a safety net the user can verify by running it.
-   *(grounding: Osmani AI coding workflow.)*
-3. **Diagnose an error** — paste the message, have the AI walk through the
-   likely causes BEFORE the fix → a short root-cause note + the fix. A daily
-   need, immediate payoff. *(grounding: Osmani.)*
-4. **Draft a commit / PR message from my staged changes** → a ready-to-use
-   message. Routine, well-defined, the classic safe first delegation.
-   *(grounding: practitioner agent-workflow writeups.)*
+1. **Explain code I don't fully understand** (`key: explain-code`) → a
+   plain-English overview of a module (purpose, main parts, how they fit).
+   Read-only, zero-risk — the strongest first task; needs no docs to exist
+   first. *(grounding: GitHub Copilot legacy-code guide.)*
+2. **Generate unit tests for one existing function** (`key: unit-tests`) → a
+   runnable test set (incl. edge cases) as a safety net the user can verify by
+   running it. *(grounding: Osmani AI coding workflow.)*
+3. **Diagnose an error** (`key: error-diagnosis`) — paste the message, have the
+   AI walk through the likely causes BEFORE the fix → a short root-cause note +
+   the fix. A daily need, immediate payoff. *(grounding: Osmani.)*
+4. **Draft a commit / PR message from my staged changes** (`key: commit-message`)
+   → a ready-to-use message. Routine, well-defined, the classic safe first
+   delegation. *(grounding: practitioner agent-workflow writeups.)*
 
 Mission shape (all): read what they point you at, or interview with ONE small
 choice batch → draft IN CHAT with explicit "unknown — verify" marks → show it →

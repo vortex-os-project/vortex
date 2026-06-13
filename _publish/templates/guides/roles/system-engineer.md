@@ -9,22 +9,23 @@ Material for YOU to localize and adapt — never quote verbatim.
 
 ## Candidate first-steps (offer 3-4 as choices + free text; each IS both the goal and its ~10-min mission)
 
-1. **Explain a config file or old script I inherited** → a plain-language,
-   line-by-line walkthrough with risky settings flagged. Read-only, zero-risk,
-   and it doubles as the first scrap of documentation for an undocumented
-   system. *(grounding: DevOps prompt guides.)*
-2. **Diagnose a cryptic error / failing log** — get a ranked list of likely
-   causes with the exact command to check each → a reusable diagnostic
-   checklist. The AI suggests, the engineer decides what to run — the right
-   supervised first pattern. *(grounding: sysadmin AI-prompt guides.)*
-3. **Script a repetitive chore I still do by hand** (disk cleanup, cert-expiry
-   check, backup verification) → a working, commented script the engineer can
-   judge because they know the task cold. *(grounding: sysadmin AI-prompt
+1. **Explain a config file or old script I inherited** (`key: explain-config`) →
+   a plain-language, line-by-line walkthrough with risky settings flagged.
+   Read-only, zero-risk, and it doubles as the first scrap of documentation for
+   an undocumented system. *(grounding: DevOps prompt guides.)*
+2. **Diagnose a cryptic error / failing log** (`key: error-diagnosis`) — get a
+   ranked list of likely causes with the exact command to check each → a
+   reusable diagnostic checklist. The AI suggests, the engineer decides what to
+   run — the right supervised first pattern. *(grounding: sysadmin AI-prompt
    guides.)*
-4. **Security-check one real config file and rank what to fix first** → a
-   severity-ranked findings list (exposed secrets, over-permissive rules) with
-   corrected snippets and a one-line reason each. Read-only; learns via their
-   own files. *(grounding: DevOps prompt guides.)*
+3. **Script a repetitive chore I still do by hand** (`key: script-chore`; disk
+   cleanup, cert-expiry check, backup verification) → a working, commented
+   script the engineer can judge because they know the task cold. *(grounding:
+   sysadmin AI-prompt guides.)*
+4. **Security-check one real config file and rank what to fix first**
+   (`key: security-check`) → a severity-ranked findings list (exposed secrets,
+   over-permissive rules) with corrected snippets and a one-line reason each.
+   Read-only; learns via their own files. *(grounding: DevOps prompt guides.)*
 
 Mission shape (all): read the file/log they point you at, or interview with ONE
 small choice batch → draft IN CHAT with explicit "unknown — verify" marks → show

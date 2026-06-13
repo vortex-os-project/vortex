@@ -231,10 +231,13 @@ If false, keep only the bare state the signal/cadence needs (`declined` + the
 **Record coded fields on each event** (dates + categories only, never prose):
 - `proposed` — you led with a first-step proposal this session.
 - `role` → `{ "pick": ["system-engineer"] }` or `{ "pick": ["skip"] }`.
-- `branch` → `{ "kind": "from-docs" | "starter-menu" }` (which Step-3 path).
+- `branch` → `{ "via": "from-docs" | "starter-menu" }` (which Step-3 path). Use
+  `via`, NOT `kind` — every event's TYPE is already its top-level `kind`, so a
+  second `kind` inside the object would collide.
 - `goal` → `{ "key": "<stable-task-key>", "src": "menu|freetext|from-docs" }` —
-  the KEY of the chosen first-step (e.g. `explain-config`, `doc-to-brief`,
-  `unit-tests`), NOT the user's wording.
+  the chosen first-step's canonical `key` (each role-playbook candidate carries
+  its own `key:` — e.g. `explain-config`, `doc-to-brief`, `unit-tests`), NOT the
+  user's wording. For a free-text goal with no matching key, use `freeform`.
 - `mission` → `{ "status": "started" }`.
 - `artifact` → `{ "type": "map|tests|brief|runbook|checklist|context-note|findings|script" }`.
 - `mission-completed` — the user got their first artifact.
