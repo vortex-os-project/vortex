@@ -1,6 +1,6 @@
 {
   "schema": "vortex-template-index/1",
-  "baseVersion": "0.15.0",
+  "baseVersion": "0.16.0",
   "files": [
     {
       "templateId": "commands/agenda.md",
@@ -33,6 +33,26 @@
       "sha256": "95a0be5c447beefcf274108e45ed76644222bf6c16ab85cbb9fe8e77ab6778d2"
     },
     {
+      "templateId": "guides/onboarding.md",
+      "path": "guides/onboarding.md",
+      "sha256": "992c13bc216e7f0e91b133fd133f12978bbc00a55e4b52b3854d907f2a257582"
+    },
+    {
+      "templateId": "guides/roles/developer.md",
+      "path": "guides/roles/developer.md",
+      "sha256": "75f47d99fa163cced2ec8be4c609b1a2081511672c81d5224e66cf43432c6381"
+    },
+    {
+      "templateId": "guides/roles/office-worker.md",
+      "path": "guides/roles/office-worker.md",
+      "sha256": "fa303bbc620b2d299977cf3596a4e43cd2ae0f61eeab99b7ac77a09db88457ff"
+    },
+    {
+      "templateId": "guides/roles/system-engineer.md",
+      "path": "guides/roles/system-engineer.md",
+      "sha256": "183a22cd1a7fcd840a3582c93c753262ece4ab76141a506b0ade908aa19e0935"
+    },
+    {
       "templateId": "routers/.cursorrules",
       "path": "routers/.cursorrules",
       "sha256": "724623db58fca38c386b0c28afd3503a46715a4b5f40ff4eee4daf78d1e4a5db"
@@ -45,7 +65,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "61fd18319f68edf71dfb456be6e9902cff6ad1152a6bb4f7ec45c240352a61d4"
+      "sha256": "3ff13ea937b3eacc9004417cf308d940c0afad89fb81e861b50f07510008f101"
     },
     {
       "templateId": "routers/CLAUDE.md",

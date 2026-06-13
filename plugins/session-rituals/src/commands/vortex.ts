@@ -450,6 +450,36 @@ async function installCommandTemplates(repoRoot: string, templatesDir: string | 
   return written;
 }
 
+/**
+ * Copy the on-demand agent guides (templates/guides/**, e.g. the first-steps
+ * onboarding flow and its role playbooks) into the instance's `.agent/guides/`
+ * — the cross-agent shared dir, so Claude/Codex/Gemini/Cursor all reach the
+ * same flow. Recursive (guides nest, e.g. `guides/roles/*.md`); non-destructive:
+ * a guide file the user already has is left untouched. Returns paths written.
+ */
+async function installGuideTemplates(repoRoot: string, templatesDir: string | null): Promise<string[]> {
+  if (!templatesDir) return [];
+  const guidesDir = join(templatesDir, "guides");
+  if (!existsSync(guidesDir)) return [];
+  const written: string[] = [];
+  const walk = async (srcDir: string, destDir: string): Promise<void> => {
+    await mkdir(destDir, { recursive: true });
+    for (const e of await readdir(srcDir, { withFileTypes: true })) {
+      const src = join(srcDir, e.name);
+      const dest = join(destDir, e.name);
+      if (e.isDirectory()) {
+        await walk(src, dest);
+      } else if (e.isFile() && e.name.endsWith(".md")) {
+        if (existsSync(dest)) continue;
+        await copyFile(src, dest);
+        written.push(dest);
+      }
+    }
+  };
+  await walk(guidesDir, join(repoRoot, ".agent", "guides"));
+  return written;
+}
+
 /** The shared-rules file plus per-agent router files seeded into the instance root. */
 const ROUTER_FILES = [
   "AI-RULES.md",
@@ -579,6 +609,11 @@ async function runInit(
     scaffolded.push(...(await installRouterTemplates(repoRoot, templatesDir)));
   } catch {
     // a router copy failing should never block init — fall through
+  }
+  try {
+    scaffolded.push(...(await installGuideTemplates(repoRoot, templatesDir)));
+  } catch {
+    // guide copies are best-effort — update can restore them later
   }
   try {
     scaffolded.push(...(await seedInstanceConfig(repoRoot, templatesDir)));

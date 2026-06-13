@@ -3604,6 +3604,98 @@ try {
   }
 }
 
+// ---------------------------------------------------------------------------
+// First-steps coach (0.16.0): guide template mapping, goal detection,
+// decline/deferral states, and the rendered 🎯 trigger line.
+{
+  if (templateDestRelPath("guides/onboarding.md") !== join(".agent", "guides", "onboarding.md"))
+    fail(`guides mapping: got ${templateDestRelPath("guides/onboarding.md")}`);
+  if (
+    templateDestRelPath("guides/roles/system-engineer.md") !==
+    join(".agent", "guides", "roles", "system-engineer.md")
+  )
+    fail("guides mapping must keep nested role paths");
+  if (templateDestRelPath("guides/roles\\..\\..\\AI-RULES.md") !== null)
+    fail("a backslash-traversal template path must be rejected (Windows join would expand it)");
+  if (templateDestRelPath("guides//onboarding.md") !== null)
+    fail("an empty path segment must be rejected");
+
+  const fsTmp = await mkdtemp(join(tmpdir(), "vortex-firststeps-"));
+  try {
+    const fsData = join(fsTmp, "data");
+    await mkdir(join(fsData, "_memory"), { recursive: true });
+    const fsCtx = makeContext(fsTmp);
+    const fsNow = new Date("2026-06-13T05:00:00Z");
+
+    const r1 = await collectSessionStartReport(fsCtx, { now: fsNow });
+    if (r1.firstSteps !== "eligible") fail(`no goals, no marker → eligible, got ${r1.firstSteps}`);
+    const md1 = renderSessionStartReport(r1, {});
+    if (!md1.includes("🎯 first steps:") || !md1.includes("onboarding.md"))
+      fail("eligible must render the coach trigger line pointing at the guide");
+
+    // An active goal flips the state; a goal-less `type: project` memory must NOT.
+    await writeFile(
+      join(fsData, "_memory", "project_ctx.md"),
+      "---\nname: ctx\ndescription: ongoing context, not a goal\ntype: project\n---\n\nbody\n",
+      "utf8",
+    );
+    const r1b = await collectSessionStartReport(fsCtx, { now: fsNow });
+    if (r1b.firstSteps !== "eligible") fail("type: project without kind: goal must not count as a goal");
+    await writeFile(
+      join(fsData, "_memory", "goal_cicd.md"),
+      "---\nname: cicd\ndescription: gitea to ci/cd\ntype: project\nkind: goal\nstatus: active\n---\n\nbody\n",
+      "utf8",
+    );
+    const r2 = await collectSessionStartReport(fsCtx, { now: fsNow });
+    if (r2.firstSteps !== "goals-active" || r2.goals.length !== 1 || r2.goals[0] !== "goal_cicd")
+      fail(`active goal → goals-active [goal_cicd], got ${r2.firstSteps} ${JSON.stringify(r2.goals)}`);
+    const md2 = renderSessionStartReport(r2, {});
+    if (!md2.includes("🎯 goals: goal_cicd") || md2.includes("🎯 first steps:"))
+      fail("goals-active must render the goals line and drop the trigger line");
+
+    // A finished goal stops counting (coach becomes eligible again).
+    await writeFile(
+      join(fsData, "_memory", "goal_cicd.md"),
+      "---\nname: cicd\ndescription: gitea to ci/cd\ntype: project\nkind: goal\nstatus: done\n---\n\nbody\n",
+      "utf8",
+    );
+    const r3 = await collectSessionStartReport(fsCtx, { now: fsNow });
+    if (r3.firstSteps !== "eligible") fail(`done goal → eligible again, got ${r3.firstSteps}`);
+
+    // Decline marker: true = off for good; a future-dated deferral mutes; a
+    // past-dated one has expired (eligible again); garbage fails open.
+    await mkdir(join(fsData, ".vortex"), { recursive: true });
+    const marker = join(fsData, ".vortex", "first-steps.json");
+    await writeFile(marker, JSON.stringify({ declined: true }), "utf8");
+    const r4 = await collectSessionStartReport(fsCtx, { now: fsNow });
+    if (r4.firstSteps !== "declined") fail(`declined: true → declined, got ${r4.firstSteps}`);
+    const md4 = renderSessionStartReport(r4, {});
+    if (md4.includes("🎯 first steps:") || md4.includes("🎯 goals:"))
+      fail("declined must render neither 🎯 line (the relay directive's mention is fine)");
+    await writeFile(marker, JSON.stringify({ declined: "2026-06-20" }), "utf8");
+    if ((await collectSessionStartReport(fsCtx, { now: fsNow })).firstSteps !== "declined")
+      fail("future-dated deferral must mute the coach");
+    await writeFile(marker, JSON.stringify({ declined: "2026-06-10" }), "utf8");
+    const r5 = await collectSessionStartReport(fsCtx, { now: fsNow });
+    if (r5.firstSteps !== "re-eligible")
+      fail(`expired deferral must become re-eligible, got ${r5.firstSteps}`);
+    const md5 = renderSessionStartReport(r5, {});
+    if (!md5.includes("DIVIDEND") || !md5.includes("NEVER a fresh"))
+      fail("expired deferral must render the evidence-first (dividend) instruction, not the blank interview");
+    // Malformed dates fail OPEN (a real calendar check + a horizon cap): a
+    // non-date, an impossible month, and a centuries-out date must all yield
+    // a plain `eligible`, never a permanent mute.
+    for (const bad of ["{not json", '{"declined":"2026-99-99"}', '{"declined":"9999-12-31"}']) {
+      await writeFile(marker, bad, "utf8");
+      const got = (await collectSessionStartReport(fsCtx, { now: fsNow })).firstSteps;
+      if (got !== "eligible") fail(`malformed marker ${bad} must fail open to eligible, got ${got}`);
+    }
+    log("first-steps coach OK (guides mapping + traversal, kind:goal detection, done/declined states, deferral expiry → dividend, malformed fail-open, 🎯 render)");
+  } finally {
+    await rm(fsTmp, { recursive: true, force: true });
+  }
+}
+
 if (failed) {
   process.exit(1);
 } else {

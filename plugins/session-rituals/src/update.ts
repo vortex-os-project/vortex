@@ -393,17 +393,21 @@ function matchesLegacyRawHash(legacyRawHash: string, bytes: Buffer): boolean {
 export function templateDestRelPath(templateRelPath: string): string | null {
   const parts = templateRelPath.split("/");
   if (parts.length < 2) return null; // top-level file (e.g. manifest.json)
-  // Reject any `..` (or empty) segment: a legitimate template path is always a
-  // plain `<family>/<name>` with no traversal, so a `..` can only come from a
-  // malformed/hostile index trying to redirect a managed slot onto an arbitrary
-  // in-repo file (which `assertUnderRoot` would NOT catch when it stays inside
-  // the root). Defense-in-depth above the containment guard.
-  if (parts.some((p) => p === ".." || p === ".")) return null;
+  // Reject any `..` / `.` / empty segment, and any segment carrying a
+  // BACKSLASH: a legitimate template path is always plain `<family>/<name>`
+  // with forward slashes, so traversal can only come from a malformed/hostile
+  // index — including the Windows-only shape `guides/roles\..\..\x`, where the
+  // backslashes survive this `/`-split as one segment and `join()` would later
+  // expand them into real separators (which `assertUnderRoot` would NOT catch
+  // while the result stays inside the root). Defense-in-depth above the
+  // containment guard.
+  if (parts.some((p) => p === ".." || p === "." || p === "" || p.includes("\\"))) return null;
   const [top, ...rest] = parts;
   const tail = rest.join("/");
   if (top === "routers") return tail; // → instance root (AGENTS.md, .cursorrules, …)
   if (top === "commands") return join(".claude", "commands", tail);
   if (top === "config") return join(".agent", tail);
+  if (top === "guides") return join(".agent", "guides", tail); // cross-agent on-demand guides (first-steps coach etc.)
   return null; // unknown layout — not managed
 }
 

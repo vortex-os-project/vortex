@@ -141,6 +141,30 @@ export interface SessionStartHookReport {
   }[];
   /** Active hand-offs beyond the surfaced cap (0 = none). */
   readonly handoffsOmitted: number;
+  /**
+   * First-steps coaching state (the foot-in-the-door onboarding — flow in the
+   * shipped `.agent/guides/onboarding.md`):
+   *  - `goals-active` — at least one ACTIVE goal memory exists (frontmatter
+   *    `kind: goal` with `status` absent or `active`): the user has direction,
+   *    the coach's job is done; proposals key off the goals instead.
+   *  - `declined` — the user declined coaching (`data/.vortex/first-steps.json`
+   *    carries `declined: true`, or a deferral date still in the future): stay
+   *    silent until asked.
+   *  - `re-eligible` — a "not now" DEFERRAL has expired: re-offer, but per the
+   *    guide's dividend rule (lead with the user's accumulated records, never
+   *    a fresh interview) — rendered as its own distinct instruction so a busy
+   *    user never gets the blank interview twice.
+   *  - `eligible` — none of the above: the agent must open the onboarding
+   *    guide and lead with ONE concrete first-step proposal.
+   * Deterministic on purpose: a prose-only trigger gets skipped in crowded
+   * sessions; this field plus its rendered line make the coach fire the same
+   * way every session and on every agent (Claude/Codex/Gemini/Cursor).
+   */
+  readonly firstSteps: "goals-active" | "declined" | "re-eligible" | "eligible";
+  /** Slugs of the active goal memories (capped) — anchors for today's proposal. */
+  readonly goals: readonly string[];
+  /** Active goals beyond the cap (0 = none). */
+  readonly goalsOmitted: number;
 }
 
 /**
@@ -185,6 +209,19 @@ export async function collectSessionStartReport(
     nextUp: h.nextUp.map(cleanNextUpLine).filter((s) => s.length > 0).slice(0, MAX_NEXT_UP),
   }));
 
+  // First-steps coach state: goals end the coaching; a decline mutes it — a
+  // deferral ("busy right now") mutes it only until its date, after which the
+  // state is `re-eligible` (re-approach with accumulated evidence, not a survey).
+  const fsState = await readFirstStepsState(ctx.dataDir, isoDate(now));
+  const firstSteps: SessionStartHookReport["firstSteps"] =
+    mem.goals.length > 0
+      ? "goals-active"
+      : fsState === "muted"
+        ? "declined"
+        : fsState === "expired"
+          ? "re-eligible"
+          : "eligible";
+
   return {
     time: now.toISOString(),
     localTime: formatLocalTime(now),
@@ -205,7 +242,53 @@ export async function collectSessionStartReport(
     memoryIndexStale: mem.indexStale,
     handoffs,
     handoffsOmitted: ho.omitted,
+    firstSteps,
+    goals: mem.goals.slice(0, MAX_GOALS),
+    goalsOmitted: Math.max(0, mem.goals.length - MAX_GOALS),
   };
+}
+
+/** Cap for the rendered goal-slug list — a pointer line, not an agenda. */
+const MAX_GOALS = 6;
+
+/** Longest honored deferral (days) — anything further out is treated as malformed. */
+const MAX_DEFERRAL_DAYS = 366;
+
+/**
+ * Read the coach state file (`data/.vortex/first-steps.json` — maintained by
+ * the AGENT per the onboarding guide; this collector only reads it).
+ *  - `muted`   — `declined: true` ("don't want this", off for good), or a
+ *    DEFERRAL date (`declined: "YYYY-MM-DD"`, "busy right now") still ahead.
+ *  - `expired` — a deferral date that has passed: re-offer applies (with the
+ *    guide's dividend rule).
+ *  - `none`    — no marker, or anything malformed. Malformed REALLY fails
+ *    open: the date must be a real calendar date (`2026-99-99` round-trip
+ *    fails) and within {@link MAX_DEFERRAL_DAYS} (`9999-12-31` would
+ *    otherwise mute forever) — offering once too often beats never again.
+ */
+async function readFirstStepsState(
+  dataDir: string,
+  todayIso: string,
+): Promise<"muted" | "expired" | "none"> {
+  try {
+    const raw = await readFile(join(dataDir, ".vortex", "first-steps.json"), "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    const declined = parsed?.["declined"];
+    if (declined === true) return "muted";
+    if (typeof declined === "string" && /^\d{4}-\d{2}-\d{2}$/.test(declined)) {
+      const [y, m, d] = declined.split("-").map(Number);
+      const roundTrip = new Date(y!, m! - 1, d!);
+      const real =
+        roundTrip.getFullYear() === y && roundTrip.getMonth() === m! - 1 && roundTrip.getDate() === d;
+      if (!real) return "none";
+      const horizon = isoDate(addDays(new Date(`${todayIso}T12:00:00`), MAX_DEFERRAL_DAYS));
+      if (declined > horizon) return "none";
+      return todayIso < declined ? "muted" : "expired";
+    }
+    return "none";
+  } catch {
+    return "none";
+  }
 }
 
 /** Caps so always-on injection stays bounded — the convention is "keep always-on small". */
@@ -284,15 +367,18 @@ async function scanMemoryTiers(
   actionTriggers: { slug: string; description: string }[];
   actionTriggerOverflow: number;
   indexStale: boolean;
+  /** Slugs of ACTIVE goal memories (`kind: goal`, `status` absent or `active`), sorted. */
+  goals: string[];
 }> {
   let entries;
   try {
     entries = await readdir(memoryDir, { withFileTypes: true });
   } catch {
-    return { alwaysOn: [], overflow: 0, actionTriggers: [], actionTriggerOverflow: 0, indexStale: false };
+    return { alwaysOn: [], overflow: 0, actionTriggers: [], actionTriggerOverflow: 0, indexStale: false, goals: [] };
   }
   const found: { slug: string; body: string; truncated: boolean }[] = [];
   const triggers: { slug: string; description: string }[] = [];
+  const goals: string[] = [];
   let newestMemoryMs = 0;
   let indexMs = 0;
   let indexExists = false;
@@ -315,6 +401,18 @@ async function scanMemoryTiers(
       newestMemoryMs = Math.max(newestMemoryMs, (await stat(full)).mtimeMs);
       const raw = await readFile(full, "utf8");
       const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(raw);
+      // Goal detection is its own axis (a goal memory may ALSO be always-on or
+      // an action trigger): `kind: goal` is the dedicated marker — `type:
+      // project` deliberately does NOT count (it means ongoing context, which
+      // would false-positive the coach off). `status` absent defaults to active.
+      const kindRaw = frontmatter?.["kind"];
+      if (typeof kindRaw === "string" && kindRaw.trim().toLowerCase() === "goal") {
+        const statusRaw = frontmatter?.["status"];
+        const status = typeof statusRaw === "string" ? statusRaw.trim().toLowerCase() : "";
+        if (status === "" || status === "active") {
+          goals.push(e.name.replace(/\.md$/, ""));
+        }
+      }
       const scopeRaw = frontmatter?.["scope"];
       const scope = typeof scopeRaw === "string" ? scopeRaw.trim().toLowerCase() : "";
       if (scope === "always") {
@@ -361,11 +459,14 @@ async function scanMemoryTiers(
     triggerChars += rowChars;
   }
 
+  goals.sort((a, b) => a.localeCompare(b));
+
   return {
     alwaysOn: found.slice(0, MAX_ALWAYS_ON),
     overflow: Math.max(0, found.length - MAX_ALWAYS_ON),
     actionTriggers: cappedTriggers,
     actionTriggerOverflow: Math.max(0, triggers.length - cappedTriggers.length),
+    goals,
     indexStale: (memoryCount > 0 && !indexExists) || (indexExists && newestMemoryMs > indexMs),
   };
 }
@@ -541,7 +642,7 @@ export function renderSessionStartReport(
   // not see it on their screen. Lead with an explicit relay directive so the
   // agent surfaces it in the first reply instead of assuming it was displayed.
   const lines: string[] = [
-    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time and framework version, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), and any ⚠️ warnings. Don't assume this was displayed.]",
+    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time and framework version, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), any 🎯 first-steps/goals line (act on it, don't just mention it), and any ⚠️ warnings. Don't assume this was displayed.]",
     "",
     BOOT_BANNER,
     "",
@@ -576,6 +677,30 @@ export function renderSessionStartReport(
   }
   if (report.memoryIndexStale) {
     lines.push("- ℹ️ memory index is stale (auto-reindex off or failed) — recent memories may be missing from the index.");
+  }
+
+  // First-steps coach — the deterministic trigger for the foot-in-the-door
+  // onboarding. `eligible` instructs the agent to OPEN THE GUIDE (the flow
+  // lives there, on demand — this line stays short); `goals-active` anchors
+  // today's proposals to the recorded goals; `declined` renders NOTHING (the
+  // silence is the feature — a deferral re-renders `eligible` past its date).
+  if (report.firstSteps === "eligible") {
+    lines.push(
+      "- 🎯 first steps: no goals recorded yet — this user may not know what to ask an agent. Read `.agent/guides/onboarding.md` and, right after relaying this report, lead with ONE concrete first-step proposal from it (multiple-choice, explicitly skippable). Never a survey; record a decline/deferral per the guide and go quiet.",
+    );
+  } else if (report.firstSteps === "re-eligible") {
+    lines.push(
+      "- 🎯 first steps: a 'not now' deferral has EXPIRED — re-offer per the DIVIDEND rule in `.agent/guides/onboarding.md`: lead with evidence from this user's own accumulated worklogs/sessions (one concrete ~10-minute offer), NEVER a fresh role/goal interview. Nothing accumulated → one light generic offer, or defer again without fuss.",
+    );
+  } else if (report.firstSteps === "goals-active") {
+    const shown = report.goals
+      .map((g) => sanitizeReportText(g.replace(/[<>|]/g, " ")).trim().slice(0, 60))
+      .filter(Boolean)
+      .join(" · ");
+    const over = report.goalsOmitted > 0 ? ` (+${report.goalsOmitted} more)` : "";
+    if (shown) {
+      lines.push(`- 🎯 goals: ${shown}${over} — when proposing next steps, tie them to one of these.`);
+    }
   }
 
   // Resume surface. Active hand-offs (the dedicated baton) take precedence; the

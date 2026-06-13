@@ -17,6 +17,23 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **First-steps coach (foot-in-the-door onboarding).** Field data: pilot users
+  who don't know what to ask an agent stay in chatbot mode, no records
+  accumulate, and VortEX's cumulative value never starts. Now the session-start
+  report carries a deterministic `🎯` state — `first steps: eligible` (no
+  active goal memory `kind: goal`, no decline), an expired-deferral variant
+  that mandates the evidence-first "dividend" re-offer, `goals: …` once goals
+  exist, and silence after a decline (`data/.vortex/first-steps.json`;
+  `declined: true` = off, `declined: "YYYY-MM-DD"` = busy-deferral that
+  expires; malformed dates fail open). The flow itself ships as on-demand
+  guides in the cross-agent dir: `.agent/guides/onboarding.md` (one proposal
+  at a time, ≤3 setup decisions, choices over essays, drag-your-docs-in,
+  first mission ends in a ~10-minute artifact from the USER's material,
+  knowledge-base writes stay propose-first) plus role playbooks
+  (`.agent/guides/roles/` — developer, system-engineer, office-worker;
+  multi-select roles blend). Installed by `vortex init`, refreshed
+  hash-guarded by `vortex update` (template family `guides/` →
+  `.agent/guides/`).
 - **`vortex update` now leaves NO uncommitted trail** (closing the residue that
   diverged two machines' histories twice on 2026-06-12). On top of the existing
   template auto-commit, ONE combined commit (`chore(vortex): framework update
