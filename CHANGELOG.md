@@ -17,6 +17,8 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.16.0] — 2026-06-13
+
 - **First-steps coach (foot-in-the-door onboarding).** Field data: pilot users
   who don't know what to ask an agent stay in chatbot mode, no records
   accumulate, and VortEX's cumulative value never starts. Now the session-start
