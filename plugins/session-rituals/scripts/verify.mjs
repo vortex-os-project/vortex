@@ -3614,7 +3614,7 @@ try {
       fail(`pin must commit while ONLY the drifted lockfile stays, got:\n${porcelain3.join("\n")}`);
     if (g(["log", "-1", "--pretty=%s"]).trim() !== "chore(vortex): framework update (package pins)")
       fail(`pin-only commit subject mismatch: ${g(["log", "-1", "--pretty=%s"]).trim()}`);
-    if (!(e2eRes3.nextActions ?? []).some((n) => n.includes("accounts for")))
+    if (!(e2eRes3.nextActions ?? []).some((n) => n.includes("left for you to commit")))
       fail(`the held-back lockfile must be reported, got: ${JSON.stringify(e2eRes3.nextActions)}`);
     // User reverts their drift → the remaining lockfile-only diff is scope-clean → commits alone.
     await writeFile(join(e2e, "package-lock.json"), mkLock("^0.17.0", "0.17.0", "2.6.0"), "utf8");
@@ -3624,6 +3624,61 @@ try {
     log("update auto-commit e2e OK (one clean commit: wiring+state+pins; foreign pkg left+reported; drifted lockfile held; scope-clean lockfile-only committed)");
   } finally {
     await rm(e2e, { recursive: true, force: true });
+  }
+
+  // Blocker regression: a BRAND-NEW lockfile (no HEAD baseline) must NOT be
+  // auto-committed even alongside a vortex-scoped package.json bump. npm
+  // regenerates the whole lockfile from package.json — so a brand-new file
+  // encodes the user's entire dependency graph (incl. non-vortex deps), whose
+  // scope can't be proven. It must be left for the user.
+  {
+    const nl = await mkdtemp(join(tmpdir(), "vortex-newlock-"));
+    try {
+      const g = (args) =>
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+          cwd: nl,
+          stdio: ["ignore", "pipe", "ignore"],
+          encoding: "utf8",
+        });
+      g(["init", "-q"]);
+      await mkdir(join(nl, "data"), { recursive: true });
+      const pkg = (base) =>
+        JSON.stringify({ name: "inst", version: "1.0.0", dependencies: { "@vortex-os/base": base, lodash: "^4.0.0" } }, null, 2);
+      await writeFile(join(nl, "package.json"), pkg("^0.15.0"), "utf8");
+      g(["add", "."]);
+      g(["commit", "-q", "-m", "base (lockfile NOT tracked)"]);
+      // npm i bumped the vortex pin AND created a brand-new full-graph lockfile:
+      await writeFile(join(nl, "package.json"), pkg("^0.16.0"), "utf8");
+      await writeFile(
+        join(nl, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "inst",
+            lockfileVersion: 3,
+            packages: {
+              "": { dependencies: { "@vortex-os/base": "^0.16.0", lodash: "^4.0.0" } },
+              "node_modules/lodash": { version: "4.17.21" },
+              "node_modules/@vortex-os/base": { version: "0.16.0" },
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      const res = await runSlash("/vortex update", { registry: createRitualRegistry(), context: makeContext(nl) });
+      const left = g(["status", "--porcelain"]).trim().split(/\r?\n/);
+      if (!left.some((l) => l.endsWith("package-lock.json") && l.trim().startsWith("??")))
+        fail(`brand-new lockfile must be LEFT untracked, got:\n${left.join("\n")}`);
+      const subj = g(["log", "-1", "--pretty=%s"]).trim();
+      if (!subj.includes("package pins") || g(["show", "--name-only", "--pretty=format:", "HEAD"]).includes("package-lock.json"))
+        fail(`vortex pin should commit but NOT the lockfile; subject="${subj}"`);
+      if (!(res.nextActions ?? []).some((n) => n.includes("can't be proven")))
+        fail(`the brand-new lockfile must be reported, got: ${JSON.stringify(res.nextActions)}`);
+      log("update auto-commit e2e OK (brand-new no-baseline lockfile left + reported; only the vortex pin committed)");
+    } finally {
+      await rm(nl, { recursive: true, force: true });
+    }
   }
 }
 
@@ -3650,8 +3705,21 @@ try {
     const fsCtx = makeContext(fsTmp);
     const fsNow = new Date("2026-06-13T05:00:00Z");
 
+    // Coach stays SILENT when its guide is not installed (upgraded the package
+    // but hasn't run `vortex update` yet — no `.agent/guides/onboarding.md`).
+    const rNoGuide = await collectSessionStartReport(fsCtx, { now: fsNow });
+    if (rNoGuide.firstSteps !== "eligible") fail(`no goals → eligible state, got ${rNoGuide.firstSteps}`);
+    if (rNoGuide.coachGuidePresent !== false) fail("coachGuidePresent must be false when the guide is absent");
+    if (renderSessionStartReport(rNoGuide, {}).includes("🎯 first steps:"))
+      fail("eligible must NOT render the trigger when the coach guide is not installed");
+
+    // Install the guide (as `vortex update` would) — now the coach fires.
+    await mkdir(join(fsTmp, ".agent", "guides"), { recursive: true });
+    await writeFile(join(fsTmp, ".agent", "guides", "onboarding.md"), "# stub\n", "utf8");
+
     const r1 = await collectSessionStartReport(fsCtx, { now: fsNow });
     if (r1.firstSteps !== "eligible") fail(`no goals, no marker → eligible, got ${r1.firstSteps}`);
+    if (r1.coachGuidePresent !== true) fail("coachGuidePresent must be true once the guide exists");
     const md1 = renderSessionStartReport(r1, {});
     if (!md1.includes("🎯 first steps:") || !md1.includes("onboarding.md"))
       fail("eligible must render the coach trigger line pointing at the guide");
@@ -3713,7 +3781,7 @@ try {
       const got = (await collectSessionStartReport(fsCtx, { now: fsNow })).firstSteps;
       if (got !== "eligible") fail(`malformed marker ${bad} must fail open to eligible, got ${got}`);
     }
-    log("first-steps coach OK (guides mapping + traversal, kind:goal detection, done/declined states, deferral expiry → dividend, malformed fail-open, 🎯 render)");
+    log("first-steps coach OK (guide-presence gate, guides mapping + traversal, kind:goal detection, done/declined states, deferral expiry → dividend, malformed fail-open, 🎯 render)");
   } finally {
     await rm(fsTmp, { recursive: true, force: true });
   }

@@ -161,6 +161,13 @@ export interface SessionStartHookReport {
    * way every session and on every agent (Claude/Codex/Gemini/Cursor).
    */
   readonly firstSteps: "goals-active" | "declined" | "re-eligible" | "eligible";
+  /**
+   * Whether the coach guide (`.agent/guides/onboarding.md`) is installed. The
+   * eligible/re-eligible trigger renders ONLY when true — an instance that
+   * upgraded the package but hasn't run `vortex update` yet has no guide, so
+   * the coach stays silent until the update lands it.
+   */
+  readonly coachGuidePresent: boolean;
   /** Slugs of the active goal memories (capped) — anchors for today's proposal. */
   readonly goals: readonly string[];
   /** Active goals beyond the cap (0 = none). */
@@ -221,6 +228,12 @@ export async function collectSessionStartReport(
         : fsState === "expired"
           ? "re-eligible"
           : "eligible";
+  // The coach can only run if its guide is actually installed. An existing
+  // instance that just `npm i`'d a newer base but has NOT yet run `vortex
+  // update` does NOT have `.agent/guides/` — so the eligible/re-eligible
+  // trigger must stay silent (don't tell the agent to read a missing file);
+  // it fires once the update lands the guide. `goals-active` needs no guide.
+  const coachGuidePresent = existsSync(join(ctx.repoRoot, ".agent", "guides", "onboarding.md"));
 
   return {
     time: now.toISOString(),
@@ -243,6 +256,7 @@ export async function collectSessionStartReport(
     handoffs,
     handoffsOmitted: ho.omitted,
     firstSteps,
+    coachGuidePresent,
     goals: mem.goals.slice(0, MAX_GOALS),
     goalsOmitted: Math.max(0, mem.goals.length - MAX_GOALS),
   };
@@ -684,11 +698,11 @@ export function renderSessionStartReport(
   // lives there, on demand — this line stays short); `goals-active` anchors
   // today's proposals to the recorded goals; `declined` renders NOTHING (the
   // silence is the feature — a deferral re-renders `eligible` past its date).
-  if (report.firstSteps === "eligible") {
+  if (report.firstSteps === "eligible" && report.coachGuidePresent) {
     lines.push(
       "- 🎯 first steps: no goals recorded yet — this user may not know what to ask an agent. Read `.agent/guides/onboarding.md` and, right after relaying this report, lead with ONE concrete first-step proposal from it (multiple-choice, explicitly skippable). Never a survey; record a decline/deferral per the guide and go quiet.",
     );
-  } else if (report.firstSteps === "re-eligible") {
+  } else if (report.firstSteps === "re-eligible" && report.coachGuidePresent) {
     lines.push(
       "- 🎯 first steps: a 'not now' deferral has EXPIRED — re-offer per the DIVIDEND rule in `.agent/guides/onboarding.md`: lead with evidence from this user's own accumulated worklogs/sessions (one concrete ~10-minute offer), NEVER a fresh role/goal interview. Nothing accumulated → one light generic offer, or defer again without fuss.",
     );

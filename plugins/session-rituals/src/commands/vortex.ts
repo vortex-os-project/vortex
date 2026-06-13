@@ -1122,28 +1122,29 @@ async function runUpdate(
             autoCommitExtras.push(pkgRel);
             // A changed lockfile does NOT ride package.json's verdict blindly —
             // it may carry the user's own pre-existing drift on top of this
-            // install. Each one must qualify on its own: brand-new (npm just
-            // created it whole — pure machine output), or scope-proven for the
-            // parseable package-lock.json. A changed pre-existing pnpm/yarn
-            // lockfile cannot be proven (unparsed formats) and is reported.
+            // install. Each one must qualify on its OWN, against a HEAD baseline:
+            // only the parseable package-lock.json whose diff is provably
+            // @vortex-os-scoped is committed. A lockfile with NO HEAD baseline
+            // (brand-new / never tracked) cannot be scope-proven — npm
+            // regenerates the WHOLE lockfile from package.json, so a brand-new
+            // file encodes the user's entire dependency graph, not just this
+            // install — so it is LEFT for the user, never swept wholesale.
+            // pnpm/yarn lockfiles (unparsed formats) are likewise reported.
             for (const l of lockRels.filter((x) => changed.has(x))) {
               const headLock = readHeadFileText(repoRoot, l);
-              if (headLock === null) {
-                if (existsSync(join(repoRoot, l))) autoCommitExtras.push(l);
-                continue;
-              }
               const wtLock = existsSync(join(repoRoot, l))
                 ? await readFile(join(repoRoot, l), "utf8")
                 : null;
               if (
                 l === "package-lock.json" &&
+                headLock !== null &&
                 wtLock !== null &&
                 isVortexScopedLockfileDiff(headLock, wtLock)
               ) {
                 autoCommitExtras.push(l);
               } else {
                 pinNote(
-                  `${l} changed beyond what this framework install accounts for — left for you to commit.`,
+                  `${l} changed but its scope can't be proven (no committed baseline, or changes beyond the @vortex-os entries) — left for you to commit.`,
                 );
               }
             }
