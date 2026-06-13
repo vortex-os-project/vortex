@@ -17,6 +17,35 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **Default working method codified in `AI-RULES.md` (shared across all agents).**
+  The router template's "Working style" gains an explicit default working loop
+  and a sharper autonomy posture — grounded in adversarially fact-checked
+  research (multi-agent practice + requirements-readiness standards: ISO/IEC/IEEE
+  29148, INVEST, Definition of Ready, stage-gate, the Cone of Uncertainty) and
+  cross-checked with a second model (Codex) over multiple rounds.
+  (1) **Default loop** — plan → do → an *independent* skeptical check on
+  significant work (an agent over-rates its own output, so the checker is
+  separate; reuses *Cross-check significant decisions* / *Security-review*) →
+  verify against ground truth → proceed; bounded maker-checker (acceptance
+  criteria + iteration cap + defined exit); autonomous-run guards (budget/loop
+  awareness, stopping rules) plus a plain outcome report; and a meta-rule that
+  harness complexity tracks the current model (propose revising a step that no
+  longer pays off — never waive a mandatory check at runtime).
+  (2) **Scale the plan to the work** — small reversible changes stay light;
+  large/uncertain/high-impact/drift-prone work gathers requirements from
+  prompt+evidence first, marks unknowns inline, gates on objective readiness
+  (blocking unknowns resolved, success criteria measurable, acceptance tests
+  writable) before building, and tracks a living plan against drift; adequacy
+  and the holistic "ready" verdict route to the independent check, never
+  self-graded (LLM self-preference bias).
+  (3) **Own routine sequencing → autonomy posture** — decide the reasonable
+  forks yourself and cross-verify, reserving a human checkpoint for
+  hard-to-reverse/outward-facing actions, user-owned-content structure, genuine
+  intent forks, and high-stakes calls.
+  The heavier formal machinery (full scored readiness rubric with pre-set
+  thresholds, staged gates, role-separated orchestration) is intentionally
+  deferred to a future opt-in dev add-on, not baked into the base.
+
 ## [@vortex-os/base 0.16.0] — 2026-06-13
 
 - **First-steps coach (foot-in-the-door onboarding).** Field data: pilot users
