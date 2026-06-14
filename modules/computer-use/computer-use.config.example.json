@@ -8,5 +8,21 @@
   "_examples": {
     "denyWindowTitles": ["Bitwarden", "1Password", "KeePass", "Online Banking"],
     "denyProcesses": ["Bitwarden", "1Password", "KeePassXC", "keeper"]
+  },
+  "_tts_comment": "Spoken-voice settings. engine 'auto' uses the higher-quality Supertonic neural voice when its models are present (run `node scripts/fetch-supertonic.mjs` once, ~380MB), else falls back to the built-in Windows voice ('heami'). 'duck' lowers OTHER apps' audio while the companion speaks (per-app, restored after); 'duckFactor' is how far they drop (0.3 = to 30%; lower = quieter). NOTE: DRM-protected audio (e.g. Netflix) can't be ducked — that's the app's protection, not a limitation here. Env overrides win over this file: VORTEX_CU_TTS_ENGINE / VORTEX_CU_TTS_VOICE / VORTEX_CU_DUCK(=off) / VORTEX_CU_DUCK_FACTOR. Restart the server after changing.",
+  "tts": {
+    "engine": "auto",
+    "voice": "F1",
+    "duck": true,
+    "duckFactor": 0.3
+  },
+  "_companion_comment": "Adaptive companion (classify_activity). 'uiaCanvasMax' is the UIA element-count cutoff below which a screen-filling window is treated as a GPU canvas (game/video) — raise it if a game with some on-screen widgets is misread as an app. 'profiles' overrides per-class cadence/proactivity, e.g. make game coaching chattier with GAME.cadenceSec=20. Classes: GAME, DEV, MEDIA, BROWSING, PRODUCTIVITY, UNKNOWN. Env override: VORTEX_CU_UIA_CANVAS_MAX. See docs/adaptive-companion.md. Restart the server after changing.",
+  "companion": {
+    "uiaCanvasMax": 5,
+    "profiles": {
+      "GAME": { "cadenceSec": 30, "proactive": true },
+      "DEV": { "proactive": false },
+      "MEDIA": { "proactive": false }
+    }
   }
 }
