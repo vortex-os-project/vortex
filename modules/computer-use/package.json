@@ -1,7 +1,7 @@
 {
   "name": "@vortex-os/computer-use",
-  "version": "0.2.1",
-  "description": "Add-on — read-only screen perception (structured UIA tree + pixel fallback + change watch) exposed as an MCP server, layered on @vortex-os/base. Windows-first. Control (mouse/keyboard) is intentionally out of scope.",
+  "version": "0.7.0",
+  "description": "Add-on — read-only screen perception (structured UIA tree + pixel fallback + noise-filtered background watch with an event buffer + sub-second reflex alerts: beep / fixed-phrase / OCR or optional local-VLM description spoken locally, optional higher-quality Supertonic neural TTS with per-app audio ducking, adaptive companion that classifies the on-screen activity and branches its help) exposed as an MCP server, layered on @vortex-os/base. Windows-first. Control (mouse/keyboard) is intentionally out of scope.",
   "license": "MIT",
   "author": "vortex-os-project",
   "homepage": "https://github.com/vortex-os-project/vortex#readme",
@@ -13,10 +13,20 @@
   "type": "module",
   "files": [
     "scripts/mcp-stdio.mjs",
+    "scripts/noise-filter.mjs",
+    "scripts/speech-safety.mjs",
+    "scripts/vlm.mjs",
+    "scripts/ocr.ps1",
+    "scripts/speak.ps1",
+    "scripts/speak-supertonic.mjs",
+    "scripts/audio-duck.ps1",
+    "scripts/fetch-supertonic.mjs",
     "scripts/worker.ps1",
     "scripts/lib.ps1",
     "scripts/probe.ps1",
     "scripts/read-ui.ps1",
+    "scripts/classify.ps1",
+    "scripts/activity.mjs",
     "scripts/point-to-ask.ps1",
     "computer-use.config.example.json",
     "README.md"
@@ -33,7 +43,11 @@
     }
   },
   "scripts": {
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "test:filter": "node scripts/test-noise-filter.mjs",
+    "test:speech": "node scripts/test-speech-safety.mjs",
+    "test:vlm": "node scripts/test-vlm.mjs",
+    "test:activity": "node scripts/test-activity.mjs"
   },
   "peerDependencies": {
     "@vortex-os/base": ">=0.3.0 <1.0.0"
@@ -44,7 +58,8 @@
     }
   },
   "optionalDependencies": {
-    "@modelcontextprotocol/sdk": "^1.21.0"
+    "@modelcontextprotocol/sdk": "^1.21.0",
+    "onnxruntime-node": "^1.19.2"
   },
   "engines": {
     "node": ">=22"

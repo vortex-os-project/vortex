@@ -26,6 +26,9 @@ public static class AxNative {
   [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
   [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int max);
+  // "Is it OK to interrupt the user right now?" — the global interruptibility gate (1=NOT_PRESENT, 2=BUSY,
+  //   3=RUNNING_D3D_FULL_SCREEN, 4=PRESENTATION_MODE, 5=ACCEPTS_NOTIFICATIONS, 6=QUIET_TIME, 7=APP). Returns HRESULT.
+  [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
   private delegate bool AxEnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll", SetLastError=true)] private static extern bool EnumWindows(AxEnumProc cb, IntPtr l);
   // Enumerate every visible (not minimized, area>0) top-level window as (pid, rect, title) — so the denylist checks not just the
@@ -164,6 +167,65 @@ function Get-AxProbe {
 }
 
 # ---------------- capture ----------------
+# Raw signals for activity classification (the JS side in activity.mjs derives the class). Read-only, fast:
+# foreground process/title, the interruptibility notification-state, a capped UIA control-view descendant count
+# (near-empty = GPU canvas i.e. game/video; rich = normal app), and whether the window fills its monitor.
+function Get-AxClassifyActivity([int]$UiaCap = 60) {
+  $hwnd = [AxNative]::GetForegroundWindow()
+  $procId = 0; [void][AxNative]::GetWindowThreadProcessId($hwnd, [ref]$procId)
+  $title = ''
+  try {
+    $len = [AxNative]::GetWindowTextLength($hwnd)
+    if ($len -gt 0) { $sb = New-Object System.Text.StringBuilder ($len + 2); [void][AxNative]::GetWindowTextW($hwnd, $sb, $sb.Capacity); $title = $sb.ToString() }
+  } catch {}
+  $ns = 0; try { [void][AxNative]::SHQueryUserNotificationState([ref]$ns) } catch {}
+  $fs = $false
+  try {
+    $r = New-Object AxRECT
+    if ([AxNative]::GetWindowRect($hwnd, [ref]$r)) {
+      $scr = [System.Windows.Forms.Screen]::FromHandle($hwnd).Bounds
+      if (($r.Right - $r.Left) -ge $scr.Width -and ($r.Bottom - $r.Top) -ge $scr.Height) { $fs = $true }
+    }
+  } catch {}
+  # Denylist (same control as captures): never leak — or classify — a sensitive foreground window. A non-null
+  #   result means denied (incl. fail-closed when a rule is configured but title/pid can't be resolved).
+  $deny = $null
+  try { $deny = Test-AxDenylistElement $title $procId } catch { $deny = @{ reason = 'denylist check failed — fail-closed'; match = '' } }
+  if ($null -ne $deny) {
+    return [ordered]@{
+      redacted = $true; reason = [string]$deny.reason; process = ''; procId = $procId; title = ''
+      hwnd = [int64]$hwnd; notificationState = $ns; uiaCount = $null; uiaOk = $false; uiaCapped = $false; fullscreen = $fs
+    }
+  }
+  $proc = ''
+  try { $proc = (Get-Process -Id $procId -ErrorAction Stop).ProcessName } catch {}
+  # UIA control-view descendant count (capped) — near-empty on a GPU canvas (game/video), rich on normal apps.
+  # $uiaOk distinguishes "walked, found N" from "couldn't walk" (so a UIA failure isn't read as an empty canvas).
+  # A single hard $budget bounds BOTH pops and sibling enumeration so a huge/odd tree can't blow up the walk;
+  # the per-call spawnSync timeout (caller) is the backstop against a single hung COM call.
+  $uia = 0; $capped = $false; $uiaOk = $false; $budget = [Math]::Max(16, $UiaCap * 4); $iter = 0
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    if ($null -ne $root) {
+      $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+      $stack = New-Object System.Collections.Stack
+      $c = $walker.GetFirstChild($root)
+      while ($null -ne $c -and $iter -lt $budget) { $stack.Push($c); $iter++; $c = $walker.GetNextSibling($c) }
+      while ($stack.Count -gt 0 -and $uia -lt $UiaCap -and $iter -lt $budget) {
+        $el = $stack.Pop(); $uia++
+        $cc = $walker.GetFirstChild($el)
+        while ($null -ne $cc -and $iter -lt $budget) { $stack.Push($cc); $iter++; $cc = $walker.GetNextSibling($cc) }
+      }
+      if ($uia -ge $UiaCap -or $iter -ge $budget) { $capped = $true }
+      $uiaOk = $true
+    }
+  } catch { $uiaOk = $false }
+  return [ordered]@{
+    redacted = $false; process = $proc; procId = $procId; title = $title; hwnd = [int64]$hwnd
+    notificationState = $ns; uiaCount = $(if ($uiaOk) { $uia } else { $null }); uiaOk = $uiaOk; uiaCapped = $capped; fullscreen = $fs
+  }
+}
+
 function New-AxOutPath([string]$OutDir, $Frame = $null) {
   # Avoid multi-instance / concurrent-capture collisions — guarantee uniqueness with PID + milliseconds + random number.
   $stamp = (Get-Date).ToString('HHmmssfff')
