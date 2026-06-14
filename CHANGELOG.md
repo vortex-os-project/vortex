@@ -37,6 +37,13 @@ Entries are in reverse-chronological order (newest first).
   malformed or unreadable `.mcp.json` is reported and left untouched; `.mcp.json` is never
   auto-committed (it is the user's project config). Cross-checked with Codex over two rounds.
 
+## [@vortex-os/computer-use 0.2.1] — 2026-06-14
+
+- **`install` no longer needs the MCP SDK present.** The `@modelcontextprotocol/sdk` import is now
+  dynamic, loaded only on the serve path; `vortex-mcp-computer-use install` (self-registration) runs
+  with the SDK absent. Internal refactor — the request handler is a standalone function wired to the
+  server only when serving. No behavior change to the tools.
+
 ## [@vortex-os/computer-use 0.2.0] — 2026-06-14
 
 - **Self-registration: `vortex-mcp-computer-use install`.** Registers the server into the project

