@@ -18,6 +18,35 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **Auto-wire add-on MCP servers for Cursor, Gemini, and Codex too (stage 2, multi-agent).** `vortex
+  update` previously wired an add-on's declared `vortex.mcpServers` only into Claude Code's
+  `.mcp.json`; it now also wires every other agent this instance routes for, each into its own
+  PROJECT-LOCAL config (the user's global config is never touched): Cursor → `.cursor/mcp.json`,
+  Gemini → `.gemini/settings.json`, Codex → `.codex/config.toml`. The three JSON hosts reuse the same
+  pure planner; Codex is TOML and is handled append-only (new `[mcp_servers.<key>]` tables are added,
+  an existing hand-maintained file is never parsed/rewritten — no TOML dependency). Security narrowing
+  (`node <the add-on's own script>` only), reserved-key refusal, and add-only semantics are unchanged.
+  The one-shot state is now PER TARGET (a v1→v2 migration preserves the legacy `.mcp.json` opt-out), and
+  a target's state advances only after its own config write succeeds — so one failed write never opts
+  another agent out. (commit `7e749c6`)
+
+- **Auto-download the computer-use neural voice model on session start.** When the `@vortex-os/computer-use`
+  add-on is installed and its Supertonic TTS model is missing, session start fetches it in the background
+  (mirroring the memory-extended vectorize pattern), so the natural voice "just works" with no manual step.
+  Opt out with `autoRecord.ttsAutoDownload: false` (or the matching env var). (commit `2e5cb9f`)
+
+- **cwd-safe statusline bootstrap + auto-migration.** The statusline command `install` writes is now a
+  `node -e` bootstrap that reads `workspace.project_dir` from the host's stdin payload and resolves the
+  `vortex` bin at runtime — so the bar survives both folder moves and cross-machine sync (no absolute
+  path is baked in). `vortex update` migrates an existing bar to the new form in place (removal stays an
+  opt-out; a foreign bar is preserved; lite/full is kept). (commit `2e5cb9f`)
+
+- **Statusline add-on chip no longer blanks out under disk load.** `detectAddons` reads `node_modules`
+  on every render; under heavy disk load that read can transiently fail and blink the 🧩 add-on chip out.
+  The result is now cached per dir with a short TTL, and on a transient read failure the last-known list
+  is served instead of blanking. A genuine result (including `[]` after a real uninstall) is
+  authoritative and replaces the cache. (commit `d9ef631`)
+
 ## [@vortex-os/base 0.18.0] — 2026-06-14
 
 - **Statusline shows add-on VERSIONS.** The VortEX line now renders each installed add-on with its
