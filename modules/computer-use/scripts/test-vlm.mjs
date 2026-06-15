@@ -22,7 +22,7 @@ console.log('\n=== trust tier (loopback default-allow, remote opt-in) ===');
   check('127.x.x.x literal is local', trustTier('http://127.9.9.9:8080/v1') === 'local');
   check('localhost is local', trustTier('http://localhost:11434/v1') === 'local');
   check('::1 is local', trustTier('http://[::1]:8080/v1') === 'local');
-  check('LAN IP is remote', trustTier('http://192.0.2.50:8080/v1') === 'remote');
+  check('non-loopback IP is remote', trustTier('http://192.0.2.50:8080/v1') === 'remote'); // 192.0.2.x = RFC 5737 example range
   check('a hostname is remote', trustTier('http://homelab.local:8080/v1') === 'remote');
   // SSRF: a remote domain that merely STARTS with "127." must NOT be treated as local (codex HIGH).
   check('127.evil.com (remote domain) is NOT local', trustTier('http://127.evil.com:8080/v1') === 'remote');
