@@ -18,6 +18,15 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **`@vortex-os/base`: agents report what an install changed, and flag a stale add-on.** A shipped
+  `AI-RULES` rule: when you run `npm i` / an update, report every package npm added / changed / removed
+  (not just the one you named — a generic install resyncs the whole tree), and check each installed
+  `@vortex-os/*` add-on against its published latest, because in 0.x a caret pin (`^0.2.1`) silently caps
+  an add-on below a newer minor (`0.7.0`). Paired with a documented strict-0.x versioning policy
+  (`docs/development.md`): compatible change → PATCH, breaking → MINOR — so a compatible add-on release
+  is actually picked up by caret-pinned instances. Closes the silent-old-install + stale-pin gap observed
+  2026-06-16.
+
 - **`@vortex-os/memory-extended`: the recall index now self-heals on edit and delete.** Two derived-index
   fixes so the semantic/keyword index stays a faithful mirror of `data/_memory` without a manual full
   rebuild:

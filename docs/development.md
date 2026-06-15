@@ -21,6 +21,17 @@ When creating a new module (a workspace bundled into `@vortex-os/base`):
 - `package.json` `name`: `"@vortex-os/<concept-name>"`.
 - README title: matches the package name, `# @vortex-os/<concept-name>`.
 
+## Versioning (SemVer, strict 0.x)
+
+All `@vortex-os/*` packages are pre-1.0, so follow the **0.x reading of SemVer**, not the 1.x one:
+
+- **Backward-compatible change (a feature OR a fix) → bump the PATCH** (`0.18.0 → 0.18.1`).
+- **Breaking change (public API or a behavior consumers rely on) → bump the MINOR** (`0.18.x → 0.19.0`).
+
+In 0.x the **minor digit is the "breaking" line**, because that is exactly where the npm caret stops: `^0.18.0` resolves to `>=0.18.0 <0.19.0`, and `^0.2.1` to `>=0.2.1 <0.3.0`. So a *compatible* change shipped as a patch is auto-picked-up by a caret-pinned consumer on a plain `npm install`, while a *minor* bump is held back until the pin is raised deliberately — which is the signal we want a breaking change to send. (Releasing compatible work as a minor would wrongly signal "breaking" AND block the caret auto-update; releasing breaking work as a patch would silently push an incompatible change onto pinned consumers. Neither is acceptable.)
+
+`base` is updated via `npm i @vortex-os/base@latest` (explicit `@latest` ignores the caret), but **add-ons are pulled through their `package.json` caret pin**, so honoring this rule is what lets a compatible add-on release reach existing instances. Decided 2026-06-16 after a stale `^0.2.1` pin reinstalled an old add-on while a compatible `0.7.0` sat unreachable.
+
 ## Stack
 
 - **Runtime**: Node.js >= 22.
