@@ -20,8 +20,10 @@ import type { MemoryQuery, MemoryRow } from "./types.js";
  * `byType`, `byTag`, `byPrivacy`, `updatedSince`. They compose via the
  * generic `query(q)` method when more than one filter is needed.
  *
- * Writes are `upsert` (INSERT OR REPLACE) + `deleteById`. The schema's
- * ON DELETE CASCADE handles tag-table cleanup for free.
+ * Writes are `upsert` (INSERT OR REPLACE) + `deleteById`, plus `reconcile`
+ * (mirror the store to a given row set in one transaction — upsert live rows,
+ * delete orphans). The schema's ON DELETE CASCADE handles tag-table cleanup
+ * for free.
  */
 export class MemorySqliteStore {
   readonly dbPath: string;
@@ -50,51 +52,86 @@ export class MemorySqliteStore {
 
   /** Upsert a row + its tags. Atomic via SQLite transaction. */
   upsert(row: MemoryRow): void {
-    const tx = this.db.transaction(() => {
-      this.db
-        .prepare(
-          `INSERT OR REPLACE INTO memories
-           (id, name, description, type, privacy, created, updated, body, body_hash, frontmatter_json)
-           VALUES (@id, @name, @description, @type, @privacy, @created, @updated, @body, @bodyHash, @frontmatterJson)`,
-        )
-        .run({
-          id: row.id,
-          name: row.name,
-          description: row.description,
-          type: row.type,
-          privacy: row.privacy,
-          created: row.created,
-          updated: row.updated,
-          body: row.body,
-          bodyHash: row.bodyHash,
-          frontmatterJson: row.frontmatterJson,
-        });
-      this.db
-        .prepare(`DELETE FROM memory_tags WHERE memory_id = ?`)
-        .run(row.id);
-      const tagInsert = this.db.prepare(
-        `INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)`,
-      );
-      for (const tag of row.tags) tagInsert.run(row.id, tag);
-      // Keyword (FTS5) lane — keep memory_fts in lockstep within the same tx so
-      // it can never drift. memories uses INSERT OR REPLACE (reassigns rowid),
-      // so we DELETE+INSERT by the stored `mid`, not an external-content link.
-      this.db.prepare(`DELETE FROM memory_fts WHERE mid = ?`).run(row.id);
-      this.db
-        .prepare(`INSERT INTO memory_fts(mid, name, description, body) VALUES (?, ?, ?, ?)`)
-        .run(row.id, row.name, row.description, row.body);
-    });
-    tx();
+    this.db.transaction(() => this.upsertWithin(row))();
   }
 
   /** Delete a row + its tags (cascade) + its keyword-lane (memory_fts) row. */
   deleteById(id: string): boolean {
-    const tx = this.db.transaction(() => {
-      // memory_fts is a virtual table (no FK cascade), so clear it explicitly.
-      this.db.prepare(`DELETE FROM memory_fts WHERE mid = ?`).run(id);
-      return this.db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
-    });
-    return tx().changes > 0;
+    return this.db.transaction(() => this.deleteWithin(id))() > 0;
+  }
+
+  /**
+   * Reconcile the store to exactly `rows`: upsert every given row and delete
+   * any existing row whose id is NOT in the set — all in ONE transaction, so
+   * a reader never sees a half-mirrored index and a crash mid-way rolls back
+   * cleanly. This is how `rebuildFromMemoryDir` makes sqlite (and its FTS/tag
+   * lanes) a faithful mirror of `data/_memory`, pruning the orphan rows a
+   * deleted/renamed file would otherwise leave behind.
+   *
+   * The caller is responsible for the wipe-out guard (do not pass an empty
+   * `rows` derived from a transient/partial directory read — see
+   * `rebuildFromMemoryDir`).
+   */
+  reconcile(rows: readonly MemoryRow[]): { upserted: number; deleted: number } {
+    const liveIds = new Set(rows.map((r) => r.id));
+    return this.db.transaction(() => {
+      const existing = this.db.prepare(`SELECT id FROM memories`).all() as ReadonlyArray<{ id: string }>;
+      let deleted = 0;
+      for (const { id } of existing) {
+        if (!liveIds.has(id)) {
+          this.deleteWithin(id);
+          deleted++;
+        }
+      }
+      for (const row of rows) this.upsertWithin(row);
+      return { upserted: rows.length, deleted };
+    })();
+  }
+
+  /** Count of rows currently in the store. */
+  count(): number {
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM memories`).get() as { n: number }).n;
+  }
+
+  /** Statements for one upsert — caller wraps in a transaction. */
+  private upsertWithin(row: MemoryRow): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO memories
+         (id, name, description, type, privacy, created, updated, body, body_hash, frontmatter_json)
+         VALUES (@id, @name, @description, @type, @privacy, @created, @updated, @body, @bodyHash, @frontmatterJson)`,
+      )
+      .run({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        type: row.type,
+        privacy: row.privacy,
+        created: row.created,
+        updated: row.updated,
+        body: row.body,
+        bodyHash: row.bodyHash,
+        frontmatterJson: row.frontmatterJson,
+      });
+    this.db.prepare(`DELETE FROM memory_tags WHERE memory_id = ?`).run(row.id);
+    const tagInsert = this.db.prepare(
+      `INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)`,
+    );
+    for (const tag of row.tags) tagInsert.run(row.id, tag);
+    // Keyword (FTS5) lane — keep memory_fts in lockstep within the same tx so
+    // it can never drift. memories uses INSERT OR REPLACE (reassigns rowid),
+    // so we DELETE+INSERT by the stored `mid`, not an external-content link.
+    this.db.prepare(`DELETE FROM memory_fts WHERE mid = ?`).run(row.id);
+    this.db
+      .prepare(`INSERT INTO memory_fts(mid, name, description, body) VALUES (?, ?, ?, ?)`)
+      .run(row.id, row.name, row.description, row.body);
+  }
+
+  /** Statements for one delete — caller wraps in a transaction. Returns rows removed. */
+  private deleteWithin(id: string): number {
+    // memory_fts is a virtual table (no FK cascade), so clear it explicitly.
+    this.db.prepare(`DELETE FROM memory_fts WHERE mid = ?`).run(id);
+    return this.db.prepare(`DELETE FROM memories WHERE id = ?`).run(id).changes;
   }
 
   /** Return all rows. Use sparingly — primarily for rebuild + drift scans. */

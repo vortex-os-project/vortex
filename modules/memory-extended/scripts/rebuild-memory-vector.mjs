@@ -44,7 +44,9 @@ try {
   if (!sessionsOnly) {
     const sqlite = new MemorySqliteStore(dbPath);
     try {
-      const r = await vector.rebuild(sqlite, embed);
+      // Full rebuild: force re-embed of every memory (the escape hatch for an
+      // embedder/model change, which content-hash incremental can't detect).
+      const r = await vector.rebuild(sqlite, embed, { force: true });
       console.log(`[rebuild-vector] memory: indexed=${r.indexed} skipped=${r.skipped} pruned=${r.pruned}`);
     } finally {
       sqlite.close();

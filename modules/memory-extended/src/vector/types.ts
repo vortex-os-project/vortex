@@ -60,6 +60,13 @@ export interface VectorRow {
   readonly source: VectorSource;
   readonly dim: number;
   readonly vector: Float32Array;
+  /**
+   * Hash of the exact text that produced `vector` (the embeddable text:
+   * `name + description + body` for memories). Lets a rebuild re-embed only
+   * what changed. Omit/null for callers that don't track content freshness
+   * by hash (session-archive rows use their own `source_ingested_at` marker).
+   */
+  readonly contentHash?: string | null;
 }
 
 /** A search result: id + cosine similarity (1 = identical direction). */
@@ -100,6 +107,14 @@ export interface VectorBackend {
   search(query: Float32Array, options?: VectorSearchOptions): readonly VectorSearchHit[];
   /** Ids currently indexed (for drift / rebuild bookkeeping). */
   listIds(source?: VectorSource): readonly string[];
+  /**
+   * Map of indexed id → the `content_hash` it was embedded against (null for
+   * rows predating the column). Lets a rebuild skip vectors whose source text
+   * is unchanged and re-embed only the rest. **Optional**: a backend that does
+   * not track content hashes simply omits it, and `rebuild` falls back to
+   * re-embedding every memory (correct, just not incremental).
+   */
+  listHashes?(source?: VectorSource): ReadonlyMap<string, string | null>;
   /** Number of vectors indexed. */
   count(source?: VectorSource): number;
   /** Release any held resources (DB handle). */

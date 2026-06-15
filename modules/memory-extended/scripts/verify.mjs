@@ -1280,15 +1280,107 @@ try {
     }
   });
 
-  await checkAsync("vector rebuild prunes stale vectors", async () => {
+  await checkAsync("vector rebuild prunes stale vectors + skips unchanged (content-hash)", async () => {
+    // All 4 are already embedded above. Drop one from sqlite, then rebuild:
+    // the 3 survivors are unchanged (hash match) → re-embedded 0; the dropped
+    // one's vector is pruned. This is the content-hash skip in action.
     vSql.deleteById("reference_tools");
     const res = await vVec.rebuild(vSql, fakeEmbed);
-    assert.equal(res.indexed, 3);
+    assert.equal(res.indexed, 0, "unchanged memories are not re-embedded");
+    assert.equal(res.skipped, 3);
     assert.equal(res.pruned, 1);
     assert.equal(vVec.count("memory"), 3);
     // restore for subsequent recall tests
     await rebuildFromMemoryDir(vSql, memDir);
     await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(vVec.count("memory"), 4);
+  });
+
+  await checkAsync("vector rebuild re-embeds only the memory whose text changed", async () => {
+    // Edit project_vortex's body on disk → its embeddable text (and hash) change.
+    await write("project_vortex", "project", ["vortex"], "completely different body about gardening tomatoes and soil");
+    await rebuildFromMemoryDir(vSql, memDir);
+    const res = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(res.indexed, 1, "only the edited memory is re-embedded");
+    assert.equal(res.skipped, 3);
+    assert.equal(res.pruned, 0);
+    // restore original body for the recall tests that follow
+    await write("project_vortex", "project", ["vortex"], "VortEX multi-agent personal work OS sqlite vector recall semantic search");
+    await rebuildFromMemoryDir(vSql, memDir);
+    const back = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(back.indexed, 1, "reverting the text re-embeds it again");
+  });
+
+  await checkAsync("vector rebuild { force } re-embeds every memory regardless of hash", async () => {
+    // Corpus is unchanged here, so incremental would embed 0. force re-embeds
+    // all — the escape hatch for an embedder/model change.
+    const forced = await vVec.rebuild(vSql, fakeEmbed, { force: true });
+    assert.equal(forced.indexed, 4);
+    assert.equal(forced.skipped, 0);
+    assert.equal(forced.pruned, 0);
+    // back to incremental: unchanged again → embeds nothing
+    const inc = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(inc.indexed, 0);
+    assert.equal(inc.skipped, 4);
+  });
+
+  await checkAsync("rebuildFromMemoryDir prunes the orphan row of a deleted file", async () => {
+    rmSync(join(memDir, "reference_tools.md"));
+    const res = await rebuildFromMemoryDir(vSql, memDir);
+    assert.equal(res.deleted, 1);
+    assert.equal(vSql.getById("reference_tools"), null, "sqlite row gone");
+    assert.equal(
+      vSql.keywordSearch("calendar scheduler", { limit: 5 }).includes("reference_tools"),
+      false,
+      "FTS lane pruned in lockstep",
+    );
+    // the vector prune follows now that the sqlite row is gone
+    await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(vVec.count("memory"), 3);
+    // restore
+    await write("reference_tools", "reference", ["tools"], "calendar scheduler reminder timezone agenda meeting planner");
+    await rebuildFromMemoryDir(vSql, memDir);
+    await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(vVec.count("memory"), 4);
+  });
+
+  await checkAsync("rebuildFromMemoryDir: a rename leaves no duplicate (old id pruned, new id added)", async () => {
+    rmSync(join(memDir, "feedback_concise.md"));
+    await write("feedback_brevity", "feedback", ["concise"], "답변 분량 축약 결론 먼저 부연 최소화");
+    const res = await rebuildFromMemoryDir(vSql, memDir);
+    assert.equal(vSql.getById("feedback_concise"), null, "old id removed");
+    assert.ok(vSql.getById("feedback_brevity"), "new id present");
+    assert.ok(res.deleted >= 1, "old id was pruned");
+    // restore original id for the recall tests
+    rmSync(join(memDir, "feedback_brevity.md"));
+    await write("feedback_concise", "feedback", ["concise"], "답변 분량 축약 결론 먼저 부연 최소화");
+    await rebuildFromMemoryDir(vSql, memDir);
+    await vVec.rebuild(vSql, fakeEmbed);
+  });
+
+  await checkAsync("rebuildFromMemoryDir wipe-out guard: an empty dir does not prune a non-empty store", async () => {
+    const guardTmp = mkdtempSync(join(tmpdir(), "memory-extended-guard-"));
+    const gMem = join(guardTmp, "_memory");
+    await mkdir(gMem, { recursive: true });
+    const gSql = new MemorySqliteStore(join(guardTmp, "_indexes", "memory.sqlite"));
+    try {
+      await writeFile(join(gMem, "a.md"), "---\nname: a\ntype: reference\nprivacy: internal\n---\n\nbody a\n", "utf8");
+      await rebuildFromMemoryDir(gSql, gMem);
+      assert.equal(gSql.count(), 1);
+      // Simulate a transient/partial read: the only file vanishes, then rebuild.
+      rmSync(join(gMem, "a.md"));
+      const res = await rebuildFromMemoryDir(gSql, gMem);
+      assert.equal(res.scanned, 0);
+      assert.equal(res.deleted, 0, "guard declines to wipe the index");
+      assert.equal(gSql.count(), 1, "row preserved");
+    } finally {
+      gSql.close();
+      try {
+        rmSync(guardTmp, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup races
+      }
+    }
   });
 
   check("parseIntent extracts type / tag / month, strips them from semantic text", () => {

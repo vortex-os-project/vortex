@@ -66,6 +66,9 @@ import { MemorySqliteStore, rebuildFromMemoryDir, driftCheck } from "@vortex-os/
 const store = new MemorySqliteStore("./data/_indexes/memory.sqlite");
 
 // One-shot rebuild from data/_memory/*.md (or run `npx rebuild-memory-sqlite`).
+// Mirrors the directory: upserts live files and prunes the orphan rows a
+// deleted/renamed memory leaves behind (FTS + tags pruned in lockstep), in one
+// transaction. → { scanned, upserted, skipped, deleted }
 await rebuildFromMemoryDir(store, "./data/_memory");
 
 // Four hard-filter helpers.
@@ -104,7 +107,11 @@ const vector = new MemoryVectorStore({ db: dbPath }); // default brute-force cos
 const embed = createLocalEmbedder();                  // or your own EmbedFn (OpenAI/Voyage)
 
 // One-shot rebuild from the sqlite store (or run `npx rebuild-memory-vector`).
-await vector.rebuild(sqlite, embed);                  // → { indexed, skipped, pruned }
+// Re-embeds only memories whose embeddable text changed (content-hash compare),
+// keeps unchanged ones, and prunes deleted ones. → { indexed, skipped, pruned }
+// Pass { force: true } to re-embed everything (the escape hatch after an
+// embedder/model change — `npx rebuild-memory-vector` does this).
+await vector.rebuild(sqlite, embed);
 
 // The engine returns DATA — list it, or phrase one hit in conversation.
 const result = await recall(

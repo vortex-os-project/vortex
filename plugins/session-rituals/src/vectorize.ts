@@ -16,9 +16,9 @@ import type { vector } from "@vortex-os/memory-extended";
  * `/recall`, or via the `vortex vectorize` setup worker that session start
  * spawns in the background when the add-on is installed and
  * `autoRecord.vectorizeAutoDownload` is on. From then on the model is cached
- * and this runs **incrementally** — memory rows whose hash changed, plus
- * sessions not yet vectorized (`onlyMissing`) — so the per-session-start cost
- * is small.
+ * and this runs **incrementally** — memory rows whose embeddable text changed
+ * (content-hash compare), plus sessions not yet vectorized (`onlyMissing`) —
+ * so the per-session-start cost is small (an unchanged corpus embeds nothing).
  *
  * `allowDownload` defaults false, so the automatic inline session-start call is
  * cache-only and never triggers a model download on its own; only the explicit
@@ -77,16 +77,20 @@ export async function vectorizeIndex(
   try {
     // Memory: refresh the sqlite hard-filter index (no model needed) then its
     // vectors. Best-effort per step — a missing _memory dir must not abort the
-    // session pass.
+    // session pass. `rebuildFromMemoryDir` mirrors the dir (upserts live rows,
+    // prunes orphans of deleted/renamed files) so the vector prune below sees a
+    // truthful row set.
     try {
       await sqlite.rebuildFromMemoryDir(sqlStore, memoryDir);
     } catch {
       // no _memory dir yet — nothing to index
     }
-    // Both incremental (`onlyMissing`): embed only newly-added memories and
-    // not-yet-vectorized sessions, so the per-session-start cost is bounded to
-    // what actually changed — usually nothing or a single new session.
-    const mem = await vecStore.rebuild(sqlStore, embed, { onlyMissing: true });
+    // Incremental by content: the memory rebuild re-embeds only rows whose
+    // embeddable text changed (content-hash compare) and prunes deleted ones;
+    // sessions stay `onlyMissing` (lazy backlog of not-yet-chunked sessions).
+    // So the per-session-start cost is bounded to what actually changed —
+    // usually nothing.
+    const mem = await vecStore.rebuild(sqlStore, embed);
     const sess = await vecStore.rebuildSessions(archive, embed, { onlyMissing: true });
     return { memories: mem.indexed, sessionChunks: sess.chunks };
   } finally {

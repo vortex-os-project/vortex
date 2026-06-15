@@ -9,6 +9,14 @@
  * corpus — a memory and a session-archive entry can both key on the same
  * stem without colliding. `dim` is stored so a search can refuse to
  * compare vectors produced by a different embedding model.
+ *
+ * `content_hash` records the hash of the exact text that was embedded
+ * (`name + description + body` for memories — see `MemoryVectorStore`'s
+ * `embeddableText`). A rebuild compares it against the source's current hash
+ * to re-embed only what actually changed; null means "embedded before this
+ * column existed", which the rebuild treats as stale (re-embed once to stamp
+ * it). Session-archive rows leave it null — they track freshness via their
+ * own `session_chunks.source_ingested_at` marker instead.
  */
 export const VECTOR_SCHEMA = `
 CREATE TABLE IF NOT EXISTS memory_vectors (
@@ -16,6 +24,7 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
   source TEXT NOT NULL DEFAULT 'memory',
   dim INTEGER NOT NULL,
   vector BLOB NOT NULL,
+  content_hash TEXT,
   PRIMARY KEY (id, source)
 );
 

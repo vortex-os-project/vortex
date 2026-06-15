@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { MemorySqliteStore } from "../sqlite/store.js";
 import type { MemoryRow } from "../sqlite/types.js";
 import type { SessionArchiveStore } from "../sessionArchive/index.js";
@@ -66,46 +67,69 @@ export class MemoryVectorStore {
   }
 
   /**
-   * Embed + upsert a single memory. Skips (returns false) when the memory
-   * has no embeddable text after trimming.
+   * Embed + upsert a single memory, stamping the `content_hash` of the text
+   * embedded so a later rebuild can tell whether it changed. Skips (returns
+   * false) when the memory has no embeddable text after trimming.
    */
   async upsert(row: MemoryRow, embed: EmbedFn): Promise<boolean> {
     const text = embeddableText(row);
     if (text.length === 0) return false;
     const vec = normalize(await embed(text));
-    this.backend.upsert({ id: row.id, source: "memory", dim: vec.length, vector: vec });
+    this.backend.upsert({
+      id: row.id,
+      source: "memory",
+      dim: vec.length,
+      vector: vec,
+      contentHash: hashText(text),
+    });
     return true;
   }
 
   /**
-   * Rebuild the `memory` source from the sqlite store: embed each memory,
-   * upsert it, and prune vectors whose memory no longer exists. Idempotent.
+   * Rebuild the `memory` source from the sqlite store: re-embed each memory
+   * whose embeddable text *changed* (or is new), leave unchanged ones as-is,
+   * and prune vectors whose memory no longer exists. Idempotent.
    *
-   * `embed` is called once per memory; pass a memoized embedder (the
-   * default `createLocalEmbedder()` memoizes its pipeline) so the model
-   * loads once.
+   * `embed` is called once per *changed* memory; pass a memoized embedder (the
+   * default `createLocalEmbedder()` memoizes its pipeline) so the model loads
+   * once. The skip test is **content-based**: a stored vector is reused only
+   * when its `content_hash` matches the memory's current embeddable text, so an
+   * *edited* memory is re-embedded on the very next rebuild — including the
+   * cheap automatic session-start pass — while an unchanged corpus costs only
+   * the hash compares. Rows embedded before `content_hash` existed (null) are
+   * treated as stale and re-embedded once to stamp them.
    *
-   * With `{ onlyMissing: true }` a memory that already has a vector is left
-   * untouched (not re-embedded) — the incremental mode used by the automatic
-   * session-start pass so it embeds only newly-added memories and stays cheap.
-   * Pruning of deleted memories still runs. Caveat: a memory *edited* in place
-   * keeps its prior vector until a full rebuild (`onlyMissing` omitted, e.g.
-   * `npx rebuild-memory-vector`), since presence — not content — is the skip
-   * test; its sqlite hard-filter row is always current.
+   * Pass `{ force: true }` to re-embed every memory regardless of hash — the
+   * full-rebuild escape hatch (`npx rebuild-memory-vector`) for when the
+   * *embedder itself* changed (stored vectors are stale even though the source
+   * text isn't, and a model swap changes `dim`, so old vectors silently drop
+   * out of search on the dimension guard). A backend without `listHashes` also
+   * falls back to re-embedding all.
    */
   async rebuild(
     sqlite: MemorySqliteStore,
     embed: EmbedFn,
-    options?: { readonly onlyMissing?: boolean },
+    options?: { readonly force?: boolean },
   ): Promise<VectorRebuildResult> {
-    const existing = options?.onlyMissing ? new Set(this.backend.listIds("memory")) : null;
+    // force, or a backend that can't report hashes → empty map → re-embed all.
+    const storedHashes = options?.force
+      ? new Map<string, string | null>()
+      : this.backend.listHashes?.("memory") ?? new Map<string, string | null>();
     const memories = sqlite.listAll();
     const liveIds = new Set<string>();
     let indexed = 0;
     let skipped = 0;
     for (const m of memories) {
-      if (existing?.has(m.id)) {
-        // Already vectorized — keep it (so it is not pruned) and skip the embed.
+      const text = embeddableText(m);
+      if (text.length === 0) {
+        // No embeddable text — leave it out of liveIds so any prior vector is
+        // pruned below.
+        skipped++;
+        continue;
+      }
+      const prev = storedHashes.get(m.id);
+      if (storedHashes.has(m.id) && prev != null && prev === hashText(text)) {
+        // Unchanged since last embed — keep the vector, skip the model.
         liveIds.add(m.id);
         skipped++;
         continue;
@@ -191,4 +215,9 @@ function embeddableText(row: MemoryRow): string {
     .filter((s) => s.length > 0)
     .join("\n\n")
     .trim();
+}
+
+/** Stable content marker for the embeddable text (drives the rebuild skip test). */
+function hashText(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }

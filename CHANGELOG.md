@@ -18,6 +18,29 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **`@vortex-os/memory-extended`: the recall index now self-heals on edit and delete.** Two derived-index
+  fixes so the semantic/keyword index stays a faithful mirror of `data/_memory` without a manual full
+  rebuild:
+  - **Deleted/renamed memories no longer resurface.** `rebuildFromMemoryDir` now *mirrors* the directory —
+    in one transaction it upserts the live files and **prunes the orphan rows** a deleted (or renamed)
+    memory left behind, with the FTS and tag lanes pruned in lockstep. Previously the scan only upserted,
+    so an orphan row lingered in sqlite (and kept its vector alive, since vector pruning keys off the sqlite
+    row set) and could still be returned by `/recall` until the whole `memory.sqlite` was deleted and rebuilt.
+    The reconcile parses every file *before* writing (a read error aborts with no partial mirror), and a
+    wipe-out guard declines to prune when a scan finds zero files while the store is non-empty (a transient/
+    partial directory read must never empty the index). `RebuildResult` gains a `deleted` count.
+  - **Edited memories re-embed automatically.** The memory vector rebuild skip test is now **content-based**:
+    `memory_vectors` carries a `content_hash` of the embedded text, so a rebuild re-embeds only memories whose
+    text changed and reuses the rest — an edited memory refreshes on the very next pass (including the cheap
+    automatic session-start vectorize) instead of keeping a stale embedding until a manual full rebuild. The
+    column is an additive, nullable migration (null = legacy row, re-embedded once to stamp it), mirroring the
+    session-chunk `source_ingested_at` pattern. Session-start vectorize drops `onlyMissing` for the memory
+    corpus accordingly (sessions keep theirs), so it now picks up edits while still embedding nothing when the
+    corpus is unchanged. `MemoryVectorStore.rebuild` gains `{ force: true }` to re-embed everything regardless
+    of hash — the escape hatch for an embedder/model change (which content-hash can't detect); the full
+    `npx rebuild-memory-vector` uses it. `VectorBackend.listHashes` is optional — a backend without it falls
+    back to re-embedding all.
+
 - **Auto-wire add-on MCP servers for Cursor, Gemini, and Codex too (stage 2, multi-agent).** `vortex
   update` previously wired an add-on's declared `vortex.mcpServers` only into Claude Code's
   `.mcp.json`; it now also wires every other agent this instance routes for, each into its own

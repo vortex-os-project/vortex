@@ -13,47 +13,69 @@ import type { MemoryRow } from "./types.js";
  *  - `upserted` — rows written to sqlite.
  *  - `skipped` — files that lacked the minimum frontmatter (`name` + `type`)
  *    and were ignored rather than half-imported.
+ *  - `deleted` — orphan rows removed because their `.md` file is gone
+ *    (a deleted or renamed memory). 0 when the wipe-out guard declined to
+ *    reconcile (see below).
  */
 export interface RebuildResult {
   readonly scanned: number;
   readonly upserted: number;
   readonly skipped: number;
+  readonly deleted: number;
 }
 
 /**
- * Scan a memory directory, parse each `*.md` file, and upsert into the
- * store. Idempotent — running twice on an unchanged directory writes the
- * same rows back without surprise.
+ * Make the sqlite store a faithful mirror of `data/_memory`: scan every
+ * `*.md`, parse it, then in ONE transaction upsert the live rows and delete
+ * the orphan rows whose file is gone (a deleted or renamed memory). Markdown
+ * is the source of truth; this keeps the derived index — including its FTS and
+ * tag lanes — from accumulating stale rows that would otherwise resurface in
+ * recall. Idempotent.
  *
  * Files without `name` or `type` frontmatter are skipped (they cannot be
- * keyed); this is by design and not an error. The caller decides whether
- * to surface them.
+ * keyed); this is by design and not an error. The caller decides whether to
+ * surface them.
+ *
+ * Safety: the scan parses ALL files first and only then reconciles. A read
+ * error on any file throws *before* anything is written, so a transient
+ * failure can never half-mirror the directory. And if the scan finds zero
+ * memory files while the store still holds rows — almost always a transient or
+ * partial directory read (a sync in progress, locked files), not a real "every
+ * memory was deleted" — the reconcile is declined so it cannot wipe the whole
+ * index; the next clean scan reconciles normally. (To genuinely empty the
+ * index, delete `memory.sqlite` and rebuild.)
  */
 export async function rebuildFromMemoryDir(
   store: MemorySqliteStore,
   memoryDir: string,
 ): Promise<RebuildResult> {
   if (!existsSync(memoryDir)) {
-    return { scanned: 0, upserted: 0, skipped: 0 };
+    return { scanned: 0, upserted: 0, skipped: 0, deleted: 0 };
   }
   let scanned = 0;
-  let upserted = 0;
   let skipped = 0;
+  const rows: MemoryRow[] = [];
   const entries = await readdir(memoryDir, { withFileTypes: true });
   for (const e of entries) {
     if (!e.isFile() || !e.name.endsWith(".md")) continue;
     if (e.name === "MEMORY.md" || e.name === "README.md" || e.name === "_INDEX.md") continue;
     scanned++;
     const id = e.name.replace(/\.md$/i, "");
+    // A read/parse error here throws out of the whole function before any write
+    // — the reconcile is all-or-nothing, never a partial mirror.
     const row = await readRowFromFile(id, join(memoryDir, e.name));
     if (!row) {
       skipped++;
       continue;
     }
-    store.upsert(row);
-    upserted++;
+    rows.push(row);
   }
-  return { scanned, upserted, skipped };
+  // Wipe-out guard — see the doc comment above.
+  if (scanned === 0 && store.count() > 0) {
+    return { scanned, upserted: 0, skipped, deleted: 0 };
+  }
+  const { upserted, deleted } = store.reconcile(rows);
+  return { scanned, upserted, skipped, deleted };
 }
 
 /**

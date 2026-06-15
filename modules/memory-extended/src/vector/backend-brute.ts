@@ -51,6 +51,19 @@ export class BruteForceBackend implements VectorBackend {
       this.ownsHandle = false;
     }
     this.db.exec(VECTOR_SCHEMA);
+    // Additive migration for DBs created before `content_hash` existed (derived
+    // store — an added column starts null, which the rebuild's staleness check
+    // treats as "re-embed once to stamp it"). Mirrors the session_chunks
+    // `source_ingested_at` migration.
+    try {
+      this.db.exec("ALTER TABLE memory_vectors ADD COLUMN content_hash TEXT");
+    } catch (e) {
+      // "duplicate column name" is the expected case (fresh schema / already
+      // migrated) — ignore only that. Any other ALTER failure is real (locked
+      // db, corruption) and must surface, not be swallowed into a confusing
+      // downstream `content_hash` error.
+      if (!/duplicate column/i.test(String((e as { message?: unknown })?.message ?? e))) throw e;
+    }
   }
 
   private readonly ownsHandle: boolean;
@@ -58,8 +71,8 @@ export class BruteForceBackend implements VectorBackend {
   upsert(row: VectorRow): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO memory_vectors (id, source, dim, vector)
-         VALUES (@id, @source, @dim, @vector)`,
+        `INSERT OR REPLACE INTO memory_vectors (id, source, dim, vector, content_hash)
+         VALUES (@id, @source, @dim, @vector, @contentHash)`,
       )
       .run({
         id: row.id,
@@ -67,6 +80,7 @@ export class BruteForceBackend implements VectorBackend {
         dim: row.dim,
         // Float32Array → Buffer view over the same bytes (no copy of values).
         vector: Buffer.from(row.vector.buffer, row.vector.byteOffset, row.vector.byteLength),
+        contentHash: row.contentHash ?? null,
       });
   }
 
@@ -103,6 +117,18 @@ export class BruteForceBackend implements VectorBackend {
       ? this.db.prepare(`SELECT id FROM memory_vectors WHERE source = ? ORDER BY id`).all(source)
       : this.db.prepare(`SELECT id FROM memory_vectors ORDER BY id`).all()) as ReadonlyArray<{ id: string }>;
     return rows.map((r) => r.id);
+  }
+
+  listHashes(source?: VectorSource): ReadonlyMap<string, string | null> {
+    const rows = (source
+      ? this.db.prepare(`SELECT id, content_hash FROM memory_vectors WHERE source = ?`).all(source)
+      : this.db.prepare(`SELECT id, content_hash FROM memory_vectors`).all()) as ReadonlyArray<{
+      id: string;
+      content_hash: string | null;
+    }>;
+    const map = new Map<string, string | null>();
+    for (const r of rows) map.set(r.id, r.content_hash ?? null);
+    return map;
   }
 
   count(source?: VectorSource): number {

@@ -32,7 +32,7 @@ const store = new MemorySqliteStore(dbPath);
 try {
   const result = await rebuildFromMemoryDir(store, memoryDir);
   console.log(
-    `[rebuild] scanned=${result.scanned} upserted=${result.upserted} skipped=${result.skipped}`,
+    `[rebuild] scanned=${result.scanned} upserted=${result.upserted} skipped=${result.skipped} deleted=${result.deleted}`,
   );
 } finally {
   store.close();
