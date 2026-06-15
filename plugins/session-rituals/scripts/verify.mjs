@@ -5596,8 +5596,13 @@ async function verifyMcpAutowire(log, fail) {
   // seed .mcp.json with the key ALREADY present (as stage-1 install would leave it)
   await writeFile(join(root2, ".mcp.json"), JSON.stringify({ mcpServers: { "vortex-computer-use": { command: "node", args: ["node_modules/@vortex-os/computer-use/scripts/mcp-stdio.mjs"] } } }));
   const wctx2 = { repoRoot: root2, dataDir: join(root2, "data") };
-  const wp1 = await wireAddonMcpServers(wctx2, {}); // present → no-op, but should record state
-  if (wp1.status !== "nothing-to-wire") fail(`mcp-autowire present: expected no-op, got ${wp1.status}`);
+  // MULTI-AGENT contract: the key is present in Claude's .mcp.json (recorded for opt-out), but the
+  // OTHER routed agents (cursor/gemini/codex) have no config yet → they get wired. So this is a
+  // "wired" run, not a no-op, and Claude's existing entry must be left exactly as-is.
+  const wp1 = await wireAddonMcpServers(wctx2, {});
+  if (wp1.status !== "wired") fail(`mcp-autowire present: claude-present should record + wire the other agents, got ${wp1.status}`);
+  const mcpP1 = JSON.parse(await readFile(join(root2, ".mcp.json"), "utf8"));
+  if (mcpP1.mcpServers["vortex-computer-use"].args[0] !== "node_modules/@vortex-os/computer-use/scripts/mcp-stdio.mjs") fail("mcp-autowire present: clobbered Claude's existing entry");
   // user removes the present key
   await writeFile(join(root2, ".mcp.json"), JSON.stringify({ mcpServers: {} }));
   const wp2 = await wireAddonMcpServers(wctx2, {});

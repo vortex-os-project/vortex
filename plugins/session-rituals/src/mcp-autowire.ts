@@ -627,7 +627,10 @@ export async function wireAddonMcpServers(
 
   let status: WireAddonMcpResult["status"];
   if (wiredTargets.length > 0) status = dryRun ? "skipped-dry-run" : "wired";
-  else if (plans.length > 0 && plans.every((p) => p.status === "malformed-config")) status = "malformed-config";
+  // A malformed target must SURFACE even when nothing was wired and the other targets were a clean
+  // no-op — otherwise a non-object `.mcp.json` gets masked as "nothing-to-wire". Any malformed (with
+  // no wiring) wins over nothing-to-wire; the per-target notes still name which config was bad.
+  else if (plans.some((p) => p.status === "malformed-config")) status = "malformed-config";
   else status = "nothing-to-wire";
 
   return {
