@@ -494,7 +494,7 @@ function addonLabel(name: string): string {
  * …); the bundled internal modules ship inside `base` and are not present as separate scope entries.
  * `version` is read from each add-on's package.json (null if unreadable).
  */
-function detectAddons(dir: string): { label: string; version: string | null }[] {
+function detectAddons(dir: string): { label: string; version: string | null }[] | null {
   try {
     const scope = join(dir, "node_modules", "@vortex-os");
     const names = (readdirSync(scope, { withFileTypes: true }) as import("node:fs").Dirent[])
@@ -514,8 +514,51 @@ function detectAddons(dir: string): { label: string; version: string | null }[] 
     }
     return out;
   } catch {
-    return [];
+    // Couldn't read the scope (e.g. a transient I/O failure under heavy load) — return null to mark it
+    // UNKNOWN, distinct from a genuine empty `[]`. The caller serves the last-known list rather than blanking.
+    return null;
   }
+}
+
+/** How long a detected add-on list may be served from the temp-dir cache before re-detecting. */
+const ADDONS_CACHE_TTL_MS = 30_000;
+
+/**
+ * Cached add-on detection. `detectAddons` reads `node_modules` on EVERY statusline render, and under heavy
+ * disk load that read can transiently fail — which would blink the 🧩 add-on chip out (user report,
+ * 2026-06-14). Cache the result per `dir` in a temp file with a short TTL, and on a transient read failure
+ * (detectAddons → null) SERVE THE LAST-KNOWN list instead of blanking. A genuine result — including `[]`
+ * after a real uninstall — is authoritative and replaces the cache. (Mirrors the session-count cache.)
+ */
+function detectAddonsCached(dir: string): { label: string; version: string | null }[] {
+  const cachePath = join(tmpdir(), "vortex-statusline-addons.json");
+  let store: Record<string, { addons: { label: string; version: string | null }[]; at: number }> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as unknown;
+    if (parsed && typeof parsed === "object") store = parsed as typeof store;
+  } catch {
+    // no/torn cache — re-detect below
+  }
+  const entry = store[dir];
+  const now = Date.now();
+  if (entry && typeof entry.at === "number" && Array.isArray(entry.addons) && now >= entry.at && now - entry.at < ADDONS_CACHE_TTL_MS) {
+    return entry.addons; // fresh cache hit
+  }
+  const fresh = detectAddons(dir); // null = couldn't read (transient); array = authoritative
+  if (fresh === null) {
+    return entry && Array.isArray(entry.addons) ? entry.addons : []; // serve last-known; never blank on a hiccup
+  }
+  store[dir] = { addons: fresh, at: now };
+  const keys = Object.keys(store);
+  if (keys.length > 16) {
+    for (const k of keys.sort((a, b) => store[a]!.at - store[b]!.at).slice(0, keys.length - 16)) delete store[k];
+  }
+  try {
+    writeFileSync(cachePath, JSON.stringify(store), "utf8");
+  } catch {
+    // cache write failure — fine, just re-detect next render
+  }
+  return fresh;
 }
 
 /** Collect every environment lookup the renderer needs for this input. */
@@ -544,7 +587,7 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
       } catch {
         // base not installed locally — show the VortEX line without a version
       }
-      vortex = { version, lastWorklog: newestWorklogName(dir), addons: detectAddons(dir) };
+      vortex = { version, lastWorklog: newestWorklogName(dir), addons: detectAddonsCached(dir) };
     }
   } catch {
     vortex = null;
