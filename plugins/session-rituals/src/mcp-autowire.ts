@@ -425,7 +425,7 @@ export interface TargetWireResult {
 }
 
 export interface WireAddonMcpResult {
-  readonly status: "wired" | "nothing-to-wire" | "skipped-dry-run" | "malformed-config" | "no-addons";
+  readonly status: "wired" | "nothing-to-wire" | "skipped-dry-run" | "malformed-config" | "write-failed" | "no-addons";
   /** The primary (`.mcp.json`) path — kept for back-compat; per-target paths are in `perTarget`. */
   readonly path: string;
   /** Flattened, de-duplicated across targets. */
@@ -631,6 +631,9 @@ export async function wireAddonMcpServers(
   // no-op — otherwise a non-object `.mcp.json` gets masked as "nothing-to-wire". Any malformed (with
   // no wiring) wins over nothing-to-wire; the per-target notes still name which config was bad.
   else if (plans.some((p) => p.status === "malformed-config")) status = "malformed-config";
+  // Likewise, if wiring was planned but every write failed (no malformed, nothing landed), surface
+  // "write-failed" rather than a clean "nothing-to-wire" — the failure notes name each bad path.
+  else if (failedTargets.size > 0) status = "write-failed";
   else status = "nothing-to-wire";
 
   return {

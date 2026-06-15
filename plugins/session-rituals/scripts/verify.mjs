@@ -5603,6 +5603,13 @@ async function verifyMcpAutowire(log, fail) {
   if (wp1.status !== "wired") fail(`mcp-autowire present: claude-present should record + wire the other agents, got ${wp1.status}`);
   const mcpP1 = JSON.parse(await readFile(join(root2, ".mcp.json"), "utf8"));
   if (mcpP1.mcpServers["vortex-computer-use"].args[0] !== "node_modules/@vortex-os/computer-use/scripts/mcp-stdio.mjs") fail("mcp-autowire present: clobbered Claude's existing entry");
+  // the OTHER routed agents actually got their project-local config created with the server
+  const curP = JSON.parse(await readFile(join(root2, ".cursor", "mcp.json"), "utf8"));
+  const gemP = JSON.parse(await readFile(join(root2, ".gemini", "settings.json"), "utf8"));
+  const cdxP = await readFile(join(root2, ".codex", "config.toml"), "utf8");
+  if (!curP.mcpServers?.["vortex-computer-use"] || !gemP.mcpServers?.["vortex-computer-use"] || !/^\[mcp_servers\.vortex-computer-use\]$/m.test(cdxP)) {
+    fail("mcp-autowire present: claude-present did not wire the other routed agents (cursor/gemini/codex)");
+  }
   // user removes the present key
   await writeFile(join(root2, ".mcp.json"), JSON.stringify({ mcpServers: {} }));
   const wp2 = await wireAddonMcpServers(wctx2, {});
