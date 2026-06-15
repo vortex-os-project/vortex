@@ -591,6 +591,13 @@ export function renderSessionStartReport(
      */
     readonly vectorizeSetup?: boolean;
     /**
+     * A first-time neural-voice model download (~380 MB) was just started in the
+     * background (the computer-use add-on is installed but its Supertonic model
+     * was not cached yet). The voice falls back to the built-in Windows voice
+     * until it lands.
+     */
+    readonly ttsDownloadSetup?: boolean;
+    /**
      * Update lifecycle "signal 1" (local, no network): framework templates that
      * the installed package has but this instance hasn't applied yet. `pending`
      * = files that would be cleanly refreshed; `conflicts` = files the user
@@ -838,6 +845,12 @@ export function renderSessionStartReport(
   if (extras?.vectorizeSetup) {
     lines.push(
       "- setting up conversation search in the background (one-time model download, ~470 MB) — recall will be ready shortly",
+    );
+  }
+
+  if (extras?.ttsDownloadSetup) {
+    lines.push(
+      "- downloading the neural voice model in the background (one-time, ~380 MB) — until it lands, computer-use speaks in the built-in Windows voice",
     );
   }
 

@@ -89,6 +89,7 @@ export {
   ensureStatusline,
   statuslineCommand,
   isOurStatuslineCommand,
+  statuslineCommandIsLite,
   LOCAL_BIN_RELPATH,
   runStatuslineCli,
 } from "./statusline.js";

@@ -20,7 +20,13 @@ import {
   parseSettings,
   serializeSettings,
 } from "../ensure-hooks.js";
-import { LOCAL_BIN_RELPATH, ensureStatusline, type StatuslineInstallResult } from "../statusline.js";
+import {
+  LOCAL_BIN_RELPATH,
+  ensureStatusline,
+  isOurStatuslineCommand,
+  statuslineCommandIsLite,
+  type StatuslineInstallResult,
+} from "../statusline.js";
 import {
   applyGlobalSetup,
   recordGlobalSetupDecline,
@@ -1019,13 +1025,31 @@ async function runUpdate(
       // update (see statuslineStatePath).
       let slStatus: StatuslineInstallResult["status"] | "skipped" = "skipped";
       let nextSettings = settings;
+      let slMigrated = false;
+      const slDirectRoot = existsSync(join(input.context.repoRoot, ...LOCAL_BIN_RELPATH))
+        ? input.context.repoRoot
+        : undefined;
       if (!existsSync(statuslineStatePath(input.context))) {
-        const directRoot = existsSync(join(input.context.repoRoot, ...LOCAL_BIN_RELPATH))
-          ? input.context.repoRoot
-          : undefined;
-        const sl = ensureStatusline(settings, false, false, directRoot);
+        // First offer — never wired here before.
+        const sl = ensureStatusline(settings, false, false, slDirectRoot);
         slStatus = sl.status;
         nextSettings = sl.settings;
+      } else {
+        // Already offered: never RE-ADD a deleted (opt-out) bar — but DO migrate
+        // an existing OURS-but-outdated command in place to the current cwd-safe
+        // form, preserving the user's full/lite choice. We act ONLY when an
+        // ours-command is present, so a deleted entry stays deleted and a
+        // foreign bar is untouched. This is what carries the cwd-safe upgrade to
+        // existing instances automatically on `vortex update`.
+        const curCmd = (settings.statusLine as { command?: string } | undefined)?.command;
+        if (typeof curCmd === "string" && isOurStatuslineCommand(curCmd)) {
+          const sl = ensureStatusline(settings, statuslineCommandIsLite(curCmd), false, slDirectRoot);
+          if (sl.status === "installed") {
+            slStatus = sl.status;
+            nextSettings = sl.settings;
+            slMigrated = true;
+          }
+        }
       }
       // Pre-write cleanliness proof for the auto-commit below: only when
       // `.claude/settings.json` carried NO uncommitted change before this run
@@ -1057,7 +1081,9 @@ async function runUpdate(
         }
         if (slStatus === "installed") {
           notes.push(
-            "Wired the VortEX status bar (statusLine) into .claude/settings.json — shows model/context/limits/git at a glance (delete the statusLine entry to opt out for good; `vortex statusline install --lite` for the 1-line form).",
+            slMigrated
+              ? "Updated the VortEX status bar command to the cwd-safe form — it no longer blanks when the agent changes directories. No action needed."
+              : "Wired the VortEX status bar (statusLine) into .claude/settings.json — shows model/context/limits/git at a glance (delete the statusLine entry to opt out for good; `vortex statusline install --lite` for the 1-line form).",
           );
         }
         result = {

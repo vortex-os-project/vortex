@@ -32,7 +32,7 @@ import {
   statSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { hostname } from "node:os";
+import { hostname, homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
   makeContext,
@@ -513,6 +513,161 @@ function spawnVectorizeSetup(repoRoot: string): void {
   child.unref();
 }
 
+// ---------------------------------------------------------------------------
+// Auto-download the computer-use neural-TTS voice model — first-time,
+// non-blocking, opt-out-able. Mirrors the recall model auto-download above:
+// installing the `@vortex-os/computer-use` add-on is itself the opt-in, so the
+// higher-quality neural voice becomes the default without the user ever running
+// the fetch command. The fetch runs detached and never blocks session start;
+// until it lands the voice falls back to the built-in Windows voice.
+// ---------------------------------------------------------------------------
+
+/** What session start should do about the neural-voice model. */
+export type TtsDownloadAction = "spawn-setup" | "none";
+
+/**
+ * Decide whether session start kicks off the neural-voice model download. Pure
+ * (no fs / network / child process) so the gate is unit-testable in isolation:
+ *  - auto-download off                         → `"none"`.
+ *  - model already cached                      → `"none"`.
+ *  - add-on present, auto-download on, model
+ *    missing, no download already running      → `"spawn-setup"`.
+ *  - anything else                             → `"none"`.
+ */
+export function decideTtsDownloadAction(flags: {
+  readonly autoDownloadOn: boolean;
+  readonly modelPresent: boolean;
+  readonly addonPresent: boolean;
+  readonly setupInProgress: boolean;
+}): TtsDownloadAction {
+  if (!flags.autoDownloadOn) return "none";
+  if (flags.modelPresent) return "none";
+  if (flags.addonPresent && !flags.setupInProgress) return "spawn-setup";
+  return "none";
+}
+
+/** Off-values for the `VORTEX_CU_TTS_AUTO_DOWNLOAD` env override. */
+const TTS_AUTODOWNLOAD_OFF = new Set(["0", "false", "off", "no"]);
+
+/**
+ * Whether the first-time neural-voice model auto-download is enabled, combining
+ * the config flag with an env override (`VORTEX_CU_TTS_AUTO_DOWNLOAD=0` for
+ * CI / metered shells, mirroring the recall flag).
+ */
+function ttsAutoDownloadEnabled(config: VortexConfig): boolean {
+  if (!config.autoRecord.ttsAutoDownload) return false;
+  const env = process.env.VORTEX_CU_TTS_AUTO_DOWNLOAD;
+  if (env !== undefined && TTS_AUTODOWNLOAD_OFF.has(env.trim().toLowerCase())) {
+    return false;
+  }
+  return true;
+}
+
+/** Resolve-only presence check for the optional add-on; never imports it. */
+function computerUsePresent(): boolean {
+  try {
+    createRequire(import.meta.url).resolve("@vortex-os/computer-use/package.json");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The Supertonic model cache directory — env override, else the per-user cache
+ * the fetch script writes to (kept in sync with `fetch-supertonic.mjs` and
+ * `speak-supertonic.mjs`, which resolve the same default).
+ */
+function supertonicModelDir(): string {
+  return (
+    process.env.VORTEX_CU_TTS_MODEL_DIR ||
+    join(homedir(), ".vortex", "computer-use", "supertonic-3")
+  );
+}
+
+/**
+ * Is the neural-voice model fully present? The fetch worker writes a `.ready`
+ * marker only after every file has landed, so its presence is the single
+ * unambiguous "download complete" signal — the analog of the recall index's
+ * final-DB existence check. A partial/interrupted fetch leaves no marker, so the
+ * next session re-spawns and the idempotent fetch resumes. (Deleting model files
+ * WITHOUT removing `.ready` is not auto-detected here — the runtime's own file
+ * check then degrades to the built-in voice and a manual fetch repairs it;
+ * checking the full file manifest here is deliberately avoided so this gate stays
+ * decoupled from the model's file list.)
+ */
+function supertonicModelPresent(): boolean {
+  try {
+    return existsSync(join(supertonicModelDir(), ".ready"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stale-lock TTL for the neural-voice download — the same generous 6 h as the
+ * recall-setup lock (a slow/metered line can legitimately take a while for
+ * ~380 MB); a lock older than this is treated as a crashed fetch and ignored.
+ */
+const TTS_DOWNLOAD_LOCK_TTL_MS = 6 * 60 * 60 * 1000;
+
+function ttsDownloadLockPath(): string {
+  return join(homedir(), ".vortex", "computer-use", ".supertonic-download.lock");
+}
+
+/**
+ * Cheap "is a download already running?" check for the session-start gate — an
+ * optimization to avoid spawning duplicate downloaders (the model cache is
+ * machine-global, so a sibling instance may already be fetching). Best-effort: a
+ * missing lock reads as "not running" and a stale lock (> TTL) is ignored.
+ */
+function ttsDownloadInProgress(): boolean {
+  const lock = ttsDownloadLockPath();
+  try {
+    if (!existsSync(lock)) return false;
+    return Date.now() - statSync(lock).mtimeMs < TTS_DOWNLOAD_LOCK_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Launch the first-time neural-voice model download in the background and return
+ * immediately. Runs the add-on's own `fetch-supertonic.mjs` (resolved from the
+ * installed package — no `npx`, no PATH drift) with this same node binary,
+ * detached + `unref()` so it outlives this short-lived process; `stdio:"ignore"`
+ * so it holds no pipes; `windowsHide` so no console flashes. A best-effort lock
+ * touch narrows the concurrent-spawn window. Any failure is swallowed — a manual
+ * `node …/fetch-supertonic.mjs` still works and the next session retries.
+ */
+function spawnTtsDownload(repoRoot: string): boolean {
+  let fetchScript: string;
+  try {
+    fetchScript = createRequire(import.meta.url).resolve(
+      "@vortex-os/computer-use/scripts/fetch-supertonic.mjs",
+    );
+  } catch {
+    return false; // add-on not resolvable — nothing to spawn
+  }
+  // Best-effort lock so a sibling session/instance doesn't also spawn a fetch.
+  try {
+    mkdirSync(join(homedir(), ".vortex", "computer-use"), { recursive: true });
+    writeFileSync(ttsDownloadLockPath(), String(Date.now()));
+  } catch {
+    // lock is only an optimization — proceed even if it can't be written
+  }
+  const child = spawn(process.execPath, [fetchScript], {
+    cwd: repoRoot,
+    env: { ...process.env, VORTEX_REPO_ROOT: repoRoot },
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.on("error", () => {});
+  child.unref();
+  return true;
+}
+
 /**
  * `vortex vectorize` — build the recall index, downloading the embedding model
  * if it is not cached. Safe to run concurrently with session starts:
@@ -813,6 +968,32 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Neural-voice model auto-download (mirrors the recall model download above):
+  // when the computer-use add-on is installed but its Supertonic voice model is
+  // not cached yet, kick off a DETACHED background fetch (~380 MB, once) so the
+  // higher-quality voice is the default without the user ever running the fetch
+  // command. Never blocks session start; the voice falls back to the built-in
+  // Windows voice until the model lands. Opt out with `ttsAutoDownload: false`
+  // or `VORTEX_CU_TTS_AUTO_DOWNLOAD=0`.
+  let ttsDownloadStarted = false;
+  {
+    const modelPresent = supertonicModelPresent();
+    const ttsAction = decideTtsDownloadAction({
+      autoDownloadOn: ttsAutoDownloadEnabled(config),
+      modelPresent,
+      // Only pay the resolve check when we might spawn (model missing).
+      addonPresent: modelPresent ? true : computerUsePresent(),
+      setupInProgress: ttsDownloadInProgress(),
+    });
+    if (ttsAction === "spawn-setup") {
+      try {
+        ttsDownloadStarted = spawnTtsDownload(repoRoot);
+      } catch {
+        // spawn failed — best effort; a manual fetch still works
+      }
+    }
+  }
+
   // Failure-ledger recurrence warnings (gated by autoRecord.failures): read
   // `data/_failures/` and surface keys at 2+ open occurrences with their
   // escalation-ladder stage. Read-only and best-effort — a ledger problem must
@@ -893,6 +1074,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
         : undefined,
       vectorized: vectorized ?? undefined,
       vectorizeSetup: vectorizeSetupStarted || undefined,
+      ttsDownloadSetup: ttsDownloadStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,
       updateCheck: updateCheck ?? undefined,
       globalSetupOffer: globalSetupOffer || undefined,

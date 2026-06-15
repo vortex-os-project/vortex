@@ -97,6 +97,19 @@ export interface AutoRecordConfig {
    */
   readonly vectorizeAutoDownload: boolean;
   /**
+   * Auto-download the computer-use neural-TTS voice model the FIRST time the
+   * `@vortex-os/computer-use` add-on is installed. When that add-on is present
+   * but the Supertonic model is not yet in the local cache, session start kicks
+   * off a **background** worker that downloads it (~380 MB, once) — so the
+   * higher-quality neural voice becomes the default without the user knowing the
+   * fetch command, exactly like `vectorizeAutoDownload` does for recall. The
+   * download never blocks session start (it runs detached) and the voice falls
+   * back to the built-in Windows voice until it lands. On by default; set
+   * `false` — or env `VORTEX_CU_TTS_AUTO_DOWNLOAD=0` — to keep the download
+   * manual (metered connections, CI, machines that never use voice).
+   */
+  readonly ttsAutoDownload: boolean;
+  /**
    * Auto-commit framework bookkeeping. When `vortex update` refreshes
    * framework-owned files it also rewrites the ownership manifest
    * (`data/.vortex/ownership.json`); on its own that leaves an uncommitted
@@ -220,7 +233,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, commitFrameworkChanges: true, coachMetrics: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, ttsAutoDownload: true, commitFrameworkChanges: true, coachMetrics: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
   updates: { check: "session" },
   sync: { autoPush: false },
   environments: [],
@@ -305,6 +318,12 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         : {};
     const vectorizeAutoDownload =
       rawAuto.vectorizeAutoDownload === undefined ? true : rawAuto.vectorizeAutoDownload === true;
+    // `ttsAutoDownload` fails CLOSED toward NOT downloading, same shape as
+    // `vectorizeAutoDownload`: absent → on (the default opt-in), explicit `true`
+    // → on, ANY other explicit value → off, so a mistyped opt-out never silently
+    // keeps the ~380 MB neural-voice auto-download on.
+    const ttsAutoDownload =
+      rawAuto.ttsAutoDownload === undefined ? true : rawAuto.ttsAutoDownload === true;
     // `commitFrameworkChanges` fails CLOSED toward NOT committing: absent → on
     // (the default), explicit `true` → on, ANY other explicit value (false,
     // "off", a typo, a non-boolean) → off — so a mistyped opt-out never leaves
@@ -374,6 +393,7 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         ...DEFAULT_CONFIG.autoRecord,
         ...(raw.autoRecord ?? {}),
         vectorizeAutoDownload,
+        ttsAutoDownload,
         commitFrameworkChanges,
         coachMetrics,
         handoff,

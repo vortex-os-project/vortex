@@ -571,33 +571,45 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
 // ---------------------------------------------------------------------------
 
 /**
- * The statusLine command written by `install`. MACHINE-NEUTRAL on purpose:
- * `.claude/settings.json` is git-synced across an instance's machines, so any
- * machine-specific absolute path breaks the bar on every OTHER machine.
- * Measured 2026-06-11 (0.14.2): a second machine pulled the first machine's
- * absolute-path command and its bar vanished mid-session — the `node` leg can
- * never succeed there, so every render pays the slow npx leg (or times out).
- * History: 0.14.0 chose the absolute path deliberately, because the host runs
- * the statusLine command in the session's CURRENT working directory, which
- * follows the shell around (also measured) — but that fix optimized the
- * single-machine case at the cost of silently breaking the multi-machine one.
- * So now:
- *  - with a local install (`directRoot` truthy — the value is only a signal;
- *    no path is embedded): invoke the bin by cwd-RELATIVE path — fast
- *    (~180ms) and identical on every machine — with the npx lookup chained
- *    behind it. Residual (accepted): while the session shell sits OUTSIDE the
- *    project, both legs can miss and the bar blanks until the shell returns;
- *    that beats a bar that is permanently degraded on every other machine.
- *  - global-only installs: the npx form alone (there is no local bin).
- * Always self-silencing (`|| exit 0`).
+ * The statusLine command written by `install`. Must satisfy BOTH constraints
+ * that previously fought each other:
+ *  - MACHINE-NEUTRAL — `.claude/settings.json` is git-synced across an
+ *    instance's machines, so NO machine-specific absolute path may be embedded.
+ *    (0.14.0 embedded one; the bar vanished on every OTHER machine after a pull
+ *    — measured 2026-06-11.)
+ *  - CWD-INDEPENDENT — the host runs the statusLine command in the session's
+ *    CURRENT directory, which follows the agent shell as it `cd`s; a cwd-RELATIVE
+ *    path blanks the bar once the shell leaves the project (0.14.2's "accepted
+ *    residual" — reported in use as the bar disappearing mid-session).
+ * Both are met by reading the project root from the stdin JSON
+ * (`workspace.project_dir`, which Claude Code supplies and which — unlike `cwd`
+ * — does NOT follow the shell) and resolving the bin under it AT RUNTIME: no
+ * machine path is written into the command, and cwd is irrelevant. `node` is on
+ * PATH (cwd-independent), and the `-e` script uses ONLY backtick string literals
+ * so the single-quoted argument is byte-identical and unescaped in bash, Git
+ * Bash, and PowerShell — and needs no escaping inside settings.json. The
+ * bootstrap consumes stdin, so it FORWARDS the JSON to the resolved bin via
+ * `input` (a chained `|| node …` cannot — stdin is gone); a (rare) absent
+ * project_dir falls through to the cwd-relative path in-process. Self-silencing.
+ * Global-only installs (no local bin) keep the npx form — there is no project-
+ * local bin to resolve.
  */
 export function statuslineCommand(lite: boolean, directRoot?: string): string {
   const sub = `statusline${lite ? " lite" : ""}`;
   const npxForm = `npx --no-install vortex ${sub}`;
-  if (directRoot) {
-    return `node "node_modules/@vortex-os/base/bin/vortex.mjs" ${sub} || ${npxForm} || exit 0`;
-  }
-  return `${npxForm} || exit 0`;
+  if (!directRoot) return `${npxForm} || exit 0`;
+  // The args array passed to the resolved bin — backtick literals only.
+  const args = lite ? "[p,`statusline`,`lite`]" : "[p,`statusline`]";
+  const boot =
+    "let b=``;process.stdin.on(`data`,c=>b+=c).on(`end`,()=>{" +
+    "let cp=require(`child_process`);let w;try{w=JSON.parse(b).workspace||{}}catch(e){w={}}" +
+    "let r=w.project_dir||w.current_dir||`.`;" +
+    "let go=p=>cp.execFileSync(process.execPath," +
+    args +
+    ",{input:b,stdio:[`pipe`,`inherit`,`ignore`]});" +
+    "try{go(r+`/node_modules/@vortex-os/base/bin/vortex.mjs`)}" +
+    "catch(e){try{go(`node_modules/@vortex-os/base/bin/vortex.mjs`)}catch(e2){}}});";
+  return `node -e '${boot}' || exit 0`;
 }
 
 /** Relative path of the locally-installed bin, probed by `install` to pick the direct form. */
@@ -612,10 +624,40 @@ export const LOCAL_BIN_RELPATH = ["node_modules", "@vortex-os", "base", "bin", "
  */
 export function isOurStatuslineCommand(cmd: string | undefined): boolean {
   if (typeof cmd !== "string") return false;
-  // `[^"]*` (not `.*`): the optional path prefix must stay inside the quoted
-  // argument — `.*` could cross quotes and claim a wrapper command as ours.
-  return /^(?:node "(?:[^"]*\/)?node_modules\/@vortex-os\/base\/bin\/vortex\.mjs" statusline(?: lite)? \|\| )?npx --no-install vortex statusline(?: lite)? \|\| exit 0$/.test(
+  // Current forms — exact match against the deterministic generator. The
+  // bootstrap (local-install) form does not embed the `directRoot` VALUE, so
+  // any truthy signal reproduces it; the npx (global) form takes none.
+  if (
+    cmd === statuslineCommand(false, "x") ||
+    cmd === statuslineCommand(true, "x") ||
+    cmd === statuslineCommand(false) ||
+    cmd === statuslineCommand(true)
+  ) {
+    return true;
+  }
+  // LEGACY forms (≤0.18.x): the cwd-relative/absolute direct-node form and the
+  // plain npx form, full or lite — recognizing these is what lets `install`
+  // and `update` MIGRATE an existing bar to the current cwd-safe bootstrap in
+  // place. `[^"]*` (not `.*`): the optional path prefix must stay inside the
+  // quoted argument — `.*` could cross quotes and claim a wrapper as ours.
+  // `[\\/]` (not just `/`): a legacy Windows ABSOLUTE form embedded backslash
+  // separators (`C:\…\node_modules\@vortex-os\…`); accepting both is what lets
+  // those instances migrate too (a forward-slash-only regex left them stranded).
+  return /^(?:node "(?:[^"]*[\\/])?node_modules[\\/]@vortex-os[\\/]base[\\/]bin[\\/]vortex\.mjs" statusline(?: lite)? \|\| )?npx --no-install vortex statusline(?: lite)? \|\| exit 0$/.test(
     cmd,
+  );
+}
+
+/**
+ * Whether `cmd` (already known to be one of OURS) is the LITE form — so
+ * `update`'s in-place migration preserves the user's full/lite choice. Matches
+ * the current lite bootstrap/npx exactly, or the legacy " statusline lite " arg.
+ */
+export function statuslineCommandIsLite(cmd: string): boolean {
+  return (
+    cmd === statuslineCommand(true, "x") ||
+    cmd === statuslineCommand(true) ||
+    / statusline lite /.test(` ${cmd} `)
   );
 }
 

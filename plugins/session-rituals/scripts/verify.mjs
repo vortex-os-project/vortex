@@ -91,6 +91,7 @@ import {
   ensureStatusline,
   statuslineCommand,
   isOurStatuslineCommand,
+  statuslineCommandIsLite,
   sniffEffortFromTranscript,
   safeSegment,
   ladderStage,
@@ -1050,6 +1051,49 @@ try {
           if (got !== want) { fail(`decideVectorizeAction (${why}) — expected ${want}, got ${got}`); ok = false; }
         }
         if (ok) log(`decideVectorizeAction OK (${cases.length} cases: off / inline / spawn-setup gating)`);
+      }
+
+      // ttsAutoDownload — default on; explicit false off; malformed → fail-closed off; explicit true on.
+      {
+        await writeFile(cfgPath, JSON.stringify({}), "utf8");
+        const def = loadVortexConfig(cfgCtx); // absent → default on
+        await writeFile(cfgPath, JSON.stringify({ autoRecord: { ttsAutoDownload: false } }), "utf8");
+        const off = loadVortexConfig(cfgCtx);
+        await writeFile(cfgPath, JSON.stringify({ autoRecord: { ttsAutoDownload: "off" } }), "utf8");
+        const bad = loadVortexConfig(cfgCtx);
+        await writeFile(cfgPath, JSON.stringify({ autoRecord: { ttsAutoDownload: true } }), "utf8");
+        const on = loadVortexConfig(cfgCtx);
+        if (def.autoRecord.ttsAutoDownload !== true) {
+          fail(`ttsAutoDownload default — expected true, got ${def.autoRecord.ttsAutoDownload}`);
+        } else if (off.autoRecord.ttsAutoDownload !== false) {
+          fail(`ttsAutoDownload explicit false — expected false, got ${off.autoRecord.ttsAutoDownload}`);
+        } else if (bad.autoRecord.ttsAutoDownload !== false) {
+          fail(`ttsAutoDownload malformed "off" — expected fail-closed false, got ${bad.autoRecord.ttsAutoDownload}`);
+        } else if (on.autoRecord.ttsAutoDownload !== true) {
+          fail(`ttsAutoDownload explicit true — expected true, got ${on.autoRecord.ttsAutoDownload}`);
+        } else {
+          log(`ttsAutoDownload OK (default on; explicit false off; malformed → fail-closed off; explicit true on)`);
+        }
+      }
+
+      // decideTtsDownloadAction — the pure session-start gate for the neural-voice model download.
+      {
+        const { decideTtsDownloadAction } = await import("../dist/cli-dispatch.js");
+        const base = { autoDownloadOn: true, modelPresent: false, addonPresent: true, setupInProgress: false };
+        const cases = [
+          [{ ...base }, "spawn-setup", "model missing + add-on + auto-download → spawn"],
+          [{ ...base, autoDownloadOn: false }, "none", "auto-download off → no spawn"],
+          [{ ...base, modelPresent: true }, "none", "model already present → nothing"],
+          [{ ...base, addonPresent: false }, "none", "no add-on → nothing"],
+          [{ ...base, setupInProgress: true }, "none", "download already running → no duplicate spawn"],
+          [{ ...base, modelPresent: true, autoDownloadOn: false, addonPresent: false }, "none", "model present wins → none"],
+        ];
+        let ok = true;
+        for (const [flags, want, why] of cases) {
+          const got = decideTtsDownloadAction(flags);
+          if (got !== want) { fail(`decideTtsDownloadAction (${why}) — expected ${want}, got ${got}`); ok = false; }
+        }
+        if (ok) log(`decideTtsDownloadAction OK (${cases.length} cases: spawn-setup gating / opt-out / model-present)`);
       }
 
       // resolveEnvironment — each signal kind + first-match + null.
@@ -3920,6 +3964,25 @@ async function verifyVortex(log, fail) {
         } else {
           log(`/vortex update honors statusLine opt-out OK (deleted entry stays deleted)`);
         }
+        // An existing OURS-but-outdated command MIGRATES in place on update —
+        // even though the one-shot offer already happened — so the cwd-safe
+        // upgrade reaches existing instances automatically. (Deleted-entry
+        // opt-out stays deleted, tested above; a PRESENT legacy form upgrades.)
+        const legacyBar =
+          'node "node_modules/@vortex-os/base/bin/vortex.mjs" statusline || npx --no-install vortex statusline || exit 0';
+        await writeFile(
+          join(upTmp, ".claude", "settings.json"),
+          JSON.stringify({ ...withoutBar, statusLine: { type: "command", command: legacyBar } }, null, 2) + "\n",
+          "utf8",
+        );
+        await runSlash("/vortex update", { registry: createRitualRegistry(), context: upCtx });
+        const afterMigrate = JSON.parse(await readFile(join(upTmp, ".claude", "settings.json"), "utf8"));
+        const migratedBar = afterMigrate.statusLine?.command;
+        if (migratedBar === legacyBar || !isOurStatuslineCommand(migratedBar)) {
+          fail(`/vortex update — outdated ours statusLine not migrated in place: ${JSON.stringify(afterMigrate.statusLine)}`);
+        } else {
+          log(`/vortex update migrates an outdated ours statusLine in place OK (existing users auto-upgrade)`);
+        }
       } finally {
         await rm(upTmp, { recursive: true, force: true });
       }
@@ -5673,13 +5736,24 @@ async function verifyStatusline(log, fail) {
     if (forced.settings.theme !== "dark") fail("ensureStatusline must preserve unrelated settings keys");
     const root = "C:\\inst\\my repo";
     const directCmd = statuslineCommand(false, root);
-    // Machine-neutral (0.14.2): the direct leg is cwd-relative — NO absolute
-    // path may appear, or a git-synced settings.json breaks every other machine.
-    if (!directCmd.startsWith('node "node_modules/@vortex-os/base/bin/vortex.mjs" statusline')) {
-      fail(`direct command shape wrong: ${directCmd}`);
+    // Cwd-safe bootstrap (current): a `node -e` script that reads the project
+    // root from the stdin JSON and resolves the bin under it at runtime — so it
+    // survives the shell `cd`ing away (cwd-independent) AND embeds no machine
+    // path (machine-neutral: a git-synced settings.json works on every machine).
+    if (!directCmd.startsWith("node -e '") || !directCmd.endsWith("|| exit 0")) {
+      fail(`bootstrap command shape wrong: ${directCmd}`);
     }
-    if (/node "(?:[A-Za-z]:|\/|\\\\)/.test(directCmd)) fail(`direct command must not embed a machine path: ${directCmd}`);
-    if (!directCmd.includes("|| npx --no-install vortex statusline || exit 0")) fail("direct command must chain the npx fallback");
+    if (!directCmd.includes("project_dir") || !directCmd.includes("@vortex-os/base/bin/vortex.mjs")) {
+      fail(`bootstrap must read project_dir and resolve the bin: ${directCmd}`);
+    }
+    // Machine-neutral: the directRoot VALUE must NEVER appear (the root is read
+    // at runtime, never embedded — the cross-machine disappearing-bar regression
+    // measured 2026-06-11); and no `node "<path>"` machine path either.
+    if (directCmd.includes(root)) fail(`bootstrap must not embed the machine path: ${directCmd}`);
+    if (/node "(?:[A-Za-z]:|\/|\\\\)/.test(directCmd)) fail(`bootstrap must not embed a machine path: ${directCmd}`);
+    if (!isOurStatuslineCommand(directCmd)) fail("bootstrap command must count as ours");
+    if (statuslineCommandIsLite(directCmd)) fail("full bootstrap must not read as lite");
+    if (!statuslineCommandIsLite(statuslineCommand(true, root))) fail("lite bootstrap must read as lite");
     const direct = ensureStatusline({}, false, false, root);
     if (direct.status !== "installed" || direct.settings.statusLine?.command !== directCmd) {
       fail(`ensureStatusline direct form: ${JSON.stringify(direct.settings.statusLine)}`);
@@ -5704,6 +5778,16 @@ async function verifyStatusline(log, fail) {
     const migrated = ensureStatusline({ statusLine: { type: "command", command: legacyAbs } }, false, false, root);
     if (migrated.status !== "installed" || migrated.settings.statusLine?.command !== directCmd) {
       fail(`legacy absolute form must migrate to the machine-neutral command, got ${JSON.stringify(migrated.settings.statusLine)}`);
+    }
+    // Legacy Windows BACKSLASH absolute form must ALSO count as ours and migrate
+    // (the recognizer accepts both separators) — else those instances, on a pull
+    // or update, never auto-upgrade off the cwd-unsafe machine-path command.
+    const legacyAbsBackslash =
+      'node "C:\\Users\\someone\\inst\\node_modules\\@vortex-os\\base\\bin\\vortex.mjs" statusline || npx --no-install vortex statusline || exit 0';
+    if (!isOurStatuslineCommand(legacyAbsBackslash)) fail("legacy Windows backslash absolute form must count as ours");
+    const migratedBs = ensureStatusline({ statusLine: { type: "command", command: legacyAbsBackslash } }, false, false, root);
+    if (migratedBs.status !== "installed" || migratedBs.settings.statusLine?.command !== directCmd) {
+      fail(`legacy backslash form must migrate to the cwd-safe command, got ${JSON.stringify(migratedBs.settings.statusLine)}`);
     }
     // Legacy lite with a SPACE in the path, and the current relative lite.
     const legacyLiteSpaces =
