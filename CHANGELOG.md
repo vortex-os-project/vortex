@@ -18,6 +18,45 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **`@vortex-os/base`: the pre-publish leak gate also refuses stray control bytes.** `scan-leaks.mjs`
+  (the irreversible `prepublishOnly` gate) now scans the whole public tree for literal C0 control bytes
+  (except tab/LF/CR, plus DEL) in addition to secrets / never-publish files / PII. The write-guard hook
+  already blocks these at write time, but only the per-package `core` verify scanned source for them —
+  so a byte that slipped past the hook (a script, a merge, a hand edit) into `plugins/` or `modules/`
+  source could reach the registry undetected. This is the whole-tree backstop; a mis-extensioned binary
+  fails closed (add its extension to `BINARY_EXT` if a legitimate one is ever shipped).
+
+- **`@vortex-os/base`: invisible sync — archive-only divergence reconciles silently at session start.**
+  When the start-of-session fast-forward pull fails because the branch truly diverged AND every diverged
+  commit on both sides is an archive-only commit (conversation-archive churn from another machine —
+  unique per-session filenames, so the two sides touch disjoint files), session start now replays the
+  local commits with a rebase instead of asking the user to reconcile churn they did not create.
+  Conservative by construction: it never touches a repo that is already mid-rebase/-merge, freezes the
+  exact upstream OID it validated (no `git pull` re-fetch — no TOCTOU), seals only a clean tracked tree
+  (no autostash; a dirty tree is left for the user), re-checks HEAD immediately before the one mutating
+  call, and rolls back only a rebase it started. Any other divergence (one human commit on a side, a
+  dirty tree) is reported as before, now as a calm offer to help reconcile.
+
+- **`@vortex-os/base`: `vortex update` now says what changed *for you*.** After a real update it leads
+  with a plain-language line — the version delta, how many framework files were refreshed, and how many
+  files you had edited were left untouched (the new version parked beside them as `.new`) — derived from
+  data the run already has (no changelog shipping needed). Answers the "I bumped the version but nothing
+  seems different" gap.
+
+- **`@vortex-os/base`: the session-start report separates automatic upkeep from decisions you must make.**
+  The relay header now tells the agent to present what ran automatically and safely (archiving, indexing,
+  committing, any auto-merge) as "taken care of — nothing needed from you", and what needs the user's
+  go-ahead (`📦`/`⬆️` updates, the `🌐` offer) distinctly as "this needs your OK". The diverged-pull
+  warning is reworded from "resolve manually" to a calm offer to show the difference and help reconcile.
+
+- **`@vortex-os/base`: new shared rule — don't assert an unverified mechanism, cause, or current state
+  as fact.** Before stating *how* something works, *why* it happens, or the *current state* of something
+  checkable, confirm it against the primary source (the code, the live state, authoritative docs) this
+  session — a handoff note / memory / indirect signal is a lead to verify, not evidence. Added to the
+  `AI-RULES` working-style section and the pre-send gate. Closes a thrice-recorded failure class.
+
+## [@vortex-os/base 0.18.1] — 2026-06-16
+
 - **`@vortex-os/base`: agents report what an install changed, and flag a stale add-on.** A shipped
   `AI-RULES` rule: when you run `npm i` / an update, report every package npm added / changed / removed
   (not just the one you named — a generic install resyncs the whole tree), and check each installed
@@ -26,29 +65,6 @@ Entries are in reverse-chronological order (newest first).
   (`docs/development.md`): compatible change → PATCH, breaking → MINOR — so a compatible add-on release
   is actually picked up by caret-pinned instances. Closes the silent-old-install + stale-pin gap observed
   2026-06-16.
-
-- **`@vortex-os/memory-extended`: the recall index now self-heals on edit and delete.** Two derived-index
-  fixes so the semantic/keyword index stays a faithful mirror of `data/_memory` without a manual full
-  rebuild:
-  - **Deleted/renamed memories no longer resurface.** `rebuildFromMemoryDir` now *mirrors* the directory —
-    in one transaction it upserts the live files and **prunes the orphan rows** a deleted (or renamed)
-    memory left behind, with the FTS and tag lanes pruned in lockstep. Previously the scan only upserted,
-    so an orphan row lingered in sqlite (and kept its vector alive, since vector pruning keys off the sqlite
-    row set) and could still be returned by `/recall` until the whole `memory.sqlite` was deleted and rebuilt.
-    The reconcile parses every file *before* writing (a read error aborts with no partial mirror), and a
-    wipe-out guard declines to prune when a scan finds zero files while the store is non-empty (a transient/
-    partial directory read must never empty the index). `RebuildResult` gains a `deleted` count.
-  - **Edited memories re-embed automatically.** The memory vector rebuild skip test is now **content-based**:
-    `memory_vectors` carries a `content_hash` of the embedded text, so a rebuild re-embeds only memories whose
-    text changed and reuses the rest — an edited memory refreshes on the very next pass (including the cheap
-    automatic session-start vectorize) instead of keeping a stale embedding until a manual full rebuild. The
-    column is an additive, nullable migration (null = legacy row, re-embedded once to stamp it), mirroring the
-    session-chunk `source_ingested_at` pattern. Session-start vectorize drops `onlyMissing` for the memory
-    corpus accordingly (sessions keep theirs), so it now picks up edits while still embedding nothing when the
-    corpus is unchanged. `MemoryVectorStore.rebuild` gains `{ force: true }` to re-embed everything regardless
-    of hash — the escape hatch for an embedder/model change (which content-hash can't detect); the full
-    `npx rebuild-memory-vector` uses it. `VectorBackend.listHashes` is optional — a backend without it falls
-    back to re-embedding all.
 
 - **Auto-wire add-on MCP servers for Cursor, Gemini, and Codex too (stage 2, multi-agent).** `vortex
   update` previously wired an add-on's declared `vortex.mcpServers` only into Claude Code's
@@ -78,6 +94,30 @@ Entries are in reverse-chronological order (newest first).
   The result is now cached per dir with a short TTL, and on a transient read failure the last-known list
   is served instead of blanking. A genuine result (including `[]` after a real uninstall) is
   authoritative and replaces the cache. (commit `d9ef631`)
+
+## [@vortex-os/memory-extended 0.7.1] — 2026-06-16
+
+- **The recall index now self-heals on edit and delete.** Two derived-index fixes so the
+  semantic/keyword index stays a faithful mirror of `data/_memory` without a manual full rebuild:
+  - **Deleted/renamed memories no longer resurface.** `rebuildFromMemoryDir` now *mirrors* the directory —
+    in one transaction it upserts the live files and **prunes the orphan rows** a deleted (or renamed)
+    memory left behind, with the FTS and tag lanes pruned in lockstep. Previously the scan only upserted,
+    so an orphan row lingered in sqlite (and kept its vector alive, since vector pruning keys off the sqlite
+    row set) and could still be returned by `/recall` until the whole `memory.sqlite` was deleted and rebuilt.
+    The reconcile parses every file *before* writing (a read error aborts with no partial mirror), and a
+    wipe-out guard declines to prune when a scan finds zero files while the store is non-empty (a transient/
+    partial directory read must never empty the index). `RebuildResult` gains a `deleted` count.
+  - **Edited memories re-embed automatically.** The memory vector rebuild skip test is now **content-based**:
+    `memory_vectors` carries a `content_hash` of the embedded text, so a rebuild re-embeds only memories whose
+    text changed and reuses the rest — an edited memory refreshes on the very next pass (including the cheap
+    automatic session-start vectorize) instead of keeping a stale embedding until a manual full rebuild. The
+    column is an additive, nullable migration (null = legacy row, re-embedded once to stamp it), mirroring the
+    session-chunk `source_ingested_at` pattern. Session-start vectorize drops `onlyMissing` for the memory
+    corpus accordingly (sessions keep theirs), so it now picks up edits while still embedding nothing when the
+    corpus is unchanged. `MemoryVectorStore.rebuild` gains `{ force: true }` to re-embed everything regardless
+    of hash — the escape hatch for an embedder/model change (which content-hash can't detect); the full
+    `npx rebuild-memory-vector` uses it. `VectorBackend.listHashes` is optional — a backend without it falls
+    back to re-embedding all.
 
 ## [@vortex-os/base 0.18.0] — 2026-06-14
 

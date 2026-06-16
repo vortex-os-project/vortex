@@ -976,6 +976,39 @@ async function runUpdate(
     adopt: adopt.size > 0 ? adopt : undefined,
   });
 
+  // "What changed for you" — a plain-language headline of what this REAL update
+  // did to the user's own files, so the value is visible instead of silent (the
+  // "I bumped the version but nothing seems different" complaint). Derived only
+  // from data this run already has (version delta + refresh/conflict counts) —
+  // no changelog shipping needed. Prepended so it leads the notes; skipped on a
+  // dry-run (nothing changed) and when no template actually moved.
+  if (!dryRun) {
+    const s = result.summary;
+    const refreshed = s.replaced + s.installed + s.restored + s.adopted;
+    if (refreshed > 0) {
+      const verNote =
+        result.toVersion && result.toVersion !== result.fromVersion
+          ? `updated to @vortex-os/base ${result.toVersion} (from ${result.fromVersion ?? "?"}); `
+          : "";
+      const parts = [
+        `${refreshed} framework file${refreshed === 1 ? "" : "s"} refreshed, so your slash-commands, rules, and config now match the installed version`,
+      ];
+      if (s.conflicts > 0) {
+        const one = s.conflicts === 1;
+        parts.push(
+          `${s.conflicts} file${one ? "" : "s"} you had edited ${one ? "was" : "were"} left untouched — the new version sits beside ${one ? "it" : "them"} as \`.new\` for you to compare`,
+        );
+      }
+      result = {
+        ...result,
+        nextActions: [
+          `What changed for you: ${verNote}${parts.join("; ")}. Nothing you wrote was overwritten.`,
+          ...result.nextActions,
+        ],
+      };
+    }
+  }
+
   // Stage 2 — wire installed add-ons' declared MCP servers into the instance `.mcp.json`
   // (one-shot, add-only, reserved-name-guarded). Distinct from the template/hook wiring below;
   // it NEVER auto-commits `.mcp.json` (that is the user's project config — reported, not committed).

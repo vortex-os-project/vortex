@@ -40,6 +40,7 @@ import {
   tickIsDue,
   humanCommitDates,
   isArchiveOnlyCommit,
+  attemptArchiveOnlyAutoseal,
   collectAgenda,
   renderAgenda,
   extractOpenTasks,
@@ -541,7 +542,7 @@ try {
       if (!md.includes("EX executes it")) fail(`session-start render — missing boot banner tagline`);
       else if (!md.includes("env: 🏠 home")) fail(`session-start render — missing env`);
       else if (!md.includes("⏭️ next:") || !md.includes("finish the report polish")) fail(`session-start render — missing ⏭️ next`);
-      else if (!md.includes("⚠") || !md.toLowerCase().includes("resolve manually")) fail(`session-start render — missing conflict marker`);
+      else if (!md.includes("⚠") || !md.toLowerCase().includes("reconcile")) fail(`session-start render — missing conflict marker`);
       else if (!md.includes("✅ recent:") || !md.includes("Today's worklog")) fail(`session-start render — missing ✅ recent worklog`);
       else log(`session-start report render OK (banner + env + ⏭️ next + conflict + ✅ recent)`);
 
@@ -701,6 +702,115 @@ try {
       }
     } finally {
       await rm(ssTmp, { recursive: true, force: true });
+    }
+  }
+
+  // Layer-1 invisible-sync auto-seal. POSITIVE: two machines diverge with ONLY
+  // archive-only commits on a CLEAN tree → seal rebases cleanly (linear history,
+  // both files kept). NEGATIVES (all must return null AND leave HEAD/tree
+  // untouched): a human commit on a side; a dirty tracked file (no autostash —
+  // defer to the user); a pre-existing interrupted git op (not ours to touch).
+  // These guards close the 2026-06-17 Codex review findings.
+  {
+    const arRel = "data/_session-archive";
+    const G = (cwd) => (args) =>
+      execFileSync(
+        "git",
+        ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args],
+        { cwd, stdio: "ignore" },
+      );
+    const gout = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const head = (cwd) => gout(cwd, ["rev-parse", "HEAD"]);
+    const writeArchive = async (repo, name, body) => {
+      await mkdir(join(repo, arRel, "normalized"), { recursive: true });
+      await writeFile(join(repo, arRel, "normalized", name), body);
+    };
+    const root = await mkdtemp(join(tmpdir(), "vortex-autoseal-"));
+    try {
+      const bare = join(root, "remote.git");
+      execFileSync("git", ["init", "-q", "--bare", bare], { stdio: "ignore" });
+      const A = join(root, "A");
+      execFileSync("git", ["clone", "-q", bare, A], { stdio: "ignore" });
+      const gA = G(A);
+      await writeFile(join(A, "README.md"), "x");
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "init"]);
+      gA(["push", "-q", "origin", "HEAD:refs/heads/main"]);
+      gA(["branch", "-q", "--set-upstream-to=origin/main"]);
+      const B = join(root, "B");
+      execFileSync("git", ["clone", "-q", "-b", "main", bare, B], { stdio: "ignore" });
+      const gB = G(B);
+      // Advance the remote by one archive-only commit (B stays in sync via pull).
+      const remoteArchive = async (name) => {
+        await writeArchive(B, name, name);
+        gB(["pull", "-q", "--rebase"]);
+        gB(["add", "-A"]);
+        gB(["commit", "-qm", `r ${name}`]);
+        gB(["push", "-q"]);
+      };
+      // Return A to a clean copy of the remote tip (drops local commits + dirt).
+      const resetA = () => {
+        gA(["fetch", "-q"]);
+        gA(["reset", "-q", "--hard", "@{upstream}"]);
+        gA(["clean", "-fdq"]);
+      };
+
+      // POSITIVE — archive-only divergence, clean tree.
+      await remoteArchive("sess-bbb.md");
+      await writeArchive(A, "sess-aaa.md", "A");
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "archive A"]);
+      const sealed = attemptArchiveOnlyAutoseal(A, arRel);
+      const parents = gout(A, ["log", "--pretty=%p", "-4"]).split(/\n/);
+      const hasMerge = parents.some((p) => p.trim().split(/\s+/).length > 1);
+      const tracked = gout(A, ["ls-files", arRel]);
+      if (!sealed) fail("auto-seal — archive-only divergence on a clean tree should seal (got null)");
+      else if (hasMerge) fail("auto-seal — expected linear rebase history, found a merge commit");
+      else if (!tracked.includes("sess-aaa.md") || !tracked.includes("sess-bbb.md"))
+        fail("auto-seal — both machines' archive files must survive the rebase");
+      else log("auto-seal OK (archive-only diverge, clean tree → linear rebase, both files kept)");
+
+      // NEGATIVE 1 — a HUMAN (non-archive) commit on a side must NOT seal.
+      gA(["push", "-q"]);
+      resetA();
+      await remoteArchive("sess-ccc.md");
+      await writeFile(join(A, "notes.md"), "human work"); // not under the archive subtree
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "human edit"]);
+      let h0 = head(A);
+      if (attemptArchiveOnlyAutoseal(A, arRel)) fail("auto-seal — a human commit on a side must NOT auto-seal");
+      else if (head(A) !== h0) fail("auto-seal — refused (human) case must leave HEAD untouched");
+      else log("auto-seal negative OK (human commit on a side → null, HEAD untouched)");
+
+      // NEGATIVE 2 — a DIRTY tracked file must defer to the user (no autostash).
+      resetA();
+      await remoteArchive("sess-ddd.md");
+      await writeArchive(A, "sess-eee.md", "E");
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "archive E"]);
+      await writeFile(join(A, "README.md"), "dirty-tracked"); // uncommitted tracked change
+      h0 = head(A);
+      if (attemptArchiveOnlyAutoseal(A, arRel)) fail("auto-seal — a dirty tracked tree must NOT auto-seal");
+      else if (head(A) !== h0) fail("auto-seal — refused (dirty) case must leave HEAD untouched");
+      else if ((await readFile(join(A, "README.md"), "utf8")) !== "dirty-tracked")
+        fail("auto-seal — refused (dirty) case must leave the working change untouched");
+      else log("auto-seal negative OK (dirty tracked tree → null, change untouched)");
+
+      // NEGATIVE 3 — a pre-existing interrupted git op must be left untouched.
+      resetA();
+      await remoteArchive("sess-fff.md");
+      await writeArchive(A, "sess-ggg.md", "G");
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "archive G"]);
+      const mergeHead = join(A, gout(A, ["rev-parse", "--git-path", "MERGE_HEAD"]));
+      await writeFile(mergeHead, `${head(A)}\n`); // simulate an in-progress merge
+      h0 = head(A);
+      if (attemptArchiveOnlyAutoseal(A, arRel)) fail("auto-seal — must refuse when a git op is already in progress");
+      else if (head(A) !== h0) fail("auto-seal — pre-existing-op case must leave HEAD untouched");
+      else log("auto-seal negative OK (pre-existing interrupted op → null, untouched)");
+      await rm(mergeHead, { force: true });
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   }
 

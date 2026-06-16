@@ -54,6 +54,7 @@ import {
   gitOut,
   gitNet,
   detectInterruptedGitOp,
+  isArchiveOnlyCommit,
   type ArchiveSyncResult,
 } from "./archive-sync.js";
 import { parseHookStdin, readHookStream, waitForTranscriptStability, liveSkipForFinalize } from "./finalize.js";
@@ -823,6 +824,113 @@ async function runVectorizeSetup(
  * detect days with commits but no worklog, fold transcripts into the archive
  * (catch-up, when the add-on is present), and render the report to stdout.
  */
+/**
+ * Layer-1 invisible-sync auto-seal. When the session-start ff-pull fails because
+ * the branch DIVERGED (both machines committed) AND every diverged commit on
+ * BOTH sides is an archive-only commit, the divergence is cosmetic: archive
+ * files carry a unique per-session UUID, so the two sides touch disjoint files
+ * and never conflict in content (verified by merge-tree, 2026-06-16). Replay the
+ * local commits onto the remote with a rebase so the user is never asked to
+ * reconcile churn they did not create. Returns the calm summary on a successful
+ * seal, or null when not applicable (the caller then reports a conflict).
+ *
+ * Conservative by construction — every concern from the 2026-06-17 Codex review
+ * is closed here:
+ *   - **Pre-existing interrupted op → never touch.** If the repo is already
+ *     mid-rebase/-merge/-cherry-pick, return null up front: that state is the
+ *     user's (or another tool's) to finish, and our cleanup below must only ever
+ *     undo state WE created.
+ *   - **Frozen target (no TOCTOU).** Fetch ONCE, resolve `@{upstream}` to a
+ *     concrete OID, classify against that OID, and rebase onto that SAME OID —
+ *     never `git pull` (which would re-fetch and could splice in newer,
+ *     unvalidated, possibly-human commits between the check and the rebase).
+ *   - **Clean tree only (no autostash).** Auto-seal only when there are no
+ *     uncommitted changes to tracked files (untracked files such as not-yet-
+ *     committed transcripts are fine — rebase tolerates them, and at session
+ *     start the tracked tree is normally clean). A dirty tree is handed to the
+ *     user instead of being autostashed across a rebase — which removes the
+ *     "stash fails to re-apply after history was already rewritten" failure mode
+ *     entirely.
+ *   - **State-aware rollback.** On rebase trouble, abort ONLY if a rebase is
+ *     actually in progress (one we just started); with a clean tree that fully
+ *     restores the pre-rebase HEAD.
+ * A process kill mid-rebase can still leave rebase state — the existing
+ * interrupted-op carryover signal surfaces that next session; the mutation
+ * window is minimized (clean tree + unique files = a fast, conflict-free rebase).
+ */
+export function attemptArchiveOnlyAutoseal(
+  repoRoot: string,
+  archiveRel: string,
+): { summary: string } | null {
+  try {
+    // A pre-existing interrupted op is not ours to clean up.
+    if (detectInterruptedGitOp(repoRoot)) return null;
+
+    // Freeze the target: fetch once, pin the exact upstream OID, and use it for
+    // BOTH the classification and the rebase — no `git pull` re-fetch in between.
+    gitNet(repoRoot, ["fetch"], 30_000);
+    const upstream = gitOut(repoRoot, ["rev-parse", "@{upstream}"]).trim();
+    if (!upstream) return null;
+    // Pin the local side too, so a concurrent op moving HEAD between this
+    // classification and the rebase below cannot make us replay unvalidated
+    // local commits (Codex round 2, 2026-06-17).
+    const headAtCheck = gitOut(repoRoot, ["rev-parse", "HEAD"]).trim();
+
+    const [a, b] = gitOut(repoRoot, ["rev-list", "--left-right", "--count", `HEAD...${upstream}`])
+      .trim()
+      .split(/\s+/);
+    const ahead = Number(a ?? 0) || 0;
+    const behind = Number(b ?? 0) || 0;
+    if (ahead === 0 || behind === 0) return null; // not a true divergence
+
+    const list = (range: string): string[] =>
+      gitOut(repoRoot, ["rev-list", range])
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const diverged = [...list(`${upstream}..HEAD`), ...list(`HEAD..${upstream}`)];
+    if (diverged.length === 0) return null;
+    if (!diverged.every((sha) => isArchiveOnlyCommit(repoRoot, sha, archiveRel))) {
+      return null; // human work on a side — the user decides how to reconcile
+    }
+
+    // Clean tree only: refuse if any TRACKED file has uncommitted changes
+    // (`--untracked-files=no` ignores pending transcripts, which rebase tolerates).
+    if (gitOut(repoRoot, ["status", "--porcelain", "--untracked-files=no"]).trim()) {
+      return null;
+    }
+
+    // Final pre-mutation re-check, immediately before the one mutating call: bail
+    // if HEAD moved or any git op appeared since we classified. This shrinks the
+    // concurrency window to near-zero; it does not erase the inherent TOCTOU (a
+    // git-level lock would), but the rest of the session-start git path accepts
+    // the same sub-second race. (Codex round 2, 2026-06-17.)
+    if (gitOut(repoRoot, ["rev-parse", "HEAD"]).trim() !== headAtCheck) return null;
+    if (detectInterruptedGitOp(repoRoot)) return null;
+
+    try {
+      gitNet(repoRoot, ["rebase", upstream], 30_000); // onto the exact validated OID
+      return {
+        summary: `archive history diverged across machines — auto-merged ${ahead} local + ${behind} remote (no conflict; unique files)`,
+      };
+    } catch {
+      // Roll back ONLY a rebase we actually started; with a clean tree this fully
+      // restores HEAD. If none is in progress (rebase refused to start), there is
+      // nothing to abort — fall through to the conflict report.
+      if (detectInterruptedGitOp(repoRoot)) {
+        try {
+          gitOut(repoRoot, ["rebase", "--abort"]);
+        } catch {
+          // best-effort
+        }
+      }
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
 async function runSessionStart(repoRoot: string, out: (s: string) => void): Promise<void> {
   const ctx = makeContext(repoRoot);
   const config = loadVortexConfig(ctx);
@@ -842,11 +950,18 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
         const lastLine = pulled.trim().split(/\r?\n/).pop() || "up to date";
         git = { ran: true, summary: lastLine, conflict: false };
       } catch {
-        git = {
-          ran: true,
-          summary: "fast-forward pull failed (diverged or dirty tree)",
-          conflict: true,
-        };
+        // ff-pull failed: the branch diverged or the tree is dirty. First try
+        // the Layer-1 archive-only auto-seal — silent reconcile when the only
+        // divergence is conversation-archive churn from another machine. Only
+        // when that doesn't apply do we surface a conflict for the user.
+        const sealed = attemptArchiveOnlyAutoseal(repoRoot, archiveRelPath(ctx));
+        git = sealed
+          ? { ran: true, summary: sealed.summary, conflict: false }
+          : {
+              ran: true,
+              summary: "fast-forward pull failed (diverged or dirty tree)",
+              conflict: true,
+            };
       }
     }
   } catch {

@@ -9,7 +9,7 @@
 // (which is a PUBLIC GitHub repo: README, CHANGELOG, data/ docs, templates,
 // source). So it covers exactly what reaches a public place on a release.
 //
-// THREE checks:
+// FOUR checks:
 //   1. never-publish FILENAMES (.release-verified, .env*, ssh keys, *.pem …);
 //   2. secret-shaped CONTENT — precise credential formats + explicit `secret=…`
 //      assignments, so the word "token" all over normal code never trips it;
@@ -17,6 +17,11 @@
 //      because it holds the very terms to guard) — literals + regex patterns
 //      (e.g. internal domains, private IPs, real name, company name). Absent
 //      file → checks 1-2 still run; only the personal markers are skipped.
+//   4. stray literal CONTROL BYTES (C0 except tab/LF/CR, plus DEL) anywhere in
+//      the public tree — they "binary"-ify a text file and recur silently;
+//      this is the whole-tree backstop for plugins/ and modules/ source that
+//      no per-package verify scans (the write-guard catches them at write time,
+//      this catches anything that slipped past before it reaches the registry).
 //
 // Known limit (fine for this gate): scanning is line-oriented, so a secret
 // split across lines or hidden in a base64 blob is not caught.
@@ -123,14 +128,33 @@ for (const abs of files) {
   }
   // Skip true binaries (by extension); scan everything else as text — so
   // extensionless public files (LICENSE / NOTICE / Dockerfile) are scanned,
-  // not silently passed. A binary read as utf8 just won't match the precise
-  // patterns, so it is harmless.
+  // not silently passed. A binary read as utf8 won't match the precise secret
+  // patterns, but it WILL trip the control-byte check below (NUL etc.) — so a
+  // binary asset whose extension is NOT in BINARY_EXT fails closed (refuses the
+  // publish) rather than slipping through. If a legitimate such asset is ever
+  // shipped, add its extension to BINARY_EXT.
   if (BINARY_EXT.test(name)) continue;
   let text;
   try {
     text = readFileSync(abs, "utf8");
   } catch {
     continue;
+  }
+  // stray control byte — a literal C0/DEL byte (NUL, BEL, US, …; tab/LF/CR
+  // excluded) makes a text/source file "binary" to git/grep/editors and recurs
+  // silently. The write-guard hook blocks these at write time, but a byte that
+  // slips past it (a script, a merge, a hand edit) would otherwise reach the
+  // registry. This whole-tree publish gate is the last backstop — it covers
+  // plugins/ and modules/ source that no per-package verify scans. Control
+  // bytes are all < 128, so they survive utf8 decoding 1:1; scanning `text` is
+  // exact. Mirrors guard.ts isForbidden (C0 except 9/10/13, plus 127 DEL).
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 127) {
+      const hex = c.toString(16).toUpperCase().padStart(4, "0");
+      findings.push(`stray control byte U+${hex} — ${rel} @ char ${i} (use \\uXXXX escapes, not literal control bytes)`);
+      break;
+    }
   }
   text.split(/\r?\n/).forEach((line, i) => {
     for (const { name: pname, re } of SECRET_PATTERNS) {

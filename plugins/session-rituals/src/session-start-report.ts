@@ -663,7 +663,7 @@ export function renderSessionStartReport(
   // not see it on their screen. Lead with an explicit relay directive so the
   // agent surfaces it in the first reply instead of assuming it was displayed.
   const lines: string[] = [
-    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time and framework version, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), any 🎯 first-steps/goals line (act on it, don't just mention it), and any ⚠️ warnings. Don't assume this was displayed.]",
+    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time and framework version, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), any 🎯 first-steps/goals line (act on it, don't just mention it), and any ⚠️ warnings. Separate the two kinds clearly when you relay: things that ran automatically and safely (archiving, indexing, committing, any auto-merge) are DONE — relay them as a calm one-line 'taken care of, nothing needed from you'; things that need the user's decision (📦/⬆️ updates, 🌐 offer) need their OK — relay them as 'this needs your go-ahead'. Don't assume this was displayed.]",
     "",
     BOOT_BANNER,
     "",
@@ -675,7 +675,7 @@ export function renderSessionStartReport(
   if (git?.ran) {
     lines.push(
       git.conflict
-        ? `- git: ⚠️ ${git.summary} — resolve manually (not auto-resolved)`
+        ? `- git: ⚠️ ${git.summary} — nothing was changed automatically; offer to show the user what differs and help reconcile.`
         : `- git: ${git.summary}`,
     );
   }
