@@ -18,6 +18,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [@vortex-os/base 0.18.2] — 2026-06-17
+
 - **`@vortex-os/base`: the pre-publish leak gate also refuses stray control bytes.** `scan-leaks.mjs`
   (the irreversible `prepublishOnly` gate) now scans the whole public tree for literal C0 control bytes
   (except tab/LF/CR, plus DEL) in addition to secrets / never-publish files / PII. The write-guard hook
