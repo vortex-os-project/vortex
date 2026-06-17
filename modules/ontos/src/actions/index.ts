@@ -35,6 +35,12 @@ export function recurringFailureGuard(
   failureId: string,
   threshold = 2,
 ): GuardHit | null {
-  const recurrence = store.recurrenceCount(failureId);
-  return recurrence >= threshold ? { failureId, recurrence } : null;
+  // Recurrence is counted on the canonical CLASS id. Resolve an occurrence to
+  // its class STRUCTURALLY — follow its recurs-as edge — rather than by string
+  // surgery on "@" (a recurrence_key could itself contain "@"). A class id has
+  // no outgoing recurs-as edge, so it resolves to itself.
+  const viaEdge = store.neighbors(failureId, ["recurs-as"]).find((r) => r.sourceId === failureId);
+  const classId = viaEdge ? viaEdge.targetId : failureId;
+  const recurrence = store.recurrenceCount(classId);
+  return recurrence >= threshold ? { failureId: classId, recurrence } : null;
 }

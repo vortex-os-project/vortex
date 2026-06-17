@@ -10,7 +10,10 @@ import type { OntObject, OntRelation, RelationType, WalkStep } from "../types.js
  * so re-accepting the same relation is idempotent (never duplicates).
  */
 export function makeRelId(sourceId: string, rel: RelationType, targetId: string): string {
-  return createHash("sha256").update(`${sourceId}|${rel}|${targetId}`).digest("hex").slice(0, 16);
+  // Newline separates the triple in the preimage: ids derive from filenames /
+  // frontmatter keys and never contain a newline, so distinct triples cannot
+  // collide on the preimage (a "|"-separated preimage could, since ids may hold "|").
+  return createHash("sha256").update(`${sourceId}\n${rel}\n${targetId}`).digest("hex").slice(0, 16);
 }
 
 export interface TraverseOptions {
@@ -64,6 +67,21 @@ export class OntosStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /** Run a function inside one transaction (bulk upserts during a rebuild). */
+  transaction(fn: () => void): void {
+    this.db.transaction(fn)();
+  }
+
+  /**
+   * Empty all tables so a walk-and-upsert becomes a TRUE rebuild: stale objects
+   * and relations from deleted/renamed records, or from a changed recurrence_key
+   * / removed rule, do not linger (which would skew recurrenceCount). Call before
+   * re-populating from a full record walk.
+   */
+  clear(): void {
+    this.db.exec("DELETE FROM relations; DELETE FROM aliases; DELETE FROM objects;");
   }
 
   upsertObject(obj: OntObject): void {
@@ -167,13 +185,16 @@ export class OntosStore {
     const maxHops = Math.min(opts.maxHops ?? 3, 3);
     const rels = opts.rels ?? [];
     const relFilter = rels.length ? `AND r.rel IN (${rels.map(() => "?").join(",")})` : "";
+    // Path tokens are newline-delimited: ids never contain a newline, so the
+    // membership check is exact (a ">"-delimiter could false-match an id that
+    // legitimately contains ">").
     const sql = `
       WITH RECURSIVE walk(node, depth, path) AS (
-        SELECT ?, 0, '>' || ? || '>'
+        SELECT ?, 0, char(10) || ? || char(10)
         UNION ALL
-        SELECT r.target_id, w.depth + 1, w.path || r.target_id || '>'
+        SELECT r.target_id, w.depth + 1, w.path || r.target_id || char(10)
         FROM relations r JOIN walk w ON r.source_id = w.node
-        WHERE w.depth < ? AND instr(w.path, '>' || r.target_id || '>') = 0 ${relFilter}
+        WHERE w.depth < ? AND instr(w.path, char(10) || r.target_id || char(10)) = 0 ${relFilter}
       )
       SELECT node, depth, path FROM walk WHERE depth > 0 ORDER BY depth`;
     const params = [startId, startId, maxHops, ...rels];
@@ -181,7 +202,7 @@ export class OntosStore {
     return rows.map((r) => ({
       nodeId: r.node,
       depth: r.depth,
-      path: r.path.split(">").filter(Boolean),
+      path: r.path.split("\n").filter(Boolean),
     }));
   }
 

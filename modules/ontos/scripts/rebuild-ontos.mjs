@@ -1,17 +1,82 @@
 #!/usr/bin/env node
-// Rebuild the ontos sqlite index from VortEX records (Phase 1, deterministic-first).
+// Rebuild the ontos sqlite index from a VortEX instance's records (Phase 1,
+// deterministic — no LLM, read-only on your files). Walks the record dirs,
+// parses frontmatter, runs deterministic extraction, and upserts objects +
+// typed relations. Untyped wikilink candidates are counted but not stored
+// (they need human typing/confirmation — that lands with the confirm UX).
 //
-// TODO(phase1): walk data/ records -> extractDeterministic -> upsert into the
-// OntosStore; then offer the unconfirmed candidates for human confirmation and
-// write the confirmed ones back to each record's frontmatter `ontos:` block
-// (§5-bis). The exact pipeline is in the instance build spec (§4).
-import { resolve } from "node:path";
+// Usage:  rebuild-ontos [--data-dir <dir>] [--db <path>]
+import { readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
+import { extractDeterministic } from "../dist/extract/index.js";
+import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 
-const dbPath = resolve(process.cwd(), "data/_indexes/ontos.sqlite");
+const args = process.argv.slice(2);
+let dataDir = resolve(process.cwd(), "data");
+let dbPath = null;
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);
+  else if (args[i] === "--db" && args[i + 1]) dbPath = resolve(args[++i]);
+}
+if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
+
+const SOURCES = [
+  { dir: join(dataDir, "_failures"), category: "failure" },
+  { dir: join(dataDir, "decision-log"), category: "decision" },
+  { dir: join(dataDir, "_memory"), category: "memory" },
+];
+
+// FLAT listing (non-recursive): the extracted categories (_failures, decision-log,
+// _memory) are flat dirs, so file basenames are unique within each — which keeps
+// occurrence ids unique AND portable across machines (a full-path id would differ
+// by OS path separator). Subdirectories are intentionally not descended.
+function listMd(dir) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return []; // dir absent — skip
+  }
+  // isFile() is false for symlinks, so a symlinked *.md is not followed out of data/.
+  return entries
+    .filter((e) => e.isFile() && e.name.endsWith(".md") && e.name !== "_INDEX.md")
+    .map((e) => join(dir, e.name));
+}
+
 const store = new OntosStore(dbPath);
+let files = 0;
+let skipped = 0;
+let objects = 0;
+let relations = 0;
+let links = 0;
 try {
-  console.log(`[rebuild-ontos] store ready at ${store.dbPath} — extraction is TODO(phase1).`);
+  // One transaction = a TRUE rebuild: clear first (drop stale rows from deleted/
+  // renamed records), then repopulate from the full walk. Atomic + fast.
+  store.transaction(() => {
+    store.clear();
+    for (const { dir, category } of SOURCES) {
+      for (const path of listMd(dir)) {
+        files++;
+        const { frontmatter, body } = parseFrontmatter(readFileSync(path, "utf8"));
+        const res = extractDeterministic({ path, category, frontmatter, body });
+        if (res.objects.length === 0) skipped++; // no recognizable fields (e.g. malformed/empty frontmatter)
+        for (const o of res.objects) {
+          store.upsertObject(o);
+          objects++;
+        }
+        for (const r of res.relations) {
+          store.upsertRelation(r);
+          relations++;
+        }
+        links += res.links.length;
+      }
+    }
+  });
+  console.log(
+    `[rebuild-ontos] files=${files} skipped=${skipped} objects=${objects} relations=${relations} link-candidates=${links}`,
+  );
+  console.log(`[rebuild-ontos] db: ${store.dbPath}`);
 } finally {
   store.close();
 }

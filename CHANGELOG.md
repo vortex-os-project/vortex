@@ -20,6 +20,23 @@ Entries are in reverse-chronological order (newest first).
 
 _Nothing yet._
 
+## [@vortex-os/ontos 0.1.0] — 2026-06-18
+
+- **New add-on `@vortex-os/ontos`** — a lightweight, text-first ontology of your operational world
+  (objects + typed relations + multi-hop), distinct from `@vortex-os/memory-extended` (which recalls;
+  ontos *models* and acts). Independent package (not bundled into base). Initial release:
+  - **Deterministic extractor** from existing records: the failure ledger → a recurring-failure subgraph
+    (`recurs-as` occurrence→class, `covered-by` →rule), decision-log → `decision:` objects, memory →
+    `rule:` objects, `[[wikilinks]]` → untyped candidates (for later human typing). No LLM.
+  - **sqlite store** (no graph DB at this scale): idempotent relation upsert (`relId = sha256(triple)`),
+    alias-based identity (replaces a `same-as` relation), hop-capped (≤ 3) cycle-guarded recursive-CTE
+    traversal, and a `clear()`/transaction true-rebuild.
+  - **Two actions**: `recurringFailureGuard` (recognise a recurring failure + its covering rule) and
+    `why` (decision archaeology). `rebuild-ontos` walks records read-only and rebuilds the index.
+  - Codex-reviewed (2 rounds) and verified on a real instance (e.g. `literal-control-bytes` → 6
+    occurrences, guard fires). Deferred to later: `ontos:` frontmatter writeback, LLM enrichment,
+    confirmation UX, the `vortex ontos` CLI / session-start wiring, and Phase 2 (vision/daemon).
+
 ## [@vortex-os/base 0.18.3] — 2026-06-17
 
 - **`@vortex-os/base`: "it says diverged every session" is now diagnosable — and the agent is told the durable fix.**

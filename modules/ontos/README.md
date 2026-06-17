@@ -9,25 +9,34 @@ connects, and acts on recurring situations.
 > Sibling add-ons, one line: **remember** (`memory-extended`) · **perceive**
 > (`computer-use`) · **model** (`ontos`).
 
-## Status — Phase 1 skeleton
+## Status — Phase 1 (0.1.0)
 
 Phase 1 is **text-first**: the ontology is built only from existing markdown
-records (decision-log, the failure ledger, memories, worklogs, `[[wikilinks]]`),
-with **no screen perception and no background daemon** (those are Phase 2, only
-if Phase 1 proves its value). Storage is **sqlite** (reusing better-sqlite3) with
-recursive-CTE traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF
-reasoner at this scale.
+records (the failure ledger, decision-log, memories, `[[wikilinks]]`), with **no
+screen perception and no background daemon** (those are Phase 2, only if Phase 1
+proves its value). Storage is **sqlite** (better-sqlite3) with recursive-CTE
+traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
 
-What is implemented in the skeleton:
+Implemented and verified (typecheck/build/verify 15/15; confirmed on a real
+instance — e.g. `literal-control-bytes` → 6 occurrences, guard fires):
 
-- `sqlite/` — `OntosStore`: schema, idempotent object/relation upsert
-  (relId = `hash(source|relation|target)`), alias-based identity resolution,
-  hop-capped (≤ 3) cycle-guarded multi-hop traversal, recurrence count.
-- `types.ts` — the 6 object types and 8 relation types.
-- `extract/`, `actions/` — interfaces + entry points (`why` decision archaeology,
-  `recurringFailureGuard`); the deterministic/LLM extraction bodies are
-  `TODO(phase1)`.
-- `scripts/verify.mjs` — proves the store end-to-end.
+- **`sqlite/OntosStore`** — schema; idempotent object/relation upsert
+  (relId = `sha256(source⏎relation⏎target)`); alias-based identity resolution;
+  hop-capped (≤ 3) cycle-guarded recursive-CTE traversal; recurrence count;
+  `clear()` + a transaction wrapper for a true rebuild.
+- **`extract/`** — the deterministic extractor (Phase 1 §4): failure ledger →
+  recurring-failure subgraph (`recurs-as` occurrence→class, `covered-by` →rule);
+  decision-log → `decision:` objects (+ wikilink candidates); memory → `rule:`
+  objects. LLM enrichment is a documented `TODO`.
+- **`actions/`** — `recurringFailureGuard` (the §5A fast-proof) and `why`
+  (§5B decision archaeology, evidence-first ≤ 3 hops).
+- **`scripts/rebuild-ontos.mjs`** — read-only walk of `data/_failures`,
+  `data/decision-log`, `data/_memory` → extract → true-rebuild the index.
+
+**Deferred** (Phase 1 follow-ups): frontmatter `ontos:` writeback, LLM
+enrichment, confirmation UX, identity embedding-candidates (optional reuse of
+`@vortex-os/memory-extended`'s embedder when present), and the `vortex ontos`
+CLI / session-start trigger wiring.
 
 Design: see the instance docs
 `온톨로지-동반자-애드온-컨셉설계` and `…-Phase1-빌드설계` (Codex-reviewed, 2 rounds).
