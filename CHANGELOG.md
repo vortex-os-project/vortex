@@ -20,6 +20,21 @@ Entries are in reverse-chronological order (newest first).
 
 _Nothing yet._
 
+## [@vortex-os/base 0.18.3] — 2026-06-17
+
+- **`@vortex-os/base`: "it says diverged every session" is now diagnosable — and the agent is told the durable fix.**
+  Two paired changes for the most common chronic-divergence cause. (1) When the start-of-session
+  fast-forward pull fails and the archive-only auto-seal does not apply, the report no longer says only
+  the opaque "diverged or dirty tree". `describePullFailure` (read-only — `git status` + `git rev-list`,
+  no mutation) distinguishes a true divergence (`N local / M remote`) from a behind/dirty tree and, when
+  the tree is dirty, **names the blocking tracked file(s)** (non-ASCII paths kept readable). (2) The
+  shared router rule (`AI-RULES.md`) now tells the agent that a tracked file an external tool perpetually
+  rewrites — editor/IDE view-state such as Obsidian's `.obsidian/graph.json` or `workspace.json` — blocks
+  both the ff-pull and the silent archive auto-seal *every session*, and to propose the durable fix
+  (`git rm --cached <file>` + a `.gitignore` line) rather than reconciling the same churn forever. The
+  auto-seal's deliberate clean-tree-only behavior is unchanged; this only makes its "dirty tree is left
+  for the user" path actionable instead of opaque.
+
 ## [@vortex-os/base 0.18.2] — 2026-06-17
 
 - **`@vortex-os/base`: the pre-publish leak gate also refuses stray control bytes.** `scan-leaks.mjs`

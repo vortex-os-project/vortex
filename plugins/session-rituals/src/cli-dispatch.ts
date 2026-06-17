@@ -931,6 +931,61 @@ export function attemptArchiveOnlyAutoseal(
   }
 }
 
+/**
+ * Diagnose WHY a fast-forward pull failed, for the start report. Read-only — it
+ * never mutates anything; it only turns the opaque "diverged or dirty tree" into
+ * an actionable line. The distinction matters because the two causes need
+ * opposite remedies: a true divergence is reconciled (merge/rebase), while a
+ * dirty tree is usually a perpetually-rewritten machine-local file (e.g. an
+ * editor's view-state) that should be untracked + gitignored — and which silently
+ * blocks BOTH the ff-pull and the archive-only auto-seal every session until it
+ * is. Naming the blocking tracked file(s) is what lets the agent apply the
+ * durable fix instead of re-reconciling the same churn forever.
+ */
+export function describePullFailure(repoRoot: string): string {
+  const fallback = "fast-forward pull failed (diverged or dirty tree)";
+  try {
+    // Tracked files with uncommitted changes — untracked files (pending
+    // transcripts) are excluded, matching the auto-seal's own clean-tree gate.
+    // `core.quotepath=false` keeps non-ASCII paths (e.g. Korean filenames)
+    // readable in the report instead of octal-escaped.
+    const dirty = gitOut(repoRoot, [
+      "-c",
+      "core.quotepath=false",
+      "status",
+      "--porcelain",
+      "--untracked-files=no",
+    ])
+      .split(/\r?\n/)
+      .map((l) => l.slice(3).replace(/\r$/, "")) // strip the 2-char XY status + space
+      .filter(Boolean);
+
+    let ahead = 0;
+    let behind = 0;
+    try {
+      const [a, b] = gitOut(repoRoot, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])
+        .trim()
+        .split(/\s+/);
+      ahead = Number(a) || 0;
+      behind = Number(b) || 0;
+    } catch {
+      // no upstream resolvable — leave counts at 0
+    }
+
+    const parts: string[] = [];
+    if (ahead > 0 && behind > 0) parts.push(`branch diverged (${ahead} local / ${behind} remote)`);
+    else if (behind > 0) parts.push(`behind upstream by ${behind}`);
+    if (dirty.length) {
+      const shown = dirty.slice(0, 3).join(", ");
+      const more = dirty.length > 3 ? ` (+${dirty.length - 3} more)` : "";
+      parts.push(`uncommitted changes to tracked file(s): ${shown}${more}`);
+    }
+    return parts.length ? `fast-forward pull failed — ${parts.join("; ")}` : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 async function runSessionStart(repoRoot: string, out: (s: string) => void): Promise<void> {
   const ctx = makeContext(repoRoot);
   const config = loadVortexConfig(ctx);
@@ -959,7 +1014,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
           ? { ran: true, summary: sealed.summary, conflict: false }
           : {
               ran: true,
-              summary: "fast-forward pull failed (diverged or dirty tree)",
+              summary: describePullFailure(repoRoot),
               conflict: true,
             };
       }
