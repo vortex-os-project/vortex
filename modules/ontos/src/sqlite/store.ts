@@ -440,6 +440,47 @@ export class OntosStore {
     this.db.prepare(`UPDATE relation_proposals SET asked_at = ? WHERE rel_id = ?`).run(date, relId);
   }
 
+  // ---- GC / reconcile (the documented orphan cleanup) ----
+  // The store can't read the filesystem (it's pure sqlite); the caller (the
+  // `enrich-ontos --gc` walk) decides which record paths are dead (no longer on
+  // disk) and passes them here. We only ever drop UNCONFIRMED, UN-rejected
+  // proposals: a confirmed proposal was promoted into the trusted graph and a
+  // rejected one is a human decision — both are kept.
+
+  /** All record paths that have an enrichment_state row (for the GC liveness check). */
+  allEnrichmentPaths(): string[] {
+    return (
+      this.db.prepare(`SELECT record_path FROM enrichment_state`).all() as { record_path: string }[]
+    ).map((r) => r.record_path);
+  }
+
+  /** Drop the enrichment_state row for a vanished record (so it re-enriches if it returns). */
+  deleteEnrichmentState(recordPath: string): boolean {
+    return this.db.prepare(`DELETE FROM enrichment_state WHERE record_path = ?`).run(recordPath).changes > 0;
+  }
+
+  /** Distinct evidence_path values across UNCONFIRMED, UN-rejected proposals (GC candidates). */
+  pendingProposalEvidencePaths(): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT DISTINCT evidence_path FROM relation_proposals
+           WHERE confirmed IS NULL AND rejected_at IS NULL AND evidence_path IS NOT NULL`,
+        )
+        .all() as { evidence_path: string }[]
+    ).map((r) => r.evidence_path);
+  }
+
+  /** Drop UNCONFIRMED, UN-rejected proposals whose evidence record vanished. Returns count dropped. */
+  dropPendingProposalsByEvidence(evidencePath: string): number {
+    return this.db
+      .prepare(
+        `DELETE FROM relation_proposals
+         WHERE evidence_path = ? AND confirmed IS NULL AND rejected_at IS NULL`,
+      )
+      .run(evidencePath).changes;
+  }
+
   /** Change detection: the extraction hash last enriched for a record, or null. */
   getExtractionHash(recordPath: string): string | null {
     const row = this.db

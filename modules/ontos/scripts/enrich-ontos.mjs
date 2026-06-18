@@ -12,7 +12,7 @@
 //
 // Read-only on your markdown in BOTH steps; writes only the sqlite index (ingest).
 // Usage: enrich-ontos [--data-dir <dir>] [--db <path>] (--emit [file] | --ingest <file>)
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
@@ -39,11 +39,13 @@ for (let i = 0; i < args.length; i++) {
   } else if (a === "--ingest" && args[i + 1]) {
     mode = "ingest";
     ioFile = resolve(args[++i]);
+  } else if (a === "--gc") {
+    mode = "gc";
   }
 }
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
 if (!mode) {
-  console.error("usage: enrich-ontos [--data-dir <dir>] [--db <path>] (--emit [file] | --ingest <file>)");
+  console.error("usage: enrich-ontos [--data-dir <dir>] [--db <path>] (--emit [file] | --ingest <file> | --gc)");
   process.exit(2);
 }
 
@@ -100,6 +102,20 @@ try {
     console.error(
       `[enrich-ontos] emit: ${requests.length} record(s) need enrichment (of ${scanned} scanned)${ioFile ? ` -> ${ioFile}` : ""}`,
     );
+  } else if (mode === "gc") {
+    // Reconcile: drop enrichment_state + UNCONFIRMED proposals whose source record
+    // vanished (rename/delete). Liveness is an fs check here (the store is pure
+    // sqlite); confirmed/rejected proposals are human decisions and are kept.
+    const dead = (p) => !existsSync(resolve(p));
+    let states = 0;
+    for (const rp of store.allEnrichmentPaths()) {
+      if (dead(rp) && store.deleteEnrichmentState(rp)) states++;
+    }
+    let props = 0;
+    for (const ev of store.pendingProposalEvidencePaths()) {
+      if (dead(ev)) props += store.dropPendingProposalsByEvidence(ev);
+    }
+    console.error(`[enrich-ontos] gc: dropped ${states} stale enrichment_state, ${props} orphaned proposal(s)`);
   } else {
     // ingest: [{ recordPath, proposals: [RawProposal...] }]
     const parsed = JSON.parse(readFileSync(ioFile, "utf8"));
@@ -141,7 +157,12 @@ try {
         continue;
       }
       records_++;
-      const report = ingestProposals(store, item.proposals, { sourceRecordHash: hash, proposedAt: at });
+      // Anchor each proposal's evidence to the record's ABSOLUTE path (all proposals
+      // in this item come from this record). A raw/relative evidencePath would make
+      // GC's existsSync(resolve(...)) cwd-dependent and mis-classify orphans; the
+      // specific quote is preserved in evidenceSpan (Codex review).
+      const proposals = item.proposals.map((p) => ({ ...p, evidencePath: abs }));
+      const report = ingestProposals(store, proposals, { sourceRecordHash: hash, proposedAt: at });
       accepted += report.accepted;
       rejected += report.rejected.length;
       // Stamp the change-detection state ONLY when something was actually captured.

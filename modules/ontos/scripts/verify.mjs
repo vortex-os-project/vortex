@@ -417,6 +417,74 @@ try {
       }
     });
 
+    check("GC store ops: drop pending orphans, KEEP confirmed/rejected; enrichment_state cleanup", () => {
+      const cs = new OntosStore(join(tmp, "gc.sqlite"));
+      try {
+        for (const id of ["decision:a", "decision:b", "decision:c", "decision:d", "decision:e", "decision:f"]) {
+          cs.upsertObject({ id, type: "decision", label: id });
+        }
+        const mk = (s, t, ev) => ({ sourceRef: s, rel: "supersedes", targetRef: t, evidencePath: ev, confidence: 0.6, verifier: "self", agreed: true });
+        cs.upsertObject({ id: "rule:r", type: "rule", label: "r" });
+        cs.upsertObject({ id: "problem:failure:k", type: "problem", subtype: "failure", label: "k" });
+        ingestProposals(cs, [
+          mk("decision:a", "decision:b", "/gone/pending.md"),                                   // pending, orphan
+          mk("decision:c", "decision:d", "/gone/confirmed.md"),                                  // will confirm
+          { sourceRef: "problem:failure:k", rel: "covered-by", targetRef: "rule:r", evidencePath: "/gone/rejected.md", confidence: 0.6, verifier: "self", agreed: true }, // will reject
+        ], { resolve: (x) => (cs.resolveAlias(x) ?? x) });
+        cs.confirmProposal(makeRelId("decision:c", "supersedes", "decision:d"), "2026-06-19");
+        cs.rejectProposal(makeRelId("problem:failure:k", "covered-by", "rule:r"), "2026-06-19");
+
+        // pending evidence list excludes confirmed + rejected
+        const pend = cs.pendingProposalEvidencePaths();
+        assert.equal(pend.length, 1);
+        assert.equal(pend[0], "/gone/pending.md");
+        // dropping confirmed/rejected evidence is a no-op (kept); pending drops
+        assert.equal(cs.dropPendingProposalsByEvidence("/gone/confirmed.md"), 0);
+        assert.equal(cs.dropPendingProposalsByEvidence("/gone/rejected.md"), 0);
+        assert.equal(cs.dropPendingProposalsByEvidence("/gone/pending.md"), 1);
+        assert.equal(cs.getProposal(makeRelId("decision:a", "supersedes", "decision:b")), null); // gone
+        assert.equal(cs.getProposal(makeRelId("decision:c", "supersedes", "decision:d")).confirmed, "2026-06-19"); // kept
+
+        // enrichment_state cleanup
+        cs.setExtractionState("/live/x.md", "h1", "d");
+        cs.setExtractionState("/gone/y.md", "h2", "d");
+        assert.equal(cs.allEnrichmentPaths().length, 2);
+        assert.equal(cs.deleteEnrichmentState("/gone/y.md"), true);
+        assert.deepEqual(cs.allEnrichmentPaths(), ["/live/x.md"]);
+      } finally {
+        cs.close();
+      }
+    });
+    check("enrich-ontos --gc: a deleted record's state + pending proposal are reconciled away", () => {
+      const enrichScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-ontos.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-gc-cli-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        mkdirSync(join(ddir, "data", "decision-log"), { recursive: true });
+        const rec = join(ddir, "data", "decision-log", "d1.md");
+        writeFileSync(rec, "# d1\nx\n");
+        // seed a pending proposal whose evidence is this record + its enrichment_state
+        const seed = new OntosStore(ddb);
+        try {
+          seed.upsertObject({ id: "decision:a", type: "decision", label: "a" });
+          seed.upsertObject({ id: "decision:b", type: "decision", label: "b" });
+          ingestProposals(seed, [{ sourceRef: "decision:a", rel: "supersedes", targetRef: "decision:b", evidencePath: rec, confidence: 0.6, verifier: "self", agreed: true }], { resolve: (x) => seed.resolveAlias(x) ?? x });
+          seed.setExtractionState(rec, "h", "d");
+        } finally { seed.close(); }
+        // delete the record, then GC
+        rmSync(rec, { force: true });
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--gc"], { stdio: "ignore" });
+        const s = new OntosStore(ddb);
+        try {
+          assert.equal(s.listProposals().length, 0);       // orphan proposal reconciled away
+          assert.equal(s.allEnrichmentPaths().length, 0);   // stale state removed
+        } finally { s.close(); }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
     // Integration: the enrich-ontos.mjs script (the thin agent I/O wrapper), spawned
     // for real — emit (ontos -> agent) then ingest (agent -> ontos) round-trip.
     check("enrich-ontos script: emit walks records, ingest stores proposals + stamps state", () => {
@@ -456,6 +524,8 @@ try {
           assert.equal(stored[0].rel, "supersedes");
           assert.equal(stored[0].trust, "low"); // self-verified
           assert.equal(stored[0].sourceRecordHash !== null, true);
+          // evidence normalized to the record's ABSOLUTE path (was relative in the input)
+          assert.equal(stored[0].evidencePath, join(ddir, "data", "decision-log", "d1.md"));
           // change detection now reports the record as enriched (state stamped)
           const rec = { path: join(ddir, "data", "decision-log", "d1.md"), category: "decision", frontmatter: {}, body: "# Chose X\nX supersedes the old plan.\n" };
           assert.equal(needsEnrichment(check_, rec), false);
