@@ -480,7 +480,7 @@ function newestWorklogName(repoRoot: string): string | null {
 }
 
 /** Canonical short nicknames for known add-ons; unknown ones fall back to the initials of their hyphen parts. */
-const ADDON_ALIASES: Readonly<Record<string, string>> = { "memory-extended": "mx", "computer-use": "cu" };
+const ADDON_ALIASES: Readonly<Record<string, string>> = { "memory-extended": "mx", "computer-use": "cu", ontos: "on" };
 function addonLabel(name: string): string {
   if (ADDON_ALIASES[name]) return ADDON_ALIASES[name]!;
   const initials = name.split("-").map((p) => p[0] ?? "").join("");
