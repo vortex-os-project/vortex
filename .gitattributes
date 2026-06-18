@@ -1,2 +1,8 @@
+# Normalize ALL text files to LF in the repo AND on checkout (overrides a local
+# core.autocrlf=true), so Windows checkouts stop showing phantom CRLF "changes"
+# and the published source has consistent line endings. Binary files are
+# auto-detected (text=auto) and left untouched.
+* text=auto eol=lf
+
 # Shell scripts must use LF — CRLF breaks the shebang and bash parsing.
 *.sh text eol=lf
