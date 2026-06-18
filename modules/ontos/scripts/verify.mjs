@@ -22,6 +22,7 @@ import {
   needsEnrichment,
   typeFromId,
 } from "../dist/enrich/index.js";
+import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 
 let passed = 0;
 let failed = 0;
@@ -482,6 +483,119 @@ try {
         } finally { s.close(); }
       } finally {
         rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    // §5-bis writeback — persist a confirmed relation to the `ontos:` block,
+    // preserving every other frontmatter key BYTE-FOR-BYTE.
+    check("writebackRelation: adds an ontos block, preserves user keys + body, idempotent", () => {
+      const e = { rel: "supersedes", target: "decision:b", relId: "rid1", source: "llm", confidence: 0.7, confirmed: "2026-06-19" };
+      const src = "---\ntitle: My Doc\ntags:\n  - alpha\n  - beta\n---\n# Heading\n\nbody line\n";
+      const r1 = writebackRelation(src, e);
+      assert.equal(r1.status, "added");
+      assert.ok(r1.text.includes("title: My Doc"));         // user key preserved
+      assert.ok(r1.text.includes("  - alpha"));              // user list item preserved
+      assert.ok(r1.text.includes("# Heading\n\nbody line"));  // body preserved
+      assert.ok(/ontos:\s*\n\s*-\s*rel: supersedes/.test(r1.text)); // our block present
+      assert.ok(r1.text.includes("relId: rid1"));
+      // idempotent — same relId again is a no-op
+      const r2 = writebackRelation(r1.text, e);
+      assert.equal(r2.status, "present");
+      assert.equal(r2.text, r1.text);
+      // a different relId appends, keeping the first
+      const r3 = writebackRelation(r1.text, { ...e, relId: "rid2", target: "decision:c" });
+      assert.equal(r3.status, "added");
+      assert.ok(r3.text.includes("relId: rid1") && r3.text.includes("relId: rid2"));
+    });
+    check("writebackRelation: no frontmatter → creates a fence; body kept", () => {
+      const r = writebackRelation("# just a body\ntext\n", { rel: "causes", target: "x", relId: "r", source: "llm", confidence: 1, confirmed: "2026-06-19" });
+      assert.equal(r.status, "created-frontmatter");
+      assert.ok(r.text.startsWith("---\nontos:\n"));
+      assert.ok(r.text.includes("# just a body\ntext"));
+    });
+    check("confirmAndWriteback: confirms in the index AND persists to the source record", () => {
+      const cs = new OntosStore(join(tmp, "wb.sqlite"));
+      const recPath = join(tmp, "wb-record.md");
+      try {
+        writeFileSync(recPath, "---\ntitle: Decision P\n---\n# P\nwe chose p over q\n");
+        cs.upsertObject({ id: "decision:p", type: "decision", label: "P" });
+        cs.upsertObject({ id: "decision:q", type: "decision", label: "Q" });
+        ingestProposals(cs, [{ sourceRef: "decision:p", rel: "supersedes", targetRef: "decision:q", evidencePath: recPath, confidence: 0.7, verifier: "self", agreed: true }], { resolve: (x) => cs.resolveAlias(x) ?? x });
+        const relId = makeRelId("decision:p", "supersedes", "decision:q");
+        const res = confirmAndWriteback(cs, relId, "2026-06-19");
+        assert.equal(res.confirmed, true);
+        assert.equal(res.writeback, "added");
+        assert.equal(cs.relationProvenance(relId), "llm");   // promoted into the trusted graph
+        const after = readFileSync(recPath, "utf8");
+        assert.ok(after.includes("title: Decision P"));       // user key preserved
+        assert.ok(after.includes("# P\nwe chose p over q"));   // body preserved
+        assert.ok(after.includes("rel: supersedes") && after.includes("decision:q")); // written
+      } finally {
+        cs.close();
+      }
+    });
+    check("writebackRelation SAFETY: collision/malformed/CRLF/column-0 list", () => {
+      const e = { rel: "supersedes", target: "decision:b", relId: "rid1", source: "llm", confidence: 0.7, confirmed: "2026-06-19" };
+      // collision: a user's own scalar `ontos:` key must NOT be clobbered
+      const collide = "---\ntitle: T\nontos: my own note\n---\nbody\n";
+      const rc = writebackRelation(collide, e);
+      assert.equal(rc.status, "skipped-ontos-collision");
+      assert.equal(rc.text, collide); // untouched
+      // collision: a user `ontos:` list that isn't ours (no relId) — untouched
+      const collide2 = "---\nontos:\n  - just a string\n---\nb\n";
+      assert.equal(writebackRelation(collide2, e).status, "skipped-ontos-collision");
+      // malformed frontmatter — left untouched
+      const bad = "---\ntitle: [unclosed\n  : : :\n---\nbody\n";
+      const rb = writebackRelation(bad, e);
+      assert.equal(rb.status, "skipped-unparseable");
+      assert.equal(rb.text, bad);
+      // empty/ambiguous fence (opener present, no clean match) — NOT double-fenced
+      const empty = "---\n---\nbody\n";
+      const re = writebackRelation(empty, e);
+      assert.equal(re.status, "skipped-unparseable");
+      assert.equal(re.text, empty);
+      assert.equal((re.text.match(/^---$/gm) || []).length, 2); // still exactly one fence pair
+      // CRLF preserved
+      const crlf = "---\r\ntitle: T\r\n---\r\n# h\r\nbody\r\n";
+      const rcrlf = writebackRelation(crlf, e);
+      assert.equal(rcrlf.status, "added");
+      assert.ok(rcrlf.text.includes("title: T\r\n"));        // user CRLF kept
+      assert.ok(!/[^\r]\n/.test(rcrlf.text.split("---")[1])); // frontmatter has no lone-LF
+      // existing OUR block written as a COLUMN-0 list (the regex-killer) updates cleanly
+      const col0 = "---\ntitle: T\nontos:\n- rel: causes\n  target: x\n  relId: old\n  source: llm\n  confidence: 1\n  confirmed: 2026-06-18\n---\nbody\n";
+      const r0 = writebackRelation(col0, e);
+      assert.equal(r0.status, "added");
+      assert.ok(r0.text.includes("relId: old") && r0.text.includes("relId: rid1")); // both kept, no corruption
+      assert.ok(r0.text.includes("title: T"));
+      assert.equal((r0.text.match(/^ontos:/gm) || []).length, 1); // exactly one ontos block (no dup)
+    });
+    check("confirmAndWriteback: out-of-scope record is not written (dataRoot guard)", () => {
+      const cs = new OntosStore(join(tmp, "wb3.sqlite"));
+      const outside = join(tmp, "outside-record.md");
+      try {
+        writeFileSync(outside, "---\ntitle: X\n---\nbody\n");
+        cs.upsertObject({ id: "decision:p", type: "decision", label: "P" });
+        cs.upsertObject({ id: "decision:q", type: "decision", label: "Q" });
+        ingestProposals(cs, [{ sourceRef: "decision:p", rel: "supersedes", targetRef: "decision:q", evidencePath: outside, confidence: 0.7, verifier: "self", agreed: true }], { resolve: (x) => cs.resolveAlias(x) ?? x });
+        const res = confirmAndWriteback(cs, makeRelId("decision:p", "supersedes", "decision:q"), "2026-06-19", { dataRoot: join(tmp, "data-root") });
+        assert.equal(res.confirmed, true);            // index confirm still happens
+        assert.equal(res.writeback, "skipped-out-of-scope");
+        assert.equal(readFileSync(outside, "utf8").includes("ontos:"), false); // file untouched
+      } finally {
+        cs.close();
+      }
+    });
+    check("confirmAndWriteback: missing source record → confirmed in index, writeback skipped", () => {
+      const cs = new OntosStore(join(tmp, "wb2.sqlite"));
+      try {
+        cs.upsertObject({ id: "decision:p", type: "decision", label: "P" });
+        cs.upsertObject({ id: "decision:q", type: "decision", label: "Q" });
+        ingestProposals(cs, [{ sourceRef: "decision:p", rel: "supersedes", targetRef: "decision:q", evidencePath: join(tmp, "gone-rec.md"), confidence: 0.7, verifier: "self", agreed: true }], { resolve: (x) => cs.resolveAlias(x) ?? x });
+        const res = confirmAndWriteback(cs, makeRelId("decision:p", "supersedes", "decision:q"), "2026-06-19");
+        assert.equal(res.confirmed, true);
+        assert.equal(res.writeback, "skipped-no-record");
+      } finally {
+        cs.close();
       }
     });
 
