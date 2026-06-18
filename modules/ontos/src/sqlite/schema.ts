@@ -36,4 +36,40 @@ CREATE TABLE IF NOT EXISTS aliases (
   canonical_id TEXT NOT NULL,
   FOREIGN KEY (canonical_id) REFERENCES objects(id) ON DELETE CASCADE
 );
+
+-- LLM enrichment proposals (0.2.0). DELIBERATELY SEPARATE from \`relations\`:
+-- the trusted graph (\`relations\`) is written only by deterministic extraction
+-- or by human-confirmed promotion, so \`why\`/the recurring-failure guard — which
+-- read \`relations\` with no trust filter — are never silently influenced by an
+-- LLM guess. No FK to \`objects\`: a proposed source/target may be UNRESOLVED (a
+-- raw label the LLM produced that is not yet a canonical object). Survives the
+-- deterministic rebuild's \`clear()\` (LLM proposals are expensive to regenerate).
+CREATE TABLE IF NOT EXISTS relation_proposals (
+  rel_id TEXT PRIMARY KEY,
+  rel TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  source_resolved INTEGER NOT NULL DEFAULT 0,
+  target_resolved INTEGER NOT NULL DEFAULT 0,
+  trust TEXT NOT NULL,               -- high | medium | low
+  trust_rank INTEGER NOT NULL,       -- 3 | 2 | 1 (monotonic upgrade + ordering)
+  verified_by TEXT NOT NULL,         -- deterministic | cross-model | self
+  confidence REAL NOT NULL DEFAULT 0,
+  evidence_path TEXT,
+  evidence_span TEXT,
+  source_record_hash TEXT,           -- the extraction hash that produced this
+  proposed_at TEXT,
+  confirmed TEXT                     -- ISO date if promoted into \`relations\`; null = proposed
+);
+CREATE INDEX IF NOT EXISTS idx_proposals_trust ON relation_proposals(trust_rank);
+
+-- Per-record extraction state for change detection (§4 step 3 "changed files
+-- only"). EXTRACTION hash (did the text change?) is tracked separately from
+-- verification state, so a text-unchanged record can still get a verification-only
+-- re-run that upgrades a proposal's trust when a cross-checker becomes available.
+CREATE TABLE IF NOT EXISTS enrichment_state (
+  record_path TEXT PRIMARY KEY,
+  extraction_hash TEXT NOT NULL,
+  enriched_at TEXT
+);
 `;

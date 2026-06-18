@@ -4,6 +4,48 @@ import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { SCHEMA } from "./schema.js";
 import type { OntObject, OntRelation, RelationType, WalkStep } from "../types.js";
+import type { RelationProposal } from "../enrich/types.js";
+
+/** The persisted enrichment-proposal shape (0.2.0). Same fields as RelationProposal. */
+export type ProposalRow = RelationProposal;
+
+interface ProposalDbRow {
+  rel_id: string;
+  rel: string;
+  source_id: string;
+  target_id: string;
+  source_resolved: number;
+  target_resolved: number;
+  trust: string;
+  trust_rank: number;
+  verified_by: string;
+  confidence: number;
+  evidence_path: string | null;
+  evidence_span: string | null;
+  source_record_hash: string | null;
+  proposed_at: string | null;
+  confirmed: string | null;
+}
+
+function dbToProposal(r: ProposalDbRow): ProposalRow {
+  return {
+    relId: r.rel_id,
+    rel: r.rel as RelationType,
+    sourceId: r.source_id,
+    targetId: r.target_id,
+    sourceResolved: r.source_resolved === 1,
+    targetResolved: r.target_resolved === 1,
+    trust: r.trust as RelationProposal["trust"],
+    trustRank: r.trust_rank,
+    verifiedBy: r.verified_by as RelationProposal["verifiedBy"],
+    confidence: r.confidence,
+    evidencePath: r.evidence_path ?? "",
+    evidenceSpan: r.evidence_span,
+    sourceRecordHash: r.source_record_hash,
+    proposedAt: r.proposed_at,
+    confirmed: r.confirmed,
+  };
+}
 
 /**
  * §5-bis relation-id recipe. Stable over the (source, relation, target) triple,
@@ -102,8 +144,20 @@ export class OntosStore {
       });
   }
 
-  /** Idempotent on relId (§5-bis): re-accepting the same relation updates, never duplicates. */
+  /**
+   * Idempotent on relId (§5-bis): re-accepting the same relation updates, never
+   * duplicates. SAFETY GUARD (0.2.0): an UNCONFIRMED `llm` relation must never
+   * enter the trusted graph — LLM output lives in `relation_proposals` until a
+   * human confirms it (a confirmed llm relation, with a `confirmed` date, is the
+   * promotion path and is allowed). This makes "proposals never influence
+   * why()/guard" structural, not caller-dependent (Codex review 2026-06-18).
+   */
   upsertRelation(rel: OntRelation): void {
+    if (rel.provenance === "llm" && !rel.confirmed) {
+      throw new Error(
+        `refusing to write an unconfirmed llm relation into the trusted graph (${rel.relId}); use upsertProposal — confirm to promote`,
+      );
+    }
     this.db
       .prepare(
         `INSERT INTO relations (rel_id, rel, source_id, target_id, provenance, confidence, confirmed, evidence)
@@ -204,6 +258,102 @@ export class OntosStore {
       depth: r.depth,
       path: r.path.split("\n").filter(Boolean),
     }));
+  }
+
+  /** Provenance of a relation in the TRUSTED graph, or null if absent (tier HIGH check). */
+  relationProvenance(relId: string): string | null {
+    const row = this.db.prepare(`SELECT provenance FROM relations WHERE rel_id = ?`).get(relId) as
+      | { provenance: string }
+      | undefined;
+    return row ? row.provenance : null;
+  }
+
+  /**
+   * Store an LLM enrichment proposal (0.2.0) — into `relation_proposals`, NEVER
+   * into the trusted `relations` graph. Idempotent on relId AND monotonic: a
+   * re-proposal upgrades trust (e.g. self LOW → cross-model MEDIUM) but never
+   * downgrades it. Returns "inserted" | "upgraded" | "kept".
+   */
+  upsertProposal(p: ProposalRow): "inserted" | "upgraded" | "refreshed" | "kept" {
+    const before = this.getProposal(p.relId);
+    this.db
+      .prepare(
+        `INSERT INTO relation_proposals
+           (rel_id, rel, source_id, target_id, source_resolved, target_resolved,
+            trust, trust_rank, verified_by, confidence, evidence_path, evidence_span,
+            source_record_hash, proposed_at, confirmed)
+         VALUES
+           (@relId, @rel, @sourceId, @targetId, @sourceResolved, @targetResolved,
+            @trust, @trustRank, @verifiedBy, @confidence, @evidencePath, @evidenceSpan,
+            @sourceRecordHash, @proposedAt, @confirmed)
+         ON CONFLICT(rel_id) DO UPDATE SET
+           trust = excluded.trust, trust_rank = excluded.trust_rank,
+           verified_by = excluded.verified_by, confidence = excluded.confidence,
+           source_resolved = excluded.source_resolved, target_resolved = excluded.target_resolved,
+           evidence_path = excluded.evidence_path, evidence_span = excluded.evidence_span,
+           source_record_hash = excluded.source_record_hash, proposed_at = excluded.proposed_at
+         WHERE excluded.trust_rank >= relation_proposals.trust_rank`,
+      )
+      .run({
+        relId: p.relId,
+        rel: p.rel,
+        sourceId: p.sourceId,
+        targetId: p.targetId,
+        sourceResolved: p.sourceResolved ? 1 : 0,
+        targetResolved: p.targetResolved ? 1 : 0,
+        trust: p.trust,
+        trustRank: p.trustRank,
+        verifiedBy: p.verifiedBy,
+        confidence: p.confidence,
+        evidencePath: p.evidencePath ?? null,
+        evidenceSpan: p.evidenceSpan ?? null,
+        sourceRecordHash: p.sourceRecordHash ?? null,
+        proposedAt: p.proposedAt ?? null,
+        confirmed: p.confirmed ?? null,
+      });
+    if (!before) return "inserted";
+    if (p.trustRank > before.trustRank) return "upgraded"; // higher trust replaced the old row
+    if (p.trustRank === before.trustRank) return "refreshed"; // same trust: confidence/evidence updated
+    return "kept"; // lower trust: ON CONFLICT WHERE blocked the write, row unchanged
+  }
+
+  getProposal(relId: string): ProposalRow | null {
+    const r = this.db
+      .prepare(`SELECT * FROM relation_proposals WHERE rel_id = ?`)
+      .get(relId) as ProposalDbRow | undefined;
+    return r ? dbToProposal(r) : null;
+  }
+
+  /** Proposals at or above a minimum trust rank (default all), highest trust first. */
+  listProposals(minRank = 0): ProposalRow[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM relation_proposals WHERE trust_rank >= ? ORDER BY trust_rank DESC, rel_id`)
+      .all(minRank) as ProposalDbRow[];
+    return rows.map(dbToProposal);
+  }
+
+  /** Drop all proposals (the deliberate `enrich --rebuild`; NOT the deterministic rebuild). */
+  clearProposals(): void {
+    this.db.exec("DELETE FROM relation_proposals;");
+  }
+
+  /** Change detection: the extraction hash last enriched for a record, or null. */
+  getExtractionHash(recordPath: string): string | null {
+    const row = this.db
+      .prepare(`SELECT extraction_hash FROM enrichment_state WHERE record_path = ?`)
+      .get(recordPath) as { extraction_hash: string } | undefined;
+    return row ? row.extraction_hash : null;
+  }
+
+  setExtractionState(recordPath: string, extractionHash: string, enrichedAt?: string | null): void {
+    this.db
+      .prepare(
+        `INSERT INTO enrichment_state (record_path, extraction_hash, enriched_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(record_path) DO UPDATE SET
+           extraction_hash = excluded.extraction_hash, enriched_at = excluded.enriched_at`,
+      )
+      .run(recordPath, extractionHash, enrichedAt ?? null);
   }
 
   /** §5A helper: how many failures recur as (share a pattern with) this one. */

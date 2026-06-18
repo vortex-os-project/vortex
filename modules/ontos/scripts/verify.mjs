@@ -11,6 +11,14 @@ import { join } from "node:path";
 import { OntosStore, makeRelId } from "../dist/sqlite/index.js";
 import { why, recurringFailureGuard } from "../dist/actions/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
+import {
+  ingestProposals,
+  validateProposal,
+  buildEnrichmentRequest,
+  extractionHash,
+  needsEnrichment,
+  typeFromId,
+} from "../dist/enrich/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -135,6 +143,147 @@ try {
     assert.equal(store.recurrenceCount("problem:failure:demo-key"), 0);
     assert.equal(store.getObject("decision:A"), null);
   });
+
+  // ---- 0.2.0 agent-mediated LLM enrichment (proposals, separate from the graph) ----
+  console.log("[verify-ontos] enrichment (0.2.0)");
+  const es = new OntosStore(join(tmp, "enrich.sqlite"));
+  try {
+    // Typed objects exist so proposals can resolve + pass domain/range.
+    es.upsertObject({ id: "problem:failure:dist-trap", type: "problem", subtype: "failure", label: "dist trap" });
+    es.upsertObject({ id: "rule:feedback_build_first", type: "rule", label: "build first" });
+    es.upsertObject({ id: "decision:2026-06-17-x", type: "decision", label: "X" });
+    es.upsertObject({ id: "decision:2026-06-10-y", type: "decision", label: "Y" });
+    es.upsertObject({ id: "component:vortex-os/base", type: "component", subtype: "repo", label: "base" });
+
+    const raw = (o) => ({ evidencePath: "/data/worklog/x.md", confidence: 0.8, verifier: "self", agreed: true, ...o });
+
+    check("validate: unknown relation type rejected", () => {
+      const r = validateProposal(raw({ sourceRef: "a", rel: "related-to", targetRef: "b" }), () => null);
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, "unknown-relation");
+    });
+    check("validate: domain/range enforced when both ends are typed", () => {
+      // covered-by must be problem -> rule; decision -> rule violates the domain.
+      const bad = validateProposal(raw({ sourceRef: "decision:2026-06-17-x", rel: "covered-by", targetRef: "rule:feedback_build_first" }), (x) => x);
+      assert.equal(bad.ok, false);
+      assert.equal(bad.reason, "domain-range");
+      const ok = validateProposal(raw({ sourceRef: "problem:failure:dist-trap", rel: "covered-by", targetRef: "rule:feedback_build_first" }), (x) => x);
+      assert.equal(ok.ok, true);
+    });
+    check("validate: missing evidence / bad confidence rejected", () => {
+      assert.equal(validateProposal({ sourceRef: "a", rel: "causes", targetRef: "b", evidencePath: "", confidence: 0.5, verifier: "self", agreed: true }, (x) => x).reason, "no-evidence");
+      assert.equal(validateProposal(raw({ sourceRef: "a", rel: "causes", targetRef: "b", confidence: 2 }), (x) => x).reason, "bad-confidence");
+    });
+    check("typeFromId reads the canonical prefix", () => {
+      assert.equal(typeFromId("problem:failure:dist-trap"), "problem");
+      assert.equal(typeFromId("rule:x"), "rule");
+      assert.equal(typeFromId("a-raw-label"), null);
+    });
+    check("validate: malformed verdict rejected (string 'false', bogus verifier)", () => {
+      assert.equal(validateProposal({ sourceRef: "decision:2026-06-17-x", rel: "causes", targetRef: "decision:2026-06-10-y", evidencePath: "/x.md", confidence: 0.5, verifier: "self", agreed: "false" }, (x) => x).reason, "bad-verdict");
+      assert.equal(validateProposal({ sourceRef: "decision:2026-06-17-x", rel: "causes", targetRef: "decision:2026-06-10-y", evidencePath: "/x.md", confidence: 0.5, verifier: "bogus", agreed: true }, (x) => x).reason, "bad-verdict");
+    });
+    check("validate: symmetric 'contradicts' is order-independent (one relId)", () => {
+      const ab = validateProposal(raw({ sourceRef: "decision:2026-06-17-x", rel: "contradicts", targetRef: "decision:2026-06-10-y" }), (x) => x);
+      const ba = validateProposal(raw({ sourceRef: "decision:2026-06-10-y", rel: "contradicts", targetRef: "decision:2026-06-17-x" }), (x) => x);
+      assert.equal(ab.ok, true);
+      assert.equal(ba.ok, true);
+      assert.equal(ab.value.relId, ba.value.relId); // direction collapsed
+    });
+    check("SAFETY: upsertRelation refuses an unconfirmed llm relation (graph guard)", () => {
+      const rid = makeRelId("decision:2026-06-17-x", "causes", "decision:2026-06-10-y");
+      assert.throws(() => es.upsertRelation({ relId: rid, rel: "causes", sourceId: "decision:2026-06-17-x", targetId: "decision:2026-06-10-y", provenance: "llm", confidence: 0.5, confirmed: null }));
+      // a CONFIRMED llm relation is the promotion path and is allowed (harmless to
+      // later asserts: it is a decision->decision edge, unrelated to their relIds).
+      assert.doesNotThrow(() => es.upsertRelation({ relId: rid, rel: "causes", sourceId: "decision:2026-06-17-x", targetId: "decision:2026-06-10-y", provenance: "llm", confidence: 0.5, confirmed: "2026-06-19" }));
+    });
+
+    check("ingest: cross-model agreement -> MEDIUM; self -> LOW; deterministic dup -> HIGH", () => {
+      // A deterministic supersedes edge already in the trusted graph.
+      const detRel = makeRelId("decision:2026-06-17-x", "supersedes", "decision:2026-06-10-y");
+      es.upsertRelation({ relId: detRel, rel: "supersedes", sourceId: "decision:2026-06-17-x", targetId: "decision:2026-06-10-y", provenance: "deterministic", confidence: 1 });
+      const report = ingestProposals(es, [
+        raw({ sourceRef: "component:vortex-os/base", rel: "affects", targetRef: "component:vortex-os/base", verifier: "cross-model", agreed: true }),
+        raw({ sourceRef: "problem:failure:dist-trap", rel: "covered-by", targetRef: "rule:feedback_build_first", verifier: "self", agreed: true }),
+        raw({ sourceRef: "decision:2026-06-17-x", rel: "supersedes", targetRef: "decision:2026-06-10-y", verifier: "self", agreed: true }), // dup of deterministic
+      ], { resolve: (x) => (es.resolveAlias(x) ?? x), sourceRecordHash: "h1", proposedAt: "2026-06-19" });
+      assert.equal(report.accepted, 3);
+      assert.equal(report.rejected.length, 0);
+      assert.equal(es.getProposal(makeRelId("component:vortex-os/base", "affects", "component:vortex-os/base")).trust, "medium");
+      assert.equal(es.getProposal(makeRelId("problem:failure:dist-trap", "covered-by", "rule:feedback_build_first")).trust, "low");
+      assert.equal(es.getProposal(detRel).trust, "high");
+      assert.equal(es.getProposal(detRel).verifiedBy, "deterministic");
+    });
+
+    check("ingest: verifier-disagreed is rejected EVEN when a deterministic triple matches", () => {
+      // A FRESH deterministic edge with no prior proposal. A disagreed re-proposal of
+      // it must be rejected (not promoted to HIGH just because the triple exists).
+      es.upsertObject({ id: "decision:2026-06-01-z", type: "decision", label: "Z" });
+      const detId = makeRelId("decision:2026-06-17-x", "supersedes", "decision:2026-06-01-z");
+      es.upsertRelation({ relId: detId, rel: "supersedes", sourceId: "decision:2026-06-17-x", targetId: "decision:2026-06-01-z", provenance: "deterministic", confidence: 1 });
+      const report = ingestProposals(es, [
+        raw({ sourceRef: "decision:2026-06-17-x", rel: "supersedes", targetRef: "decision:2026-06-01-z", verifier: "self", agreed: false }),
+      ], { resolve: (x) => (es.resolveAlias(x) ?? x) });
+      assert.equal(report.accepted, 0);
+      assert.equal(report.rejected[0].reason, "verifier-disagreed");
+      assert.equal(es.getProposal(detId), null); // not stored as a proposal at all
+    });
+    check("ingest: verifier-disagreed is rejected, not stored", () => {
+      const report = ingestProposals(es, [
+        raw({ sourceRef: "component:vortex-os/base", rel: "depends-on", targetRef: "component:vortex-os/base", verifier: "cross-model", agreed: false }),
+      ], { resolve: (x) => (es.resolveAlias(x) ?? x) });
+      assert.equal(report.accepted, 0);
+      assert.equal(report.rejected[0].reason, "verifier-disagreed");
+      assert.equal(es.getProposal(makeRelId("component:vortex-os/base", "depends-on", "component:vortex-os/base")), null);
+    });
+
+    check("upsertProposal is monotonic: self LOW upgrades to cross-model MEDIUM, never down", () => {
+      const id = makeRelId("problem:failure:dist-trap", "covered-by", "rule:feedback_build_first");
+      assert.equal(es.getProposal(id).trust, "low");
+      es.upsertProposal({ ...es.getProposal(id), trust: "medium", trustRank: 2, verifiedBy: "cross-model" });
+      assert.equal(es.getProposal(id).trust, "medium");
+      const back = es.upsertProposal({ ...es.getProposal(id), trust: "low", trustRank: 1, verifiedBy: "self" });
+      assert.equal(back, "kept");
+      assert.equal(es.getProposal(id).trust, "medium"); // not downgraded
+    });
+
+    check("SAFETY: proposals never touch the trusted graph or actions", () => {
+      // The LOW/MEDIUM proposals above must NOT appear as relations, objects, or
+      // affect recurrence/traverse. why()/guard read `relations` only.
+      assert.equal(es.relationProvenance(makeRelId("component:vortex-os/base", "affects", "component:vortex-os/base")), null);
+      assert.equal(es.neighbors("problem:failure:dist-trap", ["covered-by"]).length, 0);
+      assert.equal(es.recurrenceCount("problem:failure:dist-trap"), 0);
+    });
+
+    check("change detection: same text -> not needed; changed text -> needed", () => {
+      const rec = { path: "/data/worklog/x.md", category: "worklog", frontmatter: {}, body: "alpha beta" };
+      assert.equal(needsEnrichment(es, rec), true);
+      es.setExtractionState(rec.path, extractionHash(rec), "2026-06-19");
+      assert.equal(needsEnrichment(es, rec), false);
+      assert.equal(needsEnrichment(es, { ...rec, body: "alpha beta gamma" }), true);
+    });
+
+    check("deterministic clear() preserves proposals + enrichment_state", () => {
+      const before = es.listProposals().length;
+      assert.ok(before >= 2);
+      es.transaction(() => es.clear()); // the deterministic rebuild path
+      assert.equal(es.listProposals().length, before); // proposals survive
+      assert.notEqual(es.getExtractionHash("/data/worklog/x.md"), null);
+      es.clearProposals(); // the deliberate enrich --rebuild
+      assert.equal(es.listProposals().length, 0);
+    });
+
+    check("buildEnrichmentRequest carries vocab, domain/range, and already-found gaps", () => {
+      const rec = { path: "/data/decision-log/d.md", category: "decision", frontmatter: {}, body: "# Title\nwe chose X over Y because [[reason]]" };
+      const req = buildEnrichmentRequest(rec, extractDeterministic(rec), ["decision:2026-06-17-x"]);
+      assert.equal(req.vocabulary.relationTypes.length, 8);
+      assert.ok(req.vocabulary.domainRange["covered-by"].range.includes("rule"));
+      assert.ok(req.alreadyFound.objectIds.includes("decision:d"));
+      assert.ok(req.knownObjectIds.includes("decision:2026-06-17-x"));
+    });
+  } finally {
+    es.close();
+  }
 } finally {
   store.close();
   rmSync(tmp, { recursive: true, force: true });

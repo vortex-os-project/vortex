@@ -1,0 +1,100 @@
+/**
+ * @vortex-os/ontos — agent-mediated LLM enrichment (0.2.0).
+ *
+ * The pure, testable core: build an extraction request, validate the agent's raw
+ * proposals (vocab + domain/range + id resolution), tier them (deterministic /
+ * cross-model / self), and store them as PROPOSALS — never into the trusted
+ * `relations` graph. The agent I/O (printing the request, reading JSON back) is a
+ * thin CLI wrapper layered on top (§6, a later item).
+ */
+
+import { createHash } from "node:crypto";
+import type { OntosStore } from "../sqlite/store.js";
+import type { RecordInput } from "../extract/types.js";
+import { validateProposal } from "./validate.js";
+import type { Resolver } from "./validate.js";
+import { tierProposal } from "./tier.js";
+import type { IngestReport, RawProposal, RejectReason } from "./types.js";
+
+export * from "./types.js";
+export {
+  OBJECT_TYPES,
+  RELATION_TYPES,
+  DOMAIN_RANGE,
+  typeFromId,
+  validateProposal,
+  buildEnrichmentRequest,
+  requestFor,
+} from "./validate.js";
+export type { Resolver } from "./validate.js";
+export { tierProposal } from "./tier.js";
+
+/**
+ * Extraction hash for change detection (§4 step 3): a record needs (re-)enrichment
+ * only when its text changed. Hashes the body — frontmatter-only edits go through
+ * deterministic extraction, not the LLM gap-filler.
+ */
+export function extractionHash(record: Pick<RecordInput, "body">): string {
+  return createHash("sha256").update(record.body).digest("hex").slice(0, 16);
+}
+
+/**
+ * True when this record's text changed since it was last enriched.
+ *
+ * KNOWN LIMITATION (first cut, by design — proposals live in a disposable index):
+ * a RENAME/DELETE leaves the old path's `enrichment_state` and any proposals it
+ * produced as orphans, and a label resolved only LATER (unresolved at ingest →
+ * aliased afterwards) gets a fresh relId on re-ingest, so the old low-trust row is
+ * not upgraded in place. Both are low-harm (disposable, weakly surfaced) and are
+ * cleaned by a future reconcile/GC pass + `enrich --rebuild`; tracked as a 0.2.0
+ * follow-up, not a blocker (Codex review 2026-06-18).
+ */
+export function needsEnrichment(store: OntosStore, record: RecordInput): boolean {
+  return store.getExtractionHash(record.path) !== extractionHash(record);
+}
+
+export interface IngestOptions {
+  /** Resolve a proposed ref to a canonical object id (default: the store's alias table). */
+  readonly resolve?: Resolver;
+  /** Stamp stored proposals with the record's extraction hash (change-detection link). */
+  readonly sourceRecordHash?: string | null;
+  /** ISO timestamp for proposedAt (pass in — the addon never reads the wall clock itself). */
+  readonly proposedAt?: string | null;
+}
+
+/**
+ * Ingest the agent's raw proposals for a record: validate → tier → store as
+ * proposals. Invalid or verifier-disagreed proposals are dropped into the report,
+ * never stored. The trusted graph and objects table are untouched.
+ */
+export function ingestProposals(
+  store: OntosStore,
+  raws: readonly RawProposal[],
+  opts: IngestOptions = {},
+): IngestReport {
+  const resolve: Resolver = opts.resolve ?? ((ref) => store.resolveAlias(ref));
+  const hasDeterministic = (relId: string): boolean =>
+    store.relationProvenance(relId) === "deterministic";
+  const rejected: { reason: RejectReason; raw: RawProposal }[] = [];
+  let accepted = 0;
+
+  for (const raw of raws) {
+    const v = validateProposal(raw, resolve);
+    if (!v.ok) {
+      rejected.push({ reason: v.reason, raw });
+      continue;
+    }
+    const t = tierProposal(v.value, raw, hasDeterministic, {
+      sourceRecordHash: opts.sourceRecordHash,
+      proposedAt: opts.proposedAt,
+    });
+    if (!t.ok) {
+      rejected.push({ reason: t.reason, raw });
+      continue;
+    }
+    store.upsertProposal(t.value);
+    accepted++;
+  }
+
+  return { accepted, rejected };
+}

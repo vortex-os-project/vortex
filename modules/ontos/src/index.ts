@@ -1,4 +1,5 @@
 export * as sqlite from "./sqlite/index.js";
 export * as extract from "./extract/index.js";
+export * as enrich from "./enrich/index.js";
 export * as actions from "./actions/index.js";
 export type * from "./types.js";
