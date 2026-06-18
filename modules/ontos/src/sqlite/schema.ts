@@ -61,9 +61,48 @@ CREATE TABLE IF NOT EXISTS relation_proposals (
   proposed_at TEXT,
   confirmed TEXT,                    -- ISO date if promoted into \`relations\`; null = proposed
   rejected_at TEXT,                  -- ISO date a human rejected it (sticky: no re-surface/re-ask)
-  asked_at TEXT                      -- ISO date last surfaced as an in-context question (cooldown)
+  asked_at TEXT,                     -- ISO date last surfaced as an in-context question (cooldown)
+  -- Phase-2 (conversation extraction): provenance widened beyond curated records.
+  source_kind TEXT NOT NULL DEFAULT 'record',  -- record | conversation
+  source_family TEXT,                -- originating transcript/record id; blocks a conversation
+                                     -- triple from self-corroborating a record DERIVED from it
+  extraction_run_id TEXT             -- batch id, so a bad extractor run can be rolled back wholesale
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_trust ON relation_proposals(trust_rank);
+
+-- Phase-2 evidence, append-only, ONE row per (proposal, transcript, message, quote).
+-- Kept SEPARATE from relation_proposals (which holds only aggregate state) so that
+-- cross-conversation corroboration is a COUNT(DISTINCT transcript_id) — a derived
+-- value, never a stored counter that re-runs/overlapping chunks could double-count
+-- (Codex review 2026-06-19 #2). The PK makes re-ingesting the same evidence a no-op
+-- (idempotent). quote_hash anchors the claim to verifiable source text (#8).
+CREATE TABLE IF NOT EXISTS proposal_evidence (
+  rel_id TEXT NOT NULL,
+  transcript_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  span_start INTEGER,
+  span_end INTEGER,
+  quote_hash TEXT NOT NULL,
+  speaker TEXT,                      -- user | agent | third-party (speaker authority, §7)
+  run_id TEXT,
+  PRIMARY KEY (rel_id, transcript_id, message_id, quote_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_pevidence_rel ON proposal_evidence(rel_id);
+
+-- Phase-2 chunk-level processing state. NOT transcript-level: a transcript whose
+-- chunks yield zero candidates must still be marked done (else it is reprocessed
+-- forever), and a partially-failed transcript must not mark its unprocessed chunks
+-- done (Codex review 2026-06-19 #9). Versions let a fixed extractor reprocess (#16).
+CREATE TABLE IF NOT EXISTS conversation_chunk_state (
+  transcript_id TEXT NOT NULL,
+  chunk_id TEXT NOT NULL,
+  status TEXT NOT NULL,              -- processed_no_candidates | processed_with_candidates | failed_retryable | failed_permanent
+  extractor_version TEXT,
+  prompt_version TEXT,
+  schema_version TEXT,
+  processed_at TEXT,
+  PRIMARY KEY (transcript_id, chunk_id)
+);
 
 -- Per-record extraction state for change detection (§4 step 3 "changed files
 -- only"). EXTRACTION hash (did the text change?) is tracked separately from

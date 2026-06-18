@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { SCHEMA } from "./schema.js";
 import type { OntObject, OntRelation, RelationType, WalkStep } from "../types.js";
-import type { RelationProposal } from "../enrich/types.js";
+import type { ChunkState, ConversationEvidence, RelationProposal } from "../enrich/types.js";
 import { domainRangeViolated } from "../enrich/domain-range.js";
 
 /** The persisted enrichment-proposal shape (0.2.0). Same fields as RelationProposal. */
@@ -28,6 +28,9 @@ interface ProposalDbRow {
   confirmed: string | null;
   rejected_at: string | null;
   asked_at: string | null;
+  source_kind: string | null;
+  source_family: string | null;
+  extraction_run_id: string | null;
 }
 
 function dbToProposal(r: ProposalDbRow): ProposalRow {
@@ -49,6 +52,9 @@ function dbToProposal(r: ProposalDbRow): ProposalRow {
     confirmed: r.confirmed,
     rejectedAt: r.rejected_at,
     askedAt: r.asked_at,
+    sourceKind: (r.source_kind as ProposalRow["sourceKind"]) ?? "record",
+    sourceFamily: r.source_family,
+    extractionRunId: r.extraction_run_id,
   };
 }
 
@@ -132,6 +138,10 @@ export class OntosStore {
     };
     ensure("relation_proposals", "rejected_at", "TEXT");
     ensure("relation_proposals", "asked_at", "TEXT");
+    // Phase-2 (conversation extraction) provenance, additive.
+    ensure("relation_proposals", "source_kind", "TEXT NOT NULL DEFAULT 'record'");
+    ensure("relation_proposals", "source_family", "TEXT");
+    ensure("relation_proposals", "extraction_run_id", "TEXT");
   }
 
   close(): void {
@@ -325,17 +335,21 @@ export class OntosStore {
         `INSERT INTO relation_proposals
            (rel_id, rel, source_id, target_id, source_resolved, target_resolved,
             trust, trust_rank, verified_by, confidence, evidence_path, evidence_span,
-            source_record_hash, proposed_at, confirmed)
+            source_record_hash, proposed_at, confirmed, source_kind, source_family, extraction_run_id)
          VALUES
            (@relId, @rel, @sourceId, @targetId, @sourceResolved, @targetResolved,
             @trust, @trustRank, @verifiedBy, @confidence, @evidencePath, @evidenceSpan,
-            @sourceRecordHash, @proposedAt, @confirmed)
+            @sourceRecordHash, @proposedAt, @confirmed, @sourceKind, @sourceFamily, @extractionRunId)
          ON CONFLICT(rel_id) DO UPDATE SET
            trust = excluded.trust, trust_rank = excluded.trust_rank,
            verified_by = excluded.verified_by, confidence = excluded.confidence,
            source_resolved = excluded.source_resolved, target_resolved = excluded.target_resolved,
            evidence_path = excluded.evidence_path, evidence_span = excluded.evidence_span,
-           source_record_hash = excluded.source_record_hash, proposed_at = excluded.proposed_at
+           source_record_hash = excluded.source_record_hash, proposed_at = excluded.proposed_at,
+           -- source_kind / source_family keep the FIRST writer's provenance identity
+           -- (a record-sourced proposal is not flipped to conversation by a later
+           -- conversation re-proposal); only the run id refreshes to the latest batch.
+           extraction_run_id = excluded.extraction_run_id
          WHERE excluded.trust_rank >= relation_proposals.trust_rank`,
       )
       .run({
@@ -354,6 +368,9 @@ export class OntosStore {
         sourceRecordHash: p.sourceRecordHash ?? null,
         proposedAt: p.proposedAt ?? null,
         confirmed: p.confirmed ?? null,
+        sourceKind: p.sourceKind ?? "record",
+        sourceFamily: p.sourceFamily ?? null,
+        extractionRunId: p.extractionRunId ?? null,
       });
     if (!before) return "inserted";
     if (p.trustRank > before.trustRank) return "upgraded"; // higher trust replaced the old row
@@ -379,6 +396,148 @@ export class OntosStore {
   /** Drop all proposals (the deliberate `enrich --rebuild`; NOT the deterministic rebuild). */
   clearProposals(): void {
     this.db.exec("DELETE FROM relation_proposals;");
+  }
+
+  // ── Phase-2: conversation evidence (append-only) + chunk state ───────────────
+
+  /**
+   * Record one piece of conversation evidence for a proposal. Idempotent: the
+   * (relId, transcriptId, messageId, quoteHash) PK makes a duplicate ingest a no-op,
+   * so re-runs / overlapping chunks never double-count corroboration (Codex #2).
+   */
+  addProposalEvidence(ev: ConversationEvidence): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO proposal_evidence
+           (rel_id, transcript_id, message_id, span_start, span_end, quote_hash, speaker, run_id)
+         VALUES (@relId, @transcriptId, @messageId, @spanStart, @spanEnd, @quoteHash, @speaker, @runId)`,
+      )
+      .run({
+        relId: ev.relId,
+        transcriptId: ev.transcriptId,
+        messageId: ev.messageId,
+        spanStart: ev.spanStart ?? null,
+        spanEnd: ev.spanEnd ?? null,
+        quoteHash: ev.quoteHash,
+        speaker: ev.speaker ?? null,
+        runId: ev.runId ?? null,
+      });
+  }
+
+  /** How many DISTINCT transcripts corroborate a proposal (derived, never stored). */
+  corroborationCount(relId: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(DISTINCT transcript_id) AS n FROM proposal_evidence WHERE rel_id = ?`)
+      .get(relId) as { n: number };
+    return row.n;
+  }
+
+  /** All evidence rows for a proposal (review / GC). */
+  listProposalEvidence(relId: string): ConversationEvidence[] {
+    const rows = this.db
+      .prepare(
+        `SELECT rel_id, transcript_id, message_id, span_start, span_end, quote_hash, speaker, run_id
+         FROM proposal_evidence WHERE rel_id = ? ORDER BY transcript_id, message_id`,
+      )
+      .all(relId) as {
+      rel_id: string;
+      transcript_id: string;
+      message_id: string;
+      span_start: number | null;
+      span_end: number | null;
+      quote_hash: string;
+      speaker: string | null;
+      run_id: string | null;
+    }[];
+    return rows.map((r) => ({
+      relId: r.rel_id,
+      transcriptId: r.transcript_id,
+      messageId: r.message_id,
+      spanStart: r.span_start,
+      spanEnd: r.span_end,
+      quoteHash: r.quote_hash,
+      speaker: r.speaker,
+      runId: r.run_id,
+    }));
+  }
+
+  /** Mark a transcript chunk's processing outcome (chunk-level, not transcript-level — #9). */
+  setChunkState(s: ChunkState): void {
+    this.db
+      .prepare(
+        `INSERT INTO conversation_chunk_state
+           (transcript_id, chunk_id, status, extractor_version, prompt_version, schema_version, processed_at)
+         VALUES (@transcriptId, @chunkId, @status, @extractorVersion, @promptVersion, @schemaVersion, @processedAt)
+         ON CONFLICT(transcript_id, chunk_id) DO UPDATE SET
+           status = excluded.status, extractor_version = excluded.extractor_version,
+           prompt_version = excluded.prompt_version, schema_version = excluded.schema_version,
+           processed_at = excluded.processed_at`,
+      )
+      .run({
+        transcriptId: s.transcriptId,
+        chunkId: s.chunkId,
+        status: s.status,
+        extractorVersion: s.extractorVersion ?? null,
+        promptVersion: s.promptVersion ?? null,
+        schemaVersion: s.schemaVersion ?? null,
+        processedAt: s.processedAt ?? null,
+      });
+  }
+
+  getChunkState(transcriptId: string, chunkId: string): ChunkState | null {
+    const r = this.db
+      .prepare(
+        `SELECT transcript_id, chunk_id, status, extractor_version, prompt_version, schema_version, processed_at
+         FROM conversation_chunk_state WHERE transcript_id = ? AND chunk_id = ?`,
+      )
+      .get(transcriptId, chunkId) as
+      | {
+          transcript_id: string;
+          chunk_id: string;
+          status: string;
+          extractor_version: string | null;
+          prompt_version: string | null;
+          schema_version: string | null;
+          processed_at: string | null;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      transcriptId: r.transcript_id,
+      chunkId: r.chunk_id,
+      status: r.status as ChunkState["status"],
+      extractorVersion: r.extractor_version,
+      promptVersion: r.prompt_version,
+      schemaVersion: r.schema_version,
+      processedAt: r.processed_at,
+    };
+  }
+
+  /** All recorded chunk states for a transcript (resume / coverage check). */
+  chunkStatesFor(transcriptId: string): ChunkState[] {
+    const rows = this.db
+      .prepare(
+        `SELECT transcript_id, chunk_id, status, extractor_version, prompt_version, schema_version, processed_at
+         FROM conversation_chunk_state WHERE transcript_id = ? ORDER BY chunk_id`,
+      )
+      .all(transcriptId) as {
+      transcript_id: string;
+      chunk_id: string;
+      status: string;
+      extractor_version: string | null;
+      prompt_version: string | null;
+      schema_version: string | null;
+      processed_at: string | null;
+    }[];
+    return rows.map((r) => ({
+      transcriptId: r.transcript_id,
+      chunkId: r.chunk_id,
+      status: r.status as ChunkState["status"],
+      extractorVersion: r.extractor_version,
+      promptVersion: r.prompt_version,
+      schemaVersion: r.schema_version,
+      processedAt: r.processed_at,
+    }));
   }
 
   /**

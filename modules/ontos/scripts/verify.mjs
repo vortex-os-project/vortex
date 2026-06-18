@@ -703,6 +703,77 @@ try {
         rmSync(ddir, { recursive: true, force: true });
       }
     });
+
+    // ── Phase-2 (conversation extraction) increment ① — data model + tier ceiling ──
+    check("Phase-2 migration: new proposal columns + tables added to an old-schema db", () => {
+      const p = join(tmp, "p2-migrate.sqlite");
+      const raw = new Database(p);
+      raw.exec(`CREATE TABLE relation_proposals (rel_id TEXT PRIMARY KEY, rel TEXT NOT NULL,
+        source_id TEXT NOT NULL, target_id TEXT NOT NULL, source_resolved INTEGER NOT NULL DEFAULT 0,
+        target_resolved INTEGER NOT NULL DEFAULT 0, trust TEXT NOT NULL, trust_rank INTEGER NOT NULL,
+        verified_by TEXT NOT NULL, confidence REAL NOT NULL DEFAULT 0, evidence_path TEXT,
+        evidence_span TEXT, source_record_hash TEXT, proposed_at TEXT, confirmed TEXT);`);
+      raw.close();
+      const s = new OntosStore(p); // constructor runs SCHEMA (new tables) + migrate() (new columns)
+      s.close();
+      const chk = new Database(p);
+      try {
+        const cols = new Set(chk.prepare("PRAGMA table_info(relation_proposals)").all().map((r) => r.name));
+        assert.ok(cols.has("source_kind") && cols.has("source_family") && cols.has("extraction_run_id"));
+        const tbls = new Set(chk.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
+        assert.ok(tbls.has("proposal_evidence") && tbls.has("conversation_chunk_state"));
+      } finally { chk.close(); }
+    });
+    check("Phase-2 tier: conversation source caps at MEDIUM on a deterministic match (record stays HIGH)", () => {
+      const rid = makeRelId("decision:p2a", "supersedes", "decision:p2b");
+      const mk = (path) => {
+        const s = new OntosStore(join(tmp, path));
+        s.upsertObject({ id: "decision:p2a", type: "decision", label: "A" });
+        s.upsertObject({ id: "decision:p2b", type: "decision", label: "B" });
+        // deterministic edge in the trusted graph -> a matching proposal would tier HIGH
+        s.upsertRelation({ relId: rid, rel: "supersedes", sourceId: "decision:p2a", targetId: "decision:p2b", provenance: "deterministic", confidence: 1 });
+        return s;
+      };
+      const prop = { sourceRef: "decision:p2a", rel: "supersedes", targetRef: "decision:p2b", evidencePath: "/e.md", confidence: 0.8, verifier: "self", agreed: true };
+      const sr = mk("p2-tier-rec.sqlite");
+      try {
+        ingestProposals(sr, [prop], { resolve: (x) => sr.resolveAlias(x) ?? x }); // record (default)
+        assert.equal(sr.getProposal(rid).trust, "high");
+      } finally { sr.close(); }
+      const sc = mk("p2-tier-conv.sqlite");
+      try {
+        ingestProposals(sc, [prop], { resolve: (x) => sc.resolveAlias(x) ?? x, sourceKind: "conversation" });
+        const got = sc.getProposal(rid);
+        assert.equal(got.trust, "medium");            // capped (circular-corroboration guard)
+        assert.equal(got.verifiedBy, "deterministic"); // honest reason kept
+        assert.equal(got.sourceKind, "conversation");
+      } finally { sc.close(); }
+    });
+    check("Phase-2 evidence: append-only, idempotent, corroboration = COUNT(DISTINCT transcript)", () => {
+      const s = new OntosStore(join(tmp, "p2-ev.sqlite"));
+      try {
+        const rid = "relX";
+        const ev = (t, m, q) => ({ relId: rid, transcriptId: t, messageId: m, quoteHash: q, speaker: "user" });
+        s.addProposalEvidence(ev("t1", "m1", "h1"));
+        s.addProposalEvidence(ev("t1", "m1", "h1")); // exact duplicate -> ignored (PK idempotent)
+        s.addProposalEvidence(ev("t1", "m2", "h2")); // same transcript, new message
+        s.addProposalEvidence(ev("t2", "m1", "h3")); // different transcript
+        assert.equal(s.listProposalEvidence(rid).length, 3); // dup collapsed, 3 distinct rows
+        assert.equal(s.corroborationCount(rid), 2);          // 2 distinct transcripts (echo not double-counted)
+      } finally { s.close(); }
+    });
+    check("Phase-2 chunk state: set/get/list, idempotent on (transcript, chunk)", () => {
+      const s = new OntosStore(join(tmp, "p2-chunk.sqlite"));
+      try {
+        s.setChunkState({ transcriptId: "T", chunkId: "c0", status: "processed_no_candidates", processedAt: "2026-06-19" });
+        s.setChunkState({ transcriptId: "T", chunkId: "c1", status: "processed_with_candidates", processedAt: "2026-06-19" });
+        assert.equal(s.getChunkState("T", "c0").status, "processed_no_candidates");
+        assert.equal(s.chunkStatesFor("T").length, 2);
+        s.setChunkState({ transcriptId: "T", chunkId: "c0", status: "failed_retryable" }); // update, not insert
+        assert.equal(s.getChunkState("T", "c0").status, "failed_retryable");
+        assert.equal(s.chunkStatesFor("T").length, 2);
+      } finally { s.close(); }
+    });
   } finally {
     es.close();
   }

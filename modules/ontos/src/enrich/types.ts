@@ -17,6 +17,15 @@ export type Trust = "high" | "medium" | "low";
 /** How a proposal earned its trust. */
 export type VerifiedBy = "deterministic" | "cross-model" | "self";
 
+/**
+ * Phase-2: where a proposal's evidence came from. `record` = a curated markdown
+ * record (Phase-1, the default). `conversation` = a raw session transcript, which
+ * is noisier → its trust is CAPPED at MEDIUM (never auto-HIGH), since a "matching"
+ * deterministic record may itself be a summary derived FROM that very conversation
+ * (circular corroboration — Codex review 2026-06-19 #3). HIGH stays human-only.
+ */
+export type SourceKind = "record" | "conversation";
+
 export const TRUST_RANK: Readonly<Record<Trust, number>> = { high: 3, medium: 2, low: 1 };
 
 /** Domain/range constraint for a relation type (object types, by id prefix). */
@@ -93,6 +102,48 @@ export interface RelationProposal extends ValidatedProposal {
   readonly rejectedAt?: string | null;
   /** ISO date last surfaced as an in-context question (cooldown for re-asking). */
   readonly askedAt?: string | null;
+  /** Phase-2 provenance. Defaults to "record" (Phase-1 behaviour). */
+  readonly sourceKind?: SourceKind;
+  /** Originating transcript/record id — circular-corroboration guard (Phase-2). */
+  readonly sourceFamily?: string | null;
+  /** Batch id, for run-level rollback of a bad extractor run (Phase-2). */
+  readonly extractionRunId?: string | null;
+}
+
+/**
+ * Phase-2: one append-only evidence row anchoring a proposal to verifiable source
+ * text. Cross-conversation corroboration = COUNT(DISTINCT transcriptId) over these
+ * (a derived value, never a stored counter — idempotent under re-runs). The
+ * (relId, transcriptId, messageId, quoteHash) tuple is the dedup key.
+ */
+export interface ConversationEvidence {
+  readonly relId: string;
+  readonly transcriptId: string;
+  readonly messageId: string;
+  readonly spanStart?: number | null;
+  readonly spanEnd?: number | null;
+  /** Hash of the cited quote, validated against the transcript content (anti-forgery). */
+  readonly quoteHash: string;
+  /** user | agent | third-party — speaker authority weighting (§7). */
+  readonly speaker?: string | null;
+  readonly runId?: string | null;
+}
+
+/** Phase-2 chunk-level processing outcome (transcript-level stamping is unsafe — #9). */
+export type ChunkStatus =
+  | "processed_no_candidates"
+  | "processed_with_candidates"
+  | "failed_retryable"
+  | "failed_permanent";
+
+export interface ChunkState {
+  readonly transcriptId: string;
+  readonly chunkId: string;
+  readonly status: ChunkStatus;
+  readonly extractorVersion?: string | null;
+  readonly promptVersion?: string | null;
+  readonly schemaVersion?: string | null;
+  readonly processedAt?: string | null;
 }
 
 /** Why a raw proposal was dropped (collected into the run report; never stored). */

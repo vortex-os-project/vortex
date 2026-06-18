@@ -60,6 +60,12 @@ export interface IngestOptions {
   readonly sourceRecordHash?: string | null;
   /** ISO timestamp for proposedAt (pass in — the addon never reads the wall clock itself). */
   readonly proposedAt?: string | null;
+  /** Phase-2: "conversation" caps trust at MEDIUM. Defaults to "record" (Phase-1). */
+  readonly sourceKind?: import("./types.js").SourceKind;
+  /** Phase-2: originating transcript/record id (circular-corroboration guard). */
+  readonly sourceFamily?: string | null;
+  /** Phase-2: batch id, for run-level rollback. */
+  readonly extractionRunId?: string | null;
 }
 
 /**
@@ -87,6 +93,9 @@ export function ingestProposals(
     const t = tierProposal(v.value, raw, hasDeterministic, {
       sourceRecordHash: opts.sourceRecordHash,
       proposedAt: opts.proposedAt,
+      sourceKind: opts.sourceKind,
+      sourceFamily: opts.sourceFamily,
+      extractionRunId: opts.extractionRunId,
     });
     if (!t.ok) {
       rejected.push({ reason: t.reason, raw });
