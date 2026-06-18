@@ -3,8 +3,8 @@
  *
  * Six object types, eight relation types. Object identity ("same-as") is handled
  * by the alias layer (see the sqlite store), NOT as a graph relation — keeping
- * dedup separate from `recurs-as` (pattern recurrence). See the instance design
- * doc "온톨로지-동반자-애드온-Phase1-빌드설계" for the full rationale.
+ * dedup separate from `recurs-as` (pattern recurrence). See the maintainer's
+ * instance Phase 1 build spec for the full rationale.
  */
 
 export type ComponentKind = "host" | "service" | "module" | "repo";

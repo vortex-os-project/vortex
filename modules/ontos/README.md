@@ -38,8 +38,8 @@ enrichment, confirmation UX, identity embedding-candidates (optional reuse of
 `@vortex-os/memory-extended`'s embedder when present), and the `vortex ontos`
 CLI / session-start trigger wiring.
 
-Design: see the instance docs
-`온톨로지-동반자-애드온-컨셉설계` and `…-Phase1-빌드설계` (Codex-reviewed, 2 rounds).
+Design: the concept and Phase 1 build spec live in the maintainer's VortEX
+instance (Codex-reviewed, 2 rounds).
 
 ## Develop
 

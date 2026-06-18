@@ -4,7 +4,7 @@
  * The markdown frontmatter `ontos:` block is the source of truth; this index is
  * a regenerable derivative (delete the .sqlite file and re-run `rebuild-ontos`).
  * Multi-hop traversal is a recursive CTE over `relations` — no graph DB
- * (TypeDB/Neo4j) is needed at Phase 1 scale (see build spec §저장소).
+ * (TypeDB/Neo4j) is needed at Phase 1 scale (see the build spec, storage section).
  */
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS objects (
