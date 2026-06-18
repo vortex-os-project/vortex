@@ -85,6 +85,24 @@ function fromDecision(record: RecordInput): ExtractResult {
   };
 }
 
+/**
+ * Runbook -> an `action:<slug>` object (label = the H1 title). A runbook is an
+ * executable/checkable remedy (§1 Action/Guard), so it becomes a `resolved-by`
+ * TARGET that LLM enrichment (or a future structured field) can link a failure to.
+ * Body wikilinks are candidates for human typing.
+ */
+function fromRunbook(record: RecordInput): ExtractResult {
+  const slug = basenameSlug(record.path);
+  if (slug === "_INDEX" || slug.startsWith("_")) return empty();
+  const id = `action:${slug}`;
+  const title = (record.body.match(/^#\s+(.+)$/m)?.[1] ?? slug).trim();
+  return {
+    objects: [{ id, type: "action", label: title, source: record.path }],
+    relations: [],
+    links: wikilinks(id, record.body, record.path),
+  };
+}
+
 /** Memory -> a `rule:<slug>` object (label = frontmatter `name`); body wikilinks as candidates. */
 function fromMemory(record: RecordInput): ExtractResult {
   const slug = basenameSlug(record.path);
@@ -112,6 +130,8 @@ export function extractDeterministic(record: RecordInput): ExtractResult {
       return fromDecision(record);
     case "memory":
       return fromMemory(record);
+    case "runbook":
+      return fromRunbook(record);
     default:
       return empty();
   }

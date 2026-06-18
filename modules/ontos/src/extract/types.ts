@@ -1,7 +1,7 @@
 import type { OntObject, OntRelation } from "../types.js";
 
 /** Which record family a file came from (the rebuild walk knows this from the dir). */
-export type RecordCategory = "failure" | "decision" | "memory" | "worklog" | "handoff" | "other";
+export type RecordCategory = "failure" | "decision" | "memory" | "runbook" | "worklog" | "handoff" | "other";
 
 /** A parsed VortEX markdown record, the input to extraction. */
 export interface RecordInput {

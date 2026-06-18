@@ -129,6 +129,15 @@ try {
     assert.equal(r.objects[0].label, "Demo rule");
     assert.equal(extractDeterministic({ path: "/data/_memory/_INDEX.md", category: "memory", frontmatter: {}, body: "" }).objects.length, 0);
   });
+  check("extract runbook: action object labeled by H1; _INDEX skipped; wikilinks as candidates", () => {
+    const r = extractDeterministic({ path: "/data/runbooks/restore-db.md", category: "runbook", frontmatter: {}, body: "# Restore the DB\nsteps... see [[backup-policy]]" });
+    assert.equal(r.objects[0].id, "action:restore-db");
+    assert.equal(r.objects[0].type, "action");
+    assert.equal(r.objects[0].label, "Restore the DB");
+    assert.equal(r.relations.length, 0);
+    assert.equal(r.links[0].targetRef, "backup-policy"); // wikilink = candidate, not a relation
+    assert.equal(extractDeterministic({ path: "/data/runbooks/_INDEX.md", category: "runbook", frontmatter: {}, body: "" }).objects.length, 0);
+  });
   check("end-to-end: two occurrences of one key -> guard fires at threshold 2", () => {
     for (const f of [failure1, failure2]) {
       const r = extractDeterministic(f);

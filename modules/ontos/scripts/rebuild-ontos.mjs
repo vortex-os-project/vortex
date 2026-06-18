@@ -25,6 +25,7 @@ const SOURCES = [
   { dir: join(dataDir, "_failures"), category: "failure" },
   { dir: join(dataDir, "decision-log"), category: "decision" },
   { dir: join(dataDir, "_memory"), category: "memory" },
+  { dir: join(dataDir, "runbooks"), category: "runbook" },
 ];
 
 // FLAT listing (non-recursive): the extracted categories (_failures, decision-log,
