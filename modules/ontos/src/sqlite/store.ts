@@ -215,6 +215,13 @@ export class OntosStore {
     };
   }
 
+  /** All canonical object ids (for the enrichment request's knownObjectIds — reuse, don't invent). */
+  allObjectIds(): string[] {
+    return (this.db.prepare(`SELECT id FROM objects ORDER BY id`).all() as { id: string }[]).map(
+      (r) => r.id,
+    );
+  }
+
   /** Outgoing relations from an object, optionally filtered by relation type. */
   neighbors(id: string, rels?: readonly RelationType[]): OntRelation[] {
     const rows = (

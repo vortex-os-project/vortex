@@ -5,9 +5,11 @@
 // action entry points, and the deterministic extractor (failure / decision /
 // memory + an extract->upsert->guard end-to-end). Run AFTER `npm run build`.
 import assert from "node:assert";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { OntosStore, makeRelId } from "../dist/sqlite/index.js";
 import { why, recurringFailureGuard } from "../dist/actions/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
@@ -280,6 +282,100 @@ try {
       assert.ok(req.vocabulary.domainRange["covered-by"].range.includes("rule"));
       assert.ok(req.alreadyFound.objectIds.includes("decision:d"));
       assert.ok(req.knownObjectIds.includes("decision:2026-06-17-x"));
+    });
+
+    // Integration: the enrich-ontos.mjs script (the thin agent I/O wrapper), spawned
+    // for real — emit (ontos -> agent) then ingest (agent -> ontos) round-trip.
+    check("enrich-ontos script: emit walks records, ingest stores proposals + stamps state", () => {
+      const enrichScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-ontos.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-enrich-cli-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        mkdirSync(join(ddir, "data", "decision-log"), { recursive: true });
+        mkdirSync(join(ddir, "data", "_memory"), { recursive: true });
+        writeFileSync(join(ddir, "data", "decision-log", "d1.md"), "# Chose X\nX supersedes the old plan.\n");
+        writeFileSync(join(ddir, "data", "_memory", "m1.md"), "---\nname: a rule\n---\nbody prose\n");
+
+        const emitOut = join(ddir, "req.json");
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut], { stdio: "ignore" });
+        const reqs = JSON.parse(readFileSync(emitOut, "utf8"));
+        assert.equal(reqs.length, 2); // both prose records need enrichment on a fresh index
+        assert.ok(reqs.every((r) => r.vocabulary.relationTypes.length === 8));
+
+        // The agent's reply: one valid self-checked proposal for the decision record.
+        const proposalsFile = join(ddir, "prop.json");
+        writeFileSync(proposalsFile, JSON.stringify([
+          {
+            recordPath: join(ddir, "data", "decision-log", "d1.md"),
+            proposals: [
+              { sourceRef: "decision:d1", rel: "supersedes", targetRef: "decision:old-plan", evidencePath: "data/decision-log/d1.md", confidence: 0.7, verifier: "self", agreed: true },
+              { sourceRef: "x", rel: "related-to", targetRef: "y", evidencePath: "p", confidence: 0.5, verifier: "self", agreed: true }, // invalid vocab -> rejected
+            ],
+          },
+        ]));
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--ingest", proposalsFile], { stdio: "ignore" });
+
+        const check_ = new OntosStore(ddb);
+        try {
+          const stored = check_.listProposals();
+          assert.equal(stored.length, 1); // the valid one stored, the bad-vocab one rejected
+          assert.equal(stored[0].rel, "supersedes");
+          assert.equal(stored[0].trust, "low"); // self-verified
+          assert.equal(stored[0].sourceRecordHash !== null, true);
+          // change detection now reports the record as enriched (state stamped)
+          const rec = { path: join(ddir, "data", "decision-log", "d1.md"), category: "decision", frontmatter: {}, body: "# Chose X\nX supersedes the old plan.\n" };
+          assert.equal(needsEnrichment(check_, rec), false);
+        } finally {
+          check_.close();
+        }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    check("enrich-ontos script: recursive worklog walk + out-of-scope/malformed ingest skipped", () => {
+      const enrichScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-ontos.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-enrich-cli2-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        mkdirSync(join(ddir, "data", "worklog", "2026", "06"), { recursive: true });
+        mkdirSync(join(ddir, "data", "decision-log"), { recursive: true });
+        const wlog = join(ddir, "data", "worklog", "2026", "06", "w1.md");
+        const dnone = join(ddir, "data", "decision-log", "d2.md");
+        writeFileSync(wlog, "# day\nprose about a decision\n");
+        writeFileSync(dnone, "# nothing\nno relations here\n");
+        const emitOut = join(ddir, "req.json");
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut], { stdio: "ignore" });
+        const reqs = JSON.parse(readFileSync(emitOut, "utf8"));
+        assert.equal(reqs.length, 2); // nested worklog + decision reached
+        assert.ok(reqs.some((r) => r.path.replace(/\\/g, "/").includes("/worklog/2026/06/w1.md")));
+
+        const propFile = join(ddir, "prop.json");
+        const evidence = "data/worklog/2026/06/w1.md";
+        const goodProp = { sourceRef: "decision:a", rel: "supersedes", targetRef: "decision:b", evidencePath: evidence, confidence: 0.6, verifier: "self", agreed: true };
+        const badVocab = { sourceRef: "x", rel: "related-to", targetRef: "y", evidencePath: "p", confidence: 0.5, verifier: "self", agreed: true };
+        writeFileSync(propFile, JSON.stringify([
+          { recordPath: wlog, proposals: [goodProp] },                              // valid -> stored + stamped
+          { recordPath: dnone, proposals: [badVocab] },                             // all rejected -> NOT stamped (re-emits)
+          { recordPath: join(ddir, "evil.md"), proposals: [goodProp] },             // OUT OF SCOPE (outside data/) -> skipped
+          { recordPath: join(ddir, "data", "decision-log", "missing.md") },         // malformed: no proposals[] -> skipped
+        ]));
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--ingest", propFile], { stdio: "ignore" });
+
+        const s = new OntosStore(ddb);
+        try {
+          assert.equal(s.listProposals().length, 1); // only the in-scope, well-formed, accepted item
+          assert.equal(needsEnrichment(s, { path: wlog, category: "worklog", frontmatter: {}, body: "# day\nprose about a decision\n" }), false);
+          // all-rejected reply must NOT stamp state -> the record still needs enrichment
+          assert.equal(needsEnrichment(s, { path: dnone, category: "decision", frontmatter: {}, body: "# nothing\nno relations here\n" }), true);
+        } finally {
+          s.close();
+        }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
     });
   } finally {
     es.close();

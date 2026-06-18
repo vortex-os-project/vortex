@@ -26,10 +26,12 @@
   "files": [
     "dist",
     "scripts/rebuild-ontos.mjs",
+    "scripts/enrich-ontos.mjs",
     "README.md"
   ],
   "bin": {
-    "rebuild-ontos": "scripts/rebuild-ontos.mjs"
+    "rebuild-ontos": "scripts/rebuild-ontos.mjs",
+    "enrich-ontos": "scripts/enrich-ontos.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
