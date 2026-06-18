@@ -26,6 +26,7 @@ import {
   ingestConversationProposals,
   ingestObjectProposals,
 } from "../dist/enrich/index.js";
+import { writeConversationRecord } from "../dist/conversation-record.js";
 
 // Versions stamped on chunk state — a bump triggers reprocessing (Codex #16).
 const EXTRACTOR_VERSION = "p2-0.1";
@@ -57,6 +58,9 @@ for (let i = 0; i < args.length; i++) {
   } else if (a === "--ingest" && args[i + 1]) {
     mode = "ingest";
     ioFile = resolve(args[++i]);
+  } else if (a === "--write-record") {
+    mode = "write-record";
+    if (args[i + 1] && !args[i + 1].startsWith("--")) ioFile = resolve(args[++i]);
   }
 }
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
@@ -64,7 +68,7 @@ if (!archiveDir) archiveDir = join(dataDir, "_session-archive", "normalized");
 if (!mode) {
   console.error(
     "usage: enrich-conversation [--data-dir <dir>] [--db <path>] [--archive-dir <dir>]\n" +
-      "       (--emit [file] [--transcript <one.jsonl>] [--limit N] | --ingest <file>)",
+      "       (--emit [file] [--transcript <one.jsonl>] [--limit N] | --ingest <file> | --write-record [file])",
   );
   process.exit(2);
 }
@@ -119,8 +123,16 @@ try {
       `[enrich-conversation] emit: ${emittedChunks} chunk request(s) from ${transcripts} transcript(s)` +
         `${limit !== Infinity ? ` (limit ${limit})` : ""}${ioFile ? ` -> ${ioFile}` : ""}`,
     );
+  } else if (mode === "write-record") {
+    // Regenerate the durable ontos-owned record of CONFIRMED conversation knowledge,
+    // so it survives a deterministic rebuild (which reads it back) + syncs via git.
+    const recPath = ioFile || join(dataDir, "ontos", "conversation-confirmed.md");
+    const w = writeConversationRecord(store, recPath);
+    console.error(
+      `[enrich-conversation] write-record: ${w.objects} object(s) + ${w.relations} relation(s) -> ${recPath}`,
+    );
   } else {
-    // ingest: [{ transcriptPath, chunkId, proposals: [RawConversationProposal...] }]
+    // ingest: [{ transcriptPath, chunkId, proposals: [RawConversationProposal...], objects: [...] }]
     const parsed = JSON.parse(readFileSync(ioFile, "utf8"));
     if (!Array.isArray(parsed)) {
       console.error("[enrich-conversation] ingest: expected a top-level JSON array of { transcriptPath, chunkId, proposals }");

@@ -32,6 +32,8 @@ import {
   ingestObjectProposals,
 } from "../dist/enrich/index.js";
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
+import { writeConversationRecord } from "../dist/conversation-record.js";
+import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 
 let passed = 0;
 let failed = 0;
@@ -940,6 +942,47 @@ try {
         assert.equal(s.confirmProposal(rid, "2026-06-19"), true);     // NOW the relation confirms
         assert.equal(s.relationProvenance(rid), "llm");               // in the trusted graph (human-confirmed)
       } finally { s.close(); }
+    });
+    check("Phase-2 durability: confirmed conversation knowledge survives a rebuild via the ontos record", () => {
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-durable-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const recPath = join(ddir, "data", "ontos", "conversation-confirmed.md");
+      const s = new OntosStore(ddb);
+      try {
+        s.upsertObject({ id: "component:session-store", type: "component", label: "Session Store" });
+        const msgs = [{ id: "m1", speaker: "user", at: null, text: "the auth module depends on the session store" }];
+        const byId = new Map(msgs.map((m) => [m.id, m]));
+        ingestObjectProposals(s, { transcriptId: "T1", transcriptPath: "/a/T1.jsonl", messagesById: byId, objects: [
+          { type: "component", label: "Auth Module", proposedId: "component:auth-module", confidence: 0.8, verifier: "self", agreed: true, messageId: "m1", quote: "the auth module", speaker: "user" },
+        ] }, {});
+        ingestConversationProposals(s, { transcriptId: "T1", transcriptPath: "/a/T1.jsonl", messagesById: byId, proposals: [
+          { sourceRef: "component:auth-module", rel: "depends-on", targetRef: "component:session-store", confidence: 0.8, verifier: "self", agreed: true, messageId: "m1", quote: "auth module depends on the session store", speaker: "user" },
+        ] }, { resolve: (x) => s.resolveAlias(x) ?? x });
+        const rid = makeRelId("component:auth-module", "depends-on", "component:session-store");
+        s.confirmObjectProposal("component:auth-module", "2026-06-19");
+        s.confirmProposal(rid, "2026-06-19");
+        assert.equal(s.relationProvenance(rid), "llm");        // confirmed into trusted graph
+
+        const w = writeConversationRecord(s, recPath);          // write the durable ontos record
+        assert.equal(w.objects, 1); assert.equal(w.relations, 1);
+
+        // SIMULATE A REBUILD: clear() wipes the trusted graph (the bug this fixes)...
+        s.clear();
+        assert.equal(s.relationProvenance(rid), null);          // gone after clear()
+        s.upsertObject({ id: "component:session-store", type: "component", label: "Session Store" }); // from its own source
+        // ...then re-extract from the ontos record (category "ontos") as the rebuild does.
+        const { frontmatter, body } = parseFrontmatter(readFileSync(recPath, "utf8"));
+        const res = extractDeterministic({ path: recPath, category: "ontos", frontmatter, body });
+        for (const o of res.objects) s.upsertObject(o);
+        for (const r of res.relations) s.upsertRelation(r);
+        // SURVIVED: confirmed conversation object + relation are back after the rebuild.
+        assert.equal(s.getObject("component:auth-module") !== null, true);
+        assert.equal(s.relationProvenance(rid), "llm");
+        assert.equal(res.relations[0].confirmed, "2026-06-19");
+      } finally {
+        s.close();
+        rmSync(ddir, { recursive: true, force: true });
+      }
     });
   } finally {
     es.close();

@@ -1,5 +1,5 @@
 import { makeRelId } from "../sqlite/store.js";
-import type { OntObject, OntRelation, RelationType } from "../types.js";
+import type { ObjectType, OntObject, OntRelation, RelationType } from "../types.js";
 import type { ExtractResult, LinkCandidate, RecordInput } from "./types.js";
 
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
@@ -117,6 +117,53 @@ function fromMemory(record: RecordInput): ExtractResult {
 }
 
 /**
+ * Phase-2 durability: an ontos-owned synthesized record holds CONFIRMED knowledge
+ * that has no markdown of its own — chiefly conversation-confirmed objects/relations
+ * (and the read-back home for confirmed `ontos:` writeback in general). Reads two
+ * frontmatter lists: `ontos_objects` (id/type/label → objects) and `ontos_relations`
+ * (relId/rel/source/target/confirmed → CONFIRMED llm relations, which the trusted-graph
+ * guard accepts only because they carry a `confirmed` date). This is what lets confirmed
+ * conversation knowledge SURVIVE a deterministic rebuild + sync via git.
+ */
+function fromOntosRecord(record: RecordInput): ExtractResult {
+  const objects: OntObject[] = [];
+  const relations: OntRelation[] = [];
+  const rawObjs = record.frontmatter["ontos_objects"];
+  if (Array.isArray(rawObjs)) {
+    for (const o of rawObjs as Record<string, unknown>[]) {
+      const id = str(o?.id);
+      const type = str(o?.type);
+      const label = str(o?.label) ?? id;
+      if (id && type) objects.push({ id, type: type as ObjectType, subtype: (str(o?.subtype) as OntObject["subtype"]) ?? null, label: label!, source: str(o?.source) ?? record.path });
+    }
+  }
+  const rawRels = record.frontmatter["ontos_relations"];
+  if (Array.isArray(rawRels)) {
+    for (const r of rawRels as Record<string, unknown>[]) {
+      const relId = str(r?.relId);
+      const r2 = str(r?.rel);
+      const source = str(r?.source);
+      const target = str(r?.target);
+      const confirmed = str(r?.confirmed);
+      // Only CONFIRMED relations belong in a durable record (the guard requires it for llm).
+      if (relId && r2 && source && target && confirmed) {
+        relations.push({
+          relId,
+          rel: r2 as RelationType,
+          sourceId: source,
+          targetId: target,
+          provenance: "llm",
+          confidence: typeof r?.confidence === "number" ? (r.confidence as number) : 0.5,
+          confirmed,
+          evidence: str(r?.evidence) ?? record.path,
+        });
+      }
+    }
+  }
+  return { objects, relations, links: [] };
+}
+
+/**
  * Deterministic extraction (Phase 1 §4 step 2) — the fast-proof core, no LLM.
  * Dispatches by record category. Confidently extracts the failure-recurrence +
  * coverage subgraph and the object set; supersedes/causes chains arrive as
@@ -132,6 +179,8 @@ export function extractDeterministic(record: RecordInput): ExtractResult {
       return fromMemory(record);
     case "runbook":
       return fromRunbook(record);
+    case "ontos":
+      return fromOntosRecord(record);
     default:
       return empty();
   }

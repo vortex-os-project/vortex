@@ -644,6 +644,39 @@ export class OntosStore {
   }
 
   /**
+   * Confirmed CONVERSATION-sourced objects/relations — the durable-record source.
+   * Conversation knowledge has no markdown of its own, so a rebuild's clear() would
+   * wipe it; these feed a synthesized `data/ontos/` record that the rebuild re-reads,
+   * so confirmed conversation knowledge survives + syncs (the Phase-2 durability fix).
+   */
+  confirmedConversationObjects(): { id: string; type: string; label: string }[] {
+    return this.db
+      .prepare(
+        `SELECT obj_id AS id, type, label FROM object_proposals
+         WHERE confirmed IS NOT NULL AND source_kind = 'conversation' ORDER BY obj_id`,
+      )
+      .all() as { id: string; type: string; label: string }[];
+  }
+
+  confirmedConversationRelations(): {
+    relId: string;
+    rel: string;
+    source: string;
+    target: string;
+    confirmed: string;
+    evidence: string | null;
+  }[] {
+    return this.db
+      .prepare(
+        `SELECT rel_id AS relId, rel, source_id AS source, target_id AS target, confirmed,
+                COALESCE(source_family, evidence_path) AS evidence
+         FROM relation_proposals
+         WHERE confirmed IS NOT NULL AND source_kind = 'conversation' ORDER BY rel_id`,
+      )
+      .all() as { relId: string; rel: string; source: string; target: string; confirmed: string; evidence: string | null }[];
+  }
+
+  /**
    * Unconfirmed, un-rejected proposals touching an object — the "possible (unverified)"
    * hint surface for the actions to weave in. Confirmed proposals are already trusted
    * edges in `relations`; rejected ones are suppressed. Highest trust first.

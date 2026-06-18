@@ -26,6 +26,10 @@ const SOURCES = [
   { dir: join(dataDir, "decision-log"), category: "decision" },
   { dir: join(dataDir, "_memory"), category: "memory" },
   { dir: join(dataDir, "runbooks"), category: "runbook" },
+  // LAST: the ontos-owned record of CONFIRMED conversation knowledge (Phase-2
+  // durability). Read last so every deterministic object a confirmed relation might
+  // reference already exists before its FK relation is upserted.
+  { dir: join(dataDir, "ontos"), category: "ontos" },
 ];
 
 // FLAT listing (non-recursive): the extracted categories (_failures, decision-log,
