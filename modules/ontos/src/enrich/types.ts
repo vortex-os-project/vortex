@@ -87,7 +87,12 @@ export interface RelationProposal extends ValidatedProposal {
   readonly verifiedBy: VerifiedBy;
   readonly sourceRecordHash?: string | null;
   readonly proposedAt?: string | null;
+  /** ISO date promoted into the trusted graph; null = still a proposal. */
   readonly confirmed?: string | null;
+  /** ISO date a human rejected it (sticky — not re-surfaced or re-asked). */
+  readonly rejectedAt?: string | null;
+  /** ISO date last surfaced as an in-context question (cooldown for re-asking). */
+  readonly askedAt?: string | null;
 }
 
 /** Why a raw proposal was dropped (collected into the run report; never stored). */

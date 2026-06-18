@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import Database from "better-sqlite3";
 import { OntosStore, makeRelId } from "../dist/sqlite/index.js";
 import { why, recurringFailureGuard } from "../dist/actions/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
@@ -282,6 +283,114 @@ try {
       assert.ok(req.vocabulary.domainRange["covered-by"].range.includes("rule"));
       assert.ok(req.alreadyFound.objectIds.includes("decision:d"));
       assert.ok(req.knownObjectIds.includes("decision:2026-06-17-x"));
+    });
+
+    // Confirm / reject / hint-surface — the demand-driven, in-context promotion path
+    // (NO batch review chore). Proposals are weak hints until a human confirms one.
+    check("confirm promotes a proposal into the trusted graph; reject + confirmed hide it from hints", () => {
+      const cs = new OntosStore(join(tmp, "confirm.sqlite"));
+      try {
+        cs.upsertObject({ id: "decision:p", type: "decision", label: "P" });
+        cs.upsertObject({ id: "decision:q", type: "decision", label: "Q" });
+        cs.upsertObject({ id: "problem:failure:k", type: "problem", subtype: "failure", label: "k" });
+        cs.upsertObject({ id: "rule:r", type: "rule", label: "r" });
+        const mkRaw = (o) => ({ evidencePath: "/e.md", confidence: 0.6, verifier: "self", agreed: true, ...o });
+        ingestProposals(cs, [
+          mkRaw({ sourceRef: "decision:p", rel: "supersedes", targetRef: "decision:q" }),     // -> LOW, both ends exist
+          mkRaw({ sourceRef: "problem:failure:k", rel: "covered-by", targetRef: "rule:r" }),   // -> LOW, both ends exist
+        ], { resolve: (x) => (cs.resolveAlias(x) ?? x) });
+
+        const supId = makeRelId("decision:p", "supersedes", "decision:q");
+        const covId = makeRelId("problem:failure:k", "covered-by", "rule:r");
+        assert.equal(cs.proposalsFor("decision:p").length, 1); // surfaces as a hint while unconfirmed
+        assert.equal(cs.relationProvenance(supId), null);      // not in the trusted graph yet
+
+        // CONFIRM the supersedes -> it becomes a real edge; why() now sees it.
+        assert.equal(cs.confirmProposal(supId, "2026-06-19"), true);
+        assert.equal(cs.relationProvenance(supId), "llm");     // promoted (confirmed llm allowed)
+        assert.equal(why(cs, "decision:p", 3).length >= 1, true);
+        assert.equal(cs.proposalsFor("decision:p").length, 0); // confirmed -> no longer a pending hint
+
+        // REJECT the covered-by -> suppressed from hints, never promoted.
+        assert.equal(cs.rejectProposal(covId, "2026-06-19"), true);
+        assert.equal(cs.proposalsFor("problem:failure:k").length, 0);
+        assert.equal(cs.relationProvenance(covId), null);
+        assert.equal(cs.confirmProposal(covId, "2026-06-19"), false); // a rejected proposal cannot be confirmed
+      } finally {
+        cs.close();
+      }
+    });
+    check("confirm does NOT overwrite an existing deterministic edge (provenance preserved)", () => {
+      const cs = new OntosStore(join(tmp, "confirm-det.sqlite"));
+      try {
+        cs.upsertObject({ id: "decision:p", type: "decision", label: "P" });
+        cs.upsertObject({ id: "decision:q", type: "decision", label: "Q" });
+        const rid = makeRelId("decision:p", "supersedes", "decision:q");
+        cs.upsertRelation({ relId: rid, rel: "supersedes", sourceId: "decision:p", targetId: "decision:q", provenance: "deterministic", confidence: 1 });
+        ingestProposals(cs, [
+          { sourceRef: "decision:p", rel: "supersedes", targetRef: "decision:q", evidencePath: "/e.md", confidence: 0.6, verifier: "self", agreed: true },
+        ], { resolve: (x) => (cs.resolveAlias(x) ?? x) });
+        assert.equal(cs.getProposal(rid).trust, "high"); // corroborated by the deterministic edge
+        assert.equal(cs.confirmProposal(rid, "2026-06-19"), true);
+        assert.equal(cs.relationProvenance(rid), "deterministic"); // NOT converted to llm
+        assert.equal(cs.getProposal(rid).confirmed, "2026-06-19"); // proposal still marked confirmed
+      } finally {
+        cs.close();
+      }
+    });
+    check("migration adds rejected_at/asked_at to an old-schema proposals table", () => {
+      const p = join(tmp, "old-schema.sqlite");
+      const raw = new Database(p);
+      raw.exec(`CREATE TABLE relation_proposals (
+        rel_id TEXT PRIMARY KEY, rel TEXT NOT NULL, source_id TEXT NOT NULL, target_id TEXT NOT NULL,
+        source_resolved INTEGER NOT NULL DEFAULT 0, target_resolved INTEGER NOT NULL DEFAULT 0,
+        trust TEXT NOT NULL, trust_rank INTEGER NOT NULL, verified_by TEXT NOT NULL,
+        confidence REAL NOT NULL DEFAULT 0, evidence_path TEXT, evidence_span TEXT,
+        source_record_hash TEXT, proposed_at TEXT, confirmed TEXT)`);
+      raw.prepare(`INSERT INTO relation_proposals (rel_id,rel,source_id,target_id,trust,trust_rank,verified_by,confidence) VALUES ('r1','causes','a','b','low',1,'self',0.5)`).run();
+      raw.close();
+      const s = new OntosStore(p); // constructor migrates the old table
+      try {
+        // queries that reference the new columns must not crash
+        assert.equal(s.proposalsFor("a").length, 1);
+        assert.equal(s.rejectProposal("r1", "2026-06-19"), true);
+        assert.equal(s.proposalsFor("a").length, 0); // now rejected -> suppressed
+      } finally {
+        s.close();
+      }
+    });
+    check("confirm re-checks domain/range against STORED types (refuses a mismatched object)", () => {
+      const cs = new OntosStore(join(tmp, "confirm-type.sqlite"));
+      try {
+        // id prefix says 'problem' (passes propose-time validation for covered-by),
+        // but the STORED type is 'decision' — a corrupt/mismatched object.
+        cs.upsertObject({ id: "problem:k", type: "decision", label: "k" });
+        cs.upsertObject({ id: "rule:r", type: "rule", label: "r" });
+        const report = ingestProposals(cs, [
+          { sourceRef: "problem:k", rel: "covered-by", targetRef: "rule:r", evidencePath: "/e.md", confidence: 0.6, verifier: "self", agreed: true },
+        ], { resolve: (x) => (cs.resolveAlias(x) ?? x) });
+        const id = makeRelId("problem:k", "covered-by", "rule:r");
+        assert.equal(report.accepted, 1);                       // passed propose-time (prefix) validation
+        assert.equal(cs.confirmProposal(id, "2026-06-19"), false); // refused at confirm (stored type = decision)
+        assert.equal(cs.relationProvenance(id), null);          // never reached the trusted graph
+      } finally {
+        cs.close();
+      }
+    });
+    check("confirm refuses a proposal whose endpoints are not known objects", () => {
+      const cs = new OntosStore(join(tmp, "confirm2.sqlite"));
+      try {
+        // both ends are raw labels with no object rows -> unresolved -> cannot promote
+        ingestProposals(cs, [
+          { sourceRef: "decision:ghostA", rel: "supersedes", targetRef: "decision:ghostB", evidencePath: "/e.md", confidence: 0.5, verifier: "self", agreed: true },
+        ], { resolve: () => null });
+        const id = makeRelId("decision:ghostA", "supersedes", "decision:ghostB");
+        assert.equal(cs.getProposal(id) !== null, true);      // stored as a proposal
+        assert.equal(cs.confirmProposal(id, "2026-06-19"), false); // but not promotable (no objects)
+        assert.equal(cs.relationProvenance(id), null);
+      } finally {
+        cs.close();
+      }
     });
 
     // Integration: the enrich-ontos.mjs script (the thin agent I/O wrapper), spawned

@@ -4,60 +4,15 @@
  * I/O, no store; the caller passes a resolver so this stays testable.
  */
 
-import type { ObjectType, RelationType } from "../types.js";
+import type { RelationType } from "../types.js";
 import { makeRelId } from "../sqlite/store.js";
 import { extractDeterministic } from "../extract/deterministic.js";
 import type { ExtractResult, RecordInput } from "../extract/types.js";
-import type {
-  DomainRange,
-  EnrichmentRequest,
-  RawProposal,
-  RejectReason,
-  ValidatedProposal,
-} from "./types.js";
+import { OBJECT_TYPES, RELATION_TYPES, DOMAIN_RANGE, typeFromId, domainRangeViolated } from "./domain-range.js";
+import type { EnrichmentRequest, RawProposal, RejectReason, ValidatedProposal } from "./types.js";
 
-export const OBJECT_TYPES: readonly ObjectType[] = [
-  "component",
-  "problem",
-  "decision",
-  "rule",
-  "action",
-  "person",
-];
-
-export const RELATION_TYPES: readonly RelationType[] = [
-  "causes",
-  "affects",
-  "depends-on",
-  "supersedes",
-  "contradicts",
-  "resolved-by",
-  "covered-by",
-  "recurs-as",
-];
-
-/**
- * §2 domain/range. Empty domain/range = "any type" (still must be a typed object).
- * Type is read from the canonical id prefix (`problem:…`, `rule:…`), so it can be
- * enforced whenever both ends resolve to a typed id. `Guard` is a subtype of
- * `action`, so `resolved-by` ranges over `action`.
- */
-export const DOMAIN_RANGE: Readonly<Record<RelationType, DomainRange>> = {
-  "covered-by": { domain: ["problem"], range: ["rule"] },
-  "resolved-by": { domain: ["problem"], range: ["action"] },
-  "recurs-as": { domain: ["problem"], range: ["problem"] },
-  causes: { domain: ["component", "problem", "decision"], range: [] },
-  affects: { domain: [], range: ["component"] },
-  "depends-on": { domain: ["component"], range: ["component"] },
-  supersedes: { domain: ["decision", "rule"], range: ["decision", "rule"] },
-  contradicts: { domain: ["decision", "rule"], range: ["decision", "rule"], symmetric: true },
-};
-
-/** Read an object type from a canonical id prefix (`type:rest`). null = untyped/unresolved. */
-export function typeFromId(id: string): ObjectType | null {
-  const prefix = id.split(":", 1)[0];
-  return (OBJECT_TYPES as readonly string[]).includes(prefix) ? (prefix as ObjectType) : null;
-}
+// Re-exported so existing importers (barrel, tests) keep their paths.
+export { OBJECT_TYPES, RELATION_TYPES, DOMAIN_RANGE, typeFromId } from "./domain-range.js";
 
 function isRelationType(s: string): s is RelationType {
   return (RELATION_TYPES as readonly string[]).includes(s);
@@ -98,24 +53,16 @@ export function validateProposal(
   let sourceResolved = srcResolved !== null;
   let targetResolved = tgtResolved !== null;
 
-  // Domain/range: only when a side's type is known (resolved to a typed id).
-  const dr = DOMAIN_RANGE[raw.rel];
-  const srcType = typeFromId(sourceId);
-  const tgtType = typeFromId(targetId);
-  if (srcType && dr.domain.length && !dr.domain.includes(srcType)) {
-    return { ok: false, reason: "domain-range" };
-  }
-  if (tgtType && dr.range.length && !dr.range.includes(tgtType)) {
-    return { ok: false, reason: "domain-range" };
-  }
-  if (dr.symmetric && srcType && tgtType && srcType !== tgtType) {
+  // Domain/range: only when a side's type is known (resolved to a typed id at
+  // propose time — the confirm path re-checks against the objects' stored types).
+  if (domainRangeViolated(raw.rel, typeFromId(sourceId), typeFromId(targetId))) {
     return { ok: false, reason: "domain-range" };
   }
 
   // Symmetric relations (contradicts) have no direction: canonicalize the endpoint
   // order so "A contradicts B" and "B contradicts A" share one relId — idempotent,
   // and a reverse-order deterministic edge is still caught as a duplicate (Codex).
-  if (dr.symmetric && targetId < sourceId) {
+  if (DOMAIN_RANGE[raw.rel].symmetric && targetId < sourceId) {
     [sourceId, targetId] = [targetId, sourceId];
     [sourceResolved, targetResolved] = [targetResolved, sourceResolved];
   }

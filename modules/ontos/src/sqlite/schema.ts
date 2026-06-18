@@ -59,7 +59,9 @@ CREATE TABLE IF NOT EXISTS relation_proposals (
   evidence_span TEXT,
   source_record_hash TEXT,           -- the extraction hash that produced this
   proposed_at TEXT,
-  confirmed TEXT                     -- ISO date if promoted into \`relations\`; null = proposed
+  confirmed TEXT,                    -- ISO date if promoted into \`relations\`; null = proposed
+  rejected_at TEXT,                  -- ISO date a human rejected it (sticky: no re-surface/re-ask)
+  asked_at TEXT                      -- ISO date last surfaced as an in-context question (cooldown)
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_trust ON relation_proposals(trust_rank);
 

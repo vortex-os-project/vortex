@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { SCHEMA } from "./schema.js";
 import type { OntObject, OntRelation, RelationType, WalkStep } from "../types.js";
 import type { RelationProposal } from "../enrich/types.js";
+import { domainRangeViolated } from "../enrich/domain-range.js";
 
 /** The persisted enrichment-proposal shape (0.2.0). Same fields as RelationProposal. */
 export type ProposalRow = RelationProposal;
@@ -25,6 +26,8 @@ interface ProposalDbRow {
   source_record_hash: string | null;
   proposed_at: string | null;
   confirmed: string | null;
+  rejected_at: string | null;
+  asked_at: string | null;
 }
 
 function dbToProposal(r: ProposalDbRow): ProposalRow {
@@ -44,6 +47,8 @@ function dbToProposal(r: ProposalDbRow): ProposalRow {
     sourceRecordHash: r.source_record_hash,
     proposedAt: r.proposed_at,
     confirmed: r.confirmed,
+    rejectedAt: r.rejected_at,
+    askedAt: r.asked_at,
   };
 }
 
@@ -105,6 +110,28 @@ export class OntosStore {
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /**
+   * Additive column migration: `CREATE TABLE IF NOT EXISTS` does NOT add new
+   * columns to a table that already exists from an earlier schema, so an index
+   * built by a prior 0.2.0-dev build would lack newer columns and crash on query.
+   * Add any missing column here (the index is regenerable, so additive-only is
+   * enough — no data backfill). Idempotent.
+   */
+  private migrate(): void {
+    const cols = (table: string): Set<string> =>
+      new Set(
+        (this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((r) => r.name),
+      );
+    const ensure = (table: string, column: string, decl: string): void => {
+      if (!cols(table).has(column)) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+      }
+    };
+    ensure("relation_proposals", "rejected_at", "TEXT");
+    ensure("relation_proposals", "asked_at", "TEXT");
   }
 
   close(): void {
@@ -342,6 +369,75 @@ export class OntosStore {
   /** Drop all proposals (the deliberate `enrich --rebuild`; NOT the deterministic rebuild). */
   clearProposals(): void {
     this.db.exec("DELETE FROM relation_proposals;");
+  }
+
+  /**
+   * Unconfirmed, un-rejected proposals touching an object — the "possible (unverified)"
+   * hint surface for the actions to weave in. Confirmed proposals are already trusted
+   * edges in `relations`; rejected ones are suppressed. Highest trust first.
+   */
+  proposalsFor(objectId: string): ProposalRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM relation_proposals
+         WHERE (source_id = ? OR target_id = ?) AND confirmed IS NULL AND rejected_at IS NULL
+         ORDER BY trust_rank DESC, rel_id`,
+      )
+      .all(objectId, objectId) as ProposalDbRow[];
+    return rows.map(dbToProposal);
+  }
+
+  /**
+   * Promote a proposal into the TRUSTED graph — the in-context "yes, that's right"
+   * (NOT a batch curation chore). Writes the relation with provenance="llm" + a
+   * `confirmed` date (the upsertRelation guard allows a CONFIRMED llm relation), and
+   * marks the proposal confirmed. Refuses unless BOTH endpoints already exist as
+   * objects (you can only confirm a link between known things). Returns true on promote.
+   */
+  confirmProposal(relId: string, date: string): boolean {
+    const p = this.getProposal(relId);
+    if (!p || p.confirmed || p.rejectedAt) return false;
+    const src = this.getObject(p.sourceId);
+    const tgt = this.getObject(p.targetId);
+    if (!src || !tgt) return false; // unresolved ends — can't promote a link between unknown things
+    // Re-check domain/range against the objects' STORED types (not the id prefix):
+    // upsertObject does not enforce prefix==type, so a mismatched/corrupt object
+    // must not let a wrong-type relation into the trusted graph at promote time
+    // (Codex review — the id-prefix invariant is conventional, not enforced).
+    if (domainRangeViolated(p.rel, src.type, tgt.type)) return false;
+    this.transaction(() => {
+      // Never overwrite a relation already in the trusted graph — a deterministic
+      // (or already-confirmed) edge for this triple stays as-is; converting it to
+      // provenance="llm" would corrupt it and break HIGH detection (Codex review).
+      // The trusted edge already exists, so confirmation just records the proposal.
+      if (this.relationProvenance(p.relId) === null) {
+        this.upsertRelation({
+          relId: p.relId,
+          rel: p.rel,
+          sourceId: p.sourceId,
+          targetId: p.targetId,
+          provenance: "llm",
+          confidence: p.confidence,
+          confirmed: date,
+          evidence: p.evidencePath || null,
+        });
+      }
+      this.db.prepare(`UPDATE relation_proposals SET confirmed = ? WHERE rel_id = ?`).run(date, relId);
+    });
+    return true;
+  }
+
+  /** Reject a proposal (sticky): it is never promoted, surfaced as a hint, or re-asked. */
+  rejectProposal(relId: string, date: string): boolean {
+    const r = this.db
+      .prepare(`UPDATE relation_proposals SET rejected_at = ? WHERE rel_id = ? AND confirmed IS NULL`)
+      .run(date, relId);
+    return r.changes > 0;
+  }
+
+  /** Stamp that a proposal was just surfaced as an in-context question (re-ask cooldown). */
+  markAsked(relId: string, date: string): void {
+    this.db.prepare(`UPDATE relation_proposals SET asked_at = ? WHERE rel_id = ?`).run(date, relId);
   }
 
   /** Change detection: the extraction hash last enriched for a record, or null. */
