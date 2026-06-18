@@ -9,34 +9,49 @@ connects, and acts on recurring situations.
 > Sibling add-ons, one line: **remember** (`memory-extended`) · **perceive**
 > (`computer-use`) · **model** (`ontos`).
 
-## Status — Phase 1 (0.1.0)
+## Status — Phase 1 (0.2.0)
 
 Phase 1 is **text-first**: the ontology is built only from existing markdown
-records (the failure ledger, decision-log, memories, `[[wikilinks]]`), with **no
-screen perception and no background daemon** (those are Phase 2, only if Phase 1
-proves its value). Storage is **sqlite** (better-sqlite3) with recursive-CTE
+records (the failure ledger, decision-log, memories, runbooks, `[[wikilinks]]`),
+with **no screen perception and no background daemon** (those are Phase 2, only if
+Phase 1 proves its value). Storage is **sqlite** (better-sqlite3) with recursive-CTE
 traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
 
-Implemented and verified (typecheck/build/verify 15/15; confirmed on a real
+Implemented and verified (typecheck/build/verify 47/47; confirmed on a real
 instance — e.g. `literal-control-bytes` → 6 occurrences, guard fires):
 
 - **`sqlite/OntosStore`** — schema; idempotent object/relation upsert
   (relId = `sha256(source⏎relation⏎target)`); alias-based identity resolution;
   hop-capped (≤ 3) cycle-guarded recursive-CTE traversal; recurrence count;
-  `clear()` + a transaction wrapper for a true rebuild.
-- **`extract/`** — the deterministic extractor (Phase 1 §4): failure ledger →
+  `clear()` + a transaction wrapper for a true rebuild. Plus the 0.2.0
+  `relation_proposals` table (kept SEPARATE from the trusted graph), additive
+  migration, and `confirmProposal` / `rejectProposal` / `proposalsFor`.
+- **`extract/`** — the deterministic extractor (§4): failure ledger →
   recurring-failure subgraph (`recurs-as` occurrence→class, `covered-by` →rule);
   decision-log → `decision:` objects (+ wikilink candidates); memory → `rule:`
-  objects. LLM enrichment is a documented `TODO`.
-- **`actions/`** — `recurringFailureGuard` (the §5A fast-proof) and `why`
-  (§5B decision archaeology, evidence-first ≤ 3 hops).
-- **`scripts/rebuild-ontos.mjs`** — read-only walk of `data/_failures`,
-  `data/decision-log`, `data/_memory` → extract → true-rebuild the index.
+  objects; runbooks → `action:` objects (`resolved-by` targets).
+- **`enrich/`** (0.2.0) — agent-mediated LLM enrichment: build an extraction
+  request, validate the agent's proposals (vocab + domain/range), tier them
+  (deterministic HIGH / cross-model MEDIUM / self LOW / disagreed rejected), and
+  store them as PROPOSALS only. A proposal never reaches the trusted graph until
+  human-confirmed.
+- **`writeback`** (0.2.0, §5-bis) — on confirm, persist the relation to the source
+  record's `ontos:` frontmatter block via a format-preserving `parseDocument`
+  round-trip (idempotent; malformed/colliding/ambiguous frontmatter untouched), so
+  confirmed knowledge syncs across machines via git.
+- **`actions/`** — `recurringFailureGuard` (the §5A fast-proof), `why` (§5B
+  decision archaeology, evidence-first ≤ 3 hops), and `proposalHints` (surface
+  unconfirmed links, hedged — actions read the trusted graph only).
+- **`scripts/`** — `rebuild-ontos` (read-only deterministic rebuild from
+  `_failures`/`decision-log`/`_memory`/`runbooks`); `enrich-ontos --emit|--ingest`
+  (the agent I/O wrapper) and `--gc` (reconcile orphans after rename/delete).
+- **CLI** — `vortex ontos check | why <target>` via `@vortex-os/base` (optional;
+  base works without ontos installed).
 
-**Deferred** (Phase 1 follow-ups): frontmatter `ontos:` writeback, LLM
-enrichment, confirmation UX, identity embedding-candidates (optional reuse of
-`@vortex-os/memory-extended`'s embedder when present), and the `vortex ontos`
-CLI / session-start trigger wiring.
+**Deferred** (later): identity embedding-candidates (optional reuse of
+`@vortex-os/memory-extended`'s embedder when present), broader object coverage
+(Component extraction beyond runbooks), session-start ambient surfacing, and
+Phase 2 (vision / daemon).
 
 Design: the concept and Phase 1 build spec live in the maintainer's VortEX
 instance (Codex-reviewed, 2 rounds).

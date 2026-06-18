@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/ontos",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Add-on — a lightweight ontology of your operational world (objects, typed relations, multi-hop traversal) built from VortEX records, layered on @vortex-os/base. Phase 1 is text-first and sqlite-backed; no formal OWL/RDF reasoner.",
   "license": "MIT",
   "author": "vortex-os-project",

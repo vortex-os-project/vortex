@@ -20,6 +20,40 @@ Entries are in reverse-chronological order (newest first).
 
 _Nothing yet._
 
+## [@vortex-os/base 0.18.4] — 2026-06-19
+
+- **`@vortex-os/base`: cross-machine archive divergence self-heals; an optional `vortex ontos` surface lands.**
+  (1) The start-of-session archive-only auto-seal now triggers when only the **LOCAL** unpushed commits are
+  archive-only — the remote may carry real work. The common cross-machine case (one machine accrues only
+  conversation archives while the other ships commits) no longer reports "diverged" every session; the local
+  archive commits are replayed onto the remote, and a rare same-path conflict aborts cleanly and falls back to
+  the report (never data loss). (2) New optional `vortex ontos` command — `check` (index health) and
+  `why <target>` (decision trail + unconfirmed hints) — lazily detecting the `@vortex-os/ontos` add-on; base
+  is unchanged when it is absent (a store error returns a status, never crashes the CLI).
+
+## [@vortex-os/ontos 0.2.0] — 2026-06-19
+
+- **`@vortex-os/ontos`: agent-mediated LLM enrichment + confirmed-relation frontmatter writeback.** Builds on
+  the 0.1.0 deterministic core:
+  - **LLM enrichment (agent-mediated)** — `enrich-ontos --emit` produces extraction requests (controlled
+    vocabulary + domain/range + what deterministic extraction already found); the running agent fills them;
+    `--ingest` validates → tiers → stores them as PROPOSALS in a `relation_proposals` table, kept SEPARATE
+    from the trusted graph. Trust tiers: deterministic-corroborated = HIGH, cross-model-agreed = MEDIUM,
+    self-recheck = LOW, verifier-disagreed = rejected. A proposal never influences `why`/the recurring-failure
+    guard until a human confirms it (structural safety, not a label).
+  - **Demand-driven confirm/reject + writeback** — `confirmProposal` promotes a proposal into the trusted
+    graph and, auto-on-confirm, **writes it to the source record's `ontos:` frontmatter block** (a
+    format-preserving `yaml.parseDocument` round-trip, so confirmed knowledge now syncs across machines via
+    git; malformed / colliding / ambiguous frontmatter is left untouched, idempotent, atomic). `rejectProposal`
+    is sticky; `proposalHints` lets the actions surface unconfirmed links, hedged. Confirmation is an in-context
+    plain yes/no — not a curation chore — and a non-answer leaves a safe-default hint.
+  - **Object coverage** — runbooks → `action:` objects (so a failure can be `resolved-by` the runbook that
+    fixes it).
+  - **`enrich-ontos --gc`** — reconciles orphan proposals / stale state after a record rename or delete
+    (confirmed/rejected proposals are kept).
+  - Codex-reviewed throughout — the writeback file-mutation path especially (regex-splice corruption and
+    collision/path findings closed by the parseDocument rewrite). verify 47/47.
+
 ## [@vortex-os/ontos 0.1.0] — 2026-06-18
 
 - **New add-on `@vortex-os/ontos`** — a lightweight, text-first ontology of your operational world
