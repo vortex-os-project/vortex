@@ -1,5 +1,6 @@
 import type { OntosStore } from "../sqlite/index.js";
-import type { WalkStep } from "../types.js";
+import type { RelationType, WalkStep } from "../types.js";
+import type { Trust } from "../enrich/types.js";
 
 /**
  * §5B — decision archaeology. Walks the reasoning relations (supersedes /
@@ -14,6 +15,45 @@ export function why(store: OntosStore, objectId: string, maxHops = 3): WalkStep[
     maxHops,
     rels: ["supersedes", "contradicts", "causes"],
   });
+}
+
+/**
+ * A "possible (unverified)" connection touching an object — an LLM proposal that
+ * is NOT in the trusted graph. SEPARATE from `why()`/the guard on purpose: those
+ * read only confirmed relations, so this never silently colours an action. The
+ * agent fetches hints alongside a firm answer and may weave the strongest in,
+ * hedged ("a possible link, not confirmed — treat it as real?").
+ *
+ * Demand-driven usage (the asking heuristic lives in the agent, not here): only
+ * surface a hint when it would change the answer the user is already getting;
+ * skip HIGH/already-corroborated noise; respect a re-ask cooldown via `askedAt`
+ * (and stamp `store.markAsked` when you do ask); on "yes" call
+ * `store.confirmProposal`, on "no" `store.rejectProposal`; a non-answer leaves it
+ * as a hint (safe default). Highest trust first.
+ */
+export interface ProposalHint {
+  readonly relId: string;
+  readonly rel: RelationType;
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly trust: Trust;
+  readonly confidence: number;
+  readonly evidencePath: string;
+  /** ISO date last surfaced as a question (null = never) — for the agent's cooldown. */
+  readonly askedAt: string | null;
+}
+
+export function proposalHints(store: OntosStore, objectId: string): ProposalHint[] {
+  return store.proposalsFor(objectId).map((p) => ({
+    relId: p.relId,
+    rel: p.rel,
+    sourceId: p.sourceId,
+    targetId: p.targetId,
+    trust: p.trust,
+    confidence: p.confidence,
+    evidencePath: p.evidencePath,
+    askedAt: p.askedAt ?? null,
+  }));
 }
 
 export interface GuardHit {

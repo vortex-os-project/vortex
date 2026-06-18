@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import Database from "better-sqlite3";
 import { OntosStore, makeRelId } from "../dist/sqlite/index.js";
-import { why, recurringFailureGuard } from "../dist/actions/index.js";
+import { why, recurringFailureGuard, proposalHints } from "../dist/actions/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
 import {
   ingestProposals,
@@ -373,6 +373,30 @@ try {
         assert.equal(report.accepted, 1);                       // passed propose-time (prefix) validation
         assert.equal(cs.confirmProposal(id, "2026-06-19"), false); // refused at confirm (stored type = decision)
         assert.equal(cs.relationProvenance(id), null);          // never reached the trusted graph
+      } finally {
+        cs.close();
+      }
+    });
+    check("proposalHints surfaces unconfirmed hints; why() stays clean (no proposal leaks)", () => {
+      const cs = new OntosStore(join(tmp, "hints.sqlite"));
+      try {
+        cs.upsertObject({ id: "decision:p", type: "decision", label: "P" });
+        cs.upsertObject({ id: "decision:q", type: "decision", label: "Q" });
+        ingestProposals(cs, [
+          { sourceRef: "decision:p", rel: "supersedes", targetRef: "decision:q", evidencePath: "/e.md", confidence: 0.6, verifier: "self", agreed: true },
+        ], { resolve: (x) => (cs.resolveAlias(x) ?? x) });
+        const id = makeRelId("decision:p", "supersedes", "decision:q");
+        // hint surfaces, shaped for the agent (trust + evidence + askedAt)
+        const hints = proposalHints(cs, "decision:p");
+        assert.equal(hints.length, 1);
+        assert.equal(hints[0].trust, "low");
+        assert.equal(hints[0].askedAt, null);
+        // why() must NOT include the unconfirmed proposal — actions read trusted graph only
+        assert.equal(why(cs, "decision:p", 3).length, 0);
+        // after confirm, it leaves the hint surface and becomes a why() edge
+        cs.confirmProposal(id, "2026-06-19");
+        assert.equal(proposalHints(cs, "decision:p").length, 0);
+        assert.equal(why(cs, "decision:p", 3).length >= 1, true);
       } finally {
         cs.close();
       }
