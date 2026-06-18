@@ -826,13 +826,33 @@ async function runVectorizeSetup(
  */
 /**
  * Layer-1 invisible-sync auto-seal. When the session-start ff-pull fails because
- * the branch DIVERGED (both machines committed) AND every diverged commit on
- * BOTH sides is an archive-only commit, the divergence is cosmetic: archive
- * files carry a unique per-session UUID, so the two sides touch disjoint files
- * and never conflict in content (verified by merge-tree, 2026-06-16). Replay the
- * local commits onto the remote with a rebase so the user is never asked to
- * reconcile churn they did not create. Returns the calm summary on a successful
- * seal, or null when not applicable (the caller then reports a conflict).
+ * the branch DIVERGED (both machines committed) AND every LOCAL (unpushed)
+ * diverged commit is an archive-only commit, the local side is cosmetic churn:
+ * archive files carry a unique per-session UUID, so replaying them onto the
+ * remote tip touches files no human edits, and in practice never conflicts.
+ * Replay the local commits onto the remote with a rebase so the user is never
+ * asked to reconcile churn they did not create. Returns the calm summary on a
+ * successful seal, or null when not applicable (the caller then reports a
+ * conflict).
+ *
+ * Only the LOCAL side must be archive-only (broadened 2026-06-18). The common
+ * cross-machine case is one machine accruing only conversation archives while the
+ * OTHER ships real work (docs, a release); the remote then carries human commits,
+ * which the original "both sides archive-only" gate refused — leaving a "diverged"
+ * report every session. Replaying our archive commits onto that remote is exactly
+ * the manual pull the user would otherwise run by hand, so it is safe to automate.
+ * A NON-archive commit on OUR side still defers to the user: that is their own
+ * work, and only they decide how to reconcile it.
+ *
+ * The classifier is path-only, so "conflict-free" is a strong-in-practice
+ * property, not a proof: a remote commit COULD in principle touch the same
+ * archive path our local commit does (UUID filenames make this near-impossible,
+ * but it is not structurally prevented). That case is safe by the abort path
+ * below, not by the no-conflict claim — a conflicting rebase is caught, aborted
+ * (HEAD restored on the clean tree), and we return null, falling back to the same
+ * "diverged" report the old gate produced. So the worst case of the broadened
+ * gate is a rare wasted rebase attempt that self-heals — never data loss or an
+ * auto-resolved conflict (Codex review, 2026-06-18).
  *
  * Conservative by construction — every concern from the 2026-06-17 Codex review
  * is closed here:
@@ -883,15 +903,18 @@ export function attemptArchiveOnlyAutoseal(
     const behind = Number(b ?? 0) || 0;
     if (ahead === 0 || behind === 0) return null; // not a true divergence
 
-    const list = (range: string): string[] =>
-      gitOut(repoRoot, ["rev-list", range])
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-    const diverged = [...list(`${upstream}..HEAD`), ...list(`HEAD..${upstream}`)];
-    if (diverged.length === 0) return null;
-    if (!diverged.every((sha) => isArchiveOnlyCommit(repoRoot, sha, archiveRel))) {
-      return null; // human work on a side — the user decides how to reconcile
+    // Classify only OUR side. Replaying archive-only commits (unique per-session
+    // files) onto the remote tip is conflict-free in practice whatever the remote
+    // contains, so the only side that must be archive-only is the LOCAL one we
+    // rebase; a rare same-path overlap aborts cleanly below (no data loss). A
+    // non-archive commit on our side still defers to the user.
+    const localDiverged = gitOut(repoRoot, ["rev-list", `${upstream}..HEAD`])
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (localDiverged.length === 0) return null;
+    if (!localDiverged.every((sha) => isArchiveOnlyCommit(repoRoot, sha, archiveRel))) {
+      return null; // human work on our side — the user decides how to reconcile
     }
 
     // Clean tree only: refuse if any TRACKED file has uncommitted changes
@@ -911,7 +934,7 @@ export function attemptArchiveOnlyAutoseal(
     try {
       gitNet(repoRoot, ["rebase", upstream], 30_000); // onto the exact validated OID
       return {
-        summary: `archive history diverged across machines — auto-merged ${ahead} local + ${behind} remote (no conflict; unique files)`,
+        summary: `synced across machines — replayed ${ahead} local archive commit(s) onto ${behind} remote commit(s) (clean rebase)`,
       };
     } catch {
       // Roll back ONLY a rebase we actually started; with a clean tree this fully

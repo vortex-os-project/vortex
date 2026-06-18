@@ -705,12 +705,13 @@ try {
     }
   }
 
-  // Layer-1 invisible-sync auto-seal. POSITIVE: two machines diverge with ONLY
-  // archive-only commits on a CLEAN tree → seal rebases cleanly (linear history,
-  // both files kept). NEGATIVES (all must return null AND leave HEAD/tree
-  // untouched): a human commit on a side; a dirty tracked file (no autostash —
-  // defer to the user); a pre-existing interrupted git op (not ours to touch).
-  // These guards close the 2026-06-17 Codex review findings.
+  // Layer-1 invisible-sync auto-seal. POSITIVES (seal via a clean linear rebase,
+  // both sides' files kept): two machines diverge with ONLY archive-only commits;
+  // and the cross-machine case — OUR side archive-only while the REMOTE carries
+  // human work (broadened 2026-06-18). NEGATIVES (all must return null AND leave
+  // HEAD/tree untouched): a human commit on OUR side; a dirty tracked file (no
+  // autostash — defer to the user); a pre-existing interrupted git op (not ours to
+  // touch). These guards close the 2026-06-17 Codex review findings.
   {
     const arRel = "data/_session-archive";
     const G = (cwd) => (args) =>
@@ -748,6 +749,15 @@ try {
         gB(["commit", "-qm", `r ${name}`]);
         gB(["push", "-q"]);
       };
+      // Advance the remote by one HUMAN (non-archive) commit — the other machine
+      // shipping real work while this one only accrued archives.
+      const remoteHuman = async (name, body) => {
+        await writeFile(join(B, name), body);
+        gB(["pull", "-q", "--rebase"]);
+        gB(["add", "-A"]);
+        gB(["commit", "-qm", `r ${name}`]);
+        gB(["push", "-q"]);
+      };
       // Return A to a clean copy of the remote tip (drops local commits + dirt).
       const resetA = () => {
         gA(["fetch", "-q"]);
@@ -770,7 +780,26 @@ try {
         fail("auto-seal — both machines' archive files must survive the rebase");
       else log("auto-seal OK (archive-only diverge, clean tree → linear rebase, both files kept)");
 
-      // NEGATIVE 1 — a HUMAN (non-archive) commit on a side must NOT seal.
+      // POSITIVE 2 — the cross-machine case: the REMOTE carries human work while
+      // OUR side is archive-only. Replaying our archive commit onto it must seal
+      // (the broadened 2026-06-18 rule: only the LOCAL side need be archive-only).
+      gA(["push", "-q"]);
+      resetA();
+      await remoteHuman("ROADMAP.md", "remote human work");
+      await writeArchive(A, "sess-hhh.md", "H");
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "archive H"]);
+      const sealed2 = attemptArchiveOnlyAutoseal(A, arRel);
+      const parents2 = gout(A, ["log", "--pretty=%p", "-4"]).split(/\n/);
+      const hasMerge2 = parents2.some((p) => p.trim().split(/\s+/).length > 1);
+      const tracked2 = gout(A, ["ls-files"]);
+      if (!sealed2) fail("auto-seal — local-archive-only vs remote-human must seal (got null)");
+      else if (hasMerge2) fail("auto-seal — remote-human case expected linear rebase, found a merge commit");
+      else if (!tracked2.includes("sess-hhh.md") || !tracked2.includes("ROADMAP.md"))
+        fail("auto-seal — both the local archive and the remote human file must survive the rebase");
+      else log("auto-seal OK (local archive-only vs remote human → linear rebase, both kept)");
+
+      // NEGATIVE 1 — a HUMAN (non-archive) commit on OUR side must NOT seal.
       gA(["push", "-q"]);
       resetA();
       await remoteArchive("sess-ccc.md");
@@ -778,9 +807,9 @@ try {
       gA(["add", "-A"]);
       gA(["commit", "-qm", "human edit"]);
       let h0 = head(A);
-      if (attemptArchiveOnlyAutoseal(A, arRel)) fail("auto-seal — a human commit on a side must NOT auto-seal");
+      if (attemptArchiveOnlyAutoseal(A, arRel)) fail("auto-seal — a human commit on OUR side must NOT auto-seal");
       else if (head(A) !== h0) fail("auto-seal — refused (human) case must leave HEAD untouched");
-      else log("auto-seal negative OK (human commit on a side → null, HEAD untouched)");
+      else log("auto-seal negative OK (human commit on our side → null, HEAD untouched)");
 
       // NEGATIVE 2 — a DIRTY tracked file must defer to the user (no autostash).
       resetA();
@@ -795,6 +824,26 @@ try {
       else if ((await readFile(join(A, "README.md"), "utf8")) !== "dirty-tracked")
         fail("auto-seal — refused (dirty) case must leave the working change untouched");
       else log("auto-seal negative OK (dirty tracked tree → null, change untouched)");
+
+      // NEGATIVE 2b — safety boundary for the broadened gate: a remote commit that
+      // touches the SAME archive path as our local archive commit makes the rebase
+      // genuinely conflict. The seal must catch it, abort its own rebase, and leave
+      // HEAD/tree untouched (no data loss, no auto-resolution) — falling back to the
+      // diverged report. (Codex review, 2026-06-18.)
+      resetA();
+      await writeArchive(B, "sess-clash.md", "remote body"); // remote writes the path...
+      gB(["pull", "-q", "--rebase"]);
+      gB(["add", "-A"]);
+      gB(["commit", "-qm", "r clash"]);
+      gB(["push", "-q"]);
+      await writeArchive(A, "sess-clash.md", "local body"); // ...local adds the SAME path, different content
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "archive clash"]);
+      h0 = head(A);
+      if (attemptArchiveOnlyAutoseal(A, arRel)) fail("auto-seal — a same-path rebase conflict must NOT seal");
+      else if (head(A) !== h0) fail("auto-seal — conflict case must abort and leave HEAD untouched");
+      else if (gout(A, ["status", "--porcelain"])) fail("auto-seal — conflict case must leave a clean tree (rebase aborted)");
+      else log("auto-seal negative OK (same-path remote/local clash → null, rebase aborted, HEAD+tree clean)");
 
       // NEGATIVE 3 — a pre-existing interrupted git op must be left untouched.
       resetA();
