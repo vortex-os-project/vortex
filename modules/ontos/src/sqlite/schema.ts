@@ -89,6 +89,31 @@ CREATE TABLE IF NOT EXISTS proposal_evidence (
 );
 CREATE INDEX IF NOT EXISTS idx_pevidence_rel ON proposal_evidence(rel_id);
 
+-- Phase-2 (MVP-B) object proposals. Conversations surface NEW entities not yet in
+-- the trusted objects table (a component, a person) — propose them here so a relation
+-- has something to attach to. SEPARATE from objects: an unconfirmed object never
+-- affects traversal/guard. Confirm promotes it into the objects table with its
+-- proposed id; merge-to-existing is a later refinement (Codex review 2026-06-19 #4/#11).
+CREATE TABLE IF NOT EXISTS object_proposals (
+  obj_id TEXT PRIMARY KEY,           -- proposed canonical id (type:slug)
+  type TEXT NOT NULL,                -- one of OBJECT_TYPES
+  label TEXT NOT NULL,
+  trust TEXT NOT NULL,
+  trust_rank INTEGER NOT NULL,
+  verified_by TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0,
+  source_kind TEXT NOT NULL DEFAULT 'conversation',
+  source_family TEXT,
+  evidence_path TEXT,
+  evidence_span TEXT,
+  extraction_run_id TEXT,
+  proposed_at TEXT,
+  confirmed TEXT,                    -- ISO date promoted into the objects table; null = proposed
+  rejected_at TEXT,
+  asked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_obj_proposals_trust ON object_proposals(trust_rank);
+
 -- Phase-2 chunk-level processing state. NOT transcript-level: a transcript whose
 -- chunks yield zero candidates must still be marked done (else it is reprocessed
 -- forever), and a partially-failed transcript must not mark its unprocessed chunks

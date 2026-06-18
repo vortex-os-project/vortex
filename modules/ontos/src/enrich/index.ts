@@ -36,6 +36,10 @@ export {
   buildConversationRequest,
   ingestConversationProposals,
   CONVERSATION_RULES,
+  slugify,
+  validateObjectProposal,
+  tierObjectProposal,
+  ingestObjectProposals,
 } from "./conversation.js";
 export type {
   Speaker,
@@ -45,6 +49,7 @@ export type {
   ConversationExtractionRequest,
   RawConversationProposal,
   ConversationIngestOptions,
+  ObjectIngestReport,
 } from "./conversation.js";
 
 /**

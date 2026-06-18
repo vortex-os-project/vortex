@@ -3,8 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { SCHEMA } from "./schema.js";
-import type { OntObject, OntRelation, RelationType, WalkStep } from "../types.js";
-import type { ChunkState, ConversationEvidence, RelationProposal } from "../enrich/types.js";
+import type { ObjectType, OntObject, OntRelation, RelationType, WalkStep } from "../types.js";
+import type { ChunkState, ConversationEvidence, ObjectProposal, RelationProposal } from "../enrich/types.js";
 import { domainRangeViolated } from "../enrich/domain-range.js";
 
 /** The persisted enrichment-proposal shape (0.2.0). Same fields as RelationProposal. */
@@ -55,6 +55,27 @@ function dbToProposal(r: ProposalDbRow): ProposalRow {
     sourceKind: (r.source_kind as ProposalRow["sourceKind"]) ?? "record",
     sourceFamily: r.source_family,
     extractionRunId: r.extraction_run_id,
+  };
+}
+
+function dbToObjectProposal(r: Record<string, unknown>): ObjectProposal {
+  return {
+    objId: r.obj_id as string,
+    type: r.type as ObjectType,
+    label: r.label as string,
+    trust: r.trust as ObjectProposal["trust"],
+    trustRank: r.trust_rank as number,
+    verifiedBy: r.verified_by as ObjectProposal["verifiedBy"],
+    confidence: (r.confidence as number) ?? 0,
+    sourceKind: (r.source_kind as ObjectProposal["sourceKind"]) ?? "conversation",
+    sourceFamily: (r.source_family as string | null) ?? null,
+    evidencePath: (r.evidence_path as string | null) ?? null,
+    evidenceSpan: (r.evidence_span as string | null) ?? null,
+    extractionRunId: (r.extraction_run_id as string | null) ?? null,
+    proposedAt: (r.proposed_at as string | null) ?? null,
+    confirmed: (r.confirmed as string | null) ?? null,
+    rejectedAt: (r.rejected_at as string | null) ?? null,
+    askedAt: (r.asked_at as string | null) ?? null,
   };
 }
 
@@ -538,6 +559,88 @@ export class OntosStore {
       schemaVersion: r.schema_version,
       processedAt: r.processed_at,
     }));
+  }
+
+  // ── Phase-2 (MVP-B): object proposals (NEW entities from conversation) ────────
+
+  /** Store an object proposal in `object_proposals` — NEVER `objects`. Idempotent + monotonic. */
+  upsertObjectProposal(p: ObjectProposal): "inserted" | "upgraded" | "refreshed" | "kept" {
+    const before = this.getObjectProposal(p.objId);
+    this.db
+      .prepare(
+        `INSERT INTO object_proposals
+           (obj_id, type, label, trust, trust_rank, verified_by, confidence,
+            source_kind, source_family, evidence_path, evidence_span, extraction_run_id, proposed_at, confirmed)
+         VALUES
+           (@objId, @type, @label, @trust, @trustRank, @verifiedBy, @confidence,
+            @sourceKind, @sourceFamily, @evidencePath, @evidenceSpan, @extractionRunId, @proposedAt, @confirmed)
+         ON CONFLICT(obj_id) DO UPDATE SET
+           trust = excluded.trust, trust_rank = excluded.trust_rank, verified_by = excluded.verified_by,
+           confidence = excluded.confidence, label = excluded.label,
+           evidence_path = excluded.evidence_path, evidence_span = excluded.evidence_span,
+           extraction_run_id = excluded.extraction_run_id
+         WHERE excluded.trust_rank >= object_proposals.trust_rank`,
+      )
+      .run({
+        objId: p.objId,
+        type: p.type,
+        label: p.label,
+        trust: p.trust,
+        trustRank: p.trustRank,
+        verifiedBy: p.verifiedBy,
+        confidence: p.confidence,
+        sourceKind: p.sourceKind ?? "conversation",
+        sourceFamily: p.sourceFamily ?? null,
+        evidencePath: p.evidencePath ?? null,
+        evidenceSpan: p.evidenceSpan ?? null,
+        extractionRunId: p.extractionRunId ?? null,
+        proposedAt: p.proposedAt ?? null,
+        confirmed: p.confirmed ?? null,
+      });
+    if (!before) return "inserted";
+    if (p.trustRank > before.trustRank) return "upgraded";
+    if (p.trustRank === before.trustRank) return "refreshed";
+    return "kept";
+  }
+
+  getObjectProposal(objId: string): ObjectProposal | null {
+    const r = this.db.prepare(`SELECT * FROM object_proposals WHERE obj_id = ?`).get(objId) as
+      | Record<string, unknown>
+      | undefined;
+    return r ? dbToObjectProposal(r) : null;
+  }
+
+  /** Unconfirmed, un-rejected object proposals, highest trust first (the review surface). */
+  listObjectProposals(minRank = 0): ObjectProposal[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM object_proposals
+         WHERE trust_rank >= ? AND confirmed IS NULL AND rejected_at IS NULL
+         ORDER BY trust_rank DESC, obj_id`,
+      )
+      .all(minRank) as Record<string, unknown>[];
+    return rows.map(dbToObjectProposal);
+  }
+
+  /**
+   * Promote an object proposal into the trusted `objects` set — the human "yes, this
+   * is a real entity". After this, a relation proposal referencing this id can be
+   * confirmed (confirmProposal requires both endpoints to exist). Returns true on promote.
+   */
+  confirmObjectProposal(objId: string, date: string): boolean {
+    const p = this.getObjectProposal(objId);
+    if (!p || p.confirmed || p.rejectedAt) return false;
+    this.upsertObject({ id: p.objId, type: p.type, label: p.label, source: p.evidencePath ?? "conversation" });
+    this.db.prepare(`UPDATE object_proposals SET confirmed = ? WHERE obj_id = ?`).run(date, objId);
+    return true;
+  }
+
+  /** Sticky reject an object proposal (not re-surfaced). */
+  rejectObjectProposal(objId: string, date: string): boolean {
+    const p = this.getObjectProposal(objId);
+    if (!p || p.confirmed || p.rejectedAt) return false;
+    this.db.prepare(`UPDATE object_proposals SET rejected_at = ? WHERE obj_id = ?`).run(date, objId);
+    return true;
   }
 
   /**

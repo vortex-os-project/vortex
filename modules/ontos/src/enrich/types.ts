@@ -146,6 +146,42 @@ export interface ChunkState {
   readonly processedAt?: string | null;
 }
 
+/**
+ * Phase-2 (MVP-B): one NEW object the agent proposes from a conversation (an entity
+ * not yet in the trusted `objects` set). Anchored like a relation proposal.
+ */
+export interface RawObjectProposal {
+  readonly type: string; // must be an ObjectType
+  readonly label: string;
+  readonly proposedId?: string; // optional explicit id; else derived from type + label
+  readonly confidence: number;
+  readonly verifier: "cross-model" | "self";
+  readonly agreed: boolean;
+  readonly messageId: string;
+  readonly quote: string;
+  readonly speaker?: "user" | "agent";
+}
+
+/** A validated + tiered object proposal, ready to store in `object_proposals`. */
+export interface ObjectProposal {
+  readonly objId: string;
+  readonly type: import("../types.js").ObjectType;
+  readonly label: string;
+  readonly trust: Trust;
+  readonly trustRank: number;
+  readonly verifiedBy: VerifiedBy;
+  readonly confidence: number;
+  readonly sourceKind?: SourceKind;
+  readonly sourceFamily?: string | null;
+  readonly evidencePath?: string | null;
+  readonly evidenceSpan?: string | null;
+  readonly extractionRunId?: string | null;
+  readonly proposedAt?: string | null;
+  readonly confirmed?: string | null;
+  readonly rejectedAt?: string | null;
+  readonly askedAt?: string | null;
+}
+
 /** Why a raw proposal was dropped (collected into the run report; never stored). */
 export type RejectReason =
   | "unknown-relation"
@@ -155,7 +191,10 @@ export type RejectReason =
   | "bad-verdict"
   | "verifier-disagreed"
   /** Phase-2: the cited quote does not occur in the named transcript message (forged/paraphrased anchor). */
-  | "bad-anchor";
+  | "bad-anchor"
+  /** Phase-2 (MVP-B) object proposals. */
+  | "unknown-type"
+  | "bad-label";
 
 export interface IngestReport {
   readonly accepted: number;

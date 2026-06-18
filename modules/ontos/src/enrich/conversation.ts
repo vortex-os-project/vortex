@@ -19,12 +19,22 @@
  */
 
 import { createHash } from "node:crypto";
+import type { ObjectType } from "../types.js";
 import type { OntosStore } from "../sqlite/store.js";
 import { validateProposal } from "./validate.js";
 import type { Resolver } from "./validate.js";
 import { tierProposal } from "./tier.js";
 import { OBJECT_TYPES, RELATION_TYPES, DOMAIN_RANGE } from "./domain-range.js";
-import type { IngestReport, RawProposal, RejectReason } from "./types.js";
+import { TRUST_RANK } from "./types.js";
+import type {
+  IngestReport,
+  ObjectProposal,
+  RawObjectProposal,
+  RawProposal,
+  RejectReason,
+  Trust,
+  VerifiedBy,
+} from "./types.js";
 
 export type Speaker = "user" | "agent";
 
@@ -138,6 +148,7 @@ export const CONVERSATION_RULES: readonly string[] = [
   "Weight the USER over the AGENT: an agent-only assertion is low confidence and may be wrong; if the user later corrected it, extract the CORRECTED final state only.",
   "Every proposal MUST cite messageId + an exact quote copied verbatim from that message (the anchor is verified against the source).",
   "Obey the relation types + domain/range; reuse a knownObjectId rather than coin a new name.",
+  "If a relation needs an entity NOT in knownObjectIds, ALSO propose that entity as a new object (type + label + the same anchor) so the relation has an endpoint to attach to.",
   "Assign confidence in [0,1]; omit anything you are not reasonably sure of.",
 ];
 
@@ -251,6 +262,115 @@ export function ingestConversationProposals(
       speaker: raw.speaker ?? msg.speaker,
       runId: opts.extractionRunId ?? null,
     });
+    accepted++;
+  }
+  return { accepted, rejected };
+}
+
+// ── MVP-B: object proposals (conversations surface NEW entities) ────────────────
+
+function isObjectType(s: string): s is ObjectType {
+  return (OBJECT_TYPES as readonly string[]).includes(s);
+}
+
+/** Deterministic slug from a label (id = type:slug). Keeps unicode word chars. */
+export function slugify(label: string): string {
+  const s = label
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return s || "x";
+}
+
+/** Validate a raw object proposal (type ∈ OBJECT_TYPES, label, verdict). Pure. */
+export function validateObjectProposal(
+  raw: RawObjectProposal,
+): { ok: true; value: { objId: string; type: ObjectType; label: string; confidence: number } } | { ok: false; reason: RejectReason } {
+  if (!isObjectType(raw.type)) return { ok: false, reason: "unknown-type" };
+  if (!raw.label || typeof raw.label !== "string" || !raw.label.trim()) return { ok: false, reason: "bad-label" };
+  if (!(typeof raw.confidence === "number" && raw.confidence >= 0 && raw.confidence <= 1)) {
+    return { ok: false, reason: "bad-confidence" };
+  }
+  if (typeof raw.agreed !== "boolean" || (raw.verifier !== "cross-model" && raw.verifier !== "self")) {
+    return { ok: false, reason: "bad-verdict" };
+  }
+  const objId =
+    raw.proposedId && /^[a-z]+:/.test(raw.proposedId) ? raw.proposedId : `${raw.type}:${slugify(raw.label)}`;
+  return { ok: true, value: { objId, type: raw.type, label: raw.label.trim(), confidence: raw.confidence } };
+}
+
+/** Tier an object proposal. Conversation ceiling = MEDIUM (cross-model) / LOW (self). */
+export function tierObjectProposal(
+  v: { objId: string; type: ObjectType; label: string; confidence: number },
+  raw: Pick<RawObjectProposal, "verifier" | "agreed">,
+  opts?: { readonly proposedAt?: string | null; readonly sourceFamily?: string | null; readonly extractionRunId?: string | null },
+): { ok: true; value: ObjectProposal } | { ok: false; reason: "verifier-disagreed" } {
+  if (!raw.agreed) return { ok: false, reason: "verifier-disagreed" };
+  const trust: Trust = raw.verifier === "cross-model" ? "medium" : "low";
+  const verifiedBy: VerifiedBy = raw.verifier === "cross-model" ? "cross-model" : "self";
+  return {
+    ok: true,
+    value: {
+      objId: v.objId,
+      type: v.type,
+      label: v.label,
+      trust,
+      trustRank: TRUST_RANK[trust],
+      verifiedBy,
+      confidence: v.confidence,
+      sourceKind: "conversation",
+      sourceFamily: opts?.sourceFamily ?? null,
+      extractionRunId: opts?.extractionRunId ?? null,
+      proposedAt: opts?.proposedAt ?? null,
+      confirmed: null,
+    },
+  };
+}
+
+export interface ObjectIngestReport {
+  readonly accepted: number;
+  readonly rejected: readonly { readonly reason: RejectReason; readonly raw: RawObjectProposal }[];
+}
+
+/**
+ * Ingest object proposals for ONE transcript: anchor-validate → validate → tier →
+ * store in `object_proposals` (NEVER `objects`; a human confirms to promote).
+ */
+export function ingestObjectProposals(
+  store: OntosStore,
+  args: {
+    readonly transcriptId: string;
+    readonly transcriptPath: string;
+    readonly messagesById: ReadonlyMap<string, TranscriptMessage>;
+    readonly objects: readonly RawObjectProposal[];
+  },
+  opts: ConversationIngestOptions = {},
+): ObjectIngestReport {
+  const rejected: { reason: RejectReason; raw: RawObjectProposal }[] = [];
+  let accepted = 0;
+  for (const raw of args.objects) {
+    const msg = args.messagesById.get(raw.messageId);
+    if (!msg || !anchorValid(raw.quote ?? "", msg.text)) {
+      rejected.push({ reason: "bad-anchor", raw });
+      continue;
+    }
+    const v = validateObjectProposal(raw);
+    if (!v.ok) {
+      rejected.push({ reason: v.reason, raw });
+      continue;
+    }
+    const t = tierObjectProposal(v.value, raw, {
+      proposedAt: opts.proposedAt,
+      sourceFamily: args.transcriptId,
+      extractionRunId: opts.extractionRunId,
+    });
+    if (!t.ok) {
+      rejected.push({ reason: t.reason, raw });
+      continue;
+    }
+    store.upsertObjectProposal({ ...t.value, evidencePath: args.transcriptPath, evidenceSpan: raw.quote });
     accepted++;
   }
   return { accepted, rejected };

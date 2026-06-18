@@ -27,6 +27,9 @@ import {
   quoteHash,
   buildConversationRequest,
   ingestConversationProposals,
+  validateObjectProposal,
+  tierObjectProposal,
+  ingestObjectProposals,
 } from "../dist/enrich/index.js";
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 
@@ -900,6 +903,43 @@ try {
       } finally {
         rmSync(ddir, { recursive: true, force: true });
       }
+    });
+
+    // ── Phase-2 MVP-B — object proposals (new entities) + the confirm object→relation flow ──
+    check("MVP-B: object validate/tier + ingest (forged dropped) + confirm object→relation into trusted graph", () => {
+      const s = new OntosStore(join(tmp, "mvpb.sqlite"));
+      try {
+        const ok = validateObjectProposal({ type: "component", label: "Auth Module", confidence: 0.7, verifier: "self", agreed: true, messageId: "m1", quote: "x" });
+        assert.equal(ok.ok, true);
+        assert.equal(ok.value.objId, "component:auth-module");       // slug derived from label
+        assert.equal(validateObjectProposal({ type: "bogus", label: "x", confidence: 0.5, verifier: "self", agreed: true, messageId: "m1", quote: "x" }).ok, false); // unknown-type
+        const t = tierObjectProposal(ok.value, { verifier: "self", agreed: true });
+        assert.equal(t.ok, true); assert.equal(t.value.trust, "low"); // conversation/self
+
+        const messages = [{ id: "m1", speaker: "user", at: null, text: "the auth module depends on the session store" }];
+        const byId = new Map(messages.map((m) => [m.id, m]));
+        s.upsertObject({ id: "component:session-store", type: "component", label: "Session Store" }); // existing endpoint
+        const objRep = ingestObjectProposals(s, { transcriptId: "S1", transcriptPath: "/a/S1.jsonl", messagesById: byId, objects: [
+          { type: "component", label: "Auth Module", confidence: 0.8, verifier: "self", agreed: true, messageId: "m1", quote: "the auth module", speaker: "user" },
+          { type: "component", label: "Ghost", confidence: 0.6, verifier: "self", agreed: true, messageId: "m1", quote: "a quote not present in the message", speaker: "user" }, // forged
+        ] }, { extractionRunId: "run1" });
+        assert.equal(objRep.accepted, 1);
+        assert.equal(objRep.rejected[0].reason, "bad-anchor");        // forged object dropped
+        assert.equal(s.listObjectProposals().length, 1);
+        assert.equal(s.listObjectProposals()[0].objId, "component:auth-module");
+
+        // a relation referencing the (still-proposed) new object
+        const relRep = ingestConversationProposals(s, { transcriptId: "S1", transcriptPath: "/a/S1.jsonl", messagesById: byId, proposals: [
+          { sourceRef: "component:auth-module", rel: "depends-on", targetRef: "component:session-store", confidence: 0.8, verifier: "self", agreed: true, messageId: "m1", quote: "auth module depends on the session store", speaker: "user" },
+        ] }, { resolve: (x) => s.resolveAlias(x) ?? x, extractionRunId: "run1" });
+        assert.equal(relRep.accepted, 1);
+        const rid = makeRelId("component:auth-module", "depends-on", "component:session-store");
+        assert.equal(s.confirmProposal(rid, "2026-06-19"), false);    // can't confirm: object not in `objects` yet
+        assert.equal(s.confirmObjectProposal("component:auth-module", "2026-06-19"), true); // promote object
+        assert.equal(s.getObject("component:auth-module") !== null, true);
+        assert.equal(s.confirmProposal(rid, "2026-06-19"), true);     // NOW the relation confirms
+        assert.equal(s.relationProvenance(rid), "llm");               // in the trusted graph (human-confirmed)
+      } finally { s.close(); }
     });
   } finally {
     es.close();

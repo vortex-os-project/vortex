@@ -24,6 +24,7 @@ import {
   chunkMessages,
   buildConversationRequest,
   ingestConversationProposals,
+  ingestObjectProposals,
 } from "../dist/enrich/index.js";
 
 // Versions stamped on chunk state — a bump triggers reprocessing (Codex #16).
@@ -135,7 +136,9 @@ try {
     for (const item of parsed) {
       const transcriptPath = item?.transcriptPath;
       const chunkId = item?.chunkId;
-      if (typeof transcriptPath !== "string" || typeof chunkId !== "string" || !Array.isArray(item?.proposals)) {
+      const proposals = Array.isArray(item?.proposals) ? item.proposals : [];
+      const objects = Array.isArray(item?.objects) ? item.objects : [];
+      if (typeof transcriptPath !== "string" || typeof chunkId !== "string" || (proposals.length === 0 && objects.length === 0 && item?.proposals === undefined && item?.objects === undefined)) {
         skipped++;
         continue;
       }
@@ -155,19 +158,27 @@ try {
       }
       chunks++;
       const messagesById = new Map(parsedT.messages.map((m) => [m.id, m]));
+      // Objects first (new entities → object_proposals), then relations. Both land in
+      // proposal tables, never the trusted graph; a human confirms objects → relations.
+      const objReport = ingestObjectProposals(
+        store,
+        { transcriptId: parsedT.transcriptId, transcriptPath: abs, messagesById, objects },
+        { proposedAt: at, extractionRunId: runId },
+      );
       const report = ingestConversationProposals(
         store,
-        { transcriptId: parsedT.transcriptId, transcriptPath: abs, messagesById, proposals: item.proposals },
+        { transcriptId: parsedT.transcriptId, transcriptPath: abs, messagesById, proposals },
         { resolve: (x) => store.resolveAlias(x) ?? x, proposedAt: at, extractionRunId: runId },
       );
-      accepted += report.accepted;
-      rejected += report.rejected.length;
+      const acc = objReport.accepted + report.accepted;
+      accepted += acc;
+      rejected += objReport.rejected.length + report.rejected.length;
       // Chunk-level stamp — even a 0-candidate chunk is marked done so it does NOT
       // re-emit forever; a partial transcript only marks the chunks it processed (#9).
       store.setChunkState({
         transcriptId: parsedT.transcriptId,
         chunkId,
-        status: report.accepted > 0 ? "processed_with_candidates" : "processed_no_candidates",
+        status: acc > 0 ? "processed_with_candidates" : "processed_no_candidates",
         extractorVersion: EXTRACTOR_VERSION,
         promptVersion: PROMPT_VERSION,
         schemaVersion: SCHEMA_VERSION,
