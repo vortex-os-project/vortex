@@ -20,6 +20,12 @@ Entries are in reverse-chronological order (newest first).
 
 _Nothing yet._
 
+## [@vortex-os/base 0.18.5] — 2026-06-19
+
+- **`@vortex-os/base`: statusline add-on chip aliases `@vortex-os/ontos` as `ot`.** The 🧩 version chip
+  abbreviates known add-ons (`cu`, `mx`); `ontos` (no hyphen) fell through to its full name. It now reads
+  `ot` alongside `cu`/`mx`. Cosmetic only.
+
 ## [@vortex-os/base 0.18.4] — 2026-06-19
 
 - **`@vortex-os/base`: cross-machine archive divergence self-heals; an optional `vortex ontos` surface lands.**
