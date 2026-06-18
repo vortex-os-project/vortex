@@ -21,6 +21,12 @@ import {
   extractionHash,
   needsEnrichment,
   typeFromId,
+  parseTranscript,
+  chunkMessages,
+  anchorValid,
+  quoteHash,
+  buildConversationRequest,
+  ingestConversationProposals,
 } from "../dist/enrich/index.js";
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 
@@ -773,6 +779,127 @@ try {
         assert.equal(s.getChunkState("T", "c0").status, "failed_retryable");
         assert.equal(s.chunkStatesFor("T").length, 2);
       } finally { s.close(); }
+    });
+
+    // ── Phase-2 increment ② — conversation extraction core (parse/chunk/anchor/ingest) ──
+    check("Phase-2 parse: user/assistant only, speaker-tagged, tool/meta/corrupt skipped", () => {
+      const lines = [
+        JSON.stringify({ kind: "session_header", sessionId: "S1" }),
+        JSON.stringify({ kind: "meta", payload: {} }),
+        JSON.stringify({ kind: "user_message", turnId: "turn-0", at: "2026-06-19T00:00:00Z", text: "let's go with plan B", hostRaw: { uuid: "u1" } }),
+        JSON.stringify({ kind: "tool_call", text: "ignored" }),
+        JSON.stringify({ kind: "assistant_message", turnId: "turn-0", at: "2026-06-19T00:01:00Z", text: "ok, plan B it is" }),
+        "{ broken json",
+      ];
+      const p = parseTranscript(lines, "fallback");
+      assert.equal(p.transcriptId, "S1");          // from header
+      assert.equal(p.messages.length, 2);          // tool/meta/corrupt skipped
+      assert.equal(p.messages[0].speaker, "user");
+      assert.equal(p.messages[0].id, "u1");        // host uuid as stable id
+      assert.equal(p.messages[1].speaker, "agent");
+    });
+    check("Phase-2 chunk: turn-based with overlap, always progresses", () => {
+      const msgs = Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, speaker: "user", at: null, text: "x".repeat(40) }));
+      const chunks = chunkMessages(msgs, { maxChars: 100, overlap: 1 });
+      assert.ok(chunks.length >= 2);
+      const last0 = chunks[0].messages[chunks[0].messages.length - 1].id;
+      assert.equal(chunks[1].messages[0].id, last0); // overlap carries last msg forward
+      const big = chunkMessages([{ id: "b", speaker: "user", at: null, text: "y".repeat(500) }], { maxChars: 100 });
+      assert.equal(big.length, 1);                  // over-long single message → own chunk (progress)
+    });
+    check("Phase-2 anchor: real quote passes, forged/short fails; quoteHash normalizes whitespace", () => {
+      const msg = "we decided to drop the cache layer because of staleness";
+      assert.equal(anchorValid("drop the cache layer", msg), true);
+      assert.equal(anchorValid("drop the   cache\nlayer", msg), true); // whitespace-robust
+      assert.equal(anchorValid("add a cache layer", msg), false);       // forged (not present)
+      assert.equal(anchorValid("cache", msg), false);                   // too short
+      assert.equal(quoteHash("a  b\nc"), quoteHash("a b c"));           // normalized hash equal
+    });
+    check("Phase-2 conversation request: inert-data rule + vocab + messages + prior summary", () => {
+      const req = buildConversationRequest("S1", { chunkId: "c0", messages: [{ id: "m1", speaker: "user", at: null, text: "hi" }] }, ["decision:cx"], "prior");
+      assert.equal(req.transcriptId, "S1");
+      assert.equal(req.chunkId, "c0");
+      assert.equal(req.vocabulary.relationTypes.length, 8);
+      assert.ok(req.rules.some((r) => /INERT DATA/.test(r))); // prompt-injection defense present
+      assert.equal(req.priorSummary, "prior");
+    });
+    check("Phase-2 conversation ingest: anchored→stored (conversation/MEDIUM cap), forged anchor dropped, cross-transcript corroboration", () => {
+      const s = new OntosStore(join(tmp, "p2-conv.sqlite"));
+      try {
+        s.upsertObject({ id: "decision:cx", type: "decision", label: "X" });
+        s.upsertObject({ id: "decision:cy", type: "decision", label: "Y" });
+        const rid = makeRelId("decision:cx", "supersedes", "decision:cy");
+        s.upsertRelation({ relId: rid, rel: "supersedes", sourceId: "decision:cx", targetId: "decision:cy", provenance: "deterministic", confidence: 1 });
+        const messages = [{ id: "m1", speaker: "user", at: null, text: "X supersedes Y now, the old Y plan is dropped" }];
+        const byId = new Map(messages.map((m) => [m.id, m]));
+        const good = { sourceRef: "decision:cx", rel: "supersedes", targetRef: "decision:cy", evidencePath: "", confidence: 0.7, verifier: "self", agreed: true, messageId: "m1", quote: "X supersedes Y now", speaker: "user" };
+        const forged = { sourceRef: "decision:cx", rel: "causes", targetRef: "decision:cy", evidencePath: "", confidence: 0.6, verifier: "self", agreed: true, messageId: "m1", quote: "this quote is not in the message at all", speaker: "user" };
+        const rep = ingestConversationProposals(s, { transcriptId: "S1", transcriptPath: "/a/S1.jsonl", messagesById: byId, proposals: [good, forged] }, { resolve: (x) => s.resolveAlias(x) ?? x, extractionRunId: "run1" });
+        assert.equal(rep.accepted, 1);
+        assert.equal(rep.rejected.length, 1);
+        assert.equal(rep.rejected[0].reason, "bad-anchor");      // forged quote dropped, never stored
+        const got = s.getProposal(rid);
+        assert.equal(got.trust, "medium");                       // conversation cap (deterministic match would be HIGH)
+        assert.equal(got.sourceKind, "conversation");
+        assert.equal(got.sourceFamily, "S1");
+        assert.equal(s.corroborationCount(rid), 1);
+        // a SECOND transcript corroborating the same triple → distinct-transcript count 2
+        ingestConversationProposals(s, { transcriptId: "S2", transcriptPath: "/a/S2.jsonl", messagesById: byId, proposals: [good] }, { resolve: (x) => s.resolveAlias(x) ?? x, extractionRunId: "run2" });
+        assert.equal(s.corroborationCount(rid), 2);
+        // no leak: the trusted edge stays deterministic — the conversation proposal never
+        // overwrote relations (it lives only in relation_proposals until a human confirms).
+        assert.equal(s.relationProvenance(rid), "deterministic");
+      } finally { s.close(); }
+    });
+    check("enrich-conversation script: emit chunks → ingest anchored proposals + chunk state (forged dropped)", () => {
+      const convScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-conversation.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-conv-cli-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        const archive = join(ddir, "data", "_session-archive", "normalized", "2026", "06");
+        mkdirSync(archive, { recursive: true });
+        const tfile = join(archive, "TS1.jsonl");
+        writeFileSync(tfile, [
+          JSON.stringify({ kind: "session_header", sessionId: "TS1" }),
+          JSON.stringify({ kind: "user_message", turnId: "turn-0", at: "2026-06-19T00:00:00Z", text: "we are dropping plan Y in favor of plan X", hostRaw: { uuid: "um1" } }),
+          JSON.stringify({ kind: "assistant_message", turnId: "turn-0", at: "2026-06-19T00:01:00Z", text: "understood" }),
+        ].join("\n") + "\n");
+
+        const reqFile = join(ddir, "reqs.json");
+        execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", reqFile], { stdio: "ignore" });
+        const reqs = JSON.parse(readFileSync(reqFile, "utf8"));
+        assert.equal(reqs.length, 1);                       // one chunk
+        assert.equal(reqs[0].transcriptId, "TS1");
+        assert.equal(reqs[0].chunkId, "c0");
+        assert.ok(reqs[0].messages.some((m) => m.id === "um1")); // the user message is in the chunk
+
+        const propFile = join(ddir, "props.json");
+        writeFileSync(propFile, JSON.stringify([
+          {
+            transcriptPath: tfile,
+            chunkId: "c0",
+            proposals: [
+              { sourceRef: "decision:planx", rel: "supersedes", targetRef: "decision:plany", confidence: 0.7, verifier: "self", agreed: true, messageId: "um1", quote: "dropping plan Y in favor of plan X", speaker: "user" },
+              { sourceRef: "decision:planx", rel: "causes", targetRef: "decision:plany", confidence: 0.6, verifier: "self", agreed: true, messageId: "um1", quote: "a quote that does not occur anywhere", speaker: "user" }, // forged anchor → dropped
+            ],
+          },
+        ]));
+        execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--ingest", propFile], { stdio: "ignore" });
+
+        const s = new OntosStore(ddb);
+        try {
+          const props = s.listProposals();
+          assert.equal(props.length, 1);                    // valid anchored stored; forged dropped (else 2)
+          assert.equal(props[0].rel, "supersedes");
+          assert.equal(props[0].sourceKind, "conversation");
+          assert.equal(props[0].sourceFamily, "TS1");
+          assert.equal(s.corroborationCount(props[0].relId), 1);
+          assert.equal(s.getChunkState("TS1", "c0").status, "processed_with_candidates");
+        } finally { s.close(); }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
     });
   } finally {
     es.close();

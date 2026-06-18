@@ -28,6 +28,24 @@ export {
 } from "./validate.js";
 export type { Resolver } from "./validate.js";
 export { tierProposal } from "./tier.js";
+export {
+  parseTranscript,
+  chunkMessages,
+  quoteHash,
+  anchorValid,
+  buildConversationRequest,
+  ingestConversationProposals,
+  CONVERSATION_RULES,
+} from "./conversation.js";
+export type {
+  Speaker,
+  TranscriptMessage,
+  ParsedTranscript,
+  Chunk,
+  ConversationExtractionRequest,
+  RawConversationProposal,
+  ConversationIngestOptions,
+} from "./conversation.js";
 
 /**
  * Extraction hash for change detection (§4 step 3): a record needs (re-)enrichment

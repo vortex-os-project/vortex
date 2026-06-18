@@ -153,7 +153,9 @@ export type RejectReason =
   | "no-evidence"
   | "bad-confidence"
   | "bad-verdict"
-  | "verifier-disagreed";
+  | "verifier-disagreed"
+  /** Phase-2: the cited quote does not occur in the named transcript message (forged/paraphrased anchor). */
+  | "bad-anchor";
 
 export interface IngestReport {
   readonly accepted: number;
