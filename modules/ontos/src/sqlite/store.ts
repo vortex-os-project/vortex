@@ -242,6 +242,16 @@ export class OntosStore {
     };
   }
 
+  /** Index health snapshot (for `vortex ontos check` / the session-start ambient line). */
+  counts(): { objects: number; relations: number; proposals: number } {
+    const n = (sql: string): number => (this.db.prepare(sql).get() as { n: number }).n;
+    return {
+      objects: n("SELECT COUNT(*) n FROM objects"),
+      relations: n("SELECT COUNT(*) n FROM relations"),
+      proposals: n("SELECT COUNT(*) n FROM relation_proposals WHERE confirmed IS NULL AND rejected_at IS NULL"),
+    };
+  }
+
   /** All canonical object ids (for the enrichment request's knownObjectIds — reuse, don't invent). */
   allObjectIds(): string[] {
     return (this.db.prepare(`SELECT id FROM objects ORDER BY id`).all() as { id: string }[]).map(

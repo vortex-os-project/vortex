@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
 import { runSlash } from "@vortex-os/slash-commands";
+import { sqlite as ontosSqlite } from "@vortex-os/ontos";
 import {
   createRitualRegistry,
   collectSessionStartReport,
@@ -4035,12 +4036,12 @@ async function verifyVortex(log, fail) {
     const registry = createRitualRegistry();
     const context = makeContext(vortexTmp);
 
-    // 1) /vortex help — 8 subcommands + 4 sibling commands.
+    // 1) /vortex help — 9 subcommands (incl. ontos add-on) + 4 sibling commands.
     const help = await runSlash("/vortex help", { registry, context });
     if (!help || help.subcommand !== "help") {
       fail(`/vortex help returned ${JSON.stringify(help)?.slice(0, 60)}`);
-    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 8) {
-      fail(`/vortex help expected 8 subcommands, got ${help.subcommands?.length}`);
+    } else if (!Array.isArray(help.subcommands) || help.subcommands.length !== 9) {
+      fail(`/vortex help expected 9 subcommands, got ${help.subcommands?.length}`);
     } else if (!Array.isArray(help.siblingCommands) || help.siblingCommands.length !== 4) {
       fail(`/vortex help expected 4 siblingCommands (session-start/log/decision/reindex), got ${help.siblingCommands?.length}`);
     } else {
@@ -4049,6 +4050,7 @@ async function verifyVortex(log, fail) {
       const doctorEntry = help.subcommands.find((s) => s.name === "doctor");
       const updateEntry = help.subcommands.find((s) => s.name === "update");
       const syncEntry = help.subcommands.find((s) => s.name === "sync");
+      const ontosEntry = help.subcommands.find((s) => s.name === "ontos");
       const expectedSiblings = ["session-start", "log", "decision", "reindex"];
       const siblingNames = help.siblingCommands.map((s) => s.name).sort();
       const expectedSorted = [...expectedSiblings].sort();
@@ -4064,13 +4066,44 @@ async function verifyVortex(log, fail) {
         fail(`/vortex help: sync entry expected state=active, got ${JSON.stringify(syncEntry)}`);
       } else if (!updateEntry || updateEntry.state !== "active") {
         fail(`/vortex help: update entry expected state=active, got ${JSON.stringify(updateEntry)}`);
+      } else if (!ontosEntry || ontosEntry.state !== "active") {
+        fail(`/vortex help: ontos entry expected state=active, got ${JSON.stringify(ontosEntry)}`);
       } else if (!siblingsMatch) {
         fail(`/vortex help siblingCommands mismatch — expected ${expectedSorted.join(",")}, got ${siblingNames.join(",")}`);
       } else if (help.siblingCommands.some((s) => !s.description || s.description.length < 10)) {
         fail(`/vortex help siblingCommands should each carry a non-trivial description`);
       } else {
-        log(`/vortex help OK (7 subcommands + 4 siblingCommands; status/import/doctor/update/sync=active)`);
+        log(`/vortex help OK (9 subcommands incl. ontos + 4 siblingCommands; all active)`);
       }
+    }
+
+    // 1a-ontos) /vortex ontos — the OPTIONAL add-on command path. ontos resolves in
+    // this workspace, so we exercise no-index / check / why-no-target / unknown-sub.
+    {
+      const oRoot = await mkdtemp(join(tmpdir(), "vortex-ontos-cmd-"));
+      const oCtx = makeContext(oRoot);
+      const noIdx = await runSlash("/vortex ontos check", { registry, context: oCtx });
+      if (!noIdx || noIdx.subcommand !== "ontos" || noIdx.status !== "no-index") {
+        fail(`/vortex ontos check (no index) expected status=no-index, got ${JSON.stringify(noIdx)?.slice(0, 80)}`);
+      } else {
+        const store = new ontosSqlite.OntosStore(join(oRoot, "data", "_indexes", "ontos.sqlite"));
+        store.upsertObject({ id: "decision:x", type: "decision", label: "x" });
+        store.upsertObject({ id: "decision:y", type: "decision", label: "y" });
+        store.close();
+        const chk = await runSlash("/vortex ontos check", { registry, context: oCtx });
+        const why0 = await runSlash("/vortex ontos why", { registry, context: oCtx });
+        const unk = await runSlash("/vortex ontos bogus", { registry, context: oCtx });
+        if (!chk || chk.status !== "ok" || chk.counts?.objects !== 2) {
+          fail(`/vortex ontos check expected ok with 2 objects, got ${JSON.stringify(chk)?.slice(0, 80)}`);
+        } else if (!why0 || why0.status !== "error") {
+          fail(`/vortex ontos why (no target) expected status=error, got ${JSON.stringify(why0)?.slice(0, 80)}`);
+        } else if (!unk || unk.status !== "not-implemented") {
+          fail(`/vortex ontos bogus expected status=not-implemented, got ${JSON.stringify(unk)?.slice(0, 80)}`);
+        } else {
+          log(`/vortex ontos OK (no-index → built → check=2 objects, why-no-target=error, unknown=not-implemented)`);
+        }
+      }
+      await rm(oRoot, { recursive: true, force: true });
     }
 
     // 1b) /vortex update is wired through the dispatcher. In this dev tree the

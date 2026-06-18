@@ -89,7 +89,7 @@ import {
  * `npx vortex init` / `status` / `doctor` working without the user typing the
  * `vortex vortex` double word.
  */
-const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup"] as const;
+const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup", "ontos"] as const;
 
 export interface CliIo {
   /** Write a chunk to stdout. Default: `process.stdout.write`. */

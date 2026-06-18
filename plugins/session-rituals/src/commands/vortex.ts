@@ -231,6 +231,21 @@ export interface VortexGlobalSetupResult {
   readonly nextActions: readonly string[];
 }
 
+/** `/vortex ontos <check|why>` — the optional ontos add-on's status + decision trail. */
+export interface VortexOntosResult {
+  readonly subcommand: "ontos";
+  readonly status: "ok" | "not-installed" | "no-index" | "error" | "not-implemented";
+  readonly action?: "check" | "why";
+  readonly counts?: { readonly objects: number; readonly relations: number; readonly proposals: number };
+  readonly why?: {
+    readonly target: string;
+    readonly resolved: string | null;
+    readonly steps: readonly unknown[];
+    readonly hints: readonly unknown[];
+  };
+  readonly message: string;
+}
+
 export type VortexResult =
   | VortexInitResult
   | VortexStatusResult
@@ -239,6 +254,7 @@ export type VortexResult =
   | VortexSyncResult
   | VortexUpdateResult
   | VortexGlobalSetupResult
+  | VortexOntosResult
   | VortexPlannedResult
   | VortexHelpResult;
 
@@ -269,6 +285,7 @@ export const vortexCommand: Command<VortexResult> = {
     if (sub === "update") return runUpdate(input, restAfterSub);
     if (sub === "sync") return runSync(input, restAfterSub);
     if (sub === "global-setup") return runGlobalSetup(input, restAfterSub);
+    if (sub === "ontos") return runOntos(input, restAfterSub);
     if (sub === "help" || sub === "") return runHelp();
     if ((PLANNED_SUBS as readonly string[]).includes(sub)) {
       return {
@@ -332,6 +349,12 @@ function runHelp(): VortexHelpResult {
         name: "global-setup",
         description:
           "Enable VortEX from ANY folder: merge a SessionStart/SessionEnd hook + instance pointer into your global ~/.claude (settings.json + vortex-global.json) and add a pointer block to ~/.claude/CLAUDE.md. Merge-safe and idempotent. Pass --decline to dismiss the offer so it stops appearing.",
+        state: "active",
+      },
+      {
+        name: "ontos",
+        description:
+          "Optional ontos add-on — a lightweight ontology of your operational world. `check` (index health), `why <target>` (decision trail + unconfirmed hints). Reindex/enrich run via `npx rebuild-ontos` / `npx enrich-ontos`. Absent if the add-on isn't installed.",
         state: "active",
       },
       { name: "help", description: "Show this list.", state: "active" },
@@ -1442,6 +1465,101 @@ const COUNT_KEY_TO_DIR: Record<keyof VortexStatusResult["counts"], string> = {
   runbooks: "runbooks",
   hubs: "hubs",
 };
+
+/**
+ * `/vortex ontos <check|why ...>` — the OPTIONAL ontos add-on. ontos is detected
+ * lazily (`await import` in try/catch), so base works fine without it. This is an
+ * isolated command path: a bug here affects only `/vortex ontos`, never the
+ * session-start report or other commands. reindex/enrich stay on their own scripts
+ * (`npx rebuild-ontos` / `enrich-ontos`); the agent invokes those directly.
+ */
+async function runOntos(input: CommandInput, rest: readonly string[]): Promise<VortexOntosResult> {
+  const sub = (rest[0] ?? "check").trim();
+  let ontos: typeof import("@vortex-os/ontos");
+  try {
+    ontos = await import("@vortex-os/ontos");
+  } catch (e) {
+    // A module-not-found is the add-on simply not being installed; anything else
+    // (a broken add-on, a missing peer like better-sqlite3) is a real error — don't
+    // mis-diagnose it as "not installed".
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") {
+      return {
+        subcommand: "ontos",
+        status: "not-installed",
+        message: "ontos add-on is not installed — `npm i @vortex-os/ontos`, then `npx rebuild-ontos`.",
+      };
+    }
+    return {
+      subcommand: "ontos",
+      status: "error",
+      message: `ontos add-on failed to load: ${(e as Error)?.message ?? String(e)}`,
+    };
+  }
+  const dbPath = join(input.context.dataDir, "_indexes", "ontos.sqlite");
+  if (!existsSync(dbPath)) {
+    return {
+      subcommand: "ontos",
+      status: "no-index",
+      message: "ontos index is not built yet — run `npx rebuild-ontos` (deterministic, read-only on your records).",
+    };
+  }
+  // Store ops (open/query a possibly-corrupt sqlite) must not escape to the CLI's
+  // top-level catch (which would exit 1); convert any failure to a status:"error"
+  // result so the agent gets a clean, narratable shape (Codex review).
+  let store: InstanceType<typeof ontos.sqlite.OntosStore> | undefined;
+  try {
+    store = new ontos.sqlite.OntosStore(dbPath);
+    if (sub === "check") {
+      const counts = store.counts();
+      return {
+        subcommand: "ontos",
+        status: "ok",
+        action: "check",
+        counts,
+        message: `ontos index: ${counts.objects} objects, ${counts.relations} relations, ${counts.proposals} pending proposal(s).`,
+      };
+    }
+    if (sub === "why") {
+      const target = rest.slice(1).join(" ").trim();
+      if (!target) {
+        return { subcommand: "ontos", status: "error", action: "why", message: "usage: /vortex ontos why <object-id-or-name>" };
+      }
+      const resolved = store.resolveAlias(target) ?? target;
+      const steps = ontos.actions.why(store, resolved, 3);
+      const hints = ontos.actions.proposalHints(store, resolved);
+      return {
+        subcommand: "ontos",
+        status: "ok",
+        action: "why",
+        why: { target, resolved, steps, hints },
+        message:
+          steps.length || hints.length
+            ? `decision trail for "${resolved}" — ${steps.length} confirmed step(s), ${hints.length} unconfirmed hint(s).`
+            : `no recorded reasoning for "${target}" (the records may not state a typed relation).`,
+      };
+    }
+    return {
+      subcommand: "ontos",
+      status: "not-implemented",
+      message: `unknown ontos subcommand "${sub}". try: check | why <target>. (reindex/enrich run via \`npx rebuild-ontos\` / \`npx enrich-ontos\`.)`,
+    };
+  } catch (e) {
+    return {
+      subcommand: "ontos",
+      status: "error",
+      message: `ontos ${sub} failed (index may be corrupt — try \`npx rebuild-ontos\`): ${(e as Error)?.message ?? String(e)}`,
+    };
+  } finally {
+    // Guard close() too: a throw here would mask the result and escape to the CLI's
+    // top-level catch (exit 1) — the very thing this try/catch prevents (Codex r2).
+    try {
+      store?.close();
+    } catch {
+      // best-effort — the file lock releases on process exit anyway
+    }
+  }
+}
 
 async function runStatus(input: CommandInput): Promise<VortexStatusResult> {
   const { dataDir } = input.context;
