@@ -18,7 +18,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
-_Nothing yet._
+### @vortex-os/base
+
+- **Session start now auto-reclaims a stale `.git/index.lock`.** A crashed or force-quit prior session (often an UNATTENDED delegated run whose terminal closed before git released the lock) can leave `.git/index.lock` behind. That lock blocks BOTH the fast-forward pull AND the archive auto-commit, so the next session falsely reported "diverged / uncommitted changes" — every session, until someone deleted the lock by hand. The start ritual (and every archive-sync commit path: end / tick / catch-up) now removes a provably-stale lock — older than a 10-minute TTL, since git holds `index.lock` only for the brief span of an index write, so an older one cannot be a live operation — before pulling, and reports it as a calm `🔓 cleared a stale git lock` line. A FRESH lock is left untouched (a real concurrent op may hold it), only `index.lock` is reclaimed (a genuine interrupted merge/rebase is left for the user), the path resolves via `git rev-parse --git-path` (worktree/submodule-safe), and a re-stat just before unlink narrows the TOCTOU window. Strictly safer than the manual `rm .git/index.lock` remedy.
+- **New behavior: consolidate overlapping hand-offs.** Archiving only clears *finished* batons, so several still-open hand-offs on the same theme could pile up (e.g. ten active files that are really four topics) and clutter the session-start report until the 7-day sweep. The agent now proposes merging them: the newest eligible (prior, inactive) baton per theme becomes the survivor, every still-open item is copied in with its pointers, and the absorbed files are archived — leaving one legible baton per live theme. Agent-driven, user-confirmed, prior-sessions-only (never the current or a concurrent session's baton); documented in the `AI-RULES` router template.
 
 ## [@vortex-os/ontos 0.3.0-beta.0] — 2026-06-19 (beta)
 
