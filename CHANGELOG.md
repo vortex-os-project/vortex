@@ -20,6 +20,31 @@ Entries are in reverse-chronological order (newest first).
 
 _Nothing yet._
 
+## [@vortex-os/ontos 0.3.0-beta.0] — 2026-06-19 (beta)
+
+- **Phase 2 (beta): agent-mediated extraction from CONVERSATION transcripts, surfaced as human-confirmed proposals.**
+  ontos can now mine closed session transcripts (not just curated records) for ontology candidates, and propose
+  NEW objects — so a conversation's substance (components built, problems hit, decisions made, fixes applied) is
+  captured, not just relations between pre-existing objects. On a real conversation this took the yield from ~0
+  (relations-only on existing objects) to dozens of objects + relations.
+  - **Separate + safe.** Conversation-sourced relations/objects land in `relation_proposals` / `object_proposals`,
+    NEVER the trusted graph, until a human confirms. Conversation trust is capped at **MEDIUM** — a "matching"
+    deterministic record may itself be a summary derived from that conversation (circular corroboration), so HIGH
+    stays human-only.
+  - **Anchored + verifiable.** Every candidate cites a verbatim quote from a named transcript message, validated
+    against the source text (forged/paraphrased anchors dropped). Cross-conversation corroboration is
+    `COUNT(DISTINCT transcript)` over append-only evidence (idempotent under re-runs / overlapping chunks).
+  - **Durable.** Confirmed conversation knowledge is written to an ontos-owned record under `data/ontos/` that the
+    rebuild reads back — so it survives a deterministic rebuild + syncs across machines via git. (Also closes the
+    general gap where confirmed relations were not re-read on rebuild.)
+  - **New CLI** `enrich-conversation`: `--emit` / `--ingest` / `--write-record` / `--review` / `--confirm <id>` /
+    `--reject <id>` (now shipped via `bin` + `files`). Schema/tier extended additively — Phase-1 unchanged.
+  - **Beta limitations (follow-ups):** cross-model verification is supported via the proposal `verifier` field but
+    not auto-wired to Codex; sensitive-transcript handling (local model / redaction) is not done — pilot on
+    non-sensitive transcripts only; session-end auto-extraction is manual (`enrich-conversation`) for now.
+  - Tests: **59/59** (Phase-1 regression + Phase-2 data model, tier ceiling, anchor validation, ingest, object
+    lifecycle, durability round-trip). Cross-checked (Codex) at the design stage; validated on a real conversation.
+
 ## [@vortex-os/base 0.18.5] — 2026-06-19
 
 - **`@vortex-os/base`: statusline add-on chip aliases `@vortex-os/ontos` as `ot`.** The 🧩 version chip

@@ -61,6 +61,14 @@ for (let i = 0; i < args.length; i++) {
   } else if (a === "--write-record") {
     mode = "write-record";
     if (args[i + 1] && !args[i + 1].startsWith("--")) ioFile = resolve(args[++i]);
+  } else if (a === "--review") {
+    mode = "review";
+  } else if (a === "--confirm" && args[i + 1]) {
+    mode = "confirm";
+    ioFile = args[++i]; // an id (obj or rel), not a path
+  } else if (a === "--reject" && args[i + 1]) {
+    mode = "reject";
+    ioFile = args[++i];
   }
 }
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
@@ -131,6 +139,33 @@ try {
     console.error(
       `[enrich-conversation] write-record: ${w.objects} object(s) + ${w.relations} relation(s) -> ${recPath}`,
     );
+  } else if (mode === "review") {
+    // The demand-driven confirm UX is agent-mediated (the agent surfaces a hint in
+    // context and you say yes). This is the power/test path: see what is pending.
+    const objs = store.listObjectProposals();
+    const rels = store.listProposals().filter((p) => !p.confirmed && !p.rejectedAt);
+    console.error(`[enrich-conversation] review: ${objs.length} object + ${rels.length} relation proposal(s) pending`);
+    for (const o of objs) console.log(`OBJ  [${o.trust}] ${o.objId}  "${o.label}"`);
+    for (const r of rels) console.log(`REL  [${r.trust}] ${r.relId}  ${r.sourceId} ${r.rel} ${r.targetId}`);
+  } else if (mode === "confirm" || mode === "reject") {
+    const id = ioFile;
+    const date = new Date().toISOString().slice(0, 10);
+    const recPath = join(dataDir, "ontos", "conversation-confirmed.md");
+    let did = false;
+    let kind = "";
+    if (store.getObjectProposal(id)) {
+      kind = "object";
+      did = mode === "confirm" ? store.confirmObjectProposal(id, date) : store.rejectObjectProposal(id, date);
+    } else if (store.getProposal(id)) {
+      kind = "relation";
+      did = mode === "confirm" ? store.confirmProposal(id, date) : store.rejectProposal(id, date);
+    } else {
+      console.error(`[enrich-conversation] ${mode}: id not found: ${id}`);
+      process.exit(2);
+    }
+    // Keep the durable ontos record current after any conversation confirm/reject.
+    if (did) writeConversationRecord(store, recPath);
+    console.error(`[enrich-conversation] ${mode} ${kind} ${id}: ${did ? "ok (durable record updated)" : "no-op (already decided / guard refused)"}`);
   } else {
     // ingest: [{ transcriptPath, chunkId, proposals: [RawConversationProposal...], objects: [...] }]
     const parsed = JSON.parse(readFileSync(ioFile, "utf8"));

@@ -13,8 +13,8 @@ connects, and acts on recurring situations.
 
 Phase 1 is **text-first**: the ontology is built only from existing markdown
 records (the failure ledger, decision-log, memories, runbooks, `[[wikilinks]]`),
-with **no screen perception and no background daemon** (those are Phase 2, only if
-Phase 1 proves its value). Storage is **sqlite** (better-sqlite3) with recursive-CTE
+with **no screen perception and no background daemon** (deferred — Phase 1 had to prove
+its value first; Phase 2 became *conversation extraction*, see below). Storage is **sqlite** (better-sqlite3) with recursive-CTE
 traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
 
 Implemented and verified (typecheck/build/verify 47/47; confirmed on a real
@@ -55,6 +55,31 @@ Phase 2 (vision / daemon).
 
 Design: the concept and Phase 1 build spec live in the maintainer's VortEX
 instance (Codex-reviewed, 2 rounds).
+
+## Phase 2 — conversation extraction (beta, 0.3.0-beta.0)
+
+Phase 2 mines **closed session transcripts** (not just curated records) for ontology
+candidates, and proposes **new objects** so a conversation's substance is captured —
+not only relations between pre-existing objects. Everything stays a **human-confirmed
+proposal**, kept separate from the trusted graph.
+
+- **Safe by construction.** Conversation candidates go to `relation_proposals` /
+  `object_proposals`, never the trusted graph, until you confirm. Conversation trust is
+  capped at **MEDIUM** (a matching record may be derived from the same conversation —
+  circular corroboration), so HIGH stays human-only.
+- **Anchored.** Each candidate cites a verbatim quote from a named message, validated
+  against the transcript (forged/paraphrased quotes are dropped). Corroboration =
+  `COUNT(DISTINCT transcript)` over append-only evidence.
+- **Durable.** Confirmed conversation knowledge is written to an ontos-owned record
+  under `data/ontos/` that the rebuild reads back, so it survives a rebuild + syncs via git.
+- **CLI** (`enrich-conversation`): `--emit` (→ agent) · `--ingest` (agent →) ·
+  `--review` · `--confirm <id>` · `--reject <id>` · `--write-record`. Extraction is
+  agent-mediated (ontos has no LLM of its own); the transcript is treated as inert data.
+
+**Beta limitations:** cross-model verification is supported via the proposal `verifier`
+field but not yet auto-wired to Codex; sensitive-transcript handling (local model /
+redaction) is not done — pilot on **non-sensitive** transcripts only; session-end
+auto-extraction is manual for now. Verified by 59/59 tests + a real-conversation pilot.
 
 ## Develop
 
