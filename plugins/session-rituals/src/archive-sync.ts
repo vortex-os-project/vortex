@@ -120,6 +120,83 @@ export function detectInterruptedGitOp(repoRoot: string): string | null {
   return null;
 }
 
+/**
+ * A `.git/index.lock` older than this is treated as crashed-session debris and
+ * reclaimed at session start. git holds index.lock only for the brief span of an
+ * index write (commit / add / merge), so a lock this old cannot belong to a live
+ * operation; sized to match the archive sync's own crash TTL.
+ */
+const GIT_INDEX_LOCK_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Reclaim a stale `.git/index.lock` left by a crashed or killed prior session —
+ * the common aftermath of an UNATTENDED delegated run whose terminal closed
+ * before git released the lock. Such a lock blocks BOTH the session-start
+ * fast-forward pull AND the archive auto-commit, so every following session
+ * surfaces a false "diverged / uncommitted changes" warning until someone
+ * deletes it by hand (observed recurring, 2026-06-19).
+ *
+ * Safe because it removes the lock ONLY when it is provably stale: git writes no
+ * PID into index.lock (so — unlike the archive `.sync.lock` — the dead-PID probe
+ * is unavailable and only the age signal applies), but git holds the lock for at
+ * most the brief duration of an index write, so a lock older than the TTL cannot
+ * be a live operation. A FRESH lock is left untouched (a real concurrent op may
+ * hold it). ONLY `index.lock` is reclaimed — a genuine interrupted merge / rebase
+ * / cherry-pick (MERGE_HEAD, rebase-merge, …) is deliberately left for the user
+ * to reconcile, and `pull --ff-only` refuses into such a state regardless.
+ *
+ * Resolves the path via `git rev-parse --git-path` so it works when `.git` is a
+ * FILE (a linked worktree or submodule), not a directory. Returns the reclaimed
+ * lock's age in ms (for the report), or null when nothing was reclaimed (no lock,
+ * a still-fresh lock, or not a git repo). Best-effort: never throws. Exported for
+ * tests.
+ */
+export function reclaimStaleGitIndexLock(
+  repoRoot: string,
+  nowMs: number = Date.now(),
+  ttlMs: number = GIT_INDEX_LOCK_TTL_MS,
+): number | null {
+  try {
+    const rel = gitOut(repoRoot, ["rev-parse", "--git-path", "index.lock"]).trim();
+    if (!rel) return null;
+    const lock = isAbsolute(rel) ? rel : join(repoRoot, rel);
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(lock).mtimeMs;
+    } catch {
+      return null; // no lock present
+    }
+    const ageMs = nowMs - mtimeMs;
+    if (ageMs < ttlMs) return null; // fresh — a live op may hold it; leave it
+    // TOCTOU guard: re-stat immediately before unlinking and bail unless it is
+    // still the SAME stale lock (mtime unchanged) — so a lock that was replaced
+    // since the first stat is left alone. A microscopic residual window remains
+    // (a fresh lock created AFTER this re-stat but BEFORE the unlink); it is
+    // IRREDUCIBLE without cooperation from git (Node has no atomic
+    // remove-if-mtime), but bounded and benign in practice:
+    //   - The only realistic concurrent deleter of a >TTL-stale lock is ANOTHER
+    //     reclaim (git never force-removes its own index.lock), and two reclaims
+    //     target the same stale file → the loser's rmSync is a no-op (force
+    //     ignores ENOENT). Reaching the dangerous case needs a real git index
+    //     write to BEGIN inside that sub-millisecond gap on this same repo.
+    //   - Even then it cannot corrupt the index: git writes index.lock then
+    //     ATOMICALLY renames it onto index, so a vanished lock makes that rename
+    //     fail and the op abort cleanly — at worst one best-effort automated git
+    //     op errors out and self-heals next session; the real index is untouched.
+    // This is strictly safer than the standard manual remedy (`rm
+    // .git/index.lock`), which has no guard at all.
+    try {
+      if (statSync(lock).mtimeMs !== mtimeMs) return null; // replaced — leave it
+    } catch {
+      return null; // already gone — nothing to reclaim
+    }
+    rmSync(lock, { force: true });
+    return ageMs;
+  } catch {
+    return null; // not a git repo / git error — best-effort
+  }
+}
+
 /** Why the auto-commit step did not commit (when `committed` is false). */
 export type ArchiveCommitSkip =
   | "off" // autoRecord.archiveCommit disabled
@@ -635,6 +712,13 @@ export async function runArchiveSync(
     }
     let committed = false;
     let commitSkipped: ArchiveCommitSkip | undefined;
+    // Reclaim a stale `.git/index.lock` (crashed/killed prior session) before
+    // the commit gate, so it does not falsely register as "git-busy" and skip
+    // the archive commit. This covers EVERY archive-sync caller (session
+    // start/end, mid-session tick, manual catch-up) — not just the session-start
+    // pull, which is reclaimed separately upstream. Only a provably-stale lock is
+    // removed; a genuine interrupted merge/rebase still yields "git-busy" below.
+    reclaimStaleGitIndexLock(ctx.repoRoot);
     if (!config.autoRecord.archiveCommit) {
       commitSkipped = "off";
     } else if (detectInterruptedGitOp(ctx.repoRoot)) {

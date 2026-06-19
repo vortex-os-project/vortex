@@ -553,6 +553,14 @@ export function renderSessionStartReport(
   extras?: {
     readonly git?: GitPullResult | null;
     /**
+     * Age (ms) of a stale `.git/index.lock` that the start ritual reclaimed
+     * before pulling — left by a crashed/killed prior session, it would
+     * otherwise block the pull AND the archive commit and surface as a false
+     * "diverged" warning every session. Rendered as a calm "done, nothing
+     * needed" line. Absent/undefined when no lock was reclaimed (the norm).
+     */
+    readonly lockReclaimedMs?: number;
+    /**
      * Installed `@vortex-os/base` version (resolved locally, no network — from
      * the shipped template index). Rendered as an always-present line so the
      * running framework version is visible EVERY session, not only when an
@@ -677,6 +685,17 @@ export function renderSessionStartReport(
       git.conflict
         ? `- git: ⚠️ ${git.summary} — nothing was changed automatically; offer to show the user what differs and help reconcile.`
         : `- git: ${git.summary}`,
+    );
+  }
+
+  // Stale-lock reclaim: a crashed/killed prior session left a `.git/index.lock`
+  // that this start cleared before pulling. Done automatically and safely — a
+  // calm one-line "taken care of", NOT a ⚠️ the user must act on.
+  if (typeof extras?.lockReclaimedMs === "number") {
+    const mins = Math.round(extras.lockReclaimedMs / 60_000);
+    const age = mins >= 60 ? `~${Math.round(mins / 60)}h` : `~${Math.max(1, mins)}m`;
+    lines.push(
+      `- 🔓 cleared a stale git lock (\`index.lock\`, ${age} old) left by a crashed/killed prior session — pull and archive commit then ran normally; nothing needed from you.`,
     );
   }
 

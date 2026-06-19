@@ -1,6 +1,6 @@
 export { createRitualRegistry } from "./registry.js";
 export type { RitualRegistryOptions } from "./registry.js";
-export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash, detectInterruptedGitOp, collectCarryover, tickIsDue, humanCommitDates, attemptArchiveOnlyAutoseal } from "./cli-dispatch.js";
+export { runVortexCli, buildRegistry, resolveRepoRoot, argvToSlash, detectInterruptedGitOp, reclaimStaleGitIndexLock, collectCarryover, tickIsDue, humanCommitDates, attemptArchiveOnlyAutoseal } from "./cli-dispatch.js";
 export type { CliIo } from "./cli-dispatch.js";
 export {
   applyGlobalSetup,

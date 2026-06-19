@@ -26,6 +26,7 @@ import {
   autoReindexMemory,
   countUncommitted,
   detectInterruptedGitOp,
+  reclaimStaleGitIndexLock,
   collectCarryover,
   ensureWorklogEntry,
   createHandoffSkeleton,
@@ -616,6 +617,59 @@ try {
         }
       } catch (e) {
         log(`detectInterruptedGitOp SKIPPED (git unavailable: ${String(e?.message ?? e).slice(0, 60)})`);
+      }
+
+      // reclaimStaleGitIndexLock against a REAL git repo: no lock → null; a FRESH
+      // lock is left untouched (a live op may hold it); a STALE lock (older than
+      // the TTL) is removed and its age returned. A genuine MERGE_HEAD is NOT
+      // touched. Validates the recurring "false diverged every session" fix.
+      try {
+        const repo = await mkdtemp(join(tmpdir(), "vortex-reclaim-"));
+        try {
+          execFileSync("git", ["init", "-q"], { cwd: repo, stdio: "ignore" });
+          const lockPath = (() => {
+            const rel = execFileSync("git", ["rev-parse", "--git-path", "index.lock"], { cwd: repo, encoding: "utf8" }).trim();
+            return isAbsolute(rel) ? rel : join(repo, rel);
+          })();
+          // (a) no lock → null
+          if (reclaimStaleGitIndexLock(repo) !== null) {
+            fail("reclaimStaleGitIndexLock — no lock present must return null");
+          }
+          // (b) fresh lock (default TTL) → left untouched, returns null
+          await writeFile(lockPath, "", "utf8");
+          if (reclaimStaleGitIndexLock(repo) !== null) {
+            fail("reclaimStaleGitIndexLock — a fresh lock must NOT be reclaimed");
+          } else if (!existsSync(lockPath)) {
+            fail("reclaimStaleGitIndexLock — a fresh lock must remain on disk");
+          }
+          // (c) a lock whose REAL mtime is backdated past the DEFAULT TTL →
+          // reclaimed (exercises the actual mtime-age path + the re-stat guard,
+          // not just a forced ttlMs=0).
+          await writeFile(lockPath, "", "utf8");
+          const old = new Date(Date.now() - 30 * 60 * 1000); // 30 min ago
+          await utimes(lockPath, old, old);
+          const age = reclaimStaleGitIndexLock(repo); // default 10-min TTL
+          if (typeof age !== "number" || age < 10 * 60 * 1000) {
+            fail(`reclaimStaleGitIndexLock — a 30-min-old lock must be reclaimed under the default TTL, got ${JSON.stringify(age)}`);
+          } else if (existsSync(lockPath)) {
+            fail("reclaimStaleGitIndexLock — a stale lock must be removed from disk");
+          } else {
+            log("reclaimStaleGitIndexLock OK (no lock → null; fresh lock kept; backdated lock reclaimed under default TTL via --git-path)");
+          }
+        } finally {
+          await rm(repo, { recursive: true, force: true });
+        }
+      } catch (e) {
+        log(`reclaimStaleGitIndexLock SKIPPED (git unavailable: ${String(e?.message ?? e).slice(0, 60)})`);
+      }
+
+      // The reclaim notice renders as a calm "done, nothing needed" line, NOT a ⚠️.
+      const reclaimMd = renderSessionStartReport(r, { lockReclaimedMs: 12 * 60 * 60 * 1000 });
+      const reclaimLine = reclaimMd.split("\n").find((l) => l.includes("index.lock")) ?? "";
+      if (!reclaimLine.includes("🔓") || reclaimLine.includes("⚠️") || !/nothing needed/i.test(reclaimLine)) {
+        fail(`session-start render — reclaim notice should be a calm 🔓 line, got ${JSON.stringify(reclaimLine)}`);
+      } else {
+        log("session-start render OK (lock reclaim → calm 🔓 'nothing needed' line, not a ⚠️)");
       }
 
       // index.lock gets lock-specific wording (NOT the merge/rebase "finish or abort").

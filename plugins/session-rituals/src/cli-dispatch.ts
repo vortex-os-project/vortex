@@ -54,6 +54,7 @@ import {
   gitOut,
   gitNet,
   detectInterruptedGitOp,
+  reclaimStaleGitIndexLock,
   isArchiveOnlyCommit,
   type ArchiveSyncResult,
 } from "./archive-sync.js";
@@ -1016,6 +1017,20 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
 
   const environment = resolveSessionEnvironment(ctx, config);
 
+  // A stale `.git/index.lock` left by a crashed/killed prior session (common
+  // after an unattended delegated run whose terminal closed) blocks BOTH the
+  // pull below AND the archive auto-commit further down — surfacing every later
+  // session as a false "diverged / uncommitted" warning until it is deleted by
+  // hand. Reclaim it FIRST when provably stale (see reclaimStaleGitIndexLock); a
+  // live op is never clobbered, and a genuine interrupted merge/rebase is left
+  // alone. Best-effort: never block startup on the reclaim itself.
+  let lockReclaimedMs: number | null = null;
+  try {
+    lockReclaimedMs = reclaimStaleGitIndexLock(repoRoot);
+  } catch {
+    // best-effort — a reclaim failure must never break session start
+  }
+
   // Fast-forward pull when a remote exists. Conflicts reported, never resolved.
   // gitNet (30s bound): the start hook BLOCKS session startup, so a stalled
   // remote must degrade to "pull failed" instead of hanging the whole start.
@@ -1253,6 +1268,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   out(
     renderSessionStartReport(report, {
       git,
+      lockReclaimedMs: lockReclaimedMs ?? undefined,
       baseVersion,
       missingWorklogDays,
       catchUp: catchUp ?? undefined,
@@ -1524,7 +1540,7 @@ async function runCatchUpCli(repoRoot: string, out: (s: string) => void): Promis
 // sync needs them and cli-dispatch imports archive-sync, so they live at the
 // bottom of that dependency edge). Re-exported here so the package surface
 // (`index.ts` → cli-dispatch) and existing tests keep working unchanged.
-export { detectInterruptedGitOp } from "./archive-sync.js";
+export { detectInterruptedGitOp, reclaimStaleGitIndexLock } from "./archive-sync.js";
 
 /**
  * Assemble the Tier-1 carryover signal for the session-start report. The
