@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/ontos",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Add-on — a lightweight ontology of your operational world (objects, typed relations, multi-hop traversal) built from VortEX records, layered on @vortex-os/base. Phase 1 is text-first and sqlite-backed; Phase 2 adds agent-mediated extraction from records AND conversation transcripts as proposals kept separate from the trusted graph, with opt-in cross-model verification behind a fail-closed privacy gate. No formal OWL/RDF reasoner.",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -39,7 +39,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify": "node scripts/verify.mjs",
-    "prepublishOnly": "node scripts/require-changelog.mjs && npm run build"
+    "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && npm run build && node scripts/scan-leaks.mjs"
   },
   "dependencies": {
     "yaml": "^2.6.0"

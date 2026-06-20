@@ -21,6 +21,10 @@ Entries are in reverse-chronological order (newest first).
 
 - **`vortex log --help` no longer creates a junk `## --help` worklog entry.** The `log` command took the rest of the input as the section title verbatim, so a help flag (`--help`, `-h`) — or any bare `-…`/`--…` token — was written as a `## --help` section instead of showing usage. It now rejects a flag-like section title with a usage message and writes NOTHING. Regression test added (`/log --help` → rejected, no entry created).
 
+## [@vortex-os/ontos 0.3.1] — 2026-06-21
+
+- **README brought current + two mechanical pre-publish gates so docs/leaks can't be skipped again.** `0.3.0` shipped with a stale README (still "Phase 1 (0.2.0) / beta", and — wrongly — "cross-model not yet auto-wired", the actual headline feature) and, separately, ontos's `prepublishOnly` ran NO leak scan (only base did), so the release went out unverified for leaks. Fixes: (1) README rewritten to the 0.3.0/0.3.1 reality (cross-model verification + the fail-closed egress gate + the F3 demotion + the hedged trust model). (2) A **docs-version stamp gate** (`require-docs-current.mjs`): the README must carry `<!-- docs-version: <version> -->` for the published version, so a version bump cannot ship without opening (and updating) the README. (3) A **leak scan** (`scan-leaks.mjs`, the sibling of base's) is now wired into ontos `prepublishOnly` — secrets / never-publish files / stray control bytes / the PII denylist are checked on every ontos release. No code/behavior change to the library itself.
+
 ## [@vortex-os/ontos 0.3.0] — 2026-06-21
 
 Promotes the Phase-2 conversation-extraction line (`0.3.0-beta.0` → `beta.2`, below) to **stable**, after a real-data dogfood of the cross-model verification + privacy gate, plus the F3 demotion fix.

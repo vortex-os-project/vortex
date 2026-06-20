@@ -1,5 +1,7 @@
 # @vortex-os/ontos
 
+<!-- docs-version: 0.3.1 -->
+
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
 `@vortex-os/base`. It is a distinct add-on from `@vortex-os/memory-extended`:
@@ -9,7 +11,7 @@ connects, and acts on recurring situations.
 > Sibling add-ons, one line: **remember** (`memory-extended`) · **perceive**
 > (`computer-use`) · **model** (`ontos`).
 
-## Status — Phase 1 (0.2.0)
+## Status — Phase 2 stable (0.3.0)
 
 Phase 1 is **text-first**: the ontology is built only from existing markdown
 records (the failure ledger, decision-log, memories, runbooks, `[[wikilinks]]`),
@@ -17,8 +19,10 @@ with **no screen perception and no background daemon** (deferred — Phase 1 had
 its value first; Phase 2 became *conversation extraction*, see below). Storage is **sqlite** (better-sqlite3) with recursive-CTE
 traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
 
-Implemented and verified (typecheck/build/verify 47/47; confirmed on a real
-instance — e.g. `literal-control-bytes` → 6 occurrences, guard fires):
+Phase 1 (text-first graph) is the foundation below; Phase 2 (conversation
+extraction + cross-model verification) is the section after it. Implemented and
+verified (typecheck/build/verify 119/119; confirmed on a real instance — e.g.
+`literal-control-bytes` → 6 occurrences, guard fires):
 
 - **`sqlite/OntosStore`** — schema; idempotent object/relation upsert
   (relId = `sha256(source⏎relation⏎target)`); alias-based identity resolution;
@@ -56,7 +60,7 @@ Phase 2 (vision / daemon).
 Design: the concept and Phase 1 build spec live in the maintainer's VortEX
 instance (Codex-reviewed, 2 rounds).
 
-## Phase 2 — conversation extraction (beta, 0.3.0-beta.0)
+## Phase 2 — conversation extraction + cross-model verification (0.3.0)
 
 Phase 2 mines **closed session transcripts** (not just curated records) for ontology
 candidates, and proposes **new objects** so a conversation's substance is captured —
@@ -82,11 +86,24 @@ proposal**, kept separate from the trusted graph.
   edited transcript re-extracts, and its stale *unconfirmed conversation* candidates are
   purged (confirmed knowledge and record-sourced proposals are never touched).
 
-**Beta limitations:** cross-model verification is supported via the proposal `verifier`
-field but not yet auto-wired to Codex; sensitive-transcript handling (local model /
-redaction) is not done — pilot on **non-sensitive** transcripts only; `--scan` is the
-auto-extraction entry point, but wiring it to fire automatically at session start is not
-done yet. Verified by 62 tests + a real-conversation pilot.
+- **Cross-model verification (0.3.0).** A self-checked candidate is LOW; an independent
+  second model (e.g. Codex) agreeing raises it to **cross-model / MEDIUM**. It is OPT-IN
+  and privacy-gated: only with `.agent/vortex.json → ontos.verify.crossVendorEgress` (or
+  `--cross-vendor-egress`) does ingest honor a `cross-model` verdict, and every candidate
+  must clear a **fail-closed gate** — config on · deterministic secret/PII filter · the
+  extractor's affirmative `sensitive:false` · only the triple + a ≤ 240-char quote ever
+  leaves the host · ingest re-checks the whole gate and downgrades anything that fails.
+- **Used by default, hedged.** Extracted knowledge is used immediately, scaled by
+  `conversationUse` (high/medium/low — never asserted as fact); the user **corrects rather
+  than approves**. It earns confidence from salient un-objected use and loses it from a
+  correction. A re-ingest can **demote** a stale verdict (same conversation source only;
+  a different transcript's corroboration, and confirmed/rejected rows, are protected).
+- **Surfacing.** Session start shows a `🧠 ontos:` line; a fresh install shows a one-time
+  `rebuild-ontos` bootstrap cue instead of sitting dormant.
+
+**Still a follow-up:** sensitive-transcript handling (local model / redaction) is not done
+— pilot on **non-sensitive** transcripts only. Verified by 119 tests + a real-conversation
+dogfood (cross-model verification + the privacy gate, end-to-end on real data).
 
 ## Develop
 
