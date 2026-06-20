@@ -589,10 +589,14 @@ export function renderSessionStartReport(
       readonly rawPruned: number;
       readonly retentionDays: number;
     };
-    readonly vectorized?: {
-      readonly memories: number;
-      readonly sessionChunks: number;
-    };
+    /**
+     * The INCREMENTAL recall refresh was just kicked off in a detached background
+     * worker (the index already exists; newly-archived sessions / changed memories
+     * fold in without blocking session start). Replaces the old inline pass that
+     * reported per-run chunk counts but hung session start for minutes on a heavy
+     * corpus — the count is no longer known at report time (the worker runs after).
+     */
+    readonly vectorizeRefresh?: boolean;
     /**
      * Ontos knowledge-graph status (optional `@vortex-os/ontos` add-on). Present ONLY
      * when the add-on is installed AND its index exists — absent otherwise (no line).
@@ -874,9 +878,8 @@ export function renderSessionStartReport(
     );
   }
 
-  const vec = extras?.vectorized;
-  if (vec && vec.sessionChunks > 0) {
-    lines.push(`- indexed for search: ${vec.sessionChunks} new conversation chunk${vec.sessionChunks === 1 ? "" : "s"}`);
+  if (extras?.vectorizeRefresh) {
+    lines.push("- 🔎 refreshing conversation search in the background — won't block startup");
   }
 
   const ontos = extras?.ontos;

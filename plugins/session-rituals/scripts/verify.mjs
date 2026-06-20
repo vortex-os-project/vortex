@@ -1282,19 +1282,59 @@ try {
         const base = { vectorizeOn: true, dbExists: false, autoDownloadOn: true, addonPresent: true, setupInProgress: false };
         const cases = [
           [{ ...base, vectorizeOn: false }, "none", "vectorize off"],
-          [{ ...base, dbExists: true }, "inline", "db exists → incremental inline"],
-          [{ ...base }, "spawn-setup", "db missing + add-on + auto-download → spawn"],
+          [{ ...base, dbExists: true }, "spawn-incremental", "db exists → background incremental refresh"],
+          [{ ...base }, "spawn-setup", "db missing + add-on + auto-download → spawn setup"],
           [{ ...base, autoDownloadOn: false }, "none", "auto-download off → no spawn"],
           [{ ...base, addonPresent: false }, "none", "no add-on → nothing"],
-          [{ ...base, setupInProgress: true }, "none", "setup already running → no duplicate spawn"],
-          [{ ...base, dbExists: true, autoDownloadOn: false, addonPresent: false }, "inline", "db exists wins over flags"],
+          [{ ...base, setupInProgress: true }, "none", "a worker already running → no duplicate spawn"],
+          [{ ...base, dbExists: true, setupInProgress: true }, "none", "db exists but a build/refresh is already running → skip"],
+          [{ ...base, dbExists: true, autoDownloadOn: false, addonPresent: false }, "spawn-incremental", "db exists wins over flags"],
         ];
         let ok = true;
         for (const [flags, want, why] of cases) {
           const got = decideVectorizeAction(flags);
           if (got !== want) { fail(`decideVectorizeAction (${why}) — expected ${want}, got ${got}`); ok = false; }
         }
-        if (ok) log(`decideVectorizeAction OK (${cases.length} cases: off / inline / spawn-setup gating)`);
+        if (ok) log(`decideVectorizeAction OK (${cases.length} cases: off / spawn-incremental / spawn-setup / lock gating)`);
+      }
+
+      // acquireVectorizeLock — the shared atomic lock behind first-time setup AND
+      // the incremental refresh worker. Guards "two workers never write the index
+      // at once" and "a crashed worker's lock is reclaimable, a live one is not".
+      {
+        const { acquireVectorizeLock } = await import("../dist/cli-dispatch.js");
+        const lkRoot = await mkdtemp(join(tmpdir(), "vortex-vzlock-"));
+        try {
+          const lkCtx = makeContext(lkRoot);
+          const lockFile = join(lkCtx.dataDir, "_indexes", ".vectorize.lock");
+          let ok = true;
+          // 1) first acquire succeeds; a second while held is refused (null).
+          const a = acquireVectorizeLock(lkCtx);
+          if (!a) { fail("acquireVectorizeLock — first acquire returned null"); ok = false; }
+          const b = acquireVectorizeLock(lkCtx);
+          if (b) { fail("acquireVectorizeLock — second acquire must be null while held"); ok = false; b.release(); }
+          // 2) release frees it (file gone); re-acquire then succeeds.
+          a?.release();
+          if (existsSync(lockFile)) { fail("acquireVectorizeLock — release left the lock file behind"); ok = false; }
+          const c = acquireVectorizeLock(lkCtx);
+          if (!c) { fail("acquireVectorizeLock — re-acquire after release returned null"); ok = false; }
+          c?.release();
+          // 3) a STALE lock (older than the TTL → crashed worker) is reclaimed.
+          await writeFile(lockFile, "99999-crashed\n", "utf8");
+          const old = new Date(Date.now() - 7 * 60 * 60 * 1000); // 7h ago > 6h TTL
+          await utimes(lockFile, old, old);
+          const d = acquireVectorizeLock(lkCtx);
+          if (!d) { fail("acquireVectorizeLock — stale lock should be reclaimed"); ok = false; }
+          d?.release();
+          // 4) a FRESH foreign lock (another live worker) is respected, not stolen.
+          await writeFile(lockFile, "12345-live\n", "utf8"); // mtime = now → not stale
+          const e = acquireVectorizeLock(lkCtx);
+          if (e) { fail("acquireVectorizeLock — fresh foreign lock must not be reclaimed"); ok = false; e.release(); }
+          if (!existsSync(lockFile)) { fail("acquireVectorizeLock — foreign lock was wrongly deleted"); ok = false; }
+          if (ok) log("acquireVectorizeLock OK (acquire / refuse-while-held / release / re-acquire / stale-reclaim / live-foreign-respected)");
+        } finally {
+          await rm(lkRoot, { recursive: true, force: true });
+        }
       }
 
       // ttsAutoDownload — default on; explicit false off; malformed → fail-closed off; explicit true on.

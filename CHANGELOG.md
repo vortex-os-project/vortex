@@ -18,7 +18,11 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
-_Nothing pending — the 2026-06-20 releases below cover the day's work._
+_Nothing pending._
+
+## [@vortex-os/base 0.18.10] — 2026-06-21
+
+- **Session start no longer blocks on conversation vectorization (8–10 min hang → instant).** The start ritual folded newly-archived sessions into the semantic-recall index INLINE (`await vectorizeIndex(...)`), on the assumption the incremental pass was always cheap. For a heavy user (many large sessions a day) each start re-embedded a large backlog, hanging the prompt for minutes **every** launch — and, by blowing past the hook window, dropping the start report entirely. The incremental refresh now runs in a DETACHED background worker (`vortex vectorize --refresh`), exactly like the first-time setup and TTS-model spawns: session start fires it and returns immediately; the index catches up just after and is ready by the next session. The heavy work is fully OUT of the hook lifecycle, so it can never lengthen the hook or leave it broken mid-run. The worker shares the SAME atomic lock as first-time setup — unified into one `acquireVectorizeLock` helper (ownership token + TTL reclaim) — so a build and a refresh never write the index at once, two refreshes never overlap, and a crashed worker's lock is auto-reclaimed (never a permanent lock). Cache-only (no model download on the refresh path) and best-effort (a throw never escapes the worker). Real-host verified end-to-end (session start ~8–10 min → ~3 s; the detached worker takes the lock and indexes in the background) + a new `acquireVectorizeLock` lock-semantics test (acquire / refuse-while-held / release / stale-reclaim / live-foreign-respected) and updated `decideVectorizeAction` gate cases. `AI-RULES` router wording updated to say vectorization runs in a background worker.
 
 ## [@vortex-os/base 0.18.9] — 2026-06-20
 
