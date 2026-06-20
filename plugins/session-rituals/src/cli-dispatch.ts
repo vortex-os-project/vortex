@@ -576,49 +576,97 @@ export function acquireVectorizeLock(ctx: ModuleContext): VectorizeLock | null {
 }
 
 /**
+ * Launch a detached background `vortex` worker (the SAME node + bin entry +
+ * `args`, never `npx` which could drift PATH / package resolution) that OUTLIVES
+ * the short-lived session-start hook AND, on Windows, survives the host app
+ * (e.g. Claude Code) being fully quit.
+ *
+ * `spawn(..., { detached, stdio: "ignore" })` + `unref()` already lets the worker
+ * outlive its immediate spawner. But on Windows a host app may put its whole
+ * descendant tree in a Job Object with kill-on-close, and Node exposes no
+ * `CREATE_BREAKAWAY_FROM_JOB` flag — so a plain detached child can still be killed
+ * when the app exits. To break out of that job we have the WMI service create the
+ * process: a `Win32_Process.Create` child is parented to WmiPrvSE, NOT to us, so
+ * it is outside our job entirely. PowerShell issues the one CIM call and exits;
+ * the worker runs on regardless. On ANY failure (no PowerShell, CIM error) we
+ * fall back to the plain detached spawn, so behavior is never WORSE than before.
+ *
+ * The WMI child inherits the WMI service's environment, not ours, so we do NOT
+ * rely on `VORTEX_REPO_ROOT`: the worker's CurrentDirectory is set to `repoRoot`
+ * and `resolveRepoRoot()` recovers it from cwd (an instance root). The plain
+ * fallback still passes the env, belt-and-suspenders. `windowsHide` keeps any
+ * transient PowerShell off-screen.
+ */
+function spawnDetachedWorker(repoRoot: string, args: readonly string[]): void {
+  const node = process.execPath;
+  const script = process.argv[1] ?? "";
+  const plainSpawn = (): void => {
+    const child = spawn(node, [script, ...args], {
+      cwd: repoRoot,
+      env: { ...process.env, VORTEX_REPO_ROOT: repoRoot },
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    // Swallow a spawn failure (e.g. ENOENT) so it never throws an unhandled
+    // 'error' event; the next session simply retries, or a manual run works.
+    child.on("error", () => {});
+    child.unref();
+  };
+
+  if (process.platform !== "win32") {
+    plainSpawn();
+    return;
+  }
+
+  // Windows: break out of any kill-on-close Job Object via WMI process creation.
+  try {
+    const quoteArg = (s: string): string => `"${s.replace(/"/g, '\\"')}"`;
+    const commandLine = [node, script, ...args].map(quoteArg).join(" ");
+    const psLit = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+    const psScript =
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create ` +
+      `-Arguments @{ CommandLine = ${psLit(commandLine)}; CurrentDirectory = ${psLit(repoRoot)} }; ` +
+      `exit [int]$r.ReturnValue`;
+    const ps = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { detached: true, stdio: "ignore", windowsHide: true },
+    );
+    // No PowerShell (ENOENT) → fall back. A non-zero CIM ReturnValue (WMI blocked)
+    // → fall back, so the refresh still runs (in-job, but it runs).
+    ps.on("error", () => plainSpawn());
+    ps.on("exit", (code) => {
+      if (code !== 0) plainSpawn();
+    });
+    ps.unref();
+  } catch {
+    plainSpawn();
+  }
+}
+
+/**
  * Launch the first-time recall setup in the background and return immediately.
- * Re-runs the SAME node + bin entry with the `vectorize` subcommand (never
- * `npx`, which could drift PATH / package resolution). Detached + `unref()` so
- * it outlives this short-lived session-start process; `stdio: "ignore"` so it
- * holds no pipes open; `windowsHide` so no console window flashes on Windows.
+ * Detached + job-breakaway via {@link spawnDetachedWorker} so it outlives both the
+ * session-start hook and a host-app quit.
  */
 function spawnVectorizeSetup(repoRoot: string): void {
-  const child = spawn(process.execPath, [process.argv[1] ?? "", "vectorize"], {
-    cwd: repoRoot,
-    env: { ...process.env, VORTEX_REPO_ROOT: repoRoot },
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  // Swallow a spawn failure (e.g. ENOENT) so it never throws an unhandled
-  // 'error' event; the next session simply retries, or a manual `vortex
-  // vectorize` works.
-  child.on("error", () => {});
-  child.unref();
+  spawnDetachedWorker(repoRoot, ["vectorize"]);
 }
 
 /**
  * Launch the INCREMENTAL recall refresh in the background and return immediately.
- * Same detached / `unref()` pattern as {@link spawnVectorizeSetup}, but runs the
- * cache-only `vortex vectorize --refresh` pass against the EXISTING index — it
- * folds newly-archived sessions / changed memories in WITHOUT ever blocking
- * session start. This replaces the old inline `await vectorizeIndex(...)`: for a
+ * Runs the cache-only `vortex vectorize --refresh` pass against the EXISTING index
+ * — folds newly-archived sessions / changed memories in WITHOUT ever blocking
+ * session start. This replaced the old inline `await vectorizeIndex(...)`: for a
  * heavy user a single session can add thousands of chunks, so embedding them on
  * the session-start critical path hung the prompt for minutes. The worker takes
- * the same atomic lock as setup (never overlaps a build or another refresh), and
- * a crashed worker's lock is reclaimed after the TTL — so it cannot leave a
- * permanent lock the way an in-hook job could.
+ * the same atomic lock as setup (never overlaps a build or another refresh), a
+ * crashed worker's lock is reclaimed after the TTL, and — via
+ * {@link spawnDetachedWorker} — it survives a host-app quit on Windows.
  */
 function spawnVectorizeRefresh(repoRoot: string): void {
-  const child = spawn(process.execPath, [process.argv[1] ?? "", "vectorize", "--refresh"], {
-    cwd: repoRoot,
-    env: { ...process.env, VORTEX_REPO_ROOT: repoRoot },
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  child.on("error", () => {});
-  child.unref();
+  spawnDetachedWorker(repoRoot, ["vectorize", "--refresh"]);
 }
 
 // ---------------------------------------------------------------------------
