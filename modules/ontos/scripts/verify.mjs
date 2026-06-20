@@ -30,6 +30,11 @@ import {
   validateObjectProposal,
   tierObjectProposal,
   ingestObjectProposals,
+  classifySensitivity,
+  candidateSensitivity,
+  crossVendorEgressEligible,
+  egressPayload,
+  QUOTE_EGRESS_CAP,
   deriveConversationUse,
   deriveGuardEligible,
   applyDecay,
@@ -235,10 +240,10 @@ try {
       const detRel = makeRelId("decision:2026-06-17-x", "supersedes", "decision:2026-06-10-y");
       es.upsertRelation({ relId: detRel, rel: "supersedes", sourceId: "decision:2026-06-17-x", targetId: "decision:2026-06-10-y", provenance: "deterministic", confidence: 1 });
       const report = ingestProposals(es, [
-        raw({ sourceRef: "component:vortex-os/base", rel: "affects", targetRef: "component:vortex-os/base", verifier: "cross-model", agreed: true }),
+        raw({ sourceRef: "component:vortex-os/base", rel: "affects", targetRef: "component:vortex-os/base", verifier: "cross-model", agreed: true, sensitive: false, evidenceSpan: "base affects base" }),
         raw({ sourceRef: "problem:failure:dist-trap", rel: "covered-by", targetRef: "rule:feedback_build_first", verifier: "self", agreed: true }),
         raw({ sourceRef: "decision:2026-06-17-x", rel: "supersedes", targetRef: "decision:2026-06-10-y", verifier: "self", agreed: true }), // dup of deterministic
-      ], { resolve: (x) => (es.resolveAlias(x) ?? x), sourceRecordHash: "h1", proposedAt: "2026-06-19" });
+      ], { resolve: (x) => (es.resolveAlias(x) ?? x), sourceRecordHash: "h1", proposedAt: "2026-06-19", crossVendorEgress: true });
       assert.equal(report.accepted, 3);
       assert.equal(report.rejected.length, 0);
       assert.equal(es.getProposal(makeRelId("component:vortex-os/base", "affects", "component:vortex-os/base")).trust, "medium");
@@ -1134,6 +1139,131 @@ try {
 {
   console.log("[verify-ontos] trust/usage policy");
 
+  // ---- deterministic sensitivity filter (cross-vendor egress FLOOR) ----
+  check("sensitivity: flags secrets / credentials (fail-closed floor)", () => {
+    const cred = [
+      "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX1234",
+      "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      "AKIAIOSFODNN7EXAMPLE",
+      "Authorization: Bearer abcdef1234567890",
+      "password = hunter2supersecret",
+      "-----BEGIN OPENSSH PRIVATE KEY-----",
+      "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4",
+    ];
+    for (const s of cred) assert.equal(classifySensitivity(s).sensitive, true, `should flag: ${s}`);
+  });
+  check("sensitivity: flags personal identifiers (email / card / SSN / RRN / phone)", () => {
+    assert.equal(classifySensitivity("reach me at jane.doe@example.com").sensitive, true);
+    assert.equal(classifySensitivity("card 4111 1111 1111 1111").sensitive, true);
+    assert.equal(classifySensitivity("ssn 123-45-6789").sensitive, true);
+    assert.equal(classifySensitivity("주민번호 900101-1234567").sensitive, true);
+    assert.equal(classifySensitivity("call 010-1234-5678").sensitive, true);
+  });
+  check("sensitivity: hardened patterns (JSON/camelCase secrets, cred URL, base64, vendor keys, obfuscated email, digit runs)", () => {
+    const flagged = [
+      '"password": "hunter2value"',
+      "apiKey = abcdef1234567890",
+      "accessToken: \"xyzlongenoughvalue\"",
+      "postgres://user:p4ssword@db.host/app",
+      "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA",
+      "glpat-ABCDEFGHIJKLMNOPQRST",
+      "use sk_live_ABCDEFGHIJKLMNOPQRST now",
+      "blob ZHVtbXlzZWNyZXR2YWx1ZXdpdGhsb3Rzb2ZjaGFyczEyMzQ1Ng==",
+      "reach me: john [at] example [dot] com",
+      "the id is 123456789 ok",
+      "sha 0123456789abcdef0123456789abcdef01234567",
+    ];
+    for (const s of flagged) assert.equal(classifySensitivity(s).sensitive, true, `should flag: ${s}`);
+  });
+  check("sensitivity: ordinary technical text is NOT flagged (feature stays usable)", () => {
+    const ok = [
+      "decision dist-trap supersedes the old build flow",
+      "component:vortex-os/base depends-on better-sqlite3",
+      "we bumped the version to 0.18.6 and ran npm publish",
+      "the recurs-as edge counts 3 occurrences",
+    ];
+    for (const s of ok) assert.equal(classifySensitivity(s).sensitive, false, `should NOT flag: ${s}`);
+  });
+  check("candidateSensitivity scans quote + triple refs; reasons reported", () => {
+    const v = candidateSensitivity({
+      quote: "my key is sk-proj-ABCDEFGHIJKLMNOPQRSTUV12",
+      sourceRef: "decision:x",
+      rel: "supersedes",
+      targetRef: "decision:y",
+    });
+    assert.equal(v.sensitive, true);
+    assert.ok(v.reasons.includes("openai-key"));
+    // a clean candidate is safe
+    assert.equal(candidateSensitivity({ quote: "we chose plan X over plan Y", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" }).sensitive, false);
+    // empty -> not sensitive (and no throw)
+    assert.equal(candidateSensitivity({}).sensitive, false);
+  });
+
+  // ---- cross-vendor egress gate (ALL layers must pass; fail closed) ----
+  check("egress gate: a clean candidate with egress ON + affirmed non-sensitive is eligible", () => {
+    const d = crossVendorEgressEligible({
+      crossVendorEgress: true, modelSensitive: false, quote: "we chose plan X over plan Y",
+      sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y",
+    });
+    assert.equal(d.eligible, true);
+    assert.deepEqual(d.blockedBy, []);
+  });
+  check("egress gate: config OFF blocks (layer 1)", () => {
+    const d = crossVendorEgressEligible({ crossVendorEgress: false, modelSensitive: false, quote: "plan X over Y", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" });
+    assert.equal(d.eligible, false);
+    assert.ok(d.blockedBy.includes("egress-disabled"));
+  });
+  check("egress gate: deterministic sensitivity blocks even with egress ON (layer 2, floor)", () => {
+    const d = crossVendorEgressEligible({ crossVendorEgress: true, modelSensitive: false, quote: "email me at a@b.com about it", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" });
+    assert.equal(d.eligible, false);
+    assert.ok(d.blockedBy.some((b) => b.startsWith("deterministic:")));
+  });
+  check("egress gate: layer 3 requires AFFIRMATIVE sensitive:false (undefined OR true both block)", () => {
+    const base = { crossVendorEgress: true, quote: "we chose plan X", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" };
+    assert.equal(crossVendorEgressEligible({ ...base }).eligible, false); // undefined = not affirmed
+    assert.ok(crossVendorEgressEligible({ ...base }).blockedBy.includes("not-affirmed-nonsensitive"));
+    assert.equal(crossVendorEgressEligible({ ...base, modelSensitive: true }).eligible, false);
+    assert.equal(crossVendorEgressEligible({ ...base, modelSensitive: false }).eligible, true);
+  });
+  check("egress gate: a triple ref stuffed with user text blocks (ref-too-long)", () => {
+    const d = crossVendorEgressEligible({ crossVendorEgress: true, modelSensitive: false, quote: "ok", sourceRef: "x".repeat(200), rel: "supersedes", targetRef: "decision:y" });
+    assert.equal(d.eligible, false);
+    assert.ok(d.blockedBy.includes("ref-too-long"));
+  });
+  check("egress gate: missing quote and over-cap quote both block (layer 4, fail closed)", () => {
+    assert.equal(crossVendorEgressEligible({ crossVendorEgress: true, quote: "", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" }).eligible, false);
+    const long = "x".repeat(QUOTE_EGRESS_CAP + 1);
+    const d = crossVendorEgressEligible({ crossVendorEgress: true, quote: long, sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" });
+    assert.equal(d.eligible, false);
+    assert.ok(d.blockedBy.includes("quote-too-long"));
+  });
+  check("egressPayload is self-enforcing: null for an ineligible candidate, capped triple+quote for eligible", () => {
+    // ineligible (no affirmative sensitive:false) -> null, NOT a leaked payload
+    assert.equal(egressPayload({ crossVendorEgress: true, quote: "ok", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" }), null);
+    // eligible (in-cap quote, affirmed) -> minimal payload, only the triple + quote
+    const p = egressPayload({ crossVendorEgress: true, modelSensitive: false, quote: "a short anchor quote", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" });
+    assert.deepEqual(Object.keys(p).sort(), ["quote", "rel", "sourceRef", "targetRef"]);
+    assert.equal(p.quote, "a short anchor quote");
+    assert.equal(p.sourceRef, "decision:x");
+    assert.ok(p.quote.length <= QUOTE_EGRESS_CAP);
+  });
+  check("RECORD path is gated too (ontos-wide): cross-model record proposal needs egress + affirmed", () => {
+    const gdir = mkdtempSync(join(tmpdir(), "ontos-rec-gate-"));
+    const gs = new OntosStore(join(gdir, "rec-gate.sqlite"));
+    try {
+      const rid = makeRelId("component:ra", "depends-on", "component:rb");
+      // egress OFF -> cross-model record verdict downgraded to self/LOW
+      ingestProposals(gs, [{ sourceRef: "component:ra", rel: "depends-on", targetRef: "component:rb", evidencePath: "/r.md", evidenceSpan: "ra depends on rb", confidence: 0.8, verifier: "cross-model", agreed: true, sensitive: false }], { resolve: (x) => gs.resolveAlias(x) ?? x });
+      assert.equal(gs.getProposal(rid).trust, "low");
+      // egress ON + affirmed -> MEDIUM
+      ingestProposals(gs, [{ sourceRef: "component:ra", rel: "depends-on", targetRef: "component:rb", evidencePath: "/r.md", evidenceSpan: "ra depends on rb", confidence: 0.8, verifier: "cross-model", agreed: true, sensitive: false }], { resolve: (x) => gs.resolveAlias(x) ?? x, crossVendorEgress: true });
+      assert.equal(gs.getProposal(rid).trust, "medium");
+    } finally {
+      gs.close();
+      rmSync(gdir, { recursive: true, force: true });
+    }
+  });
+
   // ---- pure policy functions (no store) ----
   check("deriveConversationUse: verified kinds are HIGH; score thresholds otherwise", () => {
     assert.equal(deriveConversationUse({ score: 0, evidenceKind: "deterministic" }), "high");
@@ -1141,6 +1271,11 @@ try {
     assert.equal(deriveConversationUse({ score: SCORE.self, evidenceKind: "self" }), "low"); // 1 < 1.5
     assert.equal(deriveConversationUse({ score: SCORE.cross_model, evidenceKind: "cross_model" }), "medium"); // 2
     assert.equal(deriveConversationUse({ score: 3, evidenceKind: "cross_model" }), "high");
+  });
+  check("deriveConversationUse: conversation-sourced deterministic/explicit is capped at MEDIUM (not high)", () => {
+    assert.equal(deriveConversationUse({ score: 5, evidenceKind: "deterministic", sourceKind: "record" }), "high");
+    assert.equal(deriveConversationUse({ score: 5, evidenceKind: "deterministic", sourceKind: "conversation" }), "medium");
+    assert.equal(deriveConversationUse({ score: 5, evidenceKind: "explicit", sourceKind: "conversation" }), "medium");
   });
   check("deriveConversationUse: fact-type cap — objective can't reach HIGH on self/acquiescence alone", () => {
     // objective + acquiescence, even at score 4, is capped MEDIUM
@@ -1592,6 +1727,37 @@ try {
         s.close();
       } finally {
         rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    check("INGEST GATE: cross-model honored only with egress ON + non-sensitive (else self/LOW)", () => {
+      const es2 = new OntosStore(join(ttmp, "egress-conv.sqlite"));
+      try {
+        es2.upsertObject({ id: "decision:ea", type: "decision", label: "EA" });
+        es2.upsertObject({ id: "decision:eb", type: "decision", label: "EB" });
+        es2.upsertObject({ id: "decision:ec", type: "decision", label: "EC" });
+        const resolve = (x) => es2.resolveAlias(x) ?? x;
+        const mkMsg = (text) => new Map([["m1", { id: "m1", speaker: "user", at: null, text }]]);
+        const raw = (target, quote) => ({ sourceRef: "decision:ea", rel: "supersedes", targetRef: target, evidencePath: "", confidence: 0.7, verifier: "cross-model", agreed: true, sensitive: false, messageId: "m1", quote, speaker: "user" });
+
+        const rid = makeRelId("decision:ea", "supersedes", "decision:eb");
+        // egress OFF -> a cross-model verdict is downgraded to self -> LOW
+        ingestConversationProposals(es2, { transcriptId: "E1", transcriptPath: "/a/E1.jsonl", messagesById: mkMsg("EA supersedes EB now"), proposals: [raw("decision:eb", "EA supersedes EB now")] }, { resolve, crossVendorEgress: false });
+        assert.equal(es2.getProposal(rid).conversationUse, "low");
+        assert.equal(es2.getProposal(rid).evidenceKind, "self");
+        // egress ON + clean -> cross-model honored -> MEDIUM (monotonic upgrade)
+        ingestConversationProposals(es2, { transcriptId: "E2", transcriptPath: "/a/E2.jsonl", messagesById: mkMsg("EA supersedes EB now"), proposals: [raw("decision:eb", "EA supersedes EB now")] }, { resolve, crossVendorEgress: true });
+        assert.equal(es2.getProposal(rid).conversationUse, "medium");
+        assert.equal(es2.getProposal(rid).evidenceKind, "cross_model");
+        assert.equal(es2.getProposal(rid).guardEligible, false); // conversation-touched: never guard-eligible
+
+        const rid2 = makeRelId("decision:ea", "supersedes", "decision:ec");
+        // egress ON but SENSITIVE quote (email) -> downgraded to self -> LOW (never cross-vendor)
+        ingestConversationProposals(es2, { transcriptId: "E3", transcriptPath: "/a/E3.jsonl", messagesById: mkMsg("ping a@b.com — EA supersedes EC"), proposals: [raw("decision:ec", "ping a@b.com — EA supersedes EC")] }, { resolve, crossVendorEgress: true });
+        assert.equal(es2.getProposal(rid2).conversationUse, "low");
+        assert.equal(es2.getProposal(rid2).evidenceKind, "self");
+      } finally {
+        es2.close();
       }
     });
 

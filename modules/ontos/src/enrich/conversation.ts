@@ -24,6 +24,7 @@ import type { OntosStore } from "../sqlite/store.js";
 import { validateProposal } from "./validate.js";
 import type { Resolver } from "./validate.js";
 import { tierProposal } from "./tier.js";
+import { gatedVerifier } from "./sensitivity.js";
 import { OBJECT_TYPES, RELATION_TYPES, DOMAIN_RANGE } from "./domain-range.js";
 import { TRUST_RANK } from "./types.js";
 import type {
@@ -202,7 +203,15 @@ export interface ConversationIngestOptions {
   readonly resolve?: Resolver;
   readonly proposedAt?: string | null;
   readonly extractionRunId?: string | null;
+  /**
+   * Was cross-vendor egress enabled for this run (the `--cross-vendor-egress` opt-in)?
+   * Default false. When false, NO cross-model verdict is honored (everything tiers as
+   * self/LOW) — if egress was off, the agent should not have sent anything to a second
+   * vendor, so we don't trust any "cross-model" claim. Defense in depth on the gate.
+   */
+  readonly crossVendorEgress?: boolean;
 }
+
 
 /**
  * Ingest conversation proposals for ONE transcript: anchor-validate → validate →
@@ -242,7 +251,15 @@ export function ingestConversationProposals(
       continue;
     }
     // 3. Tier — conversation ceiling MEDIUM, family = transcript (circular guard).
-    const t = tierProposal(v.value, raw, hasDeterministic, {
+    //    Enforce the egress gate: a cross-model verdict is honored only when egress was
+    //    on AND the candidate is non-sensitive; else it tiers as self/LOW.
+    const verifier = gatedVerifier(raw.verifier, raw.sensitive, opts.crossVendorEgress === true, {
+      quote: raw.quote,
+      sourceRef: raw.sourceRef,
+      rel: raw.rel,
+      targetRef: raw.targetRef,
+    });
+    const t = tierProposal(v.value, { ...raw, verifier }, hasDeterministic, {
       proposedAt: opts.proposedAt,
       sourceKind: "conversation",
       sourceFamily: args.transcriptId,
@@ -361,7 +378,12 @@ export function ingestObjectProposals(
       rejected.push({ reason: v.reason, raw });
       continue;
     }
-    const t = tierObjectProposal(v.value, raw, {
+    // Enforce the egress gate before tiering (see ingestConversationProposals).
+    const verifier = gatedVerifier(raw.verifier, raw.sensitive, opts.crossVendorEgress === true, {
+      quote: raw.quote,
+      labels: [raw.type, raw.label],
+    });
+    const t = tierObjectProposal(v.value, { ...raw, verifier }, {
       proposedAt: opts.proposedAt,
       sourceFamily: args.transcriptId,
       extractionRunId: opts.extractionRunId,

@@ -28,6 +28,17 @@ export {
 } from "./validate.js";
 export type { Resolver } from "./validate.js";
 export { tierProposal } from "./tier.js";
+import { gatedVerifier } from "./sensitivity.js";
+export {
+  classifySensitivity,
+  candidateSensitivity,
+  crossVendorEgressEligible,
+  egressPayload,
+  gatedVerifier,
+  QUOTE_EGRESS_CAP,
+  REF_EGRESS_CAP,
+} from "./sensitivity.js";
+export type { SensitivityVerdict, EgressGateInput, EgressDecision, EgressPayload } from "./sensitivity.js";
 export {
   deriveConversationUse,
   deriveGuardEligible,
@@ -102,6 +113,9 @@ export interface IngestOptions {
   readonly sourceFamily?: string | null;
   /** Phase-2: batch id, for run-level rollback. */
   readonly extractionRunId?: string | null;
+  /** Cross-vendor egress opt-in (the `--cross-vendor-egress` flag). Default false ⇒ no
+   *  cross-model verdict is honored on the record path either (gate is ontos-wide). */
+  readonly crossVendorEgress?: boolean;
 }
 
 /**
@@ -126,7 +140,15 @@ export function ingestProposals(
       rejected.push({ reason: v.reason, raw });
       continue;
     }
-    const t = tierProposal(v.value, raw, hasDeterministic, {
+    // Egress gate (ontos-wide): a cross-model verdict is honored only with egress on +
+    // affirmed non-sensitive + clean deterministic floor; else it tiers as self/LOW.
+    const verifier = gatedVerifier(raw.verifier, raw.sensitive, opts.crossVendorEgress === true, {
+      quote: raw.evidenceSpan,
+      sourceRef: raw.sourceRef,
+      rel: raw.rel,
+      targetRef: raw.targetRef,
+    });
+    const t = tierProposal(v.value, { ...raw, verifier }, hasDeterministic, {
       sourceRecordHash: opts.sourceRecordHash,
       proposedAt: opts.proposedAt,
       sourceKind: opts.sourceKind,

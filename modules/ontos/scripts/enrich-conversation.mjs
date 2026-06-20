@@ -46,6 +46,7 @@ let overlap = 1;
 let mode = null;
 let ioFile = null;
 let strong = false; // --strong: a STRONG acquiescence (user built on it), else weak
+let crossVendorEgress = false; // --cross-vendor-egress: honor cross-model verdicts (privacy opt-in)
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);
@@ -84,6 +85,8 @@ for (let i = 0; i < args.length; i++) {
     ioFile = args[++i];
   } else if (a === "--strong") {
     strong = true;
+  } else if (a === "--cross-vendor-egress") {
+    crossVendorEgress = true;
   }
 }
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
@@ -367,12 +370,12 @@ try {
       const objReport = ingestObjectProposals(
         store,
         { transcriptId: parsedT.transcriptId, transcriptPath: abs, messagesById, objects },
-        { proposedAt: at, extractionRunId: runId },
+        { proposedAt: at, extractionRunId: runId, crossVendorEgress },
       );
       const report = ingestConversationProposals(
         store,
         { transcriptId: parsedT.transcriptId, transcriptPath: abs, messagesById, proposals },
-        { resolve: (x) => store.resolveAlias(x) ?? x, proposedAt: at, extractionRunId: runId },
+        { resolve: (x) => store.resolveAlias(x) ?? x, proposedAt: at, extractionRunId: runId, crossVendorEgress },
       );
       const acc = objReport.accepted + report.accepted;
       accepted += acc;

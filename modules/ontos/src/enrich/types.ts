@@ -106,6 +106,13 @@ export interface RawProposal {
   readonly verifier: "cross-model" | "self";
   /** Did the checker agree the relation is real? */
   readonly agreed: boolean;
+  /**
+   * The EXTRACTOR's own sensitivity judgment (cross-vendor egress gate, layer 3). True
+   * = private/confidential (health, relationships, named third parties, business
+   * secrets) → never sent to a second vendor. This is ADVISORY on top of the
+   * deterministic floor (`classifySensitivity`); the gate blocks if EITHER flags.
+   */
+  readonly sensitive?: boolean;
 }
 
 /** A proposal that passed validation (vocab + domain/range + id resolution). */
@@ -192,6 +199,8 @@ export interface RawObjectProposal {
   readonly messageId: string;
   readonly quote: string;
   readonly speaker?: "user" | "agent";
+  /** Extractor's sensitivity judgment — cross-vendor egress gate layer 3 (see RawProposal). */
+  readonly sensitive?: boolean;
 }
 
 /** A validated + tiered object proposal, ready to store in `object_proposals`. */

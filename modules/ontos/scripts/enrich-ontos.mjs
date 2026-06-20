@@ -29,10 +29,12 @@ let dataDir = resolve(process.cwd(), "data");
 let dbPath = null;
 let mode = null; // "emit" | "ingest"
 let ioFile = null;
+let crossVendorEgress = false; // --cross-vendor-egress: honor cross-model verdicts (privacy opt-in)
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);
   else if (a === "--db" && args[i + 1]) dbPath = resolve(args[++i]);
+  else if (a === "--cross-vendor-egress") crossVendorEgress = true;
   else if (a === "--emit") {
     mode = "emit";
     if (args[i + 1] && !args[i + 1].startsWith("--")) ioFile = resolve(args[++i]);
@@ -45,7 +47,7 @@ for (let i = 0; i < args.length; i++) {
 }
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
 if (!mode) {
-  console.error("usage: enrich-ontos [--data-dir <dir>] [--db <path>] (--emit [file] | --ingest <file> | --gc)");
+  console.error("usage: enrich-ontos [--data-dir <dir>] [--db <path>] [--cross-vendor-egress] (--emit [file] | --ingest <file> | --gc)");
   process.exit(2);
 }
 
@@ -162,7 +164,7 @@ try {
       // GC's existsSync(resolve(...)) cwd-dependent and mis-classify orphans; the
       // specific quote is preserved in evidenceSpan (Codex review).
       const proposals = item.proposals.map((p) => ({ ...p, evidencePath: abs }));
-      const report = ingestProposals(store, proposals, { sourceRecordHash: hash, proposedAt: at });
+      const report = ingestProposals(store, proposals, { sourceRecordHash: hash, proposedAt: at, crossVendorEgress });
       accepted += report.accepted;
       rejected += report.rejected.length;
       // Stamp the change-detection state ONLY when something was actually captured.

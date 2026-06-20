@@ -121,8 +121,14 @@ export function deriveConversationUse(p: {
   // confidently, whatever its score.
   if (p.contested) return "low";
 
-  // Verified evidence (deterministic / explicit) is authoritative on its own.
-  if (p.evidenceKind === "deterministic" || p.evidenceKind === "explicit") return "high";
+  // Verified evidence (deterministic / explicit) is authoritative on its own — EXCEPT
+  // when the proposal is conversation-sourced: a "matching" deterministic record may be
+  // a summary derived FROM this very conversation (circular), so a conversation-sourced
+  // proposal is capped at MEDIUM even with deterministic evidence (composes the Phase-2
+  // ceiling with the verified branch — Codex 2026-06-20).
+  if (p.evidenceKind === "deterministic" || p.evidenceKind === "explicit") {
+    return p.sourceKind === "conversation" ? "medium" : "high";
+  }
 
   let use: ConversationUse = p.score >= HIGH_AT ? "high" : p.score >= MEDIUM_AT ? "medium" : "low";
 
