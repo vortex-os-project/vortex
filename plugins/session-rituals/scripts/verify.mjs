@@ -489,6 +489,32 @@ try {
     }
   }
 
+  // /log rejects a help flag — regression guard: `--help` used to be taken as a
+  // section title and created a junk `## --help` entry. It must now write NOTHING.
+  {
+    const logHelpTmp = await mkdtemp(join(tmpdir(), "vortex-log-help-"));
+    try {
+      await mkdir(join(logHelpTmp, "data"), { recursive: true });
+      let threw = false;
+      try {
+        await runSlash("/log --help", { registry: createRitualRegistry(), context: makeContext(logHelpTmp) });
+      } catch {
+        threw = true;
+      }
+      // The load-bearing invariant: no worklog entry was created either way.
+      const createdJunk = existsSync(join(logHelpTmp, "data", "worklog"));
+      if (createdJunk) {
+        fail("/log --help must NOT create a worklog entry (junk `## --help` regression)");
+      } else if (!threw) {
+        fail("/log --help should be rejected with usage, not silently succeed");
+      } else {
+        log("/log --help OK (rejected with usage, no junk worklog entry created)");
+      }
+    } finally {
+      await rm(logHelpTmp, { recursive: true, force: true });
+    }
+  }
+
   // /vortex — root command with subcommands. Use a fresh temp tree so
   // init runs against a clean slate without colliding with seeded data.
   await verifyVortex(log, fail);

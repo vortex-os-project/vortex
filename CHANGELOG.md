@@ -18,7 +18,7 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
-_Nothing pending._
+- **`vortex log --help` no longer creates a junk `## --help` worklog entry.** The `log` command took the rest of the input as the section title verbatim, so a help flag (`--help`, `-h`) — or any bare `-…`/`--…` token — was written as a `## --help` section instead of showing usage. It now rejects a flag-like section title with a usage message and writes NOTHING. Regression test added (`/log --help` → rejected, no entry created).
 
 ## [@vortex-os/base 0.18.11] — 2026-06-21
 

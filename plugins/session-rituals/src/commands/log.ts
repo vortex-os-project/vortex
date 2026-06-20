@@ -37,6 +37,17 @@ export const logCommand: Command<WorklogAppendResult> = {
     if (!sectionTitle) {
       throw new Error("`/log` requires a section title.");
     }
+    // A help flag (or any bare `-…`/`--…` token) is NOT a section title — earlier
+    // it was taken literally and created a junk `## --help` entry. Reject it with
+    // usage and write NOTHING, so `vortex log --help` behaves like a help request
+    // instead of silently polluting today's worklog.
+    if (/^(--help|-h|-\?|help)$/i.test(sectionTitle) || /^-{1,2}[^\s]*$/.test(sectionTitle)) {
+      throw new Error(
+        "Usage: vortex log <section-title> — appends a `## <section-title>` section to today's " +
+          "worklog (creating today's entry if needed). A flag like `--help` is not a section title, " +
+          "so nothing was written.",
+      );
+    }
 
     const ensured = await ensureWorklogEntry(input.context);
     // Re-read through the store for the full WorklogEntry shape appendSection
