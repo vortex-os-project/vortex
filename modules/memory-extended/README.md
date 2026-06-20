@@ -1,5 +1,7 @@
 # @vortex-os/memory-extended
 
+<!-- docs-version: 0.7.2 -->
+
 Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `@vortex-os/base`. Adds derived indexes and a conversation archive while keeping the base's markdown `_memory/` layer as the single source of truth.
 
 ## What it is

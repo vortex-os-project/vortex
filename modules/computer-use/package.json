@@ -47,7 +47,8 @@
     "test:filter": "node scripts/test-noise-filter.mjs",
     "test:speech": "node scripts/test-speech-safety.mjs",
     "test:vlm": "node scripts/test-vlm.mjs",
-    "test:activity": "node scripts/test-activity.mjs"
+    "test:activity": "node scripts/test-activity.mjs",
+    "prepublishOnly": "node scripts/require-docs-current.mjs && node scripts/scan-leaks.mjs"
   },
   "peerDependencies": {
     "@vortex-os/base": ">=0.3.0 <1.0.0"
