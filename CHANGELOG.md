@@ -7,6 +7,7 @@ This changelog tracks the packages published to npm:
 - **`@vortex-os/base`** — the framework (CLI, session rituals, routers, commands).
 - **`@vortex-os/memory-extended`** — the optional hybrid-recall add-on.
 - **`@vortex-os/computer-use`** — the optional read-only screen-perception add-on (MCP server).
+- **`@vortex-os/ontos`** — the optional knowledge-graph add-on (objects/relations + conversation mining).
 
 The other `@vortex-os/*` modules (`core`, `proactive-curator`, the bundled
 plugins) are not published independently — they ship inside `@vortex-os/base` —
@@ -19,6 +20,16 @@ Entries are in reverse-chronological order (newest first).
 ## [Unreleased]
 
 - **`vortex log --help` no longer creates a junk `## --help` worklog entry.** The `log` command took the rest of the input as the section title verbatim, so a help flag (`--help`, `-h`) — or any bare `-…`/`--…` token — was written as a `## --help` section instead of showing usage. It now rejects a flag-like section title with a usage message and writes NOTHING. Regression test added (`/log --help` → rejected, no entry created).
+
+## [@vortex-os/ontos 0.3.0] — 2026-06-21
+
+Promotes the Phase-2 conversation-extraction line (`0.3.0-beta.0` → `beta.2`, below) to **stable**, after a real-data dogfood of the cross-model verification + privacy gate, plus the F3 demotion fix.
+
+- **Phase-2: mine CLOSED session transcripts into proposals.** `enrich-conversation --scan/--emit/--ingest` extracts committed-fact triples (each anchor-validated against the source message) into `relation_proposals` / `object_proposals` — NEVER the trusted graph. Host-scoped (`--host`) so an agent never mines another vendor's transcript; per-run capped (`--limit`); a content-hash watermark prevents re-extraction. Conversation-sourced trust is capped at MEDIUM (circular-corroboration guard).
+- **Cross-model verification behind an airtight, fail-closed egress gate.** A second vendor (e.g. Codex) can raise a self/LOW candidate to cross-model/MEDIUM. Egress is OPT-IN (`.agent/vortex.json → ontos.verify.crossVendorEgress`, read at the script level so a set-once choice is honored every run) and every candidate must clear a 5-layer gate: config on · deterministic secret/PII filter · the extractor's affirmative `sensitive:false` · only the triple + a ≤240-char quote ever leaves the host · ingest re-checks the WHOLE gate and silently downgrades any `cross-model` verdict that fails it. A block on any layer keeps the candidate self/LOW.
+- **Used-by-default, hedged trust model.** Extracted knowledge is used immediately, scaled by `conversationUse` (high/medium/low), never asserted as fact; the user corrects rather than approves. It earns confidence from salient un-objected use and loses it from a correction. A RISK guard may rest only on guard-eligible (deterministic/explicit, record-sourced, uncontested) knowledge — never conversation-derived facts.
+- **Session-start surfacing + fresh-install bootstrap.** A `🧠 ontos:` line (object/relation/proposal counts); a fresh install shows a one-time `rebuild-ontos` cue instead of sitting dormant.
+- **F3 — a re-ingest can now DEMOTE a proposal (new in 0.3.0).** Trust upsert was monotonic (upgrade-only), so a row stored cross-model/MEDIUM could not drop to self/LOW when the SAME conversation source re-extracted under stricter rules (egress turned off, or the candidate is now judged sensitive → the gate returns `self`). `upsertProposal` / `upsertObjectProposal` now allow a same-source downgrade, tightly scoped so it can NEVER demote: a different transcript's corroboration (`NOT EXISTS` other-transcript evidence — relations), a row since upgraded by a record/cross source (`evidence_path` moved off this transcript), a HIGH/record row (`trust_rank <= 2` + `source_kind`), or a confirmed/rejected row; it returns `"demoted"`. Objects lack a per-source evidence table, so their guard is `evidence_path` only (a documented narrow limitation). Because conversation rows are never guard-eligible, this is a dialogue trust-accuracy fix, not a safety change. Codex-cross-checked (design + diff); tests 117 → 119.
 
 ## [@vortex-os/base 0.18.11] — 2026-06-21
 

@@ -1828,6 +1828,75 @@ try {
       }
     });
 
+    check("F3 DEMOTION (relations): same conversation source re-ingesting LOWER demotes; a corroborated row holds; rejected is inviolable", () => {
+      const ds = new OntosStore(join(ttmp, "demote-rel.sqlite"));
+      try {
+        ds.upsertObject({ id: "decision:da", type: "decision", label: "DA" });
+        ds.upsertObject({ id: "decision:db", type: "decision", label: "DB" });
+        ds.upsertObject({ id: "decision:dc", type: "decision", label: "DC" });
+        ds.upsertObject({ id: "decision:dd", type: "decision", label: "DD" });
+        const resolve = (x) => ds.resolveAlias(x) ?? x;
+        const mkMsg = (text) => new Map([["m1", { id: "m1", speaker: "user", at: null, text }]]);
+        const raw = (target, quote) => ({ sourceRef: "decision:da", rel: "supersedes", targetRef: target, evidencePath: "", confidence: 0.7, verifier: "cross-model", agreed: true, sensitive: false, messageId: "m1", quote, speaker: "user" });
+        const ing = (tid, target, q, egress) =>
+          ingestConversationProposals(ds, { transcriptId: tid, transcriptPath: `/a/${tid}.jsonl`, messagesById: mkMsg(q), proposals: [raw(target, q)] }, { resolve, crossVendorEgress: egress });
+
+        // (A) same-source demotion: T1 cross-model MEDIUM, then SAME T1 re-ingest egress OFF -> self/LOW
+        const rid = makeRelId("decision:da", "supersedes", "decision:db");
+        ing("T1", "decision:db", "DA supersedes DB now", true);
+        assert.equal(ds.getProposal(rid).evidenceKind, "cross_model");
+        assert.equal(ds.getProposal(rid).trust, "medium");
+        ing("T1", "decision:db", "DA supersedes DB now", false);
+        assert.equal(ds.getProposal(rid).evidenceKind, "self"); // DEMOTED
+        assert.equal(ds.getProposal(rid).trust, "low");
+        assert.equal(ds.getProposal(rid).conversationUse, "low"); // score reset followed the tier
+
+        // return value reports "demoted" on a same-source lower-rank write
+        ds.upsertProposal({ ...ds.getProposal(rid), trust: "medium", trustRank: 2, verifiedBy: "cross-model", evidenceKind: "cross_model" });
+        const ret = ds.upsertProposal({ ...ds.getProposal(rid), trust: "low", trustRank: 1, verifiedBy: "self", evidenceKind: "self" });
+        assert.equal(ret, "demoted");
+
+        // (B) a CORROBORATED row (two transcripts) is NOT demoted when the original source goes lower
+        const rid2 = makeRelId("decision:da", "supersedes", "decision:dc");
+        ing("U1", "decision:dc", "DA supersedes DC now", true);
+        ing("U2", "decision:dc", "DA supersedes DC now", true);
+        assert.equal(ds.corroborationCount(rid2), 2);
+        ing("U1", "decision:dc", "DA supersedes DC now", false); // U1 downgrades, but U2 corroborates
+        assert.equal(ds.getProposal(rid2).evidenceKind, "cross_model"); // held, not demoted
+        assert.equal(ds.getProposal(rid2).trust, "medium");
+
+        // (C) a REJECTED row is inviolable: a demotion re-ingest cannot churn it
+        const rid3 = makeRelId("decision:da", "supersedes", "decision:dd");
+        ing("V1", "decision:dd", "DA supersedes DD now", true);
+        assert.equal(ds.getProposal(rid3).trust, "medium");
+        ds.rejectProposal(rid3, "2026-06-21");
+        ing("V1", "decision:dd", "DA supersedes DD now", false); // attempt demote a rejected row
+        assert.equal(ds.getProposal(rid3).evidenceKind, "cross_model"); // frozen
+        assert.ok(ds.getProposal(rid3).rejectedAt);
+      } finally {
+        ds.close();
+      }
+    });
+
+    check("F3 DEMOTION (objects): same conversation source re-ingesting LOWER demotes an object proposal", () => {
+      const os = new OntosStore(join(ttmp, "demote-obj.sqlite"));
+      try {
+        const mkMsg = (text) => new Map([["m1", { id: "m1", speaker: "user", at: null, text }]]);
+        const rawObj = (q) => ({ type: "component", label: "OX tool", proposedId: "component:ox-tool", confidence: 0.7, verifier: "cross-model", agreed: true, sensitive: false, messageId: "m1", quote: q, speaker: "user" });
+        const ing = (tid, q, egress) =>
+          ingestObjectProposals(os, { transcriptId: tid, transcriptPath: `/a/${tid}.jsonl`, messagesById: mkMsg(q), objects: [rawObj(q)] }, { crossVendorEgress: egress });
+
+        ing("T1", "OX tool exists per the build", true);
+        assert.equal(os.getObjectProposal("component:ox-tool").evidenceKind, "cross_model");
+        assert.equal(os.getObjectProposal("component:ox-tool").trust, "medium");
+        ing("T1", "OX tool exists per the build", false); // same source, egress off -> demote
+        assert.equal(os.getObjectProposal("component:ox-tool").evidenceKind, "self"); // DEMOTED
+        assert.equal(os.getObjectProposal("component:ox-tool").trust, "low");
+      } finally {
+        os.close();
+      }
+    });
+
     check("SAFETY: the whole policy layer never writes the trusted graph or objects table", () => {
       // Only the deliberate confirm test created trusted state: 2 objects (cf-a, cf-b)
       // + 1 promoted relation. The policy MUTATORS (acquiescence/correction/recompute/

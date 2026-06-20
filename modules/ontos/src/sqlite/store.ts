@@ -423,7 +423,7 @@ export class OntosStore {
    * re-proposal upgrades trust (e.g. self LOW → cross-model MEDIUM) but never
    * downgrades it. Returns "inserted" | "upgraded" | "kept".
    */
-  upsertProposal(p: ProposalRow): "inserted" | "upgraded" | "refreshed" | "kept" {
+  upsertProposal(p: ProposalRow): "inserted" | "upgraded" | "refreshed" | "demoted" | "kept" {
     const before = this.getProposal(p.relId);
     // Trust-policy seed: evidence_kind defaults from the legacy `verifiedBy`; the
     // score seed is the floor for that kind. On CONFLICT the score becomes
@@ -457,15 +457,45 @@ export class OntosStore {
            derived_from = COALESCE(excluded.derived_from, relation_proposals.derived_from),
            -- score floor on upgrade; acquiescence/contested/last_acquiesced_at are
            -- earned post-insert and are deliberately NOT in this SET (preserved).
-           score = MAX(relation_proposals.score, excluded.score),
+           -- F3 demotion: on a genuine same-source downgrade with NO user signal,
+           -- reset to the new (lower) seed so conversation_use follows the demoted tier;
+           -- otherwise keep the floor via MAX. (Caveat: score conflates seed + acquiescence,
+           -- so an acquiesced row keeps the old verification seed too — acceptable for the
+           -- dialogue hedge; the safety column guard_eligible is conversation-false regardless.)
+           score = CASE
+             WHEN excluded.trust_rank < relation_proposals.trust_rank AND relation_proposals.acquiescence_count = 0
+               THEN excluded.score
+             ELSE MAX(relation_proposals.score, excluded.score)
+           END,
            -- sticky: once tainted (by source_kind OR pre-existing evidence, encoded in
            -- the incoming seed), the row stays tainted.
            conversation_touched = MAX(relation_proposals.conversation_touched, excluded.conversation_touched)
          -- A confirmed (promoted into the trusted graph) or rejected (human decision)
          -- proposal is INVIOLABLE: a later re-extraction must not churn its trust,
          -- evidence, or — critically — its derived guard_eligible safety column.
-         WHERE excluded.trust_rank >= relation_proposals.trust_rank
-           AND relation_proposals.confirmed IS NULL AND relation_proposals.rejected_at IS NULL`,
+         WHERE relation_proposals.confirmed IS NULL AND relation_proposals.rejected_at IS NULL
+           AND (
+             excluded.trust_rank >= relation_proposals.trust_rank
+             -- F3 demotion path: the SAME conversation source self-correcting to a LOWER
+             -- verdict (cross-model→self when egress went off / it is now sensitive). Tightly
+             -- scoped so it can NEVER demote (a) a different transcript's corroboration
+             -- (NOT EXISTS other-transcript evidence), (b) a row since upgraded by a record/
+             -- cross source (evidence_path moved off this transcript), (c) a HIGH/record row
+             -- (trust_rank <= 2 + source_kind), or (d) a confirmed/rejected row (outer AND).
+             OR (
+               excluded.trust_rank < relation_proposals.trust_rank
+               AND relation_proposals.trust_rank <= 2
+               AND relation_proposals.source_kind = 'conversation' AND excluded.source_kind = 'conversation'
+               AND excluded.source_family IS NOT NULL
+               AND excluded.source_family = relation_proposals.source_family
+               AND excluded.evidence_path = relation_proposals.evidence_path
+               AND NOT EXISTS (
+                 SELECT 1 FROM proposal_evidence pe
+                  WHERE pe.rel_id = relation_proposals.rel_id
+                    AND pe.transcript_id <> excluded.source_family
+               )
+             )
+           )`,
       )
       .run({
         relId: p.relId,
@@ -513,7 +543,8 @@ export class OntosStore {
     if (!before) return "inserted";
     if (p.trustRank > before.trustRank) return "upgraded"; // higher trust replaced the old row
     if (p.trustRank === before.trustRank) return "refreshed"; // same trust: confidence/evidence updated
-    return "kept"; // lower trust: ON CONFLICT WHERE blocked the write, row unchanged
+    // lower trust: either the F3 same-source demotion path wrote it, or the WHERE blocked it.
+    return (this.getProposal(p.relId)?.trustRank ?? before.trustRank) < before.trustRank ? "demoted" : "kept";
   }
 
   /**
@@ -1072,7 +1103,7 @@ export class OntosStore {
   // ── Phase-2 (MVP-B): object proposals (NEW entities from conversation) ────────
 
   /** Store an object proposal in `object_proposals` — NEVER `objects`. Idempotent + monotonic. */
-  upsertObjectProposal(p: ObjectProposal): "inserted" | "upgraded" | "refreshed" | "kept" {
+  upsertObjectProposal(p: ObjectProposal): "inserted" | "upgraded" | "refreshed" | "demoted" | "kept" {
     const before = this.getObjectProposal(p.objId);
     const evidenceKind: EvidenceKind = p.evidenceKind ?? evidenceKindFromVerifiedBy(p.verifiedBy);
     this.db
@@ -1093,11 +1124,34 @@ export class OntosStore {
            evidence_kind = COALESCE(excluded.evidence_kind, object_proposals.evidence_kind),
            fact_type = COALESCE(excluded.fact_type, object_proposals.fact_type),
            derived_from = COALESCE(excluded.derived_from, object_proposals.derived_from),
-           score = MAX(object_proposals.score, excluded.score),
+           -- F3 demotion (see upsertProposal): reset score to the new seed on a genuine
+           -- same-source downgrade with no user signal; else keep the floor via MAX.
+           score = CASE
+             WHEN excluded.trust_rank < object_proposals.trust_rank AND object_proposals.acquiescence_count = 0
+               THEN excluded.score
+             ELSE MAX(object_proposals.score, excluded.score)
+           END,
            conversation_touched = MAX(object_proposals.conversation_touched, excluded.conversation_touched)
          -- Inviolable: a confirmed/rejected object proposal is never churned by re-extraction.
-         WHERE excluded.trust_rank >= object_proposals.trust_rank
-           AND object_proposals.confirmed IS NULL AND object_proposals.rejected_at IS NULL`,
+         WHERE object_proposals.confirmed IS NULL AND object_proposals.rejected_at IS NULL
+           AND (
+             excluded.trust_rank >= object_proposals.trust_rank
+             -- F3 demotion path (objects have NO per-source evidence table, so the
+             -- corroboration NOT EXISTS guard is unavailable): allow a same-source
+             -- conversation downgrade, guarded by evidence_path (the row's last writer is
+             -- still this transcript — a row since refreshed by another source has moved
+             -- its path off) + trust_rank <= 2 + source_kind. KNOWN LIMITATION: two
+             -- transcripts both cross-modeling one object then the first re-extracting
+             -- self is not caught (rare, non-safety; objects are never guard-eligible).
+             OR (
+               excluded.trust_rank < object_proposals.trust_rank
+               AND object_proposals.trust_rank <= 2
+               AND object_proposals.source_kind = 'conversation' AND excluded.source_kind = 'conversation'
+               AND excluded.source_family IS NOT NULL
+               AND excluded.source_family = object_proposals.source_family
+               AND excluded.evidence_path = object_proposals.evidence_path
+             )
+           )`,
       )
       .run({
         objId: p.objId,
@@ -1130,7 +1184,7 @@ export class OntosStore {
     if (!before) return "inserted";
     if (p.trustRank > before.trustRank) return "upgraded";
     if (p.trustRank === before.trustRank) return "refreshed";
-    return "kept";
+    return (this.getObjectProposal(p.objId)?.trustRank ?? before.trustRank) < before.trustRank ? "demoted" : "kept";
   }
 
   getObjectProposal(objId: string): ObjectProposal | null {
