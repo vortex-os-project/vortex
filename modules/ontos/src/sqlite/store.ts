@@ -279,7 +279,12 @@ export class OntosStore {
     return {
       objects: n("SELECT COUNT(*) n FROM objects"),
       relations: n("SELECT COUNT(*) n FROM relations"),
-      proposals: n("SELECT COUNT(*) n FROM relation_proposals WHERE confirmed IS NULL AND rejected_at IS NULL"),
+      // Pending candidates awaiting human confirm — BOTH relation and object proposals.
+      // Object proposals are a review surface too (listObjectProposals), so counting only
+      // relations under-reports an object-only pending state as a misleading "0".
+      proposals:
+        n("SELECT COUNT(*) n FROM relation_proposals WHERE confirmed IS NULL AND rejected_at IS NULL") +
+        n("SELECT COUNT(*) n FROM object_proposals WHERE confirmed IS NULL AND rejected_at IS NULL"),
     };
   }
 

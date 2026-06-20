@@ -18,7 +18,7 @@
 // for the MVP pilot (use --transcript to pick one). Redaction/local-model are §15.
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
 import {
   parseTranscript,
@@ -39,6 +39,7 @@ let dataDir = resolve(process.cwd(), "data");
 let dbPath = null;
 let archiveDir = null;
 let oneTranscript = null;
+let hostFilter = null;
 let limit = Infinity;
 let maxChars = 6000;
 let overlap = 1;
@@ -50,6 +51,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--db" && args[i + 1]) dbPath = resolve(args[++i]);
   else if (a === "--archive-dir" && args[i + 1]) archiveDir = resolve(args[++i]);
   else if (a === "--transcript" && args[i + 1]) oneTranscript = resolve(args[++i]);
+  else if (a === "--host" && args[i + 1]) hostFilter = args[++i];
   else if (a === "--limit" && args[i + 1]) limit = Math.max(1, parseInt(args[++i], 10) || 1);
   else if (a === "--max-chars" && args[i + 1]) maxChars = Math.max(500, parseInt(args[++i], 10) || 6000);
   else if (a === "--overlap" && args[i + 1]) overlap = Math.max(0, parseInt(args[++i], 10) || 0);
@@ -80,7 +82,8 @@ if (!archiveDir) archiveDir = join(dataDir, "_session-archive", "normalized");
 if (!mode) {
   console.error(
     "usage: enrich-conversation [--data-dir <dir>] [--db <path>] [--archive-dir <dir>]\n" +
-      "       (--scan [file] [--limit N]   emit requests ONLY for transcripts not yet extracted (auto pass; --limit caps transcripts)\n" +
+      "       (--scan [file] [--host <name>] [--limit N]   emit requests ONLY for not-yet-extracted transcripts (auto pass;\n" +
+      "          --host scopes to ONE host's transcripts e.g. claude-code/codex; --limit caps transcripts)\n" +
       "        | --emit [file] [--transcript <one.jsonl>] [--limit N]   emit per-chunk requests (--limit caps chunks)\n" +
       "        | --ingest <file> | --write-record [file] | --review | --confirm <id> | --reject <id>)",
   );
@@ -107,6 +110,22 @@ function parseFile(path) {
   return parseTranscript(lines, path);
 }
 
+// The transcripts to process: a single --transcript, else everything under the archive
+// dir, optionally restricted to ONE host. The normalized archive is laid out as
+// `normalized/<year>/<month>/<host>/<uuid>.jsonl` and mixes hosts (claude-code, codex,
+// gemini…); a --host filter scopes extraction to the agent's OWN host so an agent never
+// processes another vendor's transcript (no cross-vendor exposure). The host is the
+// file's IMMEDIATE PARENT dir — match on that exactly (not any path segment, which would
+// over-match if the archive root path happened to contain the host name). A legacy
+// host-less transcript (`…/<month>/<uuid>.jsonl`) has no host parent, so it is excluded
+// under --host — the conservative choice (unknown vendor → don't auto-feed it to a model).
+function listTranscripts(dir) {
+  if (oneTranscript) return [oneTranscript];
+  let files = listJsonl(dir);
+  if (hostFilter) files = files.filter((p) => basename(dirname(p)) === hostFilter);
+  return files;
+}
+
 // Content hash of a normalized transcript — the transcript-level extraction
 // watermark key. Survives re-chunking (positional chunk ids do not) and detects an
 // edited transcript (hash differs -> re-extract).
@@ -118,7 +137,7 @@ const store = new OntosStore(dbPath);
 try {
   if (mode === "emit") {
     const known = store.allObjectIds();
-    const files = oneTranscript ? [oneTranscript] : listJsonl(archiveDir);
+    const files = listTranscripts(archiveDir);
     const requests = [];
     let transcripts = 0;
     let emittedChunks = 0;
@@ -153,7 +172,7 @@ try {
     // --emit so the SAME --ingest consumes it. An empty/corrupt transcript is NOT
     // watermarked (a transiently-corrupt file must not be sealed as "done").
     const known = store.allObjectIds();
-    const files = oneTranscript ? [oneTranscript] : listJsonl(archiveDir);
+    const files = listTranscripts(archiveDir);
     const today = new Date().toISOString().slice(0, 10);
     const requests = [];
     let pending = 0; // transcripts needing extraction work

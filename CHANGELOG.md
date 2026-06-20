@@ -21,6 +21,7 @@ Entries are in reverse-chronological order (newest first).
 ### @vortex-os/base
 
 - **Session start now auto-reclaims a stale `.git/index.lock`.** A crashed or force-quit prior session (often an UNATTENDED delegated run whose terminal closed before git released the lock) can leave `.git/index.lock` behind. That lock blocks BOTH the fast-forward pull AND the archive auto-commit, so the next session falsely reported "diverged / uncommitted changes" — every session, until someone deleted the lock by hand. The start ritual (and every archive-sync commit path: end / tick / catch-up) now removes a provably-stale lock — older than a 10-minute TTL, since git holds `index.lock` only for the brief span of an index write, so an older one cannot be a live operation — before pulling, and reports it as a calm `🔓 cleared a stale git lock` line. A FRESH lock is left untouched (a real concurrent op may hold it), only `index.lock` is reclaimed (a genuine interrupted merge/rebase is left for the user), the path resolves via `git rev-parse --git-path` (worktree/submodule-safe), and a re-stat just before unlink narrows the TOCTOU window. Strictly safer than the manual `rm .git/index.lock` remedy.
+- **Ontos knowledge-graph status at session start (optional `@vortex-os/ontos` add-on).** When the add-on is installed and its index exists, the session-start report now shows a `🧠 ontos:` line (object / relation / pending-proposal counts), and the `AI-RULES` router documents the agent behavior it drives: auto-extract new CLOSED sessions into proposals with `enrich-conversation --scan --host <host> --limit <N>` — **host-scoped** so an agent never feeds another vendor's transcript into its model, **capped** per run so a first-install backlog spreads over sessions, on a cost-efficient model tier; confirm proposals on demand; answer "why this?" from the decision chain. Lazy-imported and best-effort — base stays fully installable without the add-on (no line when absent).
 - **New behavior: consolidate overlapping hand-offs.** Archiving only clears *finished* batons, so several still-open hand-offs on the same theme could pile up (e.g. ten active files that are really four topics) and clutter the session-start report until the 7-day sweep. The agent now proposes merging them: the newest eligible (prior, inactive) baton per theme becomes the survivor, every still-open item is copied in with its pointers, and the absorbed files are archived — leaving one legible baton per live theme. Agent-driven, user-confirmed, prior-sessions-only (never the current or a concurrent session's baton); documented in the `AI-RULES` router template.
 
 ## [@vortex-os/ontos 0.3.0-beta.0] — 2026-06-20 (beta)
@@ -49,15 +50,18 @@ Entries are in reverse-chronological order (newest first).
     hash, not the positional chunk id); an edited transcript re-extracts, and its stale *unconfirmed, conversation-
     sourced* candidates are purged (confirmed knowledge and record-sourced proposals are never touched). `--scan`
     owns the watermark lifecycle (ingest only stamps chunk state), so completion is decided with one set of chunk
-    params and never races ingest.
+    params and never races ingest. `--scan --host <name>` scopes the pass to ONE host's transcripts (the file's
+    immediate parent dir, e.g. `claude-code` / `codex`) so an agent never mines another vendor's session.
+  - **`counts()` now reports pending = relation + object proposals** (an object-only pending state previously read
+    as a misleading `0`) — feeds the new session-start `🧠 ontos:` line in `@vortex-os/base`.
   - **Beta limitations (follow-ups):** cross-model verification is supported via the proposal `verifier` field but
     not auto-wired to Codex; sensitive-transcript handling (local model / redaction) is not done — pilot on
     non-sensitive transcripts only; `--scan` is the auto-extraction entry point, but wiring it to fire automatically
     at session start is not done yet.
-  - Tests: **62** (Phase-1 regression + Phase-2 data model, tier ceiling, anchor validation, ingest, object
-    lifecycle, durability round-trip, extraction watermark + `--scan` lifecycle + scoped proposal purge). Design
-    cross-checked (Codex); the watermark implementation went through a 3-round adversarial Codex review; validated
-    on a real conversation.
+  - Tests: **63** (Phase-1 regression + Phase-2 data model, tier ceiling, anchor validation, ingest, object
+    lifecycle, durability round-trip, extraction watermark + `--scan` lifecycle + `--host` scoping + scoped proposal
+    purge + counts). Design cross-checked (Codex); the watermark and session-start wiring each went through
+    multi-round adversarial Codex review; validated on a real conversation.
 
 ## [@vortex-os/base 0.18.5] — 2026-06-19
 

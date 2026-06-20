@@ -594,6 +594,18 @@ export function renderSessionStartReport(
       readonly sessionChunks: number;
     };
     /**
+     * Ontos knowledge-graph status (optional `@vortex-os/ontos` add-on). Present ONLY
+     * when the add-on is installed AND its index exists — absent otherwise (no line).
+     * `proposals` is the pending (unconfirmed) count. Rendered as one ambient line; the
+     * agent acts on it per the AI-RULES ontos guidance (auto-extract new closed sessions
+     * with `enrich-conversation --scan`; answer "why this?" from the decision chain).
+     */
+    readonly ontos?: {
+      readonly objects: number;
+      readonly relations: number;
+      readonly proposals: number;
+    };
+    /**
      * A first-time recall setup (model download + index build) was just started
      * in the background (the add-on is installed but the index didn't exist yet).
      */
@@ -859,6 +871,15 @@ export function renderSessionStartReport(
   const vec = extras?.vectorized;
   if (vec && vec.sessionChunks > 0) {
     lines.push(`- indexed for search: ${vec.sessionChunks} new conversation chunk${vec.sessionChunks === 1 ? "" : "s"}`);
+  }
+
+  const ontos = extras?.ontos;
+  if (ontos) {
+    lines.push(
+      `- 🧠 ontos: ${ontos.objects} object${ontos.objects === 1 ? "" : "s"} · ${ontos.relations} relation${ontos.relations === 1 ? "" : "s"} · ` +
+        `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"} (knowledge graph active — fold any new closed ` +
+        `sessions in with \`enrich-conversation --scan --host <your-host> --limit N\`; answer "why this?" from the decision chain)`,
+    );
   }
 
   if (extras?.vectorizeSetup) {

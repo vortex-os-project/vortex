@@ -799,6 +799,18 @@ try {
         assert.equal(s.getTranscriptExtraction("T").proposalCount, 0);
       } finally { s.close(); }
     });
+    check("counts(): pending = relation + object proposals (an object-only pending state is not reported as 0)", () => {
+      const s = new OntosStore(join(tmp, "p2-counts.sqlite"));
+      try {
+        assert.equal(s.counts().proposals, 0);
+        s.upsertObjectProposal({
+          objId: "component:x", type: "component", label: "X",
+          trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5,
+          sourceKind: "conversation", sourceFamily: "T1",
+        });
+        assert.equal(s.counts().proposals, 1); // object-only pending now counted (was 0 before the fix)
+      } finally { s.close(); }
+    });
     check("deleteUnconfirmedConversationProposals: scoped to this transcript's unconfirmed conversation candidates only", () => {
       const s = new OntosStore(join(tmp, "p2-purge.sqlite"));
       try {
@@ -1008,6 +1020,18 @@ try {
         execFileSync(node, cliArgs("--scan", e2, "--transcript", tB), { stdio: "ignore" });
         assert.equal(count(e2), 0);                                   // already processed → finalized, not re-emitted
         assert.ok(wm("TEMIT").extractedAt);                           // now watermarked done
+
+        // ── --host scopes --scan to ONE host's transcripts (cross-vendor guard) ──
+        const hc = join(archive, "claude-code");
+        const hx = join(archive, "codex");
+        mkdirSync(hc, { recursive: true });
+        mkdirSync(hx, { recursive: true });
+        writeT(join(hc, "TH1.jsonl"), "TH1", "umc", "we are dropping plan A in favor of plan B");
+        writeT(join(hx, "TH2.jsonl"), "TH2", "umx", "we are dropping plan C in favor of plan D");
+        const h1 = join(ddir, "h1.json");
+        execFileSync(node, cliArgs("--scan", h1, "--host", "claude-code", "--limit", "5"), { stdio: "ignore" });
+        const hreqs = JSON.parse(readFileSync(h1, "utf8"));
+        assert.ok(hreqs.length >= 1 && hreqs.every((r) => r.transcriptId === "TH1")); // codex host excluded
       } finally {
         rmSync(ddir, { recursive: true, force: true });
       }

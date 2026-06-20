@@ -564,6 +564,22 @@ try {
         log("session-start template-update notice OK (signal 1: shows pending + conflicts; hidden when none)");
       }
 
+      // Ontos status: the line renders ONLY when the optional add-on supplies the extra.
+      const ontosMd = renderSessionStartReport(r, { ontos: { objects: 12, relations: 7, proposals: 3 } });
+      const noOntosMd = renderSessionStartReport(r, {});
+      const ontosLine = ontosMd.split("\n").find((l) => l.includes("ontos:")) ?? "";
+      if (
+        !ontosLine.includes("🧠") || !ontosLine.includes("12 objects") || !ontosLine.includes("7 relations") ||
+        !ontosLine.includes("3 pending proposals") || !ontosLine.includes("--scan") ||
+        !ontosLine.includes("--host") || !ontosLine.includes("--limit")
+      ) {
+        fail(`session-start render — ontos status line malformed: ${JSON.stringify(ontosLine)}`);
+      } else if (noOntosMd.includes("ontos:")) {
+        fail("session-start render — ontos line must be ABSENT when the add-on extra is not supplied");
+      } else {
+        log("session-start ontos status OK (🧠 counts line when present; hidden when add-on absent)");
+      }
+
       // ── Tier-1 carryover signals (decision-log 2026-06-04): interrupted git op
       //    → ⚠️ (high signal); uncommitted → quiet ↩️ info; clean → neither. ──
       const cleanMd = renderSessionStartReport(r, {});

@@ -1217,6 +1217,27 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Ontos knowledge-graph status (optional @vortex-os/ontos add-on). Surfaced only when
+  // the add-on is installed AND its index exists; best-effort — a missing/broken add-on
+  // (or a corrupt index) degrades to no line. Gate on existsSync FIRST so an absent index
+  // is free AND the OntosStore constructor (which CREATES the db) is never called for a
+  // missing index. The agent acts on the line per the AI-RULES ontos guidance.
+  let ontosStatus: { objects: number; relations: number; proposals: number } | null = null;
+  try {
+    const ontosDb = join(ctx.dataDir, "_indexes", "ontos.sqlite");
+    if (existsSync(ontosDb)) {
+      const ontos = await import("@vortex-os/ontos");
+      const store = new ontos.sqlite.OntosStore(ontosDb);
+      try {
+        ontosStatus = store.counts();
+      } finally {
+        store.close();
+      }
+    }
+  } catch {
+    // add-on absent / broken / corrupt index — no ontos line
+  }
+
   // Update lifecycle — signal 1 (local, no network): are there framework
   // template updates the installed package has but this instance hasn't applied
   // yet? A dry-run of the templates update is a cheap local hash compare; shown
@@ -1282,6 +1303,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
           }
         : undefined,
       vectorized: vectorized ?? undefined,
+      ontos: ontosStatus ?? undefined,
       vectorizeSetup: vectorizeSetupStarted || undefined,
       ttsDownloadSetup: ttsDownloadStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,
