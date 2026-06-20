@@ -97,12 +97,19 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
         );
       }
       const pipeline = mod.pipeline;
-      // `local_files_only` keeps transformers.js from reaching the network: a
-      // cache miss throws immediately instead of downloading ~470 MB.
+      // Pin CPU explicitly. The local embedder must NEVER run on the GPU: on a
+      // machine with an integrated GPU (which shares system RAM) a GPU execution
+      // provider would contend with the desktop compositor and risk a driver
+      // timeout/hang during a long index — keeping the heavy work on the CPU keeps
+      // it off the display path. CPU is already transformers.js's Node default;
+      // pinning it guards against a future default drifting to GPU/DML.
+      // `local_files_only` keeps transformers.js off the network: a cache miss
+      // throws immediately instead of downloading ~470 MB (background callers pass
+      // it so an unprompted fetch can never happen).
       const extractor = (await pipeline(
         "feature-extraction",
         model,
-        localFilesOnly ? { local_files_only: true } : undefined,
+        { device: "cpu", ...(localFilesOnly ? { local_files_only: true } : {}) },
       )) as (text: string, opts: unknown) => Promise<{ data: ArrayLike<number> }>;
       return extractor;
     })();

@@ -1661,6 +1661,63 @@ try {
     }
   });
 
+  await checkAsync("rebuildSessions RESUMES a session interrupted mid-embedding (durable, no restart, no re-embed)", async () => {
+    const t = mkdtempSync(join(tmpdir(), "vortex-resume-"));
+    const arch = new SessionArchiveStore(t);
+    const ev = (turnId, text) => ({ kind: "user_message", turnId, at: "2026-05-22T10:00:00Z", text });
+    arch.writeSession({
+      host: "claude-code", sessionId: "rs-1", cwd: "/x", startedAt: "2026-05-22T10:00:00Z",
+      endedAt: "2026-05-22T10:30:00Z", model: "m",
+      events: [
+        ev("t1", "first substantive turn about the overall design"),
+        ev("t2", "second substantive turn about the data model"),
+        ev("t3", "third substantive turn about the rollout plan"),
+        ev("t4", "fourth substantive turn about the testing strategy"),
+      ],
+    }, null, 1000);
+    const db = join(t, "_indexes", "memory.sqlite");
+    const vec = new MemoryVectorStore({ db });
+    const chunks = new SessionChunkStore(db);
+    try {
+      // Pass 1: crash AFTER embedding 2 of the 4 turns (simulate sleep/kill mid-run).
+      let calls1 = 0;
+      const crashingEmbed = (text, kind) => {
+        if (++calls1 > 2) throw new Error("simulated crash mid-embedding");
+        return fakeEmbed(text, kind);
+      };
+      await assert.rejects(
+        vec.rebuildSessions(arch, crashingEmbed, { onlyMissing: true }),
+        /simulated crash/,
+        "the interrupted run propagates the crash",
+      );
+      // Durable progress: the 2 finished chunks survive, and the marker records the
+      // full expected count so the session is known-INCOMPLETE (resumable, not done).
+      assert.equal(chunks.chunkIds("claude-code", "rs-1").length, 2, "finished chunks survive the crash");
+      const st = chunks.getState("claude-code", "rs-1");
+      assert.ok(st && st.expected === 4, "completion marker records the full expected count");
+
+      // Pass 2: resume — only the 2 REMAINING turns are embedded; the done ones are not.
+      let calls2 = 0;
+      const countingEmbed = (text, kind) => { calls2++; return fakeEmbed(text, kind); };
+      const r2 = await vec.rebuildSessions(arch, countingEmbed, { onlyMissing: true });
+      assert.equal(r2.chunks, 2, "resume embeds only the remaining chunks");
+      assert.equal(calls2, 2, "resume does NOT re-embed the already-finished turns");
+      assert.equal(chunks.chunkIds("claude-code", "rs-1").length, 4, "session is now complete");
+
+      // Pass 3: complete + fresh → cheap no-op, zero embedding.
+      let calls3 = 0;
+      const countingEmbed3 = (text, kind) => { calls3++; return fakeEmbed(text, kind); };
+      const r3 = await vec.rebuildSessions(arch, countingEmbed3, { onlyMissing: true });
+      assert.equal(r3.sessions, 0, "complete session is skipped");
+      assert.equal(calls3, 0, "no embedding on a complete, fresh session");
+    } finally {
+      chunks.close();
+      vec.close();
+      arch.close();
+      rmSync(t, { recursive: true, force: true });
+    }
+  });
+
   await checkAsync("rebuildSessions granularity=segment merges turns into topic chunks", async () => {
     const r = await sVec.rebuildSessions(sArchive, fakeEmbed, {
       granularity: "segment",

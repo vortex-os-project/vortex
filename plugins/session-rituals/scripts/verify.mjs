@@ -1326,12 +1326,20 @@ try {
           const d = acquireVectorizeLock(lkCtx);
           if (!d) { fail("acquireVectorizeLock — stale lock should be reclaimed"); ok = false; }
           d?.release();
-          // 4) a FRESH foreign lock (another live worker) is respected, not stolen.
-          await writeFile(lockFile, "12345-live\n", "utf8"); // mtime = now → not stale
+          // 4) a FRESH lock whose owner is ALIVE is respected, not stolen. Use this
+          //    test process's own PID as a guaranteed-live owner.
+          await writeFile(lockFile, `${process.pid}-alive\n`, "utf8"); // mtime = now, owner alive
           const e = acquireVectorizeLock(lkCtx);
-          if (e) { fail("acquireVectorizeLock — fresh foreign lock must not be reclaimed"); ok = false; e.release(); }
-          if (!existsSync(lockFile)) { fail("acquireVectorizeLock — foreign lock was wrongly deleted"); ok = false; }
-          if (ok) log("acquireVectorizeLock OK (acquire / refuse-while-held / release / re-acquire / stale-reclaim / live-foreign-respected)");
+          if (e) { fail("acquireVectorizeLock — fresh live-owner lock must not be reclaimed"); ok = false; e.release(); }
+          if (!existsSync(lockFile)) { fail("acquireVectorizeLock — live-owner lock was wrongly deleted"); ok = false; }
+          // 5) a FRESH lock whose owner PID is DEAD is reclaimed early (no 6h wait).
+          //    spawnSync runs a node to completion, so its PID is dead on return.
+          const deadPid = spawnSync(process.execPath, ["-e", "0"]).pid;
+          await writeFile(lockFile, `${deadPid}-crashed\n`, "utf8"); // fresh mtime, but owner gone
+          const f = acquireVectorizeLock(lkCtx);
+          if (!f) { fail("acquireVectorizeLock — fresh lock with a DEAD owner PID should be reclaimed early"); ok = false; }
+          f?.release();
+          if (ok) log("acquireVectorizeLock OK (acquire / refuse-while-held / release / re-acquire / stale-reclaim / live-owner-respected / dead-owner-reclaimed)");
         } finally {
           await rm(lkRoot, { recursive: true, force: true });
         }

@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS session_chunks (
   source_ingested_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_session_chunks_session ON session_chunks(host, session_id);
+-- Per-session completion marker (added 2026-06-21). A session is "complete" only
+-- when ALL its chunks are written; until then its chunks land incrementally and a
+-- crashed/killed run RESUMES from where it stopped instead of restarting. The
+-- marker stores how many chunks a complete embedding produced (expected) plus
+-- the source ingest time it was embedded against (staleness). onlyMissing can then
+-- cheaply skip a session iff a fresh marker exists AND its chunk count has reached
+-- expected, without re-reading the session events.
+CREATE TABLE IF NOT EXISTS session_index_state (
+  host               TEXT NOT NULL,
+  session_id         TEXT NOT NULL,
+  expected           INTEGER NOT NULL,
+  source_ingested_at TEXT,
+  PRIMARY KEY (host, session_id)
+);
 `;
 
 export interface SessionChunkRow {
@@ -134,14 +148,47 @@ export class SessionChunkStore {
   }
 
   deleteSession(host: string, sessionId: string): number {
+    // Drop the completion marker alongside the chunks so a re-built (or pruned)
+    // session never inherits a stale "complete" claim.
+    this.db
+      .prepare(`DELETE FROM session_index_state WHERE host = ? AND session_id = ?`)
+      .run(host, sessionId);
     return this.db
       .prepare(`DELETE FROM session_chunks WHERE host = ? AND session_id = ?`)
       .run(host, sessionId).changes;
   }
 
+  /** The completion marker for a session, or null if it was never fully embedded. */
+  getState(host: string, sessionId: string): SessionIndexState | null {
+    const r = this.db
+      .prepare(
+        `SELECT expected, source_ingested_at FROM session_index_state WHERE host = ? AND session_id = ?`,
+      )
+      .get(host, sessionId) as { expected: number; source_ingested_at: string | null } | undefined;
+    return r ? { expected: r.expected, sourceIngestedAt: r.source_ingested_at } : null;
+  }
+
+  /** Stamp a session as fully embedded: `expected` chunks against `sourceIngestedAt`. */
+  setState(host: string, sessionId: string, expected: number, sourceIngestedAt: string | null): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO session_index_state (host, session_id, expected, source_ingested_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(host, sessionId, expected, sourceIngestedAt);
+  }
+
   close(): void {
     if (this.ownsHandle) this.db.close();
   }
+}
+
+/** Per-session completion marker — see `session_index_state`. */
+export interface SessionIndexState {
+  /** Chunk count a COMPLETE embedding of this session produced. */
+  readonly expected: number;
+  /** The archive `ingested_at` this embedding was built against (staleness). */
+  readonly sourceIngestedAt: string | null;
 }
 
 interface RawChunkRow {
@@ -266,33 +313,17 @@ export interface SessionRebuildOptions {
   readonly onlyMissing?: boolean;
 }
 
-/** Turn-granularity chunks: one chunk per (long-enough) turn unit. */
-async function turnSegments(
-  units: readonly SegmentUnit[],
-  embed: EmbedFn,
-  minChars: number,
-): Promise<readonly Segment[]> {
-  const out: Segment[] = [];
-  for (let u = 0; u < units.length; u++) {
-    const text = units[u]!.text.trim();
-    if (text.length < minChars) continue;
-    out.push({
-      unitStart: u,
-      unitEnd: u,
-      text,
-      vector: normalize(await embed(text)),
-      startedAt: units[u]!.at,
-      endedAt: units[u]!.at,
-    });
-  }
-  return out;
-}
-
 /**
- * Rebuild session-archive vectors: segment every archived session into topic
- * chunks, embed each chunk (centroid of its turn vectors), and write the
- * vector + a metadata row. Sessions no longer present in the archive are
- * pruned. Idempotent — a session is fully replaced on each run.
+ * Rebuild session-archive vectors: chunk every archived session, embed each
+ * chunk, and write the vector + a metadata row — writing each chunk DURABLY as it
+ * is embedded and stamping a per-session completion marker. So an interrupted run
+ * (crash, sleep, host-app quit) RESUMES from the last written chunk on the next
+ * run instead of restarting the session — a single session larger than one run's
+ * window still makes monotonic progress and the backlog cannot snowball. A
+ * re-ingested (changed) session is rebuilt from scratch; sessions no longer in the
+ * archive are pruned (full-rebuild runs only). The default "turn" granularity is
+ * fully resumable; "segment" rebuilds a session whole (its segmentation is
+ * holistic) but still writes per-chunk and stamps the marker.
  */
 export async function rebuildSessionVectors(
   backend: VectorBackend,
@@ -308,45 +339,101 @@ export async function rebuildSessionVectors(
   let sessionCount = 0;
   let chunkCount = 0;
 
-  for (const m of metas) {
-    // Lazy backlog: leave already-vectorized sessions untouched — UNLESS the
-    // archive row was re-ingested after the chunks were embedded (mid-life
-    // streaming re-ingests the same session as it grows; before this check,
-    // semantic recall stayed stuck on the first embedded snapshot forever).
-    // Legacy chunks with no marker (null) keep the old skip behavior and get
-    // stamped by the next full rebuild.
-    if (options?.onlyMissing && chunks.chunkIds(m.host, m.sessionId).length > 0) {
-      const embeddedFor = chunks.sessionSourceIngestedAt(m.host, m.sessionId);
-      if (embeddedFor === null || embeddedFor >= m.ingestedAt) continue;
-    }
-    const units = buildTurnUnits(sessions.readSessionEvents(m.host, m.sessionId));
-    if (units.length === 0) continue;
-    const segs = (options?.granularity ?? "turn") === "turn"
-      ? await turnSegments(units, embed, options?.minTurnChars ?? 24)
-      : await segmentByEmbedding(units, embed, options?.segment);
-    if (segs.length === 0) continue;
+  const granularity = options?.granularity ?? "turn";
+  const minChars = options?.minTurnChars ?? 24;
 
-    // Replace any existing chunks for this session.
+  type Meta = (typeof metas)[number];
+  // Write ONE chunk durably and immediately (per-chunk auto-commit), so an
+  // interrupted run keeps every chunk it finished.
+  const writeChunk = (m: Meta, idx: number, seg: Segment): void => {
+    const id = sessionChunkId(m.host, m.sessionId, idx);
+    backend.upsert({ id, source: "session-archive", dim: seg.vector.length, vector: seg.vector });
+    chunks.upsert({
+      id,
+      host: m.host,
+      sessionId: m.sessionId,
+      chunkIdx: idx,
+      startedAt: seg.startedAt ?? m.startedAt,
+      endedAt: seg.endedAt ?? m.endedAt,
+      excerpt: excerpt(seg.text),
+      sourceIngestedAt: m.ingestedAt,
+    });
+  };
+  const dropChunks = (m: Meta): void => {
     for (const oldId of chunks.chunkIds(m.host, m.sessionId)) {
       backend.delete(oldId, "session-archive");
     }
-    chunks.deleteSession(m.host, m.sessionId);
+    chunks.deleteSession(m.host, m.sessionId); // also clears the completion marker
+  };
 
-    segs.forEach((seg, idx) => {
-      const id = sessionChunkId(m.host, m.sessionId, idx);
-      backend.upsert({ id, source: "session-archive", dim: seg.vector.length, vector: seg.vector });
-      chunks.upsert({
-        id,
-        host: m.host,
-        sessionId: m.sessionId,
-        chunkIdx: idx,
-        startedAt: seg.startedAt ?? m.startedAt,
-        endedAt: seg.endedAt ?? m.endedAt,
-        excerpt: excerpt(seg.text),
-        sourceIngestedAt: m.ingestedAt,
+  for (const m of metas) {
+    const existing = chunks.chunkIds(m.host, m.sessionId).length;
+    const state = chunks.getState(m.host, m.sessionId);
+    // Staleness: the archive row was re-ingested AFTER this session was embedded
+    // (mid-life streaming re-ingests a session as it grows). With a marker we use
+    // its stamp; legacy chunks fall back to the max source_ingested_at.
+    const embeddedFor = state
+      ? state.sourceIngestedAt
+      : chunks.sessionSourceIngestedAt(m.host, m.sessionId);
+    const stale = embeddedFor !== null && embeddedFor < m.ingestedAt;
+
+    if (options?.onlyMissing) {
+      // Complete & fresh → cheap skip (marker reached, no event read needed).
+      if (state && !stale && existing >= state.expected) continue;
+      // Legacy: chunks but no marker, not stale → built by the pre-marker code,
+      // which only wrote on FULL completion, so treat it as complete. Stamp a
+      // marker (existing == its complete count) so future runs skip cheaply.
+      if (!state && existing > 0 && !stale) {
+        chunks.setState(m.host, m.sessionId, existing, embeddedFor);
+        continue;
+      }
+    }
+
+    // (Re)build. Stale content → start clean; otherwise RESUME from what's there.
+    let start = existing;
+    if (stale) {
+      dropChunks(m);
+      start = 0;
+    }
+
+    if (granularity === "turn") {
+      // Resumable + per-chunk-durable. The qualifying-unit list is deterministic,
+      // so chunk i always maps to the same turn across runs — embedding only the
+      // not-yet-written tail (`start..expected`) makes EVERY run monotonic. The
+      // marker is written UP FRONT (expected known), so an interruption leaves a
+      // resumable state, never a half-built session mistaken for complete.
+      const units = buildTurnUnits(sessions.readSessionEvents(m.host, m.sessionId));
+      const qual = units.filter((u) => u.text.trim().length >= minChars);
+      const expected = qual.length;
+      chunks.setState(m.host, m.sessionId, expected, m.ingestedAt);
+      if (expected === 0) {
+        if (existing > 0) dropChunks(m); // empty now → drop any stragglers
+        continue;
+      }
+      for (let i = start; i < expected; i++) {
+        const u = qual[i]!;
+        const text = u.text.trim();
+        writeChunk(m, i, { unitStart: i, unitEnd: i, text, vector: normalize(await embed(text)), startedAt: u.at, endedAt: u.at });
+        chunkCount++;
+      }
+    } else {
+      // Segment granularity: segmentation is holistic (it embeds to find topic
+      // boundaries), so it can't resume mid-session — rebuild whole. Still writes
+      // per-chunk and stamps the marker. Non-default path (default is "turn").
+      const units = buildTurnUnits(sessions.readSessionEvents(m.host, m.sessionId));
+      if (units.length === 0) {
+        if (existing > 0) dropChunks(m);
+        chunks.setState(m.host, m.sessionId, 0, m.ingestedAt);
+        continue;
+      }
+      const segs = await segmentByEmbedding(units, embed, options?.segment);
+      if (!stale && existing > 0) dropChunks(m); // ensure a clean full rebuild
+      segs.forEach((seg, idx) => {
+        writeChunk(m, idx, seg);
+        chunkCount++;
       });
-      chunkCount++;
-    });
+      chunks.setState(m.host, m.sessionId, segs.length, m.ingestedAt);
+    }
     live.add(`${m.host}/${m.sessionId}`);
     sessionCount++;
   }

@@ -32,7 +32,7 @@ import {
   statSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { hostname, homedir } from "node:os";
+import { hostname, homedir, setPriority, constants as osConstants } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
   makeContext,
@@ -316,6 +316,18 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
     // in place (no model download, no temp-db publish). Detached from the hook so
     // a heavy user's large per-session backlog never blocks session start.
     if (argv[0] === "vectorize") {
+      // This is the heavy background indexer (loads the ~2 GB embedding model and
+      // pegs a core while it embeds). It MUST never starve the desktop/compositor:
+      // on a low-RAM / integrated-GPU machine an inline-priority run during a large
+      // first-time backlog can make the UI stutter or hang. Drop to BELOW-NORMAL OS
+      // priority so it always yields to the foreground — the resumable index design
+      // makes a slower (or paused) worker safe, it never loses progress. Best-effort
+      // (setPriority can EPERM on some hosts); failure just keeps normal priority.
+      try {
+        setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        /* best effort — keep going at normal priority */
+      }
       if (argv.includes("--refresh")) {
         await runVectorizeRefresh(repoRoot, out, err);
       } else {
@@ -496,15 +508,48 @@ function vectorizeLockPath(ctx: ModuleContext): string {
 }
 
 /**
- * Cheap "is a setup already running?" check for the session-start gate — only an
+ * Whether the process that holds this lock is PROVABLY gone — so its lock can be
+ * reclaimed at once, without waiting out the (deliberately long) TTL. The lock
+ * token starts with the owner PID; if that PID is not alive, a killed worker
+ * (a host-app quit before breakaway, machine sleep, a `kill`) never blocks the
+ * next run for hours. Conservative: only a CLEARLY-dead PID reclaims early —
+ * anything uncertain (unparseable token, PID alive, PID possibly reused, a
+ * permission error) defers to the TTL. The lock is LOCAL (the recall index is a
+ * local, git-ignored file), so the PID is always on this machine and the check is
+ * meaningful.
+ */
+function vectorizeLockOwnerDead(lockPath: string): boolean {
+  let pid: number;
+  try {
+    const token = readFileSync(lockPath, "utf8").trim();
+    pid = Number.parseInt(token.split("-")[0] ?? "", 10);
+  } catch {
+    return false; // can't read/parse → don't claim dead; let the TTL decide
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0); // signal 0: existence probe, kills nothing
+    return false; // alive
+  } catch (e) {
+    // ESRCH → no such process (dead → reclaim). EPERM → exists, not ours (alive).
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+/**
+ * Cheap "is a worker already running?" check for the session-start gate — only an
  * optimization to avoid spawning duplicate workers. NOT the correctness guard:
- * the worker itself acquires an atomic lock (see {@link runVectorizeSetup}).
+ * the worker itself acquires an atomic lock (see {@link acquireVectorizeLock}). A
+ * lock whose owner PID is dead (or older than the TTL) is treated as NOT in
+ * progress, so the gate still spawns a worker, which then reclaims the dead lock.
  */
 function vectorizeSetupInProgress(ctx: ModuleContext): boolean {
   const lock = vectorizeLockPath(ctx);
   try {
     if (!existsSync(lock)) return false;
-    return Date.now() - statSync(lock).mtimeMs < VECTORIZE_LOCK_TTL_MS;
+    if (Date.now() - statSync(lock).mtimeMs >= VECTORIZE_LOCK_TTL_MS) return false;
+    if (vectorizeLockOwnerDead(lock)) return false;
+    return true;
   } catch {
     return false;
   }
@@ -522,10 +567,12 @@ interface VectorizeLock {
  * refresh ({@link runVectorizeRefresh}), so the two can never write the index at
  * once and two refreshes can never overlap. Returns the lock handle, or `null`
  * when a non-stale lock is already held (another worker is running — the caller
- * skips). A lock older than {@link VECTORIZE_LOCK_TTL_MS} is a crashed worker and
- * is reclaimed. The lock file carries a unique OWNERSHIP token: a worker whose
- * stale lock was reclaimed by a newer worker will see a different token (or none)
- * on release and never delete the newer worker's lock.
+ * skips). A lock is reclaimed when it is older than {@link VECTORIZE_LOCK_TTL_MS}
+ * OR its owner PID is provably dead (see {@link vectorizeLockOwnerDead}) — so a
+ * killed worker never blocks the next run for hours. The lock file carries a
+ * unique OWNERSHIP token: a worker whose stale lock was reclaimed by a newer
+ * worker will see a different token (or none) on release and never delete the
+ * newer worker's lock.
  */
 export function acquireVectorizeLock(ctx: ModuleContext): VectorizeLock | null {
   const lockPath = vectorizeLockPath(ctx);
@@ -538,7 +585,9 @@ export function acquireVectorizeLock(ctx: ModuleContext): VectorizeLock | null {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     let stale = true;
     try {
-      stale = Date.now() - statSync(lockPath).mtimeMs >= VECTORIZE_LOCK_TTL_MS;
+      const ttlExpired = Date.now() - statSync(lockPath).mtimeMs >= VECTORIZE_LOCK_TTL_MS;
+      // Reclaim early if the owner crashed (PID gone), else wait out the TTL.
+      stale = ttlExpired || vectorizeLockOwnerDead(lockPath);
     } catch {
       stale = true; // unreadable lock → treat as stale
     }
