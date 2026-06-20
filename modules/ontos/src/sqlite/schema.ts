@@ -138,4 +138,24 @@ CREATE TABLE IF NOT EXISTS enrichment_state (
   extraction_hash TEXT NOT NULL,
   enriched_at TEXT
 );
+
+-- Transcript-level extraction watermark (auto-extraction at session start).
+-- conversation_chunk_state above is per-chunk and keyed by a POSITIONAL chunk id,
+-- so changing the chunk params re-chunks the same transcript into different ids and
+-- silently re-extracts it. This table answers "is this whole transcript already
+-- extracted?" by the file's CONTENT HASH, which survives re-chunking and detects an
+-- edited transcript (hash differs -> re-extract). A row is written only once every
+-- chunk of the transcript has a processed chunk-state, so a partially-extracted
+-- transcript is NOT marked done. count 0 also records a reviewed-but-empty
+-- transcript, closing the "empty transcript re-walked every scan" gap. MACHINE-LOCAL
+-- like the rest of this index (the proposals it gates live in this same per-machine
+-- sqlite, so the watermark must be per-machine too — a synced watermark would tell
+-- another machine "done" when it holds none of the resulting proposals).
+CREATE TABLE IF NOT EXISTS conversation_extraction_state (
+  transcript_id TEXT PRIMARY KEY,
+  content_hash TEXT NOT NULL,        -- sha256 of the normalized .jsonl bytes
+  proposal_count INTEGER NOT NULL DEFAULT 0,  -- chunks that yielded candidates (informational)
+  extractor_version TEXT,
+  extracted_at TEXT
+);
 `;

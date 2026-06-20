@@ -783,6 +783,46 @@ try {
         s.setChunkState({ transcriptId: "T", chunkId: "c0", status: "failed_retryable" }); // update, not insert
         assert.equal(s.getChunkState("T", "c0").status, "failed_retryable");
         assert.equal(s.chunkStatesFor("T").length, 2);
+        s.deleteChunkStates("T");                              // content-changed path drops stale positional rows
+        assert.equal(s.chunkStatesFor("T").length, 0);
+      } finally { s.close(); }
+    });
+    check("Phase-2 transcript watermark: mark/get, idempotent upsert, hash overwrite on edit", () => {
+      const s = new OntosStore(join(tmp, "p2-watermark.sqlite"));
+      try {
+        assert.equal(s.getTranscriptExtraction("T"), null);   // never extracted
+        s.markTranscriptExtracted({ transcriptId: "T", contentHash: "h1", proposalCount: 2, extractedAt: "2026-06-20" });
+        assert.equal(s.getTranscriptExtraction("T").contentHash, "h1");
+        assert.equal(s.getTranscriptExtraction("T").proposalCount, 2);
+        s.markTranscriptExtracted({ transcriptId: "T", contentHash: "h2", proposalCount: 0, extractedAt: "2026-06-21" }); // edited → overwrite
+        assert.equal(s.getTranscriptExtraction("T").contentHash, "h2");
+        assert.equal(s.getTranscriptExtraction("T").proposalCount, 0);
+      } finally { s.close(); }
+    });
+    check("deleteUnconfirmedConversationProposals: scoped to this transcript's unconfirmed conversation candidates only", () => {
+      const s = new OntosStore(join(tmp, "p2-purge.sqlite"));
+      try {
+        const mkProp = (relId, over) =>
+          s.upsertProposal({
+            relId, rel: "relates-to", sourceId: "a:x", targetId: "b:y",
+            sourceResolved: false, targetResolved: false,
+            trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5,
+            sourceKind: "conversation", sourceFamily: "T1", ...over,
+          });
+        const ev = (relId, tid) => s.addProposalEvidence({ relId, transcriptId: tid, messageId: "m1", quoteHash: `h-${relId}-${tid}` });
+        mkProp("r1", {}); ev("r1", "T1");                          // conv, unconfirmed, only T1 → purge
+        mkProp("r2", {}); ev("r2", "T1"); ev("r2", "T2");          // conv, unconfirmed, T1+T2 → survive
+        mkProp("r3", { confirmed: "2026-06-20" }); ev("r3", "T1"); // conv, CONFIRMED → survive + evidence kept
+        mkProp("r4", { sourceKind: "record", sourceFamily: "rec/x.md" }); // record, unconfirmed, no evidence → never touched
+
+        s.deleteUnconfirmedConversationProposals("T1");
+
+        assert.equal(s.getProposal("r1"), null);                  // unanchored conversation candidate purged
+        assert.ok(s.getProposal("r2"));                           // corroborated by T2 → survives
+        assert.equal(s.listProposalEvidence("r2").length, 1);     // only the T2 evidence remains
+        assert.ok(s.getProposal("r3"));                           // confirmed → survives
+        assert.equal(s.listProposalEvidence("r3").length, 1);     // confirmed proposal's evidence NOT deleted
+        assert.ok(s.getProposal("r4"));                           // record-sourced never swept (no proposal_evidence)
       } finally { s.close(); }
     });
 
@@ -902,6 +942,72 @@ try {
           assert.equal(s.corroborationCount(props[0].relId), 1);
           assert.equal(s.getChunkState("TS1", "c0").status, "processed_with_candidates");
         } finally { s.close(); }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+    check("enrich-conversation script: --scan watermark lifecycle (in-progress→finalize→edit re-emit; --emit path also finalized)", () => {
+      const convScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-conversation.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-conv-scan-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        const archive = join(ddir, "data", "_session-archive", "normalized", "2026", "06");
+        mkdirSync(archive, { recursive: true });
+        const cliArgs = (...extra) => [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, ...extra];
+        const count = (file) => JSON.parse(readFileSync(file, "utf8")).length;
+        const writeT = (file, sid, uid, text) =>
+          writeFileSync(
+            file,
+            [
+              JSON.stringify({ kind: "session_header", sessionId: sid }),
+              JSON.stringify({ kind: "user_message", turnId: "turn-0", at: "2026-06-20T00:00:00Z", text, hostRaw: { uuid: uid } }),
+              JSON.stringify({ kind: "assistant_message", turnId: "turn-0", at: "2026-06-20T00:01:00Z", text: "ok" }),
+            ].join("\n") + "\n",
+          );
+        const ingestC0 = (tfile, uid, quote) => {
+          const pf = join(ddir, "p.json");
+          writeFileSync(pf, JSON.stringify([
+            { transcriptPath: tfile, chunkId: "c0", proposals: [
+              { sourceRef: "decision:planx", rel: "supersedes", targetRef: "decision:plany", confidence: 0.7, verifier: "self", agreed: true, messageId: uid, quote, speaker: "user" },
+            ] },
+          ]));
+          execFileSync(node, cliArgs("--ingest", pf), { stdio: "ignore" });
+        };
+        const wm = (id) => { const s = new OntosStore(ddb); try { return s.getTranscriptExtraction(id); } finally { s.close(); } };
+        const proposalCount = () => { const s = new OntosStore(ddb); try { return s.listProposals().length; } finally { s.close(); } };
+
+        // ── scan-driven lifecycle ──
+        const tA = join(archive, "TSCAN.jsonl");
+        writeT(tA, "TSCAN", "umA", "we are dropping plan Y in favor of plan X");
+        const r1 = join(ddir, "r1.json");
+        execFileSync(node, cliArgs("--scan", r1), { stdio: "ignore" });
+        assert.equal(count(r1), 1);                                   // never extracted → emit c0
+        assert.equal(wm("TSCAN").extractedAt, null);                  // in-progress watermark (hash, not done)
+        ingestC0(tA, "umA", "dropping plan Y in favor of plan X");
+        assert.equal(proposalCount(), 1);                            // one anchored proposal stored
+        const r2 = join(ddir, "r2.json");
+        execFileSync(node, cliArgs("--scan", r2), { stdio: "ignore" });
+        assert.equal(count(r2), 0);                                   // all chunks processed → no re-emit
+        assert.ok(wm("TSCAN").extractedAt);                           // scan finalized the watermark
+        writeT(tA, "TSCAN", "umA", "we are now dropping plan X in favor of plan Z"); // edit
+        const r3 = join(ddir, "r3.json");
+        execFileSync(node, cliArgs("--scan", r3), { stdio: "ignore" });
+        assert.equal(count(r3), 1);                                   // hash change → re-emit
+        assert.equal(proposalCount(), 0);                            // stale (unanchored) proposal purged on content change
+
+        // ── --emit path writes NO watermark; a later --scan finalizes it without re-emitting (Codex #2) ──
+        const tB = join(archive, "TEMIT.jsonl");
+        writeT(tB, "TEMIT", "umB", "we are dropping plan Q in favor of plan P");
+        const e1 = join(ddir, "e1.json");
+        execFileSync(node, cliArgs("--emit", e1, "--transcript", tB), { stdio: "ignore" });
+        assert.equal(count(e1), 1);
+        ingestC0(tB, "umB", "dropping plan Q in favor of plan P");
+        assert.equal(wm("TEMIT"), null);                             // --emit/--ingest left no watermark
+        const e2 = join(ddir, "e2.json");
+        execFileSync(node, cliArgs("--scan", e2, "--transcript", tB), { stdio: "ignore" });
+        assert.equal(count(e2), 0);                                   // already processed → finalized, not re-emitted
+        assert.ok(wm("TEMIT").extractedAt);                           // now watermarked done
       } finally {
         rmSync(ddir, { recursive: true, force: true });
       }

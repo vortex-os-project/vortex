@@ -72,14 +72,21 @@ proposal**, kept separate from the trusted graph.
   `COUNT(DISTINCT transcript)` over append-only evidence.
 - **Durable.** Confirmed conversation knowledge is written to an ontos-owned record
   under `data/ontos/` that the rebuild reads back, so it survives a rebuild + syncs via git.
-- **CLI** (`enrich-conversation`): `--emit` (→ agent) · `--ingest` (agent →) ·
+- **CLI** (`enrich-conversation`): `--scan` (auto pass: emit only transcripts not yet
+  extracted; `--limit` caps transcripts/run) · `--emit` (→ agent) · `--ingest` (agent →) ·
   `--review` · `--confirm <id>` · `--reject <id>` · `--write-record`. Extraction is
   agent-mediated (ontos has no LLM of its own); the transcript is treated as inert data.
+- **No re-extraction.** A transcript-level **extraction watermark** (machine-local, keyed
+  by the transcript's content hash) records which closed sessions are already mined, so
+  `--scan` skips them. It survives re-chunking (hash, not the positional chunk id); an
+  edited transcript re-extracts, and its stale *unconfirmed conversation* candidates are
+  purged (confirmed knowledge and record-sourced proposals are never touched).
 
 **Beta limitations:** cross-model verification is supported via the proposal `verifier`
 field but not yet auto-wired to Codex; sensitive-transcript handling (local model /
-redaction) is not done — pilot on **non-sensitive** transcripts only; session-end
-auto-extraction is manual for now. Verified by 59/59 tests + a real-conversation pilot.
+redaction) is not done — pilot on **non-sensitive** transcripts only; `--scan` is the
+auto-extraction entry point, but wiring it to fire automatically at session start is not
+done yet. Verified by 62 tests + a real-conversation pilot.
 
 ## Develop
 

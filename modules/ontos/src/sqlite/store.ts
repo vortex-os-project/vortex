@@ -561,6 +561,135 @@ export class OntosStore {
     }));
   }
 
+  /**
+   * Drop all chunk-state for a transcript. Used when the transcript's content has
+   * changed since it was last extracted: chunk ids are POSITIONAL, so the old rows
+   * no longer correspond to the new text and must not suppress re-extraction.
+   */
+  deleteChunkStates(transcriptId: string): void {
+    this.db.prepare(`DELETE FROM conversation_chunk_state WHERE transcript_id = ?`).run(transcriptId);
+  }
+
+  /**
+   * Drop a transcript's UNCONFIRMED conversation proposals (relations + objects) and
+   * their evidence. Used when the transcript's content changed: the old anchors no
+   * longer hold, so stale candidates must not linger in the review/confirm queue.
+   * CONFIRMED proposals are left untouched — they were already promoted (the durable
+   * record under `data/ontos/` owns that knowledge); only pending candidates are purged.
+   */
+  deleteUnconfirmedConversationProposals(transcriptId: string): void {
+    // Purge ONLY this transcript's own UNCONFIRMED, CONVERSATION-sourced candidates.
+    // Never touches: confirmed proposals or their evidence; record-sourced proposals
+    // (source_kind='record', which use evidence_path, not the proposal_evidence table);
+    // or candidates corroborated by another, unchanged transcript. Atomic so a
+    // concurrent confirm cannot interleave between the steps.
+    const run = this.db.transaction((t: string) => {
+      // Snapshot the rel_ids of UNCONFIRMED CONVERSATION proposals this transcript
+      // anchors, BEFORE deleting its evidence — so the proposal delete is scoped to
+      // exactly those, never a global sweep.
+      const affected = this.db
+        .prepare(
+          `SELECT DISTINCT e.rel_id AS rel_id
+             FROM proposal_evidence e
+             JOIN relation_proposals p ON p.rel_id = e.rel_id
+            WHERE e.transcript_id = ? AND p.confirmed IS NULL AND p.source_kind = 'conversation'`,
+        )
+        .all(t) as { rel_id: string }[];
+      // 1. Drop this transcript's evidence, but ONLY for those unconfirmed conversation
+      //    proposals — a confirmed proposal's evidence (and record-sourced rows) stays.
+      this.db
+        .prepare(
+          `DELETE FROM proposal_evidence
+            WHERE transcript_id = ?
+              AND rel_id IN (SELECT rel_id FROM relation_proposals
+                              WHERE confirmed IS NULL AND source_kind = 'conversation')`,
+        )
+        .run(t);
+      // 2. Of those affected proposals, delete the ones now left with NO evidence at all
+      //    (unanchored). One still corroborated by another transcript keeps its remaining
+      //    evidence and survives.
+      const del = this.db.prepare(
+        `DELETE FROM relation_proposals
+          WHERE rel_id = ? AND rel_id NOT IN (SELECT DISTINCT rel_id FROM proposal_evidence)`,
+      );
+      for (const r of affected) del.run(r.rel_id);
+      // 3. Unconfirmed CONVERSATION object proposals originating from this transcript
+      //    (objects carry a single-source anchor, no cross-transcript evidence table).
+      this.db
+        .prepare(
+          `DELETE FROM object_proposals
+            WHERE source_family = ? AND confirmed IS NULL AND source_kind = 'conversation'`,
+        )
+        .run(t);
+    });
+    run(transcriptId);
+  }
+
+  // ── Transcript-level extraction watermark (auto-extraction) ──────────────────
+
+  /**
+   * Mark a whole transcript as extracted, keyed by its content hash. Idempotent
+   * (upsert). The caller writes this only once every chunk of the transcript has a
+   * processed chunk-state; on a content change it overwrites with the new hash so
+   * the transcript re-extracts. See `conversation_extraction_state` in schema.ts.
+   */
+  markTranscriptExtracted(s: {
+    transcriptId: string;
+    contentHash: string;
+    proposalCount: number;
+    extractorVersion?: string | null;
+    extractedAt?: string | null;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO conversation_extraction_state
+           (transcript_id, content_hash, proposal_count, extractor_version, extracted_at)
+         VALUES (@transcriptId, @contentHash, @proposalCount, @extractorVersion, @extractedAt)
+         ON CONFLICT(transcript_id) DO UPDATE SET
+           content_hash = excluded.content_hash, proposal_count = excluded.proposal_count,
+           extractor_version = excluded.extractor_version, extracted_at = excluded.extracted_at`,
+      )
+      .run({
+        transcriptId: s.transcriptId,
+        contentHash: s.contentHash,
+        proposalCount: s.proposalCount,
+        extractorVersion: s.extractorVersion ?? null,
+        extractedAt: s.extractedAt ?? null,
+      });
+  }
+
+  /** The extraction watermark for a transcript, or null if it was never extracted. */
+  getTranscriptExtraction(transcriptId: string): {
+    transcriptId: string;
+    contentHash: string;
+    proposalCount: number;
+    extractorVersion: string | null;
+    extractedAt: string | null;
+  } | null {
+    const r = this.db
+      .prepare(
+        `SELECT transcript_id, content_hash, proposal_count, extractor_version, extracted_at
+         FROM conversation_extraction_state WHERE transcript_id = ?`,
+      )
+      .get(transcriptId) as
+      | {
+          transcript_id: string;
+          content_hash: string;
+          proposal_count: number;
+          extractor_version: string | null;
+          extracted_at: string | null;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      transcriptId: r.transcript_id,
+      contentHash: r.content_hash,
+      proposalCount: r.proposal_count,
+      extractorVersion: r.extractor_version,
+      extractedAt: r.extracted_at,
+    };
+  }
+
   // ── Phase-2 (MVP-B): object proposals (NEW entities from conversation) ────────
 
   /** Store an object proposal in `object_proposals` — NEVER `objects`. Idempotent + monotonic. */

@@ -17,6 +17,7 @@
 // privacy boundary is at AGENT FULFILMENT — process only non-sensitive transcripts
 // for the MVP pilot (use --transcript to pick one). Redaction/local-model are §15.
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
 import {
@@ -55,6 +56,9 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--emit") {
     mode = "emit";
     if (args[i + 1] && !args[i + 1].startsWith("--")) ioFile = resolve(args[++i]);
+  } else if (a === "--scan") {
+    mode = "scan";
+    if (args[i + 1] && !args[i + 1].startsWith("--")) ioFile = resolve(args[++i]);
   } else if (a === "--ingest" && args[i + 1]) {
     mode = "ingest";
     ioFile = resolve(args[++i]);
@@ -76,7 +80,9 @@ if (!archiveDir) archiveDir = join(dataDir, "_session-archive", "normalized");
 if (!mode) {
   console.error(
     "usage: enrich-conversation [--data-dir <dir>] [--db <path>] [--archive-dir <dir>]\n" +
-      "       (--emit [file] [--transcript <one.jsonl>] [--limit N] | --ingest <file> | --write-record [file])",
+      "       (--scan [file] [--limit N]   emit requests ONLY for transcripts not yet extracted (auto pass; --limit caps transcripts)\n" +
+      "        | --emit [file] [--transcript <one.jsonl>] [--limit N]   emit per-chunk requests (--limit caps chunks)\n" +
+      "        | --ingest <file> | --write-record [file] | --review | --confirm <id> | --reject <id>)",
   );
   process.exit(2);
 }
@@ -99,6 +105,13 @@ function listJsonl(dir) {
 function parseFile(path) {
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
   return parseTranscript(lines, path);
+}
+
+// Content hash of a normalized transcript — the transcript-level extraction
+// watermark key. Survives re-chunking (positional chunk ids do not) and detects an
+// edited transcript (hash differs -> re-extract).
+function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
 const store = new OntosStore(dbPath);
@@ -130,6 +143,93 @@ try {
     console.error(
       `[enrich-conversation] emit: ${emittedChunks} chunk request(s) from ${transcripts} transcript(s)` +
         `${limit !== Infinity ? ` (limit ${limit})` : ""}${ioFile ? ` -> ${ioFile}` : ""}`,
+    );
+  } else if (mode === "scan") {
+    // Auto pass: emit requests ONLY for transcripts not yet fully extracted. This mode
+    // OWNS the transcript-level watermark lifecycle (ingest only stamps chunk state),
+    // so completion is always decided with ONE set of chunk params — scan's own — and
+    // never races ingest's. --limit caps the number of TRANSCRIPTS emitted per run (the
+    // per-session cost cap), unlike --emit where it caps chunks. Output shape matches
+    // --emit so the SAME --ingest consumes it. An empty/corrupt transcript is NOT
+    // watermarked (a transiently-corrupt file must not be sealed as "done").
+    const known = store.allObjectIds();
+    const files = oneTranscript ? [oneTranscript] : listJsonl(archiveDir);
+    const today = new Date().toISOString().slice(0, 10);
+    const requests = [];
+    let pending = 0; // transcripts needing extraction work
+    let included = 0; // transcripts actually emitted (<= limit)
+    let completed = 0; // transcripts found fully processed and watermarked done this run
+    let upToDate = 0; // transcripts already watermarked done + unchanged
+    let emittedChunks = 0;
+    for (const path of files) {
+      let hash, pt;
+      try {
+        hash = sha256File(path);
+        pt = parseFile(path);
+      } catch {
+        continue; // unreadable path — skip this scan, retry next (no watermark written)
+      }
+      if (pt.messages.length === 0) continue; // empty/unparseable: nothing to extract, do NOT seal
+      const wm = store.getTranscriptExtraction(pt.transcriptId);
+      if (wm && wm.contentHash === hash && wm.extractedAt) {
+        upToDate++;
+        continue; // fully extracted and unchanged
+      }
+      if (wm && wm.contentHash !== hash) {
+        // Content changed since last seen: positional chunk ids are stale AND the old
+        // candidates no longer anchor — drop both before re-extracting.
+        store.deleteChunkStates(pt.transcriptId);
+        store.deleteUnconfirmedConversationProposals(pt.transcriptId);
+      }
+      const chunks = chunkMessages(pt.messages, { maxChars, overlap });
+      const states = new Map(store.chunkStatesFor(pt.transcriptId).map((s) => [s.chunkId, s.status || ""]));
+      const done = (id) => (states.get(id) || "").startsWith("processed");
+      if (chunks.every((c) => done(c.chunkId))) {
+        // Every chunk already processed (a prior --emit/--ingest with no watermark, or a
+        // resume that just completed) → finalize the watermark; do NOT re-emit or spend
+        // the --limit on it.
+        const withCandidates = chunks.filter((c) => states.get(c.chunkId) === "processed_with_candidates").length;
+        store.markTranscriptExtracted({
+          transcriptId: pt.transcriptId,
+          contentHash: hash,
+          proposalCount: withCandidates,
+          extractorVersion: EXTRACTOR_VERSION,
+          extractedAt: today,
+        });
+        completed++;
+        continue;
+      }
+      // Not complete. Record an IN-PROGRESS watermark (hash set, extractedAt = null) so a
+      // later content change is detectable even before completion (a partial transcript
+      // would otherwise have no hash to compare). Then emit unprocessed chunks (resume),
+      // subject to the per-run transcript cap.
+      pending++;
+      store.markTranscriptExtracted({
+        transcriptId: pt.transcriptId,
+        contentHash: hash,
+        proposalCount: 0,
+        extractorVersion: EXTRACTOR_VERSION,
+        extractedAt: null,
+      });
+      if (included >= limit) continue; // over the per-run cap — defer to a later run
+      included++;
+      for (const chunk of chunks) {
+        if (done(chunk.chunkId)) continue; // resume: skip already-processed chunks
+        requests.push({
+          ...buildConversationRequest(pt.transcriptId, chunk, known, ""),
+          transcriptPath: path,
+        });
+        emittedChunks++;
+      }
+    }
+    const payload = JSON.stringify(requests, null, 2);
+    if (ioFile) writeFileSync(ioFile, payload);
+    else process.stdout.write(payload + "\n");
+    const deferred = pending - included;
+    console.error(
+      `[enrich-conversation] scan: ${emittedChunks} chunk request(s) from ${included} transcript(s)` +
+        `${deferred > 0 ? `, ${deferred} deferred (limit ${limit})` : ""}; ${completed} completed, ${upToDate} up to date` +
+        `${ioFile ? ` -> ${ioFile}` : ""}`,
     );
   } else if (mode === "write-record") {
     // Regenerate the durable ontos-owned record of CONFIRMED conversation knowledge,
@@ -232,6 +332,10 @@ try {
         processedAt: at,
       });
     }
+    // NOTE: the transcript-level watermark is written by `--scan` (which owns the
+    // extraction lifecycle and always re-chunks with its OWN params), NOT here —
+    // marking it in ingest would race scan's chunk params and could prematurely mark
+    // a transcript done. ingest only stamps per-chunk state (above).
     console.error(
       `[enrich-conversation] ingest: ${accepted} accepted, ${rejected} rejected, ${skipped} skipped, across ${chunks} chunk(s); run ${runId}`,
     );
