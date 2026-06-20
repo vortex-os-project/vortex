@@ -292,6 +292,15 @@ Promotes the Phase-2 conversation-extraction line (`0.3.0-beta.0` → `beta.2`, 
     `npx rebuild-memory-vector` uses it. `VectorBackend.listHashes` is optional — a backend without it falls
     back to re-embedding all.
 
+## [@vortex-os/computer-use 0.7.0] — 2026-06-15
+
+Consolidated entry — the version jumped `0.2.1 → 0.7.0` in one release and its changelog entry was missed at the time (backfilled 2026-06-21 from git history when the changelog gate was wired in).
+
+- **Adaptive companion (`classify_activity`).** Detects the on-screen activity from cheap signals (foreground process + window title + notification-state interruptibility + a capped UIA element count for GPU-canvas detection) → an activity class (GAME / DEV / MEDIA / BROWSING / PRODUCTIVITY / UNKNOWN) with a per-class help profile (cadence / triggers / style). Honest about limits (fast-action games are break-gated; DRM media can't be ducked). Hardened per Codex review: a bounded UIA walk + spawn timeout, a UIA failure is `null` (not an empty canvas), and a foreground denylist avoids leaking sensitive window titles.
+- **Supertonic neural TTS with per-app audio ducking.** Optional higher-quality local neural voice; ducks other apps' audio while it speaks.
+- **Reflex / VLM / watch primitives** (previously-uncommitted dev work, landed here): sub-second reflex alerts (beep / fixed-phrase / OCR or optional local-VLM description) and the noise-filtered background watch with an event buffer.
+- **TTS model auto-download on session start**, with a cwd-safe statusline bootstrap.
+
 ## [@vortex-os/base 0.18.0] — 2026-06-14
 
 - **Statusline shows add-on VERSIONS.** The VortEX line now renders each installed add-on with its

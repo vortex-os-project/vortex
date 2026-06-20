@@ -59,7 +59,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify": "node scripts/verify.mjs",
-    "prepublishOnly": "node scripts/require-docs-current.mjs && npm run build && node scripts/scan-leaks.mjs"
+    "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && npm run build && node scripts/scan-leaks.mjs"
   },
   "dependencies": {
     "yaml": "^2.6.0"
