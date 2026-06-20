@@ -19,6 +19,7 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+- **New worklogs always get a TOPIC keyword — no more generic `…-worklog.md` files.** `ensureWorklogEntry` defaulted a missing keyword to the placeholder `"worklog"`, so creating a day's entry without a topic produced `YYYY-MM-DD_HHMM-worklog.md`, breaking the `…-<topic>.md` naming convention (recurred 3× in 2026-06). On the CREATE path it now derives the keyword in order — explicit non-generic keyword → slug of a real title → slug of the body's first line — and REFUSES (throws) only a truly info-less call (no keyword, no title, no body) or an explicit generic `"worklog"`. `/log <section>` now passes the section title as the keyword, so a new day's file is named after the work, not "worklog". Unicode-preserving slug (Korean topics survive). Existing-day appends are unaffected (keyword ignored when the entry exists). Verified: full session-rituals suite + a 5-case smoke test (keyword/title/body derive; no-info and explicit-generic rejected).
 - **`vortex log --help` no longer creates a junk `## --help` worklog entry.** The `log` command took the rest of the input as the section title verbatim, so a help flag (`--help`, `-h`) — or any bare `-…`/`--…` token — was written as a `## --help` section instead of showing usage. It now rejects a flag-like section title with a usage message and writes NOTHING. Regression test added (`/log --help` → rejected, no entry created).
 
 ## [@vortex-os/ontos 0.3.1] — 2026-06-21

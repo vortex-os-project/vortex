@@ -49,7 +49,11 @@ export const logCommand: Command<WorklogAppendResult> = {
       );
     }
 
-    const ensured = await ensureWorklogEntry(input.context);
+    // When this has to CREATE today's worklog, name it after the section topic — so a
+    // new day's file is `…_HHMM-<topic>.md`, never the generic `…-worklog.md` (which
+    // broke the naming convention; recurred 2026-06). The keyword is ignored when an
+    // entry already exists for the day. ensureWorklogEntry slugifies + guards it.
+    const ensured = await ensureWorklogEntry(input.context, { keyword: sectionTitle });
     // Re-read through the store for the full WorklogEntry shape appendSection
     // takes (frontmatter + body) — ensureWorklogEntry returns only the pointer.
     const store = new WorklogStore(`${input.context.dataDir}/worklog`);

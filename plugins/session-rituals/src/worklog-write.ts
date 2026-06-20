@@ -34,13 +34,30 @@ export async function ensureWorklogEntry(
   const now = opts?.now ?? new Date();
   const date = isoDate(now);
   const time = isoTime(now);
-  const keyword = (opts?.keyword ?? "worklog").trim() || "worklog";
   const store = new WorklogStore(join(ctx.dataDir, "worklog"));
 
   // Any existing entry for the date (any keyword) counts — never duplicate a day.
   const existing = await store.get(date);
   if (existing) {
     return { path: existing.path, date: existing.date, keyword: existing.keyword, created: false };
+  }
+
+  // CREATE path — derive a TOPIC keyword; never silently fall back to the placeholder
+  // "worklog" (a generic `…-worklog.md` name breaks the `YYYY-MM-DD_HHMM-<topic>.md`
+  // convention and recurred as a real miss, 2026-06). Resolve in order: an explicit
+  // non-generic keyword → a slug of a real title → a slug of the body's first line
+  // (so the auto-net "body only" create still gets a topic, not "worklog"). Only a
+  // truly info-less call (no keyword, no title, no body) is REFUSED.
+  const explicit = (opts?.keyword ?? "").trim();
+  const explicitSlug = explicit && explicit.toLowerCase() !== "worklog" ? slugifyKeyword(explicit) : "";
+  const fromTitle = opts?.title && opts.title !== `${date} worklog` ? slugifyKeyword(opts.title) : "";
+  const fromBody = firstTopicFromBody(opts?.body);
+  const keyword = explicitSlug || fromTitle || (fromBody.toLowerCase() !== "worklog" ? fromBody : "");
+  if (!keyword) {
+    throw new Error(
+      "ensureWorklogEntry: a TOPIC keyword is required — refusing to create a generic " +
+        "`…-worklog.md` file. Pass opts.keyword (the work's topic), a descriptive opts.title, or body content.",
+    );
   }
 
   const path = store.pathFor(date, keyword, time);
@@ -62,6 +79,38 @@ function renderWorklogFile(date: string, title: string, body: string): string {
     `# ${title}\n` +
     (trimmed ? `\n${trimmed}\n` : ``)
   );
+}
+
+/**
+ * Slugify a topic into a filename keyword: keep unicode letters/numbers (so Korean
+ * topics survive), collapse the rest to single dashes, drop path separators, cap length.
+ * Returns "" for an input with no usable characters (the caller treats that as "no
+ * keyword" and falls back / refuses, rather than writing a junk name).
+ */
+function slugifyKeyword(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[\\/]+/g, "-") // path separators → dash
+    .replace(/\s+/g, "-")
+    .replace(/[^\p{L}\p{N}_-]+/gu, "") // keep letters/numbers (any script) + _ -
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/g, ""); // tidy a dash left at the truncation boundary
+}
+
+/** First non-empty body line (heading/list markers stripped) → a keyword slug, or "". */
+function firstTopicFromBody(body?: string): string {
+  if (!body) return "";
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw
+      .replace(/^#{1,6}\s*/, "") // markdown heading marker
+      .replace(/^[-*+]\s+/, "") // list bullet
+      .trim();
+    if (line) return slugifyKeyword(line);
+  }
+  return "";
 }
 
 function isoDate(d: Date): string {
