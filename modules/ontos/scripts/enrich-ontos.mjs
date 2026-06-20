@@ -15,6 +15,7 @@
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
+import { crossVendorEgressFromConfig } from "../dist/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
 import {
   buildEnrichmentRequest,
@@ -45,6 +46,8 @@ for (let i = 0; i < args.length; i++) {
     mode = "gc";
   }
 }
+// Set-once opt-in via config (fail-closed); the flag still forces it. See enrich-conversation.
+crossVendorEgress = crossVendorEgress || crossVendorEgressFromConfig(dataDir);
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
 if (!mode) {
   console.error("usage: enrich-ontos [--data-dir <dir>] [--db <path>] [--cross-vendor-egress] (--emit [file] | --ingest <file> | --gc)");

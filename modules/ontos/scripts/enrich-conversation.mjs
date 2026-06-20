@@ -20,6 +20,7 @@ import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
+import { crossVendorEgressFromConfig } from "../dist/index.js";
 import {
   parseTranscript,
   chunkMessages,
@@ -89,6 +90,9 @@ for (let i = 0; i < args.length; i++) {
     crossVendorEgress = true;
   }
 }
+// Set-once opt-in: honor `.agent/vortex.json → ontos.verify.crossVendorEgress` directly,
+// so it works without the agent remembering the flag (fail-closed). The flag still forces it.
+crossVendorEgress = crossVendorEgress || crossVendorEgressFromConfig(dataDir);
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
 if (!archiveDir) archiveDir = join(dataDir, "_session-archive", "normalized");
 if (!mode) {

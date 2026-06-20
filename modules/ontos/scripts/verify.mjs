@@ -13,6 +13,7 @@ import { join, dirname } from "node:path";
 import Database from "better-sqlite3";
 import { OntosStore, makeRelId } from "../dist/sqlite/index.js";
 import { why, recurringFailureGuard, proposalHints, guardEligibleProposals } from "../dist/actions/index.js";
+import { crossVendorEgressFromConfig, crossVendorEgressFromConfigObject } from "../dist/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
 import {
   ingestProposals,
@@ -971,6 +972,40 @@ try {
         rmSync(ddir, { recursive: true, force: true });
       }
     });
+    check("set-once egress: config crossVendorEgress=true makes the SCRIPT honor cross-model WITHOUT the flag", () => {
+      const convScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-conversation.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-cfg-egress-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        mkdirSync(join(ddir, ".agent"), { recursive: true }); // config is sibling of data dir
+        writeFileSync(join(ddir, ".agent", "vortex.json"), JSON.stringify({ ontos: { verify: { crossVendorEgress: true } } }));
+        const tfile = join(ddir, "data", "_session-archive", "normalized", "2026", "06", "TCFG.jsonl");
+        mkdirSync(dirname(tfile), { recursive: true });
+        writeFileSync(tfile, [
+          JSON.stringify({ kind: "session_header", sessionId: "TCFG" }),
+          JSON.stringify({ kind: "user_message", turnId: "turn-0", at: "2026-06-20T00:00:00Z", text: "plan X supersedes plan Y now", hostRaw: { uuid: "um1" } }),
+          JSON.stringify({ kind: "assistant_message", turnId: "turn-0", at: "2026-06-20T00:01:00Z", text: "ok" }),
+        ].join("\n") + "\n");
+        const pf = join(ddir, "p.json");
+        writeFileSync(pf, JSON.stringify([
+          { transcriptPath: tfile, chunkId: "c0", proposals: [
+            { sourceRef: "decision:planx", rel: "supersedes", targetRef: "decision:plany", confidence: 0.7, verifier: "cross-model", agreed: true, sensitive: false, messageId: "um1", quote: "plan X supersedes plan Y now", speaker: "user" },
+          ] },
+        ]));
+        // NO --cross-vendor-egress flag — the config alone must enable it.
+        execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--ingest", pf], { stdio: "ignore" });
+        const s = new OntosStore(ddb);
+        try {
+          const p = s.getProposal(makeRelId("decision:planx", "supersedes", "decision:plany"));
+          assert.ok(p, "proposal should be stored");
+          assert.equal(p.conversationUse, "medium");  // cross-model honored via config (not the flag)
+          assert.equal(p.evidenceKind, "cross_model");
+        } finally { s.close(); }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
     check("enrich-conversation script: --scan watermark lifecycle (in-progress→finalize→edit re-emit; --emit path also finalized)", () => {
       const convScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-conversation.mjs");
       const ddir = mkdtempSync(join(tmpdir(), "ontos-conv-scan-"));
@@ -1199,6 +1234,36 @@ try {
     assert.equal(candidateSensitivity({ quote: "we chose plan X over plan Y", sourceRef: "decision:x", rel: "supersedes", targetRef: "decision:y" }).sensitive, false);
     // empty -> not sensitive (and no throw)
     assert.equal(candidateSensitivity({}).sensitive, false);
+  });
+
+  // ---- set-once egress opt-in via config (script reads it, not the agent) ----
+  check("crossVendorEgressFromConfigObject: ONLY strict boolean true opts in (else fail-closed)", () => {
+    assert.equal(crossVendorEgressFromConfigObject({ ontos: { verify: { crossVendorEgress: true } } }), true);
+    assert.equal(crossVendorEgressFromConfigObject({ ontos: { verify: { crossVendorEgress: false } } }), false);
+    assert.equal(crossVendorEgressFromConfigObject({ ontos: { verify: { crossVendorEgress: "true" } } }), false); // string ≠ true
+    assert.equal(crossVendorEgressFromConfigObject({ ontos: { verify: { crossVendorEgress: 1 } } }), false);
+    assert.equal(crossVendorEgressFromConfigObject({ ontos: { verify: {} } }), false);
+    assert.equal(crossVendorEgressFromConfigObject({ ontos: {} }), false);
+    assert.equal(crossVendorEgressFromConfigObject({}), false);
+    for (const bad of [null, undefined, "x", 5, [], { ontos: "x" }]) assert.equal(crossVendorEgressFromConfigObject(bad), false);
+  });
+  check("crossVendorEgressFromConfig: reads .agent/vortex.json sibling of data dir; missing/malformed → false", () => {
+    const root = mkdtempSync(join(tmpdir(), "ontos-cfg-"));
+    try {
+      mkdirSync(join(root, "data"), { recursive: true });
+      mkdirSync(join(root, ".agent"), { recursive: true });
+      const dataDir = join(root, "data");
+      // no config yet → false
+      assert.equal(crossVendorEgressFromConfig(dataDir), false);
+      // config with the opt-in → true
+      writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ ontos: { verify: { crossVendorEgress: true } } }));
+      assert.equal(crossVendorEgressFromConfig(dataDir), true);
+      // malformed JSON → false (fail closed)
+      writeFileSync(join(root, ".agent", "vortex.json"), "{ not json");
+      assert.equal(crossVendorEgressFromConfig(dataDir), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   // ---- cross-vendor egress gate (ALL layers must pass; fail closed) ----
