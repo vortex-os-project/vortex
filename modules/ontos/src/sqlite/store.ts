@@ -6,6 +6,20 @@ import { SCHEMA } from "./schema.js";
 import type { ObjectType, OntObject, OntRelation, RelationType, WalkStep } from "../types.js";
 import type { ChunkState, ConversationEvidence, ObjectProposal, RelationProposal } from "../enrich/types.js";
 import { domainRangeViolated } from "../enrich/domain-range.js";
+import {
+  applyDecay,
+  clampToParent,
+  deriveConversationUse,
+  deriveGuardEligible,
+  evidenceKindFromVerifiedBy,
+  initialScore,
+  sameUtcDay,
+  SCORE,
+  type AcquiescenceStrength,
+  type ConversationUse,
+  type EvidenceKind,
+  type FactType,
+} from "../enrich/trust-policy.js";
 
 /** The persisted enrichment-proposal shape (0.2.0). Same fields as RelationProposal. */
 export type ProposalRow = RelationProposal;
@@ -31,6 +45,16 @@ interface ProposalDbRow {
   source_kind: string | null;
   source_family: string | null;
   extraction_run_id: string | null;
+  evidence_kind: string | null;
+  conversation_use: string | null;
+  guard_eligible: number | null;
+  conversation_touched: number | null;
+  contested: number | null;
+  score: number | null;
+  acquiescence_count: number | null;
+  last_acquiesced_at: string | null;
+  fact_type: string | null;
+  derived_from: string | null;
 }
 
 function dbToProposal(r: ProposalDbRow): ProposalRow {
@@ -55,6 +79,16 @@ function dbToProposal(r: ProposalDbRow): ProposalRow {
     sourceKind: (r.source_kind as ProposalRow["sourceKind"]) ?? "record",
     sourceFamily: r.source_family,
     extractionRunId: r.extraction_run_id,
+    evidenceKind: (r.evidence_kind as EvidenceKind | null) ?? undefined,
+    conversationUse: (r.conversation_use as ConversationUse | null) ?? undefined,
+    guardEligible: r.guard_eligible == null ? undefined : r.guard_eligible === 1,
+    conversationTouched: r.conversation_touched == null ? undefined : r.conversation_touched === 1,
+    contested: r.contested == null ? undefined : r.contested === 1,
+    score: r.score ?? undefined,
+    acquiescenceCount: r.acquiescence_count ?? undefined,
+    lastAcquiescedAt: r.last_acquiesced_at,
+    factType: (r.fact_type as FactType | null) ?? null,
+    derivedFrom: r.derived_from,
   };
 }
 
@@ -76,6 +110,15 @@ function dbToObjectProposal(r: Record<string, unknown>): ObjectProposal {
     confirmed: (r.confirmed as string | null) ?? null,
     rejectedAt: (r.rejected_at as string | null) ?? null,
     askedAt: (r.asked_at as string | null) ?? null,
+    evidenceKind: (r.evidence_kind as EvidenceKind | null) ?? undefined,
+    conversationUse: (r.conversation_use as ConversationUse | null) ?? undefined,
+    guardEligible: r.guard_eligible == null ? undefined : r.guard_eligible === 1,
+    contested: r.contested == null ? undefined : r.contested === 1,
+    score: (r.score as number | null) ?? undefined,
+    acquiescenceCount: (r.acquiescence_count as number | null) ?? undefined,
+    lastAcquiescedAt: (r.last_acquiesced_at as string | null) ?? null,
+    factType: (r.fact_type as FactType | null) ?? null,
+    derivedFrom: (r.derived_from as string | null) ?? null,
   };
 }
 
@@ -163,6 +206,32 @@ export class OntosStore {
     ensure("relation_proposals", "source_kind", "TEXT NOT NULL DEFAULT 'record'");
     ensure("relation_proposals", "source_family", "TEXT");
     ensure("relation_proposals", "extraction_run_id", "TEXT");
+    // Trust/usage policy (2026-06-20 pivot), additive on both proposal tables.
+    for (const table of ["relation_proposals", "object_proposals"] as const) {
+      ensure(table, "evidence_kind", "TEXT");
+      ensure(table, "conversation_use", "TEXT");
+      ensure(table, "guard_eligible", "INTEGER NOT NULL DEFAULT 0");
+      ensure(table, "conversation_touched", "INTEGER NOT NULL DEFAULT 0");
+      ensure(table, "contested", "INTEGER NOT NULL DEFAULT 0");
+      ensure(table, "score", "REAL NOT NULL DEFAULT 0");
+      ensure(table, "acquiescence_count", "INTEGER NOT NULL DEFAULT 0");
+      ensure(table, "last_acquiesced_at", "TEXT");
+      ensure(table, "fact_type", "TEXT");
+      ensure(table, "derived_from", "TEXT");
+    }
+    // Backfill the guard taint for pre-existing rows that already carry conversation
+    // evidence: the column defaults to 0, so without this a row with prior
+    // proposal_evidence could later recompute as guard-eligible (Codex round-2).
+    if (cols("relation_proposals").has("conversation_touched")) {
+      // Taint AND zero any stale guard_eligible in one pass: a conversation-touched row
+      // must never be guard-eligible, so a pre-existing row that was 1 is cleared here
+      // (else the read path would see a stale 1) — Codex round-3.
+      this.db.exec(
+        `UPDATE relation_proposals SET conversation_touched = 1, guard_eligible = 0
+           WHERE conversation_touched = 0
+             AND rel_id IN (SELECT DISTINCT rel_id FROM proposal_evidence)`,
+      );
+    }
   }
 
   close(): void {
@@ -356,16 +425,23 @@ export class OntosStore {
    */
   upsertProposal(p: ProposalRow): "inserted" | "upgraded" | "refreshed" | "kept" {
     const before = this.getProposal(p.relId);
+    // Trust-policy seed: evidence_kind defaults from the legacy `verifiedBy`; the
+    // score seed is the floor for that kind. On CONFLICT the score becomes
+    // MAX(existing, seed): accumulated acquiescence is preserved, AND an evidence
+    // upgrade (self→cross_model) raises the floor — never double-counting a re-run.
+    const evidenceKind: EvidenceKind = p.evidenceKind ?? evidenceKindFromVerifiedBy(p.verifiedBy);
     this.db
       .prepare(
         `INSERT INTO relation_proposals
            (rel_id, rel, source_id, target_id, source_resolved, target_resolved,
             trust, trust_rank, verified_by, confidence, evidence_path, evidence_span,
-            source_record_hash, proposed_at, confirmed, source_kind, source_family, extraction_run_id)
+            source_record_hash, proposed_at, confirmed, source_kind, source_family, extraction_run_id,
+            evidence_kind, fact_type, derived_from, score, conversation_touched)
          VALUES
            (@relId, @rel, @sourceId, @targetId, @sourceResolved, @targetResolved,
             @trust, @trustRank, @verifiedBy, @confidence, @evidencePath, @evidenceSpan,
-            @sourceRecordHash, @proposedAt, @confirmed, @sourceKind, @sourceFamily, @extractionRunId)
+            @sourceRecordHash, @proposedAt, @confirmed, @sourceKind, @sourceFamily, @extractionRunId,
+            @evidenceKind, @factType, @derivedFrom, @scoreSeed, @conversationTouched)
          ON CONFLICT(rel_id) DO UPDATE SET
            trust = excluded.trust, trust_rank = excluded.trust_rank,
            verified_by = excluded.verified_by, confidence = excluded.confidence,
@@ -375,8 +451,21 @@ export class OntosStore {
            -- source_kind / source_family keep the FIRST writer's provenance identity
            -- (a record-sourced proposal is not flipped to conversation by a later
            -- conversation re-proposal); only the run id refreshes to the latest batch.
-           extraction_run_id = excluded.extraction_run_id
-         WHERE excluded.trust_rank >= relation_proposals.trust_rank`,
+           extraction_run_id = excluded.extraction_run_id,
+           evidence_kind = COALESCE(excluded.evidence_kind, relation_proposals.evidence_kind),
+           fact_type = COALESCE(excluded.fact_type, relation_proposals.fact_type),
+           derived_from = COALESCE(excluded.derived_from, relation_proposals.derived_from),
+           -- score floor on upgrade; acquiescence/contested/last_acquiesced_at are
+           -- earned post-insert and are deliberately NOT in this SET (preserved).
+           score = MAX(relation_proposals.score, excluded.score),
+           -- sticky: once tainted (by source_kind OR pre-existing evidence, encoded in
+           -- the incoming seed), the row stays tainted.
+           conversation_touched = MAX(relation_proposals.conversation_touched, excluded.conversation_touched)
+         -- A confirmed (promoted into the trusted graph) or rejected (human decision)
+         -- proposal is INVIOLABLE: a later re-extraction must not churn its trust,
+         -- evidence, or — critically — its derived guard_eligible safety column.
+         WHERE excluded.trust_rank >= relation_proposals.trust_rank
+           AND relation_proposals.confirmed IS NULL AND relation_proposals.rejected_at IS NULL`,
       )
       .run({
         relId: p.relId,
@@ -397,11 +486,280 @@ export class OntosStore {
         sourceKind: p.sourceKind ?? "record",
         sourceFamily: p.sourceFamily ?? null,
         extractionRunId: p.extractionRunId ?? null,
+        evidenceKind,
+        factType: p.factType ?? null,
+        derivedFrom: p.derivedFrom ?? null,
+        scoreSeed: p.score ?? initialScore(evidenceKind),
+        // Taint from the source OR pre-existing (possibly orphan) conversation evidence,
+        // so evidence attached BEFORE the proposal existed still disqualifies it (round-3).
+        conversationTouched:
+          (p.sourceKind ?? "record") === "conversation" || this.hasConversationEvidence(p.relId) ? 1 : 0,
       });
+    // Re-derive conversation_use / guard_eligible from the FINAL merged row state
+    // (post-MAX score, merged evidence_kind, preserved contested). Idempotent — a
+    // "kept" (blocked) row just gets the same values rewritten. A confirmed/rejected
+    // row's derived columns are FROZEN: the WHERE above blocked the merge, so skip the
+    // recompute too (never touch an inviolable row).
+    if (!(before && (before.confirmed || before.rejectedAt))) {
+      // The taint is sticky/monotonic, NOT subject to the trust-rank gate: a conversation
+      // write must disqualify the row even when the conflict SET was rank-BLOCKED (a lower-
+      // rank conversation echo of a pure-record guard row). Apply it unconditionally here
+      // — the INSERT seed / conflict MAX cover the rest (Codex round-4).
+      if ((p.sourceKind ?? "record") === "conversation" || this.hasConversationEvidence(p.relId)) {
+        this.db.prepare(`UPDATE relation_proposals SET conversation_touched = 1 WHERE rel_id = ?`).run(p.relId);
+      }
+      this.recomputeDerived("relation_proposals", "rel_id", p.relId);
+    }
     if (!before) return "inserted";
     if (p.trustRank > before.trustRank) return "upgraded"; // higher trust replaced the old row
     if (p.trustRank === before.trustRank) return "refreshed"; // same trust: confidence/evidence updated
     return "kept"; // lower trust: ON CONFLICT WHERE blocked the write, row unchanged
+  }
+
+  /**
+   * Re-derive the two STORED policy columns (conversation_use, guard_eligible) from a
+   * proposal row's current (evidence_kind, score, contested, fact_type, source_kind).
+   * Time decay and the derived≤parent clamp are NOT applied here — those are read-time
+   * (see `effectiveConversationUse`), because they depend on "now" and on the parent's
+   * live state. This stores the steady-state hedge; decay/clamp adjust it on read.
+   */
+  private recomputeDerived(
+    table: "relation_proposals" | "object_proposals",
+    idCol: "rel_id" | "obj_id",
+    id: string,
+  ): void {
+    const row = this.db
+      .prepare(
+        `SELECT evidence_kind, score, contested, fact_type, source_kind, conversation_touched
+           FROM ${table} WHERE ${idCol} = ?`,
+      )
+      .get(id) as
+      | {
+          evidence_kind: string | null;
+          score: number;
+          contested: number;
+          fact_type: string | null;
+          source_kind: string | null;
+          conversation_touched: number;
+        }
+      | undefined;
+    if (!row) return;
+    // Fail CLOSED on both safety axes when a value is somehow absent: an unknown
+    // evidence kind is treated as the weakest (self, never guard-eligible), and an
+    // unknown source as conversation (never auto guard-eligible). The schema makes
+    // both columns NOT NULL, so this is defense-in-depth, not a live path.
+    const evidenceKind = (row.evidence_kind as EvidenceKind | null) ?? "self";
+    const sourceKind = (row.source_kind as RelationProposal["sourceKind"]) ?? "conversation";
+    const use = deriveConversationUse({
+      score: row.score,
+      evidenceKind,
+      factType: (row.fact_type as FactType | null) ?? null,
+      contested: row.contested === 1,
+      sourceKind,
+    });
+    // A row EVER touched by a conversation-sourced write is permanently disqualified
+    // from auto guard-eligibility — the sticky taint closes the provenance/evidence
+    // decoupling leak (source_kind='record' kept by first-writer-wins while a later
+    // conversation writer upgraded evidence_kind to a guard-eligible kind).
+    const guard =
+      row.conversation_touched !== 1 &&
+      deriveGuardEligible({ evidenceKind, contested: row.contested === 1, sourceKind });
+    this.db
+      .prepare(`UPDATE ${table} SET conversation_use = ?, guard_eligible = ? WHERE ${idCol} = ?`)
+      .run(use, guard ? 1 : 0, id);
+  }
+
+  // ── Trust/usage policy: acquiescence promotion + correction (2026-06-20) ──────
+
+  /**
+   * Record that the user ACQUIESCED to a relation proposal — presented saliently,
+   * relevant to the next step, not objected to (`weak`), or actively built upon
+   * (`strong`). Raises the score (weak +0.5 / strong +1.5) and re-derives use. A
+   * second distinct-session acquiescence is what lifts a fact toward HIGH (two strong
+   * ⇒ score 3 ⇒ high, fact-type permitting).
+   *
+   * Same-calendar-day repeats are NOT counted (anti over-count of one origin / one
+   * session — Codex). A confirmed/rejected proposal is left untouched. Returns the
+   * outcome, or null if the proposal does not exist.
+   */
+  recordAcquiescence(
+    relId: string,
+    strength: AcquiescenceStrength,
+    atISO: string,
+  ): { counted: boolean; score: number; conversationUse: ConversationUse } | null {
+    return this.applyAcquiescence("relation_proposals", "rel_id", relId, strength, atISO);
+  }
+
+  /**
+   * Record a user CORRECTION of a relation proposal: score −5, mark `contested`, and
+   * RESET the acquiescence accumulation (count → 0, last_acquiesced_at → null). The
+   * contested flag forces conversationUse to low and guard_eligible to false until the
+   * fact is independently re-established — blocking entrenchment from re-acquiescence.
+   * Returns true if a proposal was updated.
+   */
+  recordCorrection(relId: string, atISO?: string): boolean {
+    return this.applyCorrection("relation_proposals", "rel_id", relId, atISO);
+  }
+
+  /** As {@link recordAcquiescence}, for an object proposal. */
+  recordObjectAcquiescence(
+    objId: string,
+    strength: AcquiescenceStrength,
+    atISO: string,
+  ): { counted: boolean; score: number; conversationUse: ConversationUse } | null {
+    return this.applyAcquiescence("object_proposals", "obj_id", objId, strength, atISO);
+  }
+
+  /** As {@link recordCorrection}, for an object proposal. */
+  recordObjectCorrection(objId: string, atISO?: string): boolean {
+    return this.applyCorrection("object_proposals", "obj_id", objId, atISO);
+  }
+
+  private applyAcquiescence(
+    table: "relation_proposals" | "object_proposals",
+    idCol: "rel_id" | "obj_id",
+    id: string,
+    strength: AcquiescenceStrength,
+    atISO: string,
+  ): { counted: boolean; score: number; conversationUse: ConversationUse } | null {
+    const row = this.db
+      .prepare(
+        `SELECT score, acquiescence_count, last_acquiesced_at, confirmed, rejected_at
+           FROM ${table} WHERE ${idCol} = ?`,
+      )
+      .get(id) as
+      | {
+          score: number;
+          acquiescence_count: number;
+          last_acquiesced_at: string | null;
+          confirmed: string | null;
+          rejected_at: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    // A promoted (confirmed → in the trusted graph) or rejected proposal is settled and
+    // INVIOLABLE: do NOT recompute it. Recomputing would re-derive guard_eligible from
+    // the row's evidence/source and could RESURRECT the guard eligibility that reject
+    // zeroed (Codex cross-model review). Return the frozen stored state untouched.
+    if (row.confirmed || row.rejected_at) {
+      return { counted: false, score: row.score, conversationUse: this.readConversationUse(table, idCol, id) };
+    }
+    const counted = !sameUtcDay(atISO, row.last_acquiesced_at);
+    const delta = counted ? (strength === "strong" ? SCORE.acq_strong : SCORE.acq_weak) : 0;
+    const newScore = row.score + delta;
+    // A same-day repeat is NOT counted AND must not advance last_acquiesced_at — else
+    // repeated same-day acquiescence would keep resetting the decay clock for free
+    // (defeating time decay). Only a counted event moves the timestamp.
+    const newLastAt = counted ? atISO : row.last_acquiesced_at;
+    this.db
+      .prepare(
+        `UPDATE ${table}
+           SET score = ?, acquiescence_count = acquiescence_count + ?, last_acquiesced_at = ?
+         WHERE ${idCol} = ?`,
+      )
+      .run(newScore, counted ? 1 : 0, newLastAt, id);
+    this.recomputeDerived(table, idCol, id);
+    return { counted, score: newScore, conversationUse: this.readConversationUse(table, idCol, id) };
+  }
+
+  private applyCorrection(
+    table: "relation_proposals" | "object_proposals",
+    idCol: "rel_id" | "obj_id",
+    id: string,
+    _atISO?: string,
+  ): boolean {
+    const info = this.db
+      .prepare(
+        `UPDATE ${table}
+           SET score = score + ?, contested = 1, acquiescence_count = 0, last_acquiesced_at = NULL
+         WHERE ${idCol} = ? AND confirmed IS NULL AND rejected_at IS NULL`,
+      )
+      .run(SCORE.correction, id);
+    if (info.changes === 0) return false;
+    this.recomputeDerived(table, idCol, id);
+    return true;
+  }
+
+  private readConversationUse(
+    table: "relation_proposals" | "object_proposals",
+    idCol: "rel_id" | "obj_id",
+    id: string,
+  ): ConversationUse {
+    const r = this.db
+      .prepare(`SELECT conversation_use FROM ${table} WHERE ${idCol} = ?`)
+      .get(id) as { conversation_use: string | null } | undefined;
+    return (r?.conversation_use as ConversationUse | null) ?? "low";
+  }
+
+  /**
+   * Read-time effective conversationUse for a relation proposal: the stored steady
+   * state, then time decay (a stale decay-prone fact drops a notch) and the
+   * derived≤parent clamp (can't be used more confidently than what it was inferred
+   * from). `nowISO` is the clock; pass the session time. Returns null if absent.
+   */
+  effectiveConversationUse(relId: string, nowISO: string): ConversationUse | null {
+    return this.effectiveUseGuarded(relId, nowISO, new Set());
+  }
+
+  private effectiveUseGuarded(
+    relId: string,
+    nowISO: string,
+    seen: Set<string>,
+  ): ConversationUse | null {
+    const p = this.getProposal(relId);
+    if (!p) return null;
+    let use = (p.conversationUse as ConversationUse | undefined) ?? "low";
+    use = applyDecay(use, p.factType ?? null, p.lastAcquiescedAt ?? p.proposedAt ?? null, nowISO);
+    // derived ≤ parent. Cycle-guard a malformed derived_from chain (and skip a
+    // self-reference) so a bad parent pointer can never spin forever.
+    if (p.derivedFrom && p.derivedFrom !== relId && !seen.has(relId)) {
+      seen.add(relId);
+      const parentUse = this.effectiveUseGuarded(p.derivedFrom, nowISO, seen);
+      use = clampToParent(use, parentUse);
+    }
+    return use;
+  }
+
+  /**
+   * Read-time guard eligibility for a relation proposal: the stored `guard_eligible`
+   * AND a derived≤parent clamp — a proposal inferred FROM another can be guard-eligible
+   * only if its parent is (a guard must not trust a derivation more than its source).
+   * THIS is what a risk guard should call, not the raw column.
+   *
+   * Note: NO time decay here, by design. Guard eligibility is KIND-gated
+   * (deterministic/explicit only), not score-gated, and those kinds aren't decay-prone
+   * — so decay is irrelevant to the guard axis (unlike conversationUse). Don't "fix"
+   * this by adding score/decay logic: it would only ever weaken the safety filter.
+   *
+   * Fails CLOSED on a malformed `derived_from` (self-reference or a cycle): the chain
+   * can't be verified to ground out in a real eligible source, so the row is treated as
+   * NOT guard-eligible. (The conversation path fails open on a cycle, which is harmless
+   * there; on the safety axis the conservative default is the only correct one.)
+   */
+  effectiveGuardEligible(relId: string): boolean {
+    return this.effectiveGuardGuarded(relId, new Set());
+  }
+
+  private effectiveGuardGuarded(relId: string, seen: Set<string>): boolean {
+    const p = this.getProposal(relId);
+    if (!p) return false;
+    // A confirmed proposal's knowledge lives in the TRUSTED graph now — a guard should
+    // read that, not the proposal; a rejected one is dead. Treat both as not-a-guard-input
+    // here, so direct callers can't get `true` for a settled row (Codex round-2).
+    if (p.confirmed || p.rejectedAt) return false;
+    // Authoritative taint check: don't trust a possibly-stale stored guard_eligible (e.g.
+    // a pre-existing row from before the taint existed). A conversation-touched row is
+    // NEVER guard-eligible (Codex round-3).
+    if (p.conversationTouched) return false;
+    if (!p.guardEligible) return false;
+    if (p.derivedFrom) {
+      // A derived row needs a guard-eligible parent. A self-reference or a cycle
+      // (already-seen) can't be verified to ground out -> FAIL CLOSED on the safety axis.
+      if (p.derivedFrom === relId || seen.has(relId)) return false;
+      seen.add(relId);
+      if (!this.effectiveGuardGuarded(p.derivedFrom, seen)) return false; // parent not eligible -> child not
+    }
+    return true;
   }
 
   getProposal(relId: string): ProposalRow | null {
@@ -430,6 +788,13 @@ export class OntosStore {
    * Record one piece of conversation evidence for a proposal. Idempotent: the
    * (relId, transcriptId, messageId, quoteHash) PK makes a duplicate ingest a no-op,
    * so re-runs / overlapping chunks never double-count corroboration (Codex #2).
+   *
+   * This table is BY DEFINITION conversation evidence (transcript/message/quote), so
+   * attaching any here taints the proposal's guard axis: `conversation_touched=1` +
+   * a guard recompute. This is the authoritative taint point — it catches the cases the
+   * upsert merge misses (a rank-BLOCKED conflict that still attaches evidence, and any
+   * direct caller) — Codex round-2 review. A settled (confirmed/rejected) row is left
+   * frozen (no recompute), preserving inviolability.
    */
   addProposalEvidence(ev: ConversationEvidence): void {
     this.db
@@ -448,6 +813,15 @@ export class OntosStore {
         speaker: ev.speaker ?? null,
         runId: ev.runId ?? null,
       });
+    // Taint the proposal (if it exists as a relation_proposal) and refresh guard
+    // eligibility — unless it is settled, which stays frozen.
+    const p = this.getProposal(ev.relId);
+    if (p && !p.confirmed && !p.rejectedAt) {
+      this.db
+        .prepare(`UPDATE relation_proposals SET conversation_touched = 1 WHERE rel_id = ?`)
+        .run(ev.relId);
+      this.recomputeDerived("relation_proposals", "rel_id", ev.relId);
+    }
   }
 
   /** How many DISTINCT transcripts corroborate a proposal (derived, never stored). */
@@ -700,20 +1074,30 @@ export class OntosStore {
   /** Store an object proposal in `object_proposals` — NEVER `objects`. Idempotent + monotonic. */
   upsertObjectProposal(p: ObjectProposal): "inserted" | "upgraded" | "refreshed" | "kept" {
     const before = this.getObjectProposal(p.objId);
+    const evidenceKind: EvidenceKind = p.evidenceKind ?? evidenceKindFromVerifiedBy(p.verifiedBy);
     this.db
       .prepare(
         `INSERT INTO object_proposals
            (obj_id, type, label, trust, trust_rank, verified_by, confidence,
-            source_kind, source_family, evidence_path, evidence_span, extraction_run_id, proposed_at, confirmed)
+            source_kind, source_family, evidence_path, evidence_span, extraction_run_id, proposed_at, confirmed,
+            evidence_kind, fact_type, derived_from, score, conversation_touched)
          VALUES
            (@objId, @type, @label, @trust, @trustRank, @verifiedBy, @confidence,
-            @sourceKind, @sourceFamily, @evidencePath, @evidenceSpan, @extractionRunId, @proposedAt, @confirmed)
+            @sourceKind, @sourceFamily, @evidencePath, @evidenceSpan, @extractionRunId, @proposedAt, @confirmed,
+            @evidenceKind, @factType, @derivedFrom, @scoreSeed, @conversationTouched)
          ON CONFLICT(obj_id) DO UPDATE SET
            trust = excluded.trust, trust_rank = excluded.trust_rank, verified_by = excluded.verified_by,
            confidence = excluded.confidence, label = excluded.label,
            evidence_path = excluded.evidence_path, evidence_span = excluded.evidence_span,
-           extraction_run_id = excluded.extraction_run_id
-         WHERE excluded.trust_rank >= object_proposals.trust_rank`,
+           extraction_run_id = excluded.extraction_run_id,
+           evidence_kind = COALESCE(excluded.evidence_kind, object_proposals.evidence_kind),
+           fact_type = COALESCE(excluded.fact_type, object_proposals.fact_type),
+           derived_from = COALESCE(excluded.derived_from, object_proposals.derived_from),
+           score = MAX(object_proposals.score, excluded.score),
+           conversation_touched = MAX(object_proposals.conversation_touched, excluded.conversation_touched)
+         -- Inviolable: a confirmed/rejected object proposal is never churned by re-extraction.
+         WHERE excluded.trust_rank >= object_proposals.trust_rank
+           AND object_proposals.confirmed IS NULL AND object_proposals.rejected_at IS NULL`,
       )
       .run({
         objId: p.objId,
@@ -730,7 +1114,19 @@ export class OntosStore {
         extractionRunId: p.extractionRunId ?? null,
         proposedAt: p.proposedAt ?? null,
         confirmed: p.confirmed ?? null,
+        evidenceKind,
+        factType: p.factType ?? null,
+        derivedFrom: p.derivedFrom ?? null,
+        scoreSeed: p.score ?? initialScore(evidenceKind),
+        conversationTouched: (p.sourceKind ?? "conversation") === "conversation" ? 1 : 0,
       });
+    if (!(before && (before.confirmed || before.rejectedAt))) {
+      // Rank-independent sticky taint (see upsertProposal, round-4).
+      if ((p.sourceKind ?? "conversation") === "conversation") {
+        this.db.prepare(`UPDATE object_proposals SET conversation_touched = 1 WHERE obj_id = ?`).run(p.objId);
+      }
+      this.recomputeDerived("object_proposals", "obj_id", p.objId);
+    }
     if (!before) return "inserted";
     if (p.trustRank > before.trustRank) return "upgraded";
     if (p.trustRank === before.trustRank) return "refreshed";
@@ -773,7 +1169,10 @@ export class OntosStore {
   rejectObjectProposal(objId: string, date: string): boolean {
     const p = this.getObjectProposal(objId);
     if (!p || p.confirmed || p.rejectedAt) return false;
-    this.db.prepare(`UPDATE object_proposals SET rejected_at = ? WHERE obj_id = ?`).run(date, objId);
+    // Zero guard_eligible on reject (defense in depth — see rejectProposal).
+    this.db
+      .prepare(`UPDATE object_proposals SET rejected_at = ?, guard_eligible = 0 WHERE obj_id = ?`)
+      .run(date, objId);
     return true;
   }
 
@@ -827,6 +1226,25 @@ export class OntosStore {
   }
 
   /**
+   * GUARD-eligible pending proposals touching an object — the RISK path's ONLY proposal
+   * query (pre-commit / deploy / recurring-failure warnings). Filtered through
+   * `effectiveGuardEligible`, so a row reaches a guard only when it is
+   * deterministic/explicit, record-sourced, uncontested, AND every ancestor it was
+   * derived from is itself guard-eligible. Acquiescence / self / cross_model /
+   * conversation-sourced knowledge can NEVER appear here — that is the safety line
+   * (cheap to be wrong about in dialogue, expensive in a guard). The conversation/hedge
+   * path uses `proposalsFor` instead, and reads everything (hedged by conversationUse).
+   */
+  guardEligibleProposalsFor(objectId: string): ProposalRow[] {
+    return this.proposalsFor(objectId).filter((p) => this.effectiveGuardEligible(p.relId));
+  }
+
+  /** True if any conversation evidence is already attached to this proposal id. */
+  private hasConversationEvidence(relId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM proposal_evidence WHERE rel_id = ? LIMIT 1`).get(relId);
+  }
+
+  /**
    * Promote a proposal into the TRUSTED graph — the in-context "yes, that's right"
    * (NOT a batch curation chore). Writes the relation with provenance="llm" + a
    * `confirmed` date (the upsertRelation guard allows a CONFIRMED llm relation), and
@@ -868,8 +1286,13 @@ export class OntosStore {
 
   /** Reject a proposal (sticky): it is never promoted, surfaced as a hint, or re-asked. */
   rejectProposal(relId: string, date: string): boolean {
+    // Zero guard_eligible on reject: a rejected proposal must never feed a risk guard,
+    // even if a downstream reader forgets to filter rejected_at (defense in depth).
     const r = this.db
-      .prepare(`UPDATE relation_proposals SET rejected_at = ? WHERE rel_id = ? AND confirmed IS NULL`)
+      .prepare(
+        `UPDATE relation_proposals SET rejected_at = ?, guard_eligible = 0
+         WHERE rel_id = ? AND confirmed IS NULL AND rejected_at IS NULL`,
+      )
       .run(date, relId);
     return r.changes > 0;
   }

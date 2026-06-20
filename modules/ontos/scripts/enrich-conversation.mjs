@@ -45,6 +45,7 @@ let maxChars = 6000;
 let overlap = 1;
 let mode = null;
 let ioFile = null;
+let strong = false; // --strong: a STRONG acquiescence (user built on it), else weak
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);
@@ -75,6 +76,14 @@ for (let i = 0; i < args.length; i++) {
   } else if (a === "--reject" && args[i + 1]) {
     mode = "reject";
     ioFile = args[++i];
+  } else if (a === "--acquiesce" && args[i + 1]) {
+    mode = "acquiesce";
+    ioFile = args[++i];
+  } else if (a === "--correct" && args[i + 1]) {
+    mode = "correct";
+    ioFile = args[++i];
+  } else if (a === "--strong") {
+    strong = true;
   }
 }
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
@@ -85,7 +94,8 @@ if (!mode) {
       "       (--scan [file] [--host <name>] [--limit N]   emit requests ONLY for not-yet-extracted transcripts (auto pass;\n" +
       "          --host scopes to ONE host's transcripts e.g. claude-code/codex; --limit caps transcripts)\n" +
       "        | --emit [file] [--transcript <one.jsonl>] [--limit N]   emit per-chunk requests (--limit caps chunks)\n" +
-      "        | --ingest <file> | --write-record [file] | --review | --confirm <id> | --reject <id>)",
+      "        | --ingest <file> | --write-record [file] | --review | --confirm <id> | --reject <id>\n" +
+      "        | --acquiesce <id> [--strong] | --correct <id>   record use-trust signals (hedge model))",
   );
   process.exit(2);
 }
@@ -285,6 +295,34 @@ try {
     // Keep the durable ontos record current after any conversation confirm/reject.
     if (did) writeConversationRecord(store, recPath);
     console.error(`[enrich-conversation] ${mode} ${kind} ${id}: ${did ? "ok (durable record updated)" : "no-op (already decided / guard refused)"}`);
+  } else if (mode === "acquiesce" || mode === "correct") {
+    // Trust/usage policy (2026-06): the user acquiesced to a derived fact (it earns
+    // confidence over sessions) or corrected it (strong negative + contested). These
+    // touch ONLY the proposal's trust state — never the trusted graph or a guard.
+    const id = ioFile;
+    const atISO = new Date().toISOString();
+    const isObject = !!store.getObjectProposal(id);
+    if (!isObject && !store.getProposal(id)) {
+      console.error(`[enrich-conversation] ${mode}: id not found: ${id}`);
+      process.exit(2);
+    }
+    const kind = isObject ? "object" : "relation";
+    if (mode === "acquiesce") {
+      const strength = strong ? "strong" : "weak";
+      const r = isObject
+        ? store.recordObjectAcquiescence(id, strength, atISO)
+        : store.recordAcquiescence(id, strength, atISO);
+      console.error(
+        `[enrich-conversation] acquiesce ${kind} ${id} (${strength}): ${
+          r ? `counted=${r.counted}, score=${r.score}, conversationUse=${r.conversationUse}` : "no-op (not found)"
+        }`,
+      );
+    } else {
+      const did = isObject ? store.recordObjectCorrection(id, atISO) : store.recordCorrection(id, atISO);
+      console.error(
+        `[enrich-conversation] correct ${kind} ${id}: ${did ? "ok (contested, score -5, acquiescence reset)" : "no-op (settled / not found)"}`,
+      );
+    }
   } else {
     // ingest: [{ transcriptPath, chunkId, proposals: [RawConversationProposal...], objects: [...] }]
     const parsed = JSON.parse(readFileSync(ioFile, "utf8"));

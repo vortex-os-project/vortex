@@ -66,7 +66,26 @@ CREATE TABLE IF NOT EXISTS relation_proposals (
   source_kind TEXT NOT NULL DEFAULT 'record',  -- record | conversation
   source_family TEXT,                -- originating transcript/record id; blocks a conversation
                                      -- triple from self-corroborating a record DERIVED from it
-  extraction_run_id TEXT             -- batch id, so a bad extractor run can be rolled back wholesale
+  extraction_run_id TEXT,            -- batch id, so a bad extractor run can be rolled back wholesale
+  -- Trust/usage policy (2026-06-20 pivot). Three SEPARATE axes so a single
+  -- \`>= HIGH\` can't punch the safety line. evidence_kind = how trust was earned;
+  -- conversation_use = dialogue hedge (derived); guard_eligible = may a RISK guard
+  -- read it (derived; true only for deterministic/explicit). score accumulates,
+  -- acquiescence nudges it, a correction slams it negative + sets contested.
+  evidence_kind TEXT,                       -- deterministic|explicit|cross_model|self|acquiescence
+  conversation_use TEXT,                    -- low|medium|high (derived from score+caps)
+  guard_eligible INTEGER NOT NULL DEFAULT 0,
+  -- Sticky taint: 1 once ANY conversation-sourced write touched this row. A tainted
+  -- row can never be AUTO guard-eligible, even if a later record-sourced merge leaves
+  -- source_kind='record' while evidence_kind was upgraded by the conversation writer
+  -- (the provenance/evidence decoupling leak — Codex review). Fail closed on the guard.
+  conversation_touched INTEGER NOT NULL DEFAULT 0,
+  contested INTEGER NOT NULL DEFAULT 0,
+  score REAL NOT NULL DEFAULT 0,
+  acquiescence_count INTEGER NOT NULL DEFAULT 0,
+  last_acquiesced_at TEXT,
+  fact_type TEXT,                           -- objective|preference|habit|project_context|state|plan|relationship|environment
+  derived_from TEXT                         -- parent rel_id (derived <= parent clamp)
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_trust ON relation_proposals(trust_rank);
 
@@ -110,7 +129,18 @@ CREATE TABLE IF NOT EXISTS object_proposals (
   proposed_at TEXT,
   confirmed TEXT,                    -- ISO date promoted into the objects table; null = proposed
   rejected_at TEXT,
-  asked_at TEXT
+  asked_at TEXT,
+  -- Trust/usage policy (2026-06-20 pivot) — same axes as relation_proposals.
+  evidence_kind TEXT,
+  conversation_use TEXT,
+  guard_eligible INTEGER NOT NULL DEFAULT 0,
+  conversation_touched INTEGER NOT NULL DEFAULT 0,  -- sticky guard taint (see relation_proposals)
+  contested INTEGER NOT NULL DEFAULT 0,
+  score REAL NOT NULL DEFAULT 0,
+  acquiescence_count INTEGER NOT NULL DEFAULT 0,
+  last_acquiesced_at TEXT,
+  fact_type TEXT,
+  derived_from TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_obj_proposals_trust ON object_proposals(trust_rank);
 

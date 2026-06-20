@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import Database from "better-sqlite3";
 import { OntosStore, makeRelId } from "../dist/sqlite/index.js";
-import { why, recurringFailureGuard, proposalHints } from "../dist/actions/index.js";
+import { why, recurringFailureGuard, proposalHints, guardEligibleProposals } from "../dist/actions/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
 import {
   ingestProposals,
@@ -30,6 +30,14 @@ import {
   validateObjectProposal,
   tierObjectProposal,
   ingestObjectProposals,
+  deriveConversationUse,
+  deriveGuardEligible,
+  applyDecay,
+  clampToParent,
+  initialScore,
+  evidenceKindFromVerifiedBy,
+  sameUtcDay,
+  SCORE,
 } from "../dist/enrich/index.js";
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
@@ -1120,6 +1128,485 @@ try {
 } finally {
   store.close();
   rmSync(tmp, { recursive: true, force: true });
+}
+
+// ── Trust/usage policy (2026-06-20 pivot): default-use + hedge + acquiesce ──────
+{
+  console.log("[verify-ontos] trust/usage policy");
+
+  // ---- pure policy functions (no store) ----
+  check("deriveConversationUse: verified kinds are HIGH; score thresholds otherwise", () => {
+    assert.equal(deriveConversationUse({ score: 0, evidenceKind: "deterministic" }), "high");
+    assert.equal(deriveConversationUse({ score: 0, evidenceKind: "explicit" }), "high");
+    assert.equal(deriveConversationUse({ score: SCORE.self, evidenceKind: "self" }), "low"); // 1 < 1.5
+    assert.equal(deriveConversationUse({ score: SCORE.cross_model, evidenceKind: "cross_model" }), "medium"); // 2
+    assert.equal(deriveConversationUse({ score: 3, evidenceKind: "cross_model" }), "high");
+  });
+  check("deriveConversationUse: fact-type cap — objective can't reach HIGH on self/acquiescence alone", () => {
+    // objective + acquiescence, even at score 4, is capped MEDIUM
+    assert.equal(deriveConversationUse({ score: 4, evidenceKind: "acquiescence", factType: "objective" }), "medium");
+    assert.equal(deriveConversationUse({ score: 4, evidenceKind: "self", factType: "objective" }), "medium");
+    // but cross_model IS an independent check -> objective CAN be HIGH
+    assert.equal(deriveConversationUse({ score: 4, evidenceKind: "cross_model", factType: "objective" }), "high");
+    // a preference at the same score IS allowed to reach HIGH
+    assert.equal(deriveConversationUse({ score: 4, evidenceKind: "acquiescence", factType: "preference" }), "high");
+  });
+  check("deriveConversationUse: contested forces LOW; conversation source caps HIGH->MEDIUM", () => {
+    assert.equal(deriveConversationUse({ score: 99, evidenceKind: "cross_model", contested: true }), "low");
+    assert.equal(deriveConversationUse({ score: 4, evidenceKind: "acquiescence", factType: "preference", sourceKind: "conversation" }), "medium");
+  });
+  check("deriveGuardEligible: TRUE only for deterministic/explicit, never acquiescence/self/cross_model", () => {
+    assert.equal(deriveGuardEligible({ evidenceKind: "deterministic" }), true);
+    assert.equal(deriveGuardEligible({ evidenceKind: "explicit" }), true);
+    assert.equal(deriveGuardEligible({ evidenceKind: "cross_model" }), false);
+    assert.equal(deriveGuardEligible({ evidenceKind: "self" }), false);
+    assert.equal(deriveGuardEligible({ evidenceKind: "acquiescence" }), false);
+    // contested or conversation-sourced is never guard-eligible, even if deterministic
+    assert.equal(deriveGuardEligible({ evidenceKind: "deterministic", contested: true }), false);
+    assert.equal(deriveGuardEligible({ evidenceKind: "deterministic", sourceKind: "conversation" }), false);
+  });
+  check("initialScore + evidenceKindFromVerifiedBy bridge", () => {
+    assert.equal(initialScore("deterministic"), 5);
+    assert.equal(initialScore("explicit"), 5);
+    assert.equal(initialScore("cross_model"), SCORE.cross_model);
+    assert.equal(initialScore("self"), SCORE.self);
+    assert.equal(initialScore("acquiescence"), 0);
+    assert.equal(evidenceKindFromVerifiedBy("cross-model"), "cross_model");
+    assert.equal(evidenceKindFromVerifiedBy("self"), "self");
+    assert.equal(evidenceKindFromVerifiedBy("deterministic"), "deterministic");
+  });
+  check("applyDecay: a stale decay-prone fact drops one notch; objective/stable & fresh don't", () => {
+    const fresh = "2026-06-01T00:00:00Z", stale = "2026-09-10T00:00:00Z"; // ~101 days
+    assert.equal(applyDecay("high", "preference", fresh, stale), "medium");
+    assert.equal(applyDecay("medium", "preference", fresh, stale), "low");
+    assert.equal(applyDecay("high", "objective", fresh, stale), "high"); // objective doesn't decay
+    assert.equal(applyDecay("high", "preference", fresh, "2026-06-30T00:00:00Z"), "high"); // < 90 days
+    assert.equal(applyDecay("low", "preference", fresh, stale), "low");
+  });
+  check("clampToParent + sameUtcDay helpers", () => {
+    assert.equal(clampToParent("high", "medium"), "medium");
+    assert.equal(clampToParent("low", "high"), "low");
+    assert.equal(clampToParent("high", null), "high");
+    assert.equal(sameUtcDay("2026-01-01T08:00:00Z", "2026-01-01T23:00:00Z"), true);
+    assert.equal(sameUtcDay("2026-01-01T08:00:00Z", "2026-01-02T01:00:00Z"), false);
+  });
+
+  // ---- store integration ----
+  const ttmp = mkdtempSync(join(tmpdir(), "vortex-ontos-trust-"));
+  const ts = new OntosStore(join(ttmp, "trust.sqlite"));
+  const mkProp = (sourceId, targetId, over = {}) => {
+    const rel = over.rel ?? "depends-on";
+    return {
+      relId: makeRelId(sourceId, rel, targetId),
+      rel, sourceId, targetId,
+      sourceResolved: false, targetResolved: false,
+      trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5,
+      evidencePath: "/data/x.md", evidenceSpan: null, sourceKind: "record",
+      ...over,
+    };
+  };
+  try {
+    check("upsert seeds evidence_kind/score and derives use+guard (self -> low, not guard-eligible)", () => {
+      const id = makeRelId("component:a", "depends-on", "component:b");
+      ts.upsertProposal(mkProp("component:a", "component:b", { factType: "preference" }));
+      const p = ts.getProposal(id);
+      assert.equal(p.evidenceKind, "self");
+      assert.equal(p.score, 1);
+      assert.equal(p.conversationUse, "low");
+      assert.equal(p.guardEligible, false);
+    });
+
+    check("acquiescence promotes across sessions: 2 strong (diff days) -> HIGH (preference)", () => {
+      const id = makeRelId("component:a", "depends-on", "component:b");
+      const r1 = ts.recordAcquiescence(id, "strong", "2026-02-01T10:00:00Z");
+      assert.equal(r1.counted, true);
+      assert.equal(r1.score, 2.5); // 1 + 1.5
+      assert.equal(r1.conversationUse, "medium");
+      const r2 = ts.recordAcquiescence(id, "strong", "2026-02-02T10:00:00Z");
+      assert.equal(r2.score, 4); // 2.5 + 1.5
+      assert.equal(r2.conversationUse, "high");
+      assert.equal(ts.getProposal(id).acquiescenceCount, 2);
+      // still NOT guard-eligible — acquiescence never crosses the guard line
+      assert.equal(ts.getProposal(id).guardEligible, false);
+    });
+
+    check("same-day acquiescence is not counted (anti over-count of one session)", () => {
+      const id = makeRelId("component:a", "depends-on", "component:b");
+      const before = ts.getProposal(id);
+      const r = ts.recordAcquiescence(id, "strong", "2026-02-02T22:00:00Z"); // same day as r2
+      assert.equal(r.counted, false);
+      assert.equal(r.score, before.score); // unchanged
+      assert.equal(ts.getProposal(id).acquiescenceCount, before.acquiescenceCount);
+    });
+
+    check("fact-type cap in store: objective fact stays MEDIUM however much acquiesced", () => {
+      const id = makeRelId("component:c", "depends-on", "component:d");
+      ts.upsertProposal(mkProp("component:c", "component:d", { factType: "objective" }));
+      ts.recordAcquiescence(id, "strong", "2026-03-01T10:00:00Z");
+      ts.recordAcquiescence(id, "strong", "2026-03-02T10:00:00Z");
+      const p = ts.getProposal(id);
+      assert.equal(p.score, 4);
+      assert.equal(p.conversationUse, "medium"); // capped, not high
+    });
+
+    check("correction: -5, contested, resets acquiescence, use->low, guard->false", () => {
+      const id = makeRelId("component:a", "depends-on", "component:b"); // currently HIGH
+      const ok = ts.recordCorrection(id, "2026-04-01T10:00:00Z");
+      assert.equal(ok, true);
+      const p = ts.getProposal(id);
+      assert.equal(p.contested, true);
+      assert.equal(p.score, 4 - 5); // -1
+      assert.equal(p.acquiescenceCount, 0);
+      assert.equal(p.lastAcquiescedAt, null);
+      assert.equal(p.conversationUse, "low");
+      assert.equal(p.guardEligible, false);
+    });
+
+    check("SAFETY: a deterministic RECORD proposal is guard-eligible; same triple from a CONVERSATION is not", () => {
+      const recId = makeRelId("component:e", "depends-on", "component:f");
+      ts.upsertProposal(mkProp("component:e", "component:f", { evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic" }));
+      assert.equal(ts.getProposal(recId).guardEligible, true);
+      const convId = makeRelId("component:g", "depends-on", "component:h");
+      ts.upsertProposal(mkProp("component:g", "component:h", { evidenceKind: "deterministic", sourceKind: "conversation", trust: "medium", trustRank: 2, verifiedBy: "deterministic" }));
+      assert.equal(ts.getProposal(convId).guardEligible, false); // conversation never auto guard-eligible
+    });
+
+    check("score floor on evidence upgrade preserves accumulated acquiescence (MAX, no double-count)", () => {
+      const id = makeRelId("component:i", "depends-on", "component:j");
+      ts.upsertProposal(mkProp("component:i", "component:j", { factType: "preference" })); // self, score 1
+      ts.recordAcquiescence(id, "strong", "2026-05-01T10:00:00Z"); // score 2.5
+      // re-extraction upgrades to cross_model (seed 2): MAX(2.5, 2) = 2.5 preserved
+      ts.upsertProposal(mkProp("component:i", "component:j", { evidenceKind: "cross_model", trust: "medium", trustRank: 2, verifiedBy: "cross-model", factType: "preference" }));
+      const p = ts.getProposal(id);
+      assert.equal(p.score, 2.5);
+      assert.equal(p.evidenceKind, "cross_model");
+      // re-extraction of a fresh self triple upgrading to cross_model raises the floor to 2
+      const id2 = makeRelId("component:k", "depends-on", "component:l");
+      ts.upsertProposal(mkProp("component:k", "component:l")); // self, score 1, low
+      ts.upsertProposal(mkProp("component:k", "component:l", { evidenceKind: "cross_model", trust: "medium", trustRank: 2, verifiedBy: "cross-model" }));
+      assert.equal(ts.getProposal(id2).score, 2);
+      assert.equal(ts.getProposal(id2).conversationUse, "medium");
+    });
+
+    check("effectiveConversationUse: read-time decay lowers a stale preference", () => {
+      const id = makeRelId("component:m", "depends-on", "component:n");
+      ts.upsertProposal(mkProp("component:m", "component:n", { factType: "preference" }));
+      ts.recordAcquiescence(id, "strong", "2026-06-01T10:00:00Z");
+      ts.recordAcquiescence(id, "strong", "2026-06-02T10:00:00Z"); // high, lastAcq 2026-06-02
+      assert.equal(ts.getProposal(id).conversationUse, "high");
+      assert.equal(ts.effectiveConversationUse(id, "2026-06-10T10:00:00Z"), "high"); // fresh
+      assert.equal(ts.effectiveConversationUse(id, "2026-09-15T10:00:00Z"), "medium"); // ~105 days -> decayed
+    });
+
+    check("effectiveConversationUse: derived <= parent clamp (and cycle-safe)", () => {
+      const parent = makeRelId("component:o", "depends-on", "component:p");
+      ts.upsertProposal(mkProp("component:o", "component:p", { evidenceKind: "cross_model", trust: "medium", trustRank: 2, verifiedBy: "cross-model" })); // medium
+      const child = makeRelId("component:q", "depends-on", "component:r");
+      ts.upsertProposal(mkProp("component:q", "component:r", { factType: "preference", derivedFrom: parent }));
+      ts.recordAcquiescence(child, "strong", "2026-06-01T10:00:00Z");
+      ts.recordAcquiescence(child, "strong", "2026-06-02T10:00:00Z"); // child stored HIGH
+      assert.equal(ts.getProposal(child).conversationUse, "high");
+      assert.equal(ts.effectiveConversationUse(child, "2026-06-05T10:00:00Z"), "medium"); // clamped to parent
+      // a self-referential derived_from must not loop
+      const selfRef = makeRelId("component:s", "depends-on", "component:t");
+      ts.upsertProposal(mkProp("component:s", "component:t", { derivedFrom: selfRef }));
+      assert.equal(ts.effectiveConversationUse(selfRef, "2026-06-05T10:00:00Z"), "low");
+    });
+
+    check("object proposals carry the same policy: acquiescence + correction", () => {
+      ts.upsertObjectProposal({
+        objId: "component:newthing", type: "component", label: "New Thing",
+        trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5,
+        sourceKind: "conversation", factType: "preference",
+      });
+      const a = ts.recordObjectAcquiescence("component:newthing", "strong", "2026-07-01T10:00:00Z");
+      assert.equal(a.counted, true);
+      // verifiedBy "self" -> evidenceKind self -> seed 1; +1.5 strong acquiescence = 2.5
+      assert.equal(a.score, 2.5);
+      assert.equal(ts.getObjectProposal("component:newthing").score, 2.5);
+      assert.equal(ts.getObjectProposal("component:newthing").guardEligible, false);
+      assert.equal(ts.recordObjectCorrection("component:newthing"), true);
+      assert.equal(ts.getObjectProposal("component:newthing").contested, true);
+    });
+
+    check("INVIOLABLE: a confirmed proposal is not churned by re-extraction (guard_eligible frozen)", () => {
+      // Build a confirmable proposal between two REAL objects, confirm it, then re-extract.
+      ts.upsertObject({ id: "component:cf-a", type: "component", label: "A" });
+      ts.upsertObject({ id: "component:cf-b", type: "component", label: "B" });
+      const id = makeRelId("component:cf-a", "depends-on", "component:cf-b");
+      ts.upsertProposal(mkProp("component:cf-a", "component:cf-b", {
+        evidenceKind: "deterministic", sourceResolved: true, targetResolved: true,
+        trust: "high", trustRank: 3, verifiedBy: "deterministic",
+      }));
+      assert.equal(ts.getProposal(id).guardEligible, true);
+      assert.equal(ts.confirmProposal(id, "2026-04-10"), true);
+      const snap = ts.getProposal(id);
+      // A later re-extraction at equal rank but WEAKER evidence (self) must not touch it.
+      const res = ts.upsertProposal(mkProp("component:cf-a", "component:cf-b", {
+        sourceResolved: true, targetResolved: true, trust: "high", trustRank: 3, verifiedBy: "self",
+      }));
+      const after = ts.getProposal(id);
+      assert.equal(after.evidenceKind, snap.evidenceKind); // not churned to self
+      assert.equal(after.guardEligible, true); // safety column frozen
+      assert.equal(after.confirmed, "2026-04-10");
+    });
+
+    check("INVIOLABLE: acquiescence/correction do not touch a confirmed proposal", () => {
+      const id = makeRelId("component:cf-a", "depends-on", "component:cf-b"); // confirmed above
+      const a = ts.recordAcquiescence(id, "strong", "2026-04-11T10:00:00Z");
+      assert.equal(a.counted, false); // settled, not churned
+      assert.equal(ts.recordCorrection(id, "2026-04-11T10:00:00Z"), false);
+      assert.equal(ts.getProposal(id).contested, false);
+    });
+
+    check("DEFENSE: reject zeroes guard_eligible (a rejected proposal never feeds a guard)", () => {
+      const id = makeRelId("component:rj-a", "depends-on", "component:rj-b");
+      ts.upsertProposal(mkProp("component:rj-a", "component:rj-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic",
+      }));
+      assert.equal(ts.getProposal(id).guardEligible, true);
+      assert.equal(ts.rejectProposal(id, "2026-04-12"), true);
+      assert.equal(ts.getProposal(id).guardEligible, false);
+    });
+
+    check("SAFETY: effectiveGuardEligible clamps a derived child to a non-eligible parent", () => {
+      const parent = makeRelId("component:pe-a", "depends-on", "component:pe-b");
+      ts.upsertProposal(mkProp("component:pe-a", "component:pe-b", { verifiedBy: "self" })); // self -> not guard-eligible
+      const child = makeRelId("component:pc-a", "depends-on", "component:pc-b");
+      ts.upsertProposal(mkProp("component:pc-a", "component:pc-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic", derivedFrom: parent,
+      }));
+      assert.equal(ts.getProposal(child).guardEligible, true); // stored column (its own evidence)
+      assert.equal(ts.effectiveGuardEligible(child), false); // but clamped: parent not eligible
+      // a self-referential (malformed) derived_from FAILS CLOSED on the guard axis —
+      // the chain can't be verified to ground out, so it is NOT guard-eligible.
+      const selfRef = makeRelId("component:sg-a", "depends-on", "component:sg-b");
+      ts.upsertProposal(mkProp("component:sg-a", "component:sg-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic", derivedFrom: selfRef,
+      }));
+      assert.equal(ts.effectiveGuardEligible(selfRef), false);
+      // a 2-cycle (A.derivedFrom=B, B.derivedFrom=A), both deterministic, also fails closed
+      const cycA = makeRelId("component:cy-a", "depends-on", "component:cy-x");
+      const cycB = makeRelId("component:cy-b", "depends-on", "component:cy-y");
+      ts.upsertProposal(mkProp("component:cy-a", "component:cy-x", { evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic", derivedFrom: cycB }));
+      ts.upsertProposal(mkProp("component:cy-b", "component:cy-y", { evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic", derivedFrom: cycA }));
+      assert.equal(ts.effectiveGuardEligible(cycA), false);
+      assert.equal(ts.effectiveGuardEligible(cycB), false);
+    });
+
+    check("DEFENSE: same-day no-count acquiescence does not advance the decay clock", () => {
+      const id = makeRelId("component:dc-a", "depends-on", "component:dc-b");
+      ts.upsertProposal(mkProp("component:dc-a", "component:dc-b", { factType: "preference" }));
+      ts.recordAcquiescence(id, "strong", "2026-01-01T08:00:00Z");
+      ts.recordAcquiescence(id, "strong", "2026-01-02T08:00:00Z"); // high, lastAcq 2026-01-02
+      ts.recordAcquiescence(id, "weak", "2026-01-02T23:00:00Z"); // same day -> not counted, clock NOT moved
+      assert.equal(ts.getProposal(id).lastAcquiescedAt, "2026-01-02T08:00:00Z"); // unchanged
+    });
+
+    // ── 증분 2: guard/why query separation ──────────────────────────────────
+    check("RISK path: guardEligibleProposals returns ONLY deterministic/explicit record, uncontested", () => {
+      const hub = "component:hub";
+      // p1 deterministic record -> eligible
+      ts.upsertProposal(mkProp(hub, "component:ga", { evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic" }));
+      // p2 self -> not
+      ts.upsertProposal(mkProp(hub, "component:gb", { verifiedBy: "self" }));
+      // p3 self acquiesced to HIGH conversationUse -> still NOT guard-eligible (self evidence)
+      const p3 = makeRelId(hub, "depends-on", "component:gc");
+      ts.upsertProposal(mkProp(hub, "component:gc", { factType: "preference" }));
+      ts.recordAcquiescence(p3, "strong", "2026-08-01T10:00:00Z");
+      ts.recordAcquiescence(p3, "strong", "2026-08-02T10:00:00Z");
+      // p4 deterministic but CONVERSATION-sourced -> not
+      ts.upsertProposal(mkProp(hub, "component:gd", { evidenceKind: "deterministic", sourceKind: "conversation", trust: "medium", trustRank: 2, verifiedBy: "deterministic" }));
+      // p5 deterministic record then CORRECTED -> contested -> not
+      const p5 = makeRelId(hub, "depends-on", "component:ge");
+      ts.upsertProposal(mkProp(hub, "component:ge", { evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic" }));
+      ts.recordCorrection(p5, "2026-08-03T10:00:00Z");
+      // p6 explicit record -> eligible
+      ts.upsertProposal(mkProp(hub, "component:gf", { evidenceKind: "explicit", trust: "high", trustRank: 3, verifiedBy: "deterministic" }));
+
+      const guard = guardEligibleProposals(ts, hub).map((h) => h.targetId).sort();
+      assert.deepEqual(guard, ["component:ga", "component:gf"]); // ONLY p1 (det) + p6 (explicit)
+      // none of the guard hits carry acquiescence/self/conversation evidence
+      for (const h of guardEligibleProposals(ts, hub)) {
+        assert.ok(h.evidenceKind === "deterministic" || h.evidenceKind === "explicit");
+      }
+    });
+
+    check("CONVERSATION path: proposalHints surfaces ALL pending, hedged by conversationUse", () => {
+      const hub = "component:hub";
+      const hints = proposalHints(ts, hub);
+      assert.equal(hints.length, 6); // every pending proposal, not just guard-eligible
+      // the acquiesced-high self proposal IS a high-confidence hint...
+      const p3 = hints.find((h) => h.targetId === "component:gc");
+      assert.equal(p3.conversationUse, "high");
+      // ...yet it is NOT in the guard set (the safety line)
+      assert.ok(!guardEligibleProposals(ts, hub).some((h) => h.targetId === "component:gc"));
+      // the corrected one is contested and hedged to low
+      const p5 = hints.find((h) => h.targetId === "component:ge");
+      assert.equal(p5.contested, true);
+      assert.equal(p5.conversationUse, "low");
+    });
+
+    check("CONVERSATION path: nowISO applies read-time decay to a stale preference hint", () => {
+      const hub = "component:hub";
+      // p3 (preference, last acquiesced 2026-08-02) decays when queried far in the future
+      const fresh = proposalHints(ts, hub, "2026-08-10T00:00:00Z").find((h) => h.targetId === "component:gc");
+      const stale = proposalHints(ts, hub, "2026-11-20T00:00:00Z").find((h) => h.targetId === "component:gc");
+      assert.equal(fresh.conversationUse, "high");
+      assert.equal(stale.conversationUse, "medium"); // ~110 days -> one notch down
+    });
+
+    // ── Codex cross-model review fixes (2026-06-20) ─────────────────────────
+    check("LEAK FIX: a conversation-sourced re-proposal can't make a record row guard-eligible (sticky taint)", () => {
+      const id = makeRelId("component:lk-a", "depends-on", "component:lk-b");
+      // record-first, self -> guard_eligible 0
+      ts.upsertProposal(mkProp("component:lk-a", "component:lk-b", { trust: "medium", trustRank: 2, verifiedBy: "self" }));
+      assert.equal(ts.getProposal(id).guardEligible, false);
+      // conversation re-extraction matches a deterministic edge -> evidenceKind deterministic,
+      // sourceKind conversation, equal rank. First-writer source_kind stays 'record', but the
+      // sticky taint must keep it OFF the guard.
+      ts.upsertProposal(mkProp("component:lk-a", "component:lk-b", {
+        evidenceKind: "deterministic", sourceKind: "conversation", trust: "medium", trustRank: 2, verifiedBy: "deterministic",
+      }));
+      const p = ts.getProposal(id);
+      assert.equal(p.evidenceKind, "deterministic"); // evidence upgraded...
+      assert.equal(p.guardEligible, false); // ...but tainted -> never guard-eligible
+      assert.equal(ts.effectiveGuardEligible(id), false);
+      assert.ok(!guardEligibleProposals(ts, "component:lk-a").some((h) => h.targetId === "component:lk-b"));
+    });
+
+    check("RESURRECTION FIX: a stale acquiescence on a REJECTED row does not restore guard_eligible", () => {
+      const id = makeRelId("component:rs-a", "depends-on", "component:rs-b");
+      ts.upsertProposal(mkProp("component:rs-a", "component:rs-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic",
+      }));
+      assert.equal(ts.getProposal(id).guardEligible, true);
+      assert.equal(ts.rejectProposal(id, "2026-09-01"), true);
+      assert.equal(ts.getProposal(id).guardEligible, false);
+      // a late, stale acquiescence must NOT recompute the settled row back to eligible
+      const r = ts.recordAcquiescence(id, "strong", "2026-09-02T10:00:00Z");
+      assert.equal(r.counted, false);
+      assert.equal(ts.getProposal(id).guardEligible, false);
+      assert.equal(ts.effectiveGuardEligible(id), false);
+    });
+
+    check("INVIOLABLE: re-rejecting an already-rejected proposal is a no-op (rejected_at frozen)", () => {
+      const id = makeRelId("component:rr-a", "depends-on", "component:rr-b");
+      ts.upsertProposal(mkProp("component:rr-a", "component:rr-b", { verifiedBy: "self" }));
+      assert.equal(ts.rejectProposal(id, "2026-09-01"), true);
+      assert.equal(ts.rejectProposal(id, "2026-09-05"), false); // already rejected -> no change
+      assert.equal(ts.getProposal(id).rejectedAt, "2026-09-01"); // date not churned
+    });
+
+    check("sameUtcDay normalizes real UTC across offsets (no double-count)", () => {
+      assert.equal(sameUtcDay("2026-06-20T23:30:00-02:00", "2026-06-21T00:30:00Z"), true); // both 06-21 UTC
+      assert.equal(sameUtcDay("2026-06-20T23:00:00Z", "2026-06-21T01:00:00Z"), false);
+      assert.equal(sameUtcDay("bad-date", "2026-06-21T00:00:00Z"), false);
+    });
+
+    check("TAINT FIX: attaching conversation evidence disqualifies a record proposal from the guard", () => {
+      const id = makeRelId("component:ev-a", "depends-on", "component:ev-b");
+      // a legitimately guard-eligible record-deterministic proposal
+      ts.upsertProposal(mkProp("component:ev-a", "component:ev-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic",
+      }));
+      assert.equal(ts.getProposal(id).guardEligible, true);
+      // conversation evidence is attached (the case the upsert merge / rank-block can miss)
+      ts.addProposalEvidence({ relId: id, transcriptId: "t1", messageId: "m1", quoteHash: "qh1", speaker: "user" });
+      assert.equal(ts.getProposal(id).guardEligible, false); // tainted -> off the guard
+      assert.equal(ts.effectiveGuardEligible(id), false);
+    });
+
+    check("CONFIRMED FIX: effectiveGuardEligible returns false for a confirmed proposal (read the trusted graph instead)", () => {
+      const id = makeRelId("component:cf-a", "depends-on", "component:cf-b"); // confirmed earlier
+      assert.equal(ts.getProposal(id).confirmed, "2026-04-10");
+      assert.equal(ts.effectiveGuardEligible(id), false);
+    });
+
+    check("ORDERING FIX: evidence attached BEFORE the proposal still taints it (orphan evidence)", () => {
+      const id = makeRelId("component:ord-a", "depends-on", "component:ord-b");
+      // orphan conversation evidence first (no proposal row yet)
+      ts.addProposalEvidence({ relId: id, transcriptId: "t9", messageId: "m9", quoteHash: "qh9" });
+      assert.equal(ts.getProposal(id), null);
+      // then a record-deterministic proposal arrives for the same triple
+      ts.upsertProposal(mkProp("component:ord-a", "component:ord-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic",
+      }));
+      const p = ts.getProposal(id);
+      assert.equal(p.conversationTouched, true); // seeded from pre-existing evidence
+      assert.equal(p.guardEligible, false);
+      assert.equal(ts.effectiveGuardEligible(id), false);
+    });
+
+    check("RANK-BLOCKED FIX: a lower-rank conversation echo taints a pure-record guard row (no evidence call)", () => {
+      const id = makeRelId("component:rb-a", "depends-on", "component:rb-b");
+      // pure-record deterministic/HIGH -> guard-eligible
+      ts.upsertProposal(mkProp("component:rb-a", "component:rb-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic",
+      }));
+      assert.equal(ts.effectiveGuardEligible(id), true);
+      // a LOWER-rank conversation echo whose conflict SET is rank-blocked, and NO addProposalEvidence
+      ts.upsertProposal(mkProp("component:rb-a", "component:rb-b", {
+        sourceKind: "conversation", trust: "low", trustRank: 1, verifiedBy: "self",
+      }));
+      assert.equal(ts.getProposal(id).conversationTouched, true); // tainted despite the rank block
+      assert.equal(ts.effectiveGuardEligible(id), false);
+    });
+
+    check("DEFENSE: the guard read-path honors the taint even if stored guard_eligible is stale", () => {
+      const id = makeRelId("component:stale-a", "depends-on", "component:stale-b");
+      ts.upsertProposal(mkProp("component:stale-a", "component:stale-b", {
+        evidenceKind: "deterministic", trust: "high", trustRank: 3, verifiedBy: "deterministic",
+      }));
+      assert.equal(ts.effectiveGuardEligible(id), true); // clean record proposal
+      // simulate a pre-taint broken-version row: guard_eligible stuck at 1, but tainted.
+      // Force the inconsistent state via a second connection to the same file.
+      const raw = new Database(join(ttmp, "trust.sqlite"));
+      raw.prepare(`UPDATE relation_proposals SET guard_eligible = 1, conversation_touched = 1 WHERE rel_id = ?`).run(id);
+      raw.close();
+      assert.equal(ts.effectiveGuardEligible(id), false); // read-path taint check wins
+    });
+
+    check("CLI: --acquiesce / --correct drive the trust signals through enrich-conversation", () => {
+      const convScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-conversation.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-acq-cli-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        const id = makeRelId("component:cli-a", "depends-on", "component:cli-b");
+        const s0 = new OntosStore(ddb);
+        s0.upsertProposal(mkProp("component:cli-a", "component:cli-b", { factType: "preference" }));
+        s0.close();
+        const run = (...a) =>
+          execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, ...a], { stdio: "ignore" });
+        run("--acquiesce", id, "--strong"); // self seed 1 + strong 1.5 = 2.5 -> medium
+        let s = new OntosStore(ddb);
+        assert.equal(s.getProposal(id).score, 2.5);
+        assert.equal(s.getProposal(id).conversationUse, "medium");
+        s.close();
+        run("--correct", id); // -5, contested, reset
+        s = new OntosStore(ddb);
+        const p = s.getProposal(id);
+        assert.equal(p.contested, true);
+        assert.equal(p.conversationUse, "low");
+        s.close();
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    check("SAFETY: the whole policy layer never writes the trusted graph or objects table", () => {
+      // Only the deliberate confirm test created trusted state: 2 objects (cf-a, cf-b)
+      // + 1 promoted relation. The policy MUTATORS (acquiescence/correction/recompute/
+      // upsertProposal) and the query separation must have added NOTHING to the trusted
+      // graph or objects table — proposals (incl. guard-eligible ones) live apart.
+      assert.equal(ts.counts().objects, 2);
+      assert.equal(ts.counts().relations, 1);
+    });
+  } finally {
+    ts.close();
+    rmSync(ttmp, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n[verify-ontos] ${passed} passed, ${failed} failed`);

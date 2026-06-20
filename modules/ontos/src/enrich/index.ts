@@ -29,6 +29,19 @@ export {
 export type { Resolver } from "./validate.js";
 export { tierProposal } from "./tier.js";
 export {
+  deriveConversationUse,
+  deriveGuardEligible,
+  applyDecay,
+  clampToParent,
+  initialScore,
+  evidenceKindFromVerifiedBy,
+  sameUtcDay,
+  SCORE,
+  HIGH_AT,
+  MEDIUM_AT,
+  DECAY_DAYS,
+} from "./trust-policy.js";
+export {
   parseTranscript,
   chunkMessages,
   quoteHash,

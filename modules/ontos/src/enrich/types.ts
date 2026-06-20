@@ -10,6 +10,38 @@
 
 import type { ObjectType, RelationType } from "../types.js";
 import type { ExtractResult, RecordInput } from "../extract/types.js";
+import type { ConversationUse, EvidenceKind, FactType } from "./trust-policy.js";
+
+export type { ConversationUse, EvidenceKind, FactType } from "./trust-policy.js";
+
+/**
+ * The trust/usage policy fields (2026-06-20 pivot). All OPTIONAL and additive: a
+ * proposal without them is the pre-pivot shape, and the store derives sane defaults
+ * (evidenceKind from verifiedBy, score from evidenceKind, conversationUse/guardEligible
+ * derived). See `trust-policy.ts` for the rules and the decision-log for the why.
+ */
+export interface TrustPolicyFields {
+  /** How the proposal earned trust (superset of `verifiedBy`). */
+  readonly evidenceKind?: EvidenceKind;
+  /** Dialogue confidence hedge (low/medium/high) — derived & maintained by the store. */
+  readonly conversationUse?: ConversationUse;
+  /** May a RISK guard read it? Derived; true only for deterministic/explicit. */
+  readonly guardEligible?: boolean;
+  /** Sticky: a conversation-sourced write ever touched it → never auto guard-eligible. */
+  readonly conversationTouched?: boolean;
+  /** A user correction stands against it (acquiescence reset, use forced low). */
+  readonly contested?: boolean;
+  /** Accumulating trust score (verification seeds it, acquiescence nudges it). */
+  readonly score?: number;
+  /** Count of distinct-session acquiescences accepted (reset by a correction). */
+  readonly acquiescenceCount?: number;
+  /** ISO date of the most recent accepted acquiescence (for decay + dedup). */
+  readonly lastAcquiescedAt?: string | null;
+  /** What kind of fact — gates the objective cap and time decay. */
+  readonly factType?: FactType | null;
+  /** Parent proposal id this was derived from (derived ≤ parent clamp). */
+  readonly derivedFrom?: string | null;
+}
 
 /** Trust tier of a stored proposal (surfacing rank, NOT graph membership). */
 export type Trust = "high" | "medium" | "low";
@@ -90,7 +122,7 @@ export interface ValidatedProposal {
 }
 
 /** A fully tiered proposal, ready to store in `relation_proposals`. */
-export interface RelationProposal extends ValidatedProposal {
+export interface RelationProposal extends ValidatedProposal, TrustPolicyFields {
   readonly trust: Trust;
   readonly trustRank: number;
   readonly verifiedBy: VerifiedBy;
@@ -163,7 +195,7 @@ export interface RawObjectProposal {
 }
 
 /** A validated + tiered object proposal, ready to store in `object_proposals`. */
-export interface ObjectProposal {
+export interface ObjectProposal extends TrustPolicyFields {
   readonly objId: string;
   readonly type: import("../types.js").ObjectType;
   readonly label: string;

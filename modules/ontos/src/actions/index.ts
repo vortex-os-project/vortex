@@ -1,6 +1,6 @@
 import type { OntosStore } from "../sqlite/index.js";
 import type { RelationType, WalkStep } from "../types.js";
-import type { Trust } from "../enrich/types.js";
+import type { ConversationUse, EvidenceKind, Trust } from "../enrich/types.js";
 
 /**
  * §5B — decision archaeology. Walks the reasoning relations (supersedes /
@@ -19,40 +19,94 @@ export function why(store: OntosStore, objectId: string, maxHops = 3): WalkStep[
 
 /**
  * A "possible (unverified)" connection touching an object — an LLM proposal that
- * is NOT in the trusted graph. SEPARATE from `why()`/the guard on purpose: those
- * read only confirmed relations, so this never silently colours an action. The
- * agent fetches hints alongside a firm answer and may weave the strongest in,
- * hedged ("a possible link, not confirmed — treat it as real?").
+ * is NOT in the trusted graph. This is the CONVERSATION / hedge path: it reads ALL
+ * pending proposals (every trust level) and the agent USES them, hedged by
+ * `conversationUse` (the 2026-06-20 policy: default-use + hedge, not confirm-gate).
+ * SEPARATE from the RISK path (`guardEligibleProposals`): a wrong proposal is cheap
+ * and correctable in dialogue, expensive in a guard — so the guard reads a strictly
+ * narrower set. `why()` reads only the trusted graph, so it is never coloured here.
  *
- * Demand-driven usage (the asking heuristic lives in the agent, not here): only
- * surface a hint when it would change the answer the user is already getting;
- * skip HIGH/already-corroborated noise; respect a re-ask cooldown via `askedAt`
- * (and stamp `store.markAsked` when you do ask); on "yes" call
- * `store.confirmProposal`, on "no" `store.rejectProposal`; a non-answer leaves it
- * as a hint (safe default). Highest trust first.
+ * Usage by `conversationUse` (the hedge): `high` — state it, lightly flagged;
+ * `medium` — offer it as likely, not asserted; `low` — mention only if it changes
+ * the answer, clearly tentative. `contested` (a prior user correction) → don't
+ * re-assert. On an explicit "yes that's right" call `store.confirmProposal`; on a
+ * correction `store.recordCorrection`; a salient, un-objected use can be logged with
+ * `store.recordAcquiescence` (it earns trust over sessions). Highest trust first.
  */
 export interface ProposalHint {
   readonly relId: string;
   readonly rel: RelationType;
   readonly sourceId: string;
   readonly targetId: string;
+  /** Legacy surfacing tier (kept for back-compat; prefer `conversationUse` to hedge). */
   readonly trust: Trust;
+  /** Read-time dialogue confidence (decay + derived≤parent applied when `nowISO` given). */
+  readonly conversationUse: ConversationUse;
+  /** How the proposal earned trust — lets the agent phrase the hedge honestly. */
+  readonly evidenceKind: EvidenceKind;
+  /** A prior user correction stands against it — do not re-assert. */
+  readonly contested: boolean;
   readonly confidence: number;
   readonly evidencePath: string;
   /** ISO date last surfaced as a question (null = never) — for the agent's cooldown. */
   readonly askedAt: string | null;
 }
 
-export function proposalHints(store: OntosStore, objectId: string): ProposalHint[] {
+/**
+ * Conversation/hedge hints for an object. Reads ALL pending proposals. Pass `nowISO`
+ * (the addon never reads the wall clock itself) to apply time decay + the derived≤parent
+ * clamp to `conversationUse`; omit it to use the stored steady-state hedge.
+ */
+export function proposalHints(store: OntosStore, objectId: string, nowISO?: string): ProposalHint[] {
   return store.proposalsFor(objectId).map((p) => ({
     relId: p.relId,
     rel: p.rel,
     sourceId: p.sourceId,
     targetId: p.targetId,
     trust: p.trust,
+    conversationUse: nowISO
+      ? store.effectiveConversationUse(p.relId, nowISO) ?? p.conversationUse ?? "low"
+      : p.conversationUse ?? "low",
+    evidenceKind: p.evidenceKind ?? "self",
+    contested: p.contested ?? false,
     confidence: p.confidence,
     evidencePath: p.evidencePath,
     askedAt: p.askedAt ?? null,
+  }));
+}
+
+/**
+ * A guard-eligible proposal touching an object — the RISK path. UNLIKE a
+ * {@link ProposalHint} this carries no `conversationUse`: it is not a hedge but a hard
+ * signal a risk guard may act on (pre-commit / deploy / recurring-failure). Only
+ * deterministic/explicit, record-sourced, uncontested, parent-eligible proposals reach
+ * here (see `store.guardEligibleProposalsFor`). Acquiescence / self / cross_model /
+ * conversation knowledge can NEVER appear — the core safety line of the trust model.
+ */
+export interface GuardEligibleHint {
+  readonly relId: string;
+  readonly rel: RelationType;
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly evidenceKind: EvidenceKind;
+  readonly confidence: number;
+  readonly evidencePath: string;
+}
+
+/**
+ * The RISK path's proposal reader. Returns ONLY guard-eligible proposals — never the
+ * conversation/acquiescence knowledge `proposalHints` surfaces. A risk guard that wants
+ * to factor in (not-yet-confirmed) extracted knowledge reads THIS, never `proposalHints`.
+ */
+export function guardEligibleProposals(store: OntosStore, objectId: string): GuardEligibleHint[] {
+  return store.guardEligibleProposalsFor(objectId).map((p) => ({
+    relId: p.relId,
+    rel: p.rel,
+    sourceId: p.sourceId,
+    targetId: p.targetId,
+    evidenceKind: p.evidenceKind ?? "self",
+    confidence: p.confidence,
+    evidencePath: p.evidencePath,
   }));
 }
 
@@ -66,6 +120,12 @@ export interface GuardHit {
  * object id (the §6 trigger surface does that resolution), report whether it
  * recurs at/over the threshold, so the caller can surface the covering rule /
  * guard.
+ *
+ * SAFETY: counts recurrence over the TRUSTED `relations` graph only (deterministic
+ * recurs-as edges) — it never reads proposals, so no acquiescence/conversation
+ * knowledge can inflate a risk warning. A risk path that wants extracted-but-
+ * unconfirmed signal reads `guardEligibleProposals` (guard_eligible only), never
+ * `proposalHints`.
  *
  * TODO(phase1): join `covered-by` (→Rule) and `resolved-by` (→Action/Guard) to
  * return the remedy alongside the recurrence signal.
