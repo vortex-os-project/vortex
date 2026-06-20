@@ -606,6 +606,12 @@ export function renderSessionStartReport(
       readonly proposals: number;
     };
     /**
+     * True when the `@vortex-os/ontos` add-on is INSTALLED but its index has never been
+     * built (so there is no `ontos` status above). The agent must bootstrap it once —
+     * without this signal a fresh install sits dormant and the feature does nothing.
+     */
+    readonly ontosNeedsBootstrap?: boolean;
+    /**
      * A first-time recall setup (model download + index build) was just started
      * in the background (the add-on is installed but the index didn't exist yet).
      */
@@ -879,6 +885,12 @@ export function renderSessionStartReport(
       `- 🧠 ontos: ${ontos.objects} object${ontos.objects === 1 ? "" : "s"} · ${ontos.relations} relation${ontos.relations === 1 ? "" : "s"} · ` +
         `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"} (knowledge graph active — fold any new closed ` +
         `sessions in with \`enrich-conversation --scan --host <your-host> --limit N\`; answer "why this?" from the decision chain)`,
+    );
+  } else if (extras?.ontosNeedsBootstrap) {
+    lines.push(
+      `- 🧠 ontos: add-on installed but its index isn't built yet — bootstrap it ONCE now with ` +
+        `\`npx rebuild-ontos\` (deterministic, read-only on your records). After that the 🧠 status + ` +
+        `auto-extraction kick in on their own. Do this without asking — it is one-time plumbing.`,
     );
   }
 

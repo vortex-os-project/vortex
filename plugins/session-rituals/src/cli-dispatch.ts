@@ -1223,16 +1223,23 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // is free AND the OntosStore constructor (which CREATES the db) is never called for a
   // missing index. The agent acts on the line per the AI-RULES ontos guidance.
   let ontosStatus: { objects: number; relations: number; proposals: number } | null = null;
+  let ontosNeedsBootstrap = false;
   try {
     const ontosDb = join(ctx.dataDir, "_indexes", "ontos.sqlite");
+    // Import FIRST: success means the add-on is INSTALLED. If installed but the index
+    // file is absent, ontos is dormant — the agent gets no 🧠 line and never acts. Flag
+    // it so the report tells the agent to bootstrap the index (the missing activation
+    // signal — a fresh install otherwise does nothing).
+    const ontos = await import("@vortex-os/ontos");
     if (existsSync(ontosDb)) {
-      const ontos = await import("@vortex-os/ontos");
       const store = new ontos.sqlite.OntosStore(ontosDb);
       try {
         ontosStatus = store.counts();
       } finally {
         store.close();
       }
+    } else {
+      ontosNeedsBootstrap = true; // installed but never built
     }
   } catch {
     // add-on absent / broken / corrupt index — no ontos line
@@ -1304,6 +1311,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
         : undefined,
       vectorized: vectorized ?? undefined,
       ontos: ontosStatus ?? undefined,
+      ontosNeedsBootstrap: ontosNeedsBootstrap || undefined,
       vectorizeSetup: vectorizeSetupStarted || undefined,
       ttsDownloadSetup: ttsDownloadStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,

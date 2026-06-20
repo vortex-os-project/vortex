@@ -580,6 +580,20 @@ try {
         log("session-start ontos status OK (🧠 counts line when present; hidden when add-on absent)");
       }
 
+      // Bootstrap cue: installed-but-unbuilt MUST surface a "build it" line (the
+      // activation signal a fresh install otherwise lacks — dead-on-arrival bug fix).
+      const bootMd = renderSessionStartReport(r, { ontosNeedsBootstrap: true });
+      const bootLine = bootMd.split("\n").find((l) => l.includes("ontos:")) ?? "";
+      if (
+        !bootLine.includes("🧠") || !/isn.t built yet/.test(bootLine) || !bootLine.includes("rebuild-ontos")
+      ) {
+        fail(`session-start render — ontos bootstrap cue missing/malformed: ${JSON.stringify(bootLine)}`);
+      } else if (renderSessionStartReport(r, { ontos: { objects: 1, relations: 0, proposals: 0 } }).includes("isn't built yet")) {
+        fail("session-start render — bootstrap cue must NOT show when the index already exists");
+      } else {
+        log("session-start ontos bootstrap cue OK (installed-but-unbuilt → 'build it'; hidden once built)");
+      }
+
       // ── Tier-1 carryover signals (decision-log 2026-06-04): interrupted git op
       //    → ⚠️ (high signal); uncommitted → quiet ↩️ info; clean → neither. ──
       const cleanMd = renderSessionStartReport(r, {});
