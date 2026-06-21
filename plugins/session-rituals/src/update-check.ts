@@ -107,6 +107,63 @@ export function queryNpmLatest(repoRoot: string, pkg: string = PKG): string | nu
   }
 }
 
+/** Hard ceiling for `npm audit` (ms) — more generous than a version query (audit POSTs the
+ * whole dependency tree), still fail-fast offline via the env below. */
+const AUDIT_TIMEOUT_MS = 20000;
+
+export interface AuditSummary {
+  readonly total: number;
+  readonly critical: number;
+  readonly high: number;
+  readonly moderate: number;
+  readonly low: number;
+}
+
+/**
+ * Run `npm audit --json` in the instance root and return severity counts, or null on ANY
+ * failure (offline, no npm, no lockfile, timeout, non-JSON) so the caller stays silent —
+ * never throws. NOTE: `npm audit` EXITS NON-ZERO when it finds vulnerabilities; the JSON
+ * summary is still on stdout, which `execSync` exposes via the thrown error's `.stdout`.
+ */
+export function queryNpmAudit(repoRoot: string): AuditSummary | null {
+  if (!existsSync(join(repoRoot, "package-lock.json"))) return null; // audit needs a lockfile
+  let raw: string | null = null;
+  try {
+    raw = execSync("npm audit --json", {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: AUDIT_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        NO_UPDATE_NOTIFIER: "1",
+        npm_config_fund: "false",
+        npm_config_fetch_retries: "0",
+        npm_config_fetch_timeout: "8000",
+      },
+    });
+  } catch (e) {
+    const out = (e as { stdout?: string }).stdout;
+    raw = typeof out === "string" && out ? out : null;
+  }
+  if (!raw) return null;
+  try {
+    const v = (JSON.parse(raw) as { metadata?: { vulnerabilities?: Record<string, number> } })?.metadata
+      ?.vulnerabilities;
+    if (!v || typeof v.total !== "number") return null;
+    return {
+      total: v.total,
+      critical: v.critical ?? 0,
+      high: v.high ?? 0,
+      moderate: v.moderate ?? 0,
+      low: v.low ?? 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Parse the numeric core + whether a prerelease tag is present, or null if the
  * string is not a clean dotted triple. STRICT (it is the sole validator now):

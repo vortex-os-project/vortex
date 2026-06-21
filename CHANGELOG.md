@@ -21,6 +21,10 @@ Entries are in reverse-chronological order (newest first).
 
 _(nothing pending)_
 
+## [@vortex-os/base 0.18.15] — 2026-06-21
+
+- **`vortex doctor` now flags dependency vulnerabilities (`npm audit`).** A new read-only check runs `npm audit --json` in the instance and WARNs with the severity counts + a `npm audit fix` hint — so advisory-flagged **transitive** deps (e.g. inside the MCP SDK or the ONNX runtime), which a user would otherwise never see, are surfaced. It is `info` (not warn) when there's nothing to report / no lockfile / offline / `updates.check: "off"`, **never FAILs**, and **never auto-runs** `npm audit fix` (that rewrites the lockfile — the user's call). Same gating as the add-on freshness check: respects `updates.check`, offline-silent, fail-fast timeouts, bounded. Doctor check count 11 → 12; Codex-reviewed. (Background: today a fresh instance carried a `high` hono advisory + two moderate ONNX-runtime ones — not in an exploited path for VortEX's stdio usage, but invisible until you ran `npm audit` by hand; this makes `vortex doctor` say so.)
+
 ## [@vortex-os/base 0.18.14] — 2026-06-21
 
 - **Worklog auto-create is now race-safe (data-loss fix).** `ensureWorklogEntry` did a check-then-write (`get(date)` then a plain `writeFile`), so two concurrent sessions (a supported mode) creating the same date+keyword+minute could silently clobber each other. It now uses an EXCLUSIVE create (`flag: "wx"`) and, on a same-path collision, re-checks the day and returns the existing entry instead of overwriting — matching the hardening already in the handoff/failures create-primitives. Found by a pre-release sweep; no API change.

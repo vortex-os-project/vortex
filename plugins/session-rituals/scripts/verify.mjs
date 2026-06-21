@@ -5310,8 +5310,8 @@ async function verifyVortex(log, fail) {
       fail(`/vortex doctor (init) wrong shape: ${JSON.stringify(docInit)?.slice(0, 80)}`);
     } else if (docInit.status === "errors" || docInit.summary.fail > 0) {
       fail(`/vortex doctor (init) expected no fails, got summary=${JSON.stringify(docInit.summary)}`);
-    } else if (docInit.checks.length !== 11) {
-      fail(`/vortex doctor (init) expected 11 checks, got ${docInit.checks.length}`);
+    } else if (docInit.checks.length !== 12) {
+      fail(`/vortex doctor (init) expected 12 checks, got ${docInit.checks.length}`);
     } else {
       const sysDir = docInit.checks.find((c) => c.id === "system-dirs");
       const profile = docInit.checks.find((c) => c.id === "user-profile");

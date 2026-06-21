@@ -14,6 +14,7 @@ import {
 import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
 import { checkAddonUpdates } from "../addon-check.js";
+import { queryNpmAudit } from "../update-check.js";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import {
   ensureVortexHooks,
@@ -2419,6 +2420,7 @@ async function runDoctor(
   checks.push(await checkOwnershipManifest(input.context));
   checks.push(await checkControlBytes(dataDir));
   checks.push(await checkAddonsBehind(input.context));
+  checks.push(await checkDependencyVulnerabilities(input.context));
 
   const summary = { pass: 0, warn: 0, fail: 0, info: 0 };
   for (const c of checks) summary[c.status]++;
@@ -2901,6 +2903,43 @@ async function checkAddonsBehind(ctx: Parameters<typeof checkAddonUpdates>[0]): 
     label,
     status: "warn",
     detail: `${behind.length} add-on(s) behind. ${lines.join(" · ")}. (Read-only — no version changed automatically.)`,
+  };
+}
+
+async function checkDependencyVulnerabilities(ctx: Parameters<typeof checkAddonUpdates>[0]): Promise<DoctorCheck> {
+  const id = "dependency-audit";
+  const label = "dependency vulnerabilities (npm audit)";
+  const config = loadVortexConfig(ctx);
+  if (config.updates.check === "off") {
+    return { id, label, status: "info", detail: 'Update checks are off (`updates.check: "off"`) — npm audit not run (no network).' };
+  }
+  const audit = queryNpmAudit(ctx.repoRoot);
+  if (!audit) {
+    return { id, label, status: "info", detail: "Could not run npm audit (offline, no npm, or no lockfile) — vulnerabilities not checked." };
+  }
+  if (audit.total === 0) {
+    return { id, label, status: "pass", detail: "npm audit: no known vulnerabilities in the dependency tree." };
+  }
+  const parts = (
+    [
+      ["critical", audit.critical],
+      ["high", audit.high],
+      ["moderate", audit.moderate],
+      ["low", audit.low],
+    ] as const
+  )
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => `${n} ${k}`);
+  // `total` includes info-level entries that the breakdown above omits, so fall back to a
+  // non-empty label rather than rendering empty parentheses (codex note).
+  const breakdown = parts.length > 0 ? parts.join(", ") : "info-level";
+  // WARN, never FAIL: most are transitive deps of third-party packages (MCP SDK / ONNX runtime),
+  // and `npm audit fix` is the user's call — never auto-run (it rewrites the lockfile).
+  return {
+    id,
+    label,
+    status: "warn",
+    detail: `npm audit: ${audit.total} vulnerabilit${audit.total === 1 ? "y" : "ies"} (${breakdown}) — run \`npm audit fix\` (review with \`npm audit\` first; \`--force\` may apply breaking upgrades). Usually transitive deps of the MCP SDK / ONNX runtime.`,
   };
 }
 
