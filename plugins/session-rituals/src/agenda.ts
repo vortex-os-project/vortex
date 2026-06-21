@@ -137,7 +137,7 @@ export function extractNextUp(body: string, max = 8): string[] {
 export function extractOpenTasks(body: string): string[] {
   const out: string[] = [];
   for (const line of body.split(/\r?\n/)) {
-    const m = line.match(/^\s*[-*]\s+\[\s\]\s+(.+\S)\s*$/);
+    const m = line.match(/^\s*(?:[-*]|\d+[.)])\s+\[\s\]\s+(.+\S)\s*$/);
     if (m) out.push(m[1]!.trim());
   }
   return out;

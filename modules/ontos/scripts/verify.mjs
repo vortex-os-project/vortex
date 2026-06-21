@@ -523,15 +523,15 @@ try {
     // §5-bis writeback — persist a confirmed relation to the `ontos:` block,
     // preserving every other frontmatter key BYTE-FOR-BYTE.
     check("writebackRelation: adds an ontos block, preserves user keys + body, idempotent", () => {
-      const e = { rel: "supersedes", target: "decision:b", relId: "rid1", source: "llm", confidence: 0.7, confirmed: "2026-06-19" };
+      const e = { relId: "rid1", rel: "supersedes", source: "decision:a", target: "decision:b", provenance: "llm", confidence: 0.7, confirmed: "2026-06-19" };
       const src = "---\ntitle: My Doc\ntags:\n  - alpha\n  - beta\n---\n# Heading\n\nbody line\n";
       const r1 = writebackRelation(src, e);
       assert.equal(r1.status, "added");
       assert.ok(r1.text.includes("title: My Doc"));         // user key preserved
       assert.ok(r1.text.includes("  - alpha"));              // user list item preserved
       assert.ok(r1.text.includes("# Heading\n\nbody line"));  // body preserved
-      assert.ok(/ontos:\s*\n\s*-\s*rel: supersedes/.test(r1.text)); // our block present
-      assert.ok(r1.text.includes("relId: rid1"));
+      assert.ok(/ontos:\s*\n\s*-\s*relId: rid1/.test(r1.text)); // our block present (relId leads the entry)
+      assert.ok(r1.text.includes("rel: supersedes") && r1.text.includes("source: decision:a"));
       // idempotent — same relId again is a no-op
       const r2 = writebackRelation(r1.text, e);
       assert.equal(r2.status, "present");
@@ -540,6 +540,58 @@ try {
       const r3 = writebackRelation(r1.text, { ...e, relId: "rid2", target: "decision:c" });
       assert.equal(r3.status, "added");
       assert.ok(r3.text.includes("relId: rid1") && r3.text.includes("relId: rid2"));
+    });
+    check("ROUND-TRIP: a confirmed writeback survives a deterministic rebuild (any record category)", () => {
+      const e = { relId: "rt1", rel: "supersedes", source: "decision:a", target: "decision:b", provenance: "llm", confidence: 0.8, confirmed: "2026-06-21" };
+      const { text, status } = writebackRelation("---\ntitle: Doc A\n---\nbody\n", e);
+      assert.equal(status, "added");
+      // rebuild reads the SOURCE record's frontmatter and re-derives deterministically.
+      // The record is a `decision` (not category "ontos") — the block must still be read.
+      const { frontmatter } = parseFrontmatter(text);
+      const res = extractDeterministic({ path: "data/decision-log/a.md", category: "decision", frontmatter, body: "body" });
+      const got = res.relations.find((r) => r.relId === "rt1");
+      assert.ok(got, "confirmed relation must survive rebuild via the ontos: block (regression: was silently lost)");
+      assert.equal(got.sourceId, "decision:a");
+      assert.equal(got.targetId, "decision:b");
+      assert.equal(got.confirmed, "2026-06-21");
+      // a record with no ontos: block contributes none of it
+      const none = extractDeterministic({ path: "data/decision-log/x.md", category: "decision", frontmatter: { title: "x" }, body: "" });
+      assert.ok(!none.relations.some((r) => r.relId === "rt1"));
+    });
+    check("REBUILD round-trip (FK-safe, two-pass): a cross-file confirmed writeback survives a full rebuild", () => {
+      const t2 = mkdtempSync(join(tmpdir(), "vortex-ontos-rt-"));
+      const s = new OntosStore(join(t2, "ontos.sqlite"));
+      try {
+        // A's record carries the `ontos:` block "A supersedes B"; B's OBJECT is in a SEPARATE file.
+        const relId = makeRelId("decision:a", "supersedes", "decision:b");
+        const aText = writebackRelation("---\ntitle: A\n---\n# A\n", {
+          relId, rel: "supersedes", source: "decision:a", target: "decision:b", provenance: "llm", confidence: 0.9, confirmed: "2026-06-21",
+        }).text;
+        const files = [
+          { path: "data/decision-log/a.md", category: "decision", text: aText },
+          { path: "data/decision-log/b.md", category: "decision", text: "---\ntitle: B\n---\n# B\n" },
+        ];
+        const allO = [], allR = [];
+        for (const f of files) {
+          const { frontmatter, body } = parseFrontmatter(f.text);
+          const res = extractDeterministic({ path: f.path, category: f.category, frontmatter, body });
+          allO.push(...res.objects);
+          allR.push(...res.relations);
+        }
+        // Two-pass (all objects, then relations) must NOT throw even though the relation's
+        // target object comes from a different file (FK is ON) — this is the bug the isolated
+        // extract test could not catch.
+        assert.doesNotThrow(() => {
+          s.transaction(() => {
+            for (const o of allO) s.upsertObject(o);
+            for (const r of allR) s.upsertRelation(r);
+          });
+        });
+        assert.ok(why(s, "decision:a").some((n) => n.nodeId === "decision:b"), "A→B confirmed relation must survive the rebuild");
+      } finally {
+        s.close();
+        rmSync(t2, { recursive: true, force: true });
+      }
     });
     check("writebackRelation: no frontmatter → creates a fence; body kept", () => {
       const r = writebackRelation("# just a body\ntext\n", { rel: "causes", target: "x", relId: "r", source: "llm", confidence: 1, confirmed: "2026-06-19" });

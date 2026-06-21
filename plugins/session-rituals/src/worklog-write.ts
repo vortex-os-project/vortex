@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ModuleContext } from "@vortex-os/core";
 import { WorklogStore } from "@vortex-os/worklog";
@@ -63,7 +63,25 @@ export async function ensureWorklogEntry(
   const path = store.pathFor(date, keyword, time);
   const title = opts?.title ?? `${date} worklog`;
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, renderWorklogFile(date, title, opts?.body ?? ""), "utf8");
+  // EXCLUSIVE create (`wx`) — the get()/write above is check-then-act, so two concurrent
+  // sessions (supported) writing the same date+keyword+minute would otherwise silently
+  // clobber each other (data loss). Matches the handoff/failures create-primitives. On a
+  // same-path collision, re-check the day and return the existing entry instead of overwriting.
+  try {
+    const fh = await open(path, "wx");
+    try {
+      await fh.writeFile(renderWorklogFile(date, title, opts?.body ?? ""), "utf8");
+    } finally {
+      await fh.close();
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      const raced = await store.get(date);
+      if (raced) return { path: raced.path, date: raced.date, keyword: raced.keyword, created: false };
+      return { path, date, keyword, created: false };
+    }
+    throw e;
+  }
   return { path, date, keyword, created: true };
 }
 

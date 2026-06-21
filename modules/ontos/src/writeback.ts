@@ -24,12 +24,20 @@ import type { OntosStore } from "./sqlite/store.js";
 const FENCE = /^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?)/;
 const BOM = "﻿";
 
-/** One confirmed relation to persist (the §5-bis entry shape). */
+/**
+ * One confirmed relation to persist (the §5-bis entry shape). It is SELF-CONTAINED:
+ * it carries both the `source` and `target` NODE ids so a deterministic rebuild can
+ * re-derive the confirmed relation from the block alone (the source node used to be
+ * left implicit = the record's own object, which the rebuild reader could not recover —
+ * that broke the round-trip). `provenance` is the relation's origin (was the misnamed
+ * `source` field). Field names match what the rebuild reader (`fromOntosBlock`) expects.
+ */
 export interface WritebackEntry {
-  readonly rel: RelationType;
-  readonly target: string;
   readonly relId: string;
-  readonly source: "deterministic" | "llm" | "wikilink-promoted";
+  readonly rel: RelationType;
+  readonly source: string; // source NODE id
+  readonly target: string; // target NODE id
+  readonly provenance: "deterministic" | "llm" | "wikilink-promoted";
   readonly confidence: number;
   readonly confirmed: string; // ISO date
 }
@@ -42,7 +50,7 @@ export type WritebackStatus =
   | "skipped-ontos-collision"; // a non-ours `ontos:` key exists — left untouched
 
 function entryNode(e: WritebackEntry): Record<string, unknown> {
-  return { rel: e.rel, target: e.target, relId: e.relId, source: e.source, confidence: e.confidence, confirmed: e.confirmed };
+  return { relId: e.relId, rel: e.rel, source: e.source, target: e.target, provenance: e.provenance, confidence: e.confidence, confirmed: e.confirmed };
 }
 
 /** Does the existing `ontos` value look like OUR list (a seq of objects carrying relId)? */
@@ -176,10 +184,11 @@ export function confirmAndWriteback(
   }
   try {
     const status = writebackToFile(recordPath, {
-      rel: p.rel,
-      target: p.targetId,
       relId: p.relId,
-      source: "llm",
+      rel: p.rel,
+      source: p.sourceId,
+      target: p.targetId,
+      provenance: "llm",
       confidence: p.confidence,
       confirmed: date,
     });

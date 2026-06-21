@@ -58,28 +58,53 @@ let links = 0;
 try {
   // One transaction = a TRUE rebuild: clear first (drop stale rows from deleted/
   // renamed records), then repopulate from the full walk. Atomic + fast.
+  let orphanRels = 0;
   store.transaction(() => {
     store.clear();
+    // TWO-PASS: extract every file, upsert ALL objects, THEN all relations. A relation's
+    // endpoints may live in a DIFFERENT file (cross-file `supersedes`, or a confirmed
+    // relation re-derived from a source record's `ontos:` block whose target is elsewhere).
+    // FKs are ON, so inserting a relation before its target object exists would abort the
+    // whole rebuild — objects-first guarantees both ends are present.
+    const allObjects = [];
+    const allRelations = [];
     for (const { dir, category } of SOURCES) {
       for (const path of listMd(dir)) {
         files++;
         const { frontmatter, body } = parseFrontmatter(readFileSync(path, "utf8"));
         const res = extractDeterministic({ path, category, frontmatter, body });
-        if (res.objects.length === 0) skipped++; // no recognizable fields (e.g. malformed/empty frontmatter)
-        for (const o of res.objects) {
-          store.upsertObject(o);
-          objects++;
-        }
-        for (const r of res.relations) {
-          store.upsertRelation(r);
-          relations++;
-        }
+        if (res.objects.length === 0 && res.relations.length === 0) skipped++; // nothing recognizable
+        allObjects.push(...res.objects);
+        allRelations.push(...res.relations);
         links += res.links.length;
+      }
+    }
+    for (const o of allObjects) {
+      store.upsertObject(o);
+      objects++;
+    }
+    for (const r of allRelations) {
+      // Resilient: a relation pointing at an endpoint with no deterministic object (e.g. a
+      // confirmed relation to an LLM-only node that has no record) would FK-fail. Skip+count
+      // ONLY that orphan case; rethrow anything else (the unconfirmed-llm guard, a schema/
+      // programmer error) so a real bug is never silently swallowed. A SQLite FK violation uses
+      // ABORT — it backs out just the failed statement and leaves the transaction usable.
+      try {
+        store.upsertRelation(r);
+        relations++;
+      } catch (e) {
+        const code = e && e.code;
+        const msg = (e && e.message) || "";
+        if (code === "SQLITE_CONSTRAINT_FOREIGNKEY" || /FOREIGN KEY constraint failed/i.test(msg)) {
+          orphanRels++;
+        } else {
+          throw e;
+        }
       }
     }
   });
   console.log(
-    `[rebuild-ontos] files=${files} skipped=${skipped} objects=${objects} relations=${relations} link-candidates=${links}`,
+    `[rebuild-ontos] files=${files} skipped=${skipped} objects=${objects} relations=${relations} orphan-relations-skipped=${orphanRels} link-candidates=${links}`,
   );
   console.log(`[rebuild-ontos] db: ${store.dbPath}`);
 } finally {

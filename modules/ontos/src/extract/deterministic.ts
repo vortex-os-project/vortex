@@ -169,19 +169,69 @@ function fromOntosRecord(record: RecordInput): ExtractResult {
  * coverage subgraph and the object set; supersedes/causes chains arrive as
  * wikilink candidates until an `ontos:` block or LLM enrichment types them.
  */
-export function extractDeterministic(record: RecordInput): ExtractResult {
-  switch (record.category) {
-    case "failure":
-      return fromFailure(record);
-    case "decision":
-      return fromDecision(record);
-    case "memory":
-      return fromMemory(record);
-    case "runbook":
-      return fromRunbook(record);
-    case "ontos":
-      return fromOntosRecord(record);
-    default:
-      return empty();
+/**
+ * Read the `ontos:` writeback block (the §5-bis confirm-time mirror) from ANY record's
+ * frontmatter into CONFIRMED relations. This block — unlike `ontos_objects`/`ontos_relations`,
+ * which live only on ontos-OWNED records — is written into the SOURCE record of a confirmed
+ * relation, whatever its category (a decision, a memory, …). So it must be read for every
+ * record, not just `category === "ontos"`. Each entry is self-contained (relId/rel/source/
+ * target/confirmed) since writeback now persists the source NODE id.
+ */
+const PROVENANCE_ENUM = new Set(["deterministic", "llm", "wikilink-promoted"]);
+function fromOntosBlock(record: RecordInput): OntRelation[] {
+  const raw = record.frontmatter["ontos"];
+  if (!Array.isArray(raw)) return [];
+  const out: OntRelation[] = [];
+  const seen = new Set<string>();
+  for (const r of raw as Record<string, unknown>[]) {
+    if (!r || typeof r !== "object") continue;
+    const relId = str(r.relId);
+    const rel = str(r.rel);
+    const source = str(r.source);
+    const target = str(r.target);
+    const confirmed = str(r.confirmed);
+    if (!relId || !rel || !source || !target || !confirmed) continue; // partial/garbage entry — ignore
+    // Skip a LEGACY 0.3.2-shaped entry, where `source` held the PROVENANCE (e.g. "llm") and there
+    // was no `provenance` key — treating that as a source NODE id would inject a bogus relation.
+    if (!str(r.provenance) && PROVENANCE_ENUM.has(source)) continue;
+    if (seen.has(relId)) continue; // dedup within the block
+    seen.add(relId);
+    out.push({
+      relId,
+      rel: rel as RelationType,
+      sourceId: source,
+      targetId: target,
+      provenance: "llm",
+      confidence: typeof r.confidence === "number" ? (r.confidence as number) : 0.5,
+      confirmed,
+      evidence: str(r.evidence) ?? record.path,
+    });
   }
+  return out;
+}
+
+export function extractDeterministic(record: RecordInput): ExtractResult {
+  const base = ((): ExtractResult => {
+    switch (record.category) {
+      case "failure":
+        return fromFailure(record);
+      case "decision":
+        return fromDecision(record);
+      case "memory":
+        return fromMemory(record);
+      case "runbook":
+        return fromRunbook(record);
+      case "ontos":
+        return fromOntosRecord(record);
+      default:
+        return empty();
+    }
+  })();
+  // The `ontos:` writeback block can ride on a record of ANY category, so read it for all of
+  // them (this is what lets a confirmed record-sourced relation survive a rebuild). Dedup by
+  // relId — the block is authoritative for its own entries.
+  const block = fromOntosBlock(record);
+  if (block.length === 0) return base;
+  const seen = new Set(block.map((r) => r.relId));
+  return { ...base, relations: [...base.relations.filter((r) => !seen.has(r.relId)), ...block] };
 }

@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.2 -->
+<!-- docs-version: 0.3.3 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -11,7 +11,7 @@ connects, and acts on recurring situations.
 > Sibling add-ons, one line: **remember** (`memory-extended`) · **perceive**
 > (`computer-use`) · **model** (`ontos`).
 
-## Status — Phase 2 stable (0.3.0)
+## Status — Phase 2 stable (since 0.3.0)
 
 Phase 1 is **text-first**: the ontology is built only from existing markdown
 records (the failure ledger, decision-log, memories, runbooks, `[[wikilinks]]`),
@@ -39,10 +39,12 @@ verified (typecheck/build/verify 119/119; confirmed on a real instance — e.g.
   (deterministic HIGH / cross-model MEDIUM / self LOW / disagreed rejected), and
   store them as PROPOSALS only. A proposal never reaches the trusted graph until
   human-confirmed.
-- **`writeback`** (0.2.0, §5-bis) — on confirm, persist the relation to the source
-  record's `ontos:` frontmatter block via a format-preserving `parseDocument`
-  round-trip (idempotent; malformed/colliding/ambiguous frontmatter untouched), so
-  confirmed knowledge syncs across machines via git.
+- **`writeback`** (§5-bis; wired into `confirm` in 0.3.2) — on confirm, persist the
+  relation to the source record's `ontos:` frontmatter block via a format-preserving
+  `parseDocument` round-trip (idempotent; malformed/colliding/ambiguous frontmatter
+  untouched), so confirmed knowledge syncs across machines via git. The entry is
+  self-contained (source+target node ids), so a deterministic `rebuild-ontos`
+  re-derives it (0.3.3) — confirmed record-sourced relations survive a rebuild.
 - **`actions/`** — `recurringFailureGuard` (the §5A fast-proof), `why` (§5B
   decision archaeology, evidence-first ≤ 3 hops), and `proposalHints` (surface
   unconfirmed links, hedged — actions read the trusted graph only).
