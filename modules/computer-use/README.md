@@ -1,6 +1,6 @@
 # @vortex-os/computer-use
 
-<!-- docs-version: 0.7.0 -->
+<!-- docs-version: 0.7.1 -->
 
 Read-only **screen perception** for VortEX agents, exposed as an MCP server. It lets an agent *see* what is on screen — read a window's structure, capture a region as an image, and watch for on-screen changes — without ever moving the mouse or typing. It layers on `@vortex-os/base` but also works standalone.
 
@@ -74,10 +74,10 @@ Once the models are present, the speak path uses them automatically (`engine: "a
 Configure in `computer-use.config.json` (`tts` section) or via env (env wins). Defaults shown:
 
 ```json
-{ "tts": { "engine": "auto", "voice": "F1", "duck": true, "duckFactor": 0.3 } }
+{ "tts": { "engine": "auto", "voice": "F1", "speed": 1.05, "duck": true, "duckFactor": 0.3 } }
 ```
 
-`engine` `auto|supertonic|heami` · `voice` `F1..F5/M1..M5` · `duckFactor` `0..1` (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
+`engine` `auto|supertonic|heami` · `voice` `F1..F5/M1..M5` · `speed` rate multiplier (~1.0 = normal, higher = faster; clamped 0.5..2.0, applied to both the neural and built-in voices) · `duckFactor` `0..1` (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_TTS_SPEED` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
 
 ### Optional: a local vision model (the `vision` trigger)
 

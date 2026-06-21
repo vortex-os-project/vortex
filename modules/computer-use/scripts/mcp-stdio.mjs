@@ -60,6 +60,7 @@ function loadTtsConfig() {
   setIfUnset('VORTEX_CU_TTS_VOICE', cfg.voice);         // Supertonic voice: F1..F5 / M1..M5
   setIfUnset('VORTEX_CU_TTS_MODEL_DIR', cfg.modelDir);  // Supertonic model cache (default ~/.vortex/computer-use/supertonic-3)
   setIfUnset('VORTEX_CU_TTS_LANG', cfg.lang);           // spoken language (defaults to the OCR language)
+  setIfUnset('VORTEX_CU_TTS_SPEED', cfg.speed);         // speech-rate multiplier (~1.0 = normal; empty = engine default)
   if (cfg.duck === false) setIfUnset('VORTEX_CU_DUCK', 'off');   // lower other apps while speaking (default on)
   setIfUnset('VORTEX_CU_DUCK_FACTOR', cfg.duckFactor);  // others -> original*factor during speech (0..1; default 0.3)
 }
@@ -423,6 +424,16 @@ const TTS_ENGINE_CFG = (process.env.VORTEX_CU_TTS_ENGINE || 'auto').toLowerCase(
 const TTS_MODEL_DIR = process.env.VORTEX_CU_TTS_MODEL_DIR || join(homedir(), '.vortex', 'computer-use', 'supertonic-3');
 const TTS_VOICE = process.env.VORTEX_CU_TTS_VOICE || 'F1';
 const TTS_LANG = process.env.VORTEX_CU_TTS_LANG || OCR_LANG;
+// Speech-rate multiplier (config `tts.speed` / env VORTEX_CU_TTS_SPEED). Empty/invalid -> each engine keeps its own
+// default (Supertonic 1.05; Heami SAPI rate 0). Supertonic takes the multiplier verbatim as --speed; Heami's SAPI
+// rate is an integer -10..10, so map the multiplier linearly around 1.0 (1.18 -> +2) and clamp. The multiplier itself
+// is clamped to 0.5..2.0 so a config typo (e.g. 18 for 1.8) can't produce unusable audio. Unset or blank ('' /
+// whitespace) -> engine default (blank is checked BEFORE Number(), since Number('') is 0, not NaN); a non-numeric
+// value -> NaN -> engine default; an explicit 0 is a real (invalid) speed that clamps up to 0.5.
+const TTS_SPEED_ENV = process.env.VORTEX_CU_TTS_SPEED;
+const TTS_SPEED_RAW = (TTS_SPEED_ENV == null || String(TTS_SPEED_ENV).trim() === '') ? NaN : Number(TTS_SPEED_ENV);
+const TTS_SPEED = Number.isFinite(TTS_SPEED_RAW) ? Math.max(0.5, Math.min(2.0, TTS_SPEED_RAW)) : null;
+const HEAMI_RATE = TTS_SPEED != null ? Math.max(-10, Math.min(10, Math.round((TTS_SPEED - 1) * 10))) : null;
 function supertonicAvailable() {
   try {
     const onnx = join(TTS_MODEL_DIR, 'onnx');
@@ -455,11 +466,13 @@ function reflexSpeak(kind, text) {
       // Render via the separate-install ONNX neural engine (higher quality). Same spawn lifecycle as Heami below:
       // non-blocking, killed by the MAX_SPEAK_MS watchdog, budget released exactly once on exit.
       const sargs = [SPEAK_SUPERTONIC, '--text', utt, '--voice', TTS_VOICE, '--lang', TTS_LANG, '--model-dir', TTS_MODEL_DIR];
+      if (TTS_SPEED != null) sargs.push('--speed', String(TTS_SPEED));
       if (earcon) sargs.push('--earcon');
       if (SPEAK_TOWAV_DIR) sargs.push('--to-wav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
       child = spawn(process.execPath, sargs, { stdio: 'ignore' });
     } else {
       const args = ['-NoProfile', '-File', SPEAK_SCRIPT, '-Text', utt];
+      if (HEAMI_RATE != null) args.push('-Rate', String(HEAMI_RATE));
       if (earcon) args.push('-Earcon', 'screen');
       if (SPEAK_TOWAV_DIR) args.push('-ToWav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
       child = spawn('pwsh', args, { stdio: 'ignore' });
