@@ -76,9 +76,12 @@ export function readInstalledBaseVersion(
  * `npm view`. Bounded by `NPM_TIMEOUT_MS`; any failure (offline, no npm,
  * timeout, non-JSON) returns null so the caller stays silent. Never throws.
  */
-export function queryNpmLatest(repoRoot: string): string | null {
+export function queryNpmLatest(repoRoot: string, pkg: string = PKG): string | null {
+  // Guard the only interpolated value: a package name is [@a-z0-9._/-] only, so a
+  // malformed/hostile entry can never inject shell. (Callers pass package.json keys.)
+  if (!/^@?[a-z0-9][a-z0-9._/-]*$/i.test(pkg)) return null;
   try {
-    const out = execSync(`npm view ${PKG} version --json`, {
+    const out = execSync(`npm view ${pkg} version --json`, {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: NPM_TIMEOUT_MS,

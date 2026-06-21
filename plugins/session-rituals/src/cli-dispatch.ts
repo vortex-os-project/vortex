@@ -64,6 +64,7 @@ import { resolveTemplatesDir } from "./commands/vortex.js";
 import { autoReindexMemory } from "./commands/reindex.js";
 import { frameworkBookkeepingPrefix, runTemplatesUpdate } from "./update.js";
 import { checkBaseUpdate, readInstalledBaseVersion } from "./update-check.js";
+import { checkAddonUpdates } from "./addon-check.js";
 import {
   isInstanceRoot,
   readGlobalInstancePointer,
@@ -1503,6 +1504,19 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Add-on freshness (network): same once-per-session gate as the base check.
+  // Surfaces only add-ons that are BEHIND their latest npm version (and whether a
+  // version pin blocks the update — the 0.x caret trap). Offline/failure → empty
+  // (silent); read-only, never auto-bumps.
+  let addonsBehind: ReturnType<typeof checkAddonUpdates> | null = null;
+  if (config.updates.check !== "off") {
+    try {
+      addonsBehind = checkAddonUpdates(ctx).filter((s) => s.behind);
+    } catch {
+      // never block the session report on an add-on check
+    }
+  }
+
   // Global-usage offer (existing-user path): if this machine has not enabled
   // "VortEX from any folder" and the user has not declined, offer it once per
   // session. Reads the global ~/.claude state; never blocks the report.
@@ -1540,6 +1554,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       ttsDownloadSetup: ttsDownloadStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,
       updateCheck: updateCheck ?? undefined,
+      addonsBehind: addonsBehind && addonsBehind.length > 0 ? addonsBehind : undefined,
       globalSetupOffer: globalSetupOffer || undefined,
       carryover: carryover ?? undefined,
       handoffPrune: handoffPrune ?? undefined,

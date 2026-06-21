@@ -13,6 +13,7 @@ import {
 } from "@vortex-os/data-lint";
 import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
+import { checkAddonUpdates } from "../addon-check.js";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import {
   ensureVortexHooks,
@@ -2417,6 +2418,7 @@ async function runDoctor(
   checks.push(await checkGitRemote(repoRoot));
   checks.push(await checkOwnershipManifest(input.context));
   checks.push(await checkControlBytes(dataDir));
+  checks.push(await checkAddonsBehind(input.context));
 
   const summary = { pass: 0, warn: 0, fail: 0, info: 0 };
   for (const c of checks) summary[c.status]++;
@@ -2846,6 +2848,59 @@ function checkNodeVersion(): DoctorCheck {
     label: `node >= ${NODE_MIN_MAJOR}`,
     status: "fail",
     detail: `Found ${raw}. TypeScript modules require node ${NODE_MIN_MAJOR} or later. Upgrade node.`,
+  };
+}
+
+/**
+ * Add-on freshness: is an installed `@vortex-os/*` add-on behind its latest
+ * published version — and does the instance's version pin silently block the
+ * update (the 0.x caret trap: `^0.7.0` won't take `0.9.0`)? Read-only,
+ * offline-silent, gated on `updates.check` (so "off" = zero network). Never
+ * auto-bumps a pin — it only advises.
+ */
+async function checkAddonsBehind(ctx: Parameters<typeof checkAddonUpdates>[0]): Promise<DoctorCheck> {
+  const id = "addons-current";
+  const label = "add-on versions (vs npm latest)";
+  const config = loadVortexConfig(ctx);
+  if (config.updates.check === "off") {
+    return { id, label, status: "info", detail: 'Update checks are off (`updates.check: "off"`) — add-on freshness not checked (no network).' };
+  }
+  let statuses: ReturnType<typeof checkAddonUpdates>;
+  try {
+    statuses = checkAddonUpdates(ctx);
+  } catch {
+    statuses = [];
+  }
+  if (statuses.length === 0) {
+    return { id, label, status: "info", detail: "No @vortex-os/* add-ons declared in package.json." };
+  }
+  const behind = statuses.filter((s) => s.behind);
+  if (behind.length === 0) {
+    const anyChecked = statuses.some((s) => s.latest !== null);
+    return anyChecked
+      ? {
+          id,
+          label,
+          status: "pass",
+          detail: `All add-ons current: ${statuses.map((s) => s.pkg.replace("@vortex-os/", "") + " " + s.installed).join(", ")}.`,
+        }
+      : { id, label, status: "info", detail: "Could not reach the registry (offline?) — add-on freshness not verified." };
+  }
+  const lines = behind.map((s) => {
+    const name = s.pkg.replace("@vortex-os/", "");
+    const note =
+      s.pinBlocks === true
+        ? ` — your pin "${s.range}" blocks it; widen it (e.g. "^${s.latest}") then \`npm i\``
+        : s.pinBlocks === false
+          ? " — `npm i` can update it"
+          : "";
+    return `${name}: installed ${s.installed}, latest ${s.latest}${note}`;
+  });
+  return {
+    id,
+    label,
+    status: "warn",
+    detail: `${behind.length} add-on(s) behind. ${lines.join(" · ")}. (Read-only — no version changed automatically.)`,
   };
 }
 

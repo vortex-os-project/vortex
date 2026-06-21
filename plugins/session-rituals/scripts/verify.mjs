@@ -125,6 +125,7 @@ import {
   RESERVED_MCP_KEYS,
 } from "@vortex-os/session-rituals";
 import { PassThrough } from "node:stream";
+import { rangeAllows } from "../dist/addon-check.js";
 
 let failed = false;
 const log = (...a) => console.log("[verify-session-rituals]", ...a);
@@ -4157,6 +4158,37 @@ try {
   }
 }
 
+// ── D3: addon-check rangeAllows (the 0.x caret-trap detector) ──
+{
+  const cases = [
+    ["^0.7.0", "0.7.2", true],
+    ["^0.7.0", "0.9.0", false], // 0.x caret caps the minor — the trap
+    ["^0.7.0", "0.8.0", false],
+    ["^1.2.0", "1.9.0", true],
+    ["^1.2.0", "2.0.0", false],
+    ["^0.0.3", "0.0.4", false],
+    ["^0.0.3", "0.0.3", true],
+    ["~0.7.0", "0.7.9", true],
+    ["~0.7.0", "0.8.0", false],
+    ["0.7.2", "0.7.2", true],
+    ["0.7.2", "0.8.0", false],
+    ["*", "9.9.9", true],
+    [">=0.7.0", "0.9.0", null], // comparator → can't decide
+    ["^0.7.0 || ^0.9.0", "0.9.0", null], // union must NOT be misread as a blocking ^0.7.0
+    [">=0.7.0 <0.9.0", "0.8.0", null], // range expr → can't decide
+    ["0.7.0 - 0.9.0", "0.8.0", null], // hyphen range → can't decide
+    ["0.7.0-alpha..1", "0.9.0", null], // exact-looking but unparseable → null, never false
+  ];
+  let bad = 0;
+  for (const [r, v, exp] of cases) {
+    if (rangeAllows(r, v) !== exp) {
+      bad++;
+      fail(`rangeAllows(${r}, ${v}) => ${rangeAllows(r, v)} (expected ${exp})`);
+    }
+  }
+  if (!bad) log(`addon-check rangeAllows OK (${cases.length} cases incl. 0.x caret trap: ^0.7.0 blocks 0.9.0)`);
+}
+
 if (failed) {
   process.exit(1);
 } else {
@@ -5278,8 +5310,8 @@ async function verifyVortex(log, fail) {
       fail(`/vortex doctor (init) wrong shape: ${JSON.stringify(docInit)?.slice(0, 80)}`);
     } else if (docInit.status === "errors" || docInit.summary.fail > 0) {
       fail(`/vortex doctor (init) expected no fails, got summary=${JSON.stringify(docInit.summary)}`);
-    } else if (docInit.checks.length !== 10) {
-      fail(`/vortex doctor (init) expected 10 checks, got ${docInit.checks.length}`);
+    } else if (docInit.checks.length !== 11) {
+      fail(`/vortex doctor (init) expected 11 checks, got ${docInit.checks.length}`);
     } else {
       const sysDir = docInit.checks.find((c) => c.id === "system-dirs");
       const profile = docInit.checks.find((c) => c.id === "user-profile");
@@ -5301,7 +5333,7 @@ async function verifyVortex(log, fail) {
       } else if (!ctrl || ctrl.status !== "pass") {
         fail(`/vortex doctor (init) control-bytes expected pass (clean instance), got ${ctrl?.status}`);
       } else {
-        log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 10 checks incl. ownership-manifest + control-bytes)`);
+        log(`/vortex doctor (init) OK (status=${docInit.status}, summary=${JSON.stringify(docInit.summary)}, 11 checks incl. ownership-manifest + control-bytes + addon-freshness)`);
       }
     }
 

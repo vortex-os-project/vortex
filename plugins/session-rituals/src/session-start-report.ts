@@ -652,6 +652,20 @@ export function renderSessionStartReport(
       readonly registry: string;
     };
     /**
+     * Add-on freshness (network, gated on `updates.check`): installed
+     * `@vortex-os/*` add-ons whose latest published version is newer than the
+     * installed one. `pinBlocks` = the declared version range can't reach latest
+     * (the 0.x caret trap). Surfaced as a ⚠️ line only when non-empty; read-only,
+     * never auto-bumped.
+     */
+    readonly addonsBehind?: readonly {
+      readonly pkg: string;
+      readonly installed: string | null;
+      readonly latest: string | null;
+      readonly range: string;
+      readonly pinBlocks: boolean | null;
+    }[];
+    /**
      * One-time offer: this machine has not enabled "VortEX from any folder" and
      * the user hasn't declined. The agent asks once; on yes → `vortex
      * global-setup`, on no → `vortex global-setup --decline` (so it stops asking).
@@ -916,7 +930,9 @@ export function renderSessionStartReport(
       tu.conflicts > 0 ? ` · ${tu.conflicts} you-edited file(s) will be offered as \`.new\`` : "";
     const n = tu.pending + tu.conflicts;
     lines.push(
-      `- 📦 ${n} framework template update(s) ready to apply${ver} — run \`npx vortex update\` (\`--dry-run\` to preview)${conflictNote}`,
+      `- 📦 ${n} framework template update(s) ready to apply${ver} — run \`npx vortex update\` to ACTIVATE them. ` +
+        "A version bump via `npm i` alone does NOT apply templates, so the new features stay inactive until you do " +
+        `(this is why "I bumped the version but nothing changed" happens; \`--dry-run\` to preview)${conflictNote}`,
     );
   }
 
@@ -928,6 +944,21 @@ export function renderSessionStartReport(
     lines.push(
       `- ⬆️ update available: ${uc.package} ${uc.installed ?? "?"} → ${uc.latest} (checked ${uc.registry}) — ` +
         `ask the user, then to apply: ${uc.command}`,
+    );
+  }
+
+  // Add-on freshness (network): installed `@vortex-os/*` add-ons behind their
+  // latest npm version. Read-only — names which, and whether a version pin is
+  // blocking the update (the 0.x caret trap). The agent asks before updating.
+  const ab = extras?.addonsBehind;
+  if (ab && ab.length > 0) {
+    const parts = ab.map((s) => {
+      const name = s.pkg.replace("@vortex-os/", "");
+      const note = s.pinBlocks === true ? ` (pin "${s.range}" blocks it — widen to "^${s.latest}")` : "";
+      return `${name} ${s.installed ?? "?"} → ${s.latest ?? "?"}${note}`;
+    });
+    lines.push(
+      `- ⬆️ add-on(s) behind latest: ${parts.join(", ")} — read-only; ask the user before updating (no auto-bump)`,
     );
   }
 
