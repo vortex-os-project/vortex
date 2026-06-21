@@ -15,7 +15,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, renameSync, realpathSync } from "node:fs";
 import { resolve, relative, isAbsolute } from "node:path";
 import { parseDocument, Document, isSeq } from "yaml";
 import type { RelationType } from "./types.js";
@@ -155,10 +155,21 @@ export function confirmAndWriteback(
     return { confirmed: true, writeback: "skipped-no-record", recordPath, message: "confirmed in the index; source record absent — no writeback" };
   }
   if (opts?.dataRoot) {
-    // resolve() collapses `..` and normalizes separators, so `<root>/../outside`
-    // can't sneak past a lexical prefix check; a `relative` path that starts with
-    // `..` (or is absolute, e.g. a different Windows drive) is outside the root.
-    const rel = relative(resolve(opts.dataRoot), resolve(recordPath));
+    // Symlink-SAFE containment: a lexical resolve()+relative() alone is bypassable by
+    // a symlink `data/x.md -> /outside` (Codex review) — resolve() normalizes `..` but
+    // does NOT follow links. realpathSync resolves the REAL paths, so a record whose
+    // real location is outside the data root is caught. (A plain dangling symlink is
+    // already handled above — existsSync follows it and returns false → skipped-no-record.)
+    // The try/catch here is defense-in-depth for a realpath that fails another way
+    // (a TOCTOU break, a permission error): treat as out-of-scope, never write.
+    let realRoot, realRecord;
+    try {
+      realRoot = realpathSync(resolve(opts.dataRoot));
+      realRecord = realpathSync(resolve(recordPath));
+    } catch {
+      return { confirmed: true, writeback: "skipped-out-of-scope", recordPath, message: "confirmed in the index; record path unresolvable (broken symlink?) — no writeback" };
+    }
+    const rel = relative(realRoot, realRecord);
     if (rel.startsWith("..") || isAbsolute(rel)) {
       return { confirmed: true, writeback: "skipped-out-of-scope", recordPath, message: "confirmed in the index; record is outside the data dir — no writeback" };
     }

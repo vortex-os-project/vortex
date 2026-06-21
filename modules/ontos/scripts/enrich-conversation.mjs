@@ -29,6 +29,7 @@ import {
   ingestObjectProposals,
 } from "../dist/enrich/index.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
+import { confirmAndWriteback } from "../dist/writeback.js";
 
 // Versions stamped on chunk state — a bump triggers reprocessing (Codex #16).
 const EXTRACTOR_VERSION = "p2-0.1";
@@ -294,7 +295,26 @@ try {
       did = mode === "confirm" ? store.confirmObjectProposal(id, date) : store.rejectObjectProposal(id, date);
     } else if (store.getProposal(id)) {
       kind = "relation";
-      did = mode === "confirm" ? store.confirmProposal(id, date) : store.rejectProposal(id, date);
+      if (mode === "confirm") {
+        // C4 (writeback ON): also mirror the confirmed relation into its SOURCE
+        // record's `ontos:` frontmatter — but ONLY when that source is a markdown
+        // record (.md). Conversation-sourced relations point at a transcript
+        // (.jsonl, no frontmatter) — writing a fence there would corrupt it, so
+        // they confirm without source writeback (they persist in
+        // conversation-confirmed.md below). dataRoot=dataDir bounds writes to data/
+        // → covers operational AND hand-authored docs (the chosen scope).
+        const p = store.getProposal(id);
+        if (p && typeof p.evidencePath === "string" && p.evidencePath.endsWith(".md")) {
+          const wb = confirmAndWriteback(store, id, date, { dataRoot: dataDir });
+          did = wb.confirmed;
+          if (wb.confirmed)
+            console.error(`[enrich-conversation] writeback → ${wb.recordPath ?? "-"}: ${wb.writeback}`);
+        } else {
+          did = store.confirmProposal(id, date);
+        }
+      } else {
+        did = store.rejectProposal(id, date);
+      }
     } else {
       console.error(`[enrich-conversation] ${mode}: id not found: ${id}`);
       process.exit(2);
