@@ -19,7 +19,7 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
-_(nothing pending)_
+- **AI-RULES: "veteran dividend" — proactive automation proposals for established users.** The first-steps coach lands value for NEW users; nothing did the same for veterans, so the payoff of `/recall`, `/agenda`, hooks, and runbooks only reached users who already knew to ask. A new rule (in the "auto the plumbing, propose the prose" section, paired with the coach) tells the agent: when it notices — from the session's requests, recent worklogs, or recall — the user repeating a MANUAL action across sessions, propose ONCE turning it into a reusable artifact (hook/script/`/`-command/runbook), evidence-led and skippable, **propose-never-auto-install** (mirrors the failure-ladder defense) and lead-with-their-records (mirrors the coach's dividend rule). Deliberately an instruction over records the agent already loads, not a new prose-mining detector — a deterministic detector is named only as a later escalation. Template/router doc only. (Phase 1 of the veteran-efficiency line; phase 2 = surfacing `/recall`·`/agenda` ambiently.)
 
 ## [@vortex-os/base 0.18.12] — 2026-06-21
 
