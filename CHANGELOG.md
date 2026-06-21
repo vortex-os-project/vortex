@@ -34,6 +34,10 @@ _(nothing pending)_
 - **Worklog auto-create is now race-safe (data-loss fix).** `ensureWorklogEntry` did a check-then-write (`get(date)` then a plain `writeFile`), so two concurrent sessions (a supported mode) creating the same date+keyword+minute could silently clobber each other. It now uses an EXCLUSIVE create (`flag: "wx"`) and, on a same-path collision, re-checks the day and returns the existing entry instead of overwriting — matching the hardening already in the handoff/failures create-primitives. Found by a pre-release sweep; no API change.
 - **`/agenda` open-task counting matches "next up".** `extractOpenTasks` recognized only `-`/`*` bullets while `extractNextUp` also accepts numbered checkboxes (`1. [ ]`), so a numbered task was aggregated one way but missed the other. Aligned the prefixes.
 
+## [@vortex-os/ontos 0.3.5] — 2026-06-22
+
+- **Failure objects are now labeled with the record's human `what` (its H1, usually the user's language) instead of the English `recurrence_key`.** A graph/why reader saw failure nodes as English kebab keys (`unverified-mechanism-asserted-as-fact`) they couldn't read; they now show the readable one-line "what happened" from the record's heading. Display-only: the object **id stays the key**, so identity, relations, dedup, `why`, and the recurring-failure guard are unchanged (labels aren't used for matching). Falls back to the key when a record has no H1. Suite 121/121.
+
 ## [@vortex-os/ontos 0.3.4] — 2026-06-21
 
 - **README: removed all version numbers from the body (docs-only).** 0.3.3 still carried version labels — `Status — Phase 2 stable (since 0.3.0)`, `## Phase 2 — … (0.3.0)`, `Cross-model verification (0.3.0)`, and inline `(0.2.0)`/`(0.3.2)` tags — which render on the npm page and read as the package being 0.3.0, while the only accurate marker (the `docs-version` stamp) is an HTML comment invisible there. The README body now describes the CURRENT state only; the version lives in `package.json`, the `docs-version` stamp, and this CHANGELOG. This also brings ontos in line with the other packages' READMEs (no version numbers in the prose). No code change.

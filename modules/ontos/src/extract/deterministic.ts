@@ -56,9 +56,13 @@ function fromFailure(record: RecordInput): ExtractResult {
   // nested categories (worklog) are not extracted. If a category ever nests,
   // switch this to a full-relative-path discriminator.
   const occId = `${classId}@${basenameSlug(record.path)}`;
+  // Display label = the record's H1 (the human, usually-Korean "what"), falling back to the
+  // English recurrence_key. The id stays the key — labels are display-only, so this just makes
+  // the failure nodes readable in the graph / why output without changing identity or relations.
+  const what = (record.body.match(/^#\s+(.+)$/m)?.[1] ?? key).trim();
   const objects: OntObject[] = [
-    { id: classId, type: "problem", subtype: "failure", label: key, source: null },
-    { id: occId, type: "problem", subtype: "failure", label: key, source: record.path },
+    { id: classId, type: "problem", subtype: "failure", label: what, source: null },
+    { id: occId, type: "problem", subtype: "failure", label: what, source: record.path },
   ];
   const relations: OntRelation[] = [rel(occId, "recurs-as", classId, record.path)];
   const ruleSlug = str(record.frontmatter["rule"]);
