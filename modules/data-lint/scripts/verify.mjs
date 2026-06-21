@@ -170,6 +170,24 @@ try {
   } else {
     log(`memory-frontmatter OK (flags type:note + metadata.type; skips _INDEX/_TEMPLATE/clean) — 4 findings`);
   }
+
+  // g) IGNORE_DIRS: node_modules / .git / .vortex are never scanned (third-party deps + framework
+  //    backups would otherwise flood the report with type-less files that are not the user's records).
+  const igDir = join(tmp, "ignore-test");
+  for (const sub of ["node_modules/dep", ".git/objects", ".vortex/backups/2026-01-01"]) {
+    await mkdir(join(igDir, sub), { recursive: true });
+    await writeFile(join(igDir, sub, "x.md"), "# no frontmatter — would be a require-frontmatter error if scanned\n", "utf8");
+  }
+  await writeFile(join(igDir, "real.md"), "---\ntype: note\n---\n\nThe only file that should be scanned.\n", "utf8");
+  const igReport = await lintDirectory({ dir: igDir, rules: [requireFrontmatter({ required: ["type"] })] });
+  const leaked = igReport.findings.filter((f) => /[\\/](node_modules|\.git|\.vortex)[\\/]/.test(f.file));
+  if (leaked.length > 0) {
+    fail(`IGNORE_DIRS: scanned files under an ignored dir: ${JSON.stringify(leaked.map((f) => f.file))}`);
+  } else if (igReport.filesScanned !== 1) {
+    fail(`IGNORE_DIRS: expected to scan only real.md (1), scanned ${igReport.filesScanned}`);
+  } else {
+    log("IGNORE_DIRS OK (node_modules / .git / .vortex skipped; only real.md scanned)");
+  }
 } finally {
   await rm(tmp, { recursive: true, force: true });
   log("temp dir cleaned up");

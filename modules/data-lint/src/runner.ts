@@ -39,6 +39,12 @@ export async function lintDirectory(options: LintOptions): Promise<LintReport> {
   };
 }
 
+// Directories never worth linting: third-party deps and operational/VCS state. A project PoC
+// committed under data/ can carry a whole node_modules tree, and .vortex holds framework backups
+// (e.g. backups of CLAUDE.md, which legitimately have no `type:` frontmatter) — scanning either
+// floods the report with errors for files that are not the user's records.
+const IGNORE_DIRS = new Set(["node_modules", ".git", ".vortex"]);
+
 async function collectFiles(
   dir: string,
   extensions: readonly string[],
@@ -58,6 +64,7 @@ async function collectFiles(
     for (const entry of entries) {
       const full = join(current, entry.name);
       if (entry.isDirectory()) {
+        if (IGNORE_DIRS.has(entry.name)) continue;
         stack.push(full);
       } else if (
         entry.isFile() &&

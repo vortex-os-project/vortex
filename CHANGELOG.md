@@ -21,6 +21,10 @@ Entries are in reverse-chronological order (newest first).
 
 _(nothing pending)_
 
+## [@vortex-os/base 0.18.16] — 2026-06-21
+
+- **data-lint (the `vortex doctor` frontmatter / privacy / wiki-link check) now skips `node_modules`, `.git`, and `.vortex`.** A project PoC committed under `data/` can carry a whole `node_modules` tree, and `.vortex` holds framework backups (e.g. of `CLAUDE.md`, which legitimately have no `type:` frontmatter) — scanning either flooded the report with errors for files that are not the user's records (a real instance showed 28 errors, 19 of them pure node_modules/backup noise that no user would ever "fix"). The directory walk now skips these. Regression test added (`node_modules` / `.git` / `.vortex` excluded, only real records scanned); data-lint suite passes.
+
 ## [@vortex-os/base 0.18.15] — 2026-06-21
 
 - **`vortex doctor` now flags dependency vulnerabilities (`npm audit`).** A new read-only check runs `npm audit --json` in the instance and WARNs with the severity counts + a `npm audit fix` hint — so advisory-flagged **transitive** deps (e.g. inside the MCP SDK or the ONNX runtime), which a user would otherwise never see, are surfaced. It is `info` (not warn) when there's nothing to report / no lockfile / offline / `updates.check: "off"`, **never FAILs**, and **never auto-runs** `npm audit fix` (that rewrites the lockfile — the user's call). Same gating as the add-on freshness check: respects `updates.check`, offline-silent, fail-fast timeouts, bounded. Doctor check count 11 → 12; Codex-reviewed. (Background: today a fresh instance carried a `high` hono advisory + two moderate ONNX-runtime ones — not in an exploited path for VortEX's stdio usage, but invisible until you ran `npm audit` by hand; this makes `vortex doctor` say so.)
