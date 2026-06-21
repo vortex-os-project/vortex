@@ -22,13 +22,50 @@ import { classifyActivity } from './activity.mjs';
 const dir = dirname(fileURLToPath(import.meta.url));
 const plat = process.platform;
 
+// Package version (read from the shipped package.json — `dir` is scripts/, so the manifest is one up),
+// reported as the MCP server version so the host sees the real version (was hardcoded + stale before).
+const PKG_VERSION = (() => {
+  try { return JSON.parse(readFileSync(join(dir, '..', 'package.json'), 'utf8')).version || '0.0.0'; }
+  catch { return '0.0.0'; }
+})();
+
+// Resolve the user config file `computer-use.config.json`. HISTORY: it was read only from `dir` (this
+// scripts/ folder INSIDE node_modules) — a path the docs never named and that npm wipes on every reinstall,
+// so a documented redaction denylist / tts / companion config silently never loaded. NOW, in order:
+//   1. VORTEX_CU_CONFIG  — explicit absolute path override.
+//   2. <cwd>/computer-use.config.json — the instance root (the MCP host launches us with cwd = instance root);
+//      durable, outside node_modules, and where users are now told to put it.
+//   3. <dir>/computer-use.config.json — legacy scripts/ location, kept for backward compatibility.
+// When none exists we return the cwd path (the canonical "put it here" location), so callers treat config as absent.
+// Because a missing config means an EMPTY redaction denylist (no privacy protection), every "expected
+// config not loaded" case warns to stderr rather than failing silently — a silent inert denylist is the
+// exact trap this release fixes (codex r1, MEDIUM x2).
+function resolveConfigPath() {
+  const env = process.env.VORTEX_CU_CONFIG;
+  const cwd = join(process.cwd(), 'computer-use.config.json');
+  const legacy = join(dir, 'computer-use.config.json');
+  if (env && env.trim()) {
+    if (existsSync(env)) return env;
+    // Explicit path that doesn't exist: warn LOUD (likely a typo) and fall back, never silently honor a dead path.
+    process.stderr.write(`[computer-use MCP] WARNING: VORTEX_CU_CONFIG="${env}" does not exist — config (incl. the redaction denylist) is NOT loaded from it; falling back to the instance root.\n`);
+  }
+  if (existsSync(cwd)) {
+    if (existsSync(legacy)) process.stderr.write(`[computer-use MCP] NOTE: using the instance-root computer-use.config.json; a legacy ${legacy} also exists and is IGNORED.\n`);
+    return cwd;
+  }
+  if (existsSync(legacy)) return legacy;
+  return cwd;
+}
+// Resolve ONCE at load (so the warnings above fire at most once, not per config section).
+const CONFIG_PATH = resolveConfigPath();
+
 // ── redaction config (§8·§14) ─────────────────────────────────────────────
 // Normalize the denylist into env (JSON array) so children (worker / per-call spawn) inherit it -> no per-call args. Config source: env > config file.
 // The actual blocking is done by the backend (lib.ps1 Test-AxDenylist) right before CopyFromScreen (Node doesn't know which windows are inside the region/monitor).
 function loadRedactionConfig() {
   let titles = [], procs = [];
   try {
-    const cfgPath = join(dir, 'computer-use.config.json');
+    const cfgPath = CONFIG_PATH;
     if (existsSync(cfgPath)) {
       const r = (JSON.parse(readFileSync(cfgPath, 'utf8')) || {}).redaction || {};
       if (Array.isArray(r.denyWindowTitles)) titles = r.denyWindowTitles;
@@ -52,7 +89,7 @@ const REDACTION = loadRedactionConfig();
 function loadTtsConfig() {
   let cfg = {};
   try {
-    const cfgPath = join(dir, 'computer-use.config.json');
+    const cfgPath = CONFIG_PATH;
     if (existsSync(cfgPath)) cfg = (JSON.parse(readFileSync(cfgPath, 'utf8')) || {}).tts || {};
   } catch {}
   const setIfUnset = (k, v) => { if (v !== undefined && v !== null && (process.env[k] === undefined || process.env[k] === '')) process.env[k] = String(v); };
@@ -62,7 +99,9 @@ function loadTtsConfig() {
   setIfUnset('VORTEX_CU_TTS_LANG', cfg.lang);           // spoken language (defaults to the OCR language)
   setIfUnset('VORTEX_CU_TTS_SPEED', cfg.speed);         // speech-rate multiplier (~1.0 = normal; empty = engine default)
   if (cfg.duck === false) setIfUnset('VORTEX_CU_DUCK', 'off');   // lower other apps while speaking (default on)
-  setIfUnset('VORTEX_CU_DUCK_FACTOR', cfg.duckFactor);  // others -> original*factor during speech (0..1; default 0.3)
+  // others -> original*factor during speech; clamp a finite value to 0..1 so a typo (e.g. 30) can't pass through (default 0.3).
+  const df = Number.isFinite(Number(cfg.duckFactor)) ? Math.max(0, Math.min(1, Number(cfg.duckFactor))) : cfg.duckFactor;
+  setIfUnset('VORTEX_CU_DUCK_FACTOR', df);
 }
 loadTtsConfig();
 
@@ -73,7 +112,7 @@ let COMPANION_PROFILES = {};
 function loadCompanionConfig() {
   let cfg = {};
   try {
-    const cfgPath = join(dir, 'computer-use.config.json');
+    const cfgPath = CONFIG_PATH;
     if (existsSync(cfgPath)) cfg = (JSON.parse(readFileSync(cfgPath, 'utf8')) || {}).companion || {};
   } catch {}
   if (cfg.uiaCanvasMax != null && (process.env.VORTEX_CU_UIA_CANVAS_MAX === undefined || process.env.VORTEX_CU_UIA_CANVAS_MAX === '')) {
@@ -1329,7 +1368,7 @@ if (process.argv.slice(2).includes('install')) {
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
   const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
-  const server = new Server({ name: 'computer-use', version: '0.5.0' }, { capabilities: { tools: {} } });
+  const server = new Server({ name: 'computer-use', version: PKG_VERSION }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, handleCallTool);
   await server.connect(new StdioServerTransport());

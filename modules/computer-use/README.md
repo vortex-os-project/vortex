@@ -1,19 +1,20 @@
 # @vortex-os/computer-use
 
-<!-- docs-version: 0.7.1 -->
+<!-- docs-version: 0.7.2 -->
 
 Read-only **screen perception** for VortEX agents, exposed as an MCP server. It lets an agent *see* what is on screen — read a window's structure, capture a region as an image, and watch for on-screen changes — without ever moving the mouse or typing. It layers on `@vortex-os/base` but also works standalone.
 
-> **Status: 0.5.0, Windows-first, read-only.** Mouse/keyboard **control is intentionally out of scope** for this release — this package only *perceives*. macOS/Linux backends are not yet implemented.
+> **Status: Windows-first, read-only.** Mouse/keyboard **control is intentionally out of scope** — this package only *perceives* (and speaks). macOS/Linux backends are not yet implemented.
 
 ## What it is
 
-An MCP (Model Context Protocol) server that exposes nine perception tools over stdio:
+An MCP (Model Context Protocol) server that exposes eleven tools over stdio (nine perception, plus `beep`/`speak` for output):
 
 | Tool | What it does | Cost |
 |---|---|---|
 | `probe` | Reports whether this environment can perceive the screen (displays, DPI, capture latency). Never captures real screen content. | ~0 |
 | `read_ui` | Reads the active/target window as a **structured accessibility tree** (UI Automation): element roles, coordinates, text. No image. | ~0 image tokens |
+| `classify_activity` | Classifies the on-screen activity (game / dev / media / browsing / productivity) so a companion can branch its help. | metadata |
 | `capture_screen` | Pixel capture (PNG) for what structure can't reach — canvases, games, remote desktops. Target by window, region, monitor, or cursor box. | image |
 | `watch_capture` | Captures N frames at an interval in one process; with `changeOnly`, keeps only changed frames. | image(s) |
 | `poll_change` | One non-blocking "did it change?" probe; returns a change percentage and (optionally) an image. Poll it on an interval to watch without blocking. | metadata, image optional |
@@ -21,6 +22,7 @@ An MCP (Model Context Protocol) server that exposes nine perception tools over s
 | `get_events` | Collect the buffered changes a `start_watch` has accumulated — batched (a few looks for a long watch); each event carries the settled frame. | metadata + image(s) |
 | `stop_watch` | Stop a background watch and discard its buffer. | — |
 | `beep` | A system beep, to get the user's attention while they look elsewhere. | — |
+| `speak` | Speaks a short utterance locally (built-in Windows voice, or the optional Supertonic neural voice). | — |
 
 The design favors **structure first, pixels as fallback**: `read_ui` is cheap and precise for ordinary apps; `capture_screen` is for content that has no accessibility tree (games, custom canvases).
 
@@ -71,13 +73,13 @@ Once the models are present, the speak path uses them automatically (`engine: "a
 
 **Audio ducking.** While the companion speaks, other apps' audio (game / music / video) is briefly lowered per-app and **restored exactly** when it finishes, so the voice stands out. On by default. *DRM-protected audio (e.g. Netflix) cannot be ducked* — that protected path bypasses Windows volume control; normal app/game audio ducks fine.
 
-Configure in `computer-use.config.json` (`tts` section) or via env (env wins). Defaults shown:
+Configure in your instance-root `computer-use.config.json` (`tts` section — see *Privacy & redaction* for placement) or via env (env wins). Defaults shown:
 
 ```json
 { "tts": { "engine": "auto", "voice": "F1", "speed": 1.05, "duck": true, "duckFactor": 0.3 } }
 ```
 
-`engine` `auto|supertonic|heami` · `voice` `F1..F5/M1..M5` · `speed` rate multiplier (~1.0 = normal, higher = faster; clamped 0.5..2.0, applied to both the neural and built-in voices) · `duckFactor` `0..1` (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_TTS_SPEED` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
+`engine` `auto|supertonic|heami` · `voice` `F1..F5/M1..M5` (Supertonic only; the built-in Windows voice picks by system language) · `speed` rate multiplier (~1.0 = normal, higher = faster; clamped 0.5..2.0, applied to both the neural and built-in voices) · `duckFactor` `0..1` (clamped) (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_TTS_SPEED` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
 
 ### Optional: a local vision model (the `vision` trigger)
 
@@ -118,14 +120,14 @@ The profiles branch the behavior (full design in [`docs/adaptive-companion.md`](
 
 For a `GAME`, `needsChangeRate` tells the agent to take a couple of `poll_change` reads to split **fast-action** (too fast to coach — break-gated only) from **strategy** (coachable, periodic). Honesty is built in: it never pretends to coach a game it can't follow, and it won't talk over media. The **interruptibility state** gates every utterance, on top of the global speech budget. Explicit user requests ("tell me when X happens", "be quieter") layer on as reflex triggers / cadence overrides.
 
-Tune it in `computer-use.config.json` (`companion` section): `uiaCanvasMax` (the canvas cutoff) and per-class `profiles` (e.g. `GAME.cadenceSec: 20` for chattier coaching). Env: `VORTEX_CU_UIA_CANVAS_MAX`.
+Tune it in your instance-root `computer-use.config.json` (`companion` section): `uiaCanvasMax` (the canvas cutoff) and per-class `profiles` (e.g. `GAME.cadenceSec: 20` for chattier coaching). Env: `VORTEX_CU_UIA_CANVAS_MAX`.
 
 ## What it is NOT
 
 - **Not control.** No clicking, typing, or app automation. Perception only.
 - **Not real-time for *judgment*.** Reflex `triggers` deliver a sub-second beep / fixed phrase / OCR readout, but anything the agent has to *think* about (a judged message) is seconds-scale — it makes a cloud call. Good for alerts, translation, and watching-alongside; not for reflex-speed decisions.
 - **Not comprehensive secret protection.** See *Privacy & redaction* below — the denylist is the real control; field-level masking is best-effort and does not catch plaintext secrets sitting in arbitrary windows.
-- **Not cross-platform yet.** Windows only in 0.3.0.
+- **Not cross-platform yet.** Windows only (for now).
 
 ## Install
 
@@ -159,9 +161,9 @@ Whatever you point this at is sent to your AI model. Two controls reduce acciden
 1. **Denylist (the primary control).** List window titles or process names that must never be captured. If a listed window is visible anywhere inside a capture region, the whole capture is refused (`{ "redacted": true }` — no image, no text). This is the reliable defense against accidentally capturing a password manager or banking window during a watch.
 2. **Password-field masking.** In `read_ui`, fields the OS reports as password inputs are dropped (no value, no text, children not traversed).
 
-Copy `computer-use.config.example.json` to `computer-use.config.json` (next to the server) to configure the denylist, or set `VORTEX_CU_DENY_TITLES` / `VORTEX_CU_DENY_PROCS` (JSON arrays). **The denylist is read once at startup — restart the server after changing it.**
+Copy `computer-use.config.example.json` to **`computer-use.config.json` in your instance root** (the folder you launch the agent from — i.e. next to `.mcp.json`), or point `VORTEX_CU_CONFIG` at an explicit path, to configure the denylist; or set `VORTEX_CU_DENY_TITLES` / `VORTEX_CU_DENY_PROCS` (JSON arrays). Do **not** put it inside `node_modules` — that is wiped on every reinstall. **The denylist is read once at startup — restart the server after changing it.**
 
-**Honest limits.** This is *not* comprehensive secret-scanning. A plaintext token shown in a text editor or terminal (not a password field, not a denylisted window) will still be captured. Pixel-level password masking is intentionally out of scope for 0.1.0. Capture images are volatile — held only long enough to send, then deleted; they are never written to disk persistently.
+**Honest limits.** This is *not* comprehensive secret-scanning. A plaintext token shown in a text editor or terminal (not a password field, not a denylisted window) will still be captured. Pixel-level password masking is intentionally out of scope. Capture images are volatile — held only long enough to send, then deleted; they are never written to disk persistently.
 
 ### Audit
 
