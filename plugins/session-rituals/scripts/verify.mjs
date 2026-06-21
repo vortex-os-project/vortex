@@ -711,7 +711,18 @@ try {
           } else if (existsSync(lockPath)) {
             fail("reclaimStaleGitIndexLock — a stale lock must be removed from disk");
           } else {
-            log("reclaimStaleGitIndexLock OK (no lock → null; fresh lock kept; backdated lock reclaimed under default TTL via --git-path)");
+            // (d) dead-holder bypass: a FRESH lock (well within the TTL) is
+            // reclaimed at once when the caller proves the holder dead — the lever
+            // that ends the recurring "killed mid-commit lock survives the TTL".
+            await writeFile(lockPath, "", "utf8"); // brand-new, age ~0
+            const deadAge = reclaimStaleGitIndexLock(repo, undefined, undefined, true);
+            if (typeof deadAge !== "number") {
+              fail("reclaimStaleGitIndexLock — a fresh lock with holderProvablyDead must be reclaimed");
+            } else if (existsSync(lockPath)) {
+              fail("reclaimStaleGitIndexLock — dead-holder reclaim must remove the fresh lock from disk");
+            } else {
+              log("reclaimStaleGitIndexLock OK (no lock → null; fresh kept; backdated reclaimed; fresh+dead-holder reclaimed)");
+            }
           }
         } finally {
           await rm(repo, { recursive: true, force: true });
@@ -3266,7 +3277,26 @@ try {
     if (!tracked3.includes("s3.jsonl")) fail("normalized s3.jsonl should be committed despite ignored raw/");
     if (tracked3.includes("ignored-new.jsonl")) fail("an ignored raw file must never be committed");
 
-    log("archive sync OK (sweep 30d/0d, pathspec commit excludes user WIP + derived files, idempotent, foreign-lock skip, git-busy skip, commit-off, orphan-temp sweep, gitignored-raw commit)");
+    // (9) dead-holder reclaim: a KILLED prior run left BOTH a dead-PID .sync.lock
+    // AND a fresh index.lock. The dead .sync.lock proves the git lock is debris, so
+    // this run reclaims the fresh index.lock and the archive commit PROCEEDS — the
+    // recurring-symptom fix. Contrast test (5): the SAME fresh index.lock WITHOUT
+    // the dead-holder proof skips "git-busy" for the whole 10-min TTL. Placed last
+    // (a unique s11.jsonl) so it never disturbs the earlier tests' commit state.
+    await writeFile(join(arch, ".sync.lock"), "2147483646-0\n", "utf8"); // provably-dead holder
+    await writeFile(idxLock, "", "utf8"); // fresh git index.lock the killed run left
+    await writeFile(join(arch, "normalized", "2026", "06", "claude-code", "s11.jsonl"), '{"kind":"session_header"}\n', "utf8");
+    const r8 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (!r8.committed) {
+      fail(`a dead-holder .sync.lock must let the run reclaim a fresh index.lock and commit, got ${JSON.stringify({ committed: r8.committed, skip: r8.commitSkipped, ran: r8.ran, lockSkipped: r8.lockSkipped })}`);
+    }
+    if (existsSync(idxLock)) fail("the fresh index.lock must be reclaimed when the .sync.lock holder is provably dead");
+    if (existsSync(join(arch, ".sync.lock"))) fail("the dead-holder .sync.lock must be released after the run");
+    if (typeof r8.gitLockReclaimedMs !== "number") {
+      fail(`runArchiveSync must report gitLockReclaimedMs when it reclaims the index.lock, got ${JSON.stringify(r8.gitLockReclaimedMs)}`);
+    }
+
+    log("archive sync OK (sweep 30d/0d, pathspec commit excludes user WIP + derived files, idempotent, foreign-lock skip, git-busy skip, dead-holder index.lock reclaim, commit-off, orphan-temp sweep, gitignored-raw commit)");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

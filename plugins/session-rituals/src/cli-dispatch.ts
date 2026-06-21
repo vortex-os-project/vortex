@@ -1246,6 +1246,11 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // hand. Reclaim it FIRST when provably stale (see reclaimStaleGitIndexLock); a
   // live op is never clobbered, and a genuine interrupted merge/rebase is left
   // alone. Best-effort: never block startup on the reclaim itself.
+  // Conservative reclaim here (NOT holding the archive `.sync.lock`): a bare peek
+  // at a dead-holder `.sync.lock` is not enough to safely delete a still-FRESH git
+  // lock — a concurrent live git op could hold it. So this early reclaim stays
+  // age-TTL-only. The ownership-backed dead-holder reclaim runs inside
+  // runArchiveSync below (which HOLDS the .sync.lock) and is surfaced afterwards.
   let lockReclaimedMs: number | null = null;
   try {
     lockReclaimedMs = reclaimStaleGitIndexLock(repoRoot);
@@ -1293,7 +1298,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // files are bookkeeping, not work the user left behind).
   const bookkeepingPrefix = frameworkBookkeepingPrefix(ctx);
   const archivePrefix = archiveRelPath(ctx) + "/";
-  const carryover = collectCarryover(
+  let carryover = collectCarryover(
     repoRoot,
     (p) => p.startsWith(bookkeepingPrefix) || p.startsWith(archivePrefix),
   );
@@ -1342,6 +1347,17 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
   const catchUp = archiveSync?.catchUp ?? null;
+
+  // The archive sync runs WHILE HOLDING its `.sync.lock`, so its reclaim of a
+  // stale `.git/index.lock` is ownership-backed (unlike the bare early peek above).
+  // When it cleared the lock the pre-sync carryover snapshot saw, surface the calm
+  // 🔓 line and drop the now-stale ⚠️ — the lock is gone and the archive committed.
+  if (archiveSync?.gitLockReclaimedMs != null) {
+    lockReclaimedMs ??= archiveSync.gitLockReclaimedMs;
+    if (carryover?.interrupted === "index.lock") {
+      carryover = { ...carryover, interrupted: null };
+    }
+  }
 
   // Hand-off tidy: sweep hand-offs older than the retention window into
   // `_handoff/_archive/` (deterministic, age-based — git keeps the history, so

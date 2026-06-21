@@ -145,16 +145,32 @@ const GIT_INDEX_LOCK_TTL_MS = 10 * 60 * 1000;
  * / cherry-pick (MERGE_HEAD, rebase-merge, …) is deliberately left for the user
  * to reconcile, and `pull --ff-only` refuses into such a state regardless.
  *
+ * `holderProvablyDead` is the escape from the TTL wait: git stamps no PID into
+ * index.lock, but a killed archive sync leaves its `.sync.lock` (which DOES carry
+ * a PID) beside the git lock. The ONLY caller that sets this true is `runArchiveSync`
+ * — and only after it has RECLAIMED that dead-holder `.sync.lock` and now HOLDS it
+ * (`reclaimedDeadHolder`), so no concurrent archive sync can be writing the index.
+ * With that ownership-backed proof a still-FRESH index.lock is the dead session's
+ * debris and is reclaimed at once, ending the recurring "killed mid-commit → fresh
+ * lock survives 10 min, blocking the archive commit" (observed 2026-06-22). A bare
+ * unowned peek must NOT pass this true (it could delete a live concurrent op's
+ * lock). The TOCTOU re-stat guard still applies. The bypass's safety rests on the
+ * instance discipline that VortEX-managed git runs serialize through `.sync.lock`;
+ * an EXTERNAL git that ignores it and holds a fresh index.lock concurrently is the
+ * residual case — bounded and benign exactly like the TTL path below (git's atomic
+ * lock→index rename makes that op abort cleanly; the real index is untouched).
+ *
  * Resolves the path via `git rev-parse --git-path` so it works when `.git` is a
  * FILE (a linked worktree or submodule), not a directory. Returns the reclaimed
  * lock's age in ms (for the report), or null when nothing was reclaimed (no lock,
- * a still-fresh lock, or not a git repo). Best-effort: never throws. Exported for
- * tests.
+ * a still-fresh lock with no dead-holder proof, or not a git repo). Best-effort:
+ * never throws. Exported for tests.
  */
 export function reclaimStaleGitIndexLock(
   repoRoot: string,
   nowMs: number = Date.now(),
   ttlMs: number = GIT_INDEX_LOCK_TTL_MS,
+  holderProvablyDead: boolean = false,
 ): number | null {
   try {
     const rel = gitOut(repoRoot, ["rev-parse", "--git-path", "index.lock"]).trim();
@@ -167,7 +183,11 @@ export function reclaimStaleGitIndexLock(
       return null; // no lock present
     }
     const ageMs = nowMs - mtimeMs;
-    if (ageMs < ttlMs) return null; // fresh — a live op may hold it; leave it
+    // Fresh locks are normally left alone (a live op may hold one — git stamps no
+    // PID, so age is the only signal). The exception: independent proof the holder
+    // is dead (the adjacent archive `.sync.lock` named a dead PID) means a fresh
+    // git lock is that dead session's debris → reclaim now, skip the TTL wait.
+    if (!holderProvablyDead && ageMs < ttlMs) return null;
     // TOCTOU guard: re-stat immediately before unlinking and bail unless it is
     // still the SAME stale lock (mtime unchanged) — so a lock that was replaced
     // since the first stat is left alone. A microscopic residual window remains
@@ -230,6 +250,13 @@ export interface ArchiveSyncResult {
   readonly commitSkipped?: ArchiveCommitSkip;
   readonly pushed: boolean;
   readonly pushSkipped?: ArchivePushSkip;
+  /**
+   * Age (ms) of a stale `.git/index.lock` this run reclaimed while HOLDING the
+   * `.sync.lock` (ownership-backed — either a dead-holder bypass or the age TTL).
+   * Absent when nothing was reclaimed. Lets session start show the calm 🔓 line
+   * and drop the pre-sync ⚠️ this reclaim resolved.
+   */
+  readonly gitLockReclaimedMs?: number;
 }
 
 const NOTHING: ArchiveSyncResult = {
@@ -607,6 +634,10 @@ export async function runArchiveSync(
   // the END phase alone retries briefly — see END_LOCK_WAIT_MS) ----
   const lock = lockPath(ctx.dataDir);
   const token = `${process.pid}-${process.hrtime.bigint()}`;
+  // Set when this run reclaims a `.sync.lock` whose holder was provably DEAD (a
+  // killed prior sync) — proof that any `.git/index.lock` it left is debris too,
+  // so the git-lock reclaim below can clear it regardless of age (see line ~721).
+  let reclaimedDeadHolder = false;
   const tryAcquire = (): number | "held" | "error" => {
     try {
       mkdirSync(join(ctx.dataDir, "_session-archive"), { recursive: true });
@@ -615,9 +646,10 @@ export async function runArchiveSync(
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") return "error";
     }
     let stale = true;
+    let holderDead = false;
     try {
-      stale =
-        Date.now() - statSync(lock).mtimeMs >= ARCHIVE_SYNC_LOCK_TTL_MS || lockHolderDead(lock);
+      holderDead = lockHolderDead(lock);
+      stale = holderDead || Date.now() - statSync(lock).mtimeMs >= ARCHIVE_SYNC_LOCK_TTL_MS;
     } catch {
       stale = true; // unreadable lock → treat as stale
     }
@@ -638,7 +670,12 @@ export async function runArchiveSync(
       return "held"; // lost the reclaim race — another acquirer is active
     }
     try {
-      return openSync(lock, "wx");
+      const fd = openSync(lock, "wx");
+      // Acquired AFTER reclaiming a dead-holder lock → tie the git-lock reclaim
+      // to that same dead session (only on a successful acquire, so a lost
+      // re-acquire race never sets the flag for a lock we do not hold).
+      if (holderDead) reclaimedDeadHolder = true;
+      return fd;
     } catch {
       return "held"; // lost the re-acquire race
     }
@@ -718,7 +755,17 @@ export async function runArchiveSync(
     // start/end, mid-session tick, manual catch-up) — not just the session-start
     // pull, which is reclaimed separately upstream. Only a provably-stale lock is
     // removed; a genuine interrupted merge/rebase still yields "git-busy" below.
-    reclaimStaleGitIndexLock(ctx.repoRoot);
+    // When this run reclaimed a DEAD-holder `.sync.lock`, the git lock it left is
+    // debris too → reclaim it regardless of age (we hold the sync lock now, so no
+    // concurrent archive sync can be writing the index), unblocking the commit.
+    // Capture the age so session start can surface the calm 🔓 line and drop the
+    // pre-sync ⚠️ this ownership-backed reclaim just resolved.
+    const gitLockReclaimedMs = reclaimStaleGitIndexLock(
+      ctx.repoRoot,
+      Date.now(),
+      GIT_INDEX_LOCK_TTL_MS,
+      reclaimedDeadHolder,
+    );
     if (!config.autoRecord.archiveCommit) {
       commitSkipped = "off";
     } else if (detectInterruptedGitOp(ctx.repoRoot)) {
@@ -784,6 +831,7 @@ export async function runArchiveSync(
       ...(commitSkipped !== undefined ? { commitSkipped } : {}),
       pushed,
       ...(pushSkipped !== undefined ? { pushSkipped } : {}),
+      ...(gitLockReclaimedMs !== null ? { gitLockReclaimedMs } : {}),
     };
   } finally {
     releaseLock();
