@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.3 -->
+<!-- docs-version: 0.3.4 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -11,7 +11,7 @@ connects, and acts on recurring situations.
 > Sibling add-ons, one line: **remember** (`memory-extended`) · **perceive**
 > (`computer-use`) · **model** (`ontos`).
 
-## Status — Phase 2 stable (since 0.3.0)
+## Status — Phase 2 stable
 
 Phase 1 is **text-first**: the ontology is built only from existing markdown
 records (the failure ledger, decision-log, memories, runbooks, `[[wikilinks]]`),
@@ -27,24 +27,24 @@ verified (typecheck/build/verify 119/119; confirmed on a real instance — e.g.
 - **`sqlite/OntosStore`** — schema; idempotent object/relation upsert
   (relId = `sha256(source⏎relation⏎target)`); alias-based identity resolution;
   hop-capped (≤ 3) cycle-guarded recursive-CTE traversal; recurrence count;
-  `clear()` + a transaction wrapper for a true rebuild. Plus the 0.2.0
+  `clear()` + a transaction wrapper for a true rebuild. Plus the
   `relation_proposals` table (kept SEPARATE from the trusted graph), additive
   migration, and `confirmProposal` / `rejectProposal` / `proposalsFor`.
 - **`extract/`** — the deterministic extractor (§4): failure ledger →
   recurring-failure subgraph (`recurs-as` occurrence→class, `covered-by` →rule);
   decision-log → `decision:` objects (+ wikilink candidates); memory → `rule:`
   objects; runbooks → `action:` objects (`resolved-by` targets).
-- **`enrich/`** (0.2.0) — agent-mediated LLM enrichment: build an extraction
+- **`enrich/`** — agent-mediated LLM enrichment: build an extraction
   request, validate the agent's proposals (vocab + domain/range), tier them
   (deterministic HIGH / cross-model MEDIUM / self LOW / disagreed rejected), and
   store them as PROPOSALS only. A proposal never reaches the trusted graph until
   human-confirmed.
-- **`writeback`** (§5-bis; wired into `confirm` in 0.3.2) — on confirm, persist the
-  relation to the source record's `ontos:` frontmatter block via a format-preserving
-  `parseDocument` round-trip (idempotent; malformed/colliding/ambiguous frontmatter
-  untouched), so confirmed knowledge syncs across machines via git. The entry is
-  self-contained (source+target node ids), so a deterministic `rebuild-ontos`
-  re-derives it (0.3.3) — confirmed record-sourced relations survive a rebuild.
+- **`writeback`** (§5-bis) — on confirm, persist the relation to the source record's
+  `ontos:` frontmatter block via a format-preserving `parseDocument` round-trip
+  (idempotent; malformed/colliding/ambiguous frontmatter untouched), so confirmed
+  knowledge syncs across machines via git. The entry is self-contained (source+target
+  node ids), so a deterministic `rebuild-ontos` re-derives it — confirmed
+  record-sourced relations survive a rebuild.
 - **`actions/`** — `recurringFailureGuard` (the §5A fast-proof), `why` (§5B
   decision archaeology, evidence-first ≤ 3 hops), and `proposalHints` (surface
   unconfirmed links, hedged — actions read the trusted graph only).
@@ -62,7 +62,7 @@ Phase 2 (vision / daemon).
 Design: the concept and Phase 1 build spec live in the maintainer's VortEX
 instance (Codex-reviewed, 2 rounds).
 
-## Phase 2 — conversation extraction + cross-model verification (0.3.0)
+## Phase 2 — conversation extraction + cross-model verification
 
 Phase 2 mines **closed session transcripts** (not just curated records) for ontology
 candidates, and proposes **new objects** so a conversation's substance is captured —
@@ -88,7 +88,7 @@ proposal**, kept separate from the trusted graph.
   edited transcript re-extracts, and its stale *unconfirmed conversation* candidates are
   purged (confirmed knowledge and record-sourced proposals are never touched).
 
-- **Cross-model verification (0.3.0).** A self-checked candidate is LOW; an independent
+- **Cross-model verification.** A self-checked candidate is LOW; an independent
   second model (e.g. Codex) agreeing raises it to **cross-model / MEDIUM**. It is OPT-IN
   and privacy-gated: only with `.agent/vortex.json → ontos.verify.crossVendorEgress` (or
   `--cross-vendor-egress`) does ingest honor a `cross-model` verdict, and every candidate
