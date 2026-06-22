@@ -23,10 +23,30 @@ export interface LinkCandidate {
   readonly evidence: string;
 }
 
+/**
+ * A `relations:` frontmatter entry that was REJECTED at extraction (unknown
+ * relation type, untyped/ambiguous target, or a domain/range violation). Surfaced
+ * by the rebuild so an authoring mistake is loud, not silently dropped. (A target
+ * that is well-formed but points at a non-existent object is NOT a diagnostic
+ * here — it FK-orphans at upsert and the rebuild counts/lists that separately.)
+ */
+export interface RelationDiagnostic {
+  /** Record path the bad entry was authored in. */
+  readonly source: string;
+  /** The relation type as written. */
+  readonly rel: string;
+  /** The target ref as written. */
+  readonly target: string;
+  /** Why it was rejected. */
+  readonly reason: string;
+}
+
 export interface ExtractResult {
   readonly objects: OntObject[];
-  /** Explicit, deterministic typed relations (recurrence_key, the `rule` field, an `ontos:` block). */
+  /** Explicit, deterministic typed relations (recurrence_key, the `rule` field, an `ontos:` block, a `relations:` field). */
   readonly relations: OntRelation[];
   /** Untyped wikilink seeds — for human typing + confirmation, never auto-stored. */
   readonly links: LinkCandidate[];
+  /** Rejected `relations:` entries (optional; absent = none). */
+  readonly diagnostics?: RelationDiagnostic[];
 }

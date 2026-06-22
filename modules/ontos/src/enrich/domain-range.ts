@@ -26,11 +26,22 @@ export const RELATION_TYPES: readonly RelationType[] = [
   "resolved-by",
   "covered-by",
   "recurs-as",
+  "applies",
+  "builds-on",
+  "relates-to",
 ];
 
 /**
  * §2 domain/range. Empty domain/range = "any type". `Guard` is a subtype of
  * `action`, so `resolved-by` ranges over `action`.
+ *
+ * The decision-cross-reference types (`applies`/`builds-on`/`relates-to`) are
+ * deliberately NOT symmetric — `relates-to` in particular spans types
+ * (decision↔rule), and `domainRangeViolated()` rejects a symmetric edge whose
+ * ends differ in type, so making it symmetric would forbid the very cross-type
+ * association it exists to record. Directional-but-generic keeps it legal across
+ * types; the extractor canonicalizes nothing for it (each authored direction is
+ * its own edge, deduped by relId).
  */
 export const DOMAIN_RANGE: Readonly<Record<RelationType, DomainRange>> = {
   "covered-by": { domain: ["problem"], range: ["rule"] },
@@ -41,6 +52,9 @@ export const DOMAIN_RANGE: Readonly<Record<RelationType, DomainRange>> = {
   "depends-on": { domain: ["component"], range: ["component"] },
   supersedes: { domain: ["decision", "rule"], range: ["decision", "rule"] },
   contradicts: { domain: ["decision", "rule"], range: ["decision", "rule"], symmetric: true },
+  applies: { domain: ["decision", "action", "rule"], range: ["rule"] },
+  "builds-on": { domain: ["decision", "rule"], range: ["decision", "rule"] },
+  "relates-to": { domain: [], range: [] },
 };
 
 /** Read an object type from a canonical id prefix (`type:rest`). null = untyped/unresolved. */

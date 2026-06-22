@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.5 -->
+<!-- docs-version: 0.3.6 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -33,7 +33,12 @@ verified (typecheck/build/verify 119/119; confirmed on a real instance — e.g.
 - **`extract/`** — the deterministic extractor (§4): failure ledger →
   recurring-failure subgraph (`recurs-as` occurrence→class, `covered-by` →rule);
   decision-log → `decision:` objects (+ wikilink candidates); memory → `rule:`
-  objects; runbooks → `action:` objects (`resolved-by` targets).
+  objects; runbooks → `action:` objects (`resolved-by` targets). A record's
+  `relations:` frontmatter field is read into TYPED, durable relations
+  (`applies` →rule, `builds-on` lineage, `relates-to` generic) — validated for
+  domain/range at extraction, with rejected entries and orphaned targets surfaced
+  by the rebuild — so the decision graph carries the cross-references records
+  actually make, not just wikilink candidates.
 - **`enrich/`** — agent-mediated LLM enrichment: build an extraction
   request, validate the agent's proposals (vocab + domain/range), tier them
   (deterministic HIGH / cross-model MEDIUM / self LOW / disagreed rejected), and

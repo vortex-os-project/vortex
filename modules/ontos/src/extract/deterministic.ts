@@ -1,6 +1,7 @@
 import { makeRelId } from "../sqlite/store.js";
+import { DOMAIN_RANGE, RELATION_TYPES, domainRangeViolated, typeFromId } from "../enrich/domain-range.js";
 import type { ObjectType, OntObject, OntRelation, RelationType } from "../types.js";
-import type { ExtractResult, LinkCandidate, RecordInput } from "./types.js";
+import type { ExtractResult, LinkCandidate, RecordInput, RelationDiagnostic } from "./types.js";
 
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
 
@@ -38,6 +39,111 @@ function wikilinks(sourceId: string, body: string, evidence: string): LinkCandid
 
 function empty(): ExtractResult {
   return { objects: [], relations: [], links: [] };
+}
+
+/**
+ * A record's `relations:` frontmatter field → deterministic TYPED relations, the
+ * decision-graph counterpart of the failure ledger's `recurrence_key`/`rule`
+ * fields. Each entry is a single-key map `{<reltype>: <target>}` (the YAML
+ * `- builds-on: decision:<slug>` shape).
+ *
+ * The store does NOT validate relation type or domain/range on a deterministic
+ * upsert (it only blocks unconfirmed-llm), so — unlike the hard-coded
+ * `fromFailure` edges — a free-form authored field MUST be validated here. Three
+ * ways an entry is rejected (→ a diagnostic, never a silent drop):
+ *   1. unknown relation type,
+ *   2. target is untyped AND its type can't be inferred (the rel's range is not a
+ *      single type) → ambiguous; the author must write a typed id (`type:slug`),
+ *   3. the (sourceType, rel, targetType) triple violates domain/range.
+ * A well-formed entry whose target object simply doesn't exist is NOT rejected
+ * here — it FK-orphans at upsert and the rebuild lists that case separately.
+ *
+ * Target typing: a bare slug is upgraded to `<rangeType>:<slug>` ONLY when the
+ * rel's range is exactly one type (e.g. `applies` → `rule:`); for a multi/any
+ * range (`builds-on`, `relates-to`) the author must type it explicitly.
+ */
+function fromRelationsField(
+  record: RecordInput,
+  sourceId: string,
+  sourceType: ObjectType,
+): { relations: OntRelation[]; diagnostics: RelationDiagnostic[] } {
+  const raw = record.frontmatter["relations"];
+  if (raw === undefined || raw === null) return { relations: [], diagnostics: [] };
+  const relations: OntRelation[] = [];
+  const diagnostics: RelationDiagnostic[] = [];
+  const reject = (rel: string, target: string, reason: string) =>
+    diagnostics.push({ source: record.path, rel, target, reason });
+  // A non-list `relations:` (e.g. the author wrote a map `relations:\n  applies: rule:x`
+  // instead of a list `- applies: rule:x`) is a common YAML shape mistake — surface it,
+  // don't silently drop the whole field.
+  if (!Array.isArray(raw)) {
+    reject("?", "(relations field)", "relations: must be a list of `<relation>: <target>` maps");
+    return { relations, diagnostics };
+  }
+
+  for (const entry of raw as unknown[]) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      reject("?", String(entry), "entry must be a `<relation>: <target>` map");
+      continue;
+    }
+    for (const [relRaw, targetRaw] of Object.entries(entry as Record<string, unknown>)) {
+      const relName = relRaw.trim();
+      const target = str(targetRaw);
+      if (!target) {
+        reject(relName, String(targetRaw), "target is empty");
+        continue;
+      }
+      if (!(RELATION_TYPES as readonly string[]).includes(relName)) {
+        reject(relName, target, "unknown relation type");
+        continue;
+      }
+      const relType = relName as RelationType;
+      // Resolve the target to a typed id. A colon means the author wrote an explicit
+      // typed id (`type:slug`): it must have a KNOWN type prefix AND a non-empty slug —
+      // a typo'd prefix (`decison:foo`) or an empty slug (`rule:`) is a malformed id, not
+      // a bare slug to be re-prefixed. No colon ⇒ a bare slug, typed by inference only
+      // when the rel's range is a single type (e.g. `applies` → `rule:`).
+      let targetId: string;
+      let tgtType: ObjectType | null;
+      const colon = target.indexOf(":");
+      if (colon >= 0) {
+        tgtType = typeFromId(target);
+        if (!tgtType || target.slice(colon + 1).trim().length === 0) {
+          reject(relName, target, "malformed typed target (expected type:slug)");
+          continue;
+        }
+        targetId = target;
+      } else {
+        const range = DOMAIN_RANGE[relType].range;
+        if (range.length === 1) {
+          tgtType = range[0]!;
+          targetId = `${tgtType}:${target}`;
+        } else {
+          reject(relName, target, "ambiguous target — write a typed id (type:slug)");
+          continue;
+        }
+      }
+      if (domainRangeViolated(relType, sourceType, tgtType)) {
+        reject(relName, targetId, `domain/range violation (${sourceType} ${relName} ${tgtType})`);
+        continue;
+      }
+      relations.push(rel(sourceId, relType, targetId, record.path));
+    }
+  }
+  return { relations, diagnostics };
+}
+
+/** Merge a `relations:` field into a base extraction result (decision/memory/runbook). */
+function withRelationsField(base: ExtractResult, record: RecordInput, sourceType: ObjectType): ExtractResult {
+  const sourceId = base.objects[0]?.id;
+  if (!sourceId) return base;
+  const { relations, diagnostics } = fromRelationsField(record, sourceId, sourceType);
+  if (relations.length === 0 && diagnostics.length === 0) return base;
+  return {
+    ...base,
+    relations: [...base.relations, ...relations],
+    ...(diagnostics.length ? { diagnostics: [...(base.diagnostics ?? []), ...diagnostics] } : {}),
+  };
 }
 
 /**
@@ -82,11 +188,15 @@ function fromDecision(record: RecordInput): ExtractResult {
   const slug = basenameSlug(record.path);
   const id = `decision:${slug}`;
   const title = (record.body.match(/^#\s+(.+)$/m)?.[1] ?? slug).trim();
-  return {
-    objects: [{ id, type: "decision", label: title, source: record.path }],
-    relations: [],
-    links: wikilinks(id, record.body, record.path),
-  };
+  return withRelationsField(
+    {
+      objects: [{ id, type: "decision", label: title, source: record.path }],
+      relations: [],
+      links: wikilinks(id, record.body, record.path),
+    },
+    record,
+    "decision",
+  );
 }
 
 /**
@@ -100,11 +210,15 @@ function fromRunbook(record: RecordInput): ExtractResult {
   if (slug === "_INDEX" || slug.startsWith("_")) return empty();
   const id = `action:${slug}`;
   const title = (record.body.match(/^#\s+(.+)$/m)?.[1] ?? slug).trim();
-  return {
-    objects: [{ id, type: "action", label: title, source: record.path }],
-    relations: [],
-    links: wikilinks(id, record.body, record.path),
-  };
+  return withRelationsField(
+    {
+      objects: [{ id, type: "action", label: title, source: record.path }],
+      relations: [],
+      links: wikilinks(id, record.body, record.path),
+    },
+    record,
+    "action",
+  );
 }
 
 /** Memory -> a `rule:<slug>` object (label = frontmatter `name`); body wikilinks as candidates. */
@@ -113,11 +227,15 @@ function fromMemory(record: RecordInput): ExtractResult {
   if (slug === "_INDEX" || slug === "MEMORY") return empty();
   const id = `rule:${slug}`;
   const label = str(record.frontmatter["name"]) ?? slug;
-  return {
-    objects: [{ id, type: "rule", label, source: record.path }],
-    relations: [],
-    links: wikilinks(id, record.body, record.path),
-  };
+  return withRelationsField(
+    {
+      objects: [{ id, type: "rule", label, source: record.path }],
+      relations: [],
+      links: wikilinks(id, record.body, record.path),
+    },
+    record,
+    "rule",
+  );
 }
 
 /**

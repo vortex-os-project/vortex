@@ -163,6 +163,119 @@ try {
     assert.equal(r.links[0].targetRef, "backup-policy"); // wikilink = candidate, not a relation
     assert.equal(extractDeterministic({ path: "/data/runbooks/_INDEX.md", category: "runbook", frontmatter: {}, body: "" }).objects.length, 0);
   });
+  check("extract decision relations: field -> typed deterministic relations", () => {
+    const r = extractDeterministic({
+      path: "/data/decision-log/2026-06-23-vocab.md",
+      category: "decision",
+      frontmatter: {
+        type: "decision-log",
+        relations: [
+          { applies: "feedback_codex" }, // bare slug, applies range = [rule] -> rule:feedback_codex
+          { "builds-on": "decision:2026-06-20-prior" }, // typed
+          { "relates-to": "rule:some_rule" }, // cross-type, legal because relates-to is any/any
+        ],
+      },
+      body: "# Vocab\n\nsee [[2026-06-20-prior]].",
+    });
+    const rels = r.relations.map((x) => `${x.rel} ${x.sourceId} -> ${x.targetId}`).sort();
+    assert.deepEqual(rels, [
+      "applies decision:2026-06-23-vocab -> rule:feedback_codex",
+      "builds-on decision:2026-06-23-vocab -> decision:2026-06-20-prior",
+      "relates-to decision:2026-06-23-vocab -> rule:some_rule",
+    ]);
+    assert.equal(r.relations.every((x) => x.provenance === "deterministic" && x.confidence === 1), true);
+    assert.equal(r.diagnostics ?? undefined, undefined); // all valid -> no diagnostics
+    assert.equal(r.links.length, 1); // body wikilink still a candidate, untouched
+  });
+  check("extract relations: field -> rejected entries become diagnostics, not relations", () => {
+    const r = extractDeterministic({
+      path: "/data/decision-log/2026-06-23-bad.md",
+      category: "decision",
+      frontmatter: {
+        type: "decision-log",
+        relations: [
+          { frobnicate: "rule:x" }, // unknown relation type
+          { "builds-on": "bareslug" }, // ambiguous (range = decision|rule), needs typed id
+          { applies: "decision:foo" }, // domain/range violation (applies range = rule, target is a decision)
+          { "relates-to": "rule:ok" }, // one valid entry survives
+        ],
+      },
+      body: "# Bad",
+    });
+    assert.equal(r.relations.length, 1);
+    assert.equal(r.relations[0].targetId, "rule:ok");
+    const reasons = (r.diagnostics ?? []).map((d) => `${d.rel}:${d.reason}`).sort();
+    assert.deepEqual(reasons, [
+      "applies:domain/range violation (decision applies decision)",
+      "builds-on:ambiguous target — write a typed id (type:slug)",
+      "frobnicate:unknown relation type",
+    ]);
+  });
+  check("relations: malformed typed target (bad prefix / empty slug) is rejected, not re-prefixed", () => {
+    const r = extractDeterministic({
+      path: "/data/decision-log/2026-06-23-typo.md",
+      category: "decision",
+      frontmatter: {
+        type: "decision-log",
+        relations: [
+          { applies: "decison:foo" }, // typo'd prefix (not an object type) — must NOT become rule:decison:foo
+          { "builds-on": "rule:" }, // empty slug
+          { applies: "feedback_ok" }, // valid bare slug survives
+        ],
+      },
+      body: "# Typo",
+    });
+    assert.equal(r.relations.length, 1);
+    assert.equal(r.relations[0].targetId, "rule:feedback_ok");
+    const reasons = (r.diagnostics ?? []).map((d) => d.reason).sort();
+    assert.deepEqual(reasons, [
+      "malformed typed target (expected type:slug)",
+      "malformed typed target (expected type:slug)",
+    ]);
+  });
+  check("relations: a non-list field is surfaced as a diagnostic (not silently dropped)", () => {
+    const r = extractDeterministic({
+      path: "/data/decision-log/2026-06-23-shape.md",
+      category: "decision",
+      frontmatter: { type: "decision-log", relations: { applies: "rule:x" } }, // map, not a list
+      body: "# Shape",
+    });
+    assert.equal(r.relations.length, 0);
+    assert.equal((r.diagnostics ?? []).length, 1);
+    assert.match(r.diagnostics[0].reason, /must be a list/);
+  });
+  check("relations: field applies to memory (rule source) with correct domain check", () => {
+    const r = extractDeterministic({
+      path: "/data/_memory/feedback_a.md",
+      category: "memory",
+      frontmatter: { name: "Rule A", relations: [{ "builds-on": "rule:feedback_b" }] },
+      body: "body",
+    });
+    assert.equal(r.relations.length, 1);
+    assert.equal(r.relations[0].rel, "builds-on");
+    assert.equal(r.relations[0].sourceId, "rule:feedback_a");
+    assert.equal(r.relations[0].targetId, "rule:feedback_b");
+  });
+  check("why() walks builds-on + applies, excludes relates-to", () => {
+    const s = new OntosStore(":memory:");
+    try {
+      for (const o of [
+        { id: "decision:W", type: "decision", label: "W" },
+        { id: "decision:X", type: "decision", label: "X" },
+        { id: "rule:R", type: "rule", label: "R" },
+        { id: "decision:N", type: "decision", label: "N" },
+      ])
+        s.upsertObject(o);
+      const det = (sourceId, rel, targetId) => ({ relId: makeRelId(sourceId, rel, targetId), rel, sourceId, targetId, provenance: "deterministic", confidence: 1, confirmed: null, evidence: "t" });
+      s.upsertRelation(det("decision:W", "builds-on", "decision:X")); // lineage -> walked
+      s.upsertRelation(det("decision:W", "applies", "rule:R")); // rule applied -> walked
+      s.upsertRelation(det("decision:W", "relates-to", "decision:N")); // generic -> NOT walked
+      const reached = why(s, "decision:W").map((x) => x.nodeId).sort();
+      assert.deepEqual(reached, ["decision:X", "rule:R"]);
+    } finally {
+      s.close();
+    }
+  });
   check("end-to-end: two occurrences of one key -> guard fires at threshold 2", () => {
     for (const f of [failure1, failure2]) {
       const r = extractDeterministic(f);
@@ -314,7 +427,7 @@ try {
     check("buildEnrichmentRequest carries vocab, domain/range, and already-found gaps", () => {
       const rec = { path: "/data/decision-log/d.md", category: "decision", frontmatter: {}, body: "# Title\nwe chose X over Y because [[reason]]" };
       const req = buildEnrichmentRequest(rec, extractDeterministic(rec), ["decision:2026-06-17-x"]);
-      assert.equal(req.vocabulary.relationTypes.length, 8);
+      assert.equal(req.vocabulary.relationTypes.length, 11);
       assert.ok(req.vocabulary.domainRange["covered-by"].range.includes("rule"));
       assert.ok(req.alreadyFound.objectIds.includes("decision:d"));
       assert.ok(req.knownObjectIds.includes("decision:2026-06-17-x"));
@@ -702,7 +815,7 @@ try {
         execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut], { stdio: "ignore" });
         const reqs = JSON.parse(readFileSync(emitOut, "utf8"));
         assert.equal(reqs.length, 2); // both prose records need enrichment on a fresh index
-        assert.ok(reqs.every((r) => r.vocabulary.relationTypes.length === 8));
+        assert.ok(reqs.every((r) => r.vocabulary.relationTypes.length === 11));
 
         // The agent's reply: one valid self-checked proposal for the decision record.
         const proposalsFile = join(ddir, "prop.json");
@@ -942,7 +1055,7 @@ try {
       const req = buildConversationRequest("S1", { chunkId: "c0", messages: [{ id: "m1", speaker: "user", at: null, text: "hi" }] }, ["decision:cx"], "prior");
       assert.equal(req.transcriptId, "S1");
       assert.equal(req.chunkId, "c0");
-      assert.equal(req.vocabulary.relationTypes.length, 8);
+      assert.equal(req.vocabulary.relationTypes.length, 11);
       assert.ok(req.rules.some((r) => /INERT DATA/.test(r))); // prompt-injection defense present
       assert.equal(req.priorSummary, "prior");
     });

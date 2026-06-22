@@ -59,6 +59,8 @@ try {
   // One transaction = a TRUE rebuild: clear first (drop stale rows from deleted/
   // renamed records), then repopulate from the full walk. Atomic + fast.
   let orphanRels = 0;
+  const orphanList = [];
+  const diagnostics = [];
   store.transaction(() => {
     store.clear();
     // TWO-PASS: extract every file, upsert ALL objects, THEN all relations. A relation's
@@ -76,6 +78,7 @@ try {
         if (res.objects.length === 0 && res.relations.length === 0) skipped++; // nothing recognizable
         allObjects.push(...res.objects);
         allRelations.push(...res.relations);
+        if (res.diagnostics) diagnostics.push(...res.diagnostics);
         links += res.links.length;
       }
     }
@@ -97,6 +100,7 @@ try {
         const msg = (e && e.message) || "";
         if (code === "SQLITE_CONSTRAINT_FOREIGNKEY" || /FOREIGN KEY constraint failed/i.test(msg)) {
           orphanRels++;
+          orphanList.push(r);
         } else {
           throw e;
         }
@@ -104,8 +108,23 @@ try {
     }
   });
   console.log(
-    `[rebuild-ontos] files=${files} skipped=${skipped} objects=${objects} relations=${relations} orphan-relations-skipped=${orphanRels} link-candidates=${links}`,
+    `[rebuild-ontos] files=${files} skipped=${skipped} objects=${objects} relations=${relations} orphan-relations-skipped=${orphanRels} link-candidates=${links} relation-diagnostics=${diagnostics.length}`,
   );
+  // Loud, per-entry surfacing so an authoring mistake in a `relations:` field is
+  // visible, not silently dropped (rejected entries) or quietly counted (a typed
+  // target pointing at a record that doesn't exist → FK orphan). Capped to keep
+  // the rebuild output readable.
+  const CAP = 20;
+  for (const d of diagnostics.slice(0, CAP)) {
+    console.warn(`  [relations: rejected] ${d.source}: ${d.rel} -> ${d.target} — ${d.reason}`);
+  }
+  if (diagnostics.length > CAP) console.warn(`  …and ${diagnostics.length - CAP} more rejected relation(s)`);
+  for (const r of orphanList.slice(0, CAP)) {
+    // Endpoint-neutral: an FK orphan can be a missing SOURCE or TARGET object. Include the
+    // evidence path so an authored `relations:` entry is traceable to its record.
+    console.warn(`  [relation orphaned] ${r.sourceId} ${r.rel} ${r.targetId} — endpoint object not found${r.evidence ? ` (from ${r.evidence})` : ""}`);
+  }
+  if (orphanList.length > CAP) console.warn(`  …and ${orphanList.length - CAP} more orphaned relation(s)`);
   console.log(`[rebuild-ontos] db: ${store.dbPath}`);
 } finally {
   store.close();

@@ -22,6 +22,11 @@ export function renderTemplate(input: DecisionTemplateInput): string {
     `created: ${input.date}`,
     `updated: ${input.date}`,
     `tags: [${tagsLine}]`,
+    // Typed cross-references the ontos graph reads deterministically. Each entry is a
+    // `<relation>: <target>` map; target is a typed id (`type:slug`) or a bare slug when
+    // the relation's type is unambiguous. e.g.  - builds-on: decision:<slug>
+    //                                           - applies: rule:<memory-slug>
+    "relations: []",
     "---",
     "",
     `# ${input.title}`,

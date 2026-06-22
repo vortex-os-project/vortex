@@ -19,7 +19,11 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
-_(nothing pending)_
+- **`@vortex-os/base`** — the decision-log template now seeds a `relations:` frontmatter field (the typed cross-references ontos reads). Bundled inside base, so it ships with the next base release; no functional dependency (the field is read by ontos ≥ 0.3.6 whether or not the template seeds it).
+
+## [@vortex-os/ontos 0.3.6] — 2026-06-23
+
+- **Three relation types — `applies`, `builds-on`, `relates-to` — and a record `relations:` frontmatter field, so the decision graph finally carries the cross-references decisions actually make.** The vocab's eight relation types only modelled decision↔decision links as `supersedes`/`contradicts`, but real decision-logs overwhelmingly reference each other as *applies-a-rule*, *builds-on / precedent*, or *generic association* — none of which had a slot, so the decision/action graph stayed empty while only the failure subgraph filled. A record's `relations:` field (e.g. `- builds-on: decision:<slug>`, `- applies: rule:<slug>`) is now read into TYPED, deterministic (`confidence: 1`), durable relations — the same proven pattern the failure ledger already uses for `recurs-as`/`covered-by`. Because the store does not domain/range-check a deterministic upsert, the extractor validates each entry itself: an unknown relation type, an untyped/ambiguous target, a malformed typed id (typo'd prefix or empty slug), a domain/range violation, or a non-list field all become a loud diagnostic rather than a silent drop; a well-formed target that points at a missing record FK-orphans and the rebuild lists it (endpoint-neutral, with the source path). `relates-to` is deliberately NOT symmetric (so a cross-type decision↔rule association is legal). `why()` (decision archaeology) now walks `builds-on` + `applies` and still excludes `relates-to` (a generic association is not a rationale). Body `[[wikilinks]]` remain untyped candidates — auto-promotion was deliberately deferred to keep the trusted graph clean. Designed and verified across two Codex adversarial rounds (round 1 reshaped the vocab + caught the "wikilinks already resolve" false assumption; round 2 on the implementation caught the malformed-typed-id hole + the non-list silent drop — both fixed). Suite 127/127 (6 new).
 
 ## [@vortex-os/base 0.18.18] — 2026-06-22
 

@@ -3,9 +3,12 @@ import type { RelationType, WalkStep } from "../types.js";
 import type { ConversationUse, EvidenceKind, Trust } from "../enrich/types.js";
 
 /**
- * §5B — decision archaeology. Walks the reasoning relations (supersedes /
- * contradicts / causes) from an object, returning short, evidence-first chains
- * capped at ≤ 3 hops (cycle-guarded by the store).
+ * §5B — decision archaeology. Walks the reasoning relations from an object,
+ * returning short, evidence-first chains capped at ≤ 3 hops (cycle-guarded by the
+ * store). Includes `builds-on` (lineage — this decision extends a prior one) and
+ * `applies` (the rule that governed it), the two decision-cross-reference types
+ * that answer "why did we decide this". `relates-to` is deliberately EXCLUDED: it
+ * is a generic association, not a rationale, and would pull in navigational noise.
  *
  * TODO(phase1): shape the raw walk into chains with the backing evidence
  * snippets (the store already carries `evidence` on each relation).
@@ -13,7 +16,7 @@ import type { ConversationUse, EvidenceKind, Trust } from "../enrich/types.js";
 export function why(store: OntosStore, objectId: string, maxHops = 3): WalkStep[] {
   return store.traverse(objectId, {
     maxHops,
-    rels: ["supersedes", "contradicts", "causes"],
+    rels: ["supersedes", "contradicts", "causes", "builds-on", "applies"],
   });
 }
 
