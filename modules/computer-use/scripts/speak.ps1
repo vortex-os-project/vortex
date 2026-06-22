@@ -1,4 +1,4 @@
-# computer-use — TTS speaker helper (pwsh 7; System.Speech, built-in on Windows, NO install).
+# computer-use — TTS speaker helper (pwsh 7 or Windows PowerShell 5.1; System.Speech, built-in on Windows, NO install).
 #
 # Speaks ONE already-finalized utterance and exits. The CALLER (Node reflex path) owns the security:
 # provenance prefix, sanitization, and the speech budget / no-overlap (codex r1 HIGH/MED). This helper

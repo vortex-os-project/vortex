@@ -44,7 +44,7 @@ await new Promise((r) => mock.listen(0, '127.0.0.1', r));
 const endpoint = `http://127.0.0.1:${mock.address().port}/v1`;
 
 const X = 150, Y = 150, W = 520, H = 200;
-const form = spawn('pwsh', ['-NoProfile', '-Command',
+const form = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Command',
   `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;
    $f = New-Object System.Windows.Forms.Form; $f.Text='VORTEXVLM'; $f.FormBorderStyle='None'; $f.StartPosition='Manual';
    $f.Location = New-Object System.Drawing.Point(${X},${Y}); $f.Width=${W}; $f.Height=${H}; $f.TopMost=$true; $f.BackColor=[System.Drawing.Color]::White;

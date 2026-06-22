@@ -52,11 +52,11 @@ await withServer([], async (client) => {
 
 // ── 2. redaction + audit gate (§21.4d) ──
 console.log('\n=== redaction + audit gate ===');
-const procA = spawn('pwsh', ['-NoProfile', '-Command',
+const procA = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Command',
   `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;
    $f = New-Object System.Windows.Forms.Form; $f.Text = '${ALPHA}'; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(100,100); $f.Width = 320; $f.Height = 200; $f.TopMost = $true;
    [System.Windows.Forms.Application]::Run($f)`], { stdio: 'ignore' });
-const procB = spawn('pwsh', ['-NoProfile', '-Command',
+const procB = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Command',
   `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;
    $f1 = New-Object System.Windows.Forms.Form; $f1.Text = 'VORTEXBETA'; $f1.StartPosition = 'Manual'; $f1.Location = New-Object System.Drawing.Point(900,100); $f1.Width = 300; $f1.Height = 180;
    $f2 = New-Object System.Windows.Forms.Form; $f2.Text = '${GAMMA}'; $f2.StartPosition = 'Manual'; $f2.Location = New-Object System.Drawing.Point(1300,100); $f2.Width = 300; $f2.Height = 180; $f2.TopMost = $true;
@@ -66,7 +66,7 @@ process.on('exit', () => { try { procA.kill(); } catch {} try { procB.kill(); } 
 let appeared = false;
 for (let i = 0; i < 30; i++) {
   await sleep(300);
-  const pr = spawn('pwsh', ['-NoProfile', '-Command', `(Get-Process | Where-Object { $_.MainWindowTitle -eq '${ALPHA}' }).Count`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const pr = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Command', `(Get-Process | Where-Object { $_.MainWindowTitle -eq '${ALPHA}' }).Count`], { stdio: ['ignore', 'pipe', 'ignore'] });
   let out = ''; pr.stdout.on('data', (d) => out += d);
   await new Promise((r) => pr.on('close', r));
   if (parseInt(out.trim(), 10) >= 1) { appeared = true; break; }

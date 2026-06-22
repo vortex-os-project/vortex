@@ -29,6 +29,31 @@ const PKG_VERSION = (() => {
   catch { return '0.0.0'; }
 })();
 
+// ── PowerShell host resolution (Windows) ──────────────────────────────────────
+// The screen/voice .ps1 helpers were written for and tested under pwsh 7, but many machines have only the
+// in-box Windows PowerShell 5.1 (powershell.exe) — so a user without pwsh 7 was hard-blocked ("pwsh not
+// found"). The scripts are 5.1-compatible (no pwsh-7-only syntax; inline C# stays C# 5; the assemblies are
+// .NET-Framework in-box), so PREFER pwsh 7 (the tested path) and FALL BACK to 5.1 when pwsh is absent.
+// Resolved ONCE at startup (the probe spawn is ~150-370ms). VORTEX_CU_PWSH overrides the choice explicitly
+// (a TRUSTED config override — same trust level as PATH; env is already the code-execution boundary, so no
+// extra validation buys security here, consistent with the other VORTEX_CU_* env config in this file).
+const PS51 = join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+function resolvePwsh() {
+  if (plat !== 'win32') return 'pwsh';
+  if (process.env.VORTEX_CU_PWSH) return process.env.VORTEX_CU_PWSH;   // explicit override wins
+  try {
+    const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore', timeout: 8000, windowsHide: true });
+    if (!r.error && r.status === 0) return 'pwsh';
+  } catch { /* not found → fall through to 5.1 */ }
+  if (existsSync(PS51)) {
+    process.stderr.write('[computer-use] PowerShell 7 (pwsh) not found — using the in-box Windows PowerShell 5.1 fallback. For the tested path install pwsh 7: winget install --id Microsoft.PowerShell\n');
+    return PS51;
+  }
+  process.stderr.write('[computer-use] No PowerShell found (pwsh 7 / Windows PowerShell 5.1). Screen tools will fail. Install pwsh 7: winget install --id Microsoft.PowerShell\n');
+  return 'pwsh';   // last resort: let the first spawn surface a clear ENOENT naming pwsh
+}
+const PSH = resolvePwsh();   // the resolved PowerShell executable shared by all .ps1 invocations below
+
 // Resolve the user config file `computer-use.config.json`. HISTORY: it was read only from `dir` (this
 // scripts/ folder INSIDE node_modules) — a path the docs never named and that npm wipes on every reinstall,
 // so a documented redaction denylist / tts / companion config silently never loaded. NOW, in order:
@@ -167,10 +192,10 @@ function auditLog(tool, payload, imageItems) {
 // OS-native backend (same as action-ext.mjs — a single source would be ideal, but it's duplicated since this is a PoC)
 const B = {
   win32: {
-    probe:   ['pwsh', ['-NoProfile', '-File', join(dir, 'probe.ps1')]],
-    read:    ['pwsh', ['-NoProfile', '-File', join(dir, 'read-ui.ps1')]],
-    classify: ['pwsh', ['-NoProfile', '-File', join(dir, 'classify.ps1')]],
-    capture: ['pwsh', ['-NoProfile', '-File', join(dir, 'point-to-ask.ps1')]],
+    probe:   [PSH, ['-NoProfile', '-File', join(dir, 'probe.ps1')]],
+    read:    [PSH, ['-NoProfile', '-File', join(dir, 'read-ui.ps1')]],
+    classify: [PSH, ['-NoProfile', '-File', join(dir, 'classify.ps1')]],
+    capture: [PSH, ['-NoProfile', '-File', join(dir, 'point-to-ask.ps1')]],
   },
   darwin: {
     probe:   ['bash', [join(dir, 'mac', 'probe.sh')]],
@@ -251,7 +276,7 @@ function runBackendAsync(kind, extraArgs = [], timeoutMs = 120000, cleanupDir = 
 //   on crash, reject in-flight (no auto-retry of side-effect ops) · on no-response timeout, kill the worker and re-spawn.
 // Multi-instance: each MCP server has its own worker (dedicated pipe) -> no conflicts. On parent exit the
 //   worker auto-terminates via stdin EOF. watch isn't run on the worker (avoids long occupation) — done per-call.
-const WORKER = ['pwsh', ['-NoProfile', '-File', join(dir, 'worker.ps1')]];
+const WORKER = [PSH, ['-NoProfile', '-File', join(dir, 'worker.ps1')]];
 const WORKER_IDLE_MS = Number(process.env.VORTEX_AX_WORKER_IDLE_MS || 60000);
 const OP_TIMEOUT_MS = Number(process.env.VORTEX_AX_OP_TIMEOUT_MS || 10000);
 
@@ -428,11 +453,11 @@ function watchTargetLabel(a) {
 // A registered trigger crossing fires beep / say(fixed phrase) / ocr(read the region's text) directly from
 // the watch loop. Speech goes through the GLOBAL speech safety (codex r1): screen-derived text (ocr) is
 // never voiced raw — it gets a "화면 글자:" provenance prefix + control/secret shaping + a per-minute
-// utterance & seconds budget with no-overlap and auto-mute. OCR uses the in-box Windows PowerShell 5.1
-// (pwsh 7 can't load WinRT OCR); TTS uses pwsh 7 System.Speech. Both are spawned (non-blocking) and
-// degrade silently if absent. The OCR crop comes from the SAME denylist-gated worker capture (never an
-// arbitrary file), so a denylisted window blocks reflex OCR too (codex r1 MED).
-const PS51 = join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+// utterance & seconds budget with no-overlap and auto-mute. OCR ALWAYS uses the in-box Windows PowerShell
+// 5.1 (pwsh 7 can't load WinRT OCR); TTS uses the resolved host PSH (pwsh 7, or the 5.1 fallback) System.Speech.
+// Both are spawned (non-blocking) and degrade silently if absent. The OCR crop comes from the SAME
+// denylist-gated worker capture (never an arbitrary file), so a denylisted window blocks reflex OCR too
+// (codex r1 MED). PS51 is defined once near the top (PowerShell host resolution).
 const OCR_SCRIPT = join(dir, 'ocr.ps1');
 const SPEAK_SCRIPT = join(dir, 'speak.ps1');
 const OCR_LANG = process.env.VORTEX_CU_OCR_LANG || 'ko';
@@ -508,13 +533,13 @@ function reflexSpeak(kind, text) {
       if (TTS_SPEED != null) sargs.push('--speed', String(TTS_SPEED));
       if (earcon) sargs.push('--earcon');
       if (SPEAK_TOWAV_DIR) sargs.push('--to-wav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
-      child = spawn(process.execPath, sargs, { stdio: 'ignore' });
+      child = spawn(process.execPath, sargs, { stdio: 'ignore', env: { ...process.env, VORTEX_CU_PWSH: PSH } });
     } else {
       const args = ['-NoProfile', '-File', SPEAK_SCRIPT, '-Text', utt];
       if (HEAMI_RATE != null) args.push('-Rate', String(HEAMI_RATE));
       if (earcon) args.push('-Earcon', 'screen');
       if (SPEAK_TOWAV_DIR) args.push('-ToWav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
-      child = spawn('pwsh', args, { stdio: 'ignore' });
+      child = spawn(PSH, args, { stdio: 'ignore' });
     }
     speakingChild = child;
     // Release the budget EXACTLY ONCE per child, and only if this child still owns the active reservation —

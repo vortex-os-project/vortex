@@ -17,10 +17,23 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// PowerShell host for the audio-duck spawn. mcp-stdio (our normal caller) forwards its resolved choice via
+// VORTEX_CU_PWSH — that path takes it verbatim with NO probe. Only DIRECT invocation (no parent env) probes:
+// prefer pwsh 7, else the in-box Windows PowerShell 5.1 — so a 5.1-only box still ducks instead of failing.
+const DUCK_HOST = process.env.VORTEX_CU_PWSH || (() => {
+  if (process.platform !== 'win32') return 'pwsh';
+  try {
+    const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore', timeout: 8000, windowsHide: true });
+    if (!r.error && r.status === 0) return 'pwsh';
+  } catch { /* fall through to 5.1 */ }
+  const ps51 = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return fs.existsSync(ps51) ? ps51 : 'pwsh';
+})();
 
 function emit(o) { process.stdout.write(JSON.stringify(o) + '\n'); }
 
@@ -251,7 +264,7 @@ function playWav(wavPath) {
     if (process.platform !== 'win32') return resolve(false);
     const duckScript = path.join(__dirname, 'audio-duck.ps1');
     const factor = process.env.VORTEX_CU_DUCK === 'off' ? '1.0' : (process.env.VORTEX_CU_DUCK_FACTOR || '0.3');
-    const ps = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-File', duckScript, '-WavPath', wavPath, '-Factor', factor], { stdio: 'ignore' });
+    const ps = spawn(DUCK_HOST, ['-NoProfile', '-NonInteractive', '-File', duckScript, '-WavPath', wavPath, '-Factor', factor], { stdio: 'ignore' });
     const kill = () => { try { ps.kill(); } catch {} };
     process.once('SIGTERM', kill); process.once('SIGINT', kill);
     ps.on('exit', () => resolve(true));

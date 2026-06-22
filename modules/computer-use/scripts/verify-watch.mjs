@@ -23,7 +23,7 @@ const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'
 
 // A still form at a known rect that cuts color twice on a timer, then stops — two synthetic scene cuts.
 const X = 120, Y = 120, W = 420, H = 300;
-const formProc = spawn('pwsh', ['-NoProfile', '-Command',
+const formProc = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Command',
   `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;
    $f = New-Object System.Windows.Forms.Form; $f.Text='VORTEXWATCH'; $f.FormBorderStyle='None'; $f.StartPosition='Manual';
    $f.Location = New-Object System.Drawing.Point(${X},${Y}); $f.Width=${W}; $f.Height=${H}; $f.TopMost=$true; $f.BackColor=[System.Drawing.Color]::White;

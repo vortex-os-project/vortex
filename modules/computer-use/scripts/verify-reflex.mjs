@@ -25,7 +25,7 @@ const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'
 const X = 140, Y = 140, W = 560, H = 200;
 // Same proven mechanism as verify-watch: change the FORM BackColor on a timer (a large, reliably-detected
 // change). Watched BY WINDOW so DPI/placement can't make the watch miss it.
-const form = spawn('pwsh', ['-NoProfile', '-Command',
+const form = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Command',
   `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;
    $f = New-Object System.Windows.Forms.Form; $f.Text='VORTEXREFLEX'; $f.FormBorderStyle='None'; $f.StartPosition='Manual';
    $f.Location = New-Object System.Drawing.Point(${X},${Y}); $f.Width=${W}; $f.Height=${H}; $f.TopMost=$true; $f.BackColor=[System.Drawing.Color]::White;
