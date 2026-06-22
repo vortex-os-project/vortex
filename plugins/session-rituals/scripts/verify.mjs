@@ -110,6 +110,9 @@ import {
   resolveInstanceRoot,
   GUARD_WRITE_COMMAND,
   GUARD_WRITE_MATCHER,
+  GUARD_FAILURE_ADMISSION_COMMAND,
+  failureAdmissionDecision,
+  lastAssistantTextAndCommands,
   runArchiveSync,
   sweepRawArchive,
   sweepOrphanTempFiles,
@@ -6426,6 +6429,49 @@ async function verifyGuard(log, fail) {
   const noGuard = ensureVortexHooks({});
   if ((noGuard.settings.hooks?.PreToolUse ?? []).length > 0) fail("without opts.guard no PreToolUse must be added");
   log("guard wiring OK (added once, idempotent, custom matcher respected, opt-in only)");
+
+  // failure-admission Stop guard: opts.guard also wires it (blocking, no async), idempotent, opt-in.
+  const fa1 = ensureVortexHooks({}, { guard: true });
+  const faGrp = (fa1.settings.hooks?.Stop ?? []).find((g) => (g.hooks ?? []).some((h) => h.command === GUARD_FAILURE_ADMISSION_COMMAND));
+  if (!faGrp) fail("guard wiring must add the failure-admission Stop hook");
+  const faHook = (faGrp?.hooks ?? []).find((h) => h.command === GUARD_FAILURE_ADMISSION_COMMAND);
+  if (faHook?.async) fail("failure-admission Stop hook must be synchronous (no async) so it can block the stop");
+  const fa2 = ensureVortexHooks(fa1.settings, { guard: true });
+  if (!fa2.alreadyWired) fail("failure-admission wiring must be idempotent");
+  const faNo = ensureVortexHooks({});
+  if ((faNo.settings.hooks?.Stop ?? []).some((g) => (g.hooks ?? []).some((h) => h.command === GUARD_FAILURE_ADMISSION_COMMAND))) {
+    fail("without opts.guard no failure-admission Stop hook must be added");
+  }
+  log("failure-admission Stop wiring OK (added once, synchronous, idempotent, opt-in only)");
+
+  // failure-admission guard BEHAVIOR (pure decision + transcript parse) — promoted from host-verified cases.
+  {
+    const M = { regexes: [/\bmy mistake\b/i, /\bi was wrong\b/i], substrings: ["실수했", "틀렸습니다"] };
+    const mk = (assistantText, cmd) => {
+      const content = [{ type: "text", text: assistantText }];
+      if (cmd) content.push({ type: "tool_use", name: "Bash", input: { command: cmd } });
+      return [
+        { type: "user", message: { content: [{ type: "text", text: "q" }] } },
+        { type: "assistant", message: { content } },
+      ];
+    };
+    const dec = (entries) => {
+      const { text, commands } = lastAssistantTextAndCommands(entries);
+      return failureAdmissionDecision(text, commands, M);
+    };
+    if (!dec(mk("My mistake — let me fix it."))) fail("admission(en) + no record must block");
+    if (dec(mk("My mistake.", "npx vortex failure record --key x --what y"))) fail("admission + real record invocation must exempt");
+    if (!dec(mk("My mistake.", "echo vortex failure record"))) fail("echo mentioning the phrase must NOT exempt (tightened)");
+    if (dec(mk("All good, nothing to change."))) fail("no admission must not block");
+    if (!dec(mk("아 제가 실수했습니다."))) fail("admission via instance substring (ko) must block");
+    if (dec(mk("우리 실수 패턴을 분석합니다."))) fail("topic mention (no committal substring) must not block");
+    const noTurn = [
+      { type: "user", message: { content: [{ type: "tool_result", content: "ok" }] } },
+      { type: "assistant", message: { content: [{ type: "text", text: "My mistake." }] } },
+    ];
+    if (dec(noTurn)) fail("no genuine user prompt in view must skip (blank text)");
+    log("failure-admission behavior OK (en regex + ko substring, real-vs-echo exemption, topic/no-turn skip)");
+  }
 
   // self-recording denials: counted once per incident (10-min dedup window)
   {

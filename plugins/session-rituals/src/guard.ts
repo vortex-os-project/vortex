@@ -26,7 +26,7 @@
  *    FAIL-OPEN: exit 0, no output, never a blocked write from a guard bug.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { loadVortexConfig, makeContext } from "@vortex-os/core";
 
@@ -149,6 +149,281 @@ export function guardWriteDecision(payloadText: string): string | null {
   }
 }
 
+// ── `vortex guard failure-admission` — Stop-hook nudge ──────────────────────
+// When the model's final message admits its OWN mistake but no `vortex failure
+// record` ran in the same turn, block the turn-end ONCE and nudge to record it —
+// so a self-corrected failure still accumulates a recurrence count and links to a
+// covering rule (otherwise the self-improvement ladder can never escalate it). One
+// hook covers BOTH "the user pushed back (and I answered with an admission)" and "I
+// quietly self-corrected". A NUDGE, not an auto-record: a regex cannot pick the
+// recurrence_key, and "admitting MY error" vs "discussing errors" cannot be decided
+// mechanically — the AGENT judges whether it is a real ledgerable failure.
+//
+// i18n: framework content is English, so base ships ENGLISH admission patterns only.
+// An instance adds its own language's patterns via `.agent/vortex.json` →
+// `failureAdmissionGuard.extraPatterns` (and can disable with `enabled: false`).
+// Fail-open everywhere (any error → exit 0, never bricks the turn); loop-safe via
+// `stop_hook_active`; blocks at most once per turn.
+
+/** The Stop hook command `vortex init` wires (direct-node-first for per-turn speed; self-silencing). */
+export const GUARD_FAILURE_ADMISSION_COMMAND =
+  'node "node_modules/@vortex-os/base/bin/vortex.mjs" guard failure-admission || npx --no-install vortex guard failure-admission || exit 0';
+
+/** English self-admission patterns (committal first-person). Author-controlled → safe to compile as regex. */
+const DEFAULT_ADMISSION_PATTERNS: readonly string[] = [
+  "\\b(?:my mistake|i was wrong|i made (?:a|an) (?:mistake|error)|my error\\b|i misjudged|i incorrectly\\b|i overlooked\\b|i missed\\b|i forgot\\b|i failed to\\b|i got (?:that|this) wrong|i stand corrected)\\b",
+];
+
+// Bounds (defensive — a base Stop hook runs every turn; user config is trusted but a typo must
+// never hang or starve the hook): instance config file size, extra-pattern count/length, stdin
+// payload size. The transcript is separately tail-bounded in the CLI below.
+const MAX_CONFIG_BYTES = 256 * 1024;
+const MAX_EXTRA_PATTERNS = 64;
+const MAX_PATTERN_LEN = 256;
+const MAX_STDIN_BYTES = 4 * 1024 * 1024;
+
+/** A `[npx] vortex failure record` at a command boundary — best-effort, NOT a shell parse (a heredoc /
+ *  multiline body line could still match). Enough to stop `echo`/`grep`/comment mentions from counting
+ *  as "recorded this turn" (Codex r1 MED); the agent's own judgment is the real backstop. */
+const RECORD_INVOCATION = /(?:^|[\n;&|])\s*(?:npx\s+(?:--no-install\s+)?)?vortex\s+failure\s+record\b/i;
+
+/** Agent-facing nudge reason (English — read by the agent, not localized for a human). */
+const FAILURE_ADMISSION_REASON = [
+  "VortEX guard: you acknowledged your own mistake this turn, but no `vortex failure record` ran.",
+  "A self-corrected failure that is not logged never accumulates a recurrence count and never links to a covering rule — the self-improvement ladder cannot escalate it.",
+  'If this is a real, ledgerable failure, record it now: `npx vortex failure record --key <root-cause-kebab> --what "<one line>" --signal self_detected|user_pushback [--rule <covering-memory-slug>]`.',
+  "If it is a false positive (discussing mistakes, a quote, a trivial typo), just finish again — this guard blocks at most once per turn.",
+].join("\n");
+
+/** Compiled admission matchers: base English regexes + instance LITERAL substrings (lower-cased). */
+export interface AdmissionMatchers {
+  readonly regexes: readonly RegExp[];
+  readonly substrings: readonly string[];
+}
+
+/** Read at most `max` bytes from a REGULAR file (tail for transcripts, head for config). Returns null
+ *  when the path is missing / not a regular file (FIFO/device/dir) or on any IO error — so a hostile or
+ *  malformed path never blocks the read (Codex r2). */
+function readRegularFile(path: string, max: number, fromTail: boolean): string | null {
+  try {
+    if (!existsSync(path)) return null;
+    const st = statSync(path);
+    if (!st.isFile()) return null;
+    if (st.size <= max) return readFileSync(path, "utf8");
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.alloc(max);
+      const n = readSync(fd, buf, 0, max, fromTail ? st.size - max : 0);
+      return buf.toString("utf8", 0, n);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Read stdin with a HARD byte cap, bounded AS IT READS (never buffers the whole stream first), so an
+ *  oversized payload can't exhaust memory before a length check would (Codex r2 HIGH). Returns null on
+ *  oversize or any error → caller fails open. */
+function readStdinCapped(maxBytes: number): string | null {
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.alloc(65536);
+    for (;;) {
+      let n: number;
+      try {
+        n = readSync(0, buf, 0, buf.length, null);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EAGAIN") continue; // non-blocking stdin not ready yet
+        break; // EOF surfaces as a throw on some platforms
+      }
+      if (n === 0) break;
+      if (total + n > maxBytes) return null; // oversized → fail open
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      total += n;
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve enabled flag + admission matchers. Base defaults are REGEX (author-controlled, safe).
+ * Instance `extraPatterns` are matched as LITERAL case-insensitive substrings — NOT compiled as
+ * regex — so a non-expert's config can never introduce catastrophic backtracking that hangs the
+ * per-turn Stop hook (Codex r1 HIGH). The config is read as a bounded regular file. On ANY problem
+ * the result is the English defaults with the guard ENABLED — fail-SAFE (degrade to the base guard),
+ * NOT fail-open (the only way to disable is an explicit `enabled: false`).
+ */
+function loadAdmissionGuardConfig(startDir: string): { enabled: boolean; matchers: AdmissionMatchers } {
+  const regexes: RegExp[] = [];
+  for (const src of DEFAULT_ADMISSION_PATTERNS) {
+    try {
+      regexes.push(new RegExp(src, "i"));
+    } catch {
+      /* a broken default would be a base bug; skip rather than throw */
+    }
+  }
+  const substrings: string[] = [];
+  let enabled = true;
+  try {
+    const root = resolveInstanceRoot(startDir);
+    if (root) {
+      const cfgText = readRegularFile(join(root, ".agent", "vortex.json"), MAX_CONFIG_BYTES, false);
+      if (cfgText !== null) {
+        const raw = JSON.parse(cfgText) as Record<string, unknown>;
+        const g = raw.failureAdmissionGuard;
+        if (g && typeof g === "object" && !Array.isArray(g)) {
+          const gg = g as Record<string, unknown>;
+          if (gg.enabled === false) enabled = false;
+          if (Array.isArray(gg.extraPatterns)) {
+            for (const p of gg.extraPatterns) {
+              if (typeof p === "string" && p.length > 0 && p.length <= MAX_PATTERN_LEN) {
+                substrings.push(p.toLowerCase());
+                if (substrings.length >= MAX_EXTRA_PATTERNS) break;
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    /* fail-safe: English defaults, guard stays enabled */
+  }
+  return { enabled, matchers: { regexes, substrings } };
+}
+
+interface TranscriptEntry {
+  readonly type?: string;
+  readonly message?: { readonly content?: unknown };
+}
+
+/** Final assistant text + this-turn Bash/PowerShell commands; turnStart not found → blank (skip). */
+export function lastAssistantTextAndCommands(entries: readonly TranscriptEntry[]): {
+  text: string;
+  commands: string;
+} {
+  let turnStart = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e && e.type === "user") {
+      const c = e.message?.content;
+      const isToolResult =
+        Array.isArray(c) &&
+        c.some((p) => p && typeof p === "object" && (p as Record<string, unknown>).type === "tool_result");
+      if (!isToolResult) {
+        turnStart = i;
+        break;
+      }
+    }
+  }
+  if (turnStart < 0) return { text: "", commands: "" };
+  let text = "";
+  let commands = "";
+  for (const e of entries.slice(turnStart)) {
+    if (!e || e.type !== "assistant") continue;
+    const content = e.message?.content;
+    if (typeof content === "string") {
+      text = content;
+      continue;
+    }
+    if (!Array.isArray(content)) continue;
+    text = content
+      .filter(
+        (p) =>
+          p &&
+          typeof p === "object" &&
+          (p as Record<string, unknown>).type === "text" &&
+          typeof (p as Record<string, unknown>).text === "string",
+      )
+      .map((p) => (p as Record<string, unknown>).text as string)
+      .join("\n");
+    for (const p of content) {
+      if (!p || typeof p !== "object") continue;
+      const part = p as Record<string, unknown>;
+      if (part.type === "tool_use" && (part.name === "Bash" || part.name === "PowerShell")) {
+        const input = part.input as Record<string, unknown> | undefined;
+        if (input && typeof input.command === "string") commands += "\n" + input.command;
+      }
+    }
+  }
+  return { text, commands };
+}
+
+/**
+ * Pure decision: given the final assistant text, the turn's shell commands, and the resolved
+ * matchers, return the block-decision JSON when a self-admission is present and no failure was
+ * recorded this turn, else null. Exported so the behavior is unit-testable (Codex r1 MED).
+ */
+export function failureAdmissionDecision(
+  text: string,
+  commands: string,
+  matchers: AdmissionMatchers,
+): string | null {
+  if (!text || !text.trim()) return null;
+  const lower = text.toLowerCase();
+  const hit =
+    matchers.regexes.some((re) => re.test(text)) || matchers.substrings.some((s) => lower.includes(s));
+  if (!hit) return null;
+  if (RECORD_INVOCATION.test(commands)) return null; // an actual record invocation this turn → exempt
+  return JSON.stringify({ decision: "block", reason: FAILURE_ADMISSION_REASON });
+}
+
+/**
+ * CLI entry — `vortex guard failure-admission` (stdin: Stop payload JSON). Blocks the
+ * turn-end ONCE (decision JSON on stdout) when a self-admission is present and no
+ * `vortex failure record` ran this turn. Always exits 0; any error is fail-open silent.
+ */
+async function runFailureAdmissionGuard(
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  if (process.stdin.isTTY) {
+    err("[vortex] guard failure-admission reads a Claude Code Stop payload from stdin — it is wired by `vortex init` as a hook, not run by hand.\n");
+    return 0;
+  }
+  const rawPayload = readStdinCapped(MAX_STDIN_BYTES);
+  if (rawPayload === null) return 0; // oversized / unreadable stdin → fail-open
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(rawPayload || "{}") as Record<string, unknown>;
+  } catch {
+    return 0;
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return 0;
+  if (payload.stop_hook_active === true) return 0; // loop guard: a prior block drove this continuation
+  const tp = payload.transcript_path;
+  if (typeof tp !== "string" || !tp) return 0;
+
+  const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
+  const cfg = loadAdmissionGuardConfig(cwd);
+  if (!cfg.enabled || (cfg.matchers.regexes.length === 0 && cfg.matchers.substrings.length === 0)) return 0;
+
+  // Transcript: only the last 2MB of a regular file (a torn first line just fails JSON.parse and is
+  // dropped). A missing / non-regular / unreadable path → fail-open.
+  const rawText = readRegularFile(tp, 2 * 1024 * 1024, true);
+  if (rawText === null) return 0;
+
+  const entries: TranscriptEntry[] = [];
+  for (const line of rawText.split("\n")) {
+    if (!line) continue;
+    try {
+      entries.push(JSON.parse(line) as TranscriptEntry);
+    } catch {
+      /* skip a torn/malformed JSONL line, keep going */
+    }
+  }
+  if (entries.length === 0) return 0;
+
+  const { text, commands } = lastAssistantTextAndCommands(entries);
+  const decision = failureAdmissionDecision(text, commands, cfg.matchers);
+  if (decision) out(decision + "\n");
+  return 0;
+}
+
 /**
  * CLI entry — `vortex guard write` (stdin: PreToolUse payload JSON).
  * Always exits 0: a deny is expressed via the JSON decision on stdout, and
@@ -159,8 +434,9 @@ export async function runGuardCli(
   out: (s: string) => void,
   err: (s: string) => void,
 ): Promise<number> {
+  if (argv[0] === "failure-admission") return runFailureAdmissionGuard(out, err);
   if (argv[0] !== "write") {
-    err("[vortex] guard subcommands: write — PreToolUse hook body, reads the payload JSON from stdin.\n");
+    err("[vortex] guard subcommands: write (PreToolUse control-byte deny) · failure-admission (Stop self-admission nudge) — hook bodies that read the payload JSON from stdin.\n");
     return 0;
   }
   if (process.stdin.isTTY) {

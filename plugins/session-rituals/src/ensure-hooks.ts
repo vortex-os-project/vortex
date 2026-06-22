@@ -69,8 +69,8 @@ export const SESSION_TICK_COMMAND =
 // Same conventions as the session hooks: bare bin name, `--no-install`
 // fail-closed, `|| exit 0` self-silencing (a deny is JSON on stdout, exit 0,
 // so the wrapper never masks it). Kept in sync with guard.ts.
-export { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER } from "./guard.js";
-import { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER } from "./guard.js";
+export { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER, GUARD_FAILURE_ADMISSION_COMMAND } from "./guard.js";
+import { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER, GUARD_FAILURE_ADMISSION_COMMAND } from "./guard.js";
 
 // Older command shapes a prior `init`/`global-setup` may have written. On the next
 // `ensureVortexHooks` run each migrates IN PLACE to the current command, so the
@@ -266,6 +266,24 @@ export function ensureVortexHooks(
         { matcher: GUARD_WRITE_MATCHER, hooks: [{ type: "command", command: GUARD_WRITE_COMMAND }] },
       ];
       added.push("PreToolUse");
+    }
+  }
+
+  // Stop-hook self-admission nudge — BLOCKING/synchronous (no `async`), so it can return a
+  // decision that holds the turn-end once. Same `opts.guard` gate as the write-guard (init
+  // wires it; global-setup does not — it's instance-scoped). Idempotent by command, appended
+  // alongside any tick group already on Stop.
+  if (opts?.guard) {
+    const src = hooks.Stop ?? [];
+    const wired = src.some((g) =>
+      (g.hooks ?? []).some((h) => h.command === GUARD_FAILURE_ADMISSION_COMMAND),
+    );
+    if (!wired) {
+      hooks.Stop = [
+        ...src,
+        { hooks: [{ type: "command", command: GUARD_FAILURE_ADMISSION_COMMAND }] },
+      ];
+      added.push("Stop");
     }
   }
 

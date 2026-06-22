@@ -379,7 +379,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
           `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
-          `  guard          —  deterministic write-time guards (\`write\` = PreToolUse hook body; wired by \`vortex init\`)\n\n` +
+          `  guard          —  deterministic hooks (\`write\` = PreToolUse control-byte deny; \`failure-admission\` = Stop self-admission nudge; wired by \`vortex init\`)\n\n` +
           `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
