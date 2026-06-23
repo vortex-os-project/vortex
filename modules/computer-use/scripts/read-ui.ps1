@@ -1,4 +1,4 @@
-# computer-use — P1 read_ui (throwaway PoC) — CLI adapter over the shared logic in lib.ps1.
+# computer-use -- P1 read_ui (throwaway PoC) -- CLI adapter over the shared logic in lib.ps1.
 # Active/targeted window UIA tree (elements, roles, coordinates, id) + TextPattern body text -> JSON, zero images. Logic lives in lib.ps1::Get-AxReadUi.
 param(
   [int]$MaxDepth = 5,

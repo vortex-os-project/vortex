@@ -1,4 +1,4 @@
-# computer-use — OCR helper (Windows PowerShell 5.1 ONLY; invoked via powershell.exe).
+# computer-use -- OCR helper (Windows PowerShell 5.1 ONLY; invoked via powershell.exe).
 #
 # Why a separate helper: the resident worker runs under pwsh 7 (.NET Core), which dropped the WinRT
 # projection, so Windows.Media.Ocr (built-in, offline, NO install) cannot be loaded there. pwsh 7
@@ -6,15 +6,15 @@
 # where the WinRT types load. This powers the reflex path: read on-screen text WITHOUT a cloud LLM
 # round-trip, so an alert can be spoken in well under a second.
 #
-# Contract: input -ImagePath <png>; output exactly ONE JSON line on stdout — {ok, text, lang, ms} on
+# Contract: input -ImagePath <png>; output exactly ONE JSON line on stdout -- {ok, text, lang, ms} on
 # success, {ok:false, error} on failure (exit 1). Nothing else is written to stdout (clean to parse).
 # The PARENT must invoke this with an argument array (never a shell string): powershell.exe -NoProfile
 # -NonInteractive -ExecutionPolicy Bypass -File <abs ocr.ps1> -ImagePath <abs temp png>, and must impose
 # its OWN hard spawn timeout + temp-PNG cleanup + non-JSON-stdout handling (codex r1).
 #
 # SECURITY: the recognized text is UNTRUSTED input (it is screen content). It is for narration/alerting
-# ONLY — it must never be turned into an action or an instruction the agent follows, and a speaking
-# caller MUST add a provenance prefix + shape/cap it before TTS (design §14/§16/§24, codex r1 HIGH).
+# ONLY -- it must never be turned into an action or an instruction the agent follows, and a speaking
+# caller MUST add a provenance prefix + shape/cap it before TTS (design S14/S16/S24, codex r1 HIGH).
 # Defence-in-depth here: only OCR files under the allowed temp root, bound every WinRT await with a
 # timeout, and pre-shape/cap the emitted text so a hung or hostile crop can't stall or flood the caller.
 param(
@@ -69,7 +69,7 @@ try {
   $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
   $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
   $soft = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-  # Windows OCR is picky about pixel format on some decoders — normalize to Bgra8 for robustness (codex r1 low/med).
+  # Windows OCR is picky about pixel format on some decoders -- normalize to Bgra8 for robustness (codex r1 low/med).
   if ($soft.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8) {
     $soft = [Windows.Graphics.Imaging.SoftwareBitmap]::Convert($soft, [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)
   }

@@ -1,8 +1,8 @@
-# computer-use — shared logic library (throwaway PoC)
+# computer-use -- shared logic library (throwaway PoC)
 # Contract (important): functions in this file "return objects only" and write nothing to stdout.
 #   -> shared via dot-source by the standalone scripts (probe/read-ui/point-to-ask) and worker.ps1.
 #   -> output (ConvertTo-Json) and framing are the caller's (adapter's) job. If you need to log, use [Console]::Error.
-# (In the JSON-lines worker, stdout pollution = a broken parser, so this separation is essential — codex cross-check finding #3)
+# (In the JSON-lines worker, stdout pollution = a broken parser, so this separation is essential -- codex cross-check finding #3)
 
 function Initialize-AxEnv {
   # Heavy one-time setup: encoding, native types, DPI, assemblies. Safe to re-call / re-dot-source (idempotent).
@@ -26,12 +26,12 @@ public static class AxNative {
   [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
   [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int max);
-  // "Is it OK to interrupt the user right now?" — the global interruptibility gate (1=NOT_PRESENT, 2=BUSY,
+  // "Is it OK to interrupt the user right now?" -- the global interruptibility gate (1=NOT_PRESENT, 2=BUSY,
   //   3=RUNNING_D3D_FULL_SCREEN, 4=PRESENTATION_MODE, 5=ACCEPTS_NOTIFICATIONS, 6=QUIET_TIME, 7=APP). Returns HRESULT.
   [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
   private delegate bool AxEnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll", SetLastError=true)] private static extern bool EnumWindows(AxEnumProc cb, IntPtr l);
-  // Enumerate every visible (not minimized, area>0) top-level window as (pid, rect, title) — so the denylist checks not just the
+  // Enumerate every visible (not minimized, area>0) top-level window as (pid, rect, title) -- so the denylist checks not just the
   //   main window but secondary windows, popups, and dialogs too (codex r2 BLOCKER). The callback only needs to live for the duration of the synchronous call (hold the delegate in a local variable to prevent GC).
   //   EnumWindows returning false = a real failure -> throw (since the callback always returns true, false can only mean an API failure). The caller handles it fail-closed (codex r3 LOW).
   public static List<AxWin> VisibleWindows() {
@@ -54,7 +54,7 @@ public static class AxNative {
 }
 "@
   }
-  # Per-thread per-monitor-v2 — bypasses pwsh's SYSTEM manifest (coordinates become physical per-monitor).
+  # Per-thread per-monitor-v2 -- bypasses pwsh's SYSTEM manifest (coordinates become physical per-monitor).
   [void][AxNative]::SetProcessDpiAwarenessContext([IntPtr](-4))   # bonus for unaware hosts
   [void][AxNative]::SetThreadDpiAwarenessContext([IntPtr](-4))    # always works, pwsh included
   Add-Type -AssemblyName System.Drawing
@@ -83,7 +83,7 @@ function Get-AxDetailPreset([string]$Detail) {
   }
 }
 
-# Sound alert — call when there's something to show the user during watching (so they notice while looking at a game / another screen). A precursor to future TTS.
+# Sound alert -- call when there's something to show the user during watching (so they notice while looking at a game / another screen). A precursor to future TTS.
 function Get-AxBeepPattern([string]$Pattern) {
   switch ($Pattern) {
     'warn'   { @{ count = 2; frequency = 988;  durationMs = 180 } }
@@ -132,7 +132,7 @@ function Get-AxProbe {
   } finally { if ($g0) { $g0.Dispose() }; $tmp.Dispose() }
   $cur = [System.Windows.Forms.Cursor]::Position
   $out.cursor = "$($cur.X),$($cur.Y)"
-  # Latency probe uses a SYNTHETIC fill, NOT a real desktop grab — probe must not capture screen content before a
+  # Latency probe uses a SYNTHETIC fill, NOT a real desktop grab -- probe must not capture screen content before a
   # consented perception call (design 16/24, codex blocker). Times the GDI capture pipeline (alloc + draw + dispose).
   $cw = 500; $ch = 350; $capMs = @()
   for ($i = 0; $i -lt 6; $i++) {
@@ -150,13 +150,13 @@ function Get-AxProbe {
   $out.captureMs = [ordered]@{ samples = $capMs; min = $sorted[0]; median = $sorted[[int]($sorted.Count / 2)]; max = $sorted[-1]; note = "synthetic pipeline estimate (no real screen captured); first sample includes JIT warm-up" }
   $uiaRoot = Measure-AxMs { [System.Windows.Automation.AutomationElement]::RootElement.Current.Name }
   $out.uiaRootMs = $uiaRoot.ms
-  $out.uiaRootOk = -not [string]::IsNullOrEmpty($uiaRoot.result)   # boolean only — pre-consent probe must not return UI names/text/class (codex #med)
+  $out.uiaRootOk = -not [string]::IsNullOrEmpty($uiaRoot.result)   # boolean only -- pre-consent probe must not return UI names/text/class (codex #med)
   $pt = New-Object System.Windows.Point $cur.X, $cur.Y
   $uiaPt = Measure-AxMs { [System.Windows.Automation.AutomationElement]::FromPoint($pt) }
   $out.uiaFromPointMs = $uiaPt.ms
   try {
     $el = $uiaPt.result
-    $out.uiaAtCursor = [ordered]@{ ok = ($null -ne $el); control = $el.Current.ControlType.ProgrammaticName }   # structural control type only — no name/class/content
+    $out.uiaAtCursor = [ordered]@{ ok = ($null -ne $el); control = $el.Current.ControlType.ProgrammaticName }   # structural control type only -- no name/class/content
   } catch { $out.uiaAtCursor = [ordered]@{ ok = $false } }
   $capOk = $out.captureMs.median -lt 300
   $out.verdict = [ordered]@{
@@ -187,10 +187,10 @@ function Get-AxClassifyActivity([int]$UiaCap = 60) {
       if (($r.Right - $r.Left) -ge $scr.Width -and ($r.Bottom - $r.Top) -ge $scr.Height) { $fs = $true }
     }
   } catch {}
-  # Denylist (same control as captures): never leak — or classify — a sensitive foreground window. A non-null
+  # Denylist (same control as captures): never leak -- or classify -- a sensitive foreground window. A non-null
   #   result means denied (incl. fail-closed when a rule is configured but title/pid can't be resolved).
   $deny = $null
-  try { $deny = Test-AxDenylistElement $title $procId } catch { $deny = @{ reason = 'denylist check failed — fail-closed'; match = '' } }
+  try { $deny = Test-AxDenylistElement $title $procId } catch { $deny = @{ reason = 'denylist check failed -- fail-closed'; match = '' } }
   if ($null -ne $deny) {
     return [ordered]@{
       redacted = $true; reason = [string]$deny.reason; process = ''; procId = $procId; title = ''
@@ -199,7 +199,7 @@ function Get-AxClassifyActivity([int]$UiaCap = 60) {
   }
   $proc = ''
   try { $proc = (Get-Process -Id $procId -ErrorAction Stop).ProcessName } catch {}
-  # UIA control-view descendant count (capped) — near-empty on a GPU canvas (game/video), rich on normal apps.
+  # UIA control-view descendant count (capped) -- near-empty on a GPU canvas (game/video), rich on normal apps.
   # $uiaOk distinguishes "walked, found N" from "couldn't walk" (so a UIA failure isn't read as an empty canvas).
   # A single hard $budget bounds BOTH pops and sibling enumeration so a huge/odd tree can't blow up the walk;
   # the per-call spawnSync timeout (caller) is the backstop against a single hung COM call.
@@ -227,7 +227,7 @@ function Get-AxClassifyActivity([int]$UiaCap = 60) {
 }
 
 function New-AxOutPath([string]$OutDir, $Frame = $null) {
-  # Avoid multi-instance / concurrent-capture collisions — guarantee uniqueness with PID + milliseconds + random number.
+  # Avoid multi-instance / concurrent-capture collisions -- guarantee uniqueness with PID + milliseconds + random number.
   $stamp = (Get-Date).ToString('HHmmssfff')
   $rand = Get-Random -Maximum 1000000
   $fpart = if ($null -ne $Frame) { "_f$Frame" } else { "" }
@@ -235,7 +235,7 @@ function New-AxOutPath([string]$OutDir, $Frame = $null) {
 }
 
 function Remove-AxStale([string]$OutDir, [int]$MaxAgeMin = 5) {
-  # Clean up orphaned temp files that were read but not deleted (§8). Only those older than 5 minutes -> safe for in-flight work.
+  # Clean up orphaned temp files that were read but not deleted (S8). Only those older than 5 minutes -> safe for in-flight work.
   try {
     $cut = (Get-Date).AddMinutes(-$MaxAgeMin)
     Get-ChildItem -Path $OutDir -Filter 'pta_*.png' -File -ErrorAction SilentlyContinue |
@@ -249,7 +249,7 @@ function Resolve-AxTarget($Region, $WindowMatch, $Monitor, [int]$BoxW, [int]$Box
   $tgt = 'cursor'; $wt = $null; $md = $null
   if ($Region) {
     $tgt = 'region'
-    $p = @($Region -split '[,x× ]+' | Where-Object { $_ -ne '' })
+    $p = @($Region -split '[,x\u00d7 ]+' | Where-Object { $_ -ne '' })
     if ($p.Count -lt 4) { throw "Region must be in 'x,y,w,h' format: '$Region'" }
     $x = [int]$p[0]; $y = [int]$p[1]; $w = [int]$p[2]; $h = [int]$p[3]
   }
@@ -264,9 +264,9 @@ function Resolve-AxTarget($Region, $WindowMatch, $Monitor, [int]$BoxW, [int]$Box
     if ($exact.Count -ge 1) { $cands = $exact }
     if ($cands.Count -gt 1) {
       # When the denylist is active, don't expose candidate titles (a matched window may be a denylist target, codex r3 MEDIUM). The caller-supplied $WindowMatch is already known, so keep it.
-      if (Test-AxDenyActive) { throw "multiple windows matched ('$WindowMatch') — specify a more precise title (candidate titles omitted: denylist active)" }
+      if (Test-AxDenyActive) { throw "multiple windows matched ('$WindowMatch') -- specify a more precise title (candidate titles omitted: denylist active)" }
       $titles = @($cands | Select-Object -ExpandProperty MainWindowTitle -Unique)
-      throw "multiple windows matched ('$WindowMatch') — specify a more precise title: $([string]::Join(' | ', $titles))"
+      throw "multiple windows matched ('$WindowMatch') -- specify a more precise title: $([string]::Join(' | ', $titles))"
     }
     $hwnd = $cands[0].MainWindowHandle
     if ([AxNative]::IsIconic($hwnd)) {
@@ -306,7 +306,7 @@ function Clamp-AxRect($t, [long]$MaxPixels) {
   return $t
 }
 
-# ---------------- redaction: window/app blocklist (denylist, §8·§14) ----------------
+# ---------------- redaction: window/app blocklist (denylist, S8-S14) ----------------
 # Design: for a (pixel) capture, Node doesn't know which windows are in that rect -> the backend must check "right before" CopyFromScreen
 #   so blocking is consistent across all modes (region/monitor/cursor/window) and on every watch/poll frame (codex BLOCKER). Zero cost when unconfigured.
 function Get-AxDenylist {
@@ -327,13 +327,13 @@ function Test-AxRectIntersect([int]$ax, [int]$ay, [int]$aw, [int]$ah, [int]$bx, 
 # If a denylist app/window (visibly) overlaps the capture rect ($t: x,y,w,h), return a block reason; otherwise $null. fail-closed:
 #   if window enumeration fails while the denylist is configured, or a proc rule exists but the process of an overlapping window can't be resolved -> block.
 # Uses EnumWindows to check every visible top-level window (not just the main one but popups/dialogs too, codex r2). Occluded windows are over-blocked on the safe side.
-# Limitations (documented): z-order is not considered (an occluded denylist window is still rejected — safe side); child (non-top-level) windows are covered by the parent rect.
+# Limitations (documented): z-order is not considered (an occluded denylist window is still rejected -- safe side); child (non-top-level) windows are covered by the parent rect.
 function Test-AxDenylist($t) {
   $dl = Get-AxDenylist
   if ($dl.titles.Count -eq 0 -and $dl.procs.Count -eq 0) { return $null }   # not configured -> skip the check entirely (zero cost)
   $checkProc = $dl.procs.Count -gt 0
   try { $wins = @([AxNative]::VisibleWindows()) }
-  catch { return @{ reason = 'denylist cannot be verified (window enumeration failed) — fail-closed'; match = '' } }
+  catch { return @{ reason = 'denylist cannot be verified (window enumeration failed) -- fail-closed'; match = '' } }
   $procCache = @{}
   foreach ($w in $wins) {
     if (-not (Test-AxRectIntersect $t.x $t.y $t.w $t.h $w.Left $w.Top ($w.Right - $w.Left) ($w.Bottom - $w.Top))) { continue }
@@ -344,7 +344,7 @@ function Test-AxDenylist($t) {
       $info = $procCache[$w.Pid]
       if ($null -eq $info) {
         try { $pp = Get-Process -Id ([int]$w.Pid) -ErrorAction Stop; $ppath = $null; try { $ppath = $pp.Path } catch {}; $info = @{ name = $pp.ProcessName; path = $ppath } }
-        catch { return @{ reason = 'denylisted-process rule active but a visible window in the capture region has an unresolvable process — fail-closed'; match = '' } }
+        catch { return @{ reason = 'denylisted-process rule active but a visible window in the capture region has an unresolvable process -- fail-closed'; match = '' } }
         $procCache[$w.Pid] = $info
       }
       foreach ($dp in $dl.procs) {
@@ -356,19 +356,19 @@ function Test-AxDenylist($t) {
   return $null
 }
 
-# Denylist check by the title/process of a UIA element (top-level window) — for the read_ui path. fail-closed:
+# Denylist check by the title/process of a UIA element (top-level window) -- for the read_ui path. fail-closed:
 #   if a rule exists but the title/process can't be evaluated (null / lookup failure), block (codex r2 HIGH). Single target, so the over-blocking risk is low.
 function Test-AxDenylistElement([string]$Title, $ProcId) {
   $dl = Get-AxDenylist
   if ($dl.titles.Count -eq 0 -and $dl.procs.Count -eq 0) { return $null }
   if ($dl.titles.Count -gt 0) {
-    if ([string]::IsNullOrEmpty($Title)) { return @{ reason = 'title-deny rule active but target window title is unavailable — fail-closed'; match = '' } }
+    if ([string]::IsNullOrEmpty($Title)) { return @{ reason = 'title-deny rule active but target window title is unavailable -- fail-closed'; match = '' } }
     foreach ($dt in $dl.titles) {
       if ($Title.IndexOf($dt, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return @{ reason = 'denylisted window title'; match = $dt } }
     }
   }
   if ($dl.procs.Count -gt 0) {
-    if (-not $ProcId) { return @{ reason = 'process-deny rule active but target process id is unavailable — fail-closed'; match = '' } }
+    if (-not $ProcId) { return @{ reason = 'process-deny rule active but target process id is unavailable -- fail-closed'; match = '' } }
     try {
       $p = Get-Process -Id ([int]$ProcId) -ErrorAction Stop
       $pname = $p.ProcessName; $ppath = $null; try { $ppath = $p.Path } catch {}
@@ -421,7 +421,7 @@ function Invoke-AxCapture {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $t = Clamp-AxRect (Resolve-AxTarget $Region $WindowMatch $Monitor $BoxW $BoxH) $MaxPixels
     $last = $t
-    $deny = Test-AxDenylist $t   # block right before CopyFromScreen — if a denylist app overlaps the rect, refuse to capture this frame (fail-closed)
+    $deny = Test-AxDenylist $t   # block right before CopyFromScreen -- if a denylist app overlaps the rect, refuse to capture this frame (fail-closed)
     if ($deny) {
       $sw.Stop()
       $frames += [ordered]@{ frame = $f; redacted = $true; reason = $deny.reason; saved = $false; elapsedMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1) }
@@ -483,11 +483,11 @@ function Invoke-AxCapture {
       target = $last.target; watch = $true; dpiMode = (Get-AxDpiMode); virtualScreen = $vsStr
       frames = $nFrames; intervalMs = $IntervalMs; changeOnly = [bool]$ChangeOnly; changeThreshold = $ChangeThreshold; saved = $saved; captures = $frames
     }
-    # Aggregate redaction across multiframe too — if even one frame is redacted, surface it at top-level (audit + prevent title leakage, codex r3 MEDIUM).
+    # Aggregate redaction across multiframe too -- if even one frame is redacted, surface it at top-level (audit + prevent title leakage, codex r3 MEDIUM).
     $redCount = @($frames | Where-Object { $_.redacted }).Count
     if ($redCount -gt 0) { if ($redCount -ge $frames.Count) { $meta.redacted = $true } else { $meta.partialRedacted = $true } }
   }
-  # When redacted/partialRedacted, don't expose the denylist window title in the meta (codex r2·r3 MEDIUM).
+  # When redacted/partialRedacted, don't expose the denylist window title in the meta (codex r2-r3 MEDIUM).
   $anyRedacted = ($meta.redacted -eq $true) -or ($meta.partialRedacted -eq $true)
   if ($last.winTitle -and -not $anyRedacted) { $meta.window = $last.winTitle }
   if ($last.monDevice -and -not $anyRedacted) { $meta.monitor = $last.monDevice }
@@ -497,7 +497,7 @@ function Invoke-AxCapture {
 # ---------------- poll_change (single-shot polling primitive for async watch) ----------------
 # Capture the target once -> compare with the previous signature -> immediately return only the change rate. The previous state is kept
 # in the worker's (long-lived process) script scope per watchId -> continuity is preserved across calls (the agent polls every 1-2 seconds). PNG is saved only on changed/baseline.
-if ($null -eq $script:AxWatchState) { $script:AxWatchState = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal) }  # case-sensitive — prevents watchId slot mix-ups
+if ($null -eq $script:AxWatchState) { $script:AxWatchState = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal) }  # case-sensitive -- prevents watchId slot mix-ups
 
 function Invoke-AxPollChange {
   param(
@@ -572,7 +572,7 @@ function Invoke-AxPollChange {
 function Format-AxTrunc([string]$s, [int]$n = 80) {
   if ([string]::IsNullOrEmpty($s)) { return "" }
   $s = $s -replace '\s+', ' '
-  if ($s.Length -gt $n) { return $s.Substring(0, $n - 1) + "…" } else { return $s }
+  if ($s.Length -gt $n) { return $s.Substring(0, $n - 1) + "..." } else { return $s }
 }
 
 function Get-AxElementText($el, $textPat, [int]$TextCap) {
@@ -591,7 +591,7 @@ function Get-AxElementText($el, $textPat, [int]$TextCap) {
 function Read-AxEl($el, [int]$depth, $ctx) {
   if ($null -eq $el -or $script:AxCount -ge $ctx.MaxElements) { return $null }
   $c = $el.Current; $r = $c.BoundingRectangle
-  $isPw = $false; try { $isPw = [bool]$c.IsPassword } catch {}   # password field (§8·§14)
+  $isPw = $false; try { $isPw = [bool]$c.IsPassword } catch {}   # password field (S8-S14)
   $rectStr = if ($r.IsEmpty) { "" } else { "$([int]$r.X),$([int]$r.Y) $([int]$r.Width)x$([int]$r.Height)" }
   if ($isPw) {
     # Password element: role/rect/redacted only. Don't emit name either (leak risk), and don't traverse children (a custom password control could leak via name/children, codex r2 HIGH).
@@ -640,9 +640,9 @@ function Get-AxReadUi([int]$MaxDepth = 5, [int]$MaxElements = 70, [int]$TextCap 
     $exact = @($hits | Where-Object { $_.Current.Name -eq $WindowMatch })
     if ($exact.Count -ge 1) { $hits = $exact }
     if ($hits.Count -gt 1) {
-      if (Test-AxDenyActive) { throw "multiple windows matched ('$WindowMatch') — specify a more precise title (candidate titles omitted: denylist active)" }
+      if (Test-AxDenyActive) { throw "multiple windows matched ('$WindowMatch') -- specify a more precise title (candidate titles omitted: denylist active)" }
       $titles = @($hits | ForEach-Object { $_.Current.Name } | Select-Object -Unique)
-      throw "multiple windows matched ('$WindowMatch') — specify a more precise title: $([string]::Join(' | ', $titles))"
+      throw "multiple windows matched ('$WindowMatch') -- specify a more precise title: $([string]::Join(' | ', $titles))"
     }
     $root = $hits[0]
   } elseif ($Target -eq 'cursor') {

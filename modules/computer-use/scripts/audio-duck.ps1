@@ -1,10 +1,10 @@
-# computer-use — audio ducking helper (pwsh 7 or Windows PowerShell 5.1; WASAPI Core Audio via inline C#, NO install).
+# computer-use -- audio ducking helper (pwsh 7 or Windows PowerShell 5.1; WASAPI Core Audio via inline C#, NO install).
 #
 # When the companion speaks, briefly lower OTHER apps' audio sessions (game / video / music) so the voice
-# stands out, then restore EXACTLY on completion. Per-app, not master volume — our own voice is excluded.
+# stands out, then restore EXACTLY on completion. Per-app, not master volume -- our own voice is excluded.
 #
 # SAFETY: restore is the whole point. Volumes are snapshotted and always restored in a finally block, even if
-# playback throws or the process is asked to stop — a failed restore would leave the user's other apps quiet.
+# playback throws or the process is asked to stop -- a failed restore would leave the user's other apps quiet.
 #
 # Two uses:
 #   1. Dot-source and call [CU.AudioDuck]::Duck(factor, excludePids) -> handle ; [CU.AudioDuck]::Restore(handle).

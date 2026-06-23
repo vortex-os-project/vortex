@@ -1,7 +1,7 @@
-# computer-use — resident worker (throwaway PoC). JSON-lines adapter over the shared logic in lib.ps1 (MCP only).
+# computer-use -- resident worker (throwaway PoC). JSON-lines adapter over the shared logic in lib.ps1 (MCP only).
 # Contract: one request line on stdin (JSON {id,op,args}) -> process -> one response line on stdout (JSON -Compress). Logs go to stderr.
 #   Heavy setup (.NET, Add-Type, DPI) runs once at startup. Later calls pay no setup cost = faster than per-call spawn.
-#   op: probe | read_ui | capture. (watch is sent by Node over the per-call path — avoids tying up the single worker, codex #1)
+#   op: probe | read_ui | capture. (watch is sent by Node over the per-call path -- avoids tying up the single worker, codex #1)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib.ps1')
 Initialize-AxEnv

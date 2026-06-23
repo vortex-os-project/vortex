@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/computer-use 0.7.4] - 2026-06-23
+
+- **Fix: the 0.7.3 PowerShell 5.1 fallback crashed at launch on PowerShell-7-less machines -- the very users 0.7.3 was meant to support.** The `.ps1` scripts carried non-ASCII punctuation (em-dash, section sign, middle dot, multiplication sign, ellipsis) with no UTF-8 BOM. Windows PowerShell 5.1 reads a BOM-less script in the system ANSI codepage (not UTF-8), so those bytes were mojibake'd, broke tokenization, and `lib.ps1` failed to parse -- the worker died before emitting `ready` (every capture returned `worker exited code 1`). The 0.7.3 code audit could not catch this because it ran on a pwsh-7 host (pwsh 7 defaults to UTF-8). All nine scripts are now pure ASCII; the one functional multiplication-sign separator in a region-split regex is preserved as its ASCII regex escape, verified to still split a `640x480`-style value. Reproduced and fixed against Windows PowerShell 5.1 (`lib.ps1`: 5 parse errors -> 0; all 9 scripts 0); pwsh 7 behavior unchanged. Surfaced by a real PowerShell-5.1 field test -- the runtime check the 0.7.3 note flagged as still-pending.
+
 ## [Unreleased]
 
 - **`@vortex-os/base`** — the decision-log template now seeds a `relations:` frontmatter field (the typed cross-references ontos reads). Bundled inside base, so it ships with the next base release; no functional dependency (the field is read by ontos ≥ 0.3.6 whether or not the template seeds it).

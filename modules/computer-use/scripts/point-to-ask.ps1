@@ -1,4 +1,4 @@
-# computer-use — point-to-ask / capture (throwaway PoC) — CLI adapter over the shared logic in lib.ps1.
+# computer-use -- point-to-ask / capture (throwaway PoC) -- CLI adapter over the shared logic in lib.ps1.
 # Target (priority): Region > WindowMatch > Monitor > (default) cursor. Includes watch (-WatchFrames>1). Logic lives in lib.ps1::Invoke-AxCapture.
 param(
   [int]$BoxW = 600,

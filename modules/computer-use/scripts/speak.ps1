@@ -1,4 +1,4 @@
-# computer-use — TTS speaker helper (pwsh 7 or Windows PowerShell 5.1; System.Speech, built-in on Windows, NO install).
+# computer-use -- TTS speaker helper (pwsh 7 or Windows PowerShell 5.1; System.Speech, built-in on Windows, NO install).
 #
 # Speaks ONE already-finalized utterance and exits. The CALLER (Node reflex path) owns the security:
 # provenance prefix, sanitization, and the speech budget / no-overlap (codex r1 HIGH/MED). This helper
@@ -34,8 +34,8 @@ try {
   if ($ToWav) { $syn.SetOutputToWaveFile($ToWav) } else { $syn.SetOutputToDefaultAudioDevice() }
   # Provenance chime: a short, distinct two-tone played BEFORE screen-derived speech so the listener hears
   # "this next bit is raw screen text, not the assistant" without a verbal prefix. Only on real audio output
-  # (never under -ToWav, so verification stays silent). Best-effort — a failed beep must not abort speech.
-  # Duck other apps' audio while speaking (per-app WASAPI), restored in finally — excludes THIS process so the
+  # (never under -ToWav, so verification stays silent). Best-effort -- a failed beep must not abort speech.
+  # Duck other apps' audio while speaking (per-app WASAPI), restored in finally -- excludes THIS process so the
   # voice isn't ducked. Skipped under -ToWav (silent test) or VORTEX_CU_DUCK=off. Best-effort: never blocks speech.
   $duckHandle = $null
   if (-not $ToWav -and $env:VORTEX_CU_DUCK -ne 'off') {
