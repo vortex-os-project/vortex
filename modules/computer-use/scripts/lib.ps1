@@ -572,7 +572,7 @@ function Invoke-AxPollChange {
 function Format-AxTrunc([string]$s, [int]$n = 80) {
   if ([string]::IsNullOrEmpty($s)) { return "" }
   $s = $s -replace '\s+', ' '
-  if ($s.Length -gt $n) { return $s.Substring(0, $n - 1) + "..." } else { return $s }
+  if ($s.Length -gt $n) { return $s.Substring(0, [Math]::Max(0, $n - 3)) + "..." } else { return $s }
 }
 
 function Get-AxElementText($el, $textPat, [int]$TextCap) {
