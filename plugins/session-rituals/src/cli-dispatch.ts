@@ -1465,6 +1465,10 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // missing index. The agent acts on the line per the AI-RULES ontos guidance.
   let ontosStatus: { objects: number; relations: number; proposals: number } | null = null;
   let ontosNeedsBootstrap = false;
+  // Whether cross-vendor egress (sending a triple + short quote to a SECOND vendor for
+  // verification) is opted in. Surfaced as a standing privacy notice so the user always
+  // sees that some data may leave the host + how to turn it (and the vendor's training) off.
+  let ontosCrossVendorEgress = false;
   try {
     const ontosDb = join(ctx.dataDir, "_indexes", "ontos.sqlite");
     // Import FIRST: success means the add-on is INSTALLED. If installed but the index
@@ -1481,6 +1485,12 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       }
     } else {
       ontosNeedsBootstrap = true; // installed but never built
+    }
+    // Read the egress opt-in from .agent/vortex.json (fail-closed to false on any error).
+    try {
+      ontosCrossVendorEgress = ontos.crossVendorEgressFromConfig(ctx.dataDir) === true;
+    } catch {
+      ontosCrossVendorEgress = false;
     }
   } catch {
     // add-on absent / broken / corrupt index — no ontos line
@@ -1566,6 +1576,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       vectorizeRefresh: vectorizeRefreshStarted || undefined,
       ontos: ontosStatus ?? undefined,
       ontosNeedsBootstrap: ontosNeedsBootstrap || undefined,
+      ontosCrossVendorEgress: ontosCrossVendorEgress || undefined,
       vectorizeSetup: vectorizeSetupStarted || undefined,
       ttsDownloadSetup: ttsDownloadStarted || undefined,
       templateUpdate: templateUpdate ?? undefined,

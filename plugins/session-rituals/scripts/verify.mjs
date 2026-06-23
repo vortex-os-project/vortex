@@ -111,7 +111,9 @@ import {
   GUARD_WRITE_COMMAND,
   GUARD_WRITE_MATCHER,
   GUARD_FAILURE_ADMISSION_COMMAND,
+  GUARD_UNVERIFIED_ASSERTION_COMMAND,
   failureAdmissionDecision,
+  unverifiedAssertionDecision,
   lastAssistantTextAndCommands,
   runArchiveSync,
   sweepRawArchive,
@@ -622,6 +624,27 @@ try {
         fail("session-start render — bootstrap cue must NOT show when the index already exists");
       } else {
         log("session-start ontos bootstrap cue OK (installed-but-unbuilt → 'build it'; hidden once built)");
+      }
+
+      // Cross-vendor egress privacy notice: a STANDING 🔐 line when egress is opted in AND the
+      // graph is active. Must carry the three load-bearing parts (what leaves / training-off /
+      // how to disable), and must be HIDDEN when egress is off or the add-on is absent.
+      const egressMd = renderSessionStartReport(r, {
+        ontos: { objects: 5, relations: 2, proposals: 0 },
+        ontosCrossVendorEgress: true,
+      });
+      const egressLine = egressMd.split("\n").find((l) => l.includes("🔐")) ?? "";
+      if (
+        !egressLine.includes("cross-vendor") || !/training/i.test(egressLine) ||
+        !egressLine.includes("crossVendorEgress: false")
+      ) {
+        fail(`session-start render — egress notice malformed: ${JSON.stringify(egressLine)}`);
+      } else if (renderSessionStartReport(r, { ontos: { objects: 5, relations: 2, proposals: 0 } }).includes("🔐")) {
+        fail("session-start render — egress notice must be HIDDEN when crossVendorEgress is not set");
+      } else if (renderSessionStartReport(r, { ontosCrossVendorEgress: true }).includes("🔐")) {
+        fail("session-start render — egress notice must be HIDDEN when the ontos graph is not active");
+      } else {
+        log("session-start egress notice OK (🔐 when egress on + graph active; hidden when off or add-on absent)");
       }
 
       // ── Tier-1 carryover signals (decision-log 2026-06-04): interrupted git op
@@ -6471,6 +6494,62 @@ async function verifyGuard(log, fail) {
     ];
     if (dec(noTurn)) fail("no genuine user prompt in view must skip (blank text)");
     log("failure-admission behavior OK (en regex + ko substring, real-vs-echo exemption, topic/no-turn skip)");
+  }
+
+  // unverified-assertion Stop wiring — added under opts.guard, synchronous, idempotent, opt-in only.
+  {
+    const u1 = ensureVortexHooks({}, { guard: true });
+    const uGrp = (u1.settings.hooks?.Stop ?? []).find((g) => (g.hooks ?? []).some((h) => h.command === GUARD_UNVERIFIED_ASSERTION_COMMAND));
+    if (!uGrp) fail("guard wiring must add the unverified-assertion Stop hook");
+    const uHook = (uGrp?.hooks ?? []).find((h) => h.command === GUARD_UNVERIFIED_ASSERTION_COMMAND);
+    if (uHook?.async) fail("unverified-assertion Stop hook must be synchronous (no async) so it can block the stop");
+    const u2 = ensureVortexHooks(u1.settings, { guard: true });
+    if (!u2.alreadyWired) fail("unverified-assertion wiring must be idempotent");
+    if ((ensureVortexHooks({}).settings.hooks?.Stop ?? []).some((g) => (g.hooks ?? []).some((h) => h.command === GUARD_UNVERIFIED_ASSERTION_COMMAND))) {
+      fail("without opts.guard no unverified-assertion Stop hook must be added");
+    }
+    log("unverified-assertion Stop wiring OK (added once, synchronous, idempotent, opt-in only)");
+  }
+
+  // unverified-assertion guard BEHAVIOR — the three gates (checkable claim / no hedge / no tool this turn).
+  {
+    const M = {
+      claims: {
+        regexes: [
+          /\b(?:repo|repository|package|project)\b[^.\n]{0,40}\b(?:is|are)\b[^.\n]{0,12}\b(?:public|private)\b/i,
+          /\b(?:only (?:works|runs) (?:on|with)|requires? (?:at least )?v?\d)\b/i,
+        ],
+        substrings: ["실제로는", "비공개입니다"],
+      },
+      hedges: {
+        regexes: [/\b(?:likely|appears? to|not (?:sure|verified))\b/i],
+        substrings: ["추정", "확인 안"],
+      },
+    };
+    const mk = (assistantText, withTool) => {
+      const content = [{ type: "text", text: assistantText }];
+      if (withTool) content.push({ type: "tool_use", name: "Read", input: { file_path: "x" } });
+      return [
+        { type: "user", message: { content: [{ type: "text", text: "q" }] } },
+        { type: "assistant", message: { content } },
+      ];
+    };
+    const dec = (assistantText, withTool) => {
+      const { text, hadToolUse } = lastAssistantTextAndCommands(mk(assistantText, withTool));
+      return unverifiedAssertionDecision(text, hadToolUse, M);
+    };
+    if (!dec("The repo is public, so the leak fix is fine.", false)) fail("checkable claim + no hedge + no tool must block");
+    if (dec("The repo is public.", true)) fail("a tool ran this turn → verification possible → must exempt");
+    if (dec("The repo is likely public — not verified.", false)) fail("a hedged claim must exempt");
+    if (dec("We refactored the worker and it reads cleaner now.", false)) fail("no checkable claim must not block");
+    if (!dec("실제로는 그 핀을 base가 적습니다.", false)) fail("ko claim substring + no tool/hedge must block");
+    if (dec("실제로는 그 핀을 base가 적는다고 추정됩니다.", false)) fail("ko claim + ko hedge substring must exempt");
+    if (dec("", false)) fail("blank text must skip");
+    // sentence-local hedge (Codex r1): an unrelated hedge in another sentence must NOT exempt the claim
+    if (!dec("The repo is private. I think the next step is fine.", false)) fail("hedge in a DIFFERENT sentence must not exempt an unhedged claim");
+    // tool/version support claim (Codex r1 cheap coverage)
+    if (!dec("computer-use only works with PowerShell 7.", false)) fail("tool-support claim + no hedge + no tool must block");
+    log("unverified-assertion behavior OK (claim+no-hedge+no-tool blocks; tool/hedge/no-claim/blank exempt; sentence-local hedge; en+ko)");
   }
 
   // self-recording denials: counted once per incident (10-min dedup window)

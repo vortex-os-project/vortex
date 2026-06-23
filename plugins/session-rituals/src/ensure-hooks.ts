@@ -69,8 +69,18 @@ export const SESSION_TICK_COMMAND =
 // Same conventions as the session hooks: bare bin name, `--no-install`
 // fail-closed, `|| exit 0` self-silencing (a deny is JSON on stdout, exit 0,
 // so the wrapper never masks it). Kept in sync with guard.ts.
-export { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER, GUARD_FAILURE_ADMISSION_COMMAND } from "./guard.js";
-import { GUARD_WRITE_COMMAND, GUARD_WRITE_MATCHER, GUARD_FAILURE_ADMISSION_COMMAND } from "./guard.js";
+export {
+  GUARD_WRITE_COMMAND,
+  GUARD_WRITE_MATCHER,
+  GUARD_FAILURE_ADMISSION_COMMAND,
+  GUARD_UNVERIFIED_ASSERTION_COMMAND,
+} from "./guard.js";
+import {
+  GUARD_WRITE_COMMAND,
+  GUARD_WRITE_MATCHER,
+  GUARD_FAILURE_ADMISSION_COMMAND,
+  GUARD_UNVERIFIED_ASSERTION_COMMAND,
+} from "./guard.js";
 
 // Older command shapes a prior `init`/`global-setup` may have written. On the next
 // `ensureVortexHooks` run each migrates IN PLACE to the current command, so the
@@ -282,6 +292,23 @@ export function ensureVortexHooks(
       hooks.Stop = [
         ...src,
         { hooks: [{ type: "command", command: GUARD_FAILURE_ADMISSION_COMMAND }] },
+      ];
+      added.push("Stop");
+    }
+  }
+
+  // Stop-hook unverified-assertion nudge — same BLOCKING/synchronous shape and `opts.guard`
+  // gate as the self-admission nudge above; idempotent by command, appended alongside any
+  // tick / self-admission group already on Stop.
+  if (opts?.guard) {
+    const src = hooks.Stop ?? [];
+    const wired = src.some((g) =>
+      (g.hooks ?? []).some((h) => h.command === GUARD_UNVERIFIED_ASSERTION_COMMAND),
+    );
+    if (!wired) {
+      hooks.Stop = [
+        ...src,
+        { hooks: [{ type: "command", command: GUARD_UNVERIFIED_ASSERTION_COMMAND }] },
       ];
       added.push("Stop");
     }

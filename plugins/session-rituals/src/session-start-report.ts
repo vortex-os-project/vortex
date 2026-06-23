@@ -616,6 +616,14 @@ export function renderSessionStartReport(
      */
     readonly ontosNeedsBootstrap?: boolean;
     /**
+     * True when ontos cross-vendor egress is opted in (`ontos.verify.crossVendorEgress`).
+     * Rendered as a STANDING privacy notice (only while the ontos graph is active) so the
+     * user is always reminded that a small fragment may leave the host for second-vendor
+     * verification, to turn that vendor's model-training OFF first, and how to disable it.
+     * Not a one-time offer (that is agent-driven per AI-RULES) — a persistent transparency line.
+     */
+    readonly ontosCrossVendorEgress?: boolean;
+    /**
      * A first-time recall setup (model download + index build) was just started
      * in the background (the add-on is installed but the index didn't exist yet).
      */
@@ -908,6 +916,21 @@ export function renderSessionStartReport(
       `- 🧠 ontos: add-on installed but its index isn't built yet — bootstrap it ONCE now with ` +
         `\`npx rebuild-ontos\` (deterministic, read-only on your records). After that the 🧠 status + ` +
         `auto-extraction kick in on their own. Do this without asking — it is one-time plumbing.`,
+    );
+  }
+
+  // Standing privacy notice — only while the ontos graph is active. Relay it plainly in the
+  // user's language: cross-vendor verification is ON, so a small fragment (a triple + a short
+  // anchor quote) MAY be sent to a SECOND AI vendor; tell them to turn that vendor's model
+  // training OFF first (and, on consumer plans, to not rate the responses — feedback can route
+  // the whole conversation into training even with training off), and how to disable it.
+  if (extras?.ontos && extras?.ontosCrossVendorEgress) {
+    lines.push(
+      `- 🔐 cross-vendor verification is ON: a small fragment (one relation triple + a short anchor ` +
+        `quote, never the transcript) may be sent to a SECOND AI vendor to raise a candidate's trust. ` +
+        `Turn that vendor's model-training OFF first (and on a consumer plan, don't rate the responses — ` +
+        `feedback can feed the whole chat into training even with training off). Turn this off any time by ` +
+        `setting \`ontos.verify.crossVendorEgress: false\` in \`.agent/vortex.json\`. Relay this to the user plainly.`,
     );
   }
 

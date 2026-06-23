@@ -301,10 +301,13 @@ interface TranscriptEntry {
   readonly message?: { readonly content?: unknown };
 }
 
-/** Final assistant text + this-turn Bash/PowerShell commands; turnStart not found → blank (skip). */
+/** Final assistant text + this-turn Bash/PowerShell commands + whether ANY tool ran this turn;
+ *  turnStart not found → blank (skip). `hadToolUse` is the verification signal for the
+ *  unverified-assertion guard: a turn with no tool call at all is a memory-only assertion. */
 export function lastAssistantTextAndCommands(entries: readonly TranscriptEntry[]): {
   text: string;
   commands: string;
+  hadToolUse: boolean;
 } {
   let turnStart = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -320,9 +323,10 @@ export function lastAssistantTextAndCommands(entries: readonly TranscriptEntry[]
       }
     }
   }
-  if (turnStart < 0) return { text: "", commands: "" };
+  if (turnStart < 0) return { text: "", commands: "", hadToolUse: false };
   let text = "";
   let commands = "";
+  let hadToolUse = false;
   for (const e of entries.slice(turnStart)) {
     if (!e || e.type !== "assistant") continue;
     const content = e.message?.content;
@@ -344,13 +348,16 @@ export function lastAssistantTextAndCommands(entries: readonly TranscriptEntry[]
     for (const p of content) {
       if (!p || typeof p !== "object") continue;
       const part = p as Record<string, unknown>;
-      if (part.type === "tool_use" && (part.name === "Bash" || part.name === "PowerShell")) {
-        const input = part.input as Record<string, unknown> | undefined;
-        if (input && typeof input.command === "string") commands += "\n" + input.command;
+      if (part.type === "tool_use") {
+        hadToolUse = true;
+        if (part.name === "Bash" || part.name === "PowerShell") {
+          const input = part.input as Record<string, unknown> | undefined;
+          if (input && typeof input.command === "string") commands += "\n" + input.command;
+        }
       }
     }
   }
-  return { text, commands };
+  return { text, commands, hadToolUse };
 }
 
 /**
@@ -424,6 +431,193 @@ async function runFailureAdmissionGuard(
   return 0;
 }
 
+// ── `vortex guard unverified-assertion` — Stop-hook nudge ─────────────────────
+// The "unverified-mechanism-asserted-as-fact" failure (a CHECKABLE current state — a
+// version, a repo's visibility, what a tool does — asserted as fact from a secondary
+// source without verifying against the PRIMARY source this turn) recurred 9× with a
+// covering rule but no mechanical defense: a judgment slip, not a syntax one, so a
+// write-boundary check cannot catch it. This is the narrowest mechanical nudge that
+// fits — fire ONLY when the final message (1) makes a committal checkable claim, (2)
+// does NOT hedge, and (3) the turn used NO tool at all (a memory-only assertion). The
+// no-tool gate is the precision lever: real work turns (which read/run things to verify)
+// never trip it, so it lands on pure-conversation turns that assert from memory — exactly
+// the recurring shape. A NUDGE, not a block; once per turn; fail-open. i18n like
+// failure-admission: English defaults here; Korean claim/hedge substrings via instance config.
+
+/** The Stop hook command `vortex init` wires (direct-node-first for per-turn speed; self-silencing). */
+export const GUARD_UNVERIFIED_ASSERTION_COMMAND =
+  'node "node_modules/@vortex-os/base/bin/vortex.mjs" guard unverified-assertion || npx --no-install vortex guard unverified-assertion || exit 0';
+
+/** Committal CHECKABLE-state claims (author-controlled regex). Deliberately narrow — the
+ *  recurring categories only: repo/package visibility, "latest/current/installed … is vX.Y",
+ *  and a tool/version SUPPORT/compatibility claim tied to a version or "only works with X".
+ *  A flat "in fact / actually" pattern was dropped as too broad (Codex r1): it tripped on
+ *  ordinary conversational corrections with no checkable state. The state-correction intent
+ *  is covered per-instance via the Korean `extraPatterns` substring (e.g. "실제로는"). */
+const DEFAULT_UNVERIFIED_PATTERNS: readonly string[] = [
+  "\\b(?:repo|repository|package|project)\\b[^.\\n]{0,40}\\b(?:is|are|stays?|remains?)\\b[^.\\n]{0,12}\\b(?:public|private)\\b",
+  "\\b(?:latest|current|installed|published|newest)\\b[^.\\n]{0,24}\\bis\\b[^.\\n]{0,16}\\bv?\\d+\\.\\d+",
+  "\\b(?:does(?: not|n['o]t) support|only (?:works|runs) (?:on|with)|requires? (?:at least )?v?\\d|supported (?:since|from|in) v?\\d|is (?:fully )?supported (?:since|from))\\b",
+];
+
+/** Hedges that EXEMPT a claim — the rule explicitly allows a hedged claim. Author regex. */
+const DEFAULT_HEDGE_PATTERNS: readonly string[] = [
+  "\\b(?:i think|i believe|likely|probably|presumably|appears? to|seems? to|may be|might be|could be|not (?:sure|verified|confirmed|checked)|unverified|to my knowledge|if i recall|afaik)\\b",
+];
+
+/** Agent-facing nudge reason (English — read by the agent, not localized for a human). */
+const UNVERIFIED_ASSERTION_REASON = [
+  "VortEX guard: this turn states a CHECKABLE fact (a version, a repo's visibility, what a tool does/supports) as fact — with no hedge and no tool call this turn to verify it.",
+  "This is the recurring 'unverified-mechanism-asserted-as-fact' miss. Confirm it against the PRIMARY source this session (the code, the live state, authoritative docs) — a handoff / memory / earlier summary is a LEAD, not evidence.",
+  "If you verified it another way, or it is reversible chit-chat, just finish again (blocks at most once per turn). If you CANNOT verify now, hedge it explicitly ('appears / likely — not verified') and name what you'd check.",
+].join("\n");
+
+/** Compiled claim + hedge matchers (each: base English regexes + instance LITERAL substrings). */
+export interface UnverifiedMatchers {
+  readonly claims: AdmissionMatchers;
+  readonly hedges: AdmissionMatchers;
+}
+
+/**
+ * Resolve enabled flag + claim/hedge matchers, mirroring `loadAdmissionGuardConfig`:
+ * base defaults are author REGEX; instance `extraPatterns` (claims) and `extraHedges`
+ * (hedges) are LITERAL case-insensitive substrings (never compiled — no ReDoS from a
+ * non-expert's config). Any problem → English defaults, guard ENABLED (fail-SAFE; the
+ * only way off is an explicit `enabled: false`).
+ */
+function loadUnverifiedGuardConfig(startDir: string): { enabled: boolean; matchers: UnverifiedMatchers } {
+  const compile = (sources: readonly string[]): RegExp[] => {
+    const out: RegExp[] = [];
+    for (const src of sources) {
+      try {
+        out.push(new RegExp(src, "i"));
+      } catch {
+        /* a broken default would be a base bug; skip rather than throw */
+      }
+    }
+    return out;
+  };
+  const claimRegexes = compile(DEFAULT_UNVERIFIED_PATTERNS);
+  const hedgeRegexes = compile(DEFAULT_HEDGE_PATTERNS);
+  const claimSubs: string[] = [];
+  const hedgeSubs: string[] = [];
+  let enabled = true;
+  const collect = (arr: unknown, into: string[]): void => {
+    if (!Array.isArray(arr)) return;
+    for (const p of arr) {
+      if (typeof p === "string" && p.length > 0 && p.length <= MAX_PATTERN_LEN) {
+        into.push(p.toLowerCase());
+        if (into.length >= MAX_EXTRA_PATTERNS) break;
+      }
+    }
+  };
+  try {
+    const root = resolveInstanceRoot(startDir);
+    if (root) {
+      const cfgText = readRegularFile(join(root, ".agent", "vortex.json"), MAX_CONFIG_BYTES, false);
+      if (cfgText !== null) {
+        const raw = JSON.parse(cfgText) as Record<string, unknown>;
+        const g = raw.unverifiedAssertionGuard;
+        if (g && typeof g === "object" && !Array.isArray(g)) {
+          const gg = g as Record<string, unknown>;
+          if (gg.enabled === false) enabled = false;
+          collect(gg.extraPatterns, claimSubs);
+          collect(gg.extraHedges, hedgeSubs);
+        }
+      }
+    }
+  } catch {
+    /* fail-safe: English defaults, guard stays enabled */
+  }
+  return {
+    enabled,
+    matchers: {
+      claims: { regexes: claimRegexes, substrings: claimSubs },
+      hedges: { regexes: hedgeRegexes, substrings: hedgeSubs },
+    },
+  };
+}
+
+/** Does any matcher (regex or literal substring) hit this fragment? */
+function matchesAny(m: AdmissionMatchers, fragment: string, fragmentLower: string): boolean {
+  return m.regexes.some((re) => re.test(fragment)) || m.substrings.some((s) => fragmentLower.includes(s));
+}
+
+/**
+ * Pure decision: nudge when the turn used NO tool (nothing could have verified) AND some
+ * SENTENCE makes a committal checkable claim with NO hedge IN THAT SAME SENTENCE. Hedge is
+ * matched per-sentence, not globally, so an unrelated hedge elsewhere ("The repo is private.
+ * I think the next step is…") no longer exempts an unhedged claim (Codex r1). Exported for tests.
+ */
+export function unverifiedAssertionDecision(
+  text: string,
+  hadToolUse: boolean,
+  matchers: UnverifiedMatchers,
+): string | null {
+  if (!text || !text.trim()) return null;
+  if (hadToolUse) return null; // a tool ran this turn → verification was possible; stay quiet
+  // Sentence-local: split on sentence enders (Latin + Korean '。') and newlines. A claim is
+  // only exempt by a hedge sharing its sentence.
+  for (const sentence of text.split(/(?<=[.!?。])\s+|\n+/)) {
+    if (!sentence.trim()) continue;
+    const lower = sentence.toLowerCase();
+    if (!matchesAny(matchers.claims, sentence, lower)) continue;
+    if (!matchesAny(matchers.hedges, sentence, lower)) {
+      return JSON.stringify({ decision: "block", reason: UNVERIFIED_ASSERTION_REASON });
+    }
+  }
+  return null;
+}
+
+/**
+ * CLI entry — `vortex guard unverified-assertion` (stdin: Stop payload JSON). Same shape
+ * as the failure-admission guard: loop-safe via `stop_hook_active`, transcript tail-bounded,
+ * always exits 0 (any error → fail-open silent).
+ */
+async function runUnverifiedAssertionGuard(
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  if (process.stdin.isTTY) {
+    err("[vortex] guard unverified-assertion reads a Claude Code Stop payload from stdin — it is wired by `vortex init` as a hook, not run by hand.\n");
+    return 0;
+  }
+  const rawPayload = readStdinCapped(MAX_STDIN_BYTES);
+  if (rawPayload === null) return 0;
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(rawPayload || "{}") as Record<string, unknown>;
+  } catch {
+    return 0;
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return 0;
+  if (payload.stop_hook_active === true) return 0;
+  const tp = payload.transcript_path;
+  if (typeof tp !== "string" || !tp) return 0;
+
+  const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
+  const cfg = loadUnverifiedGuardConfig(cwd);
+  if (!cfg.enabled) return 0;
+
+  const rawText = readRegularFile(tp, 2 * 1024 * 1024, true);
+  if (rawText === null) return 0;
+  const entries: TranscriptEntry[] = [];
+  for (const line of rawText.split("\n")) {
+    if (!line) continue;
+    try {
+      entries.push(JSON.parse(line) as TranscriptEntry);
+    } catch {
+      /* skip torn line */
+    }
+  }
+  if (entries.length === 0) return 0;
+
+  const { text, hadToolUse } = lastAssistantTextAndCommands(entries);
+  const decision = unverifiedAssertionDecision(text, hadToolUse, cfg.matchers);
+  if (decision) out(decision + "\n");
+  return 0;
+}
+
 /**
  * CLI entry — `vortex guard write` (stdin: PreToolUse payload JSON).
  * Always exits 0: a deny is expressed via the JSON decision on stdout, and
@@ -435,8 +629,9 @@ export async function runGuardCli(
   err: (s: string) => void,
 ): Promise<number> {
   if (argv[0] === "failure-admission") return runFailureAdmissionGuard(out, err);
+  if (argv[0] === "unverified-assertion") return runUnverifiedAssertionGuard(out, err);
   if (argv[0] !== "write") {
-    err("[vortex] guard subcommands: write (PreToolUse control-byte deny) · failure-admission (Stop self-admission nudge) — hook bodies that read the payload JSON from stdin.\n");
+    err("[vortex] guard subcommands: write (PreToolUse control-byte deny) · failure-admission (Stop self-admission nudge) · unverified-assertion (Stop checkable-claim nudge) — hook bodies that read the payload JSON from stdin.\n");
     return 0;
   }
   if (process.stdin.isTTY) {

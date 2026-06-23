@@ -43,6 +43,29 @@ const RULES: ReadonlyArray<readonly [string, RegExp]> = [
   ["secret-assignment", /["']?(?:pass(?:word|wd|phrase)?|secret|api[_-]?key|access[_-]?(?:key|token)|client[_-]?secret|auth[_-]?token|session[_-]?token|refresh[_-]?token|private[_-]?key|credential|token)["']?\s*[:=]\s*["']?\S/i],
   // scheme://user:pass@host — credentials embedded in a URL.
   ["credential-url", /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i],
+  // natural-language credential disclosure — a credential noun/phrase (EN/KO) joined to a
+  // value by a copula/separator. The `secret-assignment` rule above only catches machine
+  // key:value / key=value with English keys; this catches the way a person SPEAKS a secret
+  // in chat — "the admin password is hunter2", "비밀번호는 1q2w3e", "access token is abc123",
+  // "API 키는 abc123". A CONNECTOR is required (en copula / KO particle 은·는·이·가 / : = ->),
+  // so a bare mention with no value ("password reset flow", "비밀번호를 잊었다") does NOT match.
+  // "password is X" rarely means anything but a disclosure, so password/pin/code nouns
+  // flag on ANY value after the connector.
+  ["nl-credential", /(?:\bpass(?:word|wd|phrase|code)\b|\b(?:pin|otp|2fa|mfa)\b|(?:recovery|backup|security|pin|verification)[\s-]?code\b|비밀번호|비번|암호|패스워드|인증번호|보안\s?코드|복구\s?코드|백업\s?코드)\s*(?:[:=]|->|은|는|이|가|\bis\b|\bwas\b|\bequals\b)\s*\S/iu],
+  // multi-word key/token/secret phrases are idiom-prone ("API token is expired", "the cache
+  // key is wrong"), so they flag ONLY when the value looks secret-y (contains a digit). This
+  // catches "access token is abc123" / "API 키는 abc123" but spares dev chatter about tokens.
+  // Single generic words (key/token/secret) are excluded entirely (Codex round-2, FP-bounded).
+  ["nl-credential-phrase", /(?:(?:api|access|refresh|secret|private|auth|session|client)[\s-]?(?:key|token|secret)|액세스\s?토큰|api\s?키|시크릿\s?키|비밀\s?키|인증\s?토큰)\s*(?:[:=]|->|은|는|이|가|\bis\b|\bwas\b|\bequals\b)\s*(?=\S*\d)\S{2,}/iu],
+  // one-time / verification CODE spoken with its digits — "OTP 482913", "OTP 482 913",
+  // "인증번호: 8842", "verification code 123456". The long-digit-run rule only fires at 9+
+  // digits, so a 4-8 digit OTP/PIN would slip through; a code-noun + 4+ digits (allowing a
+  // single space/dash between digits) closes it.
+  ["otp-code", /(?:\b(?:otp|pin|2fa|mfa)\b|인증\s?번호|보안\s?코드|복구\s?코드|백업\s?코드|일회용\s?비밀번호|verification\s?code|one[-\s]?time\s?(?:password|code)|auth(?:entication)?\s?code|recovery\s?code|backup\s?code|security\s?code|pin\s?code)\s*[:=-]?\s*\d(?:[\s-]?\d){3,}/iu],
+  // plain note style — a password noun directly before a value that CONTAINS A DIGIT, with
+  // no copula ("비번 hunter2", "pw 1q2w3e", "암호 - 9xK2"). The digit requirement is what keeps
+  // benign phrases out ("비밀번호 정책", "password reset"): those values have no digit.
+  ["credential-note", /(?:\bpass(?:word|wd)\b|\bpw\b|\bpwd\b|비밀번호|비번|암호|패스워드)\s*[-:=]?\s+(?=\S*\d)\S{3,}/iu],
   // long opaque token: 40+ base64/hex run (catches prefix-less secrets + hashes; may
   // also flag a sha — acceptable, fail toward blocking).
   ["high-entropy-token", /\b[A-Za-z0-9+/_-]{40,}={0,2}\b/],

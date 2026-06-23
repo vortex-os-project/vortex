@@ -1377,12 +1377,44 @@ try {
     ];
     for (const s of flagged) assert.equal(classifySensitivity(s).sensitive, true, `should flag: ${s}`);
   });
+  check("sensitivity: natural-language + Korean credential disclosure (NL copula, KO nouns, OTP codes)", () => {
+    const flagged = [
+      "the admin password is hunter2",
+      "비밀번호는 summer2026",
+      "관리자 비번은 1q2w3e",
+      "내 암호: sunflower",
+      "OTP 482913",
+      "OTP 482 913",            // spaced digits (Codex round-2)
+      "인증번호: 8842",
+      "복구코드는 ABCD1234",
+      "verification code 558102",
+      "security code 1234",     // EN code noun (Codex round-2)
+      "access token is abc123", // multi-word credential phrase + copula
+      "client secret is shhh1", // value needs a char; idiom-safe phrase
+      "API 키는 abc123",         // KO phrase + 는
+      "비번 hunter2",            // plain note style, digit value (Codex round-2)
+      "pw 1q2w3e",              // pw + digit value
+      "암호 - 9xK2quiet",        // dash + digit value
+    ];
+    for (const s of flagged) assert.equal(classifySensitivity(s).sensitive, true, `should flag: ${s}`);
+  });
   check("sensitivity: ordinary technical text is NOT flagged (feature stays usable)", () => {
     const ok = [
       "decision dist-trap supersedes the old build flow",
       "component:vortex-os/base depends-on better-sqlite3",
       "we bumped the version to 0.18.6 and ran npm publish",
       "the recurs-as edge counts 3 occurrences",
+      // credential-adjacent but NO disclosure — a bare mention must stay usable (no connector+value)
+      "the password reset flow is broken",
+      "사용자가 비밀번호를 잊어버렸다",
+      "비밀번호 정책을 강화하기로 했다",
+      "boarding pass is ready at gate 5",
+      "ping is slow today",
+      // generic words DELIBERATELY not treated as credentials (dev chat would starve otherwise)
+      "the cache key is wrong",
+      "the API token is expired",
+      "the secret is simplicity",
+      "토큰은 만료되었다",
     ];
     for (const s of ok) assert.equal(classifySensitivity(s).sensitive, false, `should NOT flag: ${s}`);
   });

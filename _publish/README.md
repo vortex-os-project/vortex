@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.18 -->
+<!-- docs-version: 0.18.19 -->
 
 ```
  __   __       _   _____  __
@@ -102,10 +102,10 @@ opt out.
 🧠 Fable 5 │ █ max │ █░░░░░░░░░ 12% · 120K/1M │ 🕐 22:25 │ 💰 $9.22
 5h ██████░░ 75%(1h9m) │ 7d ███████░ 96%(7h30m) │ 📦 cache 99%
 📁 my-project │ ⎇ main 2b0949d │ ⏱ 1h26m │ +90 -49 │ ⧉ 1
-🌀 VortEX v0.11.0 │ last: 2026-06-10_0452-notes.md
+🌀 VortEX │ last: 2026-06-10_0452-notes.md
 ```
 
-Since 0.14.0 the bar is **wired automatically** by `vortex init` (new instances) and `vortex update` (existing instances) — merge-safe: a bar you already configured is kept untouched, and it is offered only **once** (delete the `statusLine` entry from `.claude/settings.json` and it stays deleted). To wire it by hand, switch forms, or replace a foreign bar:
+The bar is **wired automatically** by `vortex init` (new instances) and `vortex update` (existing instances) — merge-safe: a bar you already configured is kept untouched, and it is offered only **once** (delete the `statusLine` entry from `.claude/settings.json` and it stays deleted). To wire it by hand, switch forms, or replace a foreign bar:
 
 ```bash
 npx vortex statusline install          # full bar (4 lines inside an instance, 3 outside)

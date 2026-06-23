@@ -122,16 +122,18 @@ export {
   GUARD_WRITE_COMMAND,
   GUARD_WRITE_MATCHER,
   GUARD_FAILURE_ADMISSION_COMMAND,
+  GUARD_UNVERIFIED_ASSERTION_COMMAND,
   findControlChar,
   scanToolInput,
   buildDenyDecision,
   guardWriteDecision,
   failureAdmissionDecision,
+  unverifiedAssertionDecision,
   lastAssistantTextAndCommands,
   resolveInstanceRoot,
   runGuardCli,
 } from "./guard.js";
-export type { GuardFinding, AdmissionMatchers } from "./guard.js";
+export type { GuardFinding, AdmissionMatchers, UnverifiedMatchers } from "./guard.js";
 export { reindexCommand, autoReindexMemory } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";
 export { decisionCommand } from "./commands/decision.js";
