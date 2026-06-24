@@ -14,7 +14,8 @@ param(
   [string]$Earcon = '',      # if set, play a short provenance chime through the speakers BEFORE speaking, marking
                              #   the utterance as screen-derived (non-verbal provenance for the reflex OCR/vision
                              #   path; skipped under -ToWav so verification stays silent)
-  [int]$MaxChars = 600       # defence-in-depth cap (caller already caps/shapes)
+  [int]$MaxChars = 600,      # defence-in-depth cap (caller already caps/shapes)
+  [string]$Priority = 'agent' # cross-process ears: 'agent' waits for the lock; anything else skips if busy
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
@@ -23,6 +24,10 @@ try {
   $t = [string]$Text
   if ($t.Length -gt $MaxChars) { $t = $t.Substring(0, $MaxChars) }
   if ([string]::IsNullOrWhiteSpace($t)) { Emit @{ ok = $false; error = 'empty text' }; exit 1 }
+  # Preserve our priority BEFORE dot-sourcing audio-duck.ps1 below: that script has its own param([string]$Priority
+  # = 'agent'), and dot-sourcing runs it in THIS scope, so it would otherwise clobber our $Priority back to 'agent'
+  # (making a reflex line wait instead of skip, and bypass the reflex rate cap).
+  $reqPriority = $Priority
   Add-Type -AssemblyName System.Speech
   $syn = New-Object System.Speech.Synthesis.SpeechSynthesizer
   $voices = @($syn.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo })
@@ -32,18 +37,25 @@ try {
   if ($picked) { $syn.SelectVoice($picked.Name) }
   $syn.Rate = [Math]::Max(-10, [Math]::Min(10, $Rate))
   if ($ToWav) { $syn.SetOutputToWaveFile($ToWav) } else { $syn.SetOutputToDefaultAudioDevice() }
-  # Provenance chime: a short, distinct two-tone played BEFORE screen-derived speech so the listener hears
-  # "this next bit is raw screen text, not the assistant" without a verbal prefix. Only on real audio output
-  # (never under -ToWav, so verification stays silent). Best-effort -- a failed beep must not abort speech.
-  # Duck other apps' audio while speaking (per-app WASAPI), restored in finally -- excludes THIS process so the
-  # voice isn't ducked. Skipped under -ToWav (silent test) or VORTEX_CU_DUCK=off. Best-effort: never blocks speech.
-  $duckHandle = $null
-  if (-not $ToWav -and $env:VORTEX_CU_DUCK -ne 'off') {
-    try {
-      . (Join-Path $PSScriptRoot 'audio-duck.ps1')
-      $df = 0.0; [double]::TryParse($env:VORTEX_CU_DUCK_FACTOR, [ref]$df) | Out-Null; if ($df -le 0) { $df = 0.3 }
-      $duckHandle = Invoke-Duck $df @($PID)
-    } catch {}
+  # CROSS-PROCESS coordination (real audio only; -ToWav tests stay silent and uncoordinated). Hold the shared
+  # speak lock for the whole audible region so the other AI hosts can't talk over us, recover any duck a crashed
+  # prior speaker left behind, then duck (tracked + persisted for crash-recovery) and restore. The provenance
+  # chime (two-tone) marks screen-derived speech without a verbal prefix.
+  $lockTok = $null
+  $duckOn = $false
+  if (-not $ToWav) {
+    . (Join-Path $PSScriptRoot 'audio-duck.ps1')
+    $lockTok = Acquire-SpeakLock $reqPriority
+    if (-not $lockTok) { $syn.Dispose(); Emit @{ ok = $false; reason = 'busy' }; exit 0 }   # skip rather than overlap
+    if (-not (Test-AndRecord-SpeechRate $reqPriority)) { Release-SpeakLock $lockTok; $syn.Dispose(); Emit @{ ok = $false; reason = 'rate' }; exit 0 }
+    try { Restore-DuckTracked } catch {}                              # heal an orphaned duck before touching volumes
+    $duckOn = ($env:VORTEX_CU_DUCK -ne 'off')
+    if ($duckOn) {
+      try {
+        $df = 0.0; [double]::TryParse($env:VORTEX_CU_DUCK_FACTOR, [ref]$df) | Out-Null; if ($df -le 0) { $df = 0.3 }
+        Invoke-DuckTracked $df @($PID)
+      } catch { $duckOn = $false }
+    }
   }
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   try {
@@ -51,7 +63,8 @@ try {
     $syn.Speak($t)
   } finally {
     $sw.Stop()
-    if ($duckHandle) { Restore-Duck $duckHandle }
+    if ($duckOn) { try { Restore-DuckTracked } catch {} }
+    if ($lockTok) { Release-SpeakLock $lockTok }
   }
   $syn.SetOutputToNull(); $syn.Dispose()
   Emit @{ ok = $true; voice = $(if ($picked) { $picked.Name } else { 'default' }); chars = $t.Length; ms = [int]$sw.Elapsed.TotalMilliseconds }

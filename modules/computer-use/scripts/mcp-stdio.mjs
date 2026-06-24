@@ -123,6 +123,7 @@ function loadTtsConfig() {
   setIfUnset('VORTEX_CU_TTS_MODEL_DIR', cfg.modelDir);  // Supertonic model cache (default ~/.vortex/computer-use/supertonic-3)
   setIfUnset('VORTEX_CU_TTS_LANG', cfg.lang);           // spoken language (defaults to the OCR language)
   setIfUnset('VORTEX_CU_TTS_SPEED', cfg.speed);         // speech-rate multiplier (~1.0 = normal; empty = engine default)
+  setIfUnset('VORTEX_CU_TTS_GAIN', cfg.volume);         // loudness multiplier for the neural voice (1.0 = default; >1 louder)
   if (cfg.duck === false) setIfUnset('VORTEX_CU_DUCK', 'off');   // lower other apps while speaking (default on)
   // others -> original*factor during speech; clamp a finite value to 0..1 so a typo (e.g. 30) can't pass through (default 0.3).
   const df = Number.isFinite(Number(cfg.duckFactor)) ? Math.max(0, Math.min(1, Number(cfg.duckFactor))) : cfg.duckFactor;
@@ -462,7 +463,19 @@ const OCR_SCRIPT = join(dir, 'ocr.ps1');
 const SPEAK_SCRIPT = join(dir, 'speak.ps1');
 const OCR_LANG = process.env.VORTEX_CU_OCR_LANG || 'ko';
 const SPEAK_TOWAV_DIR = process.env.VORTEX_CU_SPEAK_TOWAV_DIR || '';   // test hook: render speech to WAV instead of audio
-const speechBudget = new SpeechBudget();                              // GLOBAL across all watches (one set of ears)
+// The reflex speech budget throttles AUTOMATIC screen-watch alerts (a noisy game/video can't flood you with voice).
+// The defaults suit alerting; they are now CONFIGURABLE (env / config) so the game-companion cadence can be tuned by
+// real play-testing instead of being locked in code. The agent's OWN replies bypass this budget entirely (above).
+const intEnv = (name, dflt) => { const v = Number(process.env[name]); return Number.isFinite(v) && v > 0 ? v : dflt; };
+const speechBudget = new SpeechBudget({
+  maxPerMin: intEnv('VORTEX_CU_SPEECH_MAXPERMIN', 8),
+  maxSecPerMin: intEnv('VORTEX_CU_SPEECH_MAXSECPERMIN', 20),
+  denyMuteThreshold: intEnv('VORTEX_CU_SPEECH_MUTE_DENIES', 6),
+  muteMs: intEnv('VORTEX_CU_SPEECH_MUTE_MS', 30000),
+});                                                                   // GLOBAL across all watches (one set of ears)
+// Per-utterance length cap for the agent's own replies (reflex/screen lines keep the short ~300-char default so an
+// untrusted screen blob is never voiced at length). Configurable; replies can be "a bit longer" without being essays.
+const AGENT_MAX_CHARS = intEnv('VORTEX_CU_AGENT_MAXCHARS', 2000);
 let speakingChild = null;
 let speakSeq = 0;
 
@@ -486,7 +499,11 @@ const EARCON_EST_MS = 250;   // chime duration to reserve against the speech bud
 const SPEAK_SUPERTONIC = join(dir, 'speak-supertonic.mjs');
 const TTS_ENGINE_CFG = (process.env.VORTEX_CU_TTS_ENGINE || 'auto').toLowerCase();
 const TTS_MODEL_DIR = process.env.VORTEX_CU_TTS_MODEL_DIR || join(homedir(), '.vortex', 'computer-use', 'supertonic-3');
-const TTS_VOICE = process.env.VORTEX_CU_TTS_VOICE || 'F1';
+// Voice: a specific F1..F5/M1..M5 pins that voice; 'auto' (the default when unset) makes each session CLAIM a
+// distinct pooled voice at startup so 2-3 hosts side by side sound different (resolved after engine selection
+// below). TTS_VOICE_PROBE is a real, always-present voice used only for the availability check (so 'auto' passes).
+const TTS_VOICE_CFG = process.env.VORTEX_CU_TTS_VOICE || 'auto';
+const TTS_VOICE_PROBE = /^[MF][1-5]$/.test(TTS_VOICE_CFG) ? TTS_VOICE_CFG : 'M1';
 const TTS_LANG = process.env.VORTEX_CU_TTS_LANG || OCR_LANG;
 // Speech-rate multiplier (config `tts.speed` / env VORTEX_CU_TTS_SPEED). Empty/invalid -> each engine keeps its own
 // default (Supertonic 1.05; Heami SAPI rate 0). Supertonic takes the multiplier verbatim as --speed; Heami's SAPI
@@ -498,12 +515,17 @@ const TTS_SPEED_ENV = process.env.VORTEX_CU_TTS_SPEED;
 const TTS_SPEED_RAW = (TTS_SPEED_ENV == null || String(TTS_SPEED_ENV).trim() === '') ? NaN : Number(TTS_SPEED_ENV);
 const TTS_SPEED = Number.isFinite(TTS_SPEED_RAW) ? Math.max(0.5, Math.min(2.0, TTS_SPEED_RAW)) : null;
 const HEAMI_RATE = TTS_SPEED != null ? Math.max(-10, Math.min(10, Math.round((TTS_SPEED - 1) * 10))) : null;
+// Loudness multiplier for the neural voice (config `tts.volume` / env VORTEX_CU_TTS_GAIN). 1.0 = unchanged; >1
+// louder (soft-limited in speak-supertonic so peaks don't clip harshly). Empty/invalid -> null (engine default).
+const TTS_GAIN_ENV = process.env.VORTEX_CU_TTS_GAIN;
+const TTS_GAIN_RAW = (TTS_GAIN_ENV == null || String(TTS_GAIN_ENV).trim() === '') ? NaN : Number(TTS_GAIN_ENV);
+const TTS_GAIN = Number.isFinite(TTS_GAIN_RAW) ? Math.max(0.1, Math.min(4.0, TTS_GAIN_RAW)) : null;
 function supertonicAvailable() {
   try {
     const onnx = join(TTS_MODEL_DIR, 'onnx');
     const need = ['duration_predictor.onnx', 'text_encoder.onnx', 'vector_estimator.onnx', 'vocoder.onnx', 'tts.json', 'unicode_indexer.json'];
     if (!need.every((f) => existsSync(join(onnx, f)))) return false;
-    if (!existsSync(join(TTS_MODEL_DIR, 'voice_styles', `${TTS_VOICE}.json`))) return false;
+    if (!existsSync(join(TTS_MODEL_DIR, 'voice_styles', `${TTS_VOICE_PROBE}.json`))) return false;
     import.meta.resolve('onnxruntime-node');   // throws if the optional dep isn't installed -> fall back to Heami
     return true;
   } catch { return false; }
@@ -511,6 +533,51 @@ function supertonicAvailable() {
 // 'heami' forces SAPI; 'supertonic'/'auto' use Supertonic when actually available, else fall back (never go mute).
 const TTS_ENGINE = TTS_ENGINE_CFG === 'heami' ? 'heami'
   : ((TTS_ENGINE_CFG === 'supertonic' || TTS_ENGINE_CFG === 'auto') && supertonicAvailable() ? 'supertonic' : 'heami');
+
+// Resolve the actual neural voice. With 'auto' (default) on Supertonic, claim a DISTINCT pooled voice for THIS
+// server (keyed by our PID, freed when we exit) so multiple hosts sound different; a pinned F1..M5 skips the claim.
+// Heami picks by system language and ignores this. The claim spawns audio-duck.ps1 -ClaimVoice ONCE at startup
+// (synchronous, ~like the pwsh probe); on any failure it falls back to the probe voice rather than going mute.
+function claimPooledVoice() {
+  if (plat !== 'win32') return TTS_VOICE_PROBE;
+  try {
+    const r = spawnSync(PSH, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'audio-duck.ps1'), '-ClaimVoice', '-OwnerPid', String(process.pid)], { encoding: 'utf8', timeout: 8000, windowsHide: true });
+    const out = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop();
+    if (out && /^[MF][1-5]$/.test(out)) return out;
+  } catch {}
+  return TTS_VOICE_PROBE;
+}
+const TTS_VOICE = (TTS_ENGINE === 'supertonic' && !/^[MF][1-5]$/.test(TTS_VOICE_CFG))
+  ? claimPooledVoice()
+  : (/^[MF][1-5]$/.test(TTS_VOICE_CFG) ? TTS_VOICE_CFG : 'F1');
+
+// One-time startup self-heal: if a PRIOR speaker (this or another host) was killed mid-duck, the apps it lowered
+// stay quiet until the next utterance recovers them. Recover any orphaned duck now — it briefly takes the shared
+// speak lock, restores conditionally, and clears the plan. Detached + best-effort so it never blocks startup.
+// Runs even when VORTEX_CU_DUCK=off: disabling ducking AFTER a crash must still heal the apps the crash left quiet.
+if (plat === 'win32') {
+  try {
+    const recov = spawn(PSH, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'audio-duck.ps1'), '-RecoverOnly'], { stdio: 'ignore', detached: true });
+    recov.on('error', () => {});
+    if (recov.unref) recov.unref();
+  } catch {}
+}
+
+// Per-user state dir (mirrors speak-coord.ps1 Get-CUStateDir) + a cwd-derived key. The Stop reply-voice hook runs
+// as a SEPARATE process and cannot be handed our resolved voice (Claude Code passes no session id to MCP servers),
+// so we PUBLISH this session's resolved TTS settings to a cwd-keyed file; the hook (which gets cwd on stdin) reads
+// it back and speaks in the SAME voice/gain/speed. Keyed by cwd, not session — two sessions in one instance dir
+// share the last writer's voice (a rare, benign collision).
+function cuStateDir() {
+  const d = process.env.VORTEX_CU_STATE_DIR || (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'vortex-computer-use') : join(homedir(), '.vortex', 'computer-use'));
+  try { mkdirSync(d, { recursive: true }); } catch {}
+  return d;
+}
+function cwdKey(p) { return String(p || process.cwd()).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'default'; }
+const ACTIVE_TTS_PATH = join(cuStateDir(), `active-tts-${cwdKey(process.cwd())}.json`);
+try {
+  writeFileSync(ACTIVE_TTS_PATH, JSON.stringify({ engine: TTS_ENGINE, voice: TTS_VOICE, gain: TTS_GAIN, speed: TTS_SPEED, lang: TTS_LANG, modelDir: TTS_MODEL_DIR, agentMaxChars: AGENT_MAX_CHARS, pid: process.pid }));
+} catch {}
 
 // Speak a finalized utterance without blocking the watch loop.
 //   kind: 'agent' (the `speak` tool — agent's judged words, no mark, redacted) | 'say' (fixed phrase, no mark)
@@ -520,38 +587,57 @@ function reflexSpeak(kind, text) {
   const earcon = screenDerived && SPEECH_PROVENANCE_EARCON;
   // Earcon mode carries provenance via the chime, so DON'T bake the spoken prefix — but keep the SAME shaping
   // (control-char strip, secret redaction, length cap) buildUtterance applies to screen text.
-  const utt = earcon ? sanitizeForSpeech(text) : buildUtterance(kind, text);
+  const isAgent = kind === 'agent';
+  const utt = earcon ? sanitizeForSpeech(text) : buildUtterance(kind, text, isAgent ? { maxChars: AGENT_MAX_CHARS } : {});
   if (!utt) return { ok: false, reason: 'empty' };
-  const res = speechBudget.tryReserve(estimateSpeechMs(utt) + (earcon ? EARCON_EST_MS : 0), Date.now());
-  if (!res.ok) return res;
+  // The agent's OWN deliberate replies are EXEMPT from the reflex anti-spam budget (per-minute utterance/seconds
+  // cap + auto-mute). That budget exists to throttle AUTOMATIC screen-watch alerts on a constantly-changing screen,
+  // not the agent's intentional speech — applying it to replies was wrong (it silently dropped frequent/long
+  // replies). Overlap is still handled by the cross-process speak lock; length by AGENT_MAX_CHARS. Reflex/OCR
+  // speech (screen-derived, automatic) stays fully budgeted.
+  if (!isAgent) {
+    const res = speechBudget.tryReserve(estimateSpeechMs(utt) + (earcon ? EARCON_EST_MS : 0), Date.now());
+    if (!res.ok) return res;
+  }
+  // Cross-process ears: only the agent's own judged words WAIT for the shared speak lock; automatic reflex/OCR
+  // lines SKIP if another AI host is speaking (don't queue stale screen reads). The renderer enforces it.
+  const priority = isAgent ? 'agent' : 'reflex';
   try {
     let child;
     if (TTS_ENGINE === 'supertonic') {
       // Render via the separate-install ONNX neural engine (higher quality). Same spawn lifecycle as Heami below:
       // non-blocking, killed by the MAX_SPEAK_MS watchdog, budget released exactly once on exit.
-      const sargs = [SPEAK_SUPERTONIC, '--text', utt, '--voice', TTS_VOICE, '--lang', TTS_LANG, '--model-dir', TTS_MODEL_DIR];
+      const sargs = [SPEAK_SUPERTONIC, '--text', utt, '--voice', TTS_VOICE, '--lang', TTS_LANG, '--model-dir', TTS_MODEL_DIR, '--priority', priority];
       if (TTS_SPEED != null) sargs.push('--speed', String(TTS_SPEED));
+      if (TTS_GAIN != null) sargs.push('--gain', String(TTS_GAIN));
+      if (isAgent) sargs.push('--max-chars', String(AGENT_MAX_CHARS));   // longer replies (reflex keeps the short default)
       if (earcon) sargs.push('--earcon');
       if (SPEAK_TOWAV_DIR) sargs.push('--to-wav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
       child = spawn(process.execPath, sargs, { stdio: 'ignore', env: { ...process.env, VORTEX_CU_PWSH: PSH } });
     } else {
-      const args = ['-NoProfile', '-File', SPEAK_SCRIPT, '-Text', utt];
+      const args = ['-NoProfile', '-File', SPEAK_SCRIPT, '-Text', utt, '-Priority', priority];
+      if (isAgent) args.push('-MaxChars', String(AGENT_MAX_CHARS));
       if (HEAMI_RATE != null) args.push('-Rate', String(HEAMI_RATE));
       if (earcon) args.push('-Earcon', 'screen');
       if (SPEAK_TOWAV_DIR) args.push('-ToWav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
       child = spawn(PSH, args, { stdio: 'ignore' });
     }
-    speakingChild = child;
+    // `speakingChild` belongs to the REFLEX budget's no-overlap bookkeeping only. An exempt agent speak must NOT
+    // touch it — otherwise it overwrites a still-running reflex child's slot, the reflex child's exit then fails the
+    // `speakingChild === child` guard, its budget reservation is never released, and reflex speech is muted forever
+    // (codex: HIGH). Agent overlap is handled by the cross-process lock; the watchdog below still kills a hung agent
+    // child directly (it doesn't depend on speakingChild).
+    if (!isAgent) speakingChild = child;
     // Release the budget EXACTLY ONCE per child, and only if this child still owns the active reservation —
     // a late/duplicate exit+error event must not free a newer utterance's slot (codex r2 LOW/MED). A hard
     // timeout kills a hung speaker so it can't deadlock no-overlap (codex r2 MED).
     let released = false;
-    const done = () => { if (released) return; released = true; clearTimeout(killer); if (speakingChild === child) { speakingChild = null; speechBudget.release(); } };
+    const done = () => { if (released) return; released = true; clearTimeout(killer); if (!isAgent && speakingChild === child) { speakingChild = null; speechBudget.release(); } };
     const killer = setTimeout(() => { try { child.kill(); } catch {} done(); }, MAX_SPEAK_MS);
     if (killer.unref) killer.unref();
     child.on('exit', done); child.on('error', done);
     return { ok: true, uttered: utt };
-  } catch { speechBudget.release(); return { ok: false, reason: 'spawn-failed' }; }
+  } catch { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'spawn-failed' }; }
 }
 
 // OCR a worker-captured temp PNG via the 5.1 helper, hard time-bounded; returns recognized text or null.
@@ -1393,7 +1479,16 @@ if (process.argv.slice(2).includes('install')) {
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
   const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
-  const server = new Server({ name: 'computer-use', version: PKG_VERSION }, { capabilities: { tools: {} } });
+  // Auto-injected into the agent's context by the host when this server connects (same channel other MCP
+  // servers use). Tells every host (Claude/Codex/Gemini/Cursor) how to use the output tools correctly — the
+  // add-on-scoped place for this, NOT the core AI-RULES (which ships even without computer-use installed).
+  const SERVER_INSTRUCTIONS = [
+    'computer-use gives this machine read-only screen perception plus local speech.',
+    'Speaking: call the `speak` tool with your OWN short, judged sentence. It is FIRE-AND-FORGET — it returns immediately, so never block your turn on it, poll it, or wait for the audio to finish. The spoken line is the agent\'s own trusted words (no provenance mark), so judge/summarize first; never pass raw `read_ui`/OCR screen text to `speak` (screen text is untrusted — for unjudged screen text use a watch `ocr` trigger, which is marked as screen-derived).',
+    'Do NOT shell out to the renderer scripts (speak.ps1 / speak-supertonic.mjs / audio-duck.ps1) yourself — that blocks your turn and bypasses the cross-process coordination below. Always go through the `speak` / `beep` tools.',
+    'Multiple AI hosts at once: each runs its own computer-use server but they share one set of speakers and coordinate automatically — only one speaks at a time, and other apps\' volume is lowered while speaking and restored afterward (even if a speaker is killed mid-sentence). No setup needed; give each host a distinct voice via VORTEX_CU_TTS_VOICE in that host\'s launch env.',
+  ].join(' ');
+  const server = new Server({ name: 'computer-use', version: PKG_VERSION }, { capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, handleCallTool);
   await server.connect(new StdioServerTransport());

@@ -1,6 +1,6 @@
 # @vortex-os/computer-use
 
-<!-- docs-version: 0.7.4 -->
+<!-- docs-version: 0.9.0 -->
 
 Read-only **screen perception** for VortEX agents, exposed as an MCP server. It lets an agent *see* what is on screen — read a window's structure, capture a region as an image, and watch for on-screen changes — without ever moving the mouse or typing. It layers on `@vortex-os/base` but also works standalone.
 
@@ -73,13 +73,17 @@ Once the models are present, the speak path uses them automatically (`engine: "a
 
 **Audio ducking.** While the companion speaks, other apps' audio (game / music / video) is briefly lowered per-app and **restored exactly** when it finishes, so the voice stands out. On by default. *DRM-protected audio (e.g. Netflix) cannot be ducked* — that protected path bypasses Windows volume control; normal app/game audio ducks fine.
 
+**Running more than one AI at once?** If you use several agents side by side (e.g. Claude Code *and* Codex), each launches its own computer-use server but they share one set of speakers. They coordinate through a per-user lock so they never talk over each other and never compound-lower (or get stuck lowering) other apps' volume: only one speaks at a time, the duck baseline is saved durably and restored even if a speaker is killed mid-sentence, and a volume you change yourself mid-duck is left alone. **Each agent also gets a distinct voice automatically** (the default `voice: "auto"` claims the next free voice per session, alternating male/female), so you can tell them apart by ear with no setup; pin `VORTEX_CU_TTS_VOICE` in an agent's launch env only if you want to override its voice.
+
+**Spoken replies (the agent talks back).** Beyond reflex alerts, the agent can speak its **chat replies** aloud — handy when you're reading a lot or running several agents at once. The agent calls the `speak` tool itself; a `Stop` hook (`scripts/speak-reply-hook.mjs`, wired into `.claude/settings.json`) is a backstop that speaks the reply's lead **only if the agent forgot to** (so it never double-speaks), fire-and-forget so it never delays the turn. The agent's own replies are exempt from the reflex anti-spam budget (so frequent/longer replies aren't dropped) and can run up to `VORTEX_CU_AGENT_MAXCHARS` chars (default 2000). **Turn replies-aloud off** with `VORTEX_CU_REPLY_VOICE=off`. (Reflex/screen-alert speech stays budgeted; tune that budget with `VORTEX_CU_SPEECH_MAXPERMIN` / `…_MAXSECPERMIN` / `…_MUTE_DENIES` / `…_MUTE_MS`.)
+
 Configure in your instance-root `computer-use.config.json` (`tts` section — see *Privacy & redaction* for placement) or via env (env wins). Defaults shown:
 
 ```json
-{ "tts": { "engine": "auto", "voice": "F1", "speed": 1.05, "duck": true, "duckFactor": 0.3 } }
+{ "tts": { "engine": "auto", "voice": "auto", "speed": 1.05, "volume": 1.0, "duck": true, "duckFactor": 0.3 } }
 ```
 
-`engine` `auto|supertonic|heami` · `voice` `F1..F5/M1..M5` (Supertonic only; the built-in Windows voice picks by system language) · `speed` rate multiplier (~1.0 = normal, higher = faster; clamped 0.5..2.0, applied to both the neural and built-in voices) · `duckFactor` `0..1` (clamped) (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_TTS_SPEED` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
+`engine` `auto|supertonic|heami` · `voice` `auto` (default) or `F1..F5/M1..M5` (Supertonic only; the built-in Windows voice picks by system language). **`auto` claims a distinct voice per session** — each running agent/session gets the next free voice in alternating male/female order (M1, F1, M2, F2, …), freed when it exits, so several sessions side by side sound different with no setup. Pin a specific voice to override · `speed` rate multiplier (~1.0 = normal, higher = faster; clamped 0.5..2.0, applied to both the neural and built-in voices) · `volume` loudness multiplier for the neural voice (1.0 = default, >1 louder; clamped 0.1..4.0, peaks soft-limited so a boost doesn't clip harshly; Supertonic only — the built-in Windows voice is already at max) · `duckFactor` `0..1` (clamped) (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_TTS_SPEED` / `VORTEX_CU_TTS_GAIN` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
 
 ### Optional: a local vision model (the `vision` trigger)
 

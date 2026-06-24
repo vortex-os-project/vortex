@@ -9,11 +9,12 @@
     "denyWindowTitles": ["Bitwarden", "1Password", "KeePass", "Online Banking"],
     "denyProcesses": ["Bitwarden", "1Password", "KeePassXC", "keeper"]
   },
-  "_tts_comment": "Spoken-voice settings. engine 'auto' uses the higher-quality Supertonic neural voice when its models are present (run `node scripts/fetch-supertonic.mjs` once, ~380MB), else falls back to the built-in Windows voice ('heami'). 'speed' is the speech-rate multiplier (~1.0 = normal, higher = faster; applied to Supertonic directly and mapped onto the Windows voice's rate; clamped to 0.5..2.0). 'duck' lowers OTHER apps' audio while the companion speaks (per-app, restored after); 'duckFactor' is how far they drop (0.3 = to 30%; lower = quieter). NOTE: DRM-protected audio (e.g. Netflix) can't be ducked — that's the app's protection, not a limitation here. Env overrides win over this file: VORTEX_CU_TTS_ENGINE / VORTEX_CU_TTS_VOICE / VORTEX_CU_TTS_SPEED / VORTEX_CU_DUCK(=off) / VORTEX_CU_DUCK_FACTOR. Restart the server after changing.",
+  "_tts_comment": "Spoken-voice settings. engine 'auto' uses the higher-quality Supertonic neural voice when its models are present (run `node scripts/fetch-supertonic.mjs` once, ~380MB), else falls back to the built-in Windows voice ('heami'). 'voice' is 'auto' (default — each session claims a distinct pooled voice in alternating male/female order M1,F1,M2,F2,… so several agents side by side sound different; freed on exit) or a pinned F1..F5/M1..M5 (Supertonic only; the Windows voice picks by system language). 'speed' is the speech-rate multiplier (~1.0 = normal, higher = faster; applied to Supertonic directly and mapped onto the Windows voice's rate; clamped to 0.5..2.0). 'volume' is a loudness multiplier for the neural voice (1.0 = default, >1 louder; clamped 0.1..4.0, peaks soft-limited; Supertonic only — the built-in Windows voice is already at max). 'duck' lowers OTHER apps' audio while the companion speaks (per-app, restored after); 'duckFactor' is how far they drop (0.3 = to 30%; lower = quieter). NOTE: DRM-protected audio (e.g. Netflix) can't be ducked — that's the app's protection, not a limitation here. Running several AI hosts at once? They share one set of speakers and coordinate automatically (one speaks at a time; volume is restored even after a crash); give each a distinct voice via VORTEX_CU_TTS_VOICE in that host's launch env. Env overrides win over this file: VORTEX_CU_TTS_ENGINE / VORTEX_CU_TTS_VOICE / VORTEX_CU_TTS_SPEED / VORTEX_CU_TTS_GAIN / VORTEX_CU_DUCK(=off) / VORTEX_CU_DUCK_FACTOR. Restart the server after changing.",
   "tts": {
     "engine": "auto",
-    "voice": "F1",
+    "voice": "auto",
     "speed": 1.05,
+    "volume": 1.0,
     "duck": true,
     "duckFactor": 0.3
   },

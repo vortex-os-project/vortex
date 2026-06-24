@@ -39,7 +39,7 @@ function emit(o) { process.stdout.write(JSON.stringify(o) + '\n'); }
 
 // ── arg parse ──
 function parseArgs(argv) {
-  const a = { text: '', voice: 'F1', lang: 'ko', modelDir: '', toWav: '', earcon: false, speed: 1.05, steps: 8, maxChars: 600 };
+  const a = { text: '', voice: 'F1', lang: 'ko', modelDir: '', toWav: '', earcon: false, speed: 1.05, steps: 8, maxChars: 600, priority: 'agent', gain: 1.0 };
   for (let i = 2; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--text') a.text = argv[++i];
@@ -51,7 +51,11 @@ function parseArgs(argv) {
     else if (k === '--speed') a.speed = parseFloat(argv[++i]);
     else if (k === '--steps') a.steps = parseInt(argv[++i], 10);
     else if (k === '--max-chars') a.maxChars = parseInt(argv[++i], 10);
+    else if (k === '--priority') a.priority = argv[++i];
+    else if (k === '--gain') a.gain = parseFloat(argv[++i]);
   }
+  if (!Number.isFinite(a.gain) || a.gain <= 0) a.gain = 1.0;
+  a.gain = Math.min(4.0, a.gain);   // sane ceiling; values >1 boost loudness (peaks soft-limited below)
   return a;
 }
 
@@ -259,15 +263,18 @@ function earconSamples(sampleRate) {
 // and restores them in a finally, excluding its own process so the voice is never ducked. No native deps.
 // If ducking is unavailable it still plays (audio-duck falls back to a plain SoundPlayer). VORTEX_CU_DUCK=off
 // disables ducking (factor 1.0); VORTEX_CU_DUCK_FACTOR tunes how much others drop (0.5 = to 50%).
-function playWav(wavPath) {
+function playWav(wavPath, priority = 'agent') {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') return resolve(false);
     const duckScript = path.join(__dirname, 'audio-duck.ps1');
     const factor = process.env.VORTEX_CU_DUCK === 'off' ? '1.0' : (process.env.VORTEX_CU_DUCK_FACTOR || '0.3');
-    const ps = spawn(DUCK_HOST, ['-NoProfile', '-NonInteractive', '-File', duckScript, '-WavPath', wavPath, '-Factor', factor], { stdio: 'ignore' });
+    // audio-duck.ps1 now also holds the cross-process speak lock for the audible region (so other AI hosts
+    // can't talk over us) and heals/persists the duck for crash-recovery. -Priority routes the wait-vs-skip policy.
+    const ps = spawn(DUCK_HOST, ['-NoProfile', '-NonInteractive', '-File', duckScript, '-WavPath', wavPath, '-Factor', factor, '-Priority', priority], { stdio: 'ignore' });
     const kill = () => { try { ps.kill(); } catch {} };
     process.once('SIGTERM', kill); process.once('SIGINT', kill);
-    ps.on('exit', () => resolve(true));
+    // exit 0 = played; exit 3 = skipped (lock busy or global rate cap); anything else = error. Report honestly.
+    ps.on('exit', (code) => resolve(code === 0));
     ps.on('error', () => resolve(false));
   });
 }
@@ -289,17 +296,29 @@ async function main() {
     const style = loadVoiceStyle(stylePath);
     const { wav } = await tts.call(text, a.lang, style, a.steps, a.speed);
     const voice = normalizePeak(wav);   // voice "slightly up" — consistent presence
+    // Optional loudness boost (--gain / VORTEX_CU_TTS_GAIN, default 1.0). >1 makes the voice louder; a soft knee
+    // above 0.9 keeps loud peaks from hard-clipping into harshness (floatToWav still clamps as a final guard).
+    if (a.gain !== 1.0) {
+      for (let i = 0; i < voice.length; i++) {
+        let s = voice[i] * a.gain;
+        const m = Math.abs(s);
+        if (m > 0.9) s = Math.sign(s) * (0.9 + (1 - 0.9) * Math.tanh((m - 0.9) / (1 - 0.9)));
+        voice[i] = s;
+      }
+    }
     let samples = a.earcon ? [...earconSamples(tts.sampleRate), ...voice] : voice;
     const wavBuf = floatToWav(samples, tts.sampleRate);
+    let played = true;
     if (a.toWav) {
       fs.writeFileSync(a.toWav, wavBuf);
     } else {
       const tmp = path.join(os.tmpdir(), `vortex-cu-tts-${process.pid}-${Date.now()}.wav`);
       fs.writeFileSync(tmp, wavBuf);
-      await playWav(tmp);
+      played = await playWav(tmp, a.priority);   // false if the cross-process lock was busy / rate-capped (skipped)
       try { fs.unlinkSync(tmp); } catch {}
     }
-    emit({ ok: true, voice: a.voice, chars: text.length, ms: Date.now() - t0 });
+    if (played) emit({ ok: true, voice: a.voice, chars: text.length, ms: Date.now() - t0 });
+    else emit({ ok: false, reason: 'skipped', voice: a.voice, chars: text.length, ms: Date.now() - t0 });
   } catch (e) {
     emit({ ok: false, error: 'tts failed' });
     process.exit(1);

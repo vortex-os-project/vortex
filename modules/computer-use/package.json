@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/computer-use",
-  "version": "0.7.4",
+  "version": "0.9.0",
   "description": "Add-on — read-only screen perception (structured UIA tree + pixel fallback + noise-filtered background watch with an event buffer + sub-second reflex alerts: beep / fixed-phrase / OCR or optional local-VLM description spoken locally, optional higher-quality Supertonic neural TTS with per-app audio ducking, adaptive companion that classifies the on-screen activity and branches its help) exposed as an MCP server, layered on @vortex-os/base. Windows-first. Control (mouse/keyboard) is intentionally out of scope.",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -20,6 +20,8 @@
     "scripts/speak.ps1",
     "scripts/speak-supertonic.mjs",
     "scripts/audio-duck.ps1",
+    "scripts/speak-coord.ps1",
+    "scripts/speak-reply-hook.mjs",
     "scripts/fetch-supertonic.mjs",
     "scripts/worker.ps1",
     "scripts/lib.ps1",
@@ -48,6 +50,7 @@
     "test:speech": "node scripts/test-speech-safety.mjs",
     "test:vlm": "node scripts/test-vlm.mjs",
     "test:activity": "node scripts/test-activity.mjs",
+    "test:coord": "pwsh -NoProfile -File scripts/test-speak-coord.ps1",
     "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && node scripts/scan-leaks.mjs"
   },
   "peerDependencies": {
