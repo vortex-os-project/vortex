@@ -150,10 +150,10 @@ function speak(text, s) {
     const args = [path.join(__dirname, 'speak-supertonic.mjs'), '--text', text, '--voice', s.voice, '--lang', s.lang, '--model-dir', s.modelDir, '--priority', 'agent', '--max-chars', '2000'];
     if (s.speed != null) args.push('--speed', String(s.speed));
     if (s.gain != null) args.push('--gain', String(s.gain));
-    child = spawn(process.execPath, args, { stdio: 'ignore', detached: true, env });
+    child = spawn(process.execPath, args, { stdio: 'ignore', detached: true, windowsHide: true, env });
   } else {
     const args = ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'speak.ps1'), '-Text', text, '-Priority', 'agent', '-MaxChars', '2000'];
-    child = spawn(resolvePwsh(), args, { stdio: 'ignore', detached: true, env });
+    child = spawn(resolvePwsh(), args, { stdio: 'ignore', detached: true, windowsHide: true, env });
   }
   child.on('error', () => {});
   if (child.unref) child.unref();

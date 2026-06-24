@@ -270,7 +270,7 @@ function playWav(wavPath, priority = 'agent') {
     const factor = process.env.VORTEX_CU_DUCK === 'off' ? '1.0' : (process.env.VORTEX_CU_DUCK_FACTOR || '0.3');
     // audio-duck.ps1 now also holds the cross-process speak lock for the audible region (so other AI hosts
     // can't talk over us) and heals/persists the duck for crash-recovery. -Priority routes the wait-vs-skip policy.
-    const ps = spawn(DUCK_HOST, ['-NoProfile', '-NonInteractive', '-File', duckScript, '-WavPath', wavPath, '-Factor', factor, '-Priority', priority], { stdio: 'ignore' });
+    const ps = spawn(DUCK_HOST, ['-NoProfile', '-NonInteractive', '-File', duckScript, '-WavPath', wavPath, '-Factor', factor, '-Priority', priority], { stdio: 'ignore', windowsHide: true });
     const kill = () => { try { ps.kill(); } catch {} };
     process.once('SIGTERM', kill); process.once('SIGINT', kill);
     // exit 0 = played; exit 3 = skipped (lock busy or global rate cap); anything else = error. Report honestly.

@@ -23,6 +23,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/computer-use 0.9.1] — 2026-06-25
+
+- **Fix: a console window flashed on screen during voice replies (and screen-watch) on Windows.** The 0.9.0 voice path spawns helper processes — the Supertonic neural-TTS renderer, the PowerShell audio-duck/playback host, the auto-reply Stop hook, plus the capture/worker/OCR helpers — and several of those `spawn()` calls omitted Node's `windowsHide: true` flag. On Windows a child process spawned without it (especially `detached: true` ones) gets its own console window, so a black terminal window appeared for the duration of the audio and vanished when the voice finished. Added `windowsHide: true` to all nine shipped runtime spawns (`mcp-stdio.mjs` ×6, `speak-reply-hook.mjs` ×2, `speak-supertonic.mjs` ×1); the synchronous probe spawns already had it. No behavior change beyond the window no longer appearing. (Dev-only `verify-*.mjs` scripts are excluded from the package and left as-is.)
+
 ## [@vortex-os/computer-use 0.9.0] — 2026-06-25
 
 - **Cross-process speech coordination — multiple AI hosts (Claude Code / Codex / Gemini) running side by side no longer talk over each other or compound-duck other apps' volume to silence.** Each host launches its OWN computer-use MCP server, but they share one set of speakers; the in-process no-overlap gate (`SpeechBudget`) only coordinated within a single Node process, so two hosts speaking at once (a) overlapped audibly and (b) each multiplied the *current* per-app volume by the duck factor, compounding `0.3 × 0.3 = 9%` and — worse — if a speaker was hard-killed mid-duck (the 30 s watchdog, a closed terminal, a crash) its restore never ran and other apps stayed quiet forever (the baseline lived only in the dead process). A new per-USER coordination layer (`scripts/speak-coord.ps1`) fixes all of it; both engines converge on it (Heami dot-sources it via `audio-duck.ps1`; the Supertonic path spawns `audio-duck.ps1 -WavPath`), so it is count-agnostic and covers every render path:

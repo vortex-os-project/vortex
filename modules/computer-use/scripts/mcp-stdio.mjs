@@ -233,7 +233,7 @@ function runBackendAsync(kind, extraArgs = [], timeoutMs = 120000, cleanupDir = 
     const [exe, base] = b;
     const MAX_OUT = 16 * 1024 * 1024;   // cap stdout/stderr accumulation; abort on overflow (codex #med DoS)
     let out = '', err = '', settled = false, pending = null, killFallback = null;
-    const child = spawn(exe, [...base, ...extraArgs], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(exe, [...base, ...extraArgs], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     const resolveOnce = (payload, isError, cleanupOwned = false) => {
       if (settled) return; settled = true;
       clearTimeout(timer); if (killFallback) clearTimeout(killFallback);
@@ -289,7 +289,7 @@ class WorkerManager {
   }
 
   _spawn() {
-    const child = spawn(this.exe, this.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.exe, this.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.worker = child; this.buf = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
@@ -557,7 +557,7 @@ const TTS_VOICE = (TTS_ENGINE === 'supertonic' && !/^[MF][1-5]$/.test(TTS_VOICE_
 // Runs even when VORTEX_CU_DUCK=off: disabling ducking AFTER a crash must still heal the apps the crash left quiet.
 if (plat === 'win32') {
   try {
-    const recov = spawn(PSH, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'audio-duck.ps1'), '-RecoverOnly'], { stdio: 'ignore', detached: true });
+    const recov = spawn(PSH, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'audio-duck.ps1'), '-RecoverOnly'], { stdio: 'ignore', detached: true, windowsHide: true });
     recov.on('error', () => {});
     if (recov.unref) recov.unref();
   } catch {}
@@ -613,14 +613,14 @@ function reflexSpeak(kind, text) {
       if (isAgent) sargs.push('--max-chars', String(AGENT_MAX_CHARS));   // longer replies (reflex keeps the short default)
       if (earcon) sargs.push('--earcon');
       if (SPEAK_TOWAV_DIR) sargs.push('--to-wav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
-      child = spawn(process.execPath, sargs, { stdio: 'ignore', env: { ...process.env, VORTEX_CU_PWSH: PSH } });
+      child = spawn(process.execPath, sargs, { stdio: 'ignore', windowsHide: true, env: { ...process.env, VORTEX_CU_PWSH: PSH } });
     } else {
       const args = ['-NoProfile', '-File', SPEAK_SCRIPT, '-Text', utt, '-Priority', priority];
       if (isAgent) args.push('-MaxChars', String(AGENT_MAX_CHARS));
       if (HEAMI_RATE != null) args.push('-Rate', String(HEAMI_RATE));
       if (earcon) args.push('-Earcon', 'screen');
       if (SPEAK_TOWAV_DIR) args.push('-ToWav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
-      child = spawn(PSH, args, { stdio: 'ignore' });
+      child = spawn(PSH, args, { stdio: 'ignore', windowsHide: true });
     }
     // `speakingChild` belongs to the REFLEX budget's no-overlap bookkeeping only. An exempt agent speak must NOT
     // touch it — otherwise it overwrites a still-running reflex child's slot, the reflex child's exit then fails the
@@ -649,7 +649,7 @@ function runOcr(pngPath) {
     let out = '', settled = false, killed = false, child;
     const done = (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); };
     try {
-      child = spawn(PS51, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', OCR_SCRIPT, '-ImagePath', pngPath, '-Lang', OCR_LANG], { stdio: ['ignore', 'pipe', 'ignore'] });
+      child = spawn(PS51, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', OCR_SCRIPT, '-ImagePath', pngPath, '-Lang', OCR_LANG], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     } catch { return resolve(null); }
     const timer = setTimeout(() => { killed = true; try { child.kill(); } catch {} }, 6000);
     child.stdout.setEncoding('utf8');

@@ -1,6 +1,6 @@
 # @vortex-os/computer-use
 
-<!-- docs-version: 0.9.0 -->
+<!-- docs-version: 0.9.1 -->
 
 Read-only **screen perception** for VortEX agents, exposed as an MCP server. It lets an agent *see* what is on screen — read a window's structure, capture a region as an image, and watch for on-screen changes — without ever moving the mouse or typing. It layers on `@vortex-os/base` but also works standalone.
 
