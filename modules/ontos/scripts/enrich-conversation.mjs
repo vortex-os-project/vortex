@@ -128,6 +128,30 @@ function parseFile(path) {
   return parseTranscript(lines, path);
 }
 
+// The agent-mediated extraction spawns a headless model call (claude -p / codex exec) PER
+// chunk, and those calls self-archive as new host sessions — so the extractor's own worker
+// sessions land back in the archive and become extraction targets: a self-feeding loop that
+// never drains and floods the archive (observed 2026-06-25: 260 junk worker transcripts). A
+// worker session is unmistakable — its FIRST user input IS the extraction prompt. Skip those
+// here so the extractor never re-processes its own scratch sessions. Host-agnostic by design
+// (works regardless of how/whether each host archives), so it covers claude-code AND codex.
+// Primary signal: a STABLE sentinel the worker prompt embeds (see the extraction-worker
+// prompt). Checked anywhere in the FIRST FEW messages' text, regardless of speaker — so it
+// catches a worker session whether the host records the prompt as a user / system / instruction
+// message (host-agnostic), and survives any wording change to the prompt prose (drift-proof).
+// WORKER_PROMPT_MARK is a legacy fallback for pre-sentinel worker sessions only.
+const WORKER_SENTINEL = "VORTEX_ONTOS_WORKER_SESSION";
+const WORKER_LEGACY_OPENING = "You are the ontos extraction worker"; // exact pre-sentinel prompt opening
+function isWorkerTranscript(messages) {
+  const head = messages.slice(0, 4).map((m) => m.text || "").join("\n");
+  if (head.includes(WORKER_SENTINEL)) return true; // primary, host-agnostic, zero false-positive
+  // legacy fallback for pre-sentinel worker sessions: the first user message STARTS WITH the
+  // exact prompt opening. startsWith (not includes) so a real conversation that merely DISCUSSES
+  // the extractor (e.g. "ontos extraction worker가 뭐야?") is not wrongly skipped.
+  const firstUser = messages.find((m) => m.speaker === "user");
+  return !!(firstUser && firstUser.text && firstUser.text.trimStart().startsWith(WORKER_LEGACY_OPENING));
+}
+
 // The transcripts to process: a single --transcript, else everything under the archive
 // dir, optionally restricted to ONE host. The normalized archive is laid out as
 // `normalized/<year>/<month>/<host>/<uuid>.jsonl` and mixes hosts (claude-code, codex,
@@ -162,6 +186,7 @@ try {
     outer: for (const path of files) {
       const { transcriptId, messages } = parseFile(path);
       if (messages.length === 0) continue;
+      if (isWorkerTranscript(messages)) continue; // skip the extractor's own worker sessions (self-feed guard)
       transcripts++;
       for (const chunk of chunkMessages(messages, { maxChars, overlap })) {
         const st = store.getChunkState(transcriptId, chunk.chunkId);
@@ -207,6 +232,7 @@ try {
         continue; // unreadable path — skip this scan, retry next (no watermark written)
       }
       if (pt.messages.length === 0) continue; // empty/unparseable: nothing to extract, do NOT seal
+      if (isWorkerTranscript(pt.messages)) continue; // skip the extractor's own worker sessions (self-feed guard)
       const wm = store.getTranscriptExtraction(pt.transcriptId);
       if (wm && wm.contentHash === hash && wm.extractedAt) {
         upToDate++;
