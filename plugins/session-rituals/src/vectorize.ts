@@ -12,8 +12,8 @@ import type { vector } from "@vortex-os/memory-extended";
  * this?" path stay current without a manual rebuild.
  *
  * The heavy one-time cost (downloading the embedding model + embedding the
- * whole backlog) happens the first time recall is set up — via an explicit
- * `/recall`, or via the `vortex vectorize` setup worker that session start
+ * whole backlog) happens the first time the index is set up — via the
+ * `vortex vectorize` setup worker that session start
  * spawns in the background when the add-on is installed and
  * `autoRecord.vectorizeAutoDownload` is on. From then on the model is cached
  * and this runs **incrementally** — memory rows whose embeddable text changed

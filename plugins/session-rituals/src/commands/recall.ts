@@ -122,16 +122,27 @@ export function recallCommand(options: RecallOptions): Command<recallNs.RecallRe
         vecStore = new vector.MemoryVectorStore({ db: dbPath });
         chunkStore = new vector.SessionChunkStore(dbPath);
 
-        // Open the session archive once: it drives lazy vectorization (A) — fold
-        // any not-yet-vectorized archived sessions in so the semantic session lane
-        // is current — AND backs the keyword session lane (searchEvents) during
-        // recall. Best-effort: a missing archive or a rebuild hiccup must not fail
-        // recall — we still search whatever is already indexed.
+        // Open the session archive: it backs the keyword session lane (searchEvents)
+        // during recall. Recall NO LONGER embeds here (the store constructors may still
+        // create/migrate sqlite schema, so this isn't a literal zero-write path, but the
+        // expensive embedding write is gone).
+        //
+        // Recall used to call `vecStore.rebuildSessions(... onlyMissing: true)` before
+        // every search to fold not-yet-vectorized archived sessions into the semantic
+        // lane. That made recall a WRITE/embed path: with a large unembedded backlog
+        // (and especially several recalls running at once), each call spent minutes
+        // embedding before it could search — multi-minute stalls + sustained CPU/fan load
+        // (field-diagnosed). Embedding newly-archived sessions is the BACKGROUND vectorize
+        // worker's job (spawned at session start, `spawnVectorizeRefresh`); recall now only
+        // READS the existing index, so a search stays fast regardless of backlog size.
+        // Trade-off: a just-archived session may not appear in the SEMANTIC session lane
+        // until the background worker embeds it — the keyword lane (searchEvents over the
+        // archive) covers archived sessions independently of embedding, so they remain
+        // findable by keyword in the meantime.
         try {
           archive = new sessionArchive.SessionArchiveStore(input.context.dataDir);
-          await vecStore.rebuildSessions(archive, options.embed, { onlyMissing: true });
         } catch {
-          // archive unavailable / rebuild hiccup — search whatever is already indexed
+          // archive unavailable — search whatever is already indexed
         }
 
         return await recallEngine.recall(
