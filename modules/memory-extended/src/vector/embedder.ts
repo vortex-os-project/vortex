@@ -63,6 +63,20 @@ const DEFAULT_MODEL = "Xenova/multilingual-e5-small";
 const E5_PREFIXES = { query: "query: ", passage: "passage: " } as const;
 
 /**
+ * Hard cap on embed INPUT length (characters). The transformer tokenizer is
+ * O(n²) on a single huge string, and only ~512 tokens survive truncation
+ * anyway — so a pathological input (e.g. one ~480k-char conversation turn) spun
+ * for ~1.5h / overflowed the stack BEFORE the model ever truncated, stalling the
+ * whole index build (and starving its lock heartbeat). Capping the raw string to
+ * 8000 chars — far more than 512 tokens' worth in any script — removes the O(n²)
+ * blow-up with no quality loss (the kept tokens are identical). Applied at the
+ * single embed choke point so EVERY path is covered: session chunks, memories,
+ * and queries (queries are short, so unaffected). Verified: a 480k-char turn went
+ * 1.5h-hang → ~8s.
+ */
+const MAX_EMBED_CHARS = 8000;
+
+/**
  * Build an {@link EmbedFn} backed by a local transformers pipeline. The
  * pipeline is created on first invocation and reused for the lifetime of
  * the returned function (so a `rebuild` over N memories loads the model
@@ -119,7 +133,10 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
   return async (text: string, kind?: EmbedKind) => {
     const extractor = await getPipe();
     const prefix = prefixes ? (kind === "query" ? prefixes.query : prefixes.passage) : "";
-    const output = await extractor(prefix + text, { pooling, normalize: true });
+    // Cap raw input BEFORE tokenization — see MAX_EMBED_CHARS. The model truncates
+    // to its token limit regardless, so this is lossless but avoids the O(n²) hang.
+    const capped = text.length > MAX_EMBED_CHARS ? text.slice(0, MAX_EMBED_CHARS) : text;
+    const output = await extractor(prefix + capped, { pooling, normalize: true });
     return Float32Array.from(output.data);
   };
 }
