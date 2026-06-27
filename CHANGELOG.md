@@ -17,6 +17,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.22] — 2026-06-27
+
+- **Fix: vectorize lock — a hung-but-alive (or PID-reused) index worker no longer blocks recall indexing for up to 6 hours.** The lock holder now HEARTBEATS — it refreshes the lock file's mtime every ~2 min while building — so "lock age" tracks time-since-last-progress, not time-since-acquire. That let the stale-reclaim TTL shrink from 6h to 30 min WITHOUT ever reclaiming a legitimately long live build (a live build keeps its lock fresh; a truly hung worker stops heartbeating and is reclaimed in minutes). The PID-dead fast reclaim is unchanged. Cross-model (Codex round-2) reviewed → ship.
+
+## [@vortex-os/memory-extended 0.7.3] — 2026-06-27
+
+- **Fix: a single huge input no longer stalls the whole recall-index build.** The embedding tokenizer is O(n²) on one giant string, so a pathological input (e.g. a ~480k-char conversation turn) spun for ~1.5h / overflowed the stack BEFORE the model ever truncated — blocking the entire index build and thus recall. Embed input is now capped at 8000 chars at the single embed choke point, covering session chunks, memories, AND queries; since the model truncates to its ~512-token limit regardless, the kept tokens are identical (no quality loss). Verified: a 480k-char turn went 1.5h-hang → ~8 s. Cross-model (Codex) reviewed → ship.
+
+## [@vortex-os/computer-use 0.9.2] — 2026-06-27
+
+- **Fix: long agent voice replies are no longer cut off at 30 seconds.** A fixed 30s TTS watchdog (`MAX_SPEAK_MS`) truncated long agent speech, contradicting the `AGENT_MAX_CHARS` allowance. The agent's own replies now scale their kill timeout to the utterance (~0.22 s/char + 15 s slack, capped at 5 min); reflex/OCR speech keeps the 30s cap. The cross-process speak-lock stale-backstop moved in lockstep (60s → 6 min) so a long, LIVE agent reply is never reclaimed mid-speech by another host — PID-dead/PID-reuse reclaim stays instant. Cross-model (Codex round-2) reviewed → ship.
+
 ## [@vortex-os/base 0.18.21] — 2026-06-26
 
 - **Fix: `/recall` no longer embeds before searching — search is read-only and fast even with a large unembedded backlog.** The recall handler called `vecStore.rebuildSessions(archive, embed, { onlyMissing: true })` before every search to fold not-yet-vectorized archived sessions into the semantic lane — turning recall into a WRITE/embed path. With a big backlog (and especially several `/recall` calls at once), each call spent minutes embedding before it could search: multi-minute stalls and sustained CPU/fan load (field-diagnosed: 3 concurrent recalls each ~77 min, fan overheating). Recall now only READS the existing index; embedding newly-archived sessions is left to the background vectorize worker session start already spawns (`spawnVectorizeRefresh`). Trade-off: a just-archived session may not appear in the SEMANTIC session lane until the worker embeds it, but the keyword lane (`searchEvents` over the archive) covers archived sessions independently, so they stay findable by keyword meanwhile. Docs updated: recall no longer "sets up" the index — `vortex vectorize` / the background worker own indexing. Cross-model (Codex) reviewed → ship.
