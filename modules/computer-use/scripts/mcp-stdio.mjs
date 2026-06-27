@@ -633,7 +633,13 @@ function reflexSpeak(kind, text) {
     // timeout kills a hung speaker so it can't deadlock no-overlap (codex r2 MED).
     let released = false;
     const done = () => { if (released) return; released = true; clearTimeout(killer); if (!isAgent && speakingChild === child) { speakingChild = null; speechBudget.release(); } };
-    const killer = setTimeout(() => { try { child.kill(); } catch {} done(); }, MAX_SPEAK_MS);
+    // MAX_SPEAK_MS (30s) is the right hard cap for short reflex/OCR lines, but it cut long AGENT
+    // replies mid-sentence (a ~50s reply died at 30s, contradicting AGENT_MAX_CHARS). The agent's
+    // own speech is already length-bounded by AGENT_MAX_CHARS, so scale ITS watchdog to the
+    // utterance (~0.22s/char + 15s slack, capped at 5min) — still bounds a hung TTS without
+    // truncating a real long reply. Reflex/OCR (automatic, screen-derived) keeps the short 30s cap.
+    const killMs = isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS;
+    const killer = setTimeout(() => { try { child.kill(); } catch {} done(); }, killMs);
     if (killer.unref) killer.unref();
     child.on('exit', done); child.on('error', done);
     return { ok: true, uttered: utt };

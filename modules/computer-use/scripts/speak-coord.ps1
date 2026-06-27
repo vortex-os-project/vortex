@@ -49,7 +49,12 @@ function Get-CULockWaitMs([string]$Priority) {
 }
 function Get-CULockBackstopMs {
   $v = 0; if ([int]::TryParse($env:VORTEX_CU_SPEAK_LOCK_BACKSTOP_MS, [ref]$v) -and $v -gt 0) { return $v }
-  return 60000   # ~2x the Node MAX_SPEAK_MS watchdog: a holder "alive" past this is treated as hung.
+  # Must stay ABOVE the longest LEGITIMATE hold, or a live holder gets reclaimed mid-speech.
+  # The Node watchdog (mcp-stdio.mjs) now scales an AGENT utterance up to a 5-min (300000ms) cap
+  # — so this backstop is 6 min (cap + 1-min margin), not the old 60s (=2x the former 30s flat cap).
+  # PID-gone / PID-reuse still reclaim INSTANTLY (Test-CULockStale); this only bounds the rare
+  # "alive but hung, never released" last resort.
+  return 360000
 }
 
 # Is the recorded lock owner provably gone? Dead if: PID not running, OR running but its StartTime no longer
