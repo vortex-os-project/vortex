@@ -30,6 +30,7 @@ import {
   linkSync,
   rmSync,
   statSync,
+  utimesSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname, homedir, setPriority, constants as osConstants } from "node:os";
@@ -497,12 +498,22 @@ function memoryExtendedPresent(): boolean {
 }
 
 /**
- * A setup whose lock is older than this is treated as a crashed worker and the
- * lock reclaimed. Generous on purpose: a first-time build over a large backlog
- * can legitimately take a while, and reclaiming too eagerly would let two builds
- * run at once.
+ * A lock whose mtime is older than this — i.e. it has gone this long WITHOUT a
+ * heartbeat (see {@link acquireVectorizeLock}) — is treated as a crashed/hung
+ * worker and reclaimed. Because the holder refreshes its lock mtime every
+ * {@link VECTORIZE_HEARTBEAT_MS} while it works, this is "time since last
+ * progress", not "time since acquire": a legitimately long build keeps its lock
+ * fresh and is NEVER stolen, while a hung-but-alive worker — or a lock whose PID
+ * was reused, so the dead-owner probe can't fire — is reclaimed in minutes
+ * instead of hours (the previous 6h backstop). Kept comfortably above the
+ * worst-case wall time of a single embed step (the memory path has no input cap
+ * yet — see session.js's per-turn cap) so one slow item can't starve the
+ * heartbeat past the TTL and let a second worker reclaim a live build.
  */
-const VECTORIZE_LOCK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const VECTORIZE_LOCK_TTL_MS = 30 * 60 * 1000; // 30 min (was 6h; safe to shorten now the holder heartbeats)
+
+/** How often a live lock holder refreshes its lock mtime — well under the TTL. */
+const VECTORIZE_HEARTBEAT_MS = 2 * 60 * 1000; // 2 min
 
 function vectorizeLockPath(ctx: ModuleContext): string {
   return join(ctx.dataDir, "_indexes", ".vectorize.lock");
@@ -611,8 +622,30 @@ export function acquireVectorizeLock(ctx: ModuleContext): VectorizeLock | null {
     return null;
   }
   closeSync(lockFd); // close so the lock file can be deleted later (Windows)
+  // HEARTBEAT: while we hold the lock, refresh its mtime periodically so "lock age"
+  // tracks "time since last progress", not "time since acquire" — this is what makes
+  // the short TTL safe (a live build keeps touching the file; a hung/crashed one
+  // stops, goes stale, and is reclaimed). The interval is unref()'d so it never keeps
+  // the worker process alive on its own, and stops PERMANENTLY the instant the lock
+  // file is gone or no longer carries our token (a newer owner reclaimed a stale
+  // lock) — so we can never touch, and thus prolong, a lock that is no longer ours.
+  const heartbeat = setInterval((): void => {
+    try {
+      const cur = existsSync(lockPath) ? readFileSync(lockPath, "utf8").trim() : "";
+      if (cur !== token) {
+        clearInterval(heartbeat);
+        return;
+      }
+      const now = new Date();
+      utimesSync(lockPath, now, now);
+    } catch {
+      clearInterval(heartbeat); // lock gone / unreadable → stop touching it
+    }
+  }, VECTORIZE_HEARTBEAT_MS);
+  heartbeat.unref(); // the heartbeat must never, by itself, keep the worker alive
   return {
     release: (): void => {
+      clearInterval(heartbeat); // stop heartbeating before we let the lock go
       try {
         const cur = existsSync(lockPath) ? readFileSync(lockPath, "utf8").trim() : "";
         // Only OUR token. An empty file (a newer worker reclaimed a stale lock and
