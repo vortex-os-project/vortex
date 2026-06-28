@@ -674,6 +674,16 @@ export function acquireVectorizeLock(ctx: ModuleContext): VectorizeLock | null {
  * the worker runs on regardless. On ANY failure (no PowerShell, CIM error) we
  * fall back to the plain detached spawn, so behavior is never WORSE than before.
  *
+ * CRITICAL (2026-06-29, empirically reproduced): this PowerShell is spawned
+ * NON-detached. A `{ detached: true }` PowerShell on Windows silently exits 0
+ * WITHOUT running the command (no console to attach), which (a) never issued the
+ * CIM call — so NO worker was ever created — and (b) because it exited 0, the
+ * exit-code fallback below treated it as success and never ran plainSpawn either.
+ * Net effect: the recall index worker never spawned at session start at all (the
+ * "index silently stops building" bug). Non-detached, the one-shot CIM call runs
+ * (~sub-second) and the WMI-parented worker survives regardless of this short
+ * PowerShell's lifetime; `unref()` keeps it off the hook's critical path.
+ *
  * The WMI child inherits the WMI service's environment, not ours, so we do NOT
  * rely on `VORTEX_REPO_ROOT`: the worker's CurrentDirectory is set to `repoRoot`
  * and `resolveRepoRoot()` recovers it from cwd (an instance root). The plain
@@ -711,10 +721,13 @@ function spawnDetachedWorker(repoRoot: string, args: readonly string[]): void {
       `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create ` +
       `-Arguments @{ CommandLine = ${psLit(commandLine)}; CurrentDirectory = ${psLit(repoRoot)} }; ` +
       `exit [int]$r.ReturnValue`;
+    // NON-detached on purpose — a detached PowerShell no-ops on Windows (see the
+    // doc-comment above). The CIM call is a quick one-shot; the WMI-created worker
+    // is breakaway and outlives this PowerShell either way.
     const ps = spawn(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", psScript],
-      { detached: true, stdio: "ignore", windowsHide: true },
+      { stdio: "ignore", windowsHide: true },
     );
     // No PowerShell (ENOENT) → fall back. A non-zero CIM ReturnValue (WMI blocked)
     // → fall back, so the refresh still runs (in-job, but it runs).
