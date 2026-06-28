@@ -20,7 +20,7 @@ import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
-import { crossVendorEgressFromConfig } from "../dist/index.js";
+import { crossVendorEgressFromConfig, conversationExtractionFromConfig } from "../dist/index.js";
 import {
   parseTranscript,
   chunkMessages,
@@ -49,6 +49,7 @@ let mode = null;
 let ioFile = null;
 let strong = false; // --strong: a STRONG acquiescence (user built on it), else weak
 let crossVendorEgress = false; // --cross-vendor-egress: honor cross-model verdicts (privacy opt-in)
+let forceExtract = false; // --force: run conversation extraction even when the opt-in is off (one-off deep mine)
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);
@@ -89,6 +90,8 @@ for (let i = 0; i < args.length; i++) {
     strong = true;
   } else if (a === "--cross-vendor-egress") {
     crossVendorEgress = true;
+  } else if (a === "--force") {
+    forceExtract = true;
   }
 }
 // Set-once opt-in: honor `.agent/vortex.json → ontos.verify.crossVendorEgress` directly,
@@ -106,6 +109,24 @@ if (!mode) {
       "        | --acquiesce <id> [--strong] | --correct <id>   record use-trust signals (hedge model))",
   );
   process.exit(2);
+}
+
+// CONVERSATION-EXTRACTION OPT-IN GATE (2026-06-29): mining whole transcripts (one LLM call per
+// ~6000-char chunk, ALSO carrying the full known-object list) is the token-explosive path. It is OFF
+// by default — the knowledge graph's core (decisions, repeated failures, rules) comes for FREE from
+// the deterministic RECORDS extractor (`rebuild-ontos`). Only --scan/--emit (the request-EMITTING
+// modes the session agent auto-runs each session) are gated; --ingest and the review/trust ops are
+// not. Turn it on persistently via `.agent/vortex.json → ontos.conversationExtraction: true`, or pass
+// --force for a one-off "deep mine". Emits an empty request set so a chained --ingest is a clean no-op.
+if ((mode === "scan" || mode === "emit") && !forceExtract && !conversationExtractionFromConfig(dataDir)) {
+  if (ioFile) writeFileSync(ioFile, "[]");
+  else process.stdout.write("[]\n");
+  console.error(
+    "[enrich-conversation] conversation extraction is OPT-IN and currently OFF — emitting nothing.\n" +
+      "[enrich-conversation] The knowledge graph is built from records by default (npx rebuild-ontos).\n" +
+      "[enrich-conversation] Enable: .agent/vortex.json → ontos.conversationExtraction: true  (or --force for a one-off).",
+  );
+  process.exit(0);
 }
 
 function listJsonl(dir) {

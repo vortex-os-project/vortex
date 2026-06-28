@@ -34,3 +34,28 @@ export function crossVendorEgressFromConfig(dataDir: string): boolean {
     return false; // fail closed
   }
 }
+
+/**
+ * Pure: is CONVERSATION-transcript extraction opted in? (2026-06-29) Mining every closed
+ * transcript (one LLM call per ~6000-char chunk) is the heavy, token-explosive path; the graph's
+ * core (decisions, repeated failures, rules) comes for free from the deterministic RECORDS
+ * extractor (`rebuild-ontos`). So conversation mining is OPT-IN: only the literal boolean `true`
+ * turns it on. Default OFF protects every instance — especially ones that just `npx vortex update`
+ * — from a surprise token bill.
+ */
+export function conversationExtractionFromConfigObject(cfg: unknown): boolean {
+  if (typeof cfg !== "object" || cfg === null) return false;
+  const ontos = (cfg as Record<string, unknown>).ontos;
+  if (typeof ontos !== "object" || ontos === null) return false;
+  return (ontos as Record<string, unknown>).conversationExtraction === true; // opt-in: strictly true
+}
+
+/** Read the conversation-extraction opt-in from `<dataDir>/../.agent/vortex.json`. Any I/O or parse error ⇒ false (off). */
+export function conversationExtractionFromConfig(dataDir: string): boolean {
+  try {
+    const cfgPath = join(dataDir, "..", ".agent", "vortex.json");
+    return conversationExtractionFromConfigObject(JSON.parse(readFileSync(cfgPath, "utf8")));
+  } catch {
+    return false; // fail closed = extraction OFF (cheap default; opt-in)
+  }
+}
