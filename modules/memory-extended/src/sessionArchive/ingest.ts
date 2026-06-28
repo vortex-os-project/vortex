@@ -49,7 +49,13 @@ export type ProgressEvent =
       kind: "skip";
       host: HostId;
       sessionId: string;
-      reason: "live" | "already-ingested" | "oversize" | "no-user-input";
+      reason:
+        | "live"
+        | "already-ingested"
+        | "oversize"
+        | "no-user-input"
+        | "worker-session"
+        | "probe-session";
     }
   | { kind: "host-skip"; host: HostId; reason: string }
   | { kind: "error"; host: HostId; sessionId?: string; error: Error };
@@ -184,6 +190,47 @@ export async function ingest(params: IngestParams): Promise<IngestResult> {
               host: adapter.host,
               sessionId: descriptor.sessionId,
               reason: "no-user-input",
+            });
+            continue;
+          }
+          // Worker / probe gate (2026-06-28..29): some sessions are extraction machinery or trivial
+          // health-probes, NOT real conversations — they pollute recall and show as a phantom extraction
+          // backlog, and a probe RE-INGESTS forever (its host log survives, so every sync re-copies it).
+          // Skip two classes:
+          //   - ontos extraction workers — fixed prompt tagged "VORTEX_ONTOS_WORKER_SESSION" / "You are
+          //     the ontos extraction worker".
+          //   - trivial probes — a short prompt like "Respond with exactly: OK".
+          // We inspect the first TWO user messages, not just the first: Codex CLI auto-loads AGENTS.md as
+          // user-message #1, so the real prompt is #2 (Claude `-p` workers put the prompt at #1). Limiting
+          // to the head — and requiring the probe text to be SHORT — keeps a real conversation that merely
+          // mentions a marker, or says "exactly" mid-stream, from being excluded.
+          const headUser = session.events
+            .filter((e) => e.kind === "user_message")
+            .slice(0, 2)
+            .map((e) => String((e as { text?: string }).text ?? ""));
+          const isWorkerSession = headUser.some((t) =>
+            /VORTEX_ONTOS_WORKER_SESSION|You are the ontos extraction worker/.test(t),
+          );
+          // A probe's WHOLE message is "respond with exactly <short single token>" (e.g. "Respond with
+          // exactly: OK") and nothing else. The $-anchored single-token shape is what keeps a REAL short
+          // prompt like "Respond with exactly the SQL for X" (substantive text after "exactly") from being
+          // dropped — Codex review 2026-06-29 flagged the looser `\bexactly\b` form as data-loss-prone.
+          const isProbeSession = headUser.some((t) => {
+            const s = t.trim();
+            return (
+              s.length < 120 &&
+              /^(respond|reply|answer|say|print|output|echo)\s+(with\s+)?(only\s+)?exactly[\s:]+["']?[\w.\-]{1,15}["']?[.!\s]*$/i.test(
+                s,
+              )
+            );
+          });
+          if (isWorkerSession || isProbeSession) {
+            sessionsSkipped++;
+            emit({
+              kind: "skip",
+              host: adapter.host,
+              sessionId: descriptor.sessionId,
+              reason: isWorkerSession ? "worker-session" : "probe-session",
             });
             continue;
           }

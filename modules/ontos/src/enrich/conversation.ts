@@ -95,6 +95,26 @@ export interface Chunk {
  * the next chunk re-includes the last `overlap` messages of the previous one.
  * Always makes progress (a single over-long message becomes its own chunk).
  */
+/**
+ * Split ONE over-long message's text on natural boundaries (paragraph -> line -> sentence -> hard cut)
+ * so each piece fits under `maxChars`. Used when a single message is larger than a whole chunk would be.
+ */
+function splitOversizedText(text: string, maxChars: number): string[] {
+  if (maxChars < 1) return [text]; // defensive: never loop on a non-positive cap (Codex 2026-06-28)
+  const slices: string[] = [];
+  let rest = text;
+  while (rest.length > maxChars) {
+    let cut = rest.lastIndexOf("\n\n", maxChars);
+    if (cut < maxChars * 0.5) cut = rest.lastIndexOf("\n", maxChars);
+    if (cut < maxChars * 0.5) cut = rest.lastIndexOf(". ", maxChars);
+    if (cut < maxChars * 0.5) cut = maxChars; // no usable boundary near the cap -> hard cut
+    slices.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest.length > 0) slices.push(rest);
+  return slices;
+}
+
 export function chunkMessages(
   messages: readonly TranscriptMessage[],
   opts: { readonly maxChars?: number; readonly overlap?: number } = {},
@@ -105,10 +125,24 @@ export function chunkMessages(
   let i = 0;
   let idx = 0;
   while (i < messages.length) {
+    // An over-long SINGLE message is split IN-MESSAGE into sub-chunks, each under the cap — otherwise it
+    // becomes one giant chunk no extraction worker can process (it just fails forever). Each sub-chunk
+    // keeps the SAME messageId (so anchor validation still matches against the FULL message text at
+    // ingest) but gets a distinct chunkId (`cN_0`, `cN_1`, ...) so it is watermarked independently.
+    if (messages[i].text.length > maxChars) {
+      const slices = splitOversizedText(messages[i].text, maxChars);
+      for (let s = 0; s < slices.length; s++) {
+        chunks.push({ chunkId: `c${idx}_${s}`, messages: [{ ...messages[i], text: slices[s] }] });
+      }
+      idx++;
+      i += 1; // a split giant message moves on without the overlap re-include
+      continue;
+    }
     const group: TranscriptMessage[] = [];
     let size = 0;
     let j = i;
     while (j < messages.length && (group.length === 0 || size + messages[j].text.length <= maxChars)) {
+      if (group.length > 0 && messages[j].text.length > maxChars) break; // let the over-long one split next iter
       group.push(messages[j]);
       size += messages[j].text.length;
       j++;

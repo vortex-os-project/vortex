@@ -17,6 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/memory-extended 0.7.4] — 2026-06-29
+
+- **Fix: extraction-worker and trivial-probe sessions are no longer archived (they polluted recall and re-ingested forever).** The session-archive ingest gate now skips two non-conversation classes: ontos extraction-worker sessions (prompt tagged `VORTEX_ONTOS_WORKER_SESSION`) and trivial health-probes whose whole prompt is a short single-token directive like `Respond with exactly: OK`. It inspects the first TWO user messages — Codex CLI auto-loads `AGENTS.md` as message #1, so the real prompt is #2, which the old first-message-only check missed for every Codex worker/probe — and the probe match is tightly `$`-anchored to a short single-token directive, so a real prompt such as "Respond with exactly the SQL for X" is never dropped. Without this, a probe whose host log survives re-ingested on every sync, inflating the archive/recall counts indefinitely. Cross-model (Codex) reviewed — it caught, and we fixed, a data-loss-prone loose regex → ship.
+
+## [@vortex-os/ontos 0.3.9] — 2026-06-29
+
+- **Fix: an over-long single message no longer becomes one un-processable giant chunk.** A single conversation turn larger than the chunk cap (seen in the field: a ~480k-char message) previously became its own chunk that no extraction worker could process — it failed every cycle, stalling that transcript's extraction forever. `chunkMessages` now splits an oversized message in place into sub-chunks (`cN_0`, `cN_1`, …), each under the cap and each watermarked independently, while keeping the same `messageId` so ingest-time anchor validation still matches against the full message text. Verified live: a 518k-char message → 93 sub-chunks ≤ 6000 chars. Cross-model (Codex) reviewed → ship.
+
 ## [@vortex-os/base 0.18.22] — 2026-06-27
 
 - **Fix: vectorize lock — a hung-but-alive (or PID-reused) index worker no longer blocks recall indexing for up to 6 hours.** The lock holder now HEARTBEATS — it refreshes the lock file's mtime every ~2 min while building — so "lock age" tracks time-since-last-progress, not time-since-acquire. That let the stale-reclaim TTL shrink from 6h to 30 min WITHOUT ever reclaiming a legitimately long live build (a live build keeps its lock fresh; a truly hung worker stops heartbeating and is reclaimed in minutes). The PID-dead fast reclaim is unchanged. Cross-model (Codex round-2) reviewed → ship.
