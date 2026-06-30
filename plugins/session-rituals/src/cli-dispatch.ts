@@ -717,9 +717,27 @@ function spawnDetachedWorker(repoRoot: string, args: readonly string[]): void {
     const quoteArg = (s: string): string => `"${s.replace(/"/g, '\\"')}"`;
     const commandLine = [node, script, ...args].map(quoteArg).join(" ");
     const psLit = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+    // CreateFlags = DETACHED_PROCESS (0x8). Without it, WMI's Win32_Process.Create
+    // gives the console-subsystem child (node) a NEW CONSOLE WINDOW — the visible
+    // black popup that flashes at every session start (one per session, so several
+    // open terminals show several windows). DETACHED_PROCESS starts the worker with
+    // NO console, so no window, while leaving the WMI parentage (the job-breakaway
+    // that is the whole reason we use WMI here) completely untouched. The worker
+    // MUST NOT depend on stdio: with no console its standard handles may be
+    // null/invalid, so a future worker that relied on stdout/stderr would lose it
+    // (node tolerates writes to them without crashing — verified). Today's worker is
+    // fine: its real work is sqlite + files, and its console.* output is diagnostic
+    // only. NOTE: the
+    // intuitive CREATE_NO_WINDOW (0x08000000) is NOT usable — Win32_Process.Create
+    // rejects it with ReturnValue 21 (invalid parameter); DETACHED_PROCESS is the one
+    // WMI-accepted CreateFlags value that suppresses the console. (Empirically verified
+    // 2026-06-30, Windows 11: flag 8 -> RET 0, worker runs, no window; flag 0x08000000
+    // -> RET 21, no process. A non-zero RET still falls back to the hidden plainSpawn.)
     const psScript =
+      `$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly ` +
+      `-Property @{ CreateFlags = [uint32]8 }; ` +
       `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create ` +
-      `-Arguments @{ CommandLine = ${psLit(commandLine)}; CurrentDirectory = ${psLit(repoRoot)} }; ` +
+      `-Arguments @{ CommandLine = ${psLit(commandLine)}; CurrentDirectory = ${psLit(repoRoot)}; ProcessStartupInformation = $si }; ` +
       `exit [int]$r.ReturnValue`;
     // NON-detached on purpose — a detached PowerShell no-ops on Windows (see the
     // doc-comment above). The CIM call is a quick one-shot; the WMI-created worker
