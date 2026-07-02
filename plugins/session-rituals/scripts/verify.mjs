@@ -97,6 +97,9 @@ import {
   statuslineCommandIsLite,
   sniffEffortFromTranscript,
   safeSegment,
+  teamclaudeConfigPath,
+  teamclaudePortFromConfig,
+  probeTeamclaudeAccount,
   ladderStage,
   isValidFailureKey,
   recordFailure,
@@ -6140,6 +6143,111 @@ async function verifyStatusline(log, fail) {
   const ultra = strip(renderStatusline(data, { ...probes, effortLevel: "ultracode" }, "full"));
   if (!ultra.includes("█✦ ultracode")) fail(`statusline ultracode override missing: ${ultra.split("\n")[0]}`);
   log("statusline ultracode override render OK");
+
+  // TeamClaude active-account segment — shown on the session line when probed,
+  // absent otherwise (the default probes object above carries no account).
+  const KEY_GLYPH = String.fromCodePoint(0x1f511); // the key emoji
+  if (full.includes(KEY_GLYPH)) fail("statusline must omit the key glyph without a TeamClaude account");
+  const tcFull = strip(renderStatusline(data, { ...probes, teamclaudeAccount: "1425544+dydan77@users.noreply.github.com (Work)" }, "full"));
+  const tcL3 = tcFull.split("\n")[2];
+  if (!tcL3.includes("⧉ 2") || !tcL3.includes(`${KEY_GLYPH} 1425544+dydan77@users.noreply.github.com (Work)`)) {
+    fail(`statusline L3 missing the TeamClaude account: ${tcL3}`);
+  }
+  const tcLite = strip(renderStatusline(data, { ...probes, teamclaudeAccount: "a@b.c" }, "lite"));
+  if (!tcLite.includes(`${KEY_GLYPH} a@b.c`)) fail(`statusline lite missing the TeamClaude account: ${tcLite}`);
+  // The value crosses a process boundary: control chars, raw ANSI escapes, and
+  // format chars (bidi override / zero-width) must never reach the bar. The
+  // bidi/zero-width chars are STRIPPED (format pass); NUL and ESC are
+  // neutralized, so the hostile "[31m" can survive only as inert visible text —
+  // if the raw ESC leaked, strip() would eat "[31m" too and the text assertion
+  // below would fail. (Chars built from code points: this file never carries
+  // literal control bytes — the instance write-guard forbids them.)
+  const RLO = String.fromCharCode(0x202e); // right-to-left override (format char)
+  const ZWSP = String.fromCharCode(0x200b); // zero-width space (format char)
+  const NUL = String.fromCharCode(0);
+  const ESCC = String.fromCharCode(27);
+  const hostile = `evil${RLO}name ${NUL}${ESCC}[31mX${ZWSP}@y.z`;
+  const tcHostile = renderStatusline(data, { ...probes, teamclaudeAccount: hostile }, "full").split("\n")[2];
+  for (const bad of [RLO, NUL, ZWSP]) {
+    if (tcHostile.includes(bad)) fail(`statusline TeamClaude segment leaked a hostile char: ${JSON.stringify(tcHostile)}`);
+  }
+  if (!strip(tcHostile).includes("evilname [31mX@y.z")) fail(`statusline TeamClaude sanitize wrong: ${strip(tcHostile)}`);
+  // a format-only / whitespace-only account sanitizes to "" → segment fully omitted, never a bare key glyph
+  const tcBlank = strip(renderStatusline(data, { ...probes, teamclaudeAccount: `${RLO}${ZWSP} ` }, "full"));
+  if (tcBlank.includes(KEY_GLYPH)) fail("statusline must omit the key segment for a format-only account");
+  log("statusline TeamClaude account render OK (full L3 + lite, omitted when absent/blank, hostile input neutralized)");
+
+  // probeTeamclaudeAccount behavior — temp configs + a mock proxy on an ephemeral port
+  {
+    const { createServer } = await import("node:http");
+    const tcDir = await mkdtemp(join(tmpdir(), "vortex-tc-"));
+    // no config file → null before any network attempt
+    if ((await probeTeamclaudeAccount({ TEAMCLAUDE_CONFIG: join(tcDir, "absent.json") }, tcDir)) !== null) {
+      fail("teamclaude probe: missing config must yield null");
+    }
+    let hits = 0;
+    let payload = JSON.stringify({ currentAccount: "x@y.z (Org)" });
+    let statusCode = 200;
+    const srv = createServer((req, res) => {
+      hits++;
+      res.writeHead(statusCode, { "Content-Type": "application/json" });
+      res.end(payload);
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    const cfgPath = join(tcDir, "teamclaude.json");
+    await writeFile(cfgPath, JSON.stringify({ proxy: { port: srv.address().port } }));
+    const envCfg = { TEAMCLAUDE_CONFIG: cfgPath };
+    const ok = await probeTeamclaudeAccount(envCfg, tcDir);
+    if (ok !== "x@y.z (Org)" || hits !== 1) fail(`teamclaude probe: expected the account from a valid response, got ${JSON.stringify(ok)} (hits ${hits})`);
+    payload = "{nope";
+    if ((await probeTeamclaudeAccount(envCfg, tcDir)) !== null) fail("teamclaude probe: invalid JSON must yield null");
+    payload = JSON.stringify({ currentAccount: "" });
+    if ((await probeTeamclaudeAccount(envCfg, tcDir)) !== null) fail("teamclaude probe: empty account must yield null");
+    payload = JSON.stringify({ currentAccount: 42 });
+    if ((await probeTeamclaudeAccount(envCfg, tcDir)) !== null) fail("teamclaude probe: non-string account must yield null");
+    statusCode = 500;
+    payload = JSON.stringify({ currentAccount: "x@y.z" });
+    if ((await probeTeamclaudeAccount(envCfg, tcDir)) !== null) fail("teamclaude probe: non-OK response must yield null");
+    await new Promise((r) => srv.close(r));
+    // proxy down (loopback connect refused) → null, near-instant (measured ~6ms;
+    // generous bound so a loaded CI box passes while a hang still fails)
+    const t0 = Date.now();
+    if ((await probeTeamclaudeAccount(envCfg, tcDir)) !== null) fail("teamclaude probe: dead proxy must yield null");
+    const downMs = Date.now() - t0;
+    if (downMs > 1500) fail(`teamclaude probe: dead proxy took ${downMs}ms — refusal must be fast, not hang`);
+    // wedged proxy (accepts, never responds) → null within the abort bound
+    const wedged = createServer(() => { /* hold the request open */ });
+    await new Promise((r) => wedged.listen(0, "127.0.0.1", r));
+    await writeFile(cfgPath, JSON.stringify({ proxy: { port: wedged.address().port } }));
+    const t1 = Date.now();
+    if ((await probeTeamclaudeAccount(envCfg, tcDir)) !== null) fail("teamclaude probe: wedged proxy must yield null");
+    const wedgeMs = Date.now() - t1;
+    if (wedgeMs > 2000) fail(`teamclaude probe: wedged proxy exceeded the abort bound (${wedgeMs}ms)`);
+    await new Promise((r) => wedged.close(r));
+    log(`teamclaude probe OK (account read once; bad JSON/empty/non-string/non-OK → null; dead ${downMs}ms / wedged ${wedgeMs}ms → null)`);
+  }
+
+  // TeamClaude config helpers — port parsing and config-path resolution
+  if (teamclaudePortFromConfig(JSON.stringify({ proxy: { port: 4567 } })) !== 4567) fail("teamclaude port: valid port not read");
+  for (const [label, text] of [
+    ["missing proxy", "{}"],
+    ["malformed json", "{nope"],
+    ["float port", JSON.stringify({ proxy: { port: 3456.7 } })],
+    ["out-of-range port", JSON.stringify({ proxy: { port: 70000 } })],
+    ["string port", JSON.stringify({ proxy: { port: "3456" } })],
+  ]) {
+    if (teamclaudePortFromConfig(text) !== 3456) fail(`teamclaude port: ${label} must fall back to 3456`);
+  }
+  if (teamclaudeConfigPath({ TEAMCLAUDE_CONFIG: "C:/x/tc.json" }, "C:/home") !== "C:/x/tc.json") {
+    fail("teamclaude config path: $TEAMCLAUDE_CONFIG must win");
+  }
+  if (!teamclaudeConfigPath({}, "C:/home").replace(/\\/g, "/").endsWith("C:/home/.config/teamclaude.json")) {
+    fail(`teamclaude config path: default must be ~/.config/teamclaude.json, got ${teamclaudeConfigPath({}, "C:/home")}`);
+  }
+  if (!teamclaudeConfigPath({ XDG_CONFIG_HOME: "C:/xdg" }, "C:/home").replace(/\\/g, "/").endsWith("C:/xdg/teamclaude.json")) {
+    fail("teamclaude config path: XDG_CONFIG_HOME must be honored");
+  }
+  log("statusline TeamClaude config helpers OK (port parse + path resolution)");
 
   // effort meter: six tiers + unknown
   const tiers = { low: "▂", medium: "▄", high: "▆", xhigh: "▇", max: "█", ultracode: "█✦" };

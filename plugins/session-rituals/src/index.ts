@@ -92,6 +92,9 @@ export {
   statuslineCommandIsLite,
   LOCAL_BIN_RELPATH,
   runStatuslineCli,
+  teamclaudeConfigPath,
+  teamclaudePortFromConfig,
+  probeTeamclaudeAccount,
 } from "./statusline.js";
 export type {
   StatuslineData,

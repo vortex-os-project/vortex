@@ -27,11 +27,17 @@
  *    notice — a best-effort heuristic that degrades to showing `xhigh`.
  *  - Every probe is wrapped: a statusline must NEVER throw or block the bar —
  *    on any failure a segment silently falls back to a neutral value.
+ *  - When the TeamClaude multi-account proxy is running on this machine, the
+ *    session line additionally shows the ACTIVE account (`🔑 user@host`) — the
+ *    proxy switches accounts silently near quota, so which one is being spent
+ *    is exactly what a bar should surface. Detection is config-file-first and
+ *    the lookup is abort-bounded; machines without TeamClaude never pay a
+ *    network attempt and render the bar unchanged.
  */
 
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSettings, serializeSettings, type ClaudeSettings } from "./ensure-hooks.js";
 
@@ -92,6 +98,12 @@ export interface StatuslineProbes {
   } | null;
   /** Effort level after the ultracode transcript sniff (null → use data.effortLevel). */
   readonly effortLevel: string | null;
+  /**
+   * Active TeamClaude account (`probeTeamclaudeAccount`), or null/absent when
+   * the proxy isn't in use. Optional so existing probe literals stay valid —
+   * the CLI entry collects it separately (it is the one async probe).
+   */
+  readonly teamclaudeAccount?: string | null;
   readonly now: Date;
 }
 
@@ -256,6 +268,11 @@ export function renderStatusline(
   const fiveColor = healthColor(fiveRemain);
   const sevenColor = healthColor(sevenRemain);
   const sessionSeg = `${WHITE}⧉ ${Math.max(1, Math.floor(p.sessionCount))}${RST}`;
+  // The account name crosses a process boundary (local proxy) — treat it as
+  // untrusted. safeSegment drops control chars; format chars (bidi overrides,
+  // zero-width) are stripped first so nothing can reorder or invisibly pad the bar.
+  const tcAccount = p.teamclaudeAccount ? safeSegment(p.teamclaudeAccount.replace(/\p{Cf}/gu, ""), 40) : "";
+  const tcSeg = tcAccount ? `🔑 ${CYAN}${tcAccount}${RST}` : null;
 
   const project = safeSegment(
     p.vortex || d.dir ? (d.dir ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "?" : "?",
@@ -272,6 +289,7 @@ export function renderStatusline(
       `${ctxColor}${makeBar(usedPctDisplay, 8)} ${usedPctDisplay}%${RST} ${DIM}·${RST} ${ctxText}`,
       `${GREY}5h${RST} ${fiveColor}${fiveRemain}%${RST} ${DIM}·${RST} ${GREY}7d${RST} ${sevenColor}${sevenRemain}%${RST}`,
       sessionSeg,
+      ...(tcSeg ? [tcSeg] : []),
       ...(p.vortex?.version ? [`🌀 ${MAGENTA}v${safeSegment(p.vortex.version, 20)}${RST}`] : []),
       clock,
     ];
@@ -303,6 +321,7 @@ export function renderStatusline(
     `⏱ ${MAGENTA}${formatDuration(d.durationMs)}${RST}`,
     `${GREEN}+${d.linesAdded}${RST} ${RED}-${d.linesRemoved}${RST}`,
     sessionSeg,
+    ...(tcSeg ? [tcSeg] : []),
   ].join(SEP);
 
   const lines = [l1, l2, l3];
@@ -561,6 +580,87 @@ function detectAddonsCached(dir: string): { label: string; version: string | nul
   return fresh;
 }
 
+// ---------------------------------------------------------------------------
+// TeamClaude (optional multi-account proxy) — active-account probe.
+// ---------------------------------------------------------------------------
+
+/**
+ * TeamClaude (github.com/KarpelesLab/teamclaude) is a local proxy that pools
+ * several Claude accounts behind one endpoint, switching silently as an
+ * account nears its quota. It exposes the active account at
+ * `GET http://127.0.0.1:<port>/teamclaude/status` (localhost is auth-exempt).
+ *
+ * The probe is gated on the CONFIG FILE existing: no teamclaude config on this
+ * machine → return null without any network attempt, so the (overwhelmingly
+ * common) non-TeamClaude install renders the bar at zero extra cost. With a
+ * config, the lookup is bounded by a short abort — a dead or wedged proxy must
+ * never stall the bar, it just omits the segment.
+ */
+const TEAMCLAUDE_DEFAULT_PORT = 3456;
+const TEAMCLAUDE_FETCH_TIMEOUT_MS = 300;
+
+/** TeamClaude's own config resolution: $TEAMCLAUDE_CONFIG, else XDG config dir. */
+export function teamclaudeConfigPath(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  return env.TEAMCLAUDE_CONFIG || join(env.XDG_CONFIG_HOME || join(home, ".config"), "teamclaude.json");
+}
+
+/** Proxy port from a teamclaude config's `proxy.port`; malformed/absent → default. */
+export function teamclaudePortFromConfig(text: string): number {
+  try {
+    const p = obj(obj(JSON.parse(text)).proxy).port;
+    if (typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535) return p;
+  } catch {
+    // malformed config — the proxy itself falls back to the default port too
+  }
+  return TEAMCLAUDE_DEFAULT_PORT;
+}
+
+/**
+ * Active TeamClaude account name, or null (no config / proxy down / bad response).
+ *
+ * Returns the value AS RECEIVED from the proxy — raw and untrusted. The
+ * renderer is the sanitization boundary (`renderStatusline` strips format and
+ * control chars before display); any other consumer must do its own.
+ *
+ * Cost envelope, honestly stated: without a config file this is one
+ * `existsSync` (the common case — no network attempt, no exception path).
+ * With a config, a dead proxy refuses the loopback connect in ~1 ms; only an
+ * up-but-wedged proxy costs the full abort bound of ≤300 ms per render —
+ * within the module's accepted bounded-cost precedent (the Windows session
+ * count accepts ≤1.5 s once per 30 s window).
+ */
+export async function probeTeamclaudeAccount(
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+): Promise<string | null> {
+  let port: number;
+  try {
+    const cfgPath = teamclaudeConfigPath(env, home);
+    if (!existsSync(cfgPath)) return null; // no teamclaude on this machine — the common, zero-cost case
+    port = teamclaudePortFromConfig(readFileSync(cfgPath, "utf8"));
+  } catch {
+    return null; // config unreadable — treat as "not in use"
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), TEAMCLAUDE_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/teamclaude/status`, { signal: ac.signal });
+    if (!res.ok) {
+      // Dispose the body — an unconsumed stream can hold the socket (and the
+      // short-lived CLI process) open past the abort bound.
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const account = obj(await res.json()).currentAccount;
+    // Raw pass-through by design — sanitization happens at the render boundary.
+    return typeof account === "string" && account.length > 0 ? account : null;
+  } catch {
+    return null; // proxy not running / slow — the bar just omits the segment
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Collect every environment lookup the renderer needs for this input. */
 export function collectStatuslineProbes(d: StatuslineData, now = new Date()): StatuslineProbes {
   const dir = d.dir ?? process.cwd();
@@ -811,6 +911,9 @@ export async function runStatuslineCli(
   } catch {
     return 0; // malformed input — keep the bar blank rather than erroring
   }
-  out(renderStatusline(data, collectStatuslineProbes(data), mode));
+  // The TeamClaude lookup is the one async probe — collected here so
+  // `collectStatuslineProbes` stays synchronous (and trivially testable).
+  const teamclaudeAccount = await probeTeamclaudeAccount();
+  out(renderStatusline(data, { ...collectStatuslineProbes(data), teamclaudeAccount }, mode));
   return 0;
 }
