@@ -314,6 +314,16 @@ export class OntosStore {
       .run(alias, canonicalId);
   }
 
+  /** All alias rows (for the local candidate resolver's slug snapshot). */
+  allAliases(): { alias: string; canonicalId: string }[] {
+    return (
+      this.db.prepare(`SELECT alias, canonical_id FROM aliases ORDER BY alias`).all() as {
+        alias: string;
+        canonical_id: string;
+      }[]
+    ).map((r) => ({ alias: r.alias, canonicalId: r.canonical_id }));
+  }
+
   /** §3 identity: resolve a name to a canonical object id (a real object id wins, then an alias). */
   resolveAlias(name: string): string | null {
     const direct = this.db.prepare(`SELECT id FROM objects WHERE id = ?`).get(name) as
@@ -357,11 +367,20 @@ export class OntosStore {
     };
   }
 
-  /** All canonical object ids (for the enrichment request's knownObjectIds — reuse, don't invent). */
+  /** All canonical object ids (feeds the local candidate resolver's slug snapshot). */
   allObjectIds(): string[] {
     return (this.db.prepare(`SELECT id FROM objects ORDER BY id`).all() as { id: string }[]).map(
       (r) => r.id,
     );
+  }
+
+  /** id/type/label snapshot (feeds the local candidate resolver's slug maps). */
+  allObjectsLite(): { id: string; type: string; label: string }[] {
+    return this.db.prepare(`SELECT id, type, label FROM objects ORDER BY id`).all() as {
+      id: string;
+      type: string;
+      label: string;
+    }[];
   }
 
   /** Outgoing relations from an object, optionally filtered by relation type. */

@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import type { OntosStore } from "../sqlite/store.js";
 import type { RecordInput } from "../extract/types.js";
 import { validateProposal } from "./validate.js";
+import { createLocalResolver } from "./resolve.js";
 import type { Resolver } from "./validate.js";
 import { tierProposal } from "./tier.js";
 import type { IngestReport, RawProposal, RejectReason } from "./types.js";
@@ -27,6 +28,8 @@ export {
   requestFor,
 } from "./validate.js";
 export type { Resolver } from "./validate.js";
+export { createLocalResolver } from "./resolve.js";
+export type { LocalResolver } from "./resolve.js";
 export { tierProposal } from "./tier.js";
 import { gatedVerifier } from "./sensitivity.js";
 export {
@@ -101,7 +104,8 @@ export function needsEnrichment(store: OntosStore, record: RecordInput): boolean
 }
 
 export interface IngestOptions {
-  /** Resolve a proposed ref to a canonical object id (default: the store's alias table). */
+  /** Resolve a proposed ref to a canonical object id (default: the local
+   *  extract-then-merge ladder — exact id/alias, then narrow slug equality). */
   readonly resolve?: Resolver;
   /** Stamp stored proposals with the record's extraction hash (change-detection link). */
   readonly sourceRecordHash?: string | null;
@@ -128,7 +132,9 @@ export function ingestProposals(
   raws: readonly RawProposal[],
   opts: IngestOptions = {},
 ): IngestReport {
-  const resolve: Resolver = opts.resolve ?? ((ref) => store.resolveAlias(ref));
+  // Default = the local extract-then-merge ladder (exact id/alias, then narrow
+  // slug equality) — see resolve.ts. Callers may still inject their own.
+  const resolve: Resolver = opts.resolve ?? createLocalResolver(store).resolveRef;
   const hasDeterministic = (relId: string): boolean =>
     store.relationProvenance(relId) === "deterministic";
   const rejected: { reason: RejectReason; raw: RawProposal }[] = [];

@@ -86,8 +86,6 @@ export interface EnrichmentRequest {
     readonly relationTypes: readonly RelationType[];
     readonly domainRange: Readonly<Record<RelationType, DomainRange>>;
   };
-  /** Existing canonical object ids the agent should REUSE rather than invent. */
-  readonly knownObjectIds: readonly string[];
   readonly rules: readonly string[];
 }
 

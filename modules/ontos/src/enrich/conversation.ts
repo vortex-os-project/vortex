@@ -25,6 +25,7 @@ import { validateProposal } from "./validate.js";
 import type { Resolver } from "./validate.js";
 import { tierProposal } from "./tier.js";
 import { gatedVerifier } from "./sensitivity.js";
+import { createLocalResolver, slugify } from "./resolve.js";
 import { OBJECT_TYPES, RELATION_TYPES, DOMAIN_RANGE } from "./domain-range.js";
 import { TRUST_RANK } from "./types.js";
 import type {
@@ -93,7 +94,8 @@ export interface Chunk {
 /**
  * Turn-based chunking with message overlap. A decision often spans messages, so
  * the next chunk re-includes the last `overlap` messages of the previous one.
- * Always makes progress (a single over-long message becomes its own chunk).
+ * Always makes progress (a single over-long message is split into sub-chunks,
+ * `cN_0`, `cN_1`, … — see splitOversizedText).
  */
 /**
  * Split ONE over-long message's text on natural boundaries (paragraph -> line -> sentence -> hard cut)
@@ -182,8 +184,8 @@ export const CONVERSATION_RULES: readonly string[] = [
   "DO NOT extract hypotheticals, questions, suggestions, drafts, retracted/reversed statements, or 'maybe/later'.",
   "Weight the USER over the AGENT: an agent-only assertion is low confidence and may be wrong; if the user later corrected it, extract the CORRECTED final state only.",
   "Every proposal MUST cite messageId + an exact quote copied verbatim from that message (the anchor is verified against the source).",
-  "Obey the relation types + domain/range; reuse a knownObjectId rather than coin a new name.",
-  "If a relation needs an entity NOT in knownObjectIds, ALSO propose that entity as a new object (type + label + the same anchor) so the relation has an endpoint to attach to.",
+  "Obey the relation types + domain/range. Name each entity with a short, stable, natural label — do NOT guess canonical ids; the host merges duplicates onto existing objects locally.",
+  "For EVERY entity a relation mentions, ALSO propose that entity as an object (type + label + the same anchor) so the relation has an endpoint to attach to.",
   "Assign confidence in [0,1]; omit anything you are not reasonably sure of.",
 ];
 
@@ -199,24 +201,34 @@ export interface ConversationExtractionRequest {
     readonly relationTypes: readonly string[];
     readonly domainRange: typeof DOMAIN_RANGE;
   };
-  readonly knownObjectIds: readonly string[];
   readonly rules: readonly string[];
 }
 
-/** Build the extraction request for one chunk (pure). */
+/**
+ * Build the extraction request for one chunk (pure). Extract-then-merge: the
+ * request deliberately carries NO known-object catalog (it cost ~5,100 tokens
+ * per chunk and grew with the graph) — candidates are merged locally at ingest
+ * (see resolve.ts).
+ */
 export function buildConversationRequest(
   transcriptId: string,
   chunk: Chunk,
-  knownObjectIds: readonly string[] = [],
   priorSummary = "",
 ): ConversationExtractionRequest {
+  // Legacy-call shim: pre-extract-then-merge callers passed
+  // (id, chunk, knownObjectIds, priorSummary) — in plain JS an array lands
+  // here silently. Recover the real summary from the old 4th position.
+  if (Array.isArray(priorSummary as unknown)) {
+    // eslint-disable-next-line prefer-rest-params
+    const legacy = arguments[3] as unknown;
+    priorSummary = typeof legacy === "string" ? legacy : "";
+  }
   return {
     transcriptId,
     chunkId: chunk.chunkId,
     messages: chunk.messages.map((m) => ({ id: m.id, speaker: m.speaker, text: m.text })),
     priorSummary,
     vocabulary: { objectTypes: OBJECT_TYPES, relationTypes: RELATION_TYPES, domainRange: DOMAIN_RANGE },
-    knownObjectIds,
     rules: CONVERSATION_RULES,
   };
 }
@@ -263,7 +275,9 @@ export function ingestConversationProposals(
   },
   opts: ConversationIngestOptions = {},
 ): IngestReport {
-  const resolve: Resolver = opts.resolve ?? ((ref) => store.resolveAlias(ref));
+  // Default = the local extract-then-merge ladder (exact id/alias, then narrow
+  // slug equality) — see resolve.ts. Callers may still inject their own.
+  const resolve: Resolver = opts.resolve ?? createLocalResolver(store).resolveRef;
   const hasDeterministic = (relId: string): boolean => store.relationProvenance(relId) === "deterministic";
   const rejected: { reason: RejectReason; raw: RawProposal }[] = [];
   let accepted = 0;
@@ -324,16 +338,9 @@ function isObjectType(s: string): s is ObjectType {
   return (OBJECT_TYPES as readonly string[]).includes(s);
 }
 
-/** Deterministic slug from a label (id = type:slug). Keeps unicode word chars. */
-export function slugify(label: string): string {
-  const s = label
-    .toLowerCase()
-    .trim()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  return s || "x";
-}
+// slugify moved to resolve.ts (the local resolver needs it without importing
+// this module); re-exported here so existing importers keep their path.
+export { slugify } from "./resolve.js";
 
 /** Validate a raw object proposal (type ∈ OBJECT_TYPES, label, verdict). Pure. */
 export function validateObjectProposal(
@@ -382,12 +389,17 @@ export function tierObjectProposal(
 
 export interface ObjectIngestReport {
   readonly accepted: number;
+  /** Candidates that already exist as trusted objects — merged, no new proposal row. */
+  readonly merged: number;
   readonly rejected: readonly { readonly reason: RejectReason; readonly raw: RawObjectProposal }[];
 }
 
 /**
- * Ingest object proposals for ONE transcript: anchor-validate → validate → tier →
- * store in `object_proposals` (NEVER `objects`; a human confirms to promote).
+ * Ingest object proposals for ONE transcript: anchor-validate → validate →
+ * MERGE (a candidate that resolves to an existing trusted object creates no
+ * proposal — the extract-then-merge half; relations referencing it resolve via
+ * the same ladder) → tier → store in `object_proposals` (NEVER `objects`; a
+ * human confirms to promote).
  */
 export function ingestObjectProposals(
   store: OntosStore,
@@ -399,8 +411,10 @@ export function ingestObjectProposals(
   },
   opts: ConversationIngestOptions = {},
 ): ObjectIngestReport {
+  const local = createLocalResolver(store);
   const rejected: { reason: RejectReason; raw: RawObjectProposal }[] = [];
   let accepted = 0;
+  let merged = 0;
   for (const raw of args.objects) {
     const msg = args.messagesById.get(raw.messageId);
     if (!msg || !anchorValid(raw.quote ?? "", msg.text)) {
@@ -410,6 +424,14 @@ export function ingestObjectProposals(
     const v = validateObjectProposal(raw);
     if (!v.ok) {
       rejected.push({ reason: v.reason, raw });
+      continue;
+    }
+    if (local.resolveObject(v.value.type, v.value.label, raw.proposedId ?? null)) {
+      // Already in the trusted graph — nothing to propose. Deliberately leaves
+      // no evidence row: object_proposals is a discovery queue for NEW
+      // entities, and mention evidence for a known entity arrives on the
+      // RELATION proposals citing it (proposal_evidence), not here.
+      merged++;
       continue;
     }
     // Enforce the egress gate before tiering (see ingestConversationProposals).
@@ -429,5 +451,5 @@ export function ingestObjectProposals(
     store.upsertObjectProposal({ ...t.value, evidencePath: args.transcriptPath, evidenceSpan: raw.quote });
     accepted++;
   }
-  return { accepted, rejected };
+  return { accepted, merged, rejected };
 }

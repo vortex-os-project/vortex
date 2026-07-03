@@ -93,13 +93,12 @@ function* records() {
 const store = new OntosStore(dbPath);
 try {
   if (mode === "emit") {
-    const known = store.allObjectIds();
     const requests = [];
     let scanned = 0;
     for (const rec of records()) {
       scanned++;
       if (!needsEnrichment(store, rec)) continue; // unchanged since last enrichment
-      requests.push(buildEnrichmentRequest(rec, extractDeterministic(rec), known));
+      requests.push(buildEnrichmentRequest(rec, extractDeterministic(rec)));
     }
     const payload = JSON.stringify(requests, null, 2);
     if (ioFile) writeFileSync(ioFile, payload);

@@ -199,7 +199,6 @@ function sha256File(path) {
 const store = new OntosStore(dbPath);
 try {
   if (mode === "emit") {
-    const known = store.allObjectIds();
     const files = listTranscripts(archiveDir);
     const requests = [];
     let transcripts = 0;
@@ -213,7 +212,7 @@ try {
         const st = store.getChunkState(transcriptId, chunk.chunkId);
         if (st && st.status && st.status.startsWith("processed")) continue; // done — skip
         requests.push({
-          ...buildConversationRequest(transcriptId, chunk, known, ""),
+          ...buildConversationRequest(transcriptId, chunk, ""),
           transcriptPath: path,
         });
         emittedChunks++;
@@ -235,7 +234,6 @@ try {
     // per-session cost cap), unlike --emit where it caps chunks. Output shape matches
     // --emit so the SAME --ingest consumes it. An empty/corrupt transcript is NOT
     // watermarked (a transiently-corrupt file must not be sealed as "done").
-    const known = store.allObjectIds();
     const files = listTranscripts(archiveDir);
     const today = new Date().toISOString().slice(0, 10);
     const requests = [];
@@ -300,7 +298,7 @@ try {
       for (const chunk of chunks) {
         if (done(chunk.chunkId)) continue; // resume: skip already-processed chunks
         requests.push({
-          ...buildConversationRequest(pt.transcriptId, chunk, known, ""),
+          ...buildConversationRequest(pt.transcriptId, chunk, ""),
           transcriptPath: path,
         });
         emittedChunks++;
@@ -443,10 +441,14 @@ try {
         { transcriptId: parsedT.transcriptId, transcriptPath: abs, messagesById, objects },
         { proposedAt: at, extractionRunId: runId, crossVendorEgress },
       );
+      // No resolve override: the library default is the local extract-then-merge
+      // ladder. (The old `resolveAlias(x) ?? x` override also mis-marked unknown
+      // labels as RESOLVED — `?? x` returns non-null — which blocked later
+      // re-resolution; dropped together with the catalog.)
       const report = ingestConversationProposals(
         store,
         { transcriptId: parsedT.transcriptId, transcriptPath: abs, messagesById, proposals },
-        { resolve: (x) => store.resolveAlias(x) ?? x, proposedAt: at, extractionRunId: runId, crossVendorEgress },
+        { proposedAt: at, extractionRunId: runId, crossVendorEgress },
       );
       const acc = objReport.accepted + report.accepted;
       accepted += acc;

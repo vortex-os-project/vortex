@@ -27,6 +27,7 @@ import {
   anchorValid,
   quoteHash,
   buildConversationRequest,
+  createLocalResolver,
   ingestConversationProposals,
   validateObjectProposal,
   tierObjectProposal,
@@ -424,13 +425,14 @@ try {
       assert.equal(es.listProposals().length, 0);
     });
 
-    check("buildEnrichmentRequest carries vocab, domain/range, and already-found gaps", () => {
+    check("buildEnrichmentRequest carries vocab, domain/range, and already-found gaps — and NO object catalog", () => {
       const rec = { path: "/data/decision-log/d.md", category: "decision", frontmatter: {}, body: "# Title\nwe chose X over Y because [[reason]]" };
-      const req = buildEnrichmentRequest(rec, extractDeterministic(rec), ["decision:2026-06-17-x"]);
+      const req = buildEnrichmentRequest(rec, extractDeterministic(rec));
       assert.equal(req.vocabulary.relationTypes.length, 11);
       assert.ok(req.vocabulary.domainRange["covered-by"].range.includes("rule"));
       assert.ok(req.alreadyFound.objectIds.includes("decision:d"));
-      assert.ok(req.knownObjectIds.includes("decision:2026-06-17-x"));
+      // extract-then-merge: the catalog must NOT ride along (it cost ~5,100 tokens/chunk)
+      assert.equal("knownObjectIds" in req, false);
     });
 
     // Confirm / reject / hint-surface — the demand-driven, in-context promotion path
@@ -1034,14 +1036,21 @@ try {
       assert.equal(p.messages[0].id, "u1");        // host uuid as stable id
       assert.equal(p.messages[1].speaker, "agent");
     });
-    check("Phase-2 chunk: turn-based with overlap, always progresses", () => {
+    check("Phase-2 chunk: turn-based with overlap, always progresses; oversized message splits into sub-chunks", () => {
       const msgs = Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, speaker: "user", at: null, text: "x".repeat(40) }));
       const chunks = chunkMessages(msgs, { maxChars: 100, overlap: 1 });
       assert.ok(chunks.length >= 2);
       const last0 = chunks[0].messages[chunks[0].messages.length - 1].id;
       assert.equal(chunks[1].messages[0].id, last0); // overlap carries last msg forward
+      // 0.3.9 oversized-message split: a single over-long message becomes SUB-chunks
+      // (cN_0, cN_1, ...), each under the cap, all keeping the SAME messageId so
+      // anchor validation still matches the full message text at ingest. (This test
+      // predated the split and was left asserting the old single-chunk behavior.)
       const big = chunkMessages([{ id: "b", speaker: "user", at: null, text: "y".repeat(500) }], { maxChars: 100 });
-      assert.equal(big.length, 1);                  // over-long single message → own chunk (progress)
+      assert.equal(big.length, 5);                  // 500 chars / 100 cap, no natural boundaries → 5 hard cuts
+      assert.ok(big.every((c) => c.messages.length === 1 && c.messages[0].id === "b"));
+      assert.ok(big.every((c) => c.messages[0].text.length <= 100));
+      assert.deepEqual(big.map((c) => c.chunkId), ["c0_0", "c0_1", "c0_2", "c0_3", "c0_4"]);
     });
     check("Phase-2 anchor: real quote passes, forged/short fails; quoteHash normalizes whitespace", () => {
       const msg = "we decided to drop the cache layer because of staleness";
@@ -1051,13 +1060,108 @@ try {
       assert.equal(anchorValid("cache", msg), false);                   // too short
       assert.equal(quoteHash("a  b\nc"), quoteHash("a b c"));           // normalized hash equal
     });
-    check("Phase-2 conversation request: inert-data rule + vocab + messages + prior summary", () => {
-      const req = buildConversationRequest("S1", { chunkId: "c0", messages: [{ id: "m1", speaker: "user", at: null, text: "hi" }] }, ["decision:cx"], "prior");
+    check("Phase-2 conversation request: inert-data rule + vocab + messages + prior summary — and NO object catalog", () => {
+      const req = buildConversationRequest("S1", { chunkId: "c0", messages: [{ id: "m1", speaker: "user", at: null, text: "hi" }] }, "prior");
       assert.equal(req.transcriptId, "S1");
       assert.equal(req.chunkId, "c0");
       assert.equal(req.vocabulary.relationTypes.length, 11);
       assert.ok(req.rules.some((r) => /INERT DATA/.test(r))); // prompt-injection defense present
       assert.equal(req.priorSummary, "prior");
+      // extract-then-merge: the per-chunk catalog is gone; merging happens at ingest
+      assert.equal("knownObjectIds" in req, false);
+      assert.ok(req.rules.some((r) => /merges duplicates/.test(r)));
+    });
+    check("extract-then-merge: local resolver ladder (exact id / alias / typed slug / unique bare slug; ambiguity & fuzz stay unresolved)", () => {
+      const s = new OntosStore(join(tmp, "resolve.sqlite"));
+      try {
+        s.upsertObject({ id: "component:glm-ocr-api", type: "component", label: "GLM-OCR API" });
+        s.upsertObject({ id: "decision:glm-ocr-api", type: "decision", label: "GLM OCR API decision" });
+        s.upsertObject({ id: "person:hong-gildong", type: "person", label: "홍길동" });
+        s.addAlias("옹토스", "component:glm-ocr-api");
+        const r = createLocalResolver(s);
+        // 1. exact id, exact alias (pre-existing behavior)
+        assert.equal(r.resolveRef("component:glm-ocr-api"), "component:glm-ocr-api");
+        assert.equal(r.resolveRef("옹토스"), "component:glm-ocr-api");
+        // 2. typed slug equality — label-ish typed ref normalizes onto the id
+        assert.equal(r.resolveRef("component:GLM OCR api"), "component:glm-ocr-api");
+        // typed miss stays null (never falls through across types)
+        assert.equal(r.resolveRef("rule:glm-ocr-api"), null);
+        // 3. bare label — unique slug across graph resolves; ambiguous does NOT
+        assert.equal(r.resolveRef("홍길동"), "person:hong-gildong");
+        assert.equal(r.resolveRef("glm ocr api"), null); // component: vs decision: — ambiguous
+        // fuzz (typo) never auto-merges
+        assert.equal(r.resolveRef("glm-ocr-apy"), null);
+        // object-candidate probe: existing → merge target; new → null
+        assert.equal(r.resolveObject("person", "홍길동"), "person:hong-gildong"); // label spelling merges
+        assert.equal(r.resolveObject("person", "홍 길동"), null); // spacing variant → different slug — stays a proposal (narrow by design)
+        assert.equal(r.resolveObject("person", "임꺽정"), null);
+        // an id-only signal merges ONLY when the label is content-free — a
+        // contentful label that doesn't corroborate blocks the merge (narrow)
+        assert.equal(r.resolveObject("component", "whatever", "component:GLM OCR API"), null);
+        assert.equal(r.resolveObject("component", "・・・", "component:GLM OCR API"), "component:glm-ocr-api");
+      } finally { s.close(); }
+    });
+    check("extract-then-merge: adversarial resolver cases — same-type slug tie, truncation, empty slug, conflicting signals", () => {
+      const s = new OntosStore(join(tmp, "resolve-adv.sqlite"));
+      try {
+        // 1. SAME-TYPE slug tie: two components whose display label slugs collide.
+        //    First-wins would silently pick one — must be ambiguous → null.
+        s.upsertObject({ id: "component:api-v1", type: "component", label: "The Gateway" });
+        s.upsertObject({ id: "component:api-v2", type: "component", label: "the gateway" });
+        // 2. long labels sharing their first 60 slug chars but differing after
+        const stem = "very-long-decision-title-that-goes-on-and-on-and-on-padding"; // 60 chars
+        s.upsertObject({ id: `decision:${stem}`, type: "decision", label: `${stem}-alpha`.replace(/-/g, " ") });
+        // 3. punctuation-only alias must not become a match-anything slug
+        s.addAlias("‼️", "component:api-v1");
+        const r = createLocalResolver(s);
+        // 1. ambiguity → no merge, either direction
+        assert.equal(r.resolveRef("component:The Gateway"), null);
+        assert.equal(r.resolveObject("component", "The Gateway"), null);
+        // ...but each object still resolves by its own unambiguous id slug
+        assert.equal(r.resolveRef("component:api-v1"), "component:api-v1");
+        // 2. truncation: a candidate label sharing only the truncated 60-char stem
+        //    does NOT merge (untruncated normalization on the candidate side)...
+        assert.equal(r.resolveObject("decision", `${stem}-beta`.replace(/-/g, " ")), null);
+        //    ...while the exact full label still does (indexed untruncated).
+        assert.equal(r.resolveObject("decision", `${stem}-alpha`.replace(/-/g, " ")), `decision:${stem}`);
+        // 3. content-free candidates resolve to nothing (no "x" placeholder leak)
+        assert.equal(r.resolveRef("!!"), null);
+        assert.equal(r.resolveObject("component", "🎉"), null);
+        // 4. label and proposedId pointing at DIFFERENT objects → conflict → null
+        s.upsertObject({ id: "component:solo", type: "component", label: "Solo Thing" });
+        const r2 = createLocalResolver(s);
+        assert.equal(r2.resolveObject("component", "Solo Thing", "component:api-v1"), null);
+        // 5. truncation attack via proposedId: an exact (truncated) id with a
+        //    DIVERGENT full label must not merge — label doesn't corroborate
+        assert.equal(r2.resolveObject("decision", `${stem}-gamma`.replace(/-/g, " "), `decision:${stem}`), null);
+        // 6. exact punctuation-only ALIAS still resolves (trusted verbatim, by design)
+        assert.equal(r2.resolveRef("‼️"), "component:api-v1");
+      } finally { s.close(); }
+    });
+    check("extract-then-merge: legacy 4-arg buildConversationRequest call keeps its prior summary", () => {
+      const chunk = { chunkId: "c0", messages: [{ id: "m1", speaker: "user", at: null, text: "hi" }] };
+      const req = buildConversationRequest("S1", chunk, ["decision:old-catalog"], "prior");
+      assert.equal(req.priorSummary, "prior");           // old 4th arg recovered
+      assert.equal("knownObjectIds" in req, false);      // catalog still gone
+    });
+    check("extract-then-merge: object candidate matching an existing object is MERGED (no proposal row)", () => {
+      const s = new OntosStore(join(tmp, "merge-obj.sqlite"));
+      try {
+        s.upsertObject({ id: "component:recall-index", type: "component", label: "recall index" });
+        const messages = [{ id: "m1", speaker: "user", at: null, text: "the Recall Index broke again after the update" }];
+        const byId = new Map(messages.map((m) => [m.id, m]));
+        const rep = ingestObjectProposals(
+          s,
+          { transcriptId: "S9", transcriptPath: "/t/s9.jsonl", messagesById: byId, objects: [
+            { type: "component", label: "Recall  Index", confidence: 0.8, verifier: "self", agreed: true, messageId: "m1", quote: "the Recall Index broke again" },
+            { type: "component", label: "Brand New Thing", confidence: 0.8, verifier: "self", agreed: true, messageId: "m1", quote: "the Recall Index broke again" },
+          ] },
+          { proposedAt: "2026-07-03" },
+        );
+        assert.equal(rep.merged, 1);   // Recall Index → existing component:recall-index
+        assert.equal(rep.accepted, 1); // Brand New Thing → object_proposals as before
+        assert.equal(s.listObjectProposals().length, 1);
+      } finally { s.close(); }
     });
     check("Phase-2 conversation ingest: anchored→stored (conversation/MEDIUM cap), forged anchor dropped, cross-transcript corroboration", () => {
       const s = new OntosStore(join(tmp, "p2-conv.sqlite"));
@@ -1093,6 +1197,10 @@ try {
       const ddb = join(ddir, "idx.sqlite");
       const node = process.execPath;
       try {
+        // --emit/--scan are opt-in gated (0.3.10): seed the config or they emit [].
+        // (This test predated the gate and was left running against the closed gate.)
+        mkdirSync(join(ddir, ".agent"), { recursive: true });
+        writeFileSync(join(ddir, ".agent", "vortex.json"), JSON.stringify({ ontos: { conversationExtraction: true } }));
         const archive = join(ddir, "data", "_session-archive", "normalized", "2026", "06");
         mkdirSync(archive, { recursive: true });
         const tfile = join(archive, "TS1.jsonl");
@@ -1177,6 +1285,9 @@ try {
       const ddb = join(ddir, "idx.sqlite");
       const node = process.execPath;
       try {
+        // --scan is opt-in gated (0.3.10): seed the config (see the emit test above).
+        mkdirSync(join(ddir, ".agent"), { recursive: true });
+        writeFileSync(join(ddir, ".agent", "vortex.json"), JSON.stringify({ ontos: { conversationExtraction: true } }));
         const archive = join(ddir, "data", "_session-archive", "normalized", "2026", "06");
         mkdirSync(archive, { recursive: true });
         const cliArgs = (...extra) => [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, ...extra];

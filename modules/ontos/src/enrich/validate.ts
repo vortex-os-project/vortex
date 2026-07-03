@@ -86,7 +86,7 @@ export function validateProposal(
 const REQUEST_RULES: readonly string[] = [
   "Propose ONLY relations from the listed relation types — never invent a new type.",
   "Obey the domain/range table (an id's type is its prefix before ':').",
-  "Reuse a knownObjectId when the entity already exists; do not coin a new name for it.",
+  "Reuse an id from alreadyFound.objectIds when it names the same entity; for anything else use a short, stable, natural label — do NOT guess canonical ids, the host merges duplicates locally.",
   "Cite an evidence span (a quote or char range) from THIS record for every proposal.",
   "A bare [[wikilink]] is a candidate only — do not emit it as a typed relation unless the prose states the relation.",
   "Skip relations deterministic extraction already found (listed in alreadyFound).",
@@ -94,14 +94,12 @@ const REQUEST_RULES: readonly string[] = [
 ];
 
 /**
- * Build the extraction request for one record (Phase 1 §4 step 3). Pure: the
- * caller supplies the known object ids the agent should reuse.
+ * Build the extraction request for one record (Phase 1 §4 step 3). Pure.
+ * Extract-then-merge: no known-object catalog rides along — `alreadyFound`
+ * (this record's own deterministic results) is the only id list, and candidate
+ * labels are merged locally at ingest (see resolve.ts).
  */
-export function buildEnrichmentRequest(
-  record: RecordInput,
-  deterministic: ExtractResult,
-  knownObjectIds: readonly string[] = [],
-): EnrichmentRequest {
+export function buildEnrichmentRequest(record: RecordInput, deterministic: ExtractResult): EnrichmentRequest {
   return {
     path: record.path,
     category: record.category,
@@ -115,12 +113,11 @@ export function buildEnrichmentRequest(
       relationTypes: RELATION_TYPES,
       domainRange: DOMAIN_RANGE,
     },
-    knownObjectIds,
     rules: REQUEST_RULES,
   };
 }
 
 /** Convenience: deterministic extraction + the request that fills its gaps. */
-export function requestFor(record: RecordInput, knownObjectIds: readonly string[] = []): EnrichmentRequest {
-  return buildEnrichmentRequest(record, extractDeterministic(record), knownObjectIds);
+export function requestFor(record: RecordInput): EnrichmentRequest {
+  return buildEnrichmentRequest(record, extractDeterministic(record));
 }
