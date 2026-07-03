@@ -5,7 +5,7 @@
 // action entry points, and the deterministic extractor (failure / decision /
 // memory + an extract->upsert->guard end-to-end). Run AFTER `npm run build`.
 import assert from "node:assert";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -1070,6 +1070,8 @@ try {
       // extract-then-merge: the per-chunk catalog is gone; merging happens at ingest
       assert.equal("knownObjectIds" in req, false);
       assert.ok(req.rules.some((r) => /merges duplicates/.test(r)));
+      // date anchor: message timestamps ride the request (temporal context for the worker)
+      assert.equal("at" in req.messages[0], true);
     });
     check("extract-then-merge: local resolver ladder (exact id / alias / typed slug / unique bare slug; ambiguity & fuzz stay unresolved)", () => {
       const s = new OntosStore(join(tmp, "resolve.sqlite"));
@@ -1170,7 +1172,7 @@ try {
         s.upsertObject({ id: "decision:cy", type: "decision", label: "Y" });
         const rid = makeRelId("decision:cx", "supersedes", "decision:cy");
         s.upsertRelation({ relId: rid, rel: "supersedes", sourceId: "decision:cx", targetId: "decision:cy", provenance: "deterministic", confidence: 1 });
-        const messages = [{ id: "m1", speaker: "user", at: null, text: "X supersedes Y now, the old Y plan is dropped" }];
+        const messages = [{ id: "m1", speaker: "user", at: "2026-07-01T12:34:56Z", text: "X supersedes Y now, the old Y plan is dropped" }];
         const byId = new Map(messages.map((m) => [m.id, m]));
         const good = { sourceRef: "decision:cx", rel: "supersedes", targetRef: "decision:cy", evidencePath: "", confidence: 0.7, verifier: "self", agreed: true, messageId: "m1", quote: "X supersedes Y now", speaker: "user" };
         const forged = { sourceRef: "decision:cx", rel: "causes", targetRef: "decision:cy", evidencePath: "", confidence: 0.6, verifier: "self", agreed: true, messageId: "m1", quote: "this quote is not in the message at all", speaker: "user" };
@@ -1183,6 +1185,9 @@ try {
         assert.equal(got.sourceKind, "conversation");
         assert.equal(got.sourceFamily, "S1");
         assert.equal(s.corroborationCount(rid), 1);
+        // date anchor: the evidence row carries WHEN the cited message was said,
+        // taken from the parsed transcript (not the LLM output)
+        assert.equal(s.listProposalEvidence(rid)[0].messageAt, "2026-07-01T12:34:56Z");
         // a SECOND transcript corroborating the same triple → distinct-transcript count 2
         ingestConversationProposals(s, { transcriptId: "S2", transcriptPath: "/a/S2.jsonl", messagesById: byId, proposals: [good] }, { resolve: (x) => s.resolveAlias(x) ?? x, extractionRunId: "run2" });
         assert.equal(s.corroborationCount(rid), 2);
@@ -1244,6 +1249,86 @@ try {
       } finally {
         rmSync(ddir, { recursive: true, force: true });
       }
+    });
+    check("extraction scan status: gate leaves a visible curated-skip; real scan records mined; the skip never creates an index", () => {
+      const convScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-conversation.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-scanstat-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        const archive = join(ddir, "data", "_session-archive", "normalized", "2026", "07");
+        mkdirSync(archive, { recursive: true });
+        writeFileSync(join(archive, "TSS.jsonl"), [
+          JSON.stringify({ kind: "session_header", sessionId: "TSS" }),
+          JSON.stringify({ kind: "user_message", turnId: "t0", at: "2026-07-04T00:00:00Z", text: "plan X supersedes plan Y now", hostRaw: { uuid: "um1" } }),
+        ].join("\n") + "\n");
+        // 1. gated scan with NO existing index → emits nothing AND creates nothing
+        //    (recording the skip must not flip a never-bootstrapped machine to an empty graph)
+        execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--scan"], { stdio: "ignore" });
+        assert.equal(existsSync(ddb), false);
+        // 2. gated scan WITH an existing index → explicit curated-skip row
+        new OntosStore(ddb).close();
+        execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--scan"], { stdio: "ignore" });
+        const s1 = new OntosStore(ddb);
+        try {
+          const st = s1.getScanStatus();
+          assert.equal(st?.mode, "curated-skip");
+          assert.equal(st?.op, "scan");
+          assert.ok(typeof st?.at === "string" && st.at.length > 0);
+        } finally { s1.close(); }
+        // 3. opt-in on → a real scan OVERWRITES the single row with mined + counts
+        mkdirSync(join(ddir, ".agent"), { recursive: true });
+        writeFileSync(join(ddir, ".agent", "vortex.json"), JSON.stringify({ ontos: { conversationExtraction: true } }));
+        execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--scan", join(ddir, "reqs.json")], { stdio: "ignore" });
+        const s2 = new OntosStore(ddb);
+        try {
+          const st2 = s2.getScanStatus();
+          assert.equal(st2?.mode, "mined");
+          assert.equal(st2?.op, "scan");
+          assert.ok(JSON.parse(st2?.detail ?? "{}").emittedChunks >= 1);
+          // stale-writer guard: an OLDER at must not overwrite the newer status
+          s2.setScanStatus({ mode: "curated-skip", op: "emit", at: "2000-01-01T00:00:00Z" });
+          assert.equal(s2.getScanStatus()?.mode, "mined");
+        } finally { s2.close(); }
+        // gated --emit records the skip too (op: emit)
+        writeFileSync(join(ddir, ".agent", "vortex.json"), JSON.stringify({ ontos: { conversationExtraction: false } }));
+        execFileSync(node, [convScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit"], { stdio: "ignore" });
+        const s3 = new OntosStore(ddb);
+        try {
+          assert.equal(s3.getScanStatus()?.mode, "curated-skip");
+          assert.equal(s3.getScanStatus()?.op, "emit");
+        } finally { s3.close(); }
+      } finally { rmSync(ddir, { recursive: true, force: true }); }
+    });
+    check("legacy index migration: old schema gains extraction_scan_status + message_at; re-ingest backfills a null anchor", () => {
+      const dir = mkdtempSync(join(tmpdir(), "ontos-legacy-"));
+      const dbp = join(dir, "legacy.sqlite");
+      try {
+        // Craft a pre-change index: proposal_evidence WITHOUT message_at, and no
+        // extraction_scan_status table at all.
+        const raw = new Database(dbp);
+        raw.exec(`CREATE TABLE proposal_evidence (
+          rel_id TEXT NOT NULL, transcript_id TEXT NOT NULL, message_id TEXT NOT NULL,
+          span_start INTEGER, span_end INTEGER, quote_hash TEXT NOT NULL,
+          speaker TEXT, run_id TEXT,
+          PRIMARY KEY (rel_id, transcript_id, message_id, quote_hash));`);
+        raw.prepare(`INSERT INTO proposal_evidence (rel_id, transcript_id, message_id, quote_hash) VALUES ('r1','T1','m1','abc')`).run();
+        raw.close();
+        const s = new OntosStore(dbp); // constructor: CREATE IF NOT EXISTS + additive migrate()
+        try {
+          // table + column both arrived; the legacy row survives with a null anchor
+          assert.equal(s.getScanStatus(), null);
+          s.setScanStatus({ mode: "curated-skip", op: "scan", at: "2026-07-04T00:00:00Z" });
+          assert.equal(s.getScanStatus()?.mode, "curated-skip");
+          assert.equal(s.listProposalEvidence("r1")[0].messageAt, null);
+          // re-ingest of the SAME evidence (same PK) backfills the missing anchor…
+          s.addProposalEvidence({ relId: "r1", transcriptId: "T1", messageId: "m1", quoteHash: "abc", messageAt: "2026-06-30T10:00:00Z" });
+          assert.equal(s.listProposalEvidence("r1")[0].messageAt, "2026-06-30T10:00:00Z");
+          // …but never OVERWRITES an anchor that is already there
+          s.addProposalEvidence({ relId: "r1", transcriptId: "T1", messageId: "m1", quoteHash: "abc", messageAt: "1999-01-01T00:00:00Z" });
+          assert.equal(s.listProposalEvidence("r1")[0].messageAt, "2026-06-30T10:00:00Z");
+        } finally { s.close(); }
+      } finally { rmSync(dir, { recursive: true, force: true }); }
     });
     check("set-once egress: config crossVendorEgress=true makes the SCRIPT honor cross-model WITHOUT the flag", () => {
       const convScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-conversation.mjs");

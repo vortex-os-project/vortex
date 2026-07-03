@@ -616,6 +616,24 @@ try {
         log("session-start ontos status OK (🧠 counts line when present; hidden when add-on absent)");
       }
 
+      // Last-scan visibility (2026-06-29 condition): curated-skip is stated as
+      // intentional; a mined pass says mined; no lastScan → no note (old ontos).
+      const skipLine = renderSessionStartReport(r, {
+        ontos: { objects: 1, relations: 0, proposals: 0, lastScan: { mode: "curated-skip", op: "scan", at: "2026-07-04T06:00:00Z" } },
+      }).split("\n").find((l) => l.includes("ontos:")) ?? "";
+      const minedLine = renderSessionStartReport(r, {
+        ontos: { objects: 1, relations: 0, proposals: 0, lastScan: { mode: "mined", op: "emit", at: "2026-07-04T06:00:00Z" } },
+      }).split("\n").find((l) => l.includes("ontos:")) ?? "";
+      if (!skipLine.includes("curated-mode skip") || !skipLine.includes("mining off by design") || !skipLine.includes("2026-07-04")) {
+        fail(`session-start render — curated-skip note missing/malformed: ${JSON.stringify(skipLine)}`);
+      } else if (!minedLine.includes("last emit 2026-07-04: mined") || minedLine.includes("curated-mode skip")) {
+        fail(`session-start render — mined note missing/malformed: ${JSON.stringify(minedLine)}`);
+      } else if (ontosLine.includes("last scan")) {
+        fail("session-start render — no lastScan extra must render no scan note (older installed ontos)");
+      } else {
+        log("session-start ontos last-scan note OK (curated-skip stated as intentional; mined dated; absent → omitted)");
+      }
+
       // Bootstrap cue: installed-but-unbuilt MUST surface a "build it" line (the
       // activation signal a fresh install otherwise lacks — dead-on-arrival bug fix).
       const bootMd = renderSessionStartReport(r, { ontosNeedsBootstrap: true });

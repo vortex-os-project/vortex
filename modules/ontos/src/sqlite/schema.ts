@@ -104,6 +104,8 @@ CREATE TABLE IF NOT EXISTS proposal_evidence (
   quote_hash TEXT NOT NULL,
   speaker TEXT,                      -- user | agent | third-party (speaker authority, §7)
   run_id TEXT,
+  message_at TEXT,                   -- when the cited MESSAGE was said (date anchor for the fact;
+                                     -- taken from the parsed transcript at ingest, never from the LLM)
   PRIMARY KEY (rel_id, transcript_id, message_id, quote_hash)
 );
 CREATE INDEX IF NOT EXISTS idx_pevidence_rel ON proposal_evidence(rel_id);
@@ -187,5 +189,19 @@ CREATE TABLE IF NOT EXISTS conversation_extraction_state (
   proposal_count INTEGER NOT NULL DEFAULT 0,  -- chunks that yielded candidates (informational)
   extractor_version TEXT,
   extracted_at TEXT
+);
+
+-- Last extraction scan/emit attempt (single row) — makes the opt-in gate
+-- VISIBLE: with mining off the scan used to leave NO trace at all, so "not
+-- extracted" was indistinguishable from "never ran / broke". A curated-mode
+-- skip is now recorded explicitly ('curated-skip'), a real pass as 'mined'
+-- (2026-06-29 review condition). Surfaced in the session-start 🧠 line and
+-- readable by any dashboard from this same machine-local index.
+CREATE TABLE IF NOT EXISTS extraction_scan_status (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  mode TEXT NOT NULL,   -- 'curated-skip' | 'mined'
+  op TEXT NOT NULL,     -- 'scan' | 'emit'
+  at TEXT NOT NULL,     -- ISO timestamp (caller-supplied)
+  detail TEXT           -- optional JSON (e.g. emitted/deferred counts)
 );
 `;

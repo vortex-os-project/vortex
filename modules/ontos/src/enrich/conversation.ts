@@ -192,8 +192,15 @@ export const CONVERSATION_RULES: readonly string[] = [
 export interface ConversationExtractionRequest {
   readonly transcriptId: string;
   readonly chunkId: string;
-  /** The chunk as speaker-tagged messages (id + speaker + text). */
-  readonly messages: readonly { readonly id: string; readonly speaker: Speaker; readonly text: string }[];
+  /** The chunk as speaker-tagged messages (id + speaker + when-said + text).
+   *  `at` gives the worker temporal context; the AUTHORITATIVE date anchor on
+   *  stored evidence is re-taken from the parsed transcript at ingest. */
+  readonly messages: readonly {
+    readonly id: string;
+    readonly speaker: Speaker;
+    readonly at: string | null;
+    readonly text: string;
+  }[];
   /** Short context from earlier chunks — AID ONLY, never an evidence source (#15). */
   readonly priorSummary: string;
   readonly vocabulary: {
@@ -226,7 +233,7 @@ export function buildConversationRequest(
   return {
     transcriptId,
     chunkId: chunk.chunkId,
-    messages: chunk.messages.map((m) => ({ id: m.id, speaker: m.speaker, text: m.text })),
+    messages: chunk.messages.map((m) => ({ id: m.id, speaker: m.speaker, at: m.at ?? null, text: m.text })),
     priorSummary,
     vocabulary: { objectTypes: OBJECT_TYPES, relationTypes: RELATION_TYPES, domainRange: DOMAIN_RANGE },
     rules: CONVERSATION_RULES,
@@ -326,6 +333,9 @@ export function ingestConversationProposals(
       quoteHash: quoteHash(raw.quote),
       speaker: raw.speaker ?? msg.speaker,
       runId: opts.extractionRunId ?? null,
+      // Date anchor from the PARSED transcript message (authoritative) — never
+      // from the LLM output, which could misstate it.
+      messageAt: msg.at ?? null,
     });
     accepted++;
   }

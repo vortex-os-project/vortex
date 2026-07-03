@@ -121,8 +121,30 @@ if (!mode) {
 if ((mode === "scan" || mode === "emit") && !forceExtract && !conversationExtractionFromConfig(dataDir)) {
   if (ioFile) writeFileSync(ioFile, "[]");
   else process.stdout.write("[]\n");
+  // Leave a VISIBLE trace of the skip (2026-06-29 review condition): without it,
+  // "mining is off" and "the scan never ran / broke" were indistinguishable in the
+  // index. Only when the index already exists — the skip must never BOOTSTRAP an
+  // index on a machine that never built one (that would flip the session-start
+  // 🧠 line from "not built yet" to an empty graph). existsSync-then-open is a
+  // narrow TOCTOU window in theory; nothing deletes the index concurrently in
+  // practice, and the worst case is an empty index the next rebuild fills.
+  let skipRecorded = false;
+  try {
+    if (existsSync(dbPath)) {
+      const s = new OntosStore(dbPath);
+      try {
+        s.setScanStatus({ mode: "curated-skip", op: mode, at: new Date().toISOString() });
+        skipRecorded = true;
+      } finally {
+        s.close();
+      }
+    }
+  } catch {
+    /* the skip notice below still prints — never fail the gate on bookkeeping */
+  }
   console.error(
-    "[enrich-conversation] conversation extraction is OPT-IN and currently OFF — emitting nothing.\n" +
+    `[enrich-conversation] conversation extraction is OPT-IN and currently OFF — emitting nothing` +
+      `${skipRecorded ? " (recorded: curated-mode skip)" : ""}.\n` +
       "[enrich-conversation] The knowledge graph is built from records by default (npx rebuild-ontos).\n" +
       "[enrich-conversation] Enable: .agent/vortex.json → ontos.conversationExtraction: true  (or --force for a one-off).",
   );
@@ -226,6 +248,12 @@ try {
       `[enrich-conversation] emit: ${emittedChunks} chunk request(s) from ${transcripts} transcript(s)` +
         `${limit !== Infinity ? ` (limit ${limit})` : ""}${ioFile ? ` -> ${ioFile}` : ""}`,
     );
+    store.setScanStatus({
+      mode: "mined",
+      op: "emit",
+      at: new Date().toISOString(),
+      detail: JSON.stringify({ emittedChunks, transcripts }),
+    });
   } else if (mode === "scan") {
     // Auto pass: emit requests ONLY for transcripts not yet fully extracted. This mode
     // OWNS the transcript-level watermark lifecycle (ingest only stamps chunk state),
@@ -313,6 +341,12 @@ try {
         `${deferred > 0 ? `, ${deferred} deferred (limit ${limit})` : ""}; ${completed} completed, ${upToDate} up to date` +
         `${ioFile ? ` -> ${ioFile}` : ""}`,
     );
+    store.setScanStatus({
+      mode: "mined",
+      op: "scan",
+      at: new Date().toISOString(),
+      detail: JSON.stringify({ emittedChunks, included, deferred, completed }),
+    });
   } else if (mode === "write-record") {
     // Regenerate the durable ontos-owned record of CONFIRMED conversation knowledge,
     // so it survives a deterministic rebuild (which reads it back) + syncs via git.

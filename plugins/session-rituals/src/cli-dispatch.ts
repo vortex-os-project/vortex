@@ -1542,7 +1542,12 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // (or a corrupt index) degrades to no line. Gate on existsSync FIRST so an absent index
   // is free AND the OntosStore constructor (which CREATES the db) is never called for a
   // missing index. The agent acts on the line per the AI-RULES ontos guidance.
-  let ontosStatus: { objects: number; relations: number; proposals: number } | null = null;
+  let ontosStatus: {
+    objects: number;
+    relations: number;
+    proposals: number;
+    lastScan?: { mode: string; op: string; at: string } | null;
+  } | null = null;
   let ontosNeedsBootstrap = false;
   // Whether cross-vendor egress (sending a triple + short quote to a SECOND vendor for
   // verification) is opted in. Surfaced as a standing privacy notice so the user always
@@ -1559,6 +1564,26 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       const store = new ontos.sqlite.OntosStore(ontosDb);
       try {
         ontosStatus = store.counts();
+        // Last scan status (extraction_scan_status) — guard the call: base may
+        // run alongside an older installed ontos without this method.
+        const s = store as unknown as { getScanStatus?: () => { mode?: unknown; op?: unknown; at?: unknown } | null };
+        if (typeof s.getScanStatus === "function") {
+          try {
+            const raw = s.getScanStatus();
+            // Shape-validate before it reaches the renderer (which slices `at`):
+            // a corrupt row from a foreign/older index must not crash the report.
+            if (
+              raw &&
+              typeof raw.mode === "string" &&
+              typeof raw.op === "string" &&
+              typeof raw.at === "string"
+            ) {
+              ontosStatus.lastScan = { mode: raw.mode, op: raw.op, at: raw.at };
+            }
+          } catch {
+            /* status unreadable — the line just omits it */
+          }
+        }
       } finally {
         store.close();
       }

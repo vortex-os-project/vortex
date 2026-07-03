@@ -164,6 +164,9 @@ export interface ConversationEvidence {
   /** user | agent | third-party — speaker authority weighting (§7). */
   readonly speaker?: string | null;
   readonly runId?: string | null;
+  /** When the cited MESSAGE was said — the fact's date anchor. Taken from the
+   *  parsed transcript at ingest (authoritative), never from the LLM output. */
+  readonly messageAt?: string | null;
 }
 
 /** Phase-2 chunk-level processing outcome (transcript-level stamping is unsafe — #9). */

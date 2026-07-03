@@ -608,6 +608,10 @@ export function renderSessionStartReport(
       readonly objects: number;
       readonly relations: number;
       readonly proposals: number;
+      /** Last extraction scan/emit attempt from the index (null/absent when never
+       *  recorded, or when the installed ontos predates the status table). Makes
+       *  the opt-in gate visible: 'curated-skip' = mining off by design. */
+      readonly lastScan?: { readonly mode: string; readonly op: string; readonly at: string } | null;
     };
     /**
      * True when the `@vortex-os/ontos` add-on is INSTALLED but its index has never been
@@ -906,9 +910,19 @@ export function renderSessionStartReport(
 
   const ontos = extras?.ontos;
   if (ontos) {
+    // The explicit skip state (2026-06-29 condition): "mining off by design" is
+    // shown, so a never-mined index reads as intentional, not as a broken scan.
+    const scan = ontos.lastScan;
+    // Belt over the dispatch-side shape validation: render only string fields.
+    const scanNote =
+      scan && typeof scan.at === "string" && typeof scan.op === "string" && typeof scan.mode === "string"
+        ? scan.mode === "curated-skip"
+          ? ` · last ${scan.op} ${scan.at.slice(0, 10)}: curated-mode skip (mining off by design)`
+          : ` · last ${scan.op} ${scan.at.slice(0, 10)}: mined`
+        : "";
     lines.push(
       `- 🧠 ontos: ${ontos.objects} object${ontos.objects === 1 ? "" : "s"} · ${ontos.relations} relation${ontos.relations === 1 ? "" : "s"} · ` +
-        `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"} (knowledge graph active — fold any new closed ` +
+        `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"}${scanNote} (knowledge graph active — fold any new closed ` +
         `sessions in with \`enrich-conversation --scan --host <your-host> --limit N\`; answer "why this?" from the decision chain)`,
     );
   } else if (extras?.ontosNeedsBootstrap) {

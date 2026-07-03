@@ -202,6 +202,8 @@ export class OntosStore {
     };
     ensure("relation_proposals", "rejected_at", "TEXT");
     ensure("relation_proposals", "asked_at", "TEXT");
+    // Date anchor on conversation evidence (2026-07-04), additive.
+    ensure("proposal_evidence", "message_at", "TEXT");
     // Phase-2 (conversation extraction) provenance, additive.
     ensure("relation_proposals", "source_kind", "TEXT NOT NULL DEFAULT 'record'");
     ensure("relation_proposals", "source_family", "TEXT");
@@ -849,9 +851,11 @@ export class OntosStore {
   addProposalEvidence(ev: ConversationEvidence): void {
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO proposal_evidence
-           (rel_id, transcript_id, message_id, span_start, span_end, quote_hash, speaker, run_id)
-         VALUES (@relId, @transcriptId, @messageId, @spanStart, @spanEnd, @quoteHash, @speaker, @runId)`,
+        `INSERT INTO proposal_evidence
+           (rel_id, transcript_id, message_id, span_start, span_end, quote_hash, speaker, run_id, message_at)
+         VALUES (@relId, @transcriptId, @messageId, @spanStart, @spanEnd, @quoteHash, @speaker, @runId, @messageAt)
+         ON CONFLICT(rel_id, transcript_id, message_id, quote_hash)
+         DO UPDATE SET message_at = COALESCE(proposal_evidence.message_at, excluded.message_at)`,
       )
       .run({
         relId: ev.relId,
@@ -862,6 +866,7 @@ export class OntosStore {
         quoteHash: ev.quoteHash,
         speaker: ev.speaker ?? null,
         runId: ev.runId ?? null,
+        messageAt: ev.messageAt ?? null,
       });
     // Taint the proposal (if it exists as a relation_proposal) and refresh guard
     // eligibility — unless it is settled, which stays frozen.
@@ -886,7 +891,7 @@ export class OntosStore {
   listProposalEvidence(relId: string): ConversationEvidence[] {
     const rows = this.db
       .prepare(
-        `SELECT rel_id, transcript_id, message_id, span_start, span_end, quote_hash, speaker, run_id
+        `SELECT rel_id, transcript_id, message_id, span_start, span_end, quote_hash, speaker, run_id, message_at
          FROM proposal_evidence WHERE rel_id = ? ORDER BY transcript_id, message_id`,
       )
       .all(relId) as {
@@ -898,6 +903,7 @@ export class OntosStore {
       quote_hash: string;
       speaker: string | null;
       run_id: string | null;
+      message_at: string | null;
     }[];
     return rows.map((r) => ({
       relId: r.rel_id,
@@ -908,6 +914,7 @@ export class OntosStore {
       quoteHash: r.quote_hash,
       speaker: r.speaker,
       runId: r.run_id,
+      messageAt: r.message_at,
     }));
   }
 
@@ -1088,6 +1095,27 @@ export class OntosStore {
   }
 
   /** The extraction watermark for a transcript, or null if it was never extracted. */
+  /** Record the LAST scan/emit attempt (single row, overwrites) — the opt-in
+   *  gate's visible trace: 'curated-skip' when gated off, 'mined' on a real
+   *  pass. `at` is caller-supplied (the store never reads the wall clock). */
+  setScanStatus(s: { mode: "curated-skip" | "mined"; op: "scan" | "emit"; at: string; detail?: string | null }): void {
+    this.db
+      .prepare(
+        `INSERT INTO extraction_scan_status (id, mode, op, at, detail) VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, op = excluded.op, at = excluded.at, detail = excluded.detail
+         WHERE excluded.at >= extraction_scan_status.at`,
+      )
+      .run(s.mode, s.op, s.at, s.detail ?? null);
+  }
+
+  /** The last scan/emit attempt, or null when none was ever recorded. */
+  getScanStatus(): { mode: string; op: string; at: string; detail: string | null } | null {
+    const r = this.db
+      .prepare(`SELECT mode, op, at, detail FROM extraction_scan_status WHERE id = 1`)
+      .get() as { mode: string; op: string; at: string; detail: string | null } | undefined;
+    return r ?? null;
+  }
+
   getTranscriptExtraction(transcriptId: string): {
     transcriptId: string;
     contentHash: string;
