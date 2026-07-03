@@ -1300,6 +1300,13 @@ try {
         } finally { s3.close(); }
       } finally { rmSync(ddir, { recursive: true, force: true }); }
     });
+    check("eval harness: coverage/merge-precision/lazy-detail gates all pass (deterministic, no LLM)", () => {
+      const evalScript = join(dirname(fileURLToPath(import.meta.url)), "..", "eval", "run.mjs");
+      const out = execFileSync(process.execPath, [evalScript], { encoding: "utf8" }); // throws on gate failure
+      const metrics = JSON.parse(out.trim().split("\n").pop());
+      assert.equal(metrics.gates, "PASS");
+      assert.equal(metrics.wrongMerges, 0);
+    });
     check("legacy index migration: old schema gains extraction_scan_status + message_at; re-ingest backfills a null anchor", () => {
       const dir = mkdtempSync(join(tmpdir(), "ontos-legacy-"));
       const dbp = join(dir, "legacy.sqlite");

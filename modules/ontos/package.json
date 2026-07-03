@@ -39,6 +39,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify": "node scripts/verify.mjs",
+    "eval": "npm run build && node eval/run.mjs",
     "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && npm run build && node scripts/scan-leaks.mjs"
   },
   "dependencies": {
