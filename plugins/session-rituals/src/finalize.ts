@@ -12,11 +12,14 @@
 // the normal archive sync with the live-guard lowered just enough to admit
 // files at least as quiet as the ending transcript.
 //
-// Why NOT a detached background worker (the obvious alternative): measured
-// 2026-06-11 on the statusline (0.14.0 → 0.14.1), a detached child is killed
-// the moment its Claude Code host process exits — a finalizer spawned from a
-// SessionEnd hook would die exactly when it is needed. Bounded in-hook work is
-// slower at exit (~1.5–3s typical) but actually runs.
+// Detach history (two measurements, both real): 2026-06-11 a detached child
+// spawned from the STATUSLINE died with its Claude Code host, so this stayed
+// bounded in-hook work for a while. 2026-06-28→07-03 the hook-shaped detach
+// (the SessionEnd command itself spawns the child and returns at once) proved
+// out on the maintainer's Windows instance — five days of completed runs after
+// host teardown — so session-end now self-detaches (session-end-detach.ts) and
+// THIS module usually runs inside that surviving child. Where a child is still
+// killed, the standing next-session net below covers it, same as before.
 //
 // Safety properties preserved:
 // - The next-session catch-up net is untouched: a killed terminal / crash /

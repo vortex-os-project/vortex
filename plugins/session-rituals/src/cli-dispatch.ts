@@ -279,6 +279,21 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return 0;
     }
     if (argv[0] === "session-end") {
+      // Hand the real work to a detached child and return at once, so the
+      // host's teardown has nothing to cancel (the inline run died with a
+      // noisy "Hook cancelled" on every Ctrl+D quit — see session-end-detach).
+      // TTY stdin / the child's own env marker run the original inline path.
+      // The payload is read ONCE here and travels down BOTH arms, so the
+      // inline fallback after a failed hand-off keeps the finalize signal.
+      const { sessionEndShouldDetach, readStdinBounded, relaunchSessionEndDetached } = await import(
+        "./session-end-detach.js"
+      );
+      if (sessionEndShouldDetach()) {
+        const payload = await readStdinBounded();
+        if (await relaunchSessionEndDetached(repoRoot, payload)) return 0;
+        await runSessionEnd(repoRoot, out, payload);
+        return 0;
+      }
       await runSessionEnd(repoRoot, out);
       return 0;
     }
@@ -1665,9 +1680,12 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
  * waits for that file to stop changing (size+mtime stable ~1.2s, capped 12s —
  * typically ~1.5s total) and lowers the ingest live-guard to the transcript's
  * verified age, so the day's last session is archived and pushed before the
- * process exits instead of waiting for tomorrow's session-start. Deliberately
- * NOT a detached background worker: measured 2026-06-11 (statusline 0.14.1
- * fix), a detached child dies with its Claude Code host. See finalize.ts.
+ * process exits instead of waiting for tomorrow's session-start.
+ *
+ * Since the self-detach (see session-end-detach.ts) this function is normally
+ * the DETACHED CHILD's body — the hook invocation returns immediately and the
+ * child does the work with stdin re-piped to it. It still runs inline for a
+ * TTY stdin or under VORTEX_SESSION_END_INLINE (which the child itself sets).
  *
  * Still a NET, not a guarantee: no payload / an unstable file / a killed
  * terminal / crash all degrade to the pre-0.14.2 behavior, and session-start
@@ -1682,7 +1700,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
  * stub by date masks the very gap SessionStart's `detectWorklogGaps` should
  * flag), then became a pure no-op; the worklog net lives at SessionStart.
  */
-async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promise<void> {
+async function runSessionEnd(repoRoot: string, out: (s: string) => void, hookPayload?: string): Promise<void> {
   try {
     const ctx = makeContext(repoRoot);
     const config = loadVortexConfig(ctx);
@@ -1699,9 +1717,11 @@ async function runSessionEnd(repoRoot: string, out: (s: string) => void): Promis
     // here because a straggler line only advances mtime and the next sync
     // re-ingests the complete copy (the standing self-heal). The 12s hard cap
     // stays for a transcript still being flushed.
+    // `hookPayload` is the stdin the detach dispatcher already captured — it
+    // arrives on the inline-fallback path, where process.stdin is drained.
     let finalize: { liveSessionSkipMs: number } | undefined;
     try {
-      const payload = parseHookStdin(await readHookStream(process.stdin));
+      const payload = parseHookStdin(hookPayload ?? (await readHookStream(process.stdin)));
       const tp = payload.transcriptPath;
       if (tp && isAbsolute(tp) && existsSync(tp)) {
         const mtimeMs = await waitForTranscriptStability(tp, { stableForMs: 500 });
