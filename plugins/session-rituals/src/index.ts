@@ -95,6 +95,7 @@ export {
   teamclaudeConfigPath,
   teamclaudePortFromConfig,
   probeTeamclaudeAccount,
+  sessionUsesTeamclaudeProxy,
 } from "./statusline.js";
 export type {
   StatuslineData,

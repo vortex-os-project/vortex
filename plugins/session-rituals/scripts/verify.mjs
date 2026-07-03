@@ -100,6 +100,7 @@ import {
   teamclaudeConfigPath,
   teamclaudePortFromConfig,
   probeTeamclaudeAccount,
+  sessionUsesTeamclaudeProxy,
   ladderStage,
   isValidFailureKey,
   recordFailure,
@@ -6196,7 +6197,21 @@ async function verifyStatusline(log, fail) {
     await new Promise((r) => srv.listen(0, "127.0.0.1", r));
     const cfgPath = join(tcDir, "teamclaude.json");
     await writeFile(cfgPath, JSON.stringify({ proxy: { port: srv.address().port } }));
-    const envCfg = { TEAMCLAUDE_CONFIG: cfgPath };
+    // The session-routing env gate (2026-07-04): the probe answers only when THIS
+    // process's env routes through the proxy. Config present but NO proxy env →
+    // null with ZERO network hits (a machine running the proxy next to a
+    // direct-connect session must stay unlabeled).
+    if ((await probeTeamclaudeAccount({ TEAMCLAUDE_CONFIG: cfgPath }, tcDir)) !== null || hits !== 0) {
+      fail(`teamclaude probe: config without a proxied session env must yield null with no probe (hits ${hits})`);
+    }
+    // proxy env naming a DIFFERENT port / a non-loopback host → still gated off
+    if ((await probeTeamclaudeAccount({ TEAMCLAUDE_CONFIG: cfgPath, https_proxy: "http://127.0.0.1:65001" }, tcDir)) !== null || hits !== 0) {
+      fail("teamclaude probe: proxy env on another port must stay gated");
+    }
+    if ((await probeTeamclaudeAccount({ TEAMCLAUDE_CONFIG: cfgPath, https_proxy: `http://proxy.corp:${srv.address().port}` }, tcDir)) !== null || hits !== 0) {
+      fail("teamclaude probe: non-loopback proxy env must stay gated");
+    }
+    const envCfg = { TEAMCLAUDE_CONFIG: cfgPath, http_proxy: `http://127.0.0.1:${srv.address().port}` };
     const ok = await probeTeamclaudeAccount(envCfg, tcDir);
     if (ok !== "x@y.z (Org)" || hits !== 1) fail(`teamclaude probe: expected the account from a valid response, got ${JSON.stringify(ok)} (hits ${hits})`);
     payload = "{nope";
@@ -6219,13 +6234,51 @@ async function verifyStatusline(log, fail) {
     const wedged = createServer(() => { /* hold the request open */ });
     await new Promise((r) => wedged.listen(0, "127.0.0.1", r));
     await writeFile(cfgPath, JSON.stringify({ proxy: { port: wedged.address().port } }));
+    // env must follow the new port, or the routing gate would short-circuit the
+    // probe and this would no longer exercise the abort bound at all
+    const envWedge = { TEAMCLAUDE_CONFIG: cfgPath, http_proxy: `http://127.0.0.1:${wedged.address().port}` };
     const t1 = Date.now();
-    if ((await probeTeamclaudeAccount(envCfg, tcDir)) !== null) fail("teamclaude probe: wedged proxy must yield null");
+    if ((await probeTeamclaudeAccount(envWedge, tcDir)) !== null) fail("teamclaude probe: wedged proxy must yield null");
     const wedgeMs = Date.now() - t1;
     if (wedgeMs > 2000) fail(`teamclaude probe: wedged proxy exceeded the abort bound (${wedgeMs}ms)`);
     await new Promise((r) => wedged.close(r));
     log(`teamclaude probe OK (account read once; bad JSON/empty/non-string/non-OK → null; dead ${downMs}ms / wedged ${wedgeMs}ms → null)`);
   }
+
+  // sessionUsesTeamclaudeProxy — the routing gate itself
+  for (const [label, env, port, want] of [
+    ["https_proxy loopback match", { https_proxy: "http://127.0.0.1:3456" }, 3456, true],
+    ["HTTP_PROXY upper-case match", { HTTP_PROXY: "http://localhost:3456" }, 3456, true],
+    ["scheme-less value", { http_proxy: "127.0.0.1:3456" }, 3456, true],
+    ["ipv6 loopback", { https_proxy: "http://[::1]:3456" }, 3456, true],
+    ["no proxy env at all", {}, 3456, false],
+    ["different port", { https_proxy: "http://127.0.0.1:9999" }, 3456, false],
+    ["corporate proxy host, same port", { https_proxy: "http://proxy.corp:3456" }, 3456, false],
+    ["unparseable value", { https_proxy: ":::: nope" }, 3456, false],
+    // effective-proxy precedence: the API is https, so a mismatching https var
+    // wins over a matching http var (Codex 2026-07-04 finding 2)
+    ["https elsewhere beats matching http", { HTTPS_PROXY: "http://proxy.corp:8080", http_proxy: "http://127.0.0.1:3456" }, 3456, false],
+    ["http fallback when no https var", { http_proxy: "http://127.0.0.1:3456" }, 3456, true],
+    // NO_PROXY exemptions covering the API host defeat the routing (finding 1)…
+    ["NO_PROXY=*", { https_proxy: "http://127.0.0.1:3456", NO_PROXY: "*" }, 3456, false],
+    ["NO_PROXY exact host", { https_proxy: "http://127.0.0.1:3456", NO_PROXY: "api.anthropic.com" }, 3456, false],
+    ["NO_PROXY .anthropic.com", { https_proxy: "http://127.0.0.1:3456", no_proxy: ".anthropic.com" }, 3456, false],
+    // …but the common localhost exemption does NOT
+    ["NO_PROXY localhost list", { https_proxy: "http://127.0.0.1:3456", NO_PROXY: "localhost,127.0.0.1" }, 3456, true],
+    // base-URL launch mode (`teamclaude run --no-mitm`): no proxy env at all
+    ["ANTHROPIC_BASE_URL loopback", { ANTHROPIC_BASE_URL: "http://127.0.0.1:3456" }, 3456, true],
+    ["ANTHROPIC_BASE_URL elsewhere", { ANTHROPIC_BASE_URL: "https://api.anthropic.com" }, 3456, false],
+    // empty-string vars are ABSENT (undici falsy coalescing) — no masking
+    ["empty https_proxy does not mask HTTPS_PROXY", { https_proxy: "", HTTPS_PROXY: "http://127.0.0.1:3456" }, 3456, true],
+    ["empty https vars fall back to http_proxy", { https_proxy: "", HTTPS_PROXY: "", http_proxy: "http://127.0.0.1:3456" }, 3456, true],
+    ["empty no_proxy does not mask NO_PROXY", { https_proxy: "http://127.0.0.1:3456", no_proxy: "", NO_PROXY: "api.anthropic.com" }, 3456, false],
+    // port-qualified NO_PROXY tokens exempt only the https effective port
+    ["NO_PROXY api.anthropic.com:80 is irrelevant to https", { https_proxy: "http://127.0.0.1:3456", NO_PROXY: "api.anthropic.com:80" }, 3456, true],
+    ["NO_PROXY api.anthropic.com:443 exempts", { https_proxy: "http://127.0.0.1:3456", NO_PROXY: "api.anthropic.com:443" }, 3456, false],
+  ]) {
+    if (sessionUsesTeamclaudeProxy(port, env) !== want) fail(`routing gate: ${label} → expected ${want}`);
+  }
+  log("teamclaude routing gate OK (effective https proxy / NO_PROXY / base-URL mode modeled; others stay off)");
 
   // TeamClaude config helpers — port parsing and config-path resolution
   if (teamclaudePortFromConfig(JSON.stringify({ proxy: { port: 4567 } })) !== 4567) fail("teamclaude port: valid port not read");

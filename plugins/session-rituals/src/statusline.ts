@@ -590,11 +590,14 @@ function detectAddonsCached(dir: string): { label: string; version: string | nul
  * account nears its quota. It exposes the active account at
  * `GET http://127.0.0.1:<port>/teamclaude/status` (localhost is auth-exempt).
  *
- * The probe is gated on the CONFIG FILE existing: no teamclaude config on this
- * machine → return null without any network attempt, so the (overwhelmingly
- * common) non-TeamClaude install renders the bar at zero extra cost. With a
- * config, the lookup is bounded by a short abort — a dead or wedged proxy must
- * never stall the bar, it just omits the segment.
+ * The probe is DOUBLE-gated: (1) the CONFIG FILE must exist — no teamclaude
+ * config on this machine → return null without any network attempt, so the
+ * (overwhelmingly common) non-TeamClaude install renders the bar at zero extra
+ * cost; (2) THIS session's env must actually route through the proxy
+ * (`sessionUsesTeamclaudeProxy`) — a machine merely running the proxy shows no
+ * account for a direct-connect session. With both gates passed, the lookup is
+ * bounded by a short abort — a dead or wedged proxy must never stall the bar,
+ * it just omits the segment.
  */
 const TEAMCLAUDE_DEFAULT_PORT = 3456;
 const TEAMCLAUDE_FETCH_TIMEOUT_MS = 300;
@@ -613,6 +616,65 @@ export function teamclaudePortFromConfig(text: string): number {
     // malformed config — the proxy itself falls back to the default port too
   }
   return TEAMCLAUDE_DEFAULT_PORT;
+}
+
+/**
+ * True when THIS session's traffic actually flows through the local TeamClaude
+ * proxy: the statusline process inherits the Claude Code process's env, and a
+ * `teamclaude run`-launched session carries an http(s)_proxy pointing at
+ * loopback on the teamclaude port. Without this gate the bar showed the
+ * proxy's active account merely because a proxy was RUNNING on the machine —
+ * a direct-connect session burning account A was labeled 🔑 account B
+ * (observed 2026-07-04). A proxy env naming any OTHER host/port (e.g. a
+ * corporate proxy) does not count.
+ */
+export function sessionUsesTeamclaudeProxy(port: number, env: NodeJS.ProcessEnv = process.env): boolean {
+  const loopbackOnPort = (value: string | undefined): boolean => {
+    if (!value) return false;
+    try {
+      const u = new URL(value.includes("://") ? value : `http://${value}`);
+      const loopback =
+        u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]" || u.hostname === "::1";
+      const envPort = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      return loopback && envPort === port;
+    } catch {
+      return false; // unparseable value — not ours
+    }
+  };
+  // Base-URL launch mode (`teamclaude run --no-mitm`): Anthropic traffic goes
+  // to the proxy as the API ORIGIN — no proxy env involved.
+  if (loopbackOnPort(env.ANTHROPIC_BASE_URL)) return true;
+  // Forward-proxy (default/MITM) mode. The API is https, so the EFFECTIVE var
+  // is https_proxy/HTTPS_PROXY when set — a mismatching https var means the
+  // session's Anthropic traffic goes elsewhere even if http_proxy matches.
+  // And a NO_PROXY exemption covering the API host defeats the routing
+  // entirely (Codex 2026-07-04, findings 1-2).
+  if (noProxyCoversAnthropic(env)) return false;
+  // Empty-string vars are ABSENT (matches undici's falsy coalescing — an empty
+  // lowercase var must not mask its uppercase twin or block the http fallback).
+  const httpsVar = env.https_proxy || env.HTTPS_PROXY;
+  if (httpsVar) return loopbackOnPort(httpsVar);
+  return loopbackOnPort(env.http_proxy || env.HTTP_PROXY);
+}
+
+/** True when NO_PROXY exempts the Anthropic API host (so proxy env is moot).
+ *  `localhost`/`127.0.0.1` entries — the common case — do NOT count, and a
+ *  port-qualified token exempts only the API's effective port (443). */
+function noProxyCoversAnthropic(env: NodeJS.ProcessEnv): boolean {
+  const raw = env.no_proxy || env.NO_PROXY;
+  if (!raw) return false;
+  const host = "api.anthropic.com";
+  return raw
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean)
+    .some((t) => {
+      if (t === "*") return true;
+      const noDot = t.startsWith(".") ? t.slice(1) : t;
+      const [bare, tokenPort] = noDot.split(":");
+      if (tokenPort && tokenPort !== "443") return false; // https effective port only
+      return host === bare || host.endsWith(`.${bare}`);
+    });
 }
 
 /**
@@ -641,6 +703,10 @@ export async function probeTeamclaudeAccount(
   } catch {
     return null; // config unreadable — treat as "not in use"
   }
+  // Show the account only for a session that actually ROUTES through the proxy
+  // (env gate) — a machine merely running the proxy stays unlabeled, and the
+  // direct-connect common case skips the network probe entirely.
+  if (!sessionUsesTeamclaudeProxy(port, env)) return null;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TEAMCLAUDE_FETCH_TIMEOUT_MS);
   try {
