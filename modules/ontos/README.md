@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.10 -->
+<!-- docs-version: 0.3.11 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -92,6 +92,12 @@ proposal**, kept separate from the trusted graph.
   `--scan` skips them. It survives re-chunking (hash, not the positional chunk id); an
   edited transcript re-extracts, and its stale *unconfirmed conversation* candidates are
   purged (confirmed knowledge and record-sourced proposals are never touched).
+- **Visible skip + date anchors.** With mining opt-in OFF (the default), `--scan/--emit`
+  record a `curated-skip` status (so "off by design" is distinguishable from "the scan
+  broke" — surfaced on the session-start 🧠 line), and every extracted fact carries the
+  cited message's own timestamp (`message_at`), taken from the transcript, as its date
+  anchor. A deterministic `npm run eval` (dev-only) scores curated-vs-mining coverage,
+  merge precision, and source-pointer dereference with no LLM.
 
 - **Cross-model verification.** A self-checked candidate is LOW; an independent
   second model (e.g. Codex) agreeing raises it to **cross-model / MEDIUM**. It is OPT-IN

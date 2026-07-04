@@ -1,6 +1,6 @@
 # @vortex-os/memory-extended
 
-<!-- docs-version: 0.7.4 -->
+<!-- docs-version: 0.7.5 -->
 
 Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `@vortex-os/base`. Adds derived indexes and a conversation archive while keeping the base's markdown `_memory/` layer as the single source of truth.
 
@@ -109,7 +109,7 @@ const vector = new MemoryVectorStore({ db: dbPath }); // default brute-force cos
 const embed = createLocalEmbedder();                  // or your own EmbedFn (OpenAI/Voyage)
 
 // One-shot rebuild from the sqlite store (or run `npx rebuild-memory-vector`).
-// Re-embeds only memories whose embeddable text changed (content-hash compare),
+// Re-embeds only memories whose embeddable text changed (hash of the CAPPED embed input),
 // keeps unchanged ones, and prunes deleted ones. → { indexed, skipped, pruned }
 // Pass { force: true } to re-embed everything (the escape hatch after an
 // embedder/model change — `npx rebuild-memory-vector` does this).

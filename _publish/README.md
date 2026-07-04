@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.25 -->
+<!-- docs-version: 0.18.26 -->
 
 ```
  __   __       _   _____  __
@@ -88,11 +88,23 @@ a lesson into `_memory/` requires evidence links, a replay check ("would this
 rule have prevented the recorded cases?") and your approval. Disable with
 `autoRecord.failures: false` in `.agent/vortex.json`.
 
-The first guard ships in the box: `vortex init` wires a Claude Code hook
-(`vortex guard write`) that **denies file writes containing literal control
-bytes** (escape notation always works instead) — a denial also records itself
-into the ledger. Remove the `PreToolUse` group in `.claude/settings.json` to
-opt out.
+Guards ship in the box — `vortex init` wires them as Claude Code hooks:
+
+- **`vortex guard write`** (PreToolUse) **denies file writes containing literal
+  control bytes** (escape notation always works instead) — a denial also
+  records itself into the ledger.
+- **`vortex guard risky-action`** (PreToolUse/Bash) turns `npm/pnpm/yarn
+  publish` and `git push` into a **user-confirmation prompt** carrying the
+  instance's related failure-ledger counts plus a checklist — it asks, never
+  denies. Turn a rule off with `guards.publishAsk` / `guards.pushAsk: false` in
+  `.agent/vortex.json`.
+- **`vortex guard memory-router`** (UserPromptSubmit) spots a decision-why /
+  recurrence-why / past-record question and nudges the agent to **ground the
+  answer in your records** (decision chain, failure ledger, `/recall`) before
+  replying.
+
+All are fail-open (a guard bug never blocks your work) and opt-out by removing
+their hook group in `.claude/settings.json`.
 
 ## Claude Code status bar (on by default)
 
