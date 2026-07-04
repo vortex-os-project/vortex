@@ -10,6 +10,7 @@ import {
   type SessionRebuildOptions,
   type SessionRebuildResult,
 } from "./session.js";
+import { embedInputText } from "./embedder.js";
 import type {
   EmbedFn,
   VectorBackend,
@@ -72,7 +73,10 @@ export class MemoryVectorStore {
    * false) when the memory has no embeddable text after trimming.
    */
   async upsert(row: MemoryRow, embed: EmbedFn): Promise<boolean> {
-    const text = embeddableText(row);
+    // Hash EXACTLY what the model sees (the capped input): hashing the full
+    // text while embedding a capped prefix re-embedded every long memory whose
+    // tail changed into an identical vector — wasted model runs.
+    const text = embedInputText(embeddableText(row));
     if (text.length === 0) return false;
     const vec = normalize(await embed(text));
     this.backend.upsert({
@@ -120,7 +124,11 @@ export class MemoryVectorStore {
     let indexed = 0;
     let skipped = 0;
     for (const m of memories) {
-      const text = embeddableText(m);
+      // Same capped-input hashing as upsert() — a tail-only change beyond the
+      // embed cap no longer forces a pointless re-embed. (Hashes stored by
+      // older versions were over the FULL text, so a >cap memory re-embeds
+      // exactly once after this change, then stabilizes on the capped hash.)
+      const text = embedInputText(embeddableText(m));
       if (text.length === 0) {
         // No embeddable text — leave it out of liveIds so any prior vector is
         // pruned below.

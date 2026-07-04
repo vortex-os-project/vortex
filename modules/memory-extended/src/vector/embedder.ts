@@ -74,7 +74,18 @@ const E5_PREFIXES = { query: "query: ", passage: "passage: " } as const;
  * and queries (queries are short, so unaffected). Verified: a 480k-char turn went
  * 1.5h-hang → ~8s.
  */
-const MAX_EMBED_CHARS = 8000;
+export const MAX_EMBED_CHARS = 8000;
+
+/**
+ * The exact text the embedder will actually see for `text` (the cap applied).
+ * Content-hash callers MUST hash THIS, not the raw text: hashing the full text
+ * while embedding only the capped prefix made every >8000-char memory whose
+ * tail changed re-embed into an IDENTICAL vector (harmless but wasted model
+ * runs — the "memory hash cap" follow-up to the 0.7.3 input cap).
+ */
+export function embedInputText(text: string): string {
+  return text.length > MAX_EMBED_CHARS ? text.slice(0, MAX_EMBED_CHARS) : text;
+}
 
 /**
  * Build an {@link EmbedFn} backed by a local transformers pipeline. The
@@ -135,7 +146,7 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
     const prefix = prefixes ? (kind === "query" ? prefixes.query : prefixes.passage) : "";
     // Cap raw input BEFORE tokenization — see MAX_EMBED_CHARS. The model truncates
     // to its token limit regardless, so this is lossless but avoids the O(n²) hang.
-    const capped = text.length > MAX_EMBED_CHARS ? text.slice(0, MAX_EMBED_CHARS) : text;
+    const capped = embedInputText(text);
     const output = await extractor(prefix + capped, { pooling, normalize: true });
     return Float32Array.from(output.data);
   };

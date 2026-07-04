@@ -114,6 +114,15 @@ import {
   resolveInstanceRoot,
   GUARD_WRITE_COMMAND,
   GUARD_WRITE_MATCHER,
+  GUARD_RISKY_ACTION_COMMAND,
+  GUARD_RISKY_ACTION_MATCHER,
+  MEMORY_ROUTER_COMMAND,
+  RISKY_RULES,
+  riskyRuleFires,
+  riskyRuleEnabled,
+  buildRiskyAskReason,
+  classifyPromptIntents,
+  buildRouterContext,
   GUARD_FAILURE_ADMISSION_COMMAND,
   GUARD_UNVERIFIED_ASSERTION_COMMAND,
   failureAdmissionDecision,
@@ -6624,13 +6633,124 @@ async function verifyGuard(log, fail) {
   const custom = ensureVortexHooks({
     hooks: {
       ...w1.settings.hooks,
-      PreToolUse: [ { matcher: "Write", hooks: [ { type: "command", command: GUARD_WRITE_COMMAND } ] } ],
+      // user-customized matchers, but both PreToolUse commands present → wired
+      PreToolUse: [
+        { matcher: "Write", hooks: [ { type: "command", command: GUARD_WRITE_COMMAND } ] },
+        { matcher: "Bash|PowerShell", hooks: [ { type: "command", command: GUARD_RISKY_ACTION_COMMAND } ] },
+      ],
     },
   }, { guard: true });
   if (!custom.alreadyWired) fail("a user-customized matcher carrying our command must count as wired");
   const noGuard = ensureVortexHooks({});
   if ((noGuard.settings.hooks?.PreToolUse ?? []).length > 0) fail("without opts.guard no PreToolUse must be added");
   log("guard wiring OK (added once, idempotent, custom matcher respected, opt-in only)");
+
+  // risky-action guard + memory-router wiring (promoted 2026-07-04): same
+  // opts.guard gate, Bash matcher for the guard, bare UserPromptSubmit group
+  // for the router; idempotent; opt-in only.
+  {
+    const ra1 = ensureVortexHooks({}, { guard: true });
+    const raGrp = (ra1.settings.hooks?.PreToolUse ?? []).find((g) =>
+      (g.hooks ?? []).some((h) => h.command === GUARD_RISKY_ACTION_COMMAND),
+    );
+    if (!raGrp || raGrp.matcher !== GUARD_RISKY_ACTION_MATCHER) fail("risky-action guard group missing or matcher wrong");
+    const mrGrp = (ra1.settings.hooks?.UserPromptSubmit ?? []).find((g) =>
+      (g.hooks ?? []).some((h) => h.command === MEMORY_ROUTER_COMMAND),
+    );
+    if (!mrGrp) fail("memory-router UserPromptSubmit group missing");
+    const ra2 = ensureVortexHooks(ra1.settings, { guard: true });
+    if (!ra2.alreadyWired) fail("risky-action/router wiring must be idempotent");
+    const raNo = ensureVortexHooks({});
+    if (
+      (raNo.settings.hooks?.PreToolUse ?? []).some((g) => (g.hooks ?? []).some((h) => h.command === GUARD_RISKY_ACTION_COMMAND)) ||
+      (raNo.settings.hooks?.UserPromptSubmit ?? []).length > 0
+    ) {
+      fail("without opts.guard neither risky-action nor router must be added");
+    }
+    log("risky-action + memory-router wiring OK (Bash matcher, UserPromptSubmit group, idempotent, opt-in only)");
+  }
+
+  // risky-action rules — segment matching, exemptions, config gate, ask text.
+  {
+    const pub = RISKY_RULES.find((r) => r.id === "publish");
+    const push = RISKY_RULES.find((r) => r.id === "push");
+    if (!pub || !push) fail("risky rules must include publish and push");
+    const cases = [
+      [pub, "npm publish", true],
+      [pub, "cd _publish && npm publish --access public", true],
+      [pub, "npm publish --dry-run", false],
+      [pub, 'echo "npm publish"', false], // segment command word is echo
+      [pub, "NODE_ENV=prod pnpm publish", true], // env prefix stripped
+      [pub, "npm run publish-docs", false], // "publish" is a substring of a script name — must NOT fire
+      // option-before-subcommand monorepo forms (Codex 2026-07-04)
+      [pub, "pnpm -r publish", true],
+      [pub, "pnpm --filter pkg publish", true],
+      [pub, "npm --workspace pkg publish", true],
+      [pub, "yarn npm publish", true],
+      // benign SUBCOMMANDS holding "publish" as an argument must NOT fire (Codex r2)
+      [pub, "npm install publish", false],
+      [pub, "npm view publish", false],
+      [pub, "npm run publish", false], // a local script named publish — not a registry publish; guard stays subcommand-scoped
+      // a VALUELESS flag must NOT swallow a following subcommand (Codex r3)
+      [pub, "pnpm -r list publish", false],
+      [pub, "npm --color view publish", false],
+      [pub, "npm -w a -w b publish", true], // multi value-flag still fires
+      // realistic pre-publish value flags now in the allowlist (Codex r4)
+      [pub, "npm --registry https://registry.npmjs.org publish", true],
+      [pub, "npm --userconfig .npmrc publish", true],
+      [pub, "yarn --cwd packages/a npm publish", true],
+      [push, "git push", true],
+      [push, "git push --force-with-lease origin main", true],
+      [push, "git push --dry-run", false],
+      [push, "git -C ../repo push", true],
+      [push, "git -c user.email=x push origin main", true],
+      [push, "git commit -m x", false],
+      [push, "git pushd somewhere", false], // not a whole-token push
+      [push, "git log --grep push", false], // "push" is a --grep argument (Codex r2)
+      [push, "git -C x log --grep push", false],
+      [push, "git --no-pager log push", false], // valueless global must not swallow "log" (Codex r3)
+      [push, "echo git push", false],
+    ];
+    for (const [rule, cmd, want] of cases) {
+      if (riskyRuleFires(rule, cmd) !== want) fail(`risky rule ${rule.id}: ${JSON.stringify(cmd)} → expected ${want}`);
+    }
+    if (!riskyRuleEnabled(null, "publishAsk")) fail("absent config must mean rule ON");
+    if (!riskyRuleEnabled("{not json", "pushAsk")) fail("malformed config must fail-open to ON");
+    if (riskyRuleEnabled(JSON.stringify({ guards: { publishAsk: false } }), "publishAsk")) fail("guards.publishAsk:false must turn the rule off");
+    if (!riskyRuleEnabled(JSON.stringify({ guards: { publishAsk: false } }), "pushAsk")) fail("other rules stay ON when one is off");
+    const reason = buildRiskyAskReason(pub, { "release-artifacts-not-all-updated": 2, "publish-without-leak-scan": 0 });
+    if (!reason.includes("×2") || reason.includes("leak-scan ×0") || !reason.includes("Checklist")) {
+      fail(`risky ask reason malformed: ${JSON.stringify(reason)}`);
+    }
+    const bare = buildRiskyAskReason(push, {});
+    if (bare.includes("open ledger entries")) fail("zero-count ledger section must be omitted");
+    log("risky-action rules OK (segment match, dry-run/echo exempt, env prefix, config gate, ledger lines only when present)");
+  }
+
+  // memory-router intents — narrow triggers, both languages, slash/plain skips,
+  // long-paste head/tail window.
+  {
+    const fires = (p) => classifyPromptIntents(p);
+    if (!fires("왜 이걸 sqlite로 결정했지?").includes("decision-why")) fail("router: Korean decision-why must fire");
+    if (!fires("why did we decide to go with sqlite here?").includes("decision-why")) fail("router: English decision-why must fire");
+    if (!fires("why did we pick sqlite?").includes("decision-why")) fail("router: explicit English pick-decision must fire");
+    // tightened: bare selected/picked current-state questions must NOT route (Codex 2026-07-04)
+    if (fires("why is this test selected?").includes("decision-why")) fail("router: current-state 'selected' must NOT fire");
+    if (fires("why was this picked up by the runner?").includes("decision-why")) fail("router: 'picked up' must NOT fire");
+    if (fires("why does this go with that?").includes("decision-why")) fail("router: non-decision 'go with' must NOT fire");
+    if (!fires("why did you choose postgres?").includes("decision-why")) fail("router: 'why did you choose' must fire");
+    if (!fires("왜 자꾸 색인이 깨지지?").includes("recurrence-why")) fail("router: Korean recurrence-why must fire");
+    if (!fires("why does this keep failing on startup?").includes("recurrence-why")) fail("router: English recurrence-why must fire");
+    if (!fires("저번에 얘기한 배포 방식이 뭐였지?").includes("past-record")) fail("router: Korean past-record must fire");
+    if (fires("왜?").length !== 0) fail("router: a bare why must NOT fire");
+    if (fires("오늘 날씨 좋네").length !== 0) fail("router: small talk must NOT fire");
+    if (buildRouterContext("/recall 저번 배포") !== null) fail("router: slash commands must be skipped");
+    if (buildRouterContext("   ") !== null) fail("router: blank prompt must be skipped");
+    const paste = "L".repeat(5000) + "\n왜 자꾸 터지지?";
+    const ctx = buildRouterContext(paste);
+    if (!ctx || !ctx.includes("failure ledger")) fail("router: the ask after a long paste must still route (tail window)");
+    log("memory-router OK (narrow bilingual intents, slash/blank skip, long-paste tail window)");
+  }
 
   // failure-admission Stop guard: opts.guard also wires it (blocking, no async), idempotent, opt-in.
   const fa1 = ensureVortexHooks({}, { guard: true });

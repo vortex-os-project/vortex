@@ -630,8 +630,18 @@ export async function runGuardCli(
 ): Promise<number> {
   if (argv[0] === "failure-admission") return runFailureAdmissionGuard(out, err);
   if (argv[0] === "unverified-assertion") return runUnverifiedAssertionGuard(out, err);
+  if (argv[0] === "risky-action") {
+    const { runRiskyActionGuard } = await import("./guard-risky.js");
+    return runRiskyActionGuard(out);
+  }
+  if (argv[0] === "memory-router") {
+    const { runMemoryRouter } = await import("./prompt-router.js");
+    return runMemoryRouter(out);
+  }
   if (argv[0] !== "write") {
-    err("[vortex] guard subcommands: write (PreToolUse control-byte deny) · failure-admission (Stop self-admission nudge) · unverified-assertion (Stop checkable-claim nudge) — hook bodies that read the payload JSON from stdin.\n");
+    err(
+      "[vortex] guard subcommands: write (PreToolUse control-byte deny) · risky-action (PreToolUse publish/push ask) · memory-router (UserPromptSubmit records-first routing) · failure-admission (Stop self-admission nudge) · unverified-assertion (Stop checkable-claim nudge) — hook bodies that read the payload JSON from stdin.\n",
+    );
     return 0;
   }
   if (process.stdin.isTTY) {

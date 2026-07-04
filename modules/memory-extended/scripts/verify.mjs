@@ -1311,6 +1311,33 @@ try {
     assert.equal(back.indexed, 1, "reverting the text re-embeds it again");
   });
 
+  await checkAsync("hash cap: a tail-only change beyond the embed cap does NOT re-embed (hash = capped input)", async () => {
+    // A memory longer than the embed cap: the model only sees the capped
+    // prefix, so the content hash must be over that SAME capped text — a
+    // change past the cap used to flip the full-text hash and re-embed an
+    // identical vector on every rebuild ("memory hash cap" follow-up).
+    const head = "long memory prefix ".repeat(500); // ~9,500 chars > 8,000 cap
+    await write("project_longmem", "project", ["long"], head + "tail A");
+    await rebuildFromMemoryDir(vSql, memDir);
+    const first = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(first.indexed, 1, "the new long memory embeds once");
+    // tail-only edit (beyond the cap): capped input identical → skip, no re-embed
+    await write("project_longmem", "project", ["long"], head + "tail B (changed far past the cap)");
+    await rebuildFromMemoryDir(vSql, memDir);
+    const tailOnly = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(tailOnly.indexed, 0, "tail-only change past the cap must not re-embed");
+    // a change INSIDE the capped window still re-embeds
+    await write("project_longmem", "project", ["long"], "CHANGED HEAD " + head + "tail B (changed far past the cap)");
+    await rebuildFromMemoryDir(vSql, memDir);
+    const headChange = await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(headChange.indexed, 1, "in-window change must re-embed");
+    // cleanup: drop the fixture so later counts stay as the suite expects
+    rmSync(join(memDir, "project_longmem.md"));
+    await rebuildFromMemoryDir(vSql, memDir);
+    await vVec.rebuild(vSql, fakeEmbed);
+    assert.equal(vVec.count("memory"), 4);
+  });
+
   await checkAsync("vector rebuild { force } re-embeds every memory regardless of hash", async () => {
     // Corpus is unchanged here, so incremental would embed 0. force re-embeds
     // all — the escape hatch for an embedder/model change.

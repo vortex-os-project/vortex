@@ -75,12 +75,16 @@ export {
   GUARD_FAILURE_ADMISSION_COMMAND,
   GUARD_UNVERIFIED_ASSERTION_COMMAND,
 } from "./guard.js";
+export { GUARD_RISKY_ACTION_COMMAND, GUARD_RISKY_ACTION_MATCHER } from "./guard-risky.js";
+export { MEMORY_ROUTER_COMMAND } from "./prompt-router.js";
 import {
   GUARD_WRITE_COMMAND,
   GUARD_WRITE_MATCHER,
   GUARD_FAILURE_ADMISSION_COMMAND,
   GUARD_UNVERIFIED_ASSERTION_COMMAND,
 } from "./guard.js";
+import { GUARD_RISKY_ACTION_COMMAND, GUARD_RISKY_ACTION_MATCHER } from "./guard-risky.js";
+import { MEMORY_ROUTER_COMMAND } from "./prompt-router.js";
 
 // Older command shapes a prior `init`/`global-setup` may have written. On the next
 // `ensureVortexHooks` run each migrates IN PLACE to the current command, so the
@@ -276,6 +280,36 @@ export function ensureVortexHooks(
         { matcher: GUARD_WRITE_MATCHER, hooks: [{ type: "command", command: GUARD_WRITE_COMMAND }] },
       ];
       added.push("PreToolUse");
+    }
+  }
+
+  // PreToolUse risky-action guard (Bash matcher: publish/push → "ask" with the
+  // instance's failure-ledger context). Default ON per rule, runtime-gated by
+  // `.agent/vortex.json → guards.{publishAsk,pushAsk}` (the HOOK stays wired;
+  // the body no-ops when a rule is off). Same idempotency-by-command shape.
+  if (opts?.guard) {
+    const src = hooks.PreToolUse ?? [];
+    const wired = src.some((g) => (g.hooks ?? []).some((h) => h.command === GUARD_RISKY_ACTION_COMMAND));
+    if (!wired) {
+      hooks.PreToolUse = [
+        ...src,
+        {
+          matcher: GUARD_RISKY_ACTION_MATCHER,
+          hooks: [{ type: "command", command: GUARD_RISKY_ACTION_COMMAND }],
+        },
+      ];
+      added.push("PreToolUse");
+    }
+  }
+
+  // UserPromptSubmit memory router (records-first forcing function for
+  // decision-why / recurrence-why / past-record asks). Same shape.
+  if (opts?.guard) {
+    const src = hooks.UserPromptSubmit ?? [];
+    const wired = src.some((g) => (g.hooks ?? []).some((h) => h.command === MEMORY_ROUTER_COMMAND));
+    if (!wired) {
+      hooks.UserPromptSubmit = [...src, { hooks: [{ type: "command", command: MEMORY_ROUTER_COMMAND }] }];
+      added.push("UserPromptSubmit");
     }
   }
 
