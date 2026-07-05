@@ -11,8 +11,15 @@
 //   3. enrich-ontos --ingest proposals.json  # agent -> ontos : store proposals
 //
 // Read-only on your markdown in BOTH steps; writes only the sqlite index (ingest).
-// Usage: enrich-ontos [--data-dir <dir>] [--db <path>] (--emit [file] | --ingest <file>)
-import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+// Usage: enrich-ontos [--data-dir <dir>] [--db <path>]
+//                     (--emit [file] [--category <c>[,c…]] [--days N] [--limit N] [--record <path>] [--force]
+//                      | --ingest <file> | --gc)
+//   --category  restrict sources: worklog | decision | memory (repeatable or comma-separated)
+//   --days N    only records dated within the last N calendar days incl. today (frontmatter date → filename → mtime)
+//   --limit N   cap emitted requests, NEWEST first (the "mine the recent week" proposal shape)
+//   --record    restrict to specific record path(s) (repeatable) — the dashboard's per-item button
+//   --force     bypass the live-extraction-run soft gate on --emit
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
 import { crossVendorEgressFromConfig } from "../dist/index.js";
@@ -22,21 +29,53 @@ import {
   needsEnrichment,
   extractionHash,
   ingestProposals,
+  listEnrichableRecords,
+  recordDate,
+  localToday,
+  readExtractionRun,
 } from "../dist/enrich/index.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 
+const VALID_CATEGORIES = new Set(["worklog", "decision", "memory"]);
 const args = process.argv.slice(2);
 let dataDir = resolve(process.cwd(), "data");
 let dbPath = null;
 let mode = null; // "emit" | "ingest"
 let ioFile = null;
 let crossVendorEgress = false; // --cross-vendor-egress: honor cross-model verdicts (privacy opt-in)
+let categories = []; // empty = all
+let days = null; // recency window (emit)
+let limit = null; // request cap (emit)
+let targetRecords = []; // explicit record targets (emit) — per-item extraction
+let force = false; // bypass the live-run soft gate (emit)
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);
   else if (a === "--db" && args[i + 1]) dbPath = resolve(args[++i]);
   else if (a === "--cross-vendor-egress") crossVendorEgress = true;
-  else if (a === "--emit") {
+  else if (a === "--record" && args[i + 1]) targetRecords.push(resolve(args[++i]));
+  else if (a === "--force") force = true;
+  else if (a === "--category" && args[i + 1]) {
+    for (const c of args[++i].split(",").map((s) => s.trim()).filter(Boolean)) {
+      if (!VALID_CATEGORIES.has(c)) {
+        console.error(`[enrich-ontos] unknown --category "${c}" (known: worklog, decision, memory)`);
+        process.exit(2);
+      }
+      categories.push(c);
+    }
+  } else if (a === "--days" && args[i + 1]) {
+    days = Number(args[++i]);
+    if (!Number.isFinite(days) || days <= 0) {
+      console.error(`[enrich-ontos] --days expects a positive number`);
+      process.exit(2);
+    }
+  } else if (a === "--limit" && args[i + 1]) {
+    limit = Number(args[++i]);
+    if (!Number.isInteger(limit) || limit <= 0) {
+      console.error(`[enrich-ontos] --limit expects a positive integer`);
+      process.exit(2);
+    }
+  } else if (a === "--emit") {
     mode = "emit";
     if (args[i + 1] && !args[i + 1].startsWith("--")) ioFile = resolve(args[++i]);
   } else if (a === "--ingest" && args[i + 1]) {
@@ -50,61 +89,80 @@ for (let i = 0; i < args.length; i++) {
 crossVendorEgress = crossVendorEgress || crossVendorEgressFromConfig(dataDir);
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
 if (!mode) {
-  console.error("usage: enrich-ontos [--data-dir <dir>] [--db <path>] [--cross-vendor-egress] (--emit [file] | --ingest <file> | --gc)");
+  console.error(
+    "usage: enrich-ontos [--data-dir <dir>] [--db <path>] [--cross-vendor-egress] " +
+      "(--emit [file] [--category <c>[,c…]] [--days N] [--limit N] [--record <path>]… [--force] | --ingest <file> | --gc)",
+  );
   process.exit(2);
 }
 
-// Prose-heavy sources where the LLM gap-filler earns its keep. worklog is NESTED
-// (YYYY/MM/…), so it is walked recursively; decision-log and _memory are flat.
-// _failures is frontmatter-structured (deterministic handles it) — not enriched.
-const SOURCES = [
-  { dir: join(dataDir, "worklog"), category: "worklog", recursive: true },
-  { dir: join(dataDir, "decision-log"), category: "decision", recursive: false },
-  { dir: join(dataDir, "_memory"), category: "memory", recursive: false },
-];
+categories = [...new Set(categories)]; // dedupe repeated --category values (diagnostics stay clean)
 
-function listMd(dir, recursive) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return []; // dir absent — skip
+// Soft single-process gate (Codex R1 #1, moved BEFORE the store opens per R2 #3): a live
+// extraction batch (fresh run marker + live pid) means another driver is mid-flight —
+// refuse to emit a second batch unless --force. Advisory by design: a stale/dead marker
+// reads as "not running", so this can never wedge permanently.
+if (mode === "emit" && !force) {
+  const live = readExtractionRun(dataDir);
+  if (live) {
+    console.error(
+      `[enrich-ontos] an extraction run is already live (${live.kind}${live.pid ? ` pid=${live.pid}` : ""}, ` +
+        `heartbeat ${live.updatedAt}) — not emitting a second batch. Re-run with --force to override.`,
+    );
+    process.exit(3);
   }
-  const out = [];
-  for (const e of entries) {
-    if (e.isDirectory()) {
-      if (recursive) out.push(...listMd(join(dir, e.name), true));
-    } else if (e.isFile() && e.name.endsWith(".md") && e.name !== "_INDEX.md") {
-      out.push(join(dir, e.name));
-    }
-  }
-  return out;
 }
 
+// Sources: the canonical enrichable-record walk lives in dist/enrich (status.ts) so the
+// session report, the dashboard, and this CLI count the SAME set of files.
 function* records() {
-  for (const { dir, category, recursive } of SOURCES) {
-    for (const path of listMd(dir, recursive)) {
-      const { frontmatter, body } = parseFrontmatter(readFileSync(path, "utf8"));
-      yield { path, category, frontmatter, body };
-    }
+  for (const { path, category } of listEnrichableRecords(dataDir, categories)) {
+    const { frontmatter, body } = parseFrontmatter(readFileSync(path, "utf8"));
+    yield { path, category, frontmatter, body };
   }
 }
 
 const store = new OntosStore(dbPath);
 try {
   if (mode === "emit") {
-    const requests = [];
+    // Collect pending records first (with their best-effort date), THEN scope:
+    // --record pins exact targets (dashboard per-item button), --days keeps only
+    // the recent window, --limit caps NEWEST-first — the shape of the session-
+    // report proposal ("mine the recent week's worklogs").
+    const wantPaths = targetRecords.length > 0 ? new Set(targetRecords) : null;
+    const pending = [];
     let scanned = 0;
     for (const rec of records()) {
       scanned++;
+      if (wantPaths && !wantPaths.has(resolve(rec.path))) continue;
       if (!needsEnrichment(store, rec)) continue; // unchanged since last enrichment
-      requests.push(buildEnrichmentRequest(rec, extractDeterministic(rec)));
+      pending.push({ rec, date: recordDate(rec.path, rec.frontmatter) });
     }
+    let scoped = pending;
+    if (days != null) {
+      // last N CALENDAR days including today (N dates, not N+1 — Codex R1 #4),
+      // in LOCAL time — record dates are local calendar dates (Codex R2 #1)
+      const cutoff = localToday(new Date(Date.now() - (days - 1) * 86400000));
+      scoped = scoped.filter((p) => p.date != null && p.date >= cutoff);
+    }
+    // Deterministic order: newest date first, ties by path (undated sorts last).
+    scoped.sort((a, b) => {
+      if (a.date !== b.date) return a.date == null ? 1 : b.date == null ? -1 : a.date < b.date ? 1 : -1;
+      return a.rec.path < b.rec.path ? -1 : a.rec.path > b.rec.path ? 1 : 0;
+    });
+    const capped = limit != null ? scoped.slice(0, limit) : scoped;
+    const requests = capped.map(({ rec }) => buildEnrichmentRequest(rec, extractDeterministic(rec)));
     const payload = JSON.stringify(requests, null, 2);
     if (ioFile) writeFileSync(ioFile, payload);
     else process.stdout.write(payload + "\n");
+    const scopeNote =
+      (categories.length ? ` [category: ${categories.join(",")}]` : "") +
+      (days != null ? ` [days: ${days}]` : "") +
+      (limit != null ? ` [limit: ${limit}]` : "");
     console.error(
-      `[enrich-ontos] emit: ${requests.length} record(s) need enrichment (of ${scanned} scanned)${ioFile ? ` -> ${ioFile}` : ""}`,
+      `[enrich-ontos] emit: ${requests.length} record(s) need enrichment` +
+        `${scoped.length !== pending.length || capped.length !== scoped.length ? ` (${pending.length} pending total)` : ""}` +
+        ` (of ${scanned} scanned)${scopeNote}${ioFile ? ` -> ${ioFile}` : ""}`,
     );
   } else if (mode === "gc") {
     // Reconcile: drop enrichment_state + UNCONFIRMED proposals whose source record

@@ -78,6 +78,29 @@ export type {
   ConversationIngestOptions,
   ObjectIngestReport,
 } from "./conversation.js";
+// Backlog counts + extraction-run marker (tiered-extraction status; cycle-safe:
+// status.ts only calls back into hoisted functions of this module at call time).
+export {
+  enrichmentSources,
+  listEnrichableRecords,
+  recordDate,
+  localToday,
+  enrichmentStatus,
+  conversationBacklog,
+  extractionRunPath,
+  writeExtractionRun,
+  clearExtractionRun,
+  readExtractionRun,
+  EXTRACTION_RUN_STALE_MS,
+} from "./status.js";
+export type {
+  EnrichableCategory,
+  EnrichmentSource,
+  CategoryBacklog,
+  EnrichmentStatus,
+  ConversationBacklog,
+  ExtractionRun,
+} from "./status.js";
 
 /**
  * Extraction hash for change detection (§4 step 3): a record needs (re-)enrichment

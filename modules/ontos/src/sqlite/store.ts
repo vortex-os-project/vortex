@@ -1417,6 +1417,17 @@ export class OntosStore {
     ).map((r) => r.record_path);
   }
 
+  /** Transcript ids with a COMPLETED conversation extraction (extracted_at set) — id-level backlog math. */
+  extractedTranscriptIds(): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT transcript_id FROM conversation_extraction_state WHERE extracted_at IS NOT NULL ORDER BY transcript_id`,
+        )
+        .all() as { transcript_id: string }[]
+    ).map((r) => r.transcript_id);
+  }
+
   /** Drop the enrichment_state row for a vanished record (so it re-enriches if it returns). */
   deleteEnrichmentState(recordPath: string): boolean {
     return this.db.prepare(`DELETE FROM enrichment_state WHERE record_path = ?`).run(recordPath).changes > 0;

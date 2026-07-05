@@ -6,7 +6,7 @@
 // memory + an extract->upsert->guard end-to-end). Run AFTER `npm run build`.
 import assert from "node:assert";
 import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -45,6 +45,12 @@ import {
   evidenceKindFromVerifiedBy,
   sameUtcDay,
   SCORE,
+  enrichmentStatus,
+  conversationBacklog,
+  recordDate,
+  writeExtractionRun,
+  readExtractionRun,
+  clearExtractionRun,
 } from "../dist/enrich/index.js";
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
@@ -891,6 +897,175 @@ try {
         } finally {
           s.close();
         }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    // ── tiered-extraction status (2026-07-06): backlog counts + run marker ──
+    check("tiered status: enrichmentStatus splits pending into recent/older per category", () => {
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-status-"));
+      const ddb = join(ddir, "idx.sqlite");
+      try {
+        mkdirSync(join(ddir, "data", "worklog", "2026", "07"), { recursive: true });
+        mkdirSync(join(ddir, "data", "decision-log"), { recursive: true });
+        const recent = join(ddir, "data", "worklog", "2026", "07", "2026-07-05_recent.md");
+        const old = join(ddir, "data", "worklog", "2026", "07", "2026-01-01_old.md");
+        const dec = join(ddir, "data", "decision-log", "2026-07-01-d.md");
+        writeFileSync(recent, "# recent day\nprose\n");
+        writeFileSync(old, "# old day\nprose\n");
+        writeFileSync(dec, "# decision\nprose\n");
+        const s = new OntosStore(ddb);
+        try {
+          // stamp the DECISION as already enriched (hash of its current body)
+          s.setExtractionState(dec, extractionHash({ body: "# decision\nprose\n" }), "2026-07-01");
+          const es = enrichmentStatus(s, join(ddir, "data"), { today: "2026-07-06", recentDays: 10 });
+          assert.equal(es.categories.worklog.total, 2);
+          assert.equal(es.categories.worklog.pending, 2);
+          assert.equal(es.categories.worklog.pendingRecent, 1); // 2026-07-05 within 10d of 2026-07-06
+          assert.equal(es.categories.worklog.pendingOlder, 1); // 2026-01-01
+          assert.equal(es.categories.decision.total, 1);
+          assert.equal(es.categories.decision.enriched, 1);
+          assert.equal(es.categories.decision.pending, 0);
+          // category restriction: only worklog scanned
+          const only = enrichmentStatus(s, join(ddir, "data"), { today: "2026-07-06", categories: ["worklog"] });
+          assert.equal(only.categories.decision, undefined);
+          // window boundary (Codex R1 #4): "last 10 days" = exactly 10 dates incl. today —
+          // 2026-06-27 is IN (cutoff), 2026-06-26 is OUT.
+          writeFileSync(join(ddir, "data", "worklog", "2026", "07", "2026-06-27_edge-in.md"), "# in\nprose\n");
+          writeFileSync(join(ddir, "data", "worklog", "2026", "07", "2026-06-26_edge-out.md"), "# out\nprose\n");
+          const edge = enrichmentStatus(s, join(ddir, "data"), { today: "2026-07-06", recentDays: 10, categories: ["worklog"] });
+          assert.equal(edge.categories.worklog.pendingRecent, 2); // 07-05 + 06-27
+          assert.equal(edge.categories.worklog.pendingOlder, 2); // 01-01 + 06-26
+          // frontmatter date beats filename; filename beats mtime
+          assert.equal(recordDate(recent, { created: "2026-07-05" }), "2026-07-05");
+          assert.equal(recordDate(join("x", "2026-03-02_y.md"), {}), "2026-03-02");
+          // basename precedence (Codex R1 #5): a dated PARENT dir must not win over the filename
+          assert.equal(recordDate(join("C:", "tmp", "2026-01-01", "2026-07-05_recent.md"), {}), "2026-07-05");
+        } finally {
+          s.close();
+        }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    check("tiered status: conversationBacklog counts stamps at id level (scan-only ≠ extracted)", () => {
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-convbl-"));
+      const ddb = join(ddir, "idx.sqlite");
+      try {
+        const arch = join(ddir, "data", "_session-archive", "normalized", "2026", "07", "claude-code");
+        mkdirSync(arch, { recursive: true });
+        writeFileSync(join(arch, "aaa.jsonl"), "{}\n");
+        writeFileSync(join(arch, "bbb.jsonl"), "{}\n");
+        writeFileSync(join(arch, "ccc.jsonl"), "{}\n");
+        const s = new OntosStore(ddb);
+        try {
+          s.markTranscriptExtracted({ transcriptId: "aaa", contentHash: "h1", proposalCount: 3, extractedAt: "2026-07-01" });
+          s.markTranscriptExtracted({ transcriptId: "bbb", contentHash: "h2", proposalCount: 0, extractedAt: null }); // scan-only watermark
+          const bl = conversationBacklog(s, join(ddir, "data"));
+          assert.equal(bl.total, 3);
+          assert.equal(bl.extracted, 1); // only the extracted_at-stamped one
+          assert.equal(bl.pending, 2);
+          assert.deepEqual(s.extractedTranscriptIds(), ["aaa"]);
+        } finally {
+          s.close();
+        }
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    check("tiered status: extraction-run marker — fresh reads back; stale/dead-pid/malformed read as null", () => {
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-runmk-"));
+      const dd = join(ddir, "data");
+      try {
+        mkdirSync(join(dd, "_indexes"), { recursive: true });
+        const now = Date.now();
+        const iso = new Date(now).toISOString();
+        // fresh + own (live) pid -> visible
+        writeExtractionRun(dd, { kind: "worklog", pid: process.pid, total: 5, done: 2, startedAt: iso, updatedAt: iso });
+        const r1 = readExtractionRun(dd, { now });
+        assert.equal(r1?.kind, "worklog");
+        assert.equal(r1?.done, 2);
+        // stale heartbeat -> null (fail-open to "not running")
+        assert.equal(readExtractionRun(dd, { now: now + 11 * 60 * 1000 }), null);
+        // dead pid -> null even when fresh (a real exited child's pid)
+        const child = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" });
+        writeExtractionRun(dd, { kind: "conversation", pid: child.pid, updatedAt: iso });
+        assert.equal(readExtractionRun(dd, { now }), null);
+        // FUTURE-dated heartbeat -> null (a corrupt marker must not block forever — Codex R1 #2)
+        writeExtractionRun(dd, { kind: "worklog", updatedAt: new Date(now + 3 * 60 * 1000).toISOString() });
+        assert.equal(readExtractionRun(dd, { now }), null);
+        // ...but small clock skew (< 2 min ahead) is tolerated as alive
+        writeExtractionRun(dd, { kind: "worklog", updatedAt: new Date(now + 60 * 1000).toISOString() });
+        assert.ok(readExtractionRun(dd, { now }));
+        // malformed file -> null; unknown kind -> null; clear -> null
+        writeFileSync(join(dd, "_indexes", "ontos-extract-run.json"), "not json");
+        assert.equal(readExtractionRun(dd, { now }), null);
+        writeExtractionRun(dd, { kind: "worklog", updatedAt: iso });
+        assert.ok(readExtractionRun(dd, { now }));
+        clearExtractionRun(dd);
+        assert.equal(readExtractionRun(dd, { now }), null);
+      } finally {
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+
+    check("enrich-ontos script: --category/--days/--limit scope the emit (newest first)", () => {
+      const enrichScript = join(dirname(fileURLToPath(import.meta.url)), "enrich-ontos.mjs");
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-scope-cli-"));
+      const ddb = join(ddir, "idx.sqlite");
+      const node = process.execPath;
+      try {
+        mkdirSync(join(ddir, "data", "worklog", "2026"), { recursive: true });
+        mkdirSync(join(ddir, "data", "decision-log"), { recursive: true });
+        const today = new Date().toISOString().slice(0, 10);
+        const oldDay = new Date(Date.now() - 100 * 86400000).toISOString().slice(0, 10);
+        const wRecent = join(ddir, "data", "worklog", "2026", `${today}_recent.md`);
+        const wOld = join(ddir, "data", "worklog", "2026", `${oldDay}_old.md`);
+        writeFileSync(wRecent, "# recent\nprose\n");
+        writeFileSync(wOld, "# old\nprose\n");
+        writeFileSync(join(ddir, "data", "decision-log", `${today}-dec.md`), "# dec\nprose\n");
+        const emitOut = join(ddir, "req.json");
+        // category-only: decision excluded, both worklogs in, NEWEST first
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut, "--category", "worklog"], { stdio: "ignore" });
+        let reqs = JSON.parse(readFileSync(emitOut, "utf8"));
+        assert.equal(reqs.length, 2);
+        assert.ok(reqs[0].path.includes("recent"));
+        // days window: only the recent worklog survives
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut, "--category", "worklog", "--days", "7"], { stdio: "ignore" });
+        reqs = JSON.parse(readFileSync(emitOut, "utf8"));
+        assert.equal(reqs.length, 1);
+        assert.ok(reqs[0].path.includes("recent"));
+        // limit caps newest-first across categories
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut, "--limit", "1"], { stdio: "ignore" });
+        reqs = JSON.parse(readFileSync(emitOut, "utf8"));
+        assert.equal(reqs.length, 1);
+        // unknown category -> hard usage error (exit 2)
+        let threw = false;
+        try {
+          execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut, "--category", "runbook"], { stdio: "ignore" });
+        } catch {
+          threw = true;
+        }
+        assert.ok(threw);
+        // --record pins ONE target (the dashboard per-item button)
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut, "--record", wOld], { stdio: "ignore" });
+        reqs = JSON.parse(readFileSync(emitOut, "utf8"));
+        assert.equal(reqs.length, 1);
+        assert.ok(reqs[0].path.includes("old"));
+        // soft single-process gate (Codex R1 #1): live marker -> emit refuses (exit 3); --force bypasses
+        writeExtractionRun(join(ddir, "data"), { kind: "worklog", pid: process.pid, updatedAt: new Date().toISOString() });
+        let code = 0;
+        try {
+          execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut], { stdio: "ignore" });
+        } catch (e) {
+          code = e.status;
+        }
+        assert.equal(code, 3);
+        execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut, "--force"], { stdio: "ignore" }); // no throw
+        clearExtractionRun(join(ddir, "data"));
       } finally {
         rmSync(ddir, { recursive: true, force: true });
       }
