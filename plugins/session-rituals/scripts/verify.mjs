@@ -643,6 +643,41 @@ try {
         log("session-start ontos last-scan note OK (curated-skip stated as intentional; mined dated; absent → omitted)");
       }
 
+      // Tiered extraction (2026-07-06): worklog-mining proposal / backlog follow-up /
+      // live-run progress. Proposal shows only with pending>0; a live run REPLACES the
+      // proposal (single-process guard); zero pending renders neither.
+      const wmBase = { objects: 1, relations: 0, proposals: 0 };
+      const wmRecent = renderSessionStartReport(r, {
+        ontos: { ...wmBase, worklogMining: { total: 20, mined: 12, pending: 8, pendingRecent: 3, pendingOlder: 5 } },
+      }).split("\n").find((l) => l.includes("worklog mining")) ?? "";
+      const wmOlder = renderSessionStartReport(r, {
+        ontos: { ...wmBase, worklogMining: { total: 20, mined: 15, pending: 5, pendingRecent: 0, pendingOlder: 5 } },
+      }).split("\n").find((l) => l.includes("worklog mining")) ?? "";
+      const wmNone = renderSessionStartReport(r, {
+        ontos: { ...wmBase, worklogMining: { total: 20, mined: 20, pending: 0, pendingRecent: 0, pendingOlder: 0 } },
+      });
+      const wmRun = renderSessionStartReport(r, {
+        ontos: {
+          ...wmBase,
+          worklogMining: { total: 20, mined: 12, pending: 8, pendingRecent: 3, pendingOlder: 5 },
+          extractionRun: { kind: "worklog", done: 4, total: 9, startedAt: "2026-07-06T04:30:00Z" },
+        },
+      });
+      if (
+        !wmRecent.includes("⛏️") || !wmRecent.includes("12/20") || !wmRecent.includes("--category worklog --days 10") ||
+        !wmRecent.includes("OFFER") || !wmRecent.includes("1/20")
+      ) {
+        fail(`session-start render — worklog-mining proposal missing/malformed: ${JSON.stringify(wmRecent)}`);
+      } else if (!wmOlder.includes("fully mined") || !wmOlder.includes("--limit 10") || wmOlder.includes("--days 10")) {
+        fail(`session-start render — older-backlog follow-up missing/malformed: ${JSON.stringify(wmOlder)}`);
+      } else if (wmNone.includes("worklog mining")) {
+        fail("session-start render — no pending worklogs must render NO mining line");
+      } else if (!wmRun.includes("extraction RUNNING: worklog 4/9") || wmRun.includes("OFFER the user ONCE")) {
+        fail(`session-start render — live-run progress must replace the proposal: ${JSON.stringify(wmRun)}`);
+      } else {
+        log("session-start worklog-mining lines OK (recent proposal / older follow-up / silent when drained / run beats proposal)");
+      }
+
       // Bootstrap cue: installed-but-unbuilt MUST surface a "build it" line (the
       // activation signal a fresh install otherwise lacks — dead-on-arrival bug fix).
       const bootMd = renderSessionStartReport(r, { ontosNeedsBootstrap: true });

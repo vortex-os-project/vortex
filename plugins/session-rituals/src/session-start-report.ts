@@ -612,6 +612,33 @@ export function renderSessionStartReport(
        *  recorded, or when the installed ontos predates the status table). Makes
        *  the opt-in gate visible: 'curated-skip' = mining off by design. */
       readonly lastScan?: { readonly mode: string; readonly op: string; readonly at: string } | null;
+      /**
+       * Worklog-mining backlog (tiered extraction, 2026-07-06 decision): the middle
+       * tier — LLM over worklogs only, ~1/20 of full conversation mining. Present only
+       * when the installed ontos ships the status helpers. Drives the session-start
+       * PROPOSAL ("mine the recent week?") and, once the recent window is fully mined,
+       * the "continue with the older backlog?" follow-up. Curated extraction stays the
+       * free always-on default; this proposal is skippable and never auto-runs.
+       */
+      readonly worklogMining?: {
+        readonly total: number;
+        readonly mined: number;
+        readonly pending: number;
+        /** Pending worklogs dated within the last ~10 days (the proposal horizon). */
+        readonly pendingRecent: number;
+        readonly pendingOlder: number;
+      };
+      /**
+       * A live extraction batch (run marker with a fresh heartbeat and live pid).
+       * When present the report shows PROGRESS instead of a proposal, and the agent
+       * must not start another batch (single-process guard).
+       */
+      readonly extractionRun?: {
+        readonly kind: string;
+        readonly done?: number;
+        readonly total?: number;
+        readonly startedAt?: string;
+      } | null;
     };
     /**
      * True when the `@vortex-os/ontos` add-on is INSTALLED but its index has never been
@@ -925,6 +952,39 @@ export function renderSessionStartReport(
         `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"}${scanNote} (knowledge graph active — fold any new closed ` +
         `sessions in with \`enrich-conversation --scan --host <your-host> --limit N\`; answer "why this?" from the decision chain)`,
     );
+    // Tiered extraction (2026-07-06 decision): curated extraction is the free always-on
+    // default; worklog mining (the ~1/20-cost middle tier) is PROPOSED, never auto-run.
+    // A live batch shows progress instead — and blocks further proposals (single-process).
+    const run = ontos.extractionRun;
+    const wm = ontos.worklogMining;
+    if (run) {
+      const progress =
+        typeof run.done === "number" && typeof run.total === "number" ? ` ${run.done}/${run.total}` : "";
+      const started = typeof run.startedAt === "string" ? ` · started ${run.startedAt.slice(11, 16)}` : "";
+      lines.push(
+        `- ⛏️ ontos extraction RUNNING: ${run.kind}${progress}${started} — relay the progress to the user; ` +
+          `do NOT start another extraction while this one runs (single-process guard).`,
+      );
+    } else if (wm && wm.pending > 0) {
+      const base = `- ⛏️ worklog mining: ${wm.mined}/${wm.total} worklog${wm.total === 1 ? "" : "s"} mined · ${wm.pending} pending`;
+      if (wm.pendingRecent > 0) {
+        lines.push(
+          `${base} (${wm.pendingRecent} from the last 10 days). OFFER the user ONCE (skippable): a light ` +
+            `worklog-mining pass over those recent days — \`npx enrich-ontos --emit <file> --category worklog --days 10\`, ` +
+            `fulfil it agent-mediated on a cost-efficient model tier, then \`--ingest <file>\`. When offering, say plainly ` +
+            `that it costs a small amount of tokens (~1/20 of conversation mining) and that the extracted graph compounds — ` +
+            `each mined worklog sharpens future "why did we / when did this break" answers. Curated extraction stays the ` +
+            `free default; do not push if declined.`,
+        );
+      } else {
+        lines.push(
+          `${base} — the recent ~10 days are fully mined; ${wm.pendingOlder} older worklog${wm.pendingOlder === 1 ? "" : "s"} ` +
+            `remain. OFFER the user ONCE (skippable): continue the backlog a few at a time — ` +
+            `\`npx enrich-ontos --emit <file> --category worklog --limit 10\`, fulfil agent-mediated, then \`--ingest\`. ` +
+            `Do not push if declined.`,
+        );
+      }
+    }
   } else if (extras?.ontosNeedsBootstrap) {
     lines.push(
       `- 🧠 ontos: add-on installed but its index isn't built yet — bootstrap it ONCE now with ` +

@@ -1547,6 +1547,8 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     relations: number;
     proposals: number;
     lastScan?: { mode: string; op: string; at: string } | null;
+    worklogMining?: { total: number; mined: number; pending: number; pendingRecent: number; pendingOlder: number };
+    extractionRun?: { kind: string; done?: number; total?: number; startedAt?: string } | null;
   } | null = null;
   let ontosNeedsBootstrap = false;
   // Whether cross-vendor egress (sending a triple + short quote to a SECOND vendor for
@@ -1584,8 +1586,53 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
             /* status unreadable — the line just omits it */
           }
         }
+        // Tiered-extraction status (2026-07-06): worklog-mining backlog, present only
+        // when the installed ontos ships the status helpers (older add-on → omitted).
+        // Guarded like getScanStatus — base must run alongside any ontos version.
+        const en = (ontos as { enrich?: Record<string, unknown> }).enrich;
+        const enrichmentStatusFn = en?.["enrichmentStatus"];
+        if (ontosStatus && typeof enrichmentStatusFn === "function") {
+          try {
+            const es = enrichmentStatusFn(store, ctx.dataDir, { recentDays: 10, categories: ["worklog"] }) as {
+              categories?: {
+                worklog?: { total?: unknown; enriched?: unknown; pending?: unknown; pendingRecent?: unknown; pendingOlder?: unknown };
+              };
+            };
+            const w = es?.categories?.worklog;
+            if (w && typeof w.total === "number" && typeof w.enriched === "number" && typeof w.pending === "number") {
+              ontosStatus.worklogMining = {
+                total: w.total,
+                mined: w.enriched,
+                pending: w.pending,
+                pendingRecent: typeof w.pendingRecent === "number" ? w.pendingRecent : 0,
+                pendingOlder: typeof w.pendingOlder === "number" ? w.pendingOlder : 0,
+              };
+            }
+          } catch {
+            /* backlog probe failed — the report simply omits the mining line */
+          }
+        }
       } finally {
         store.close();
+      }
+      // Live extraction batch (run marker with fresh heartbeat + live pid): progress
+      // beats proposal in the report. Reads a small JSON file — no store needed.
+      const en2 = (ontos as { enrich?: Record<string, unknown> }).enrich;
+      const readRunFn = en2?.["readExtractionRun"];
+      if (ontosStatus && typeof readRunFn === "function") {
+        try {
+          const run = readRunFn(ctx.dataDir) as { kind?: unknown; done?: unknown; total?: unknown; startedAt?: unknown } | null;
+          if (run && typeof run.kind === "string") {
+            ontosStatus.extractionRun = {
+              kind: run.kind,
+              done: typeof run.done === "number" ? run.done : undefined,
+              total: typeof run.total === "number" ? run.total : undefined,
+              startedAt: typeof run.startedAt === "string" ? run.startedAt : undefined,
+            };
+          }
+        } catch {
+          /* marker unreadable — treated as not running */
+        }
       }
     } else {
       ontosNeedsBootstrap = true; // installed but never built
