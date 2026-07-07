@@ -593,6 +593,33 @@ try {
       else if (!md.includes("✅ recent:") || !md.includes("Today's worklog")) fail(`session-start render — missing ✅ recent worklog`);
       else log(`session-start report render OK (banner + env + ⏭️ next + conflict + ✅ recent)`);
 
+      // Sectioned layout (2026-07-08): status lines carry emoji labels and each
+      // content group starts its own blank-line-separated section (the preamble
+      // tells the agent to keep this shape when relaying). No double separators.
+      const secMd = renderSessionStartReport(r, {
+        git: { ran: true, summary: "Already up to date.", conflict: false },
+        baseVersion: "0.19.0",
+        carryover: { uncommitted: 1, interrupted: null },
+      });
+      if (
+        !secMd.includes("- 🕐 time:") || !secMd.includes("- 🔄 git:") ||
+        !secMd.includes("- 🏷️ version:") || !secMd.includes("- 🗂️ data:")
+      ) {
+        fail(`session-start render — emoji-labelled status lines missing:\n${secMd.split("\n").slice(0, 12).join("\n")}`);
+      } else if (!/\n\n- ⏭️ next:/.test(secMd) || !/\n\n- ✅ recent:/.test(secMd) || !/\n\n- ↩️ 1 uncommitted/.test(secMd)) {
+        fail(`session-start render — sections must be separated by blank lines (next/recent/carryover)`);
+      } else if (secMd.split("EX executes it")[1] === undefined) {
+        // The stacked-separator check below slices past the boot banner (whose own
+        // string opens with a newline) — the anchor must exist or the check is void.
+        fail("session-start render — banner tagline anchor missing (stacked-separator check would be skipped)");
+      } else if (/\n\n\n/.test(secMd.split("EX executes it")[1])) {
+        fail("session-start render — section separators must never stack (no double blank lines)");
+      } else if (!secMd.includes("emoji-led sections")) {
+        fail("session-start render — preamble must tell the agent to keep the sectioned shape when relaying");
+      } else {
+        log("session-start sectioned layout OK (emoji status labels, blank-line sections, no stacked separators, relay hint)");
+      }
+
       // Update lifecycle signal 1: the template-update notice renders only when
       // there is something to apply, and never otherwise.
       const tuMd = renderSessionStartReport(r, { templateUpdate: { pending: 2, conflicts: 1, toVersion: "0.5.0" } });
