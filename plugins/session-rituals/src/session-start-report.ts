@@ -647,6 +647,13 @@ export function renderSessionStartReport(
       } | null;
     };
     /**
+     * True when the session-start ritual auto-rebuilt the trusted knowledge graph
+     * because a record was newer than the last rebuild (autoRecord.ontosRebuild).
+     * Rendered as a calm "done, nothing needed" suffix on the 🧠 line so the user
+     * knows the counts are fresh.
+     */
+    readonly ontosAutoRebuilt?: boolean;
+    /**
      * True when the `@vortex-os/ontos` add-on is INSTALLED but its index has never been
      * built (so there is no `ontos` status above). The agent must bootstrap it once —
      * without this signal a fresh install sits dormant and the feature does nothing.
@@ -967,9 +974,12 @@ export function renderSessionStartReport(
           ? ` · last ${scan.op} ${scan.at.slice(0, 10)}: curated-mode skip (mining off by design)`
           : ` · last ${scan.op} ${scan.at.slice(0, 10)}: mined`
         : "";
+    const rebuiltNote = extras?.ontosAutoRebuilt
+      ? " · auto-rebuilt from records just now (counts are fresh; nothing needed)"
+      : "";
     lines.push(
       `- 🧠 ontos: ${ontos.objects} object${ontos.objects === 1 ? "" : "s"} · ${ontos.relations} relation${ontos.relations === 1 ? "" : "s"} · ` +
-        `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"}${scanNote} (knowledge graph active — fold any new closed ` +
+        `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"}${scanNote}${rebuiltNote} (knowledge graph active — fold any new closed ` +
         `sessions in with \`enrich-conversation --scan --host <your-host> --limit N\`; answer "why this?" from the decision chain)`,
     );
     // Tiered extraction (2026-07-06 decision): curated extraction is the free always-on

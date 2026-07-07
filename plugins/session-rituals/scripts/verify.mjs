@@ -705,6 +705,20 @@ try {
         log("session-start worklog-mining lines OK (recent proposal / older follow-up / silent when drained / run beats proposal)");
       }
 
+      // Auto-rebuild note (2026-07-08): a calm "done" suffix on the 🧠 line when the
+      // ritual rebuilt the graph; absent otherwise (and never without the ontos line).
+      const rbMd = renderSessionStartReport(r, { ontos: { objects: 5, relations: 2, proposals: 1 }, ontosAutoRebuilt: true });
+      const noRbMd = renderSessionStartReport(r, { ontos: { objects: 5, relations: 2, proposals: 1 } });
+      if (!rbMd.includes("auto-rebuilt from records just now")) {
+        fail("session-start render — ontosAutoRebuilt must add the rebuilt suffix to the 🧠 line");
+      } else if (noRbMd.includes("auto-rebuilt")) {
+        fail("session-start render — no rebuilt suffix without the flag");
+      } else if (renderSessionStartReport(r, { ontosAutoRebuilt: true }).includes("auto-rebuilt")) {
+        fail("session-start render — rebuilt suffix must not render without an ontos line");
+      } else {
+        log("session-start ontos auto-rebuild note OK (suffix with flag; absent without; needs ontos line)");
+      }
+
       // Bootstrap cue: installed-but-unbuilt MUST surface a "build it" line (the
       // activation signal a fresh install otherwise lacks — dead-on-arrival bug fix).
       const bootMd = renderSessionStartReport(r, { ontosNeedsBootstrap: true });

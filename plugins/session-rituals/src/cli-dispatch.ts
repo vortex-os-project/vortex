@@ -18,10 +18,11 @@
 //
 // Result JSON / reports go to stdout; diagnostics and errors go to stderr.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
   mkdirSync,
   openSync,
@@ -32,6 +33,7 @@ import {
   statSync,
   utimesSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { hostname, homedir, setPriority, constants as osConstants } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -92,6 +94,67 @@ import {
  * `npx vortex init` / `status` / `doctor` working without the user typing the
  * `vortex vortex` double word.
  */
+/**
+ * The record categories the deterministic ontos rebuild consumes — MUST mirror the
+ * SOURCES list in `@vortex-os/ontos/scripts/rebuild-ontos.mjs` (flat dirs, top-level
+ * `.md` files only), or the freshness check misses/over-fires. Worklogs are NOT
+ * rebuild inputs, so they don't gate it.
+ */
+const ONTOS_RECORD_DIRS = ["_failures", "decision-log", "_memory", "runbooks", "ontos"] as const;
+
+/**
+ * Cheap staleness fingerprint over the ontos rebuild's record sources (a few hundred
+ * stats, single-digit ms): newest mtime + file count + a hash of the sorted path set,
+ * so an EDIT (mtime), a DELETE (count/paths) and a RENAME (paths) all change it — a
+ * newest-mtime-only signal missed deletions (Codex review). Mirrors the rebuild
+ * script's own listing rules: flat, `.md` only, `_INDEX.md` skipped. Best-effort:
+ * unreadable dirs/files just don't contribute. (A restored old file with an old mtime
+ * AND an unchanged path set is the one accepted blind spot — rare, self-heals on the
+ * next record change.)
+ */
+function ontosRecordsFingerprint(dataDir: string): string {
+  let newest = 0;
+  let files = 0;
+  const paths: string[] = [];
+  for (const d of ONTOS_RECORD_DIRS) {
+    let entries;
+    try {
+      entries = readdirSync(join(dataDir, d), { withFileTypes: true });
+    } catch {
+      continue; // dir absent — skip
+    }
+    for (const e of entries) {
+      if (!e.isFile() || !e.name.endsWith(".md") || e.name === "_INDEX.md") continue;
+      try {
+        const m = statSync(join(dataDir, d, e.name)).mtimeMs;
+        if (m > newest) newest = m;
+        files++;
+        paths.push(`${d}/${e.name}`);
+      } catch {
+        /* raced/unreadable file — skip */
+      }
+    }
+  }
+  const pathsHash = createHash("sha256").update(paths.sort().join("\n")).digest("hex").slice(0, 16);
+  return `${Math.floor(newest)}:${files}:${pathsHash}`;
+}
+
+/**
+ * Resolve the installed ontos rebuild script. Package-resolution first (hoisted /
+ * pnpm / unusual layouts — Codex review), with the conventional instance-local
+ * node_modules path as the fallback; null when the add-on (or an older version
+ * without the script) doesn't ship it.
+ */
+function resolveOntosRebuildScript(repoRoot: string): string | null {
+  try {
+    const req = createRequire(join(repoRoot, "package.json"));
+    return req.resolve("@vortex-os/ontos/scripts/rebuild-ontos.mjs");
+  } catch {
+    const p = join(repoRoot, "node_modules", "@vortex-os", "ontos", "scripts", "rebuild-ontos.mjs");
+    return existsSync(p) ? p : null;
+  }
+}
+
 const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup", "ontos"] as const;
 
 export interface CliIo {
@@ -1551,6 +1614,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     extractionRun?: { kind: string; done?: number; total?: number; startedAt?: string } | null;
   } | null = null;
   let ontosNeedsBootstrap = false;
+  let ontosAutoRebuilt = false;
   // Whether cross-vendor egress (sending a triple + short quote to a SECOND vendor for
   // verification) is opted in. Surfaced as a standing privacy notice so the user always
   // sees that some data may leave the host + how to turn it (and the vendor's training) off.
@@ -1563,6 +1627,64 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     // signal — a fresh install otherwise does nothing).
     const ontos = await import("@vortex-os/ontos");
     if (existsSync(ontosDb)) {
+      // Auto-rebuild the TRUSTED graph when the records changed since the last rebuild
+      // (2026-07-08 ask: records written during the day never reached the graph until
+      // someone remembered to run rebuild-ontos — the one non-automatic index left).
+      // Deterministic + idempotent + seconds-fast, writes only the disposable
+      // machine-local index (mined proposals survive), so the safe default is to just
+      // run it. Gated by autoRecord.ontosRebuild; skipped while a live extraction
+      // batch runs (same sqlite file — don't fight the runner); wholly best-effort.
+      // Concurrency note (Codex review): two session starts could race into the same
+      // rebuild — the script's clear+upsert is ONE sqlite transaction, so writers
+      // serialize; the loser at worst throws SQLITE_BUSY into the catch (no marker,
+      // retried next session). No corruption path → no extra lock machinery.
+      if (config.autoRecord.ontosRebuild) {
+        try {
+          const script = resolveOntosRebuildScript(ctx.repoRoot);
+          const marker = join(ctx.dataDir, "_indexes", ".ontos-rebuild.json");
+          const liveRun = (() => {
+            try {
+              const f = (ontos as { enrich?: Record<string, unknown> }).enrich?.["readExtractionRun"];
+              return typeof f === "function" ? (f as (d: string) => unknown)(ctx.dataDir) : null;
+            } catch {
+              return null;
+            }
+          })();
+          const fp = ontosRecordsFingerprint(ctx.dataDir);
+          let lastFp = "";
+          let failedFp = "";
+          try {
+            const j = JSON.parse(readFileSync(marker, "utf8")) as { fp?: unknown; failedFp?: unknown };
+            if (typeof j.fp === "string") lastFp = j.fp;
+            if (typeof j.failedFp === "string") failedFp = j.failedFp;
+          } catch {
+            /* no/torn marker — treat as never rebuilt (a rebuild is idempotent) */
+          }
+          // failedFp: a persistently-failing rebuild must not stall EVERY session start
+          // for the full timeout — retry only when the records changed again.
+          if (!liveRun && script && fp !== lastFp && fp !== failedFp) {
+            try {
+              execFileSync(process.execPath, [script, "--data-dir", ctx.dataDir], {
+                stdio: "ignore",
+                timeout: 30_000,
+                windowsHide: true,
+              });
+              // Stamp AFTER a successful rebuild (pre-scan fingerprint: an edit landing
+              // mid-rebuild changes the fingerprint → re-runs next session).
+              writeFileSync(marker, JSON.stringify({ fp, at: new Date().toISOString() }), "utf8");
+              ontosAutoRebuilt = true;
+            } catch {
+              try {
+                writeFileSync(marker, JSON.stringify({ fp: lastFp, failedFp: fp, at: new Date().toISOString() }), "utf8");
+              } catch {
+                /* marker unwritable — worst case the next start retries */
+              }
+            }
+          }
+        } catch {
+          /* best-effort — a rebuild failure must never block the session report */
+        }
+      }
       const store = new ontos.sqlite.OntosStore(ontosDb);
       try {
         ontosStatus = store.counts();
@@ -1726,6 +1848,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
         : undefined,
       vectorizeRefresh: vectorizeRefreshStarted || undefined,
       ontos: ontosStatus ?? undefined,
+      ontosAutoRebuilt: ontosAutoRebuilt || undefined,
       ontosNeedsBootstrap: ontosNeedsBootstrap || undefined,
       ontosCrossVendorEgress: ontosCrossVendorEgress || undefined,
       vectorizeSetup: vectorizeSetupStarted || undefined,

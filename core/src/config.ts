@@ -159,6 +159,18 @@ export interface AutoRecordConfig {
    */
   readonly reindex: boolean;
   /**
+   * Auto-rebuild the ontos trusted knowledge graph at session start when a
+   * curated record (decision-log, failure ledger, memory, runbook) is newer
+   * than the last rebuild. Deterministic, idempotent and fast (seconds): the
+   * rebuild re-derives objects/relations wholly from the records — mined
+   * proposals are untouched — so running it can never lose anything. Without
+   * it, records written during the day never reach the graph until someone
+   * remembers to run `rebuild-ontos` (2026-07-08 gap). Requires the optional
+   * `@vortex-os/ontos` add-on; silently skipped otherwise. On by default;
+   * off → the graph refreshes only when the agent/user rebuilds explicitly.
+   */
+  readonly ontosRebuild: boolean;
+  /**
    * Auto-backfill a missed worklog. When a past day had commits but no worklog,
    * the in-session agent reconstructs and writes it at the next session start
    * (zero-worklog days only, capped, labeled as reconstructed — see AI-RULES.md
@@ -233,7 +245,7 @@ export interface VortexConfig {
 }
 
 const DEFAULT_CONFIG: VortexConfig = {
-  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, ttsAutoDownload: true, commitFrameworkChanges: true, coachMetrics: true, handoff: true, handoffRetentionDays: 7, reindex: true, backfill: true, failures: true },
+  autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, ttsAutoDownload: true, commitFrameworkChanges: true, coachMetrics: true, handoff: true, handoffRetentionDays: 7, reindex: true, ontosRebuild: true, backfill: true, failures: true },
   updates: { check: "session" },
   sync: { autoPush: false },
   environments: [],
@@ -343,6 +355,9 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
     // the framework auto-writing the memory index or a backfilled worklog.
     const reindex = rawAuto.reindex === undefined ? true : rawAuto.reindex === true;
     const backfill = rawAuto.backfill === undefined ? true : rawAuto.backfill === true;
+    // `ontosRebuild` fails CLOSED the same way (absent → on, only explicit true → on):
+    // the rebuild writes only the disposable machine-local index, never user markdown.
+    const ontosRebuild = rawAuto.ontosRebuild === undefined ? true : rawAuto.ontosRebuild === true;
     // `failures` (the failure ledger) fails CLOSED toward NOT auto-writing,
     // same shape as reindex/backfill: absent → on, explicit `true` → on, ANY
     // other explicit value → off.
@@ -399,6 +414,7 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         handoff,
         handoffRetentionDays,
         reindex,
+        ontosRebuild,
         backfill,
         failures,
         archiveCommit,
