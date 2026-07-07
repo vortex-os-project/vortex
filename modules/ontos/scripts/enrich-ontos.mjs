@@ -227,12 +227,16 @@ try {
       const report = ingestProposals(store, proposals, { sourceRecordHash: hash, proposedAt: at, crossVendorEgress });
       accepted += report.accepted;
       rejected += report.rejected.length;
-      // Stamp the change-detection state ONLY when something was actually captured.
-      // An empty or all-rejected reply (a failed/empty agent run) must NOT mark the
-      // record done, or it would silently suppress future --emit (Codex round 2).
-      // Trade-off: a record with genuinely no extractable relations re-emits each
-      // run; a later "examined, nothing found" marker can suppress that — TODO.
-      if (report.accepted > 0) store.setExtractionState(abs, hash, at);
+      // Stamp the change-detection state when something was captured, OR when the
+      // CALLER affirms the worker reviewed the record and cleanly found nothing
+      // (`reviewedEmpty: true` with zero proposals — the runner sets it only for a
+      // well-formed NONE reply). This closes the "record with genuinely no
+      // extractable facts re-emits every run, forever pending" gap (2026-07-08;
+      // same principle as conversation_extraction_state's reviewed-but-empty row).
+      // An empty/all-rejected reply WITHOUT that affirmation still does NOT stamp —
+      // a failed/garbage agent run must not suppress future --emit (Codex round 2).
+      const reviewedEmpty = item.reviewedEmpty === true && proposals.length === 0;
+      if (report.accepted > 0 || reviewedEmpty) store.setExtractionState(abs, hash, at);
     }
     console.error(
       `[enrich-ontos] ingest: ${accepted} accepted, ${rejected} rejected, ${skipped} skipped, across ${records_} record(s)`,
