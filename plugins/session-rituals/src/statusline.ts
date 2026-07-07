@@ -90,6 +90,14 @@ export interface StatuslineProbes {
   readonly gitBranch: string;
   readonly gitHash: string;
   readonly sessionCount: number;
+  /**
+   * Claude-related processes that are NOT human sessions (win32 only): the
+   * background daemon, its pty host, daemon-spawned helpers, extraction
+   * workers. Rendered as a dim `+N` suffix so the main count stays "sessions
+   * the user is actually running" (2026-07-08 ask — ⧉ 4 with one real session
+   * read as four human conversations). Absent/0 → no suffix.
+   */
+  readonly bgSessionCount?: number;
   /** Set when `dir` is a VortEX instance root; lastWorklog is the newest worklog file name; addons are installed @vortex-os/* add-ons (label + version). */
   readonly vortex: {
     readonly version: string | null;
@@ -267,7 +275,10 @@ export function renderStatusline(
   const sevenRemain = Math.max(0, 100 - Math.round(d.sevenDayUsedPct));
   const fiveColor = healthColor(fiveRemain);
   const sevenColor = healthColor(sevenRemain);
-  const sessionSeg = `${WHITE}⧉ ${Math.max(1, Math.floor(p.sessionCount))}${RST}`;
+  const bgSessions = Math.max(0, Math.floor(p.bgSessionCount ?? 0));
+  const sessionSeg =
+    `${WHITE}⧉ ${Math.max(1, Math.floor(p.sessionCount))}${RST}` +
+    (bgSessions > 0 ? `${GREY}+${bgSessions}${RST}` : "");
   // The account name crosses a process boundary (local proxy) — treat it as
   // untrusted. safeSegment drops control chars; format chars (bidi overrides,
   // zero-width) are stripped first so nothing can reorder or invisibly pad the bar.
@@ -394,24 +405,36 @@ const CLAUDE_COUNT_TTL_MS = 30_000;
  * CLAUDE_COUNT_TTL_MS: most refreshes read a tiny JSON file, and the real
  * query runs at most ~2×/minute.
  */
-function countClaudeSessionsWin32(): number {
+function countClaudeSessionsWin32(): { human: number; background: number } {
   const cachePath = join(tmpdir(), "vortex-statusline-claude-count.json");
-  let lastKnown: number | null = null;
+  let lastKnown: { human: number; background: number } | null = null;
   try {
-    const cached = JSON.parse(readFileSync(cachePath, "utf8")) as { count?: unknown; at?: unknown };
-    if (
-      typeof cached.count === "number" &&
-      Number.isFinite(cached.count) &&
-      cached.count >= 1 &&
-      typeof cached.at === "number"
-    ) {
+    const cached = JSON.parse(readFileSync(cachePath, "utf8")) as {
+      count?: unknown;
+      human?: unknown;
+      background?: unknown;
+      at?: unknown;
+    };
+    // New shape carries {human, background}; a legacy {count}-only cache (older
+    // bundle still running elsewhere) is served as human-only until its TTL expires.
+    const human =
+      typeof cached.human === "number" && Number.isFinite(cached.human) && cached.human >= 1
+        ? Math.floor(cached.human)
+        : typeof cached.count === "number" && Number.isFinite(cached.count) && cached.count >= 1
+          ? Math.floor(cached.count)
+          : null;
+    const background =
+      typeof cached.background === "number" && Number.isFinite(cached.background) && cached.background >= 0
+        ? Math.floor(cached.background)
+        : 0;
+    if (human != null && typeof cached.at === "number") {
       if (
         Date.now() >= cached.at && // a clock that moved backwards invalidates, never pins
         Date.now() - cached.at < CLAUDE_COUNT_TTL_MS
       ) {
-        return Math.floor(cached.count);
+        return { human, background };
       }
-      lastKnown = Math.floor(cached.count); // stale but servable while we revalidate
+      lastKnown = { human, background }; // stale but servable while we revalidate
     }
   } catch {
     // no/torn cache — first render serves the floor and kicks off a refresh
@@ -427,47 +450,70 @@ function countClaudeSessionsWin32(): number {
   // failure backoff (a failed query retries no sooner than the next TTL).
   // Cost honestly stated: at most ONE render per TTL window blocks ≤1.5s
   // (a warm CIM query measures ~0.3–0.7s); every other render reads the file.
-  const fallback = lastKnown ?? 1;
+  const fallback = lastKnown ?? { human: 1, background: 0 };
   try {
-    writeFileSync(cachePath, JSON.stringify({ count: fallback, at: Date.now() }), "utf8");
+    writeFileSync(
+      cachePath,
+      JSON.stringify({ count: fallback.human, ...fallback, at: Date.now() }),
+      "utf8",
+    );
   } catch {
     // cache write failure — fall through; worst case the query runs per render
   }
-  let count = fallback;
+  let counts = fallback;
   try {
     // Residual known limits (accepted): a Desktop installed OUTSIDE the
     // default `AnthropicClaude` dir keeps its MAIN process counted (children
     // still drop via `--type=`), and an elevated process with unreadable
     // fields counts — `-notmatch` on $null is true, so unreadable rows
     // over-count toward the old behavior, never under-count a real session.
+    //
+    // HUMAN sessions vs BACKGROUND (2026-07-08): Claude Code also runs its own
+    // infrastructure as `claude.exe` — a background daemon (`daemon run`), its
+    // pty host (`--bg-pty-host`), daemon-spawned helpers (their PARENT is
+    // another claude.exe; a human session's parent is a terminal shell), and
+    // VortEX extraction workers (VORTEX_ONTOS_WORKER marker). Counting those
+    // as sessions read "⧉ 4" with ONE real conversation open. One query
+    // returns both: human count, then everything-else as background.
     const script =
-      "@(Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | " +
-      "Where-Object { $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=' }).Count";
+      "$cl=@(Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | " +
+      "Where-Object { $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=' }); " +
+      "$ids=@($cl|ForEach-Object ProcessId); " +
+      "$h=@($cl|Where-Object { $ids -notcontains $_.ParentProcessId -and " +
+      "$_.CommandLine -notmatch 'VORTEX_ONTOS_WORKER' -and " +
+      "$_.CommandLine -notmatch '\\sdaemon\\s+run|--bg-pty-host' }).Count; " +
+      "Write-Output \"$h,$($cl.Count - $h)\"";
     const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 1_500,
       windowsHide: true,
     });
-    const n = Number.parseInt(out.trim(), 10);
+    const [h, b] = out.trim().split(",").map((s) => Number.parseInt(s, 10));
     // 0 still renders as 1 ("this session"): an npm-installed Claude Code runs
     // under node.exe, not claude.exe, so the current session may match nothing.
-    count = Number.isFinite(n) && n > 0 ? n : 1;
-    writeFileSync(cachePath, JSON.stringify({ count, at: Date.now() }), "utf8");
+    counts = {
+      human: Number.isFinite(h) && h! > 0 ? h! : 1,
+      background: Number.isFinite(b) && b! > 0 ? b! : 0,
+    };
+    writeFileSync(cachePath, JSON.stringify({ count: counts.human, ...counts, at: Date.now() }), "utf8");
   } catch {
     // PowerShell unavailable/timed out — serve the fallback; the bump above
     // already deferred the next attempt by one TTL. Never fall back to the
     // bare name count (that is the Desktop ⧉ 10 bug this replaces).
   }
-  return count;
+  return counts;
 }
 
 /**
- * Count open Claude Code sessions (one `claude` process per session). Falls
- * back to 1. macOS/Linux stay on `pgrep -x claude`: the exact-name match
- * already excludes the Desktop app there (`Claude`, `Claude Helper (…)`).
+ * Count open Claude Code sessions (one `claude` process per session), split
+ * into human sessions vs background infrastructure (win32 — see
+ * {@link countClaudeSessionsWin32}). Falls back to 1/0. macOS/Linux stay on
+ * `pgrep -x claude` with no split: the exact-name match already excludes the
+ * Desktop app there (`Claude`, `Claude Helper (…)`), and the daemon/helper
+ * classification is not implemented for POSIX (background stays 0).
  */
-function countClaudeSessions(): number {
+function countClaudeSessions(): { human: number; background: number } {
   try {
     if (process.platform === "win32") return countClaudeSessionsWin32();
     const out = execFileSync("pgrep", ["-x", "claude"], {
@@ -475,9 +521,9 @@ function countClaudeSessions(): number {
       stdio: ["ignore", "pipe", "ignore"],
     });
     const n = out.split(/\r?\n/).filter(Boolean).length;
-    return n > 0 ? n : 1;
+    return { human: n > 0 ? n : 1, background: 0 };
   } catch {
-    return 1;
+    return { human: 1, background: 0 };
   }
 }
 
@@ -765,10 +811,12 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
     if (sniffed === "ultracode") effortLevel = "ultracode";
   }
 
+  const sessions = countClaudeSessions();
   return {
     gitBranch,
     gitHash,
-    sessionCount: countClaudeSessions(),
+    sessionCount: sessions.human,
+    bgSessionCount: sessions.background,
     vortex,
     effortLevel,
     now,
