@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.11 -->
+<!-- docs-version: 0.3.12 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -21,7 +21,7 @@ traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
 
 Phase 1 (text-first graph) is the foundation below; Phase 2 (conversation
 extraction + cross-model verification) is the section after it. Implemented and
-verified (typecheck/build/verify 119/119; confirmed on a real instance — e.g.
+verified (typecheck/build/verify 142/142; confirmed on a real instance — e.g.
 `literal-control-bytes` → 6 occurrences, guard fires):
 
 - **`sqlite/OntosStore`** — schema; idempotent object/relation upsert
@@ -50,9 +50,12 @@ verified (typecheck/build/verify 119/119; confirmed on a real instance — e.g.
   knowledge syncs across machines via git. The entry is self-contained (source+target
   node ids), so a deterministic `rebuild-ontos` re-derives it — confirmed
   record-sourced relations survive a rebuild.
-- **`actions/`** — `recurringFailureGuard` (the §5A fast-proof), `why` (§5B
-  decision archaeology, evidence-first ≤ 3 hops), and `proposalHints` (surface
-  unconfirmed links, hedged — actions read the trusted graph only).
+- **`actions/`** — `recurringFailureGuard` (the §5A fast-proof; a hit carries the
+  remedy too — `coveredBy` rules / `resolvedBy` actions joined from the trusted
+  graph), `why` (§5B decision archaeology, evidence-first ≤ 3 hops), and
+  `proposalHints` (surface unconfirmed links, hedged — actions read the trusted
+  graph only). Hook-latency readers open the index with
+  `OntosStore.openReadonly` (never creates the db, never waits on a writer).
 - **`scripts/`** — `rebuild-ontos` (read-only deterministic rebuild from
   `_failures`/`decision-log`/`_memory`/`runbooks`); `enrich-ontos --emit|--ingest`
   (the agent I/O wrapper) and `--gc` (reconcile orphans after rename/delete).

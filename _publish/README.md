@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.26 -->
+<!-- docs-version: 0.18.27 -->
 
 ```
  __   __       _   _____  __
@@ -96,8 +96,12 @@ Guards ship in the box — `vortex init` wires them as Claude Code hooks:
 - **`vortex guard risky-action`** (PreToolUse/Bash) turns `npm/pnpm/yarn
   publish` and `git push` into a **user-confirmation prompt** carrying the
   instance's related failure-ledger counts plus a checklist — it asks, never
-  denies. Turn a rule off with `guards.publishAsk` / `guards.pushAsk: false` in
-  `.agent/vortex.json`.
+  denies. With the `@vortex-os/ontos` add-on installed, the prompt also reads
+  the knowledge graph and says **"this failure class recurred ×N — covering
+  rule: X / defense: Y"**, so accumulated lessons are consumed at the decision
+  point (read-only, best-effort; absent add-on changes nothing). Turn a rule
+  off with `guards.publishAsk` / `guards.pushAsk: false`, the graph lines with
+  `guards.graphContext: false`, in `.agent/vortex.json`.
 - **`vortex guard memory-router`** (UserPromptSubmit) spots a decision-why /
   recurrence-why / past-record question and nudges the agent to **ground the
   answer in your records** (decision chain, failure ledger, `/recall`) before
