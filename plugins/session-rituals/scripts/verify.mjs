@@ -120,6 +120,8 @@ import {
   RISKY_RULES,
   riskyRuleFires,
   riskyRuleEnabled,
+  graphContextEnabled,
+  graphGuardContext,
   buildRiskyAskReason,
   classifyPromptIntents,
   buildRouterContext,
@@ -6801,6 +6803,107 @@ async function verifyGuard(log, fail) {
     const bare = buildRiskyAskReason(push, {});
     if (bare.includes("open ledger entries")) fail("zero-count ledger section must be omitted");
     log("risky-action rules OK (segment match, dry-run/echo exempt, env prefix, config gate, ledger lines only when present)");
+  }
+
+  // risky-action knowledge-graph context — config gate, reason rendering, fail-open lookup.
+  {
+    const pub = RISKY_RULES.find((r) => r.id === "publish");
+    if (!graphContextEnabled(null)) fail("absent config must mean graph context ON");
+    if (!graphContextEnabled("{not json")) fail("malformed config must fail-open to graph context ON");
+    if (graphContextEnabled(JSON.stringify({ guards: { graphContext: false } }))) {
+      fail("guards.graphContext:false must turn graph context off");
+    }
+    if (!graphContextEnabled(JSON.stringify({ guards: { publishAsk: false } }))) {
+      fail("unrelated guard keys must not disable graph context");
+    }
+
+    // Rendering: hit with a covering rule → block + APPLIED directive; labels capped at 2 with "…".
+    const hits = [
+      { key: "k-a", recurrence: 5, coveredBy: ["rule one", "rule two", "rule three"], resolvedBy: ["defense x"] },
+      { key: "k-b", recurrence: 3, coveredBy: [], resolvedBy: [] },
+    ];
+    const withGraph = buildRiskyAskReason(pub, {}, hits);
+    if (!withGraph.includes("Knowledge graph")) fail("graph block missing when hits present");
+    if (!withGraph.includes("k-a — recurred ×5")) fail("graph hit line malformed");
+    if (!withGraph.includes("covering rule: rule one, rule two …")) fail("covering-rule labels must cap at 2 with … marker");
+    if (!withGraph.includes("defense: defense x")) fail("defense labels missing");
+    if (!withGraph.includes("verify it was APPLIED")) fail("APPLIED directive must show when a shown hit has a covering rule");
+    // No covering rule anywhere → recurrence-focused directive instead.
+    const noRule = buildRiskyAskReason(pub, {}, [{ key: "k-c", recurrence: 2, coveredBy: [], resolvedBy: [] }]);
+    if (noRule.includes("verify it was APPLIED")) fail("APPLIED directive must NOT show without a covering rule");
+    if (!noRule.includes("recurred before")) fail("recurrence-focused directive missing when no covering rule");
+    // Cap: 4 hits → only the top 3 rendered (sorted upstream; slice here).
+    const four = buildRiskyAskReason(pub, {}, [
+      { key: "k-1", recurrence: 9, coveredBy: [], resolvedBy: [] },
+      { key: "k-2", recurrence: 8, coveredBy: [], resolvedBy: [] },
+      { key: "k-3", recurrence: 7, coveredBy: [], resolvedBy: [] },
+      { key: "k-4", recurrence: 6, coveredBy: [], resolvedBy: [] },
+    ]);
+    if (!four.includes("k-3") || four.includes("k-4")) fail("graph hits must cap at 3 rendered lines");
+    // No hits → no graph block at all (today's dialog unchanged).
+    if (buildRiskyAskReason(pub, {}).includes("Knowledge graph")) fail("graph block must be absent with no hits");
+
+    // Lookup fail-open: no root / missing index → [] (never throws, never creates files).
+    if ((await graphGuardContext(null, ["k"])).length !== 0) fail("graphGuardContext(null root) must be []");
+    const emptyRoot = join(tmp, "graph-empty-root");
+    await mkdir(join(emptyRoot, "data"), { recursive: true });
+    if ((await graphGuardContext(emptyRoot, ["k"])).length !== 0) fail("missing ontos index must yield []");
+    if (existsSync(join(emptyRoot, "data", "_indexes", "ontos.sqlite"))) {
+      fail("graphGuardContext must not create the index file");
+    }
+
+    // Instance-root-first resolution + feature detection + sanitization + sort,
+    // pinned with STUB ontos packages under a fake instance root (Codex r2 #3/#5).
+    // The dummy index file only satisfies the existsSync gate — stubs never open it.
+    const makeStubRoot = async (name, indexJs) => {
+      const root = join(tmp, name);
+      const pkgDir = join(root, "node_modules", "@vortex-os", "ontos");
+      await mkdir(pkgDir, { recursive: true });
+      await mkdir(join(root, "data", "_indexes"), { recursive: true });
+      await writeFile(join(root, "package.json"), JSON.stringify({ name: "stub-instance", private: true }));
+      await writeFile(
+        join(pkgDir, "package.json"),
+        JSON.stringify({ name: "@vortex-os/ontos", version: "0.0.1", type: "module", main: "index.js" }),
+      );
+      await writeFile(join(pkgDir, "index.js"), indexJs);
+      await writeFile(join(root, "data", "_indexes", "ontos.sqlite"), "not a real db");
+      return root;
+    };
+    // Stubs mimic the REAL ontos barrel shape (namespaced sub-modules).
+    const rootFull = await makeStubRoot(
+      "graph-stub-full",
+      'export const sqlite = { OntosStore: { openReadonly: () => ({ close() {} }) } };\n' +
+        'function recurringFailureGuard(store, id, threshold = 2) {\n' +
+        '  const key = id.replace("problem:failure:", "");\n' +
+        '  const rec = { "c-key": 9, "a-key": 3, "b-key": 3 }[key] ?? 0;\n' +
+        '  if (rec < threshold) return null;\n' +
+        '  return { failureId: id, recurrence: rec, coveredBy: [{ id: "rule:x", label: "stub\\u0007 rule   label" }], resolvedBy: [] };\n' +
+        '}\n' +
+        'export const actions = { recurringFailureGuard };\n',
+    );
+    const hitsFull = await graphGuardContext(rootFull, ["b-key", "zero-key", "a-key", "c-key"]);
+    if (hitsFull.map((h) => h.key).join(",") !== "c-key,a-key,b-key") {
+      fail(`graph hits must sort recurrence desc then key asc (got ${hitsFull.map((h) => h.key).join(",")})`);
+    }
+    if (hitsFull[0]?.recurrence !== 9) fail("instance-root ontos stub must win resolution (marker recurrence missing)");
+    if (hitsFull[0]?.coveredBy[0] !== "stub rule label") {
+      fail(`remedy labels must be sanitized (got ${JSON.stringify(hitsFull[0]?.coveredBy)})`);
+    }
+    const rootNoRo = await makeStubRoot(
+      "graph-stub-no-openreadonly",
+      'export const sqlite = { OntosStore: {} };\n' +
+        'export const actions = { recurringFailureGuard() { throw new Error("must not be called without openReadonly"); } };\n',
+    );
+    if ((await graphGuardContext(rootNoRo, ["k"])).length !== 0) {
+      fail("ontos without openReadonly must be skipped entirely (never a writable open)");
+    }
+    const rootThrows = await makeStubRoot(
+      "graph-stub-open-throws",
+      'export const sqlite = { OntosStore: { openReadonly: () => { throw new Error("locked"); } } };\n' +
+        'export const actions = { recurringFailureGuard() { return null; } };\n',
+    );
+    if ((await graphGuardContext(rootThrows, ["k"])).length !== 0) fail("openReadonly throwing must yield []");
+    log("risky-action graph context OK (config gate, rendering caps, directives, fail-open lookup, stub resolution/sort/sanitize)");
   }
 
   // memory-router intents — narrow triggers, both languages, slash/plain skips,

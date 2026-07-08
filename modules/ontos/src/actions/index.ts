@@ -113,25 +113,35 @@ export function guardEligibleProposals(store: OntosStore, objectId: string): Gua
   }));
 }
 
+/** A remedy the trusted graph attaches to a failure class (covering rule / resolving action). */
+export interface RemedyRef {
+  readonly id: string;
+  readonly label: string;
+}
+
 export interface GuardHit {
   readonly failureId: string;
   readonly recurrence: number;
+  /** Rules the class is `covered-by` (trusted graph; absent on older builds). */
+  readonly coveredBy?: readonly RemedyRef[];
+  /** Actions/guards the class is `resolved-by` (trusted graph; absent on older builds). */
+  readonly resolvedBy?: readonly RemedyRef[];
 }
 
 /**
  * §5A — recurring-failure guard. Given a situation already resolved to a failure
  * object id (the §6 trigger surface does that resolution), report whether it
- * recurs at/over the threshold, so the caller can surface the covering rule /
- * guard.
+ * recurs at/over the threshold — WITH the remedy the graph knows (the covering
+ * rule / resolving action), so the caller can say "you've hit this before, and
+ * it's guarded by X" instead of just "it recurred".
  *
  * SAFETY: counts recurrence over the TRUSTED `relations` graph only (deterministic
  * recurs-as edges) — it never reads proposals, so no acquiescence/conversation
- * knowledge can inflate a risk warning. A risk path that wants extracted-but-
- * unconfirmed signal reads `guardEligibleProposals` (guard_eligible only), never
- * `proposalHints`.
- *
- * TODO(phase1): join `covered-by` (→Rule) and `resolved-by` (→Action/Guard) to
- * return the remedy alongside the recurrence signal.
+ * knowledge can inflate a risk warning. Remedies come from the same trusted graph
+ * (`covered-by` → rule, `resolved-by` → action), direction-exact (`neighbors` is
+ * outgoing-only) and type-filtered, deduped, sorted by id for deterministic output.
+ * A risk path that wants extracted-but-unconfirmed signal reads
+ * `guardEligibleProposals` (guard_eligible only), never `proposalHints`.
  */
 export function recurringFailureGuard(
   store: OntosStore,
@@ -145,5 +155,35 @@ export function recurringFailureGuard(
   const viaEdge = store.neighbors(failureId, ["recurs-as"]).find((r) => r.sourceId === failureId);
   const classId = viaEdge ? viaEdge.targetId : failureId;
   const recurrence = store.recurrenceCount(classId);
-  return recurrence >= threshold ? { failureId: classId, recurrence } : null;
+  if (recurrence < threshold) return null;
+  return {
+    failureId: classId,
+    recurrence,
+    coveredBy: remediesOf(store, classId, "covered-by", "rule"),
+    resolvedBy: remediesOf(store, classId, "resolved-by", "action"),
+  };
+}
+
+/**
+ * Outgoing `rel` edges from a failure class → remedy refs. FKs guarantee the
+ * target object row exists; a target whose type does not match the relation's
+ * range (a mis-typed edge) is dropped rather than shown as a false remedy.
+ */
+function remediesOf(
+  store: OntosStore,
+  classId: string,
+  rel: RelationType,
+  targetType: string,
+): RemedyRef[] {
+  const seen = new Set<string>();
+  const out: RemedyRef[] = [];
+  for (const edge of store.neighbors(classId, [rel])) {
+    if (seen.has(edge.targetId)) continue;
+    seen.add(edge.targetId);
+    const obj = store.getObject(edge.targetId);
+    if (obj && obj.type !== targetType) continue;
+    out.push({ id: edge.targetId, label: obj?.label ?? edge.targetId });
+  }
+  out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return out;
 }

@@ -142,11 +142,13 @@ export {
   RISKY_RULES,
   riskyRuleFires,
   riskyRuleEnabled,
+  graphContextEnabled,
+  graphGuardContext,
   buildRiskyAskReason,
   GUARD_RISKY_ACTION_COMMAND,
   GUARD_RISKY_ACTION_MATCHER,
 } from "./guard-risky.js";
-export type { RiskyRule } from "./guard-risky.js";
+export type { RiskyRule, GraphGuardHit } from "./guard-risky.js";
 export { classifyPromptIntents, buildRouterContext, MEMORY_ROUTER_COMMAND } from "./prompt-router.js";
 export { reindexCommand, autoReindexMemory } from "./commands/reindex.js";
 export type { ReindexResult } from "./commands/reindex.js";

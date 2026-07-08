@@ -30,9 +30,11 @@
  * turns a rule off; absent keys mean ON.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { resolveInstanceRoot } from "./guard.js";
 
 /** Hook command + matcher `vortex init` wires (self-silencing like the others). */
@@ -139,6 +141,133 @@ export function riskyRuleEnabled(configText: string | null, key: RiskyRule["conf
   }
 }
 
+/** Knowledge-graph context enablement (`guards.graphContext`; absent = ON, fail-open). */
+export function graphContextEnabled(configText: string | null): boolean {
+  if (!configText) return true;
+  try {
+    const cfg = JSON.parse(configText) as { guards?: Record<string, unknown> };
+    return cfg?.guards?.graphContext !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** One failure class the knowledge graph knows recurs, with the remedies it carries. */
+export interface GraphGuardHit {
+  readonly key: string;
+  readonly recurrence: number;
+  /** Labels of rules covering the class (may be empty). */
+  readonly coveredBy: readonly string[];
+  /** Labels of actions/guards that resolved the class (may be empty). */
+  readonly resolvedBy: readonly string[];
+}
+
+/** Minimal structural view of the optional ontos add-on (never a hard dependency). */
+type OntosOpenReadonly = (dbPath: string) => { close?: () => void };
+type OntosGuardFn = (
+  store: unknown,
+  failureId: string,
+  threshold?: number,
+) => { recurrence?: unknown; coveredBy?: unknown; resolvedBy?: unknown } | null;
+interface OntosModuleShape {
+  /** The shipped barrel shape: namespaced sub-modules. */
+  sqlite?: { OntosStore?: { openReadonly?: OntosOpenReadonly } };
+  actions?: { recurringFailureGuard?: OntosGuardFn };
+  /** Flat fallbacks, in case a future ontos flattens its barrel. */
+  OntosStore?: { openReadonly?: OntosOpenReadonly };
+  recurringFailureGuard?: OntosGuardFn;
+}
+
+/**
+ * Remedy label list out of an unknown-shaped hit field (old ontos → absent → []).
+ * Labels come from the sqlite index (user-curated records), so they are sanitized
+ * for a one-line dialog: control chars stripped, whitespace collapsed, length capped
+ * — a bad graph row must not inject extra lines into the permission reason.
+ */
+function remedyLabels(field: unknown): string[] {
+  if (!Array.isArray(field)) return [];
+  const CONTROL_CHARS = new RegExp("[\\u0000-\\u001f\\u007f]+", "g");
+  const out: string[] = [];
+  for (const r of field) {
+    const raw = (r as { label?: unknown; id?: unknown })?.label ?? (r as { id?: unknown })?.id;
+    if (typeof raw !== "string") continue;
+    const clean = raw.replace(CONTROL_CHARS, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Ask the OPTIONAL ontos knowledge graph what it knows about the rule's failure
+ * classes: recurrence over the trusted graph + the covering rule / resolving
+ * defense ("you've hit this before, and it's guarded by X") — consumed here, at
+ * the decision point, instead of just stored.
+ *
+ * Strictly best-effort at hook latency: runs only AFTER a rule fired; requires
+ * the index file to already exist; opens it READ-ONLY via the add-on's
+ * `OntosStore.openReadonly` (never creates the db or its -wal/-shm sidecars,
+ * never waits on a writer — an older ontos without that API is skipped rather
+ * than opened writable); resolves the add-on from the INSTANCE root first
+ * (`createRequire(<root>/package.json)`) with the bare specifier as fallback;
+ * and every layer fails open to [] so the dialog simply shows what it shows
+ * today when the graph is unavailable.
+ */
+export async function graphGuardContext(
+  root: string | null,
+  keys: readonly string[],
+): Promise<GraphGuardHit[]> {
+  if (!root || keys.length === 0) return [];
+  const dbPath = join(root, "data", "_indexes", "ontos.sqlite");
+  if (!existsSync(dbPath)) return [];
+  let ontos: OntosModuleShape;
+  try {
+    let spec = "@vortex-os/ontos";
+    try {
+      spec = pathToFileURL(createRequire(join(root, "package.json")).resolve("@vortex-os/ontos")).href;
+    } catch {
+      /* fall back to bare-specifier resolution from this module */
+    }
+    ontos = (await import(spec)) as OntosModuleShape;
+  } catch {
+    return [];
+  }
+  const openReadonly = ontos?.sqlite?.OntosStore?.openReadonly ?? ontos?.OntosStore?.openReadonly;
+  const guardFn = ontos?.actions?.recurringFailureGuard ?? ontos?.recurringFailureGuard;
+  if (typeof openReadonly !== "function" || typeof guardFn !== "function") return [];
+  let store: { close?: () => void };
+  try {
+    store = openReadonly(dbPath);
+  } catch {
+    return []; // locked by a writer / missing file race / old schema — fail open
+  }
+  const hits: GraphGuardHit[] = [];
+  try {
+    for (const key of keys) {
+      try {
+        const hit = guardFn(store, `problem:failure:${key}`, 2);
+        if (!hit || typeof hit.recurrence !== "number") continue;
+        hits.push({
+          key,
+          recurrence: hit.recurrence,
+          coveredBy: remedyLabels(hit.coveredBy),
+          resolvedBy: remedyLabels(hit.resolvedBy),
+        });
+      } catch {
+        /* one bad key never drops the others */
+      }
+    }
+  } finally {
+    try {
+      store.close?.();
+    } catch {
+      /* cleanup failure must not surface */
+    }
+  }
+  // Deterministic display order: recurrence desc, then key asc.
+  hits.sort((a, b) => b.recurrence - a.recurrence || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return hits;
+}
+
 /** Count open ledger entries per recurrence key (anchored filename parse). */
 function countFailures(dataDir: string, keys: readonly string[]): Record<string, number> {
   const counts: Record<string, number> = {};
@@ -157,8 +286,17 @@ function countFailures(dataDir: string, keys: readonly string[]): Record<string,
   return counts;
 }
 
+/** Cap + join remedy labels for one dialog line (top 2, "…" marks the rest). */
+function formatRemedies(labels: readonly string[]): string {
+  return labels.slice(0, 2).join(", ") + (labels.length > 2 ? " …" : "");
+}
+
 /** Build the "ask" reason for a fired rule (pure; exported for tests). */
-export function buildRiskyAskReason(rule: RiskyRule, counts: Record<string, number>): string {
+export function buildRiskyAskReason(
+  rule: RiskyRule,
+  counts: Record<string, number>,
+  graphHits: readonly GraphGuardHit[] = [],
+): string {
   const lines = [`🛑 Risky-action guard — about to run: ${rule.title}`, rule.policy];
   const hits = Object.keys(counts)
     .filter((k) => counts[k] > 0)
@@ -166,6 +304,24 @@ export function buildRiskyAskReason(rule: RiskyRule, counts: Record<string, numb
   if (hits.length) {
     lines.push("Related recurring failures on this instance (open ledger entries):");
     for (const k of hits) lines.push(`  · ${k} ×${counts[k]}`);
+  }
+  // Knowledge-graph block: recurrence + the remedy the graph carries. The graph
+  // is a session-start snapshot (rebuilt from records), so its counts may lag
+  // the live ledger counts above — labelled as such rather than merged.
+  const shown = graphHits.slice(0, 3);
+  if (shown.length) {
+    lines.push("Knowledge graph (this instance's history; snapshot from the last rebuild):");
+    for (const h of shown) {
+      let line = `  · ${h.key} — recurred ×${h.recurrence}`;
+      if (h.coveredBy.length) line += `; covering rule: ${formatRemedies(h.coveredBy)}`;
+      if (h.resolvedBy.length) line += `; defense: ${formatRemedies(h.resolvedBy)}`;
+      lines.push(line);
+    }
+    lines.push(
+      shown.some((h) => h.coveredBy.length)
+        ? "A covering rule exists for this failure class — verify it was APPLIED to this command before allowing."
+        : "This failure class has recurred before — verify this command addresses the prior failure mode.",
+    );
   }
   lines.push("Checklist before allowing:");
   for (const c of rule.checklist) lines.push(`  - ${c}`);
@@ -175,9 +331,10 @@ export function buildRiskyAskReason(rule: RiskyRule, counts: Record<string, numb
 
 /**
  * Hook body: read the PreToolUse payload from stdin, emit an "ask" decision
- * when a rule fires. Always exits 0 (fail-open).
+ * when a rule fires. Always exits 0 (fail-open). Async only for the optional
+ * knowledge-graph lookup, which itself runs only after a rule fired.
  */
-export function runRiskyActionGuard(out: (s: string) => void): number {
+export async function runRiskyActionGuard(out: (s: string) => void): Promise<number> {
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(readFileSync(0, "utf8") || "{}") as Record<string, unknown>;
@@ -210,13 +367,21 @@ export function runRiskyActionGuard(out: (s: string) => void): number {
     }
     if (!fired) continue;
     const counts = root ? countFailures(join(root, "data"), rule.ledgerKeys) : {};
+    let graphHits: GraphGuardHit[] = [];
+    if (graphContextEnabled(configText)) {
+      try {
+        graphHits = await graphGuardContext(root, rule.ledgerKeys);
+      } catch {
+        graphHits = []; // the graph is context, never a blocker
+      }
+    }
     try {
       out(
         JSON.stringify({
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
             permissionDecision: "ask",
-            permissionDecisionReason: buildRiskyAskReason(rule, counts),
+            permissionDecisionReason: buildRiskyAskReason(rule, counts, graphHits),
           },
         }) + "\n",
       );

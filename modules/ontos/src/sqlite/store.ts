@@ -173,14 +173,31 @@ export class OntosStore {
   readonly dbPath: string;
   private db: Database.Database;
 
-  constructor(dbPath: string) {
-    mkdirSync(dirname(dbPath), { recursive: true });
+  constructor(dbPath: string, opts: { readonly?: boolean } = {}) {
     this.dbPath = dbPath;
+    if (opts.readonly) {
+      // Strictly read-only open of an EXISTING index: no directory/db creation,
+      // no -wal/-shm sidecar creation, no schema exec, no migration, and no
+      // busy-wait on a writer's lock (`timeout: 0` throws immediately). A query
+      // against an older index lacking a column throws too — hook-latency
+      // callers catch all of it and fail open.
+      this.db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 0 });
+      return;
+    }
+    mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.db.exec(SCHEMA);
     this.migrate();
+  }
+
+  /**
+   * Open an EXISTING index strictly read-only — for readers at hook latency
+   * (e.g. the risky-action guard) that must never create files or block.
+   */
+  static openReadonly(dbPath: string): OntosStore {
+    return new OntosStore(dbPath, { readonly: true });
   }
 
   /**

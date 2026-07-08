@@ -296,6 +296,77 @@ try {
   check("guard normalizes an occurrence id to its class", () => {
     assert.ok(recurringFailureGuard(store, "problem:failure:demo-key@2026-06-11_0308-demo-key", 2));
   });
+  check("guard joins remedies from the trusted graph (covered-by/resolved-by, dedup, type filter, sorted)", () => {
+    const det = (sourceId, rel, targetId) => ({
+      relId: makeRelId(sourceId, rel, targetId),
+      rel,
+      sourceId,
+      targetId,
+      provenance: "deterministic",
+      confidence: 1,
+      confirmed: null,
+      evidence: "t",
+    });
+    store.upsertObject({ id: "rule:feedback_demo_b", type: "rule", label: "demo rule B" });
+    store.upsertObject({ id: "rule:feedback_demo_a", type: "rule", label: "demo rule A" });
+    store.upsertObject({ id: "action:demo-runbook", type: "action", label: "demo runbook" });
+    store.upsertObject({ id: "decision:not-a-rule", type: "decision", label: "not a rule" });
+    store.upsertRelation(det("problem:failure:demo-key", "covered-by", "rule:feedback_demo_b"));
+    store.upsertRelation(det("problem:failure:demo-key", "covered-by", "rule:feedback_demo_a"));
+    store.upsertRelation(det("problem:failure:demo-key", "resolved-by", "action:demo-runbook"));
+    // a mis-typed covered-by target must be dropped, never shown as a remedy
+    store.upsertRelation(det("problem:failure:demo-key", "covered-by", "decision:not-a-rule"));
+    const hit = recurringFailureGuard(store, "problem:failure:demo-key", 2);
+    assert.ok(hit);
+    assert.deepEqual(hit.coveredBy, [
+      { id: "rule:feedback_demo_a", label: "demo rule A" },
+      { id: "rule:feedback_demo_b", label: "demo rule B" },
+      // from the failure fixtures' own `rule:` frontmatter (extracted earlier in this suite)
+      { id: "rule:feedback_demo_rule", label: "feedback_demo_rule" },
+    ]); // sorted by id, decision dropped
+    assert.deepEqual(hit.resolvedBy, [{ id: "action:demo-runbook", label: "demo runbook" }]);
+    // an occurrence id resolves to the class and carries the same remedies
+    const viaOcc = recurringFailureGuard(store, "problem:failure:demo-key@2026-06-11_0308-demo-key", 2);
+    assert.deepEqual(viaOcc?.coveredBy, hit.coveredBy);
+    // a class the graph never saw → null, no throw
+    assert.equal(recurringFailureGuard(store, "problem:failure:never-seen", 2), null);
+  });
+  check("openReadonly reads an existing index, never creates one, and rejects a missing path", () => {
+    const roPath = join(tmp, "readonly-fixture.sqlite");
+    const w = new OntosStore(roPath);
+    w.upsertObject({ id: "rule:ro-demo", type: "rule", label: "ro demo" });
+    w.close(); // close checkpoints WAL — steady state for a hook-latency reader
+    const ro = OntosStore.openReadonly(roPath);
+    try {
+      assert.equal(ro.getObject("rule:ro-demo")?.label, "ro demo");
+      assert.throws(() => ro.upsertObject({ id: "rule:nope", type: "rule", label: "nope" })); // readonly refuses writes
+    } finally {
+      ro.close();
+    }
+    assert.throws(() => OntosStore.openReadonly(join(tmp, "does-not-exist.sqlite"))); // fileMustExist
+  });
+  check("openReadonly coexists with a LIVE writer (WAL) — reads or fails fast, never hangs", () => {
+    const livePath = join(tmp, "readonly-live.sqlite");
+    const w = new OntosStore(livePath);
+    w.upsertObject({ id: "rule:live-demo", type: "rule", label: "live demo" });
+    let ro = null;
+    try {
+      // With the writer still open (WAL + -shm on disk), a read-only reader either
+      // attaches and reads, or throws immediately (timeout: 0) — both are the
+      // fail-open contract for a hook-latency caller; hanging is the only failure.
+      ro = OntosStore.openReadonly(livePath);
+      assert.equal(ro.getObject("rule:live-demo")?.label, "live demo");
+    } catch {
+      /* immediate throw accepted */
+    } finally {
+      try {
+        ro?.close();
+      } catch {
+        /* ignore */
+      }
+      w.close();
+    }
+  });
   check("clear() makes rebuild a true rebuild (stale rows gone)", () => {
     store.transaction(() => store.clear());
     assert.equal(store.recurrenceCount("problem:failure:demo-key"), 0);
