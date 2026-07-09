@@ -146,7 +146,7 @@ import {
 } from "@vortex-os/session-rituals";
 import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
-import { loadSourceMapConfig, runSourceMapIndex, runSourceMapFind } from "../dist/source-map.js";
+import { loadSourceMapConfig, runSourceMapIndex, runSourceMapFind, runSourceMapAddTarget, runSourceMapNote, staleSolutions, shouldSpawnRefresh } from "../dist/source-map.js";
 
 let failed = false;
 const log = (...a) => console.log("[verify-session-rituals]", ...a);
@@ -6624,11 +6624,14 @@ async function verifySourceMap(log, fail) {
     const code = await runSourceMapIndex(inst, (s) => { idxOut += s; }, () => {});
     if (code !== 0 || !idxOut.includes("my-solution")) fail(`source-map index: code=${code} out=${idxOut}`);
 
-    let findOut = "";
-    const fcode = await runSourceMapFind(inst, ["checkThing", "--json"], (s) => { findOut += s; }, (s) => { findOut += s; });
-    const rows = JSON.parse(findOut);
-    const hit = rows.find((r) => r.name === "checkThing");
-    if (fcode !== 0 || !hit) fail(`source-map find missed the export: ${findOut}`);
+    const findJson = async (...args) => {
+      let s = "";
+      await runSourceMapFind(inst, [...args, "--json"], (x) => { s += x; }, (x) => { s += x; });
+      return JSON.parse(s);
+    };
+    const first = await findJson("checkThing");
+    const hit = first.symbols.find((r) => r.name === "checkThing");
+    if (!hit) fail(`source-map find missed the export: ${JSON.stringify(first)}`);
     else if (
       hit.solution !== "my-solution" || hit.system !== "my-app" || hit.feature !== "guard" ||
       hit.kind !== "function" || hit.exported !== 1 || !hit.file.endsWith("checker.ts") || hit.line !== 2 ||
@@ -6638,20 +6641,127 @@ async function verifySourceMap(log, fail) {
     }
 
     // internal function + SHOUTY const + bin entry + feature filter
-    let out2 = "";
-    await runSourceMapFind(inst, ["helperRun", "--json"], (s) => { out2 += s; }, () => {});
-    const internal = JSON.parse(out2).find((r) => r.name === "helperRun");
+    const internal = (await findJson("helperRun")).symbols.find((r) => r.name === "helperRun");
     if (!internal || internal.exported !== 0 || !String(internal.summary).includes("internal helper")) {
-      fail(`source-map internal symbol wrong: ${out2}`);
+      fail(`source-map internal symbol wrong: ${JSON.stringify(internal)}`);
     }
-    let out3 = "";
-    await runSourceMapFind(inst, ["myapp", "--kind", "cli-command", "--json"], (s) => { out3 += s; }, () => {});
-    if (!JSON.parse(out3).some((r) => r.kind === "cli-command" && r.name === "myapp")) fail(`source-map bin entry missing: ${out3}`);
-    let out4 = "";
-    await runSourceMapFind(inst, ["checkThing", "--feature", "nope", "--json"], (s) => { out4 += s; }, () => {});
-    if (out4.includes("checkThing") && JSON.parse(out4).length !== 0) fail(`source-map feature filter leaked: ${out4}`);
+    if (!(await findJson("myapp", "--kind", "cli-command")).symbols.some((r) => r.kind === "cli-command" && r.name === "myapp")) {
+      fail("source-map bin entry missing");
+    }
+    if ((await findJson("checkThing", "--feature", "nope")).symbols.length !== 0) fail("source-map feature filter leaked");
 
     log("source-map OK (config load, index columns: solution/system/feature/kind/line/summary, internal+bin, filters)");
+
+    // staleness: non-git targets have no cheap fingerprint → never reported stale.
+    if ((await staleSolutions(inst)).length !== 0) fail("source-map non-git targets must not report stale");
+
+    // index lock: a FRESH lock skips (exit 0 + message); removing it restores indexing.
+    const lockPath = loadSourceMapConfig(inst).dbPath + ".lock";
+    await writeFile(lockPath, "held", "utf8");
+    let lockOut = "";
+    const lcode = await runSourceMapIndex(inst, (s) => { lockOut += s; }, () => {});
+    if (lcode !== 0 || !lockOut.includes("already in progress")) fail(`source-map lock must skip: code=${lcode} out=${lockOut}`);
+    await rm(lockPath, { force: true });
+    if ((await runSourceMapIndex(inst, () => {}, () => {})) !== 0) fail("source-map index after lock removal failed");
+    log("source-map OK (non-git staleness quiet; concurrent index lock skips and releases)");
+
+    // note overlay: recorded, surfaced under find, SURVIVES a full index rebuild
+    // (separate db), and never contaminates the canonical symbols table.
+    const ncode = await runSourceMapNote(
+      inst,
+      ["--feature", "guard", "--claim", "checkThing validates non-empty input", "--file", "src/guards/checker.ts", "--line", "2"],
+      () => {},
+      () => {},
+    );
+    if (ncode !== 0) fail(`source-map note record failed: ${ncode}`);
+    const withNote = await findJson("checkThing");
+    const note = (withNote.notes ?? []).find((n) => String(n.claim).includes("validates non-empty"));
+    if (!note || note.stale !== false) fail(`source-map note missing/stale on find: ${JSON.stringify(withNote.notes)}`);
+    await runSourceMapIndex(inst, () => {}, () => {});
+    const afterRebuild = await findJson("checkThing");
+    if (!(afterRebuild.notes ?? []).some((n) => String(n.claim).includes("validates non-empty"))) {
+      fail("source-map note must survive a full index rebuild (separate overlay db)");
+    }
+    if (afterRebuild.symbols.some((r) => String(r.summary ?? "").includes("validates non-empty"))) {
+      fail("source-map note leaked into the canonical symbols table");
+    }
+    log("source-map OK (note overlay: recorded, surfaced, rebuild-proof, never canonical)");
+
+    // add-target: registers a new repo into vortex.json (atomic), indexes it,
+    // dedups on the same root, and REFUSES to touch an unparseable user config.
+    const other = join(inst, "otherapp");
+    await mkdir(join(other, "lib"), { recursive: true });
+    await writeFile(join(other, "lib", "misc.mjs"), "export function otherHelper() {}\n", "utf8");
+    let atOut = "";
+    const acode = await runSourceMapAddTarget(inst, [other], (s) => { atOut += s; }, () => {});
+    if (acode !== 0 || !atOut.includes("registered")) fail(`source-map add-target: code=${acode} out=${atOut}`);
+    const cfg2 = loadSourceMapConfig(inst);
+    if (cfg2.targets.length !== 2 || !cfg2.targets.some((t) => t.solution === "otherapp")) {
+      fail(`source-map add-target config not updated: ${JSON.stringify(cfg2.targets)}`);
+    }
+    if (!(await findJson("otherHelper")).symbols.some((r) => r.name === "otherHelper")) fail("source-map add-target did not index the new repo");
+    let dupOut = "";
+    if ((await runSourceMapAddTarget(inst, [other], (s) => { dupOut += s; }, () => {})) !== 0 || !dupOut.includes("already registered")) {
+      fail(`source-map add-target dedup: ${dupOut}`);
+    }
+    const cfgPath = join(inst, ".agent", "vortex.json");
+    const goodRaw = await readFile(cfgPath, "utf8");
+    await writeFile(cfgPath, "{ broken json", "utf8");
+    let brokenErr = "";
+    const bcode = await runSourceMapAddTarget(inst, [join(inst, "myapp")], () => {}, (s) => { brokenErr += s; });
+    if (bcode !== 1 || !brokenErr.includes("refusing")) fail(`source-map add-target must refuse a broken user config: ${bcode} ${brokenErr}`);
+    if ((await readFile(cfgPath, "utf8")) !== "{ broken json") fail("source-map add-target modified an unparseable user config");
+    await writeFile(cfgPath, goodRaw, "utf8");
+    log("source-map OK (add-target registers+indexes, dedups, refuses unparseable user config)");
+
+    // add-target concurrency: a FRESH config lock refuses (clear error, config untouched).
+    const cfgLockPath = join(inst, ".agent", "vortex.json.lock");
+    await writeFile(cfgLockPath, "held", "utf8");
+    let busyErr = "";
+    const busyCode = await runSourceMapAddTarget(inst, [join(inst, "myapp")], () => {}, (s) => { busyErr += s; });
+    if (busyCode !== 1 || !busyErr.includes("being modified")) fail(`source-map add-target lock: ${busyCode} ${busyErr}`);
+    await rm(cfgLockPath, { force: true });
+    log("source-map OK (add-target config lock refuses concurrent writers)");
+
+    // git-backed staleness: index a real git repo → fresh; move HEAD → stale;
+    // shouldSpawnRefresh claims the cooldown exactly once; a wiped targets_meta
+    // (pre-meta index) self-reports every git-backed target stale (migration).
+    const gitInst = await mkdtemp(join(tmpdir(), "vortex-source-map-git-"));
+    try {
+      const gitApp = join(gitInst, "gitapp");
+      await mkdir(join(gitApp, "src"), { recursive: true });
+      await writeFile(join(gitApp, "src", "a.mjs"), "export function gitHelperOne() {}\n", "utf8");
+      const g = (...a) => execFileSync("git", ["-C", gitApp, ...a], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      g("init", "-q");
+      g("-c", "user.email=v@test", "-c", "user.name=verify", "add", ".");
+      g("-c", "user.email=v@test", "-c", "user.name=verify", "commit", "-q", "-m", "one");
+      await mkdir(join(gitInst, ".agent"), { recursive: true });
+      await writeFile(
+        join(gitInst, ".agent", "vortex.json"),
+        JSON.stringify({ sourceMap: { targets: [{ solution: "gitapp", root: "gitapp", paths: ["src"] }] } }),
+        "utf8",
+      );
+      await runSourceMapIndex(gitInst, () => {}, () => {});
+      if ((await staleSolutions(gitInst)).length !== 0) fail("source-map fresh git target must not be stale");
+      await writeFile(join(gitApp, "src", "b.mjs"), "export function gitHelperTwo() {}\n", "utf8");
+      g("-c", "user.email=v@test", "-c", "user.name=verify", "add", ".");
+      g("-c", "user.email=v@test", "-c", "user.name=verify", "commit", "-q", "-m", "two");
+      const staleNow = await staleSolutions(gitInst);
+      if (staleNow.length !== 1 || staleNow[0] !== "gitapp") fail(`source-map moved HEAD must be stale: ${JSON.stringify(staleNow)}`);
+      if (!(await shouldSpawnRefresh(gitInst))) fail("source-map shouldSpawnRefresh must claim the first window");
+      if (await shouldSpawnRefresh(gitInst)) fail("source-map shouldSpawnRefresh must be cooldown-gated (second call false)");
+      // pre-meta migration: wipe targets_meta rows → every git-backed target reads stale.
+      await runSourceMapIndex(gitInst, () => {}, () => {});
+      const { DatabaseSync } = await import("node:sqlite");
+      const rawDb = new DatabaseSync(loadSourceMapConfig(gitInst).dbPath);
+      rawDb.exec("DELETE FROM targets_meta");
+      rawDb.close();
+      const preMeta = await staleSolutions(gitInst);
+      if (preMeta.length !== 1 || preMeta[0] !== "gitapp") fail(`source-map pre-meta db must self-report stale: ${JSON.stringify(preMeta)}`);
+      log("source-map OK (git fingerprint fresh/stale, cooldown claims once, pre-meta db self-migrates)");
+    } finally {
+      await rm(gitInst, { recursive: true, force: true });
+    }
 
     // malformed config shapes must DEGRADE (fields fall to defaults / bad targets
     // dropped), never throw mid-index (Codex review): paths as a bare string,
@@ -6678,7 +6788,7 @@ async function verifySourceMap(log, fail) {
     if (badCode !== 0 || !badOut.includes("my-solution")) fail(`source-map malformed config must still index: code=${badCode} out=${badOut}`);
     let badFind = "";
     await runSourceMapFind(inst, ["checkThing", "--json"], (s) => { badFind += s; }, () => {});
-    if (!JSON.parse(badFind).some((r) => r.name === "checkThing")) fail(`source-map malformed-config index missed symbols: ${badFind}`);
+    if (!JSON.parse(badFind).symbols.some((r) => r.name === "checkThing")) fail(`source-map malformed-config index missed symbols: ${badFind}`);
     log("source-map OK (malformed config fields degrade to defaults; junk targets dropped; index still runs)");
 
     // zero-config default: no sourceMap section → instance-local folders, still works.
@@ -6691,7 +6801,7 @@ async function verifySourceMap(log, fail) {
       if (zcode !== 0 || !zcErr.includes("zero-config")) fail(`source-map zero-config note missing: ${zcErr}`);
       let zfind = "";
       await runSourceMapFind(inst2, ["zeroConfHelper", "--json"], (s) => { zfind += s; }, () => {});
-      if (!JSON.parse(zfind).some((r) => r.name === "zeroConfHelper")) fail(`source-map zero-config find: ${zfind}`);
+      if (!JSON.parse(zfind).symbols.some((r) => r.name === "zeroConfHelper")) fail(`source-map zero-config find: ${zfind}`);
       log("source-map OK (zero-config default indexes instance code folders + config hint)");
     } finally {
       await rm(inst2, { recursive: true, force: true });

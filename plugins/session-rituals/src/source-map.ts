@@ -14,18 +14,39 @@
 //   kind      function | class | const | interface | type | cli-command
 // plus module/file/line/signature/summary per symbol. Targets come from the
 // instance's user-owned settings (`.agent/vortex.json` → `sourceMap.targets`);
-// with no config it indexes the instance's own common code folders, so the
-// command is useful with zero setup and scales to any repo by adding a target.
+// with no config it indexes the instance's own common code folders.
 //
-// The DB (`data/_indexes/source-map.sqlite`) is a DISPOSABLE DERIVATIVE:
-// `index` fully rebuilds it; deleting it loses nothing.
+// SELF-ACTIVATING (2026-07-10 owner directive: "a new feature must ship with
+// the structure that FIRES it — always design for the user who doesn't know
+// the feature exists"; Codex-reviewed composition):
+//   - `add-target <root>` registers a repo into the user-owned config
+//     mechanically (the agent proposes it default-yes the moment code work or
+//     a capability question touches an unmapped repo — see the AI-RULES
+//     template) and indexes it right away.
+//   - each target's git HEAD is fingerprinted at index time; `find` detects a
+//     stale target and kicks a DETACHED background reindex (the answer still
+//     comes from the old index, marked stale) — nobody has to remember `index`.
+//   - session start can ask `staleSolutions()` and spawn the same background
+//     refresh.
+//   - a lock file serializes concurrent `index` runs (two sessions can race).
+//
+// TWO databases, deliberately separate (Codex review — the canonical index's
+// product promise is "trustworthy CURRENT code facts, machine-derived"):
+//   - `data/_indexes/source-map.sqlite`        — the canonical symbol index, a
+//     DISPOSABLE DERIVATIVE: `index` fully rebuilds it from source.
+//   - `data/_indexes/source-map-notes.sqlite`  — the conversation-note OVERLAY
+//     (`note` records a capability Q&A the agent just answered from code:
+//     feature ↔ file:line ↔ one-line claim, stamped with the repo fingerprint).
+//     Notes are auxiliary memory, never canonical: `find` prints them AFTER
+//     symbol rows, marked with their date and a stale flag once the repo moved.
+//     LLM/conversation output NEVER lands in the canonical table.
 //
 // Extraction is regex-per-line (exported + top-level symbols, JSDoc/`//`
 // summaries, package.json bin entries) — a fast honest 80%, not a compiler.
-// A symbol the regexes miss is a grep away; the map's job is making the COMMON
-// lookups cheap and giving the agent a primary-source pointer (file:line).
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, readdirSync, statSync, writeFileSync, openSync, closeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** One indexing target — a program/repo this instance wants mapped. */
@@ -47,6 +68,7 @@ export interface SourceMapTarget {
 
 export interface SourceMapConfig {
   readonly dbPath: string;
+  readonly notesDbPath: string;
   readonly targets: readonly SourceMapTarget[];
   /** True when the targets came from `.agent/vortex.json` (vs the zero-config default). */
   readonly configured: boolean;
@@ -56,12 +78,41 @@ const DEFAULT_EXTENSIONS = [".ts", ".mjs", ".js", ".cjs"];
 /** Zero-config scan roots — common code locations inside a knowledge instance. */
 const DEFAULT_PATHS = ["data/Tools", "tools", "scripts", "src"];
 const EXCLUDE_DIRS = new Set(["node_modules", "dist", ".git", "_archive", ".obsidian", "coverage", "build"]);
+/** A concurrent `index` younger than this holds the lock; older is reclaimed. */
+const INDEX_LOCK_TTL_MS = 10 * 60 * 1000;
 
 /** Keep only string entries of an array field; a non-array (e.g. a bare string) → undefined (defaults apply). */
 function strArray(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out = v.filter((x): x is string => typeof x === "string" && x.length > 0);
   return out.length > 0 ? out : undefined;
+}
+
+/** Sanitize one raw config entry to a well-shaped target, or null. */
+function sanitizeTarget(t: unknown): SourceMapTarget | null {
+  if (!t || typeof t !== "object" || Array.isArray(t)) return null;
+  const o = t as Record<string, unknown>;
+  if (typeof o.solution !== "string" || o.solution.length === 0) return null;
+  if (typeof o.root !== "string" || o.root.length === 0) return null;
+  const rules: { match: string; feature: string }[] = [];
+  if (Array.isArray(o.featureRules)) {
+    for (const r of o.featureRules) {
+      if (r && typeof r === "object" && !Array.isArray(r)) {
+        const ro = r as Record<string, unknown>;
+        if (typeof ro.match === "string" && typeof ro.feature === "string") {
+          rules.push({ match: ro.match, feature: ro.feature });
+        }
+      }
+    }
+  }
+  return {
+    solution: o.solution,
+    root: o.root,
+    paths: strArray(o.paths),
+    extensions: strArray(o.extensions),
+    system: typeof o.system === "string" && o.system.length > 0 ? o.system : undefined,
+    featureRules: rules.length > 0 ? rules : undefined,
+  };
 }
 
 /**
@@ -73,6 +124,7 @@ function strArray(v: unknown): string[] | undefined {
  */
 export function loadSourceMapConfig(instanceRoot: string): SourceMapConfig {
   const dbPath = join(instanceRoot, "data", "_indexes", "source-map.sqlite");
+  const notesDbPath = join(instanceRoot, "data", "_indexes", "source-map-notes.sqlite");
   let targets: SourceMapTarget[] = [];
   let configured = false;
   try {
@@ -82,29 +134,8 @@ export function loadSourceMapConfig(instanceRoot: string): SourceMapConfig {
       const arr = (sm as Record<string, unknown>).targets;
       if (Array.isArray(arr)) {
         for (const t of arr) {
-          if (!t || typeof t !== "object" || Array.isArray(t)) continue;
-          const o = t as Record<string, unknown>;
-          if (typeof o.solution !== "string" || o.solution.length === 0) continue;
-          if (typeof o.root !== "string" || o.root.length === 0) continue;
-          const rules: { match: string; feature: string }[] = [];
-          if (Array.isArray(o.featureRules)) {
-            for (const r of o.featureRules) {
-              if (r && typeof r === "object" && !Array.isArray(r)) {
-                const ro = r as Record<string, unknown>;
-                if (typeof ro.match === "string" && typeof ro.feature === "string") {
-                  rules.push({ match: ro.match, feature: ro.feature });
-                }
-              }
-            }
-          }
-          targets.push({
-            solution: o.solution,
-            root: o.root,
-            paths: strArray(o.paths),
-            extensions: strArray(o.extensions),
-            system: typeof o.system === "string" && o.system.length > 0 ? o.system : undefined,
-            featureRules: rules.length > 0 ? rules : undefined,
-          });
+          const clean = sanitizeTarget(t);
+          if (clean) targets.push(clean);
         }
         configured = targets.length > 0;
       }
@@ -115,8 +146,139 @@ export function loadSourceMapConfig(instanceRoot: string): SourceMapConfig {
   if (targets.length === 0) {
     targets = [{ solution: basename(instanceRoot), root: ".", paths: DEFAULT_PATHS }];
   }
-  return { dbPath, targets, configured };
+  return { dbPath, notesDbPath, targets, configured };
 }
+
+function resolveTargetRoot(instanceRoot: string, target: SourceMapTarget): string {
+  return isAbsolute(target.root) ? resolve(target.root) : resolve(instanceRoot, target.root);
+}
+
+// ── staleness fingerprint ─────────────────────────────────────────────────────
+
+/**
+ * Cheap per-target change stamp: the repo's git HEAD (one `git rev-parse`, a
+ * few ms) plus a sha256 of the target's own canonical config (a changed rule
+ * set / paths / root must also re-index — a LENGTH-only stamp missed same-size
+ * edits, Codex review). A non-git target yields `null` — unknown, treated as
+ * fresh by `find` (session start / manual `index` still refresh it).
+ */
+export function targetFingerprint(instanceRoot: string, target: SourceMapTarget): string | null {
+  const root = resolveTargetRoot(instanceRoot, target);
+  let head: string;
+  try {
+    head = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null; // not a git repo (or git unavailable) — no cheap stamp
+  }
+  if (!/^[0-9a-f]{7,64}$/i.test(head)) return null;
+  const cfgHash = createHash("sha256").update(JSON.stringify(target)).digest("hex").slice(0, 12);
+  return `${cfgHash}:${head}`;
+}
+
+/**
+ * Solutions whose stored fingerprint no longer matches the repo — need a reindex.
+ * A db without `targets_meta` rows (pre-meta index, or a wiped meta) treats every
+ * git-backed configured target as stale, so an OLD index self-migrates through
+ * the first session start / `find` instead of reading as fresh forever (Codex).
+ */
+export async function staleSolutions(instanceRoot: string): Promise<string[]> {
+  const cfg = loadSourceMapConfig(instanceRoot);
+  if (!existsSync(cfg.dbPath)) return [];
+  const gitBacked = (): string[] =>
+    cfg.targets.filter((t) => targetFingerprint(instanceRoot, t) !== null).map((t) => t.solution);
+  const db = await openDb(cfg.dbPath);
+  try {
+    const stored = new Map<string, string | null>();
+    try {
+      for (const r of db.prepare("SELECT solution, fingerprint FROM targets_meta").all()) {
+        stored.set(String(r.solution), r.fingerprint === null ? null : String(r.fingerprint));
+      }
+    } catch {
+      return gitBacked(); // pre-meta index — migrate via one full reindex
+    }
+    if (stored.size === 0) return gitBacked(); // meta never stamped — same migration path
+    const stale: string[] = [];
+    for (const t of cfg.targets) {
+      const now = targetFingerprint(instanceRoot, t);
+      if (now === null) continue; // non-git — no cheap signal, skip
+      if (!stored.has(t.solution)) {
+        stale.push(t.solution); // newly configured target — never indexed
+      } else if (stored.get(t.solution) !== now) {
+        stale.push(t.solution);
+      }
+    }
+    return stale;
+  } finally {
+    db.close();
+  }
+}
+
+/** Background refreshes are throttled: one spawn per cooldown window, so a
+ *  persistently failing index can never become a spawn loop across queries /
+ *  session starts (Codex review). Marker file mtime is the window stamp. */
+const REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+
+/** Claim the refresh window ATOMICALLY: exclusive-create (`wx`) of a per-window
+ *  lock file — concurrent claimants get EEXIST, so exactly one wins even across
+ *  processes (a check-then-write stamp raced; Codex round 3). The previous
+ *  window's file is cleaned opportunistically by the winner. */
+function refreshCooldownClaim(dbPath: string): boolean {
+  const bucket = Math.floor(Date.now() / REFRESH_COOLDOWN_MS);
+  const marker = `${dbPath}.refresh-cooldown.${bucket}`;
+  try {
+    closeSync(openSync(marker, "wx"));
+  } catch {
+    return false; // window already claimed (or unclaimable) — skip
+  }
+  try {
+    rmSync(`${dbPath}.refresh-cooldown.${bucket - 1}`, { force: true });
+  } catch {
+    /* best effort */
+  }
+  return true;
+}
+
+/**
+ * Should the caller kick a background reindex now? True only when (a) some
+ * git-backed target is stale AND (b) the cooldown window is free (claimed on
+ * true). Session start routes through this; `find` inlines the same pair.
+ */
+export async function shouldSpawnRefresh(instanceRoot: string): Promise<boolean> {
+  const cfg = loadSourceMapConfig(instanceRoot);
+  if (!existsSync(cfg.dbPath)) return false;
+  let stale: string[] = [];
+  try {
+    stale = await staleSolutions(instanceRoot);
+  } catch {
+    return false; // advisory only
+  }
+  if (stale.length === 0) return false;
+  return refreshCooldownClaim(cfg.dbPath);
+}
+
+/** Detached background `vortex source-map index` (same node + bin entry). */
+function spawnBackgroundIndex(instanceRoot: string): void {
+  try {
+    const child = spawn(process.execPath, [process.argv[1] ?? "", "source-map", "index"], {
+      cwd: instanceRoot,
+      env: { ...process.env, VORTEX_REPO_ROOT: instanceRoot },
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    /* best effort — the next explicit index still works */
+  }
+}
+
+// ── indexing ─────────────────────────────────────────────────────────────────
 
 function* walkFiles(dir: string, exts: readonly string[]): Generator<string> {
   let ents;
@@ -219,8 +381,11 @@ interface SqliteDb {
   close(): void;
 }
 
-/** Open node:sqlite, or throw a CLEAR error on a runtime that predates it. */
-async function openDb(dbPath: string, fresh: boolean): Promise<SqliteDb> {
+/** Open node:sqlite, or throw a CLEAR error on a runtime that predates it.
+ *  WAL journal + a busy timeout, so a rebuild TRANSACTION publishes atomically:
+ *  a concurrent `find` reads the complete old snapshot until COMMIT, never a
+ *  half-wiped index (Codex review — the in-place DELETE used to race readers). */
+async function openDb(dbPath: string): Promise<SqliteDb> {
   let DatabaseSync: new (p: string) => SqliteDb;
   try {
     ({ DatabaseSync } = (await import("node:sqlite")) as unknown as {
@@ -230,8 +395,8 @@ async function openDb(dbPath: string, fresh: boolean): Promise<SqliteDb> {
     throw new Error("source-map needs Node >= 22.5 (the built-in node:sqlite module) — current: " + process.version);
   }
   mkdirSync(dirname(dbPath), { recursive: true });
-  if (fresh) rmSync(dbPath, { force: true });
   const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;");
   db.exec(`
     CREATE TABLE IF NOT EXISTS symbols (
       id INTEGER PRIMARY KEY,
@@ -251,12 +416,47 @@ async function openDb(dbPath: string, fresh: boolean): Promise<SqliteDb> {
     CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
     CREATE INDEX IF NOT EXISTS idx_symbols_feature ON symbols(feature);
     CREATE INDEX IF NOT EXISTS idx_symbols_system ON symbols(system);
+    CREATE TABLE IF NOT EXISTS targets_meta (
+      solution TEXT PRIMARY KEY,
+      root TEXT NOT NULL,
+      fingerprint TEXT,
+      indexed_at TEXT NOT NULL
+    );
+  `);
+  return db;
+}
+
+/** The conversation-note OVERLAY db — physically separate from the canonical index. */
+async function openNotesDb(notesDbPath: string): Promise<SqliteDb> {
+  let DatabaseSync: new (p: string) => SqliteDb;
+  try {
+    ({ DatabaseSync } = (await import("node:sqlite")) as unknown as {
+      DatabaseSync: new (p: string) => SqliteDb;
+    });
+  } catch {
+    throw new Error("source-map needs Node >= 22.5 (the built-in node:sqlite module) — current: " + process.version);
+  }
+  mkdirSync(dirname(notesDbPath), { recursive: true });
+  const db = new DatabaseSync(notesDbPath);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS feature_notes (
+      id INTEGER PRIMARY KEY,
+      solution TEXT,
+      feature TEXT NOT NULL,
+      claim TEXT NOT NULL,
+      file TEXT,
+      line INTEGER,
+      source TEXT NOT NULL DEFAULT 'conversation',
+      fingerprint TEXT,
+      noted_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_notes_feature ON feature_notes(feature);
   `);
   return db;
 }
 
 function indexTarget(db: SqliteDb, instanceRoot: string, target: SourceMapTarget, indexedAt: string, err: (s: string) => void): number {
-  const root = isAbsolute(target.root) ? resolve(target.root) : resolve(instanceRoot, target.root);
+  const root = resolveTargetRoot(instanceRoot, target);
   const exts = target.extensions ?? DEFAULT_EXTENSIONS;
   const rules = target.featureRules ?? [];
   const pkgCache = new Map<string, string | null>();
@@ -319,35 +519,221 @@ function indexTarget(db: SqliteDb, instanceRoot: string, target: SourceMapTarget
       count++;
     }
   }
+  db.prepare("INSERT OR REPLACE INTO targets_meta (solution, root, fingerprint, indexed_at) VALUES (?,?,?,?)").run(
+    target.solution, root, targetFingerprint(instanceRoot, target), indexedAt,
+  );
   if (count === 0) err(`[source-map] target "${target.solution}": no symbols found (root: ${root})\n`);
   return count;
 }
 
-/** `vortex source-map index` — full rebuild of the disposable index. */
+/** `vortex source-map index` — full rebuild of the disposable index (lock-serialized). */
 export async function runSourceMapIndex(instanceRoot: string, out: (s: string) => void, err: (s: string) => void): Promise<number> {
   const cfg = loadSourceMapConfig(instanceRoot);
-  const db = await openDb(cfg.dbPath, true);
+  // Serialize concurrent index runs (two sessions / a background refresh + a
+  // manual run). Exclusive-create; a lock older than the TTL is a crashed run.
+  const lock = cfg.dbPath + ".lock";
+  mkdirSync(dirname(cfg.dbPath), { recursive: true });
   try {
-    const at = new Date().toISOString();
-    let total = 0;
-    for (const t of cfg.targets) {
-      const n = indexTarget(db, instanceRoot, t, at, err);
-      out(`[source-map] indexed ${t.solution}: ${n} symbols\n`);
-      total += n;
+    closeSync(openSync(lock, "wx"));
+  } catch {
+    try {
+      if (Date.now() - statSync(lock).mtimeMs < INDEX_LOCK_TTL_MS) {
+        out("[source-map] another index run is already in progress — skipping\n");
+        return 0;
+      }
+      rmSync(lock, { force: true });
+      closeSync(openSync(lock, "wx"));
+    } catch {
+      out("[source-map] another index run is already in progress — skipping\n");
+      return 0;
     }
-    out(`[source-map] total ${total} symbols -> ${relative(instanceRoot, cfg.dbPath).replace(/\\/g, "/")}\n`);
-    if (!cfg.configured) {
-      err(
-        `[source-map] using the zero-config default (this instance's own code folders). ` +
-          `To map YOUR programs, add to .agent/vortex.json:\n` +
-          `  "sourceMap": { "targets": [{ "solution": "my-app", "root": "../my-app", "paths": ["src"] }] }\n`,
-      );
+  }
+  try {
+    const db = await openDb(cfg.dbPath);
+    try {
+      const at = new Date().toISOString();
+      const lines: string[] = [];
+      let total = 0;
+      // One transaction wraps wipe + rebuild: concurrent readers keep the old
+      // snapshot (WAL) until COMMIT publishes the new index atomically, and a
+      // mid-run failure ROLLS BACK to the old index instead of leaving it empty.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.exec("DELETE FROM symbols; DELETE FROM targets_meta;");
+        for (const t of cfg.targets) {
+          const n = indexTarget(db, instanceRoot, t, at, err);
+          lines.push(`[source-map] indexed ${t.solution}: ${n} symbols\n`);
+          total += n;
+        }
+        db.exec("COMMIT");
+      } catch (e) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          /* already rolled back */
+        }
+        throw e;
+      }
+      for (const l of lines) out(l);
+      out(`[source-map] total ${total} symbols -> ${relative(instanceRoot, cfg.dbPath).replace(/\\/g, "/")}\n`);
+      if (!cfg.configured) {
+        err(
+          `[source-map] using the zero-config default (this instance's own code folders). ` +
+            `To map YOUR programs: vortex source-map add-target <repo-root> — or edit .agent/vortex.json sourceMap.targets.\n`,
+        );
+      }
+      return 0;
+    } finally {
+      db.close();
     }
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+// ── add-target: mechanical registration into the user-owned config ───────────
+
+/**
+ * `vortex source-map add-target <root> [--solution name] [--paths a,b]` —
+ * append a target to `.agent/vortex.json` → sourceMap.targets and index it.
+ * The agent runs this (after a default-yes proposal) the moment code work or a
+ * capability question touches an unmapped repo — the activation path for users
+ * who never read the docs. Safety: `vortex.json` is USER-OWNED — an unreadable
+ * or unparseable file ABORTS (never clobbered), a duplicate root is a no-op,
+ * and the write is atomic (tmp + rename).
+ */
+export async function runSourceMapAddTarget(
+  instanceRoot: string,
+  args: readonly string[],
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  let rootArg: string | null = null;
+  let solution: string | null = null;
+  let paths: string[] | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--solution" && args[i + 1]) solution = args[++i]!;
+    else if (a === "--paths" && args[i + 1]) paths = args[++i]!.split(",").map((s) => s.trim()).filter(Boolean);
+    else if (!a.startsWith("--") && !rootArg) rootArg = a;
+  }
+  if (!rootArg) {
+    err("usage: vortex source-map add-target <repo-root> [--solution name] [--paths a,b]\n");
+    return 2;
+  }
+  const absRoot = isAbsolute(rootArg) ? resolve(rootArg) : resolve(instanceRoot, rootArg);
+  if (!existsSync(absRoot)) {
+    err(`[source-map] root does not exist: ${absRoot}\n`);
+    return 2;
+  }
+  const cfgPath = join(instanceRoot, ".agent", "vortex.json");
+  // Config write lock: the read-modify-write below must not interleave with a
+  // concurrent add-target (a lost registration / shared-tmp collision — Codex).
+  // Exclusive-create; a lock older than 10s is a crashed run and is reclaimed.
+  const cfgLock = cfgPath + ".lock";
+  mkdirSync(dirname(cfgPath), { recursive: true });
+  try {
+    closeSync(openSync(cfgLock, "wx"));
+  } catch {
+    try {
+      if (Date.now() - statSync(cfgLock).mtimeMs < 10_000) {
+        err("[source-map] the config is being modified by another process — retry in a moment\n");
+        return 1;
+      }
+      rmSync(cfgLock, { force: true });
+      closeSync(openSync(cfgLock, "wx"));
+    } catch {
+      err("[source-map] the config is being modified by another process — retry in a moment\n");
+      return 1;
+    }
+  }
+  try {
+    let raw: Record<string, unknown> = {};
+    if (existsSync(cfgPath)) {
+      try {
+        raw = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not an object");
+      } catch (e) {
+        err(`[source-map] .agent/vortex.json is unreadable (${(e as Error).message}) — refusing to modify a user-owned file I cannot parse.\n`);
+        return 1;
+      }
+    }
+    const sm = (raw.sourceMap && typeof raw.sourceMap === "object" && !Array.isArray(raw.sourceMap)
+      ? (raw.sourceMap as Record<string, unknown>)
+      : {}) as Record<string, unknown>;
+    const targets: unknown[] = Array.isArray(sm.targets) ? [...(sm.targets as unknown[])] : [];
+    for (const t of targets) {
+      const clean = sanitizeTarget(t);
+      if (clean && resolveTargetRoot(instanceRoot, clean).toLowerCase() === absRoot.toLowerCase()) {
+        out(`[source-map] already registered as "${clean.solution}" — nothing to do\n`);
+        return 0;
+      }
+    }
+    const entry: Record<string, unknown> = { solution: solution ?? basename(absRoot), root: absRoot.replace(/\\/g, "/") };
+    if (paths && paths.length > 0) entry.paths = paths;
+    targets.push(entry);
+    sm.targets = targets;
+    raw.sourceMap = sm;
+    // Unique tmp name (pid + time): two writers must never share a tmp path.
+    const tmp = `${cfgPath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n", "utf8");
+    renameSync(tmp, cfgPath);
+    out(`[source-map] registered "${entry.solution}" (${absRoot}) — indexing now\n`);
+  } finally {
+    rmSync(cfgLock, { force: true });
+  }
+  return runSourceMapIndex(instanceRoot, out, err);
+}
+
+// ── note: the conversation-answer overlay (separate db, never canonical) ─────
+
+/**
+ * `vortex source-map note --feature f --claim "..." [--file p] [--line N] [--solution s]`
+ * — record a capability Q&A the agent JUST answered from code, stamped with the
+ * repo fingerprint so `find` can mark it stale once the code moves on.
+ */
+export async function runSourceMapNote(
+  instanceRoot: string,
+  args: readonly string[],
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  const opts: Record<string, string> = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a.startsWith("--") && args[i + 1]) opts[a.slice(2)] = args[++i]!;
+  }
+  if (!opts.feature || !opts.claim) {
+    err('usage: vortex source-map note --feature <f> --claim "<one line>" [--file <path>] [--line N] [--solution s]\n');
+    return 2;
+  }
+  const cfg = loadSourceMapConfig(instanceRoot);
+  // Stamp with the fingerprint of the target the note belongs to (by solution,
+  // else the first target) — a moved repo marks the note stale, not wrong.
+  const target = cfg.targets.find((t) => t.solution === opts.solution) ?? cfg.targets[0];
+  const fp = target ? targetFingerprint(instanceRoot, target) : null;
+  const db = await openNotesDb(cfg.notesDbPath);
+  try {
+    db.prepare(
+      "INSERT INTO feature_notes (solution, feature, claim, file, line, source, fingerprint, noted_at) VALUES (?,?,?,?,?,?,?,?)",
+    ).run(
+      opts.solution ?? target?.solution ?? null,
+      opts.feature.slice(0, 80),
+      opts.claim.slice(0, 300),
+      opts.file ? opts.file.replace(/\\/g, "/").slice(0, 300) : null,
+      opts.line ? parseInt(opts.line, 10) || null : null,
+      "conversation",
+      fp,
+      new Date().toISOString(),
+    );
+    out(`[source-map] note recorded (feature: ${opts.feature})\n`);
     return 0;
   } finally {
     db.close();
   }
 }
+
+// ── querying ─────────────────────────────────────────────────────────────────
 
 const FILTER_COLUMNS = ["solution", "system", "feature", "kind"] as const;
 
@@ -378,7 +764,8 @@ export async function runSourceMapFind(
     err("[source-map] no index yet — run: vortex source-map index\n");
     return 2;
   }
-  const db = await openDb(cfg.dbPath, false);
+
+  const db = await openDb(cfg.dbPath);
   try {
     const where = ["(name LIKE ? OR summary LIKE ? OR module LIKE ?)"];
     const params: unknown[] = [`%${term}%`, `%${term}%`, `%${term}%`];
@@ -395,12 +782,51 @@ export async function runSourceMapFind(
          ORDER BY (name = ?) DESC, (name LIKE ?) DESC, name COLLATE NOCASE LIMIT ?`,
       )
       .all(...params, term, `${term}%`, limit);
+
+    // Overlay notes (auxiliary, clearly separated; stale-marked when the repo moved).
+    let notes: Record<string, unknown>[] = [];
+    if (existsSync(cfg.notesDbPath)) {
+      try {
+        const ndb = await openNotesDb(cfg.notesDbPath);
+        try {
+          notes = ndb
+            .prepare(
+              `SELECT solution, feature, claim, file, line, fingerprint, noted_at FROM feature_notes
+               WHERE feature LIKE ? OR claim LIKE ? OR file LIKE ? ORDER BY noted_at DESC LIMIT 10`,
+            )
+            .all(`%${term}%`, `%${term}%`, `%${term}%`);
+        } finally {
+          ndb.close();
+        }
+      } catch {
+        /* overlay is best-effort */
+      }
+    }
+    const fpBySolution = new Map<string, string | null>();
+    for (const t of cfg.targets) fpBySolution.set(t.solution, targetFingerprint(instanceRoot, t));
+    const annotated: Record<string, unknown>[] = notes.map((n) => ({
+      ...n,
+      stale: n.fingerprint != null && n.solution != null && fpBySolution.get(String(n.solution)) !== n.fingerprint,
+    }));
+
+    // Lazy freshness — AFTER the query (the rows above came from the old snapshot
+    // either way): a stale target answers now, marked, and ONE cooldown-gated
+    // detached reindex catches up in the background. Advisory, never blocking.
+    let stale: string[] = [];
+    try {
+      stale = await staleSolutions(instanceRoot);
+      if (stale.length > 0 && refreshCooldownClaim(cfg.dbPath)) spawnBackgroundIndex(instanceRoot);
+    } catch {
+      /* freshness is advisory — never block a query on it */
+    }
+
     if (json) {
-      out(JSON.stringify(rows, null, 2) + "\n");
+      out(JSON.stringify({ symbols: rows, notes: annotated, staleTargets: stale }, null, 2) + "\n");
       return 0;
     }
-    if (rows.length === 0) {
+    if (rows.length === 0 && annotated.length === 0) {
       out(`(no hits for "${term}")\n`);
+      if (stale.length > 0) out(`[source-map] stale target(s) ${stale.join(", ")} — background reindex started, retry shortly\n`);
       return 0;
     }
     for (const r of rows) {
@@ -409,7 +835,16 @@ export async function runSourceMapFind(
         `${r.name}  [${r.kind}${r.exported ? "" : ", internal"}]  ${r.system} · ${r.feature}\n  ${loc}${r.summary ? `\n  ${r.summary}` : ""}\n`,
       );
     }
+    if (annotated.length > 0) {
+      out(`\n— notes (conversation-sourced, auxiliary):\n`);
+      for (const n of annotated) {
+        const when = String(n.noted_at ?? "").slice(0, 10);
+        const loc = n.file ? ` (${n.file}${n.line ? `:${n.line}` : ""})` : "";
+        out(`  [${n.feature}] ${n.claim}${loc} — ${when}${n.stale ? " · STALE(code moved since)" : ""}\n`);
+      }
+    }
     out(`\n${rows.length} hit(s)${rows.length === limit ? " (capped — raise --limit)" : ""}\n`);
+    if (stale.length > 0) out(`[source-map] stale target(s): ${stale.join(", ")} — background reindex started\n`);
     return 0;
   } finally {
     db.close();
@@ -423,7 +858,7 @@ export async function runSourceMapStats(instanceRoot: string, out: (s: string) =
     err("[source-map] no index yet — run: vortex source-map index\n");
     return 2;
   }
-  const db = await openDb(cfg.dbPath, false);
+  const db = await openDb(cfg.dbPath);
   try {
     const head = db.prepare("SELECT MAX(indexed_at) at, COUNT(*) n FROM symbols").get();
     out(`[source-map] ${head?.n ?? 0} symbols · indexed ${head?.at ?? "?"}\n`);
@@ -432,6 +867,12 @@ export async function runSourceMapStats(instanceRoot: string, out: (s: string) =
       .all()) {
       out(`  ${r.solution} · ${r.system}: ${r.n}\n`);
     }
+    try {
+      const stale = await staleSolutions(instanceRoot);
+      if (stale.length > 0) out(`  stale: ${stale.join(", ")} — run \`vortex source-map index\` (or just \`find\`; it refreshes in the background)\n`);
+    } catch {
+      /* advisory */
+    }
     return 0;
   } finally {
     db.close();
@@ -439,9 +880,11 @@ export async function runSourceMapStats(instanceRoot: string, out: (s: string) =
 }
 
 const USAGE =
-  "usage: vortex source-map index                 — (re)build the index from .agent/vortex.json sourceMap.targets\n" +
+  "usage: vortex source-map index                       — (re)build the index from .agent/vortex.json sourceMap.targets\n" +
   "       vortex source-map find <term> [--solution s] [--system s] [--feature f] [--kind k] [--json] [--limit N]\n" +
-  "       vortex source-map stats                 — index freshness + per-bundle counts\n";
+  "       vortex source-map add-target <repo-root> [--solution name] [--paths a,b]  — register a repo + index it\n" +
+  '       vortex source-map note --feature <f> --claim "<one line>" [--file p] [--line N]  — record an answered capability Q&A (overlay)\n' +
+  "       vortex source-map stats                       — index freshness + per-bundle counts\n";
 
 /** CLI entry — dispatched lazily from `runVortexCli`. */
 export async function runSourceMapCli(
@@ -453,6 +896,8 @@ export async function runSourceMapCli(
   try {
     if (argv[0] === "index") return await runSourceMapIndex(instanceRoot, out, err);
     if (argv[0] === "find") return await runSourceMapFind(instanceRoot, argv.slice(1), out, err);
+    if (argv[0] === "add-target") return await runSourceMapAddTarget(instanceRoot, argv.slice(1), out, err);
+    if (argv[0] === "note") return await runSourceMapNote(instanceRoot, argv.slice(1), out, err);
     if (argv[0] === "stats") return await runSourceMapStats(instanceRoot, out, err);
     err(USAGE);
     return argv[0] === undefined || argv[0] === "--help" ? 0 : 2;

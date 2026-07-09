@@ -1599,6 +1599,26 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Source-map freshness (activation-first design, 2026-07-10): when the code
+  // index EXISTS (having one is the opt-in) and a mapped git repo moved since
+  // indexing, spawn the same detached background reindex `find` would — the
+  // index quietly tracks the code without anyone remembering `index`. Lazy
+  // import (node:sqlite, Node >= 22.5) inside try/catch: on an older runtime or
+  // any error this is silently skipped — freshness is advisory, never blocking.
+  try {
+    const smDb = join(ctx.dataDir, "_indexes", "source-map.sqlite");
+    if (existsSync(smDb)) {
+      const { shouldSpawnRefresh } = await import("./source-map.js");
+      // Cooldown-gated (one refresh attempt per window) so a persistently
+      // failing index never becomes a spawn loop across session starts.
+      if (await shouldSpawnRefresh(repoRoot)) {
+        spawnDetachedWorker(repoRoot, ["source-map", "index"]);
+      }
+    }
+  } catch {
+    // best-effort — a manual `vortex source-map index` (or any `find`) still refreshes
+  }
+
   // Failure-ledger recurrence warnings (gated by autoRecord.failures): read
   // `data/_failures/` and surface keys at 2+ open occurrences with their
   // escalation-ladder stage. Read-only and best-effort — a ledger problem must
