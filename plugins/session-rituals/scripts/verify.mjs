@@ -146,6 +146,7 @@ import {
 } from "@vortex-os/session-rituals";
 import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
+import { loadSourceMapConfig, runSourceMapIndex, runSourceMapFind } from "../dist/source-map.js";
 
 let failed = false;
 const log = (...a) => console.log("[verify-session-rituals]", ...a);
@@ -551,6 +552,7 @@ try {
 
   // failure ledger + write guard — the self-improvement loop primitives.
   await verifyFailureLoop(log, fail);
+  await verifySourceMap(log, fail);
   await verifyGuard(log, fail);
 
   // session-start report (SessionStart hook helper) — collect + render.
@@ -6573,6 +6575,143 @@ async function verifyStatusline(log, fail) {
 }
 
 
+// ── source-map: config load, index (symbols/system/feature/bin), find ──
+async function verifySourceMap(log, fail) {
+  const inst = await mkdtemp(join(tmpdir(), "vortex-source-map-"));
+  try {
+    // A fake TARGET repo: a nested package (system derivation), a JSDoc'd export,
+    // an internal function, a SHOUTY const, and a bin entry.
+    const repo = join(inst, "myapp");
+    await mkdir(join(repo, "src", "guards"), { recursive: true });
+    await writeFile(join(repo, "package.json"), JSON.stringify({ name: "my-app", bin: { myapp: "./cli.js" } }), "utf8");
+    await writeFile(
+      join(repo, "src", "guards", "checker.ts"),
+      [
+        "/** Checks a thing against the rules. */",
+        "export function checkThing(x: string): boolean {",
+        "  return x.length > 0;",
+        "}",
+        "// internal helper run",
+        "function helperRun() {}",
+        "const MAX_THINGS = 5;",
+        "export const thingLimit = MAX_THINGS;",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await mkdir(join(inst, ".agent"), { recursive: true });
+    await writeFile(
+      join(inst, ".agent", "vortex.json"),
+      JSON.stringify({
+        sourceMap: {
+          targets: [
+            {
+              solution: "my-solution",
+              root: "myapp",
+              paths: ["src"],
+              featureRules: [{ match: "guards", feature: "guard" }],
+            },
+          ],
+        },
+      }),
+      "utf8",
+    );
+
+    const cfg = loadSourceMapConfig(inst);
+    if (!cfg.configured || cfg.targets[0].solution !== "my-solution") fail(`source-map config load: ${JSON.stringify(cfg.targets)}`);
+
+    let idxOut = "";
+    const code = await runSourceMapIndex(inst, (s) => { idxOut += s; }, () => {});
+    if (code !== 0 || !idxOut.includes("my-solution")) fail(`source-map index: code=${code} out=${idxOut}`);
+
+    let findOut = "";
+    const fcode = await runSourceMapFind(inst, ["checkThing", "--json"], (s) => { findOut += s; }, (s) => { findOut += s; });
+    const rows = JSON.parse(findOut);
+    const hit = rows.find((r) => r.name === "checkThing");
+    if (fcode !== 0 || !hit) fail(`source-map find missed the export: ${findOut}`);
+    else if (
+      hit.solution !== "my-solution" || hit.system !== "my-app" || hit.feature !== "guard" ||
+      hit.kind !== "function" || hit.exported !== 1 || !hit.file.endsWith("checker.ts") || hit.line !== 2 ||
+      !String(hit.summary).includes("Checks a thing")
+    ) {
+      fail(`source-map row columns wrong: ${JSON.stringify(hit)}`);
+    }
+
+    // internal function + SHOUTY const + bin entry + feature filter
+    let out2 = "";
+    await runSourceMapFind(inst, ["helperRun", "--json"], (s) => { out2 += s; }, () => {});
+    const internal = JSON.parse(out2).find((r) => r.name === "helperRun");
+    if (!internal || internal.exported !== 0 || !String(internal.summary).includes("internal helper")) {
+      fail(`source-map internal symbol wrong: ${out2}`);
+    }
+    let out3 = "";
+    await runSourceMapFind(inst, ["myapp", "--kind", "cli-command", "--json"], (s) => { out3 += s; }, () => {});
+    if (!JSON.parse(out3).some((r) => r.kind === "cli-command" && r.name === "myapp")) fail(`source-map bin entry missing: ${out3}`);
+    let out4 = "";
+    await runSourceMapFind(inst, ["checkThing", "--feature", "nope", "--json"], (s) => { out4 += s; }, () => {});
+    if (out4.includes("checkThing") && JSON.parse(out4).length !== 0) fail(`source-map feature filter leaked: ${out4}`);
+
+    log("source-map OK (config load, index columns: solution/system/feature/kind/line/summary, internal+bin, filters)");
+
+    // malformed config shapes must DEGRADE (fields fall to defaults / bad targets
+    // dropped), never throw mid-index (Codex review): paths as a bare string,
+    // extensions as a bare string, featureRules as an object, and a junk target.
+    await writeFile(
+      join(inst, ".agent", "vortex.json"),
+      JSON.stringify({
+        sourceMap: {
+          targets: [
+            { solution: "my-solution", root: "myapp", paths: "src", extensions: ".ts", featureRules: {} },
+            { solution: 42, root: "myapp" },
+            "garbage",
+          ],
+        },
+      }),
+      "utf8",
+    );
+    const badCfg = loadSourceMapConfig(inst);
+    if (badCfg.targets.length !== 1 || badCfg.targets[0].paths !== undefined || badCfg.targets[0].extensions !== undefined || badCfg.targets[0].featureRules !== undefined) {
+      fail(`source-map malformed config must sanitize to defaults: ${JSON.stringify(badCfg.targets)}`);
+    }
+    let badOut = "";
+    const badCode = await runSourceMapIndex(inst, (s) => { badOut += s; }, () => {});
+    if (badCode !== 0 || !badOut.includes("my-solution")) fail(`source-map malformed config must still index: code=${badCode} out=${badOut}`);
+    let badFind = "";
+    await runSourceMapFind(inst, ["checkThing", "--json"], (s) => { badFind += s; }, () => {});
+    if (!JSON.parse(badFind).some((r) => r.name === "checkThing")) fail(`source-map malformed-config index missed symbols: ${badFind}`);
+    log("source-map OK (malformed config fields degrade to defaults; junk targets dropped; index still runs)");
+
+    // zero-config default: no sourceMap section → instance-local folders, still works.
+    const inst2 = await mkdtemp(join(tmpdir(), "vortex-source-map-zc-"));
+    try {
+      await mkdir(join(inst2, "data", "Tools"), { recursive: true });
+      await writeFile(join(inst2, "data", "Tools", "helper.mjs"), "export function zeroConfHelper() {}\n", "utf8");
+      let zcErr = "";
+      const zcode = await runSourceMapIndex(inst2, () => {}, (s) => { zcErr += s; });
+      if (zcode !== 0 || !zcErr.includes("zero-config")) fail(`source-map zero-config note missing: ${zcErr}`);
+      let zfind = "";
+      await runSourceMapFind(inst2, ["zeroConfHelper", "--json"], (s) => { zfind += s; }, () => {});
+      if (!JSON.parse(zfind).some((r) => r.name === "zeroConfHelper")) fail(`source-map zero-config find: ${zfind}`);
+      log("source-map OK (zero-config default indexes instance code folders + config hint)");
+    } finally {
+      await rm(inst2, { recursive: true, force: true });
+    }
+
+    // find before index → clear error, exit 2
+    const inst3 = await mkdtemp(join(tmpdir(), "vortex-source-map-ni-"));
+    try {
+      let niErr = "";
+      const ncode = await runSourceMapFind(inst3, ["x"], () => {}, (s) => { niErr += s; });
+      if (ncode !== 2 || !niErr.includes("no index yet")) fail(`source-map no-index handling: code=${ncode} err=${niErr}`);
+      log("source-map OK (no-index find fails clearly)");
+    } finally {
+      await rm(inst3, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(inst, { recursive: true, force: true });
+  }
+}
+
 // ── failure ledger: keys, ladder, record/scan, report slice, CLI ──
 async function verifyFailureLoop(log, fail) {
   if (ladderStage(1) !== "recorded" || ladderStage(2) !== "gate" || ladderStage(3) !== "promote" || ladderStage(9) !== "promote") {
@@ -6631,6 +6770,29 @@ async function verifyFailureLoop(log, fail) {
     if (slice2.warnings.some((w) => w.key === "lonely-cause")) fail("1-occurrence key must not warn");
     log("failure report slice OK (2+ occurrences only)");
 
+    // guard_denied paradox (idea-backlog 2026-06-19, fixed 2026-07-10): a guard_denied
+    // entry records a defense WORKING (the guard blocked the attempt) — it must stay
+    // visible but never escalate the ladder toward "propose a guard".
+    const g1 = await recordFailure(tmp, { key: "guarded-cause", what: "blocked 1", signal: "guard_denied" }, new Date("2026-06-11T03:00:00"));
+    if (g1.stage !== "recorded" || !g1.note.includes("blocked attempt")) fail(`guard-denied #1 must stay recorded: ${JSON.stringify(g1)}`);
+    await recordFailure(tmp, { key: "guarded-cause", what: "blocked 2", signal: "guard_denied" }, new Date("2026-06-11T03:01:00"));
+    const g3 = await recordFailure(tmp, { key: "guarded-cause", what: "blocked 3", signal: "guard_denied" }, new Date("2026-06-11T03:02:00"));
+    if (g3.count !== 3 || g3.guardDenied !== 3 || g3.stage !== "recorded") {
+      fail(`3 guard-denied blocks must NOT promote: ${JSON.stringify(g3)}`);
+    }
+    const sliceB = failureReportSlice(await scanFailures(tmp));
+    if (sliceB.warnings.some((w) => w.key === "guarded-cause")) fail("pure guard-denied key must not surface as a warning");
+    const g4 = await recordFailure(tmp, { key: "guarded-cause", what: "real miss", signal: "user_pushback" }, new Date("2026-06-11T03:03:00"));
+    if (g4.count !== 4 || g4.guardDenied !== 3 || g4.stage !== "recorded" || !g4.note.includes("first open occurrence")) {
+      fail(`1 real + 3 blocked must be recorded stage: ${JSON.stringify(g4)}`);
+    }
+    const g5 = await recordFailure(tmp, { key: "guarded-cause", what: "real miss 2", signal: "user_pushback" }, new Date("2026-06-11T03:04:00"));
+    if (g5.stage !== "gate" || !g5.note.includes("+3 guard-blocked")) fail(`2 real + 3 blocked must gate with suffix: ${JSON.stringify(g5)}`);
+    const sliceG = failureReportSlice(await scanFailures(tmp));
+    const wg = sliceG.warnings.find((w) => w.key === "guarded-cause");
+    if (!wg || wg.guardDenied !== 3 || wg.stage !== "gate") fail(`slice must carry the guardDenied split: ${JSON.stringify(wg)}`);
+    log("failure guard_denied OK (blocks never escalate; mixed keys ladder on real count; slice splits)");
+
     let cliOut = "";
     const collect = (s) => { cliOut += s; };
     const code = await runFailureCli(["record", "--key", "cli-cause", "--what", "via cli", "--evidence", "worklog/x.md"], tmp, collect, collect);
@@ -6650,13 +6812,15 @@ async function verifyFailureLoop(log, fail) {
         failures: { warnings: [
           { key: "sample-cause", count: 2, stage: "gate", rule: "some_rule", lastDate: "2026-06-11" },
           { key: "other-cause", count: 3, stage: "promote", rule: null, lastDate: "2026-06-10" },
+          { key: "guarded-cause", count: 6, guardDenied: 4, stage: "gate", rule: null, lastDate: "2026-06-12" },
         ], totalOpen: 5, omitted: 1 },
       });
       if (!rendered.includes("recurring failures")) fail("render missing recurring-failures section");
       if (!rendered.includes("sample-cause ×2") || !rendered.includes("MANDATORY") || !rendered.includes("some_rule")) fail("render missing gate line detail");
       if (!rendered.includes("other-cause ×3") || !rendered.includes("PROPOSE")) fail("render missing promote line detail");
+      if (!rendered.includes("guarded-cause ×2 (+4 guard-blocked)")) fail("render must split guard-blocked count out of the escalation count");
       if (!rendered.includes("+1 more")) fail("render missing omitted suffix");
-      log("failure report render OK (gate + promote lines, omitted suffix)");
+      log("failure report render OK (gate + promote lines, guard-blocked split, omitted suffix)");
     } finally {
       await rm(inst, { recursive: true, force: true });
     }
@@ -7039,8 +7203,12 @@ async function verifyGuard(log, fail) {
       const dup = await recordGuardDenial(tmp, "denied retry", new Date("2026-06-11T03:05:00"));
       if (dup !== null) fail("denial 5 min later must dedup to the same incident");
       const later = await recordGuardDenial(tmp, "denied later", new Date("2026-06-11T03:20:00"));
-      if (!later || later.count !== 2 || later.stage !== "gate") fail(`guard denial record #2: ${JSON.stringify(later)}`);
-      log("guard self-recording OK (ledger entry per incident, retry dedup, count climbs)");
+      // 2026-07-10: guard-denied blocks are defense-success records — the count climbs
+      // but the ladder must NOT escalate (the guard_denied paradox fix).
+      if (!later || later.count !== 2 || later.guardDenied !== 2 || later.stage !== "recorded") {
+        fail(`guard denial record #2: ${JSON.stringify(later)}`);
+      }
+      log("guard self-recording OK (ledger entry per incident, retry dedup, count climbs without escalating)");
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

@@ -746,6 +746,9 @@ export function renderSessionStartReport(
       readonly warnings: readonly {
         readonly key: string;
         readonly count: number;
+        /** Of `count`, guard-blocked attempts (defense held) — excluded from the
+         *  escalation count shown; optional so pre-field callers keep working. */
+        readonly guardDenied?: number;
         readonly stage: "recorded" | "gate" | "promote";
         readonly rule: string | null;
         readonly lastDate: string;
@@ -924,7 +927,11 @@ export function renderSessionStartReport(
         w.stage === "promote"
           ? "3rd+ occurrence — PROPOSE a deterministic guard to the user (ladder: promote; never self-install)"
           : `2nd occurrence — the covering rule's write-time gate is MANDATORY this session${w.rule ? ` (rule: ${w.rule})` : ""}`;
-      lines.push(`  - ${w.key} ×${w.count} (last ${w.lastDate}) — ${stageText}`);
+      // Escalation count excludes guard-denied blocks (defense holding, not missing).
+      // `?? 0` keeps a pre-field caller (older slice shape) rendering sanely.
+      const gd = w.guardDenied ?? 0;
+      const blocked = gd > 0 ? ` (+${gd} guard-blocked)` : "";
+      lines.push(`  - ${w.key} ×${w.count - gd}${blocked} (last ${w.lastDate}) — ${stageText}`);
     }
     if (fl.omitted > 0) lines.push(`  - …(+${fl.omitted} more — \`vortex failure list\`)`);
   }

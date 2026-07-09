@@ -17,6 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## Unreleased
+
+### @vortex-os/base
+
+- **New command `vortex source-map` — a queryable map of the user's own source code.** "Does my X do Y? Where is it implemented?" becomes an indexed lookup instead of an ad-hoc grep (or an unverified assertion — the recurring failure class this makes structurally cheaper to avoid). `index` scans the repos listed in `.agent/vortex.json` → `sourceMap.targets` (zero config: the instance's own code folders) into `data/_indexes/source-map.sqlite` — a disposable, machine-local derivative built on `node:sqlite` (Node ≥ 22.5; the command reports a clear error on older runtimes, nothing else is affected). GENERIC discriminator columns so one DB serves many programs: `solution` (bundle) · `system` (nearest package.json name) · `feature` (per-target regex rules, else file stem) · `kind` (function/class/const/interface/type/cli-command), plus file:line, signature, and the preceding JSDoc/`//` summary as a primary-source pointer. `find <term>` filters on any of them (`--json` for agents); `stats` shows freshness and per-bundle counts. The shared `AI-RULES.md` template now points agents at it before they grep — and before they assert what the user's code does.
+
+- **Failure ladder: guard-denied blocks no longer escalate (the guard_denied paradox).** A `guard_denied` ledger entry records a deterministic guard BLOCKING the mistake — the defense working — but it counted like any occurrence, so the better a guard worked, the sooner the ladder demanded "propose a deterministic guard" for a class that already had one (observed with `literal-control-bytes`: 4 blocked attempts surfaced as stage PROMOTE). The ladder stage, the session-start warnings, and the hot-slice filter now run on the ESCALATION count (open occurrences minus guard-denied blocks); blocked attempts stay visible as an explicit `guardDenied` split (`×2 (+4 guard-blocked)`) and `vortex failure record` returns a "defense held" note instead of an escalation demand when a pure block is recorded.
+
 ## [@vortex-os/memory-extended 0.7.5] — 2026-07-04
 
 - **Recall index: long memories stop re-embedding on tail-only edits (content hash now covers exactly the capped embed input).** The 0.7.3 input cap made the model see only the first 8,000 chars, but the incremental-skip hash still covered the FULL text — so editing a long memory past the cap re-embedded it into an identical vector on every rebuild (harmless, wasted model runs). The hash is now computed over the same capped input the model sees (`embedInputText`); a >cap memory re-embeds once after upgrading (hash basis changed), then stabilizes. In-window changes still re-embed as before.

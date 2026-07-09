@@ -335,6 +335,19 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return runFailureCli(argv.slice(1), ctx.dataDir, out, err);
     }
 
+    // `vortex source-map index|find|stats` — queryable map of the user's own
+    // source code (generic solution/system/feature/kind columns; targets from
+    // `.agent/vortex.json` → sourceMap). Deterministic, no LLM, no registry;
+    // loaded lazily (it imports node:sqlite, Node >= 22.5 — the command reports
+    // a clear error on older runtimes instead of breaking the whole CLI). Roots
+    // at the nearest instance like `failure` (agents may run it from subfolders).
+    if (argv[0] === "source-map") {
+      const { runSourceMapCli } = await import("./source-map.js");
+      const { resolveInstanceRoot } = await import("./guard.js");
+      const root = resolveInstanceRoot(process.cwd()) ?? repoRoot;
+      return runSourceMapCli(argv.slice(1), root, out, err);
+    }
+
     // Ritual subcommands that run a hook-style report rather than a slash
     // command. These do NOT need the registry/embedder, so probe is skipped.
     if (argv[0] === "session-start") {
@@ -458,6 +471,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
           `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
+          `  source-map     —  queryable map of your own source code (\`index\` rebuilds from .agent/vortex.json sourceMap.targets; \`find <term>\` answers "does my X do Y? where?"; \`stats\`)\n` +
           `  guard          —  deterministic hooks (\`write\` = PreToolUse control-byte deny; \`failure-admission\` = Stop self-admission nudge; wired by \`vortex init\`)\n\n` +
           `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +

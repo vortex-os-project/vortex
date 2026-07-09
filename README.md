@@ -100,7 +100,7 @@ npx vortex init
 
 `/recall` lights up only when the optional `@vortex-os/memory-extended` add-on is installed alongside base; every other command works base-only.
 
-CLI entry points: `npx vortex --list`, `npx vortex status`, `npx vortex session-start`, `npx vortex doctor`. Eye-candy included by default since 0.14.0: `init`/`update` wire a colored Claude Code status bar (model + effort meter, context gauge, rate limits, git, VortEX version) into `.claude/settings.json` — non-destructive (an existing bar is kept) and one-shot (delete the `statusLine` entry and it stays deleted). `npx vortex statusline install [--lite|--force]` still wires/switches it by hand.
+CLI entry points: `npx vortex --list`, `npx vortex status`, `npx vortex session-start`, `npx vortex doctor`. Code-aware lookups: `npx vortex source-map index|find|stats` maps your OWN programs (any repo — targets in `.agent/vortex.json` → `sourceMap.targets`, zero-config default = the instance's code folders) into a queryable symbol index with generic `solution/system/feature/kind` columns, so "does my X do Y? where?" is an indexed `find` with a file:line + doc-summary answer instead of a grep (needs Node ≥ 22.5 for the built-in sqlite). Eye-candy included by default since 0.14.0: `init`/`update` wire a colored Claude Code status bar (model + effort meter, context gauge, rate limits, git, VortEX version) into `.claude/settings.json` — non-destructive (an existing bar is kept) and one-shot (delete the `statusLine` entry and it stays deleted). `npx vortex statusline install [--lite|--force]` still wires/switches it by hand.
 
 ### A. GitHub instance (recommended)
 

@@ -40,7 +40,15 @@ export const FAILURES_DIR = "_failures";
 /** Ladder stages by open-occurrence count. */
 export type LadderStage = "recorded" | "gate" | "promote";
 
-/** Stage for a given open-occurrence count (1 → recorded, 2 → gate, 3+ → promote). */
+/**
+ * Stage for a given ESCALATION count (1 → recorded, 2 → gate, 3+ → promote).
+ * The escalation count excludes `guard_denied` entries: those record a guard
+ * BLOCKING the mistake — the defense working — so counting them toward "propose
+ * a deterministic guard" inverts the signal (the better a guard works, the
+ * louder the ladder would demand one; observed with literal-control-bytes,
+ * idea-backlog 2026-06-19, fixed 2026-07-10). Blocked attempts stay visible in
+ * the total count and per-group `guardDenied`, they just don't escalate.
+ */
 export function ladderStage(count: number): LadderStage {
   if (count >= 3) return "promote";
   if (count === 2) return "gate";
@@ -67,6 +75,10 @@ export interface FailureGroup {
   readonly key: string;
   /** OPEN occurrences only — resolved history no longer escalates. */
   readonly count: number;
+  /** Of `count`, entries with signal `guard_denied` (a defense BLOCKED the
+   *  mistake). Shown for visibility but excluded from ladder escalation. */
+  readonly guardDenied: number;
+  /** Derived from `count - guardDenied` (see ladderStage). */
   readonly stage: LadderStage;
   readonly lastDate: string;
   /** First non-null rule named across the group's entries. */
@@ -103,6 +115,8 @@ export interface RecordFailureResult {
   readonly key: string;
   /** Open occurrences for this key AFTER this record (i.e. includes it). */
   readonly count: number;
+  /** Of `count`, guard-denied blocks (excluded from ladder escalation). */
+  readonly guardDenied: number;
   readonly stage: LadderStage;
   /** Agent-facing one-liner explaining the ladder consequence of this count. */
   readonly note: string;
@@ -220,16 +234,22 @@ export async function recordFailure(
   const scan = await scanFailures(dataDir);
   const group = scan.groups.find((g) => g.key === key);
   const count = group?.count ?? 1;
-  const stage = ladderStage(count);
+  const guardDenied = group?.guardDenied ?? (signal === "guard_denied" ? 1 : 0);
+  // Escalation excludes guard-denied blocks (defense working ≠ defense missing).
+  const escalation = count - guardDenied;
+  const stage = ladderStage(escalation);
+  const blockedSuffix = guardDenied > 0 ? ` (+${guardDenied} guard-blocked, not escalating)` : "";
   const note =
-    stage === "promote"
-      ? `${ordinal(count)} open occurrence of "${key}" — ladder stage PROMOTE: propose a deterministic guard to the user (hook / pre-commit / wrapper). Never self-install.`
-      : stage === "gate"
-        ? group?.rule
-          ? `2nd open occurrence of "${key}" — ladder stage GATE: the covering rule's write-time gate is now mandatory (rule: ${group.rule}).`
-          : `2nd open occurrence of "${key}" — recurring with no covering rule named yet: link one with --rule, or propose a new memory rule, before this escalates further.`
-        : `first open occurrence of "${key}" recorded.`;
-  return { path, relPath: `${FAILURES_DIR}/${name}`, key, count, stage, note };
+    signal === "guard_denied" && stage === "recorded"
+      ? `guard denial recorded for "${key}" — ${ordinal(guardDenied)} blocked attempt; the defense held. Blocked attempts don't escalate the ladder.`
+      : stage === "promote"
+        ? `${ordinal(escalation)} open occurrence of "${key}"${blockedSuffix} — ladder stage PROMOTE: propose a deterministic guard to the user (hook / pre-commit / wrapper). Never self-install.`
+        : stage === "gate"
+          ? group?.rule
+            ? `2nd open occurrence of "${key}"${blockedSuffix} — ladder stage GATE: the covering rule's write-time gate is now mandatory (rule: ${group.rule}).`
+            : `2nd open occurrence of "${key}"${blockedSuffix} — recurring with no covering rule named yet: link one with --rule, or propose a new memory rule, before this escalates further.`
+          : `first open occurrence of "${key}" recorded.`;
+  return { path, relPath: `${FAILURES_DIR}/${name}`, key, count, guardDenied, stage, note };
 }
 
 /**
@@ -299,10 +319,12 @@ export async function scanFailures(dataDir: string): Promise<FailureScan> {
   }
   const groups: FailureGroup[] = [...byKey.entries()].map(([key, list]) => {
     const sorted = [...list].sort((a, b) => a.relPath.localeCompare(b.relPath));
+    const guardDenied = sorted.filter((e) => e.signal === "guard_denied").length;
     return {
       key,
       count: sorted.length,
-      stage: ladderStage(sorted.length),
+      guardDenied,
+      stage: ladderStage(sorted.length - guardDenied),
       lastDate: sorted[sorted.length - 1]!.date,
       rule: sorted.find((e) => e.rule)?.rule ?? null,
       titles: sorted.map((e) => e.title),
@@ -318,6 +340,7 @@ export interface FailureReportSlice {
   readonly warnings: readonly {
     readonly key: string;
     readonly count: number;
+    readonly guardDenied: number;
     readonly stage: LadderStage;
     readonly rule: string | null;
     readonly lastDate: string;
@@ -328,13 +351,16 @@ export interface FailureReportSlice {
 
 const MAX_REPORT_WARNINGS = 4;
 
-/** Slice a scan down to what the session-start report shows (stage gate/promote only, capped). */
+/** Slice a scan down to what the session-start report shows (stage gate/promote only, capped).
+ *  "Hot" is judged on the ESCALATION count (guard-denied blocks excluded) — a key whose
+ *  open entries are all successful guard blocks is a defense holding, not a warning. */
 export function failureReportSlice(scan: FailureScan): FailureReportSlice {
-  const hot = scan.groups.filter((g) => g.count >= 2);
+  const hot = scan.groups.filter((g) => g.count - g.guardDenied >= 2);
   return {
     warnings: hot.slice(0, MAX_REPORT_WARNINGS).map((g) => ({
       key: g.key,
       count: g.count,
+      guardDenied: g.guardDenied,
       stage: g.stage,
       rule: g.rule,
       lastDate: g.lastDate,
@@ -468,6 +494,7 @@ export async function runFailureCli(
       groups: scan.groups.map((g) => ({
         key: g.key,
         count: g.count,
+        guardDenied: g.guardDenied,
         stage: g.stage,
         lastDate: g.lastDate,
         rule: g.rule,
