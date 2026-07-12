@@ -188,7 +188,11 @@ CREATE TABLE IF NOT EXISTS conversation_extraction_state (
   content_hash TEXT NOT NULL,        -- sha256 of the normalized .jsonl bytes
   proposal_count INTEGER NOT NULL DEFAULT 0,  -- chunks that yielded candidates (informational)
   extractor_version TEXT,
-  extracted_at TEXT
+  extracted_at TEXT,
+  chunk_sig TEXT                     -- "maxChars/overlap" the in-progress chunks were cut with;
+                                     -- POSITIONAL chunk ids are only comparable under the SAME
+                                     -- params, so completion may be decided outside --scan only
+                                     -- when the deciding invocation's sig matches (Codex 2026-07-13)
 );
 
 -- Last extraction scan/emit attempt (single row) — makes the opt-in gate

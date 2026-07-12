@@ -1670,18 +1670,79 @@ try {
         assert.equal(count(r3), 1);                                   // hash change → re-emit
         assert.equal(proposalCount(), 0);                            // stale (unanchored) proposal purged on content change
 
-        // ── --emit path writes NO watermark; a later --scan finalizes it without re-emitting (Codex #2) ──
+        // ── pinned --emit is lifecycle-aware; --ingest finalizes under guards (2026-07-13;
+        //    supersedes the old "--emit writes NO watermark" contract — a per-item driver's
+        //    transcript otherwise showed pending until some unrelated later scan) ──
         const tB = join(archive, "TEMIT.jsonl");
         writeT(tB, "TEMIT", "umB", "we are dropping plan Q in favor of plan P");
         const e1 = join(ddir, "e1.json");
         execFileSync(node, cliArgs("--emit", e1, "--transcript", tB), { stdio: "ignore" });
         assert.equal(count(e1), 1);
+        assert.equal(wm("TEMIT").extractedAt, null);                  // pinned emit wrote the in-progress watermark
         ingestC0(tB, "umB", "dropping plan Q in favor of plan P");
-        assert.equal(wm("TEMIT"), null);                             // --emit/--ingest left no watermark
+        assert.ok(wm("TEMIT").extractedAt);                           // last chunk ingested → finalized immediately
         const e2 = join(ddir, "e2.json");
         execFileSync(node, cliArgs("--scan", e2, "--transcript", tB), { stdio: "ignore" });
-        assert.equal(count(e2), 0);                                   // already processed → finalized, not re-emitted
-        assert.ok(wm("TEMIT").extractedAt);                           // now watermarked done
+        assert.equal(count(e2), 0);                                   // scan agrees: up to date, nothing re-emitted
+        assert.ok(wm("TEMIT").extractedAt);
+
+        // ── ingest finalize guards: each mismatch leaves the transcript pending ──
+        // guard 1 + R2 laundering: chunk states minted with NO emit at all (no
+        // watermark) are unknown provenance — ingest must not finalize them, and a
+        // later emit wipes + re-mines them instead of trusting the alien ids
+        const tC = join(archive, "TBULK.jsonl");
+        writeT(tC, "TBULK", "umC", "we are dropping plan R in favor of plan S");
+        ingestC0(tC, "umC", "dropping plan R in favor of plan S");    // raw ingest, never emitted
+        assert.equal(wm("TBULK"), null);                              // guard 1: no watermark → not finalized
+        const b2 = join(ddir, "b2.json");
+        execFileSync(node, cliArgs("--emit", b2, "--transcript", tC), { stdio: "ignore" });
+        assert.equal(count(b2), 1);                                   // sigless states wiped → re-mined, not laundered
+        assert.equal(wm("TBULK").extractedAt, null);
+        const tD = join(archive, "TEDIT.jsonl");
+        writeT(tD, "TEDIT", "umD", "we are dropping plan T in favor of plan U");
+        execFileSync(node, cliArgs("--emit", join(ddir, "d1.json"), "--transcript", tD), { stdio: "ignore" });
+        writeT(tD, "TEDIT", "umD", "we are dropping plan T in favor of plan U today"); // edited mid-flight
+        ingestC0(tD, "umD", "dropping plan T in favor of plan U");
+        assert.equal(wm("TEDIT").extractedAt, null);                  // guard 2: hash changed → left pending
+        const tE = join(archive, "TXTRA.jsonl");
+        writeT(tE, "TXTRA", "umE", "we are dropping plan V in favor of plan W");
+        execFileSync(node, cliArgs("--emit", join(ddir, "x1.json"), "--transcript", tE), { stdio: "ignore" });
+        {
+          const s = new OntosStore(ddb);
+          try { s.setChunkState({ transcriptId: "TXTRA", chunkId: "c9", status: "processed_no_candidates", processedAt: "2026-07-13" }); } finally { s.close(); }
+        }
+        ingestC0(tE, "umE", "dropping plan V in favor of plan W");
+        assert.equal(wm("TXTRA").extractedAt, null);                  // guard 3: stale extra chunk id → left pending
+        // pinned emit on an already-complete transcript finalizes instead of re-emitting
+        const tF = join(archive, "TDONE.jsonl");
+        writeT(tF, "TDONE", "umF", "we are dropping plan G in favor of plan H");
+        execFileSync(node, cliArgs("--emit", join(ddir, "f1.json"), "--transcript", tF), { stdio: "ignore" });
+        {
+          // chunk mined but the finalize was somehow skipped (e.g. an old ingest)
+          const s = new OntosStore(ddb);
+          try { s.setChunkState({ transcriptId: "TDONE", chunkId: "c0", status: "processed_with_candidates", processedAt: "2026-07-13" }); } finally { s.close(); }
+        }
+        const f2 = join(ddir, "f2.json");
+        execFileSync(node, cliArgs("--emit", f2, "--transcript", tF), { stdio: "ignore" });
+        assert.equal(count(f2), 0);                                   // complete → nothing emitted
+        assert.ok(wm("TDONE").extractedAt);                           // …and the watermark was finalized
+
+        // ── params-alias guard (Codex 2026-07-13): a PARTIAL mine under other chunk
+        //    params can numerically alias the defaults' id space (both have a "c0") —
+        //    it must NOT be finalized by a defaults ingest, and a defaults re-emit
+        //    must wipe + re-mine instead of trusting the alien states ──
+        const tP = join(archive, "TPRM.jsonl");
+        writeT(tP, "TPRM", "umP", ("we are dropping plan J in favor of plan K. " + "pad ".repeat(12)).repeat(18)); // ~1600 chars
+        const p1 = join(ddir, "p1.json");
+        execFileSync(node, cliArgs("--emit", p1, "--transcript", tP, "--max-chars", "500"), { stdio: "ignore" });
+        assert.ok(count(p1) >= 2);                                    // fine chunking → several chunks
+        assert.equal(wm("TPRM").extractedAt, null);                   // in-progress, sig = 500/1
+        ingestC0(tP, "umP", "dropping plan J in favor of plan K");    // defaults ingest mines only "c0"
+        assert.equal(wm("TPRM").extractedAt, null);                   // sig mismatch → NOT finalized (the alias hole, closed)
+        const p2 = join(ddir, "p2.json");
+        execFileSync(node, cliArgs("--emit", p2, "--transcript", tP), { stdio: "ignore" }); // defaults re-emit
+        assert.equal(count(p2), 1);                                   // params changed → wiped + re-mines from scratch
+        assert.equal(wm("TPRM").extractedAt, null);
 
         // ── --host scopes --scan to ONE host's transcripts (cross-vendor guard) ──
         const hc = join(archive, "claude-code");

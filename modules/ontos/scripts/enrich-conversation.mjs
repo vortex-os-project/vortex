@@ -218,10 +218,68 @@ function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+// Chunk-params signature. Positional chunk ids (c0, c1…) are only comparable when
+// they were cut with the SAME params — a transcript partially mined under one
+// --max-chars can numerically alias a different param set's id space (Codex
+// 2026-07-13), so the in-progress watermark records this sig and any finalizer
+// outside --scan must match it before deciding completion.
+const chunkSig = `${maxChars}/${overlap}`;
+
+// One transcript's watermark lifecycle — SHARED by --emit (pinned or bulk) and
+// --scan so every emitting invocation maintains it identically (2026-07-13,
+// Codex rounds 1–2). Rules, in order:
+//   · finalized + unchanged hash → up-to-date (grandfathered even if sigless);
+//   · WIPE chunk states + unconfirmed candidates when the states cannot be
+//     trusted: content hash changed (stale ids, unanchored candidates), watermark
+//     sig differs from this invocation's (ids from another param set), the states
+//     have NO sig-carrying watermark at all (unknown provenance — a raw ingest or
+//     a pre-sig mine; trusting them would launder alien ids into the current sig),
+//     or alien EXTRA ids alongside an all-processed derived set (would wedge);
+//   · exact-set complete → finalize; anything else → in-progress watermark, resume.
+// Accepted residuals (Codex R3 2026-07-13, rejected as disproportionate):
+//   · finalized sigless watermarks stay GRANDFATHERED — validating them would
+//     re-mine whole archives whose chunking predates the 0.3.9 oversized-split
+//     change (mass token cost) to close a hole reachable only via manual
+//     custom-params misuse that no shipped flow performs;
+//   · chunk states carry no per-chunk hash/sig provenance, so a stale in-flight
+//     worker result landing right after a wipe can re-stamp one chunk — bounded
+//     by the advisory single-run marker and by ingest's anchor validation
+//     (stale-content proposals fail to anchor); a future concurrency pass may
+//     bind run ids to chunk states.
+// Returns { status: "up-to-date"|"finalized"|"pending", done(chunkId) }.
+function transcriptLifecycle(store, transcriptId, path, chunks, today) {
+  const hash = sha256File(path);
+  const wm = store.getTranscriptExtraction(transcriptId);
+  if (wm && wm.contentHash === hash && wm.extractedAt) return { status: "up-to-date", done: () => true };
+  let states = new Map(store.chunkStatesFor(transcriptId).map((s) => [s.chunkId, s.status || ""]));
+  const done = (id) => (states.get(id) || "").startsWith("processed");
+  const untrusted =
+    (wm != null && wm.contentHash !== hash) ||
+    (wm != null && wm.chunkSig != null && wm.chunkSig !== chunkSig) ||
+    (states.size > 0 && (wm == null || wm.chunkSig == null)) ||
+    (chunks.length > 0 && states.size !== chunks.length && chunks.every((c) => done(c.chunkId)));
+  if (untrusted) {
+    store.deleteChunkStates(transcriptId);
+    store.deleteUnconfirmedConversationProposals(transcriptId);
+    states = new Map();
+  }
+  const complete = chunks.length > 0 && states.size === chunks.length && chunks.every((c) => done(c.chunkId));
+  store.markTranscriptExtracted({
+    transcriptId,
+    contentHash: hash,
+    proposalCount: complete ? chunks.filter((c) => states.get(c.chunkId) === "processed_with_candidates").length : 0,
+    extractorVersion: EXTRACTOR_VERSION,
+    extractedAt: complete ? today : null,
+    chunkSig,
+  });
+  return { status: complete ? "finalized" : "pending", done };
+}
+
 const store = new OntosStore(dbPath);
 try {
   if (mode === "emit") {
     const files = listTranscripts(archiveDir);
+    const today = new Date().toISOString().slice(0, 10);
     const requests = [];
     let transcripts = 0;
     let emittedChunks = 0;
@@ -230,9 +288,16 @@ try {
       if (messages.length === 0) continue;
       if (isWorkerTranscript(messages)) continue; // skip the extractor's own worker sessions (self-feed guard)
       transcripts++;
-      for (const chunk of chunkMessages(messages, { maxChars, overlap })) {
-        const st = store.getChunkState(transcriptId, chunk.chunkId);
-        if (st && st.status && st.status.startsWith("processed")) continue; // done — skip
+      const chunks = chunkMessages(messages, { maxChars, overlap });
+      // Every emit — pinned OR bulk — maintains the same transcript watermark --scan
+      // does (2026-07-13, Codex R1+R2): a per-item driver (emit → mine → ingest)
+      // completes without waiting for a later scan, untrusted chunk states are wiped
+      // instead of silently skipped, and an already-complete transcript is finalized
+      // instead of left looking forever pending (the dashboard 미추출 bug).
+      const lc = transcriptLifecycle(store, transcriptId, path, chunks, today);
+      if (lc.status !== "pending") continue; // up-to-date or just finalized — nothing to emit
+      for (const chunk of chunks) {
+        if (lc.done(chunk.chunkId)) continue; // resume: skip already-processed chunks
         requests.push({
           ...buildConversationRequest(transcriptId, chunk, ""),
           transcriptPath: path,
@@ -248,6 +313,10 @@ try {
       `[enrich-conversation] emit: ${emittedChunks} chunk request(s) from ${transcripts} transcript(s)` +
         `${limit !== Infinity ? ` (limit ${limit})` : ""}${ioFile ? ` -> ${ioFile}` : ""}`,
     );
+    if (emittedChunks > 0)
+      console.error(
+        `[enrich-conversation] cost: fulfilling these costs ≈ ${emittedChunks} LLM call(s) (1 per ~${maxChars}-char chunk) — conversation mining is the token-heavy path`,
+      );
     store.setScanStatus({
       mode: "mined",
       op: "emit",
@@ -271,60 +340,38 @@ try {
     let upToDate = 0; // transcripts already watermarked done + unchanged
     let emittedChunks = 0;
     for (const path of files) {
-      let hash, pt;
+      let pt, lc, chunks;
       try {
-        hash = sha256File(path);
         pt = parseFile(path);
+        if (pt.messages.length === 0) continue; // empty/unparseable: nothing to extract, do NOT seal
+        if (isWorkerTranscript(pt.messages)) continue; // skip the extractor's own worker sessions (self-feed guard)
+        chunks = chunkMessages(pt.messages, { maxChars, overlap });
+        // Shared lifecycle (see transcriptLifecycle): up-to-date skip, untrusted-state
+        // wipe (content/params/provenance), exact-set finalize, else in-progress
+        // watermark — identical to what --emit now maintains.
+        lc = transcriptLifecycle(store, pt.transcriptId, path, chunks, today);
       } catch {
         continue; // unreadable path — skip this scan, retry next (no watermark written)
       }
-      if (pt.messages.length === 0) continue; // empty/unparseable: nothing to extract, do NOT seal
-      if (isWorkerTranscript(pt.messages)) continue; // skip the extractor's own worker sessions (self-feed guard)
-      const wm = store.getTranscriptExtraction(pt.transcriptId);
-      if (wm && wm.contentHash === hash && wm.extractedAt) {
+      if (lc.status === "up-to-date") {
         upToDate++;
         continue; // fully extracted and unchanged
       }
-      if (wm && wm.contentHash !== hash) {
-        // Content changed since last seen: positional chunk ids are stale AND the old
-        // candidates no longer anchor — drop both before re-extracting.
-        store.deleteChunkStates(pt.transcriptId);
-        store.deleteUnconfirmedConversationProposals(pt.transcriptId);
-      }
-      const chunks = chunkMessages(pt.messages, { maxChars, overlap });
-      const states = new Map(store.chunkStatesFor(pt.transcriptId).map((s) => [s.chunkId, s.status || ""]));
-      const done = (id) => (states.get(id) || "").startsWith("processed");
-      if (chunks.every((c) => done(c.chunkId))) {
-        // Every chunk already processed (a prior --emit/--ingest with no watermark, or a
-        // resume that just completed) → finalize the watermark; do NOT re-emit or spend
-        // the --limit on it.
-        const withCandidates = chunks.filter((c) => states.get(c.chunkId) === "processed_with_candidates").length;
-        store.markTranscriptExtracted({
-          transcriptId: pt.transcriptId,
-          contentHash: hash,
-          proposalCount: withCandidates,
-          extractorVersion: EXTRACTOR_VERSION,
-          extractedAt: today,
-        });
+      if (lc.status === "finalized") {
+        // Every chunk already processed (a resume that just completed, or a per-item
+        // mine whose ingest predates the ingest-finalize) → watermark finalized; do
+        // NOT re-emit or spend the --limit on it.
         completed++;
         continue;
       }
-      // Not complete. Record an IN-PROGRESS watermark (hash set, extractedAt = null) so a
-      // later content change is detectable even before completion (a partial transcript
-      // would otherwise have no hash to compare). Then emit unprocessed chunks (resume),
+      // Not complete: an IN-PROGRESS watermark (hash + chunk sig) was recorded so a
+      // later content/params change is detectable. Emit unprocessed chunks (resume),
       // subject to the per-run transcript cap.
       pending++;
-      store.markTranscriptExtracted({
-        transcriptId: pt.transcriptId,
-        contentHash: hash,
-        proposalCount: 0,
-        extractorVersion: EXTRACTOR_VERSION,
-        extractedAt: null,
-      });
       if (included >= limit) continue; // over the per-run cap — defer to a later run
       included++;
       for (const chunk of chunks) {
-        if (done(chunk.chunkId)) continue; // resume: skip already-processed chunks
+        if (lc.done(chunk.chunkId)) continue; // resume: skip already-processed chunks
         requests.push({
           ...buildConversationRequest(pt.transcriptId, chunk, ""),
           transcriptPath: path,
@@ -341,6 +388,10 @@ try {
         `${deferred > 0 ? `, ${deferred} deferred (limit ${limit})` : ""}; ${completed} completed, ${upToDate} up to date` +
         `${ioFile ? ` -> ${ioFile}` : ""}`,
     );
+    if (emittedChunks > 0)
+      console.error(
+        `[enrich-conversation] cost: fulfilling these costs ≈ ${emittedChunks} LLM call(s) (1 per ~${maxChars}-char chunk) — conversation mining is the token-heavy path`,
+      );
     store.setScanStatus({
       mode: "mined",
       op: "scan",
@@ -443,6 +494,7 @@ try {
     let rejected = 0;
     let chunks = 0;
     let skipped = 0;
+    const touched = new Map(); // transcriptId → { parsedT, abs } for the finalize pass below
     for (const item of parsed) {
       const transcriptPath = item?.transcriptPath;
       const chunkId = item?.chunkId;
@@ -498,13 +550,50 @@ try {
         schemaVersion: SCHEMA_VERSION,
         processedAt: at,
       });
+      touched.set(parsedT.transcriptId, { parsedT, abs });
     }
-    // NOTE: the transcript-level watermark is written by `--scan` (which owns the
-    // extraction lifecycle and always re-chunks with its OWN params), NOT here —
-    // marking it in ingest would race scan's chunk params and could prematurely mark
-    // a transcript done. ingest only stamps per-chunk state (above).
+    // Transcript-level completion (2026-07-13). Historically ONLY --scan stamped
+    // extracted_at (blind stamping here could race a scan that chunked with other
+    // params) — but that left a per-item driver's transcript (emit → mine → ingest)
+    // showing "pending" until some unrelated later scan. Ingest may now finalize,
+    // under guards that make the params race impossible:
+    //   1. an IN-PROGRESS watermark exists whose chunk-params signature equals THIS
+    //      invocation's (a lifecycle-aware emitter — scan or the pinned emit —
+    //      recorded the hash + params it cut chunks from; positional chunk ids are
+    //      only comparable under the same params — Codex 2026-07-13),
+    //   2. its content hash equals the file's CURRENT hash (nothing changed mid-flight),
+    //   3. re-chunking with THIS invocation's params reproduces EXACTLY the stored
+    //      chunk-state ids, and every one is processed (no missing, no extras).
+    // Any mismatch → left pending; the next --scan (lifecycle owner) decides.
+    let finalized = 0;
+    for (const { parsedT, abs } of touched.values()) {
+      const wm = store.getTranscriptExtraction(parsedT.transcriptId);
+      if (!wm || wm.extractedAt) continue; // no watermark / already done
+      if (wm.chunkSig == null || wm.chunkSig !== chunkSig) continue; // params sig mismatch (guard 1)
+      let hash;
+      try {
+        hash = sha256File(abs);
+      } catch {
+        continue;
+      }
+      if (wm.contentHash !== hash) continue; // changed mid-flight (guard 2)
+      const ids = chunkMessages(parsedT.messages, { maxChars, overlap }).map((c) => c.chunkId);
+      const states = new Map(store.chunkStatesFor(parsedT.transcriptId).map((s) => [s.chunkId, s.status || ""]));
+      if (ids.length === 0 || states.size !== ids.length) continue; // extra/missing stored ids (guard 3)
+      if (!ids.every((id) => (states.get(id) || "").startsWith("processed"))) continue; // incomplete
+      store.markTranscriptExtracted({
+        transcriptId: parsedT.transcriptId,
+        contentHash: hash,
+        proposalCount: ids.filter((id) => states.get(id) === "processed_with_candidates").length,
+        extractorVersion: EXTRACTOR_VERSION,
+        extractedAt: at,
+        chunkSig,
+      });
+      finalized++;
+    }
     console.error(
-      `[enrich-conversation] ingest: ${accepted} accepted, ${rejected} rejected, ${skipped} skipped, across ${chunks} chunk(s); run ${runId}`,
+      `[enrich-conversation] ingest: ${accepted} accepted, ${rejected} rejected, ${skipped} skipped, across ${chunks} chunk(s)` +
+        `${finalized > 0 ? `; ${finalized} transcript(s) completed` : ""}; run ${runId}`,
     );
   }
   console.error(`[enrich-conversation] db: ${store.dbPath}`);

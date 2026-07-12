@@ -219,6 +219,8 @@ export class OntosStore {
     };
     ensure("relation_proposals", "rejected_at", "TEXT");
     ensure("relation_proposals", "asked_at", "TEXT");
+    // Chunk-params signature on the extraction watermark (2026-07-13), additive.
+    ensure("conversation_extraction_state", "chunk_sig", "TEXT");
     // Date anchor on conversation evidence (2026-07-04), additive.
     ensure("proposal_evidence", "message_at", "TEXT");
     // Phase-2 (conversation extraction) provenance, additive.
@@ -1092,15 +1094,19 @@ export class OntosStore {
     proposalCount: number;
     extractorVersion?: string | null;
     extractedAt?: string | null;
+    /** "maxChars/overlap" the chunks were cut with — positional chunk ids are only
+     *  comparable under the same params, so a non-scan finalizer must match it. */
+    chunkSig?: string | null;
   }): void {
     this.db
       .prepare(
         `INSERT INTO conversation_extraction_state
-           (transcript_id, content_hash, proposal_count, extractor_version, extracted_at)
-         VALUES (@transcriptId, @contentHash, @proposalCount, @extractorVersion, @extractedAt)
+           (transcript_id, content_hash, proposal_count, extractor_version, extracted_at, chunk_sig)
+         VALUES (@transcriptId, @contentHash, @proposalCount, @extractorVersion, @extractedAt, @chunkSig)
          ON CONFLICT(transcript_id) DO UPDATE SET
            content_hash = excluded.content_hash, proposal_count = excluded.proposal_count,
-           extractor_version = excluded.extractor_version, extracted_at = excluded.extracted_at`,
+           extractor_version = excluded.extractor_version, extracted_at = excluded.extracted_at,
+           chunk_sig = excluded.chunk_sig`,
       )
       .run({
         transcriptId: s.transcriptId,
@@ -1108,6 +1114,7 @@ export class OntosStore {
         proposalCount: s.proposalCount,
         extractorVersion: s.extractorVersion ?? null,
         extractedAt: s.extractedAt ?? null,
+        chunkSig: s.chunkSig ?? null,
       });
   }
 
@@ -1139,10 +1146,11 @@ export class OntosStore {
     proposalCount: number;
     extractorVersion: string | null;
     extractedAt: string | null;
+    chunkSig: string | null;
   } | null {
     const r = this.db
       .prepare(
-        `SELECT transcript_id, content_hash, proposal_count, extractor_version, extracted_at
+        `SELECT transcript_id, content_hash, proposal_count, extractor_version, extracted_at, chunk_sig
          FROM conversation_extraction_state WHERE transcript_id = ?`,
       )
       .get(transcriptId) as
@@ -1152,6 +1160,7 @@ export class OntosStore {
           proposal_count: number;
           extractor_version: string | null;
           extracted_at: string | null;
+          chunk_sig: string | null;
         }
       | undefined;
     if (!r) return null;
@@ -1161,6 +1170,7 @@ export class OntosStore {
       proposalCount: r.proposal_count,
       extractorVersion: r.extractor_version,
       extractedAt: r.extracted_at,
+      chunkSig: r.chunk_sig,
     };
   }
 
