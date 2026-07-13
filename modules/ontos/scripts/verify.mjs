@@ -51,6 +51,10 @@ import {
   writeExtractionRun,
   readExtractionRun,
   clearExtractionRun,
+  isSafeModelId,
+  parseEconomyModelPolicy,
+  selectCodexEconomyModel,
+  resolveEconomyModel,
 } from "../dist/enrich/index.js";
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
@@ -73,6 +77,47 @@ function check(name, fn) {
 const tmp = mkdtempSync(join(tmpdir(), "vortex-ontos-"));
 const store = new OntosStore(join(tmp, "ontos.sqlite"));
 try {
+  console.log("[verify-ontos] economy model policy");
+  const modelPolicy = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "model-policy.json"), "utf8"));
+  const futureCatalog = {
+    models: [
+      { slug: "gpt-9-frontier", description: "Most capable", visibility: "list", priority: 1 },
+      { slug: "gpt-9-nano", description: "Cheapest model", visibility: "list", priority: 4 },
+      { slug: "review-mini", description: "Cost-efficient auto-review", visibility: "list", priority: 2 },
+    ],
+  };
+  check("economy policy resolves the Claude family alias", () => {
+    assert.equal(resolveEconomyModel("claude", modelPolicy), "haiku");
+  });
+  check("economy policy selects a future cheap Codex model and excludes auto-review", () => {
+    assert.equal(selectCodexEconomyModel(futureCatalog, modelPolicy), "gpt-9-nano");
+  });
+  check("economy policy rejects regex-like signals and unsafe model ids", () => {
+    assert.equal(isSafeModelId("mini;whoami"), false);
+    assert.throws(() => parseEconomyModelPolicy({
+      ...modelPolicy,
+      codex: { ...modelPolicy.codex, economySignals: [".*"] },
+    }), /invalid economy model signals/);
+  });
+  check("resolve-ontos-model CLI exposes the Claude economy alias", () => {
+    const result = spawnSync(process.execPath, [
+      join(dirname(fileURLToPath(import.meta.url)), "resolve-economy-model.mjs"),
+      "--backend", "claude", "--json",
+    ], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { backend: "claude", model: "haiku", policy: "economy" });
+  });
+  check("package exports and ships the economy policy + resolver bin", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    assert.equal(pkg.exports["./model-policy.json"], "./model-policy.json");
+    assert.equal(pkg.bin["resolve-ontos-model"], "scripts/resolve-economy-model.mjs");
+    assert.ok(pkg.files.includes("model-policy.json"));
+    assert.ok(pkg.files.includes("scripts/resolve-economy-model.mjs"));
+    assert.ok(existsSync(join(root, "model-policy.json")));
+    assert.ok(existsSync(join(root, "scripts", "resolve-economy-model.mjs")));
+  });
+
   console.log("[verify-ontos] sqlite store");
 
   store.upsertObject({ id: "decision:A", type: "decision", label: "A" });

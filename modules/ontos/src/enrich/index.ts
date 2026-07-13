@@ -43,6 +43,17 @@ export {
 } from "./sensitivity.js";
 export type { SensitivityVerdict, EgressGateInput, EgressDecision, EgressPayload } from "./sensitivity.js";
 export {
+  isSafeModelId,
+  parseEconomyModelPolicy,
+  selectCodexEconomyModel,
+  resolveEconomyModel,
+} from "./model-policy.js";
+export type {
+  EconomyModelPolicy,
+  CodexModelCatalogEntry,
+  CodexModelCatalog,
+} from "./model-policy.js";
+export {
   deriveConversationUse,
   deriveGuardEligible,
   applyDecay,

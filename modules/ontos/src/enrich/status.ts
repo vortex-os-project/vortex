@@ -231,6 +231,10 @@ export interface ExtractionRun {
   readonly pid?: number;
   readonly total?: number;
   readonly done?: number;
+  /** Active provider/model selected by an agent-mediated driver. */
+  readonly backend?: "claude" | "codex" | "source-host";
+  readonly model?: string;
+  readonly modelPolicy?: "economy";
   readonly startedAt?: string;
   /** Heartbeat — writers MUST bump this as items complete. ISO timestamp. */
   readonly updatedAt: string;

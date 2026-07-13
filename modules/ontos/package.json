@@ -21,19 +21,23 @@
     "./sqlite": {
       "types": "./dist/sqlite/index.d.ts",
       "default": "./dist/sqlite/index.js"
-    }
+    },
+    "./model-policy.json": "./model-policy.json"
   },
   "files": [
     "dist",
     "scripts/rebuild-ontos.mjs",
     "scripts/enrich-ontos.mjs",
     "scripts/enrich-conversation.mjs",
+    "scripts/resolve-economy-model.mjs",
+    "model-policy.json",
     "README.md"
   ],
   "bin": {
     "rebuild-ontos": "scripts/rebuild-ontos.mjs",
     "enrich-ontos": "scripts/enrich-ontos.mjs",
-    "enrich-conversation": "scripts/enrich-conversation.mjs"
+    "enrich-conversation": "scripts/enrich-conversation.mjs",
+    "resolve-ontos-model": "scripts/resolve-economy-model.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

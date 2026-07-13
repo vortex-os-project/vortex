@@ -21,7 +21,7 @@ traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
 
 Phase 1 (text-first graph) is the foundation below; Phase 2 (conversation
 extraction + cross-model verification) is the section after it. Implemented and
-verified (typecheck/build/verify 142/142; confirmed on a real instance — e.g.
+verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
 `literal-control-bytes` → 6 occurrences, guard fires):
 
 - **`sqlite/OntosStore`** — schema; idempotent object/relation upsert
@@ -43,7 +43,10 @@ verified (typecheck/build/verify 142/142; confirmed on a real instance — e.g.
   request, validate the agent's proposals (vocab + domain/range), tier them
   (deterministic HIGH / cross-model MEDIUM / self LOW / disagreed rejected), and
   store them as PROPOSALS only. A proposal never reaches the trusted graph until
-  human-confirmed.
+  human-confirmed. Economy workers use a role policy rather than pinned model IDs:
+  `resolve-ontos-model --backend claude|codex` resolves the current low-cost model
+  from the shipped policy and the active Codex account's model catalog, and fails
+  closed instead of falling through to an unknown expensive default.
 - **`writeback`** (§5-bis) — on confirm, persist the relation to the source record's
   `ontos:` frontmatter block via a format-preserving `parseDocument` round-trip
   (idempotent; malformed/colliding/ambiguous frontmatter untouched), so confirmed
