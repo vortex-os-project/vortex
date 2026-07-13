@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Unit tests for reply-voice.mjs (pure logic: spoken composition + transcript-turn parsing).
 // Run: npm run test:reply  (or: node scripts/test-reply-voice.mjs). No desktop / TTS needed.
-import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC } from './reply-voice.mjs';
+import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC, applyLexicon, mergeLexicon, DEFAULT_LEXICON } from './reply-voice.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
@@ -107,6 +107,32 @@ console.log('=== composeSpokenReply ===');
   const out = composeSpokenReply(LONG_FIRST, 400);
   check('no dangling title-only outline item', !out.includes('남은 것'), `out=${out.slice(0, 60)}…`);
   check('headed reply with dropped outline does not read untitled body fragments', !out.includes('쉼표로 계속 이어'));
+}
+
+console.log('=== pronunciation lexicon ===');
+{
+  const lex = mergeLexicon(null);
+  check('default term replaced, case-insensitive', applyLexicon('Commit 두 건을 남겼습니다.', lex) === '커밋 두 건을 남겼습니다.');
+  check('longest key wins', applyLexicon('Claude Code에서 확인', lex) === '클로드 코드에서 확인');
+  check('no match inside a longer Latin word', applyLexicon('digits 값', lex) === 'digits 값');
+  check('multi-word tech name', applyLexicon('computer-use 애드온', lex) === '컴퓨터 유즈 애드온');
+  check('unknown Latin left untouched', applyLexicon('foobar 상태', lex) === 'foobar 상태');
+  check('vortex deliberately absent (pinned English)', !('vortex' in DEFAULT_LEXICON));
+}
+{
+  const lex = mergeLexicon({ commit: '코밋', hook: '' });
+  check('user override wins', applyLexicon('commit 완료', lex) === '코밋 완료');
+  check('empty-string opt-out restores original', applyLexicon('hook 실행', lex) === 'hook 실행');
+}
+{
+  const lex = mergeLexicon({ 'c++': '씨쁠쁠' });
+  check('regex-special key is escaped, not crashed', applyLexicon('c++ 코드', lex) === '씨쁠쁠 코드');
+}
+{
+  const lex = mergeLexicon({ foo: 'bar 노트', bar: '바' });
+  check('a reading is never reprocessed by a later entry (single pass)', applyLexicon('foo 확인', lex) === 'bar 노트 확인');
+  const trimmed = mergeLexicon({ ' commit ': '코밋' });
+  check('user keys are trimmed', applyLexicon('commit 완료', trimmed) === '코밋 완료');
 }
 
 console.log('=== budgetChars ===');

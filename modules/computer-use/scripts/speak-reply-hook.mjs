@@ -37,7 +37,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { composeSpokenReply, budgetChars, parseTurn } from './reply-voice.mjs';
+import { composeSpokenReply, budgetChars, parseTurn, applyLexicon, mergeLexicon } from './reply-voice.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -109,7 +109,8 @@ function replyVoiceConfig(cwd) {
   lockWaitMs = Math.min(lockWaitMs, 120000);
   const envSettle = num(process.env.VORTEX_CU_REPLY_SETTLE_MS);
   const settleTimeoutMs = envSettle != null && envSettle > 0 ? Math.min(envSettle, 30000) : 7000;
-  return { budgetSeconds, lockWaitMs, settleTimeoutMs };
+  const lexicon = rv.lexicon && typeof rv.lexicon === 'object' ? rv.lexicon : null;
+  return { budgetSeconds, lockWaitMs, settleTimeoutMs, lexicon };
 }
 
 // Read only the transcript's TAIL (the current turn lives there) instead of re-reading a whole late-session file
@@ -241,7 +242,9 @@ function main() {
   if (earsBusy() && cfg.lockWaitMs <= 0) return diag({ ...base, skip: 'ears-busy' });
   const engine = (s.engine === 'supertonic' || (s.engine === 'auto' && supertonicReady(s.modelDir, s.voice))) ? 'supertonic' : 'fallback';
   const budget = budgetChars(cfg.budgetSeconds, engine, s.speed);
-  const line = composeSpokenReply(res.turn.text, budget);
+  // Pronunciation lexicon LAST — after composition, right before the TTS — so known Latin terms are spoken with
+  // their Hangul readings instead of native-English phonology (deterministic guard, owner-approved 2026-07-14).
+  const line = applyLexicon(composeSpokenReply(res.turn.text, budget), mergeLexicon(cfg.lexicon));
   // Diag identifies WHAT was picked without persisting reply content (Codex r1 fix 5): a short hash by default;
   // set VORTEX_CU_REPLY_DIAG_TEXT=1 to record the plaintext lead while actively debugging a wrong-line pick.
   // A code-/table-only reply composes to '' — intentional silence (the screen carries what a voice can't).

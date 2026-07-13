@@ -22,6 +22,69 @@ export function budgetChars(budgetSeconds, engine, speed) {
   return Math.max(240, Math.round((Number(budgetSeconds) > 0 ? Number(budgetSeconds) : 35) * rate));
 }
 
+// ── pronunciation lexicon ──
+// Latin-script terms left in Korean prose get read with native-English phonology by the TTS ("혀 굴린 발음" —
+// owner complaint ×5, failure ledger tts-unfriendly-spoken-copy, ladder PROMOTE → this deterministic guard,
+// approved 2026-07-14). Right before speaking, known terms are swapped for their Hangul readings. The default
+// set covers the repeat offenders in agent replies; instances extend/override via computer-use.config.json →
+// replyVoice.lexicon ({"term": "한글 읽기"}; "" removes a default so the original pronunciation is kept).
+// NOTE "vortex" is deliberately ABSENT: the owner pinned its English pronunciation (memory 2026-06).
+// Keys are matched case-insensitively on whole Latin runs (no match inside a longer word), longest key first.
+export const DEFAULT_LEXICON = {
+  'computer-use': '컴퓨터 유즈',
+  'claude code': '클로드 코드',
+  'vs code': '브이에스 코드',
+  'gitea': '깃티',
+  'github': '깃허브',
+  'claude': '클로드',
+  'codex': '코덱스',
+  'commit': '커밋',
+  'push': '푸시',
+  'hook': '훅',
+  'git': '깃',
+  'node': '노드',
+  'npm': '엔피엠',
+  'json': '제이슨',
+  'mcp': '엠시피',
+  'cli': '씨엘아이',
+  'api': '에이피아이',
+  'sdk': '에스디케이',
+  'config': '컨피그',
+  'ontos': '온토스',
+  'base': '베이스',
+  'worklog': '워크로그',
+  'changelog': '체인지로그',
+  'readme': '리드미',
+  'supertonic': '수퍼토닉',
+};
+
+export function mergeLexicon(userLexicon) {
+  const merged = { ...DEFAULT_LEXICON };
+  for (const [k, v] of Object.entries(userLexicon || {})) {
+    if (typeof k !== 'string' || !k.trim()) continue;
+    const key = k.trim().toLowerCase();
+    if (typeof v === 'string' && v !== '') merged[key] = v;
+    else delete merged[key];   // "" / null = opt a default back out to the original pronunciation
+  }
+  return merged;
+}
+
+// SINGLE-pass replacement over one alternation of every term (longest first): a reading is never itself
+// re-matched by a later entry (Codex catch — a user reading that contains Latin text would otherwise cascade),
+// and the function-form replacement means readings can never be mangled as $-patterns.
+export function applyLexicon(text, lexicon) {
+  const s = String(text || '');
+  const entries = Object.entries(lexicon || {})
+    .filter(([k, v]) => k && typeof v === 'string' && v !== '')
+    .sort((a, b) => b[0].length - a[0].length);   // longest first: "claude code" wins over "claude"
+  if (!entries.length) return s;
+  const byKey = new Map(entries.map(([k, v]) => [k.toLowerCase(), v]));
+  const alternation = entries.map(([k]) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  let re;
+  try { re = new RegExp(`(?<![A-Za-z0-9])(?:${alternation})(?![A-Za-z0-9])`, 'gi'); } catch { return s; }
+  return s.replace(re, (m) => byKey.get(m.toLowerCase()) ?? m);
+}
+
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
 export function scrubInline(s) {
   s = String(s || '');
