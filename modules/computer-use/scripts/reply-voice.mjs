@@ -1,0 +1,207 @@
+// computer-use — reply-voice composition + transcript-turn parsing. PURE logic (no fs/process/env) so the unit
+// tests (test-reply-voice.mjs) can drive it directly; speak-reply-hook.mjs owns the I/O around it.
+//
+// WHY a composer instead of "first 3 sentences": reading only the lead of a long structured reply sounds like the
+// agent is still working ("is it still searching?" — owner report 2026-07-14). The reply's own structure is the
+// segmentation contract — first paragraph = conclusion, headings = sections, closing paragraph = the ask — so the
+// composer extracts CONCLUSION → OUTLINE (section titles + one sentence each) → QUESTION and fills a per-instance
+// spoken-time budget (seconds → chars via the calibrated speech rate). One knob, graceful degradation: a small
+// budget naturally collapses to conclusion+question; a large one approaches a full outline.
+
+// ── speech-rate calibration ──
+// supertonic: measured on the shipped Supertonic model (ko, speed 1.0) by rendering a 167-char Korean sample
+// to WAV via `speak-supertonic.mjs --to-wav` and dividing chars by audio duration (2026-07-14: 167 chars /
+// 26.4s ≈ 6.3). Effective rate scales linearly with the session's `speed` multiplier (the model divides
+// durations by it). fallback: the built-in Windows voice, unmeasured — a nearby figure; erring low reads less.
+export const CHARS_PER_SEC = { supertonic: 6.3, fallback: 5.5 };
+
+export function budgetChars(budgetSeconds, engine, speed) {
+  const rate = (engine === 'supertonic' ? CHARS_PER_SEC.supertonic : CHARS_PER_SEC.fallback)
+    * (Number(speed) > 0 ? Number(speed) : 1.0);
+  // Floor at 240 so no budget setting ever reads LESS than the old 3-sentence lead did.
+  return Math.max(240, Math.round((Number(budgetSeconds) > 0 ? Number(budgetSeconds) : 35) * rate));
+}
+
+// Strip inline markup only (line-level markers are handled while blocks are parsed).
+export function scrubInline(s) {
+  s = String(s || '');
+  s = s.replace(/`[^`]*`/g, ' ');                   // inline code (unreadable aloud)
+  s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');  // links/images -> their text
+  s = s.replace(/[*_~]+/g, '');                     // bold/italic/strike marks
+  s = s.replace(/\s+/g, ' ').trim();
+  return s;
+}
+
+export function sentences(text) {
+  return String(text || '').split(/(?<=[.!?。!?…])\s+/).filter((s) => s.trim());
+}
+
+// strict=true emits WHOLE sentences only (empty when even the first doesn't fit) — used for outline/extension
+// segments so no mid-sentence cut can slip in through them (Codex r2 fix 1). The conclusion keeps the non-strict
+// fallback slice: reading a clipped conclusion beats total silence when a reply opens with one huge sentence.
+export function takeLead(text, maxSent, maxChars, strict = false) {
+  const out = [];
+  let used = 0;
+  for (const s of sentences(text)) {
+    if (out.length >= maxSent || used + s.length + (out.length ? 1 : 0) > maxChars) break;
+    out.push(s); used += s.length + 1;
+  }
+  if (strict) return out.join(' ').trim();
+  return (out.join(' ') || String(text || '')).slice(0, maxChars).trim();
+}
+
+function takeTail(text, maxSent, maxChars) {
+  const ss = sentences(text);
+  const out = [];
+  for (let i = ss.length - 1; i >= 0 && out.length < maxSent; i--) {
+    if (out.join(' ').length + ss[i].length + (out.length ? 1 : 0) > maxChars) break;
+    out.unshift(ss[i]);
+  }
+  // Whole sentences only — a question that cannot fit is DROPPED, never cut mid-sentence (Codex r1 fix 2).
+  return out.join(' ').trim();
+}
+
+// Parse markdown into speakable blocks: paragraphs and headings survive; fenced code, tables and rules are
+// dropped whole (inherently unreadable aloud — the screen keeps them). Bold-only lines count as headings
+// (the reply style uses them as section titles).
+export function parseBlocks(md) {
+  const blocks = [];
+  let fence = false;
+  let para = [];
+  const flush = () => { const t = para.join(' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
+  for (const line of String(md || '').slice(0, 24000).split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) { flush(); fence = !fence; continue; }
+    if (fence) continue;
+    if (!line.trim()) { flush(); continue; }
+    if (/^\s*\|/.test(line)) { flush(); continue; }                 // table row
+    if (/^\s*[-*_]{3,}\s*$/.test(line)) { flush(); continue; }      // horizontal rule
+    const h = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
+    if (h) { flush(); blocks.push({ type: 'heading', text: h[1].trim() }); continue; }
+    const b = line.match(/^\s*\*\*([^*]{1,80})\*\*:?\s*$/);
+    if (b) { flush(); blocks.push({ type: 'heading', text: b[1].trim() }); continue; }
+    para.push(line.replace(/^\s*>\s?/, '').replace(/^\s*[-*+]\s+/, '').replace(/^\s*\d+[.)]\s+/, ''));
+  }
+  flush();
+  return blocks;
+}
+
+// Compose the spoken form of a reply within a character budget.
+// Segments, in spoken order: conclusion (first paragraph's lead — always) → outline (each section title + its
+// first sentence, while budget lasts) → question (the closing ask). The question's room is RESERVED off the top
+// before the body is sized, and only whole sentences are ever emitted — so the ask is either read in full or
+// (when it alone cannot fit the budget) dropped, never truncated mid-sentence (Codex r1 fix 2). Output may
+// exceed the budget only by whole-sentence rounding, never by a blind cut.
+export function composeSpokenReply(md, budget) {
+  budget = Math.max(120, Number(budget) || 240);
+  const blocks = parseBlocks(md);
+  const paras = blocks.filter((x) => x.type === 'para');
+  if (!paras.length) {
+    // Code-/table-only reply: nothing a voice can carry (matches the old lead-reader, which also went silent on
+    // code-only text). Headings, if any, are read; otherwise the caller records an empty-composition diagnostic.
+    return blocks.map((x) => scrubInline(x.text)).filter(Boolean).join('. ').slice(0, budget).trim();
+  }
+
+  const first = scrubInline(paras[0].text);
+
+  // The closing ask: detected FIRST so its room can be reserved. Capped relative to the budget so a tiny budget
+  // cannot be blown past by a long ask (the whole-sentence rule above then drops what can't fit).
+  let question = '';
+  const questionCap = Math.min(170, Math.floor(budget * 0.6));
+  const lastScrub = scrubInline(paras[paras.length - 1].text);
+  if (paras.length > 1) {
+    if (/[??]/.test(lastScrub)) question = takeTail(lastScrub, 2, questionCap);
+  } else if (/[??]/.test(first)) {
+    question = takeTail(first, 1, questionCap);
+  }
+  const bodyBudget = Math.max(80, budget - (question ? question.length + 1 : 0));
+
+  const conclusion = takeLead(first, 3, Math.max(80, Math.min(Math.floor(budget * 0.55), bodyBudget)));
+  const parts = [conclusion];
+  let remaining = bodyBudget - conclusion.length;
+
+  const outline = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].type !== 'heading') continue;
+    const title = scrubInline(blocks[i].text);
+    if (!title) continue;
+    let firstSent = '';
+    if (i + 1 < blocks.length && blocks[i + 1].type === 'para') firstSent = takeLead(scrubInline(blocks[i + 1].text), 1, 110, true);
+    outline.push(firstSent ? `${title}. ${firstSent}` : `${title}.`);
+  }
+  for (const item of outline) {
+    if (item.length + 1 > remaining) break;
+    parts.push(item); remaining -= item.length + 1;
+  }
+  if (!outline.length) {
+    // Unstructured reply: keep reading subsequent paragraphs' leads into the leftover budget. Whole sentences
+    // only (strict) — so a long closing question that failed its reservation can only enter here IN FULL, never
+    // as a mid-sentence fragment (Codex r2 fix 1).
+    for (let k = 1; k < paras.length - (question ? 1 : 0); k++) {
+      const lead = takeLead(scrubInline(paras[k].text), 2, 170, true);
+      if (!lead || lead.length + 1 > remaining) break;
+      parts.push(lead); remaining -= lead.length + 1;
+    }
+  }
+  if (question && !parts.some((p) => p.includes(question))) parts.push(question);
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+// Parse the CURRENT turn out of transcript lines (raw JSONL strings), walking backward from the end.
+// Returns:
+//   spoke   — a COVERING speak-tool call happened this turn (input.coversReply !== false), so the backstop must
+//             stay silent. A speak explicitly marked coversReply:false is a mid-turn progress note — it does NOT
+//             suppress reading the final reply (owner decision 2026-07-14: progress narration and the final
+//             reading coexist).
+//   text    — the turn's last user-facing text block.
+//   closing — that text is genuinely the CLOSING reply: nothing tool-related comes after it and it does not share
+//             a message with a tool_use. A mid-turn note (text emitted before tool calls) is NOT closing — the
+//             settle loop keeps polling instead of reading it aloud (the 2026-07-14 wrong-line incident: the hook
+//             read a turn-start status note because the closing reply had not reached the transcript file yet).
+//   sawBoundary — the walk reached a real typed user prompt. When the caller fed only a TAIL WINDOW of the
+//             transcript and this is false, the turn may extend further back — re-read with a larger window
+//             before trusting the speak-suppression result.
+export function parseTurn(lines) {
+  let spoke = false;
+  let text = '';
+  let closing = false;
+  let toolMet = false;   // tool activity seen AFTER (chronologically) the point we're scanning
+  let found = false;
+  let sawBoundary = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let o; try { o = JSON.parse(lines[i]); } catch { continue; }   // half-flushed last line parses as garbage -> skip
+    const m = o.message || o;
+    const role = m.role || o.type;
+    const content = m.content;
+    if (role === 'user') {
+      const arr = Array.isArray(content) ? content : null;
+      const hasToolResult = !!arr && arr.some((b) => b && b.type === 'tool_result');
+      const pureToolResult = !!arr && arr.length > 0 && arr.every((b) => b && b.type === 'tool_result');
+      // Injected system/hook lines (system-reminder text, possibly riding on a tool_result) are part of THIS
+      // turn — not a user prompt. Only a genuine typed prompt is the turn boundary.
+      const txt = arr ? arr.filter((b) => b && b.type === 'text' && b.text).map((b) => b.text).join('\n') : String(content || '');
+      const injected = o.isMeta === true || /^\s*</.test(txt) && txt.includes('system-reminder');
+      if (!pureToolResult && !hasToolResult && !injected) { sawBoundary = true; break; }   // real user prompt -> stop
+      if (hasToolResult && !found) toolMet = true;
+      continue;
+    }
+    if (role === 'assistant' && Array.isArray(content)) {
+      let hasToolUse = false;
+      for (const b of content) {
+        if (b && b.type === 'tool_use') {
+          hasToolUse = true;
+          const n = b.name || '';
+          // EXACT speak-tool match (namespaced or bare) — never a loose /speak/ substring.
+          if (n === 'speak' || /(^|__)speak$/.test(n)) {
+            if (!(b.input && b.input.coversReply === false)) spoke = true;
+          }
+        }
+      }
+      const t = content.filter((b) => b && b.type === 'text' && b.text).map((b) => b.text).join('\n').trim();
+      if (!found) {
+        if (t) { text = t; found = true; closing = !toolMet && !hasToolUse; }
+        else if (hasToolUse) toolMet = true;
+      }
+    }
+  }
+  return { spoke, text, closing, sawBoundary };
+}

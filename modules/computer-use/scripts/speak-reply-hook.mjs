@@ -3,12 +3,29 @@
 //
 // WHY: when an instance turns reply-voice on, the agent is supposed to speak each reply via the `speak` tool, but
 // it reliably forgets during heavy tool work (failure ledger: standing-directive-dropped-under-task-focus). This
-// Stop hook is the deterministic guarantee: at turn end, IF the agent did NOT already call a speak tool this turn,
-// it speaks the lead of the agent's final text reply. When the agent DID speak, the hook stays silent (no double).
+// Stop hook is the deterministic guarantee: at turn end, IF the agent did NOT already cover the reply with a speak
+// call this turn, it reads the agent's CLOSING text reply — composed (conclusion → section outline → closing
+// question) into a per-instance spoken-time budget, not just a 3-sentence lead. A speak call marked
+// coversReply:false is a mid-turn progress note and does NOT suppress this reading (progress narration and the
+// final reading coexist — owner decision 2026-07-14).
+//
+// SETTLE-BEFORE-READ: the transcript file can lag the turn end (observed 2026-07-14: the hook read a turn-START
+// status note aloud because the closing reply had not reached the file yet). The hook now polls until the turn's
+// last text is genuinely CLOSING (no tool activity after it) and the file has stopped growing; if that never
+// happens within the settle timeout it stays SILENT (silence beats reading a mid-turn note) and records why in
+// the diagnostic file (reply-voice-diag.jsonl in the state dir, self-capped).
 //
 // Contract (Claude Code Stop hook): reads a JSON object on stdin: { transcript_path, cwd, session_id,
-// stop_hook_active, ... }. Exits 0 with NO stdout -> non-blocking, the turn ends normally; the TTS runs detached.
-// Toggle off with VORTEX_CU_REPLY_VOICE=off. Windows-only (the TTS path is Windows).
+// stop_hook_active, ... }. Exits 0 with NO stdout -> non-blocking (wired async), the turn ends normally; the TTS
+// runs detached. Toggle off with VORTEX_CU_REPLY_VOICE=off. Windows-only (the TTS path is Windows).
+//
+// Config (instance-root computer-use.config.json, hot-read every turn — no server restart needed):
+//   "replyVoice": { "budgetSeconds": 35, "lockWaitMs": 15000 }
+// budgetSeconds — target spoken length; converted to a char budget via the calibrated speech rate × the session's
+//   speed multiplier (env override: VORTEX_CU_REPLY_VOICE_BUDGET). Clamped 5..180.
+// lockWaitMs — how long the reading may WAIT for the shared speakers before being dropped (env override:
+//   VORTEX_CU_REPLY_LOCK_WAIT_MS). Default 15000: the closing reading is the actual answer, worth a short queue —
+//   set 0 to restore the old drop-when-busy. Settle timeout: VORTEX_CU_REPLY_SETTLE_MS (default 7000).
 //
 // Voice consistency: Claude Code passes no session id to MCP servers, so the hook can't be handed the session's
 // claimed voice directly. The MCP server PUBLISHES its resolved TTS settings to a cwd-keyed file (active-tts-<key>.json);
@@ -17,8 +34,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { composeSpokenReply, budgetChars, parseTurn } from './reply-voice.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,6 +47,7 @@ function cuStateDir() {
   return d;
 }
 function cwdKey(p) { return String(p || process.cwd()).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'default'; }
+function sleepSync(ms) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch {} }
 
 // Read this session's resolved TTS settings (published by the MCP server) so the hook matches its voice. Returns
 // null if the file is ABSENT/unreadable — the caller then stays SILENT rather than guess a voice/language that
@@ -47,69 +67,86 @@ function activeTts(cwd) {
   };
 }
 
-// Walk the transcript backward over the CURRENT turn (the assistant lines since the last real user prompt). Return
-// { spoke, text }: spoke = the agent already called a speak tool this turn; text = its final user-facing text block.
-function lastTurn(transcriptPath) {
-  let lines;
-  try { lines = fs.readFileSync(transcriptPath, 'utf8').split(/\r?\n/).filter(Boolean); } catch { return { spoke: false, text: '' }; }
-  let spoke = false, finalText = '';
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let o; try { o = JSON.parse(lines[i]); } catch { continue; }
-    const m = o.message || o;
-    const role = m.role || o.type;
-    const content = m.content;
-    if (role === 'user') {
-      // A tool_result comes back as a user-role line; that's part of THIS turn, keep scanning. A real user prompt
-      // (string content, or a text block, and not solely tool_result) is the turn boundary -> stop.
-      const isToolResult = Array.isArray(content) && content.length > 0 && content.every((b) => b && b.type === 'tool_result');
-      if (!isToolResult) break;
-      continue;
-    }
-    if (role === 'assistant' && Array.isArray(content)) {
-      for (const b of content) {
-        // EXACT speak-tool match (the MCP `speak` tool, namespaced or bare) — not a loose /speak/ that would
-        // false-match an unrelated tool whose name merely contains "speak".
-        if (b && b.type === 'tool_use') { const n = b.name || ''; if (n === 'speak' || /(^|__)speak$/.test(n)) spoke = true; }
-      }
-      if (!finalText) {   // first text block found scanning backward = the turn's LAST (closing) text
-        const t = content.filter((b) => b && b.type === 'text' && b.text).map((b) => b.text).join('\n').trim();
-        if (t) finalText = t;
-      }
-    }
-  }
-  return { spoke, text: finalText };
+// Per-turn hot-read config: instance-root computer-use.config.json → replyVoice section; env overrides win.
+function replyVoiceConfig(cwd) {
+  let rv = {};
+  try { rv = (JSON.parse(fs.readFileSync(path.join(cwd || process.cwd(), 'computer-use.config.json'), 'utf8')) || {}).replyVoice || {}; } catch {}
+  const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
+  const envBudget = num(process.env.VORTEX_CU_REPLY_VOICE_BUDGET);
+  let budgetSeconds = envBudget != null && envBudget > 0 ? envBudget : (num(rv.budgetSeconds) != null && num(rv.budgetSeconds) > 0 ? num(rv.budgetSeconds) : 35);
+  budgetSeconds = Math.min(Math.max(budgetSeconds, 5), 180);
+  const envWait = num(process.env.VORTEX_CU_REPLY_LOCK_WAIT_MS);
+  let lockWaitMs = envWait != null && envWait >= 0 ? envWait : (num(rv.lockWaitMs) != null && num(rv.lockWaitMs) >= 0 ? num(rv.lockWaitMs) : 15000);
+  lockWaitMs = Math.min(lockWaitMs, 120000);
+  const envSettle = num(process.env.VORTEX_CU_REPLY_SETTLE_MS);
+  const settleTimeoutMs = envSettle != null && envSettle > 0 ? Math.min(envSettle, 30000) : 7000;
+  return { budgetSeconds, lockWaitMs, settleTimeoutMs };
 }
 
-// Reduce a markdown reply to a short spoken LEAD (the conclusion — the agent leads with it). Strip code, markup,
-// links, list/quote markers; collapse whitespace; keep the first ~2-3 sentences, capped. Best-effort: English
-// words remain (a backstop; the agent's own manual `speak` lines are the Hangul-clean primary path).
-function cleanForSpeech(md, cap) {
-  let s = String(md || '');
-  if (s.length > cap * 8) s = s.slice(0, cap * 8);  // pre-cap before the regex passes so a pathological huge reply can't burn CPU
-  s = s.replace(/```[\s\S]*?```/g, ' ');          // fenced code
-  s = s.replace(/`[^`]*`/g, ' ');                  // inline code
-  s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1'); // links/images -> text
-  s = s.replace(/^\s{0,3}#{1,6}\s+/gm, '');        // headings
-  s = s.replace(/^\s{0,3}>\s?/gm, '');             // blockquotes
-  s = s.replace(/^\s*[-*+]\s+/gm, '');             // bullets
-  s = s.replace(/^\s*\d+\.\s+/gm, '');             // ordered list
-  s = s.replace(/[*_~]+/g, '');                    // bold/italic/strike marks
-  s = s.replace(/\s+/g, ' ').trim();
-  if (!s) return '';
-  // Take a concise lead: first few sentences up to the cap.
-  const lead = [];
-  let used = 0;
-  for (const sent of s.split(/(?<=[.!?。!?…])\s+/)) {
-    if (lead.length >= 3 || used + sent.length > cap) break;
-    lead.push(sent); used += sent.length + 1;
-  }
-  let out = (lead.join(' ') || s).slice(0, cap).trim();
-  return out;
+// Read only the transcript's TAIL (the current turn lives there) instead of re-reading a whole late-session file
+// on every poll (Codex r1 fix 4). If the tail window did not reach the turn's start (no typed-prompt boundary
+// seen), escalate ONCE per poll to the full file so speak-suppression can't be missed.
+const TAIL_WINDOW = 2 * 1024 * 1024;
+function readTurnLines(tp) {
+  let size = -1;
+  try { size = fs.statSync(tp).size; } catch { return { lines: [], size, truncated: false }; }
+  const start = Math.max(0, size - TAIL_WINDOW);
+  let text = '';
+  try {
+    const fd = fs.openSync(tp, 'r');
+    try {
+      const buf = Buffer.alloc(size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      text = buf.toString('utf8');
+    } finally { fs.closeSync(fd); }
+  } catch { return { lines: [], size, truncated: false }; }
+  if (start > 0) { const nl = text.indexOf('\n'); text = nl >= 0 ? text.slice(nl + 1) : ''; }   // drop the cut partial line
+  return { lines: text.split(/\r?\n/).filter(Boolean), size, truncated: start > 0 };
 }
 
-// Are the shared ears busy RIGHT NOW? Checked at turn-end BEFORE we spend time synthesizing, so a busy-at-fire
-// backstop reply is dropped up front — closing the Supertonic window where synthesis (~1-2s) could outlast the
-// busy period and then play a stale reply late. (The renderer's own wait=0 still covers the free->busy race.)
+// Poll the transcript until the turn's CLOSING text is present and the file has stopped growing (two identical
+// sizes one interval apart). A covering speak call returns immediately (the answer is already voiced). On timeout
+// WITHOUT that stability, settled stays FALSE — the caller keeps silent rather than risk reading a still-growing
+// reply (silence beats a wrong line; Codex r1 fix 1).
+function settleTurn(tp, settleTimeoutMs) {
+  const t0 = Date.now();
+  let prevSize = -1;
+  let turn = { spoke: false, text: '', closing: false };
+  let size = -1;
+  let polls = 0;
+  for (;;) {
+    let r = readTurnLines(tp);
+    turn = parseTurn(r.lines);
+    if (r.truncated && !turn.sawBoundary) { try { turn = parseTurn(fs.readFileSync(tp, 'utf8').split(/\r?\n/).filter(Boolean)); } catch {} }
+    size = r.size;
+    polls++;
+    if (turn.spoke) return { turn, settled: true, waitedMs: Date.now() - t0, size, polls };
+    if (turn.text && turn.closing && size === prevSize) return { turn, settled: true, waitedMs: Date.now() - t0, size, polls };
+    if (Date.now() - t0 >= settleTimeoutMs) return { turn, settled: false, waitedMs: Date.now() - t0, size, polls };
+    prevSize = size;
+    sleepSync(350);
+  }
+}
+
+// One JSONL line per firing — what was picked and why (or why not) — so a wrong/missing reading is diagnosable
+// from the last few lines instead of a re-occurrence hunt. Self-capped: trimmed to the newest ~80 lines past 128KB.
+function diag(rec) {
+  try {
+    const p = path.join(cuStateDir(), 'reply-voice-diag.jsonl');
+    try {
+      if (fs.statSync(p).size > 131072) {
+        const tail = fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(Boolean).slice(-80);
+        fs.writeFileSync(p, tail.join('\n') + '\n');
+      }
+    } catch {}
+    fs.appendFileSync(p, JSON.stringify(rec) + '\n');
+  } catch {}
+}
+
+// Are the shared ears busy RIGHT NOW? With lockWaitMs=0 this is checked BEFORE synthesizing so a busy-at-fire
+// reading is dropped up front (the old drop-when-busy). With a positive lockWaitMs the reading instead queues at
+// the renderer's cross-process lock for up to that long — the closing reading is the actual answer, worth a short
+// wait — and is dropped only if the ears never free up.
 // "Busy" = the speak lock file exists and its recorded owner PID is alive; a dead/absent owner is not busy.
 function earsBusy() {
   try {
@@ -137,22 +174,20 @@ function supertonicReady(modelDir, voice) {
   } catch { return false; }
 }
 
-function speak(text, s) {
+function speak(text, s, lockWaitMs, maxChars) {
   // Reuse the same coordinated renderers the `speak` tool uses (they acquire the cross-process speak lock, so the
-  // hook's voice never overlaps another host / a manual speak). Priority 'agent' => waits its turn, BUT with a
-  // DROP-WHEN-BUSY: a backstop reply plays only if the ears are free right now; if busy it is dropped, never queued
-  // — so rapid turns can't backlog stale replies that play late, and a playing utterance is never cut off. (Wait 0 =
-  // skip-if-busy; honored by Get-CULockWaitMs. Override grace with VORTEX_CU_REPLY_LOCK_WAIT_MS if you'd rather wait.)
-  const env = { ...process.env, VORTEX_CU_SPEAK_LOCK_WAIT_MS: process.env.VORTEX_CU_REPLY_LOCK_WAIT_MS || '0' };
+  // hook's voice never overlaps another host / a manual speak). Priority 'agent' => waits its turn up to the
+  // configured lockWaitMs (0 = skip-if-busy; honored by Get-CULockWaitMs).
+  const env = { ...process.env, VORTEX_CU_SPEAK_LOCK_WAIT_MS: String(lockWaitMs) };
   const useSuper = (s.engine === 'supertonic' || s.engine === 'auto') && supertonicReady(s.modelDir, s.voice);
   let child;
   if (useSuper) {
-    const args = [path.join(__dirname, 'speak-supertonic.mjs'), '--text', text, '--voice', s.voice, '--lang', s.lang, '--model-dir', s.modelDir, '--priority', 'agent', '--max-chars', '2000'];
+    const args = [path.join(__dirname, 'speak-supertonic.mjs'), '--text', text, '--voice', s.voice, '--lang', s.lang, '--model-dir', s.modelDir, '--priority', 'agent', '--max-chars', String(maxChars)];
     if (s.speed != null) args.push('--speed', String(s.speed));
     if (s.gain != null) args.push('--gain', String(s.gain));
     child = spawn(process.execPath, args, { stdio: 'ignore', detached: true, windowsHide: true, env });
   } else {
-    const args = ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'speak.ps1'), '-Text', text, '-Priority', 'agent', '-MaxChars', '2000'];
+    const args = ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'speak.ps1'), '-Text', text, '-Priority', 'agent', '-MaxChars', String(maxChars)];
     child = spawn(resolvePwsh(), args, { stdio: 'ignore', detached: true, windowsHide: true, env });
   }
   child.on('error', () => {});
@@ -167,13 +202,24 @@ function main() {
   if (input.stop_hook_active) return;                 // never loop
   const tp = input.transcript_path;
   if (!tp || !fs.existsSync(tp)) return;
-  const { spoke, text } = lastTurn(tp);
-  if (spoke) return;                                  // the agent already spoke this turn -> stay silent
-  if (earsBusy()) return;                             // someone's speaking -> drop this backstop BEFORE synthesizing
+  const cfg = replyVoiceConfig(input.cwd);
+  const res = settleTurn(tp, cfg.settleTimeoutMs);
+  const base = { ts: new Date().toISOString(), key: cwdKey(input.cwd), size: res.size, waitedMs: res.waitedMs, polls: res.polls, settled: res.settled };
+  if (res.turn.spoke) return diag({ ...base, skip: 'agent-spoke' });          // covered by the agent's own speak
+  if (!res.turn.text || !res.settled) return diag({ ...base, skip: 'no-closing-text' }); // silence beats a mid-turn note
   const s = activeTts(input.cwd);
-  if (!s) return;                                     // no published session voice -> stay silent (don't guess)
-  const line = cleanForSpeech(text, 600);   // speak a concise lead (the conclusion), not the whole reply
-  if (line) speak(line, s);
+  if (!s) return diag({ ...base, skip: 'no-published-voice' });               // don't guess a voice
+  if (earsBusy() && cfg.lockWaitMs <= 0) return diag({ ...base, skip: 'ears-busy' });
+  const engine = (s.engine === 'supertonic' || (s.engine === 'auto' && supertonicReady(s.modelDir, s.voice))) ? 'supertonic' : 'fallback';
+  const budget = budgetChars(cfg.budgetSeconds, engine, s.speed);
+  const line = composeSpokenReply(res.turn.text, budget);
+  // Diag identifies WHAT was picked without persisting reply content (Codex r1 fix 5): a short hash by default;
+  // set VORTEX_CU_REPLY_DIAG_TEXT=1 to record the plaintext lead while actively debugging a wrong-line pick.
+  // A code-/table-only reply composes to '' — intentional silence (the screen carries what a voice can't).
+  const leadInfo = !line ? { skip: 'empty-composition' }
+    : (process.env.VORTEX_CU_REPLY_DIAG_TEXT === '1' ? { lead: line.slice(0, 80) } : { leadHash: crypto.createHash('sha1').update(line).digest('hex').slice(0, 10) });
+  diag({ ...base, spoken: !!line, budget, chars: line.length, ...leadInfo });
+  if (line) speak(line, s, cfg.lockWaitMs, Math.max(2000, budget + 200));
 }
 
 try { main(); } catch {}

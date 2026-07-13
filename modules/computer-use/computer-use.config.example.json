@@ -18,6 +18,11 @@
     "duck": true,
     "duckFactor": 0.3
   },
+  "_replyVoice_comment": "Turn-end spoken reading of the agent's reply (the reply-voice Stop-hook backstop; off entirely when VORTEX_CU_REPLY_VOICE=off). 'budgetSeconds' is the target spoken length: the hook composes conclusion -> section outline -> closing question from the reply's own structure and fills that budget (a small budget naturally collapses to conclusion+question; the spoken-time-to-chars conversion uses the calibrated speech rate and the session's 'speed'). 'lockWaitMs' is how long the reading may WAIT for the shared speakers before being dropped (0 = drop immediately when something else is talking). Unlike the sections above, this one is re-read EVERY TURN by the hook — changes apply without a server restart. Env overrides win: VORTEX_CU_REPLY_VOICE_BUDGET (seconds) / VORTEX_CU_REPLY_LOCK_WAIT_MS / VORTEX_CU_REPLY_SETTLE_MS.",
+  "replyVoice": {
+    "budgetSeconds": 35,
+    "lockWaitMs": 15000
+  },
   "_companion_comment": "Adaptive companion (classify_activity). 'uiaCanvasMax' is the UIA element-count cutoff below which a screen-filling window is treated as a GPU canvas (game/video) — raise it if a game with some on-screen widgets is misread as an app. 'profiles' overrides per-class cadence/proactivity, e.g. make game coaching chattier with GAME.cadenceSec=20. Classes: GAME, DEV, MEDIA, BROWSING, PRODUCTIVITY, UNKNOWN. Env override: VORTEX_CU_UIA_CANVAS_MAX. See docs/adaptive-companion.md. Restart the server after changing.",
   "companion": {
     "uiaCanvasMax": 5,

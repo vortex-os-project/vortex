@@ -1,0 +1,148 @@
+#!/usr/bin/env node
+// Unit tests for reply-voice.mjs (pure logic: spoken composition + transcript-turn parsing).
+// Run: npm run test:reply  (or: node scripts/test-reply-voice.mjs). No desktop / TTS needed.
+import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC } from './reply-voice.mjs';
+
+let pass = 0, fail = 0;
+const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
+
+// ── transcript line builders (Claude Code JSONL shape) ──
+const asst = (...blocks) => JSON.stringify({ message: { role: 'assistant', content: blocks } });
+const text = (t) => ({ type: 'text', text: t });
+const tool = (name, input = {}) => ({ type: 'tool_use', name, input });
+const toolResult = () => JSON.stringify({ message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } });
+const userPrompt = (t) => JSON.stringify({ message: { role: 'user', content: t } });
+const reminder = () => JSON.stringify({ message: { role: 'user', content: [{ type: 'text', text: '<system-reminder>tasks…</system-reminder>' }] }, isMeta: true });
+
+const STRUCTURED = [
+  '결론입니다 — 기록을 찾았습니다. 검토와 논의를 거쳐 확정된 건이 있습니다.',
+  '',
+  '## 첫째 절',
+  '첫째 절의 첫 문장입니다. 둘째 문장은 낭독에서 빠져야 합니다.',
+  '',
+  '| 표 | 헤더 |',
+  '|---|---|',
+  '| 값 | 값 |',
+  '',
+  '**둘째 절**',
+  '둘째 절의 첫 문장입니다.',
+  '```',
+  'code_block_content()',
+  '```',
+  '',
+  '이 건을 이어서 진행하시겠습니까?',
+].join('\n');
+
+console.log('=== composeSpokenReply ===');
+{
+  const out = composeSpokenReply(STRUCTURED, 400);
+  check('conclusion leads', out.startsWith('결론입니다'));
+  check('outline carries section titles', out.includes('첫째 절') && out.includes('둘째 절'));
+  check('outline carries first sentences', out.includes('첫째 절의 첫 문장입니다.'));
+  check('closing question is read', out.includes('진행하시겠습니까?'));
+  check('question comes last', out.trim().endsWith('진행하시겠습니까?'));
+  check('table content excluded', !out.includes('헤더'));
+  check('code content excluded', !out.includes('code_block_content'));
+}
+{
+  const LONG_SECTIONS = [
+    '결론입니다 — 기록을 찾았습니다. 검토와 논의를 거쳐 확정된 건이 있습니다.',
+    '',
+    '## 첫째 절',
+    '첫째 절의 첫 문장은 일부러 아주 길게 써서 작은 예산의 남는 자리에는 결코 통째로 들어갈 수 없도록 만들어 둔 문장입니다.',
+    '',
+    '이 건을 이어서 진행하시겠습니까?',
+  ].join('\n');
+  const out = composeSpokenReply(LONG_SECTIONS, 120);
+  check('small budget collapses to conclusion+question', out.includes('결론입니다') && out.includes('진행하시겠습니까?') && !out.includes('아주 길게 써서'));
+  check('small budget respects the cap (+slack)', out.length <= 180, `len=${out.length}`);
+}
+{
+  const flat = '문장 하나. 문장 둘. 문장 셋. 문장 넷. 문장 다섯.\n\n다음 문단의 첫 문장. 다음 문단의 둘째 문장.';
+  const out = composeSpokenReply(flat, 600);
+  check('unstructured reply reads on into later paragraphs', out.includes('다음 문단의 첫 문장'));
+}
+{
+  const one = '하나의 문단입니다. 둘째 문장. 셋째 문장. 넷째 문장. 어떻게 할까요?';
+  const out = composeSpokenReply(one, 400);
+  check('single-paragraph ask still reaches the voice', out.includes('어떻게 할까요?'));
+}
+{
+  const LONG_ASK = '결론 문장입니다.\n\n이 질문은 일부러 아주 길게 늘여 써서 작은 예산의 예약 상한만이 아니라 결론을 빼고 남는 본문 예산 전체보다도 길어지도록 같은 취지의 수식을 거듭거듭 덧붙여 어떤 경로로도 통째로는 들어가지 못하게 만든, 들어가지 못하면 잘리지 않고 통째로 빠져야 하는 긴 질문 문장인데 과연 어떻게 될까요?';
+  const out = composeSpokenReply(LONG_ASK, 120);
+  check('over-budget question is dropped whole, never cut mid-sentence', !out.includes('어떻게 될까요') && !out.includes('아주 길게 늘여'), `len=${out.length}`);
+}
+{
+  const out = composeSpokenReply(STRUCTURED, 400);
+  check('output stays within budget + sentence rounding', out.length <= 460, `len=${out.length}`);
+}
+{
+  // Codex r2 fix 1: a single-sentence question too long even for the big-budget cap (170) must not re-enter
+  // through the unstructured-extension path as a mid-sentence fragment — it is read whole or not at all.
+  const HUGE_ASK = '결론 문장입니다.\n\n이 마지막 질문 문장은 백칠십 자의 예약 상한을 확실히 넘기려고 같은 취지의 수식어를 몇 번이고 되풀이해 덧붙여 늘여 놓은 것으로, 예약에서 탈락한 뒤 비구조 확장 경로로 다시 들어올 때 문장 중간에서 잘린 조각으로 읽히는 일이 결코 없어야 하며, 통째로 들어가지 못한다면 아예 낭독에서 빠지는 쪽이 맞다는 것을 검증하기 위한 문장인데, 그렇게 동작합니까?';
+  const out = composeSpokenReply(HUGE_ASK, 400);
+  check('rejected long question never re-enters as a fragment', !out.includes('예약 상한을 확실히') || out.trim().endsWith('동작합니까?'), `len=${out.length}`);
+}
+{
+  const blocks = parseBlocks(STRUCTURED);
+  check('parseBlocks: headings found', blocks.filter((b) => b.type === 'heading').length === 2);
+  check('parseBlocks: bold-only line is a heading', blocks.some((b) => b.type === 'heading' && b.text === '둘째 절'));
+}
+{
+  const codeOnly = '```\nconst x = 1;\n```';
+  check('code-only reply composes to empty (intentional silence)', composeSpokenReply(codeOnly, 400) === '');
+}
+
+console.log('=== budgetChars ===');
+check('floor at 240', budgetChars(5, 'supertonic', 1.0) === 240);
+check('scales with seconds and speed', budgetChars(60, 'supertonic', 1.0) === Math.round(60 * CHARS_PER_SEC.supertonic));
+check('fallback engine rate', budgetChars(60, 'fallback', 1.0) === Math.round(60 * CHARS_PER_SEC.fallback));
+
+console.log('=== parseTurn ===');
+{
+  const t = parseTurn([userPrompt('질문'), asst(text('중간 안내문입니다.'), tool('Grep')), toolResult(), asst(text('최종 답변입니다.'))]);
+  check('picks the closing text', t.text === '최종 답변입니다.');
+  check('closing text after tools is closing', t.closing === true);
+  check('no speak -> not suppressed', t.spoke === false);
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(text('중간 안내문입니다.'), tool('Grep')), toolResult()]);
+  check('mid-turn note is NOT closing (transcript lag)', t.text === '중간 안내문입니다.' && t.closing === false);
+}
+{
+  const lines = [userPrompt('질문'), asst(text('중간 안내문')), toolResult(), asst(text('최종 답변')).slice(0, 30)];
+  const t = parseTurn(lines);
+  check('half-flushed last line is skipped, mid note not closing', t.closing === false);
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(tool('speak', { text: '요약' })), toolResult(), asst(text('최종 답변'))]);
+  check('bare speak suppresses (covers the reply)', t.spoke === true);
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(tool('mcp__vortex-computer-use__speak', { text: '진행 중', coversReply: false })), toolResult(), asst(text('최종 답변'))]);
+  check('progress speak (coversReply:false) does NOT suppress', t.spoke === false && t.closing === true);
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(tool('speak', { text: '진행', coversReply: false })), toolResult(), asst(tool('speak', { text: '최종 요약' })), toolResult(), asst(text('최종 답변'))]);
+  check('mixed speaks: the covering one wins', t.spoke === true);
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(text('중간 안내'), tool('Grep')), toolResult(), reminder(), asst(text('최종 답변'))]);
+  check('injected system-reminder line is not a turn boundary', t.text === '최종 답변' && t.closing === true);
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(text('이전 턴의 답변')), userPrompt('새 질문'), asst(text('이번 턴 답변'))]);
+  check('turn boundary respected (previous turn invisible)', t.text === '이번 턴 답변');
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(text('최종이지만 도구와 한 몸'), tool('Bash'))]);
+  check('text sharing a message with tool_use is not closing', t.closing === false);
+}
+{
+  const t = parseTurn([userPrompt('질문'), asst(text('답변'))]);
+  const t2 = parseTurn([toolResult(), asst(text('답변'))]);
+  check('sawBoundary reflects whether the typed prompt was reached', t.sawBoundary === true && t2.sawBoundary === false);
+}
+
+console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
+process.exit(fail ? 1 : 0);

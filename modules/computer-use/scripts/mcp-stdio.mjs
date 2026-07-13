@@ -1158,6 +1158,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         text: { type: 'string', description: 'The sentence to speak — your own words (a summary/advice/answer), not a raw screen dump. Kept short; long text is capped.' },
+        coversReply: { type: 'boolean', description: 'Set false when this line is a MID-TURN progress note ("found it, now verifying") rather than the spoken summary of your final reply — the turn-end reply-voice backstop then still reads the closing reply aloud. Default true: this utterance covers the reply, so the backstop stays silent.' },
       },
       required: ['text'],
       additionalProperties: false,
