@@ -21,6 +21,8 @@
     "scripts/speak-supertonic.mjs",
     "scripts/audio-duck.ps1",
     "scripts/speak-coord.ps1",
+    "scripts/g2p-hangul.mjs",
+    "scripts/fetch-cmudict.mjs",
     "scripts/reply-voice.mjs",
     "scripts/speak-reply-hook.mjs",
     "scripts/fetch-supertonic.mjs",
@@ -55,7 +57,8 @@
     "test:activity": "node scripts/test-activity.mjs",
     "test:coord": "pwsh -NoProfile -File scripts/test-speak-coord.ps1",
     "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && node scripts/scan-leaks.mjs",
-    "test:reply": "node scripts/test-reply-voice.mjs"
+    "test:reply": "node scripts/test-reply-voice.mjs",
+    "test:g2p": "node scripts/test-g2p.mjs"
   },
   "peerDependencies": {
     "@vortex-os/base": ">=0.3.0 <1.0.0"

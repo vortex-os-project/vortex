@@ -38,6 +38,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { composeSpokenReply, budgetChars, parseTurn, applyLexicon, mergeLexicon } from './reply-voice.mjs';
+import { transliterateLatin } from './g2p-hangul.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -110,7 +111,24 @@ function replyVoiceConfig(cwd) {
   const envSettle = num(process.env.VORTEX_CU_REPLY_SETTLE_MS);
   const settleTimeoutMs = envSettle != null && envSettle > 0 ? Math.min(envSettle, 30000) : 7000;
   const lexicon = rv.lexicon && typeof rv.lexicon === 'object' ? rv.lexicon : null;
-  return { budgetSeconds, lockWaitMs, settleTimeoutMs, lexicon };
+  const autoTransliterate = rv.autoTransliterate !== false;   // default on; the lexicon stays the taste override
+  return { budgetSeconds, lockWaitMs, settleTimeoutMs, lexicon, autoTransliterate };
+}
+
+// Lazy CMU-dictionary lookup for the automatic transliteration (fetched once by fetch-cmudict.mjs; no dict file
+// means dictionary conversion is simply absent — the lexicon and letter-name layers still run). Loading ~3MB per
+// firing is fine: the hook is a short-lived detached process that already waits ~350ms+ for the transcript.
+function cmudictLookup() {
+  const dir = process.env.VORTEX_CU_CMUDICT_DIR || path.join(os.homedir(), '.vortex', 'computer-use', 'cmudict');
+  let map;
+  try {
+    map = new Map();
+    for (const line of fs.readFileSync(path.join(dir, 'cmudict.txt'), 'utf8').split('\n')) {
+      const sp = line.indexOf(' ');
+      if (sp > 0) map.set(line.slice(0, sp), line.slice(sp + 1));
+    }
+  } catch { return null; }
+  return (w) => { const v = map.get(w); return v ? v.split(' ') : null; };
 }
 
 // Read only the transcript's TAIL (the current turn lives there) instead of re-reading a whole late-session file
@@ -242,9 +260,11 @@ function main() {
   if (earsBusy() && cfg.lockWaitMs <= 0) return diag({ ...base, skip: 'ears-busy' });
   const engine = (s.engine === 'supertonic' || (s.engine === 'auto' && supertonicReady(s.modelDir, s.voice))) ? 'supertonic' : 'fallback';
   const budget = budgetChars(cfg.budgetSeconds, engine, s.speed);
-  // Pronunciation lexicon LAST — after composition, right before the TTS — so known Latin terms are spoken with
-  // their Hangul readings instead of native-English phonology (deterministic guard, owner-approved 2026-07-14).
-  const line = applyLexicon(composeSpokenReply(res.turn.text, budget), mergeLexicon(cfg.lexicon));
+  // Pronunciation layers after composition, right before the TTS (owner-approved 2026-07-14): the explicit
+  // lexicon first (taste overrides), then automatic English→Hangul for whatever Latin remains — dictionary words
+  // via CMU phonemes, acronym-ish leftovers as letter names. No native-English phonology in the reading.
+  let line = applyLexicon(composeSpokenReply(res.turn.text, budget), mergeLexicon(cfg.lexicon));
+  if (cfg.autoTransliterate && /[A-Za-z]/.test(line)) line = transliterateLatin(line, cmudictLookup());
   // Diag identifies WHAT was picked without persisting reply content (Codex r1 fix 5): a short hash by default;
   // set VORTEX_CU_REPLY_DIAG_TEXT=1 to record the plaintext lead while actively debugging a wrong-line pick.
   // A code-/table-only reply composes to '' — intentional silence (the screen carries what a voice can't).
