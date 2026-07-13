@@ -119,23 +119,29 @@ export function composeSpokenReply(md, budget) {
   const parts = [conclusion];
   let remaining = bodyBudget - conclusion.length;
 
+  // An outline item is emitted ONLY as title + first sentence together. A bare title sounds like the reading
+  // stopped mid-thought ("…남은 것." — owner report 2026-07-14, first live use), so when a section's first
+  // sentence can't fit whole (strict), the WHOLE item is dropped and the reading ends at the previous complete
+  // segment instead of a dangling header.
   const outline = [];
   for (let i = 0; i < blocks.length; i++) {
     if (blocks[i].type !== 'heading') continue;
     const title = scrubInline(blocks[i].text);
     if (!title) continue;
     let firstSent = '';
-    if (i + 1 < blocks.length && blocks[i + 1].type === 'para') firstSent = takeLead(scrubInline(blocks[i + 1].text), 1, 110, true);
-    outline.push(firstSent ? `${title}. ${firstSent}` : `${title}.`);
+    if (i + 1 < blocks.length && blocks[i + 1].type === 'para') firstSent = takeLead(scrubInline(blocks[i + 1].text), 1, 150, true);
+    if (firstSent) outline.push(`${title}. ${firstSent}`);
   }
   for (const item of outline) {
     if (item.length + 1 > remaining) break;
     parts.push(item); remaining -= item.length + 1;
   }
-  if (!outline.length) {
-    // Unstructured reply: keep reading subsequent paragraphs' leads into the leftover budget. Whole sentences
-    // only (strict) — so a long closing question that failed its reservation can only enter here IN FULL, never
-    // as a mid-sentence fragment (Codex r2 fix 1).
+  if (!blocks.some((b) => b.type === 'heading')) {
+    // Unstructured reply (no headings at all): keep reading subsequent paragraphs' leads into the leftover
+    // budget. Whole sentences only (strict) — so a long closing question that failed its reservation can only
+    // enter here IN FULL, never as a mid-sentence fragment (Codex r2 fix 1). A HEADED reply whose outline items
+    // all got dropped deliberately does NOT fall through to this: untitled body sentences read as disconnected —
+    // conclusion+question is the cleaner collapse.
     for (let k = 1; k < paras.length - (question ? 1 : 0); k++) {
       const lead = takeLead(scrubInline(paras[k].text), 2, 170, true);
       if (!lead || lead.length + 1 > remaining) break;

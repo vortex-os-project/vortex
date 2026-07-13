@@ -92,6 +92,22 @@ console.log('=== composeSpokenReply ===');
   const codeOnly = '```\nconst x = 1;\n```';
   check('code-only reply composes to empty (intentional silence)', composeSpokenReply(codeOnly, 400) === '');
 }
+{
+  // Owner report 2026-07-14 (first live use): a section whose first sentence can't fit whole must not leave a
+  // dangling title-only item ("…남은 것." then silence) — the item is dropped entirely, and a headed reply whose
+  // outline all dropped collapses to conclusion(+question), not to untitled body fragments.
+  const LONG_FIRST = [
+    '결론 문장입니다. 둘째 문장입니다.',
+    '',
+    '**남은 것**',
+    '이 절의 첫 문장은 백오십 자의 통문장 상한을 확실히 그리고 여유 있게 넘기도록 같은 취지의 안내와 부연과 조건과 예외와 참고 사항과 당부와 덧붙임과 되풀이되는 수식을 쉼표로 계속 이어 붙여 하나의 아주 길고 긴 문장으로 일부러 만들어 둔 것이라서 어떤 낭독 예산에서도 통째로는 어떤 개요 항목에도 결코 실릴 수 없게 되어 있는 문장입니다.',
+    '',
+    '분량이 길거나 짧으면 말씀해 주시기 바랍니다.',
+  ].join('\n');
+  const out = composeSpokenReply(LONG_FIRST, 400);
+  check('no dangling title-only outline item', !out.includes('남은 것'), `out=${out.slice(0, 60)}…`);
+  check('headed reply with dropped outline does not read untitled body fragments', !out.includes('쉼표로 계속 이어'));
+}
 
 console.log('=== budgetChars ===');
 check('floor at 240', budgetChars(5, 'supertonic', 1.0) === 240);
