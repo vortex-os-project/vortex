@@ -49,13 +49,39 @@ function cuStateDir() {
 function cwdKey(p) { return String(p || process.cwd()).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'default'; }
 function sleepSync(ms) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch {} }
 
-// Read this session's resolved TTS settings (published by the MCP server) so the hook matches its voice. Returns
-// null if the file is ABSENT/unreadable — the caller then stays SILENT rather than guess a voice/language that
-// might be wrong (a default-on first-run safety: the server writes this at startup, so a missing file means
-// something is off and silence beats speaking in the wrong voice). Present-but-partial falls back per field.
+// The instance root derived from where this hook is INSTALLED (<root>/node_modules/@vortex-os/computer-use/
+// scripts/). The Stop hook's input.cwd tracks the session's persistent shell cwd, which drifts when the agent
+// `cd`s into another repo mid-session (observed 2026-07-14: three replies went silent as "no-published-voice"
+// after a commit in a second repo moved the cwd — the cwd-keyed voice lookup and the config lookup both missed).
+// The install location doesn't drift, so it anchors the fallbacks below.
+const INSTANCE_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
+
+// Read this session's resolved TTS settings (published by the MCP server) so the hook matches its voice.
+// Lookup order: the session cwd's key → the install-root key (cwd-drift recovery) → the SINGLE live publisher
+// (exactly one active-tts file whose recorded pid is alive; with several live hosts we stay conservative).
+// Returns null if nothing sensible exists — the caller then stays SILENT rather than guess a voice/language
+// that might be wrong (silence beats speaking in the wrong voice). Present-but-partial falls back per field.
 function activeTts(cwd) {
-  let s;
-  try { s = JSON.parse(fs.readFileSync(path.join(cuStateDir(), `active-tts-${cwdKey(cwd)}.json`), 'utf8')); } catch { return null; }
+  let s = null;
+  for (const k of new Set([cwdKey(cwd), cwdKey(INSTANCE_ROOT)])) {
+    try { s = JSON.parse(fs.readFileSync(path.join(cuStateDir(), `active-tts-${k}.json`), 'utf8')); } catch { s = null; }
+    if (s && typeof s === 'object') break;
+    s = null;
+  }
+  if (!s) {
+    try {
+      const dir = cuStateDir();
+      const live = [];
+      for (const n of fs.readdirSync(dir)) {
+        if (!/^active-tts-.*\.json$/.test(n)) continue;
+        let c; try { c = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { continue; }
+        if (!c || typeof c !== 'object' || !c.pid) continue;
+        try { process.kill(c.pid, 0); live.push(c); } catch {}   // keep only publishers still running
+        if (live.length > 1) break;
+      }
+      if (live.length === 1) s = live[0];
+    } catch {}
+  }
   if (!s || typeof s !== 'object') return null;
   return {
     engine: s.engine || process.env.VORTEX_CU_TTS_ENGINE || 'auto',
@@ -68,9 +94,12 @@ function activeTts(cwd) {
 }
 
 // Per-turn hot-read config: instance-root computer-use.config.json → replyVoice section; env overrides win.
+// Tries the session cwd first, then the install root (same cwd-drift recovery as the voice lookup above).
 function replyVoiceConfig(cwd) {
   let rv = {};
-  try { rv = (JSON.parse(fs.readFileSync(path.join(cwd || process.cwd(), 'computer-use.config.json'), 'utf8')) || {}).replyVoice || {}; } catch {}
+  for (const root of new Set([cwd || process.cwd(), INSTANCE_ROOT])) {
+    try { rv = (JSON.parse(fs.readFileSync(path.join(root, 'computer-use.config.json'), 'utf8')) || {}).replyVoice || {}; break; } catch {}
+  }
   const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
   const envBudget = num(process.env.VORTEX_CU_REPLY_VOICE_BUDGET);
   let budgetSeconds = envBudget != null && envBudget > 0 ? envBudget : (num(rv.budgetSeconds) != null && num(rv.budgetSeconds) > 0 ? num(rv.budgetSeconds) : 35);
