@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.27 -->
+<!-- docs-version: 0.18.28 -->
 
 ```
  __   __       _   _____  __
@@ -65,6 +65,7 @@ npx vortex doctor           # health diagnosis
 npx vortex update           # refresh framework templates (never clobbers your edits)
 npx vortex statusline       # Claude Code status-bar renderer (see below)
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)
+npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
 ```
 
 ## Self-improvement loop (failure ledger)
@@ -82,6 +83,12 @@ machine-counted per key and escalates on a ladder:
    becomes mandatory.
 3. **3rd+** — the agent must **propose** a deterministic defense (a hook, a
    pre-commit check, a wrapper) — proposals only, nothing self-installs.
+
+A `guard_denied` entry — an installed guard *blocking* the mistake — stays
+visible in the counts (shown as `×N (+M guard-blocked)`) but no longer drives
+the ladder: escalation runs on unblocked occurrences only, so a working
+defense doesn't re-trigger "propose a defense" for the class it already
+covers.
 
 The session-start report surfaces recurring keys automatically, and promoting
 a lesson into `_memory/` requires evidence links, a replay check ("would this
@@ -109,6 +116,32 @@ Guards ship in the box — `vortex init` wires them as Claude Code hooks:
 
 All are fail-open (a guard bug never blocks your work) and opt-out by removing
 their hook group in `.claude/settings.json`.
+
+## Source map (your code, queryable)
+
+"Does my X do Y? Where is it implemented?" should be an indexed lookup, not a
+fresh grep — or worse, an unverified assertion. `vortex source-map index`
+scans the repos listed in `.agent/vortex.json` → `sourceMap.targets`
+(zero-config default: the instance's own code folders) into a disposable,
+machine-local SQLite index (`data/_indexes/source-map.sqlite`; needs Node ≥
+22.5 for the built-in sqlite — older runtimes get a clear error and nothing
+else is affected). Generic columns (`solution` · `system` · `feature` ·
+`kind`) let one DB serve many programs; every row carries file:line, the
+signature, and the preceding doc comment as a primary-source pointer.
+
+- `find <term>` answers from the index (`--json` for agents) and marks stale
+  targets; freshness is automatic — each target's git HEAD is fingerprinted at
+  index time, and `find`/session-start kick a detached background reindex when
+  the code moved.
+- `add-target <repo-root>` registers a repo mechanically (atomic write, dedup)
+  — agents propose it the moment code work touches an unmapped repo.
+- `note --feature --claim` records a capability answer the agent just verified
+  from code into a separate overlay DB, stamped with the repo fingerprint and
+  marked STALE once the code moves — LLM output never lands in the canonical
+  index.
+
+The regex indexer is an honest 80%: a symbol it misses is still a grep away,
+and an important claim still closes by reading the pointed-at file.
 
 ## Claude Code status bar (on by default)
 
