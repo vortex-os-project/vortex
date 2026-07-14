@@ -3,6 +3,12 @@ import { defineConfig } from "tsup";
 export default defineConfig({
   entry: ["index.ts"],
   format: ["esm"],
+  // Explicit Node target so esbuild PRESERVES the `node:` import prefix.
+  // Without it the default (older-node) target strips `node:` — shipped
+  // 0.18.28 with `import("sqlite")` instead of `import("node:sqlite")`,
+  // breaking source-map on every runtime while the repo-side plugin dist
+  // (what the verify suite exercises) stayed correct.
+  target: "node18",
   dts: {
     resolve: true,
   },

@@ -381,6 +381,13 @@ interface SqliteDb {
   close(): void;
 }
 
+/** The `node:sqlite` specifier, assembled at runtime so NO bundler can
+ *  rewrite it: tsup 8.x strips the `node:` prefix from literal dynamic
+ *  imports even at `target: node18` (shipped base 0.18.28 with
+ *  `import("sqlite")` — broken on every runtime), while an opaque
+ *  expression is left for Node to resolve. */
+const NODE_SQLITE_SPECIFIER = "node:" + "sqlite";
+
 /** Open node:sqlite, or throw a CLEAR error on a runtime that predates it.
  *  WAL journal + a busy timeout, so a rebuild TRANSACTION publishes atomically:
  *  a concurrent `find` reads the complete old snapshot until COMMIT, never a
@@ -388,7 +395,7 @@ interface SqliteDb {
 async function openDb(dbPath: string): Promise<SqliteDb> {
   let DatabaseSync: new (p: string) => SqliteDb;
   try {
-    ({ DatabaseSync } = (await import("node:sqlite")) as unknown as {
+    ({ DatabaseSync } = (await import(NODE_SQLITE_SPECIFIER)) as unknown as {
       DatabaseSync: new (p: string) => SqliteDb;
     });
   } catch {
@@ -430,7 +437,7 @@ async function openDb(dbPath: string): Promise<SqliteDb> {
 async function openNotesDb(notesDbPath: string): Promise<SqliteDb> {
   let DatabaseSync: new (p: string) => SqliteDb;
   try {
-    ({ DatabaseSync } = (await import("node:sqlite")) as unknown as {
+    ({ DatabaseSync } = (await import(NODE_SQLITE_SPECIFIER)) as unknown as {
       DatabaseSync: new (p: string) => SqliteDb;
     });
   } catch {
