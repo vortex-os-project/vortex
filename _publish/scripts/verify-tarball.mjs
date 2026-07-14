@@ -1,0 +1,179 @@
+// Tarball verification — build the REAL publish artifact, install it in a
+// clean temp dir, and smoke-run it end-to-end; only then write the stamp that
+// the publish paths demand. The tarball is KEPT so `publish-verified.mjs` can
+// upload the exact verified bytes.
+//
+// Why this exists: 0.18.28 shipped with `vortex source-map` broken on every
+// runtime (tsup stripped the `node:sqlite` import in the PUBLISHED bundle)
+// while the repo-side plugin dist — what the verify suite exercises — was
+// correct. The artifact verified was not the artifact shipped
+// (failure-ledger `verified-against-wrong-directory` ×6 → PROMOTE;
+// owner-approved deterministic guard, 2026-07-15).
+//
+// Flow (any failure removes the stamp and cleans up):
+//   1. remove any previous stamp + stale tarballs (a failed run must never
+//      leave a valid-looking old stamp — Codex round-1 must-fix)
+//   2. `npm run build` && `npm pack` — the real artifact; sha256 recorded
+//   3. clean temp dir: `npm i <tgz>` + a tiny fixture repo
+//   4. smoke: CLI boots; `source-map index` reports >= 1 symbol (exercises
+//      the bundled node:sqlite path — the exact 0.18.28 break); `find`
+//      returns the fixture symbol WITH a file:line pointer
+//   5. write `.tarball-verified` (gitignored; excluded from the package by
+//      the `files` whitelist) and KEEP the tgz beside it
+//
+// npm runs via the shared no-shell helper (scripts/npm-exec.mjs); the
+// smoke-tested CLI runs as `node <bin js>` directly — no shims, no shell.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { tmpdir, hostname } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runNpm as runNpmShared } from "./npm-exec.mjs";
+
+const publishRoot = fileURLToPath(new URL("..", import.meta.url));
+const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
+const pkg = JSON.parse(readFileSync(join(publishRoot, "package.json"), "utf8"));
+const version = pkg.version;
+const stampPath = join(publishRoot, ".tarball-verified");
+
+const runNpm = (args, opts = {}) => runNpmShared(args, { cwd: publishRoot, ...opts });
+
+/** Run a node script (no shell at all). */
+const runNode = (scriptPath, args, opts = {}) =>
+  spawnSync(process.execPath, [scriptPath, ...args], { encoding: "utf8", ...opts });
+
+const merged = (r) => `${r.stdout ?? ""}${r.stderr ?? ""}`;
+const ok = (r) => r && r.status === 0;
+
+class SmokeFailure extends Error {}
+const fail = (why) => {
+  throw new SmokeFailure(why);
+};
+
+// 1) A previous stamp/tarball must not survive into a failed run.
+rmSync(stampPath, { force: true });
+for (const f of readdirSync(publishRoot)) {
+  if (/^vortex-os-base-.*\.tgz$/.test(f)) rmSync(join(publishRoot, f), { force: true });
+}
+
+let tempRoot = null;
+let succeeded = false;
+try {
+  console.log(`[verify-tarball] building ${pkg.name}@${version} …`);
+  const build = runNpm(["run", "build"], { stdio: ["ignore", "inherit", "inherit"], encoding: undefined });
+  if (!ok(build)) fail(`\`npm run build\` exited ${build.status}`);
+
+  // No lifecycle script may run between the scan below and the pack: with
+  // prepack/prepare/postpack absent, `npm pack` archives the tree as-is, so
+  // scan-then-pack in one synchronous run binds scanned content to the tgz.
+  // (Residual, documented: a concurrent external edit in the ms between scan
+  // and pack — solo-machine trade-off; scanning inside the extracted tgz is
+  // the future hardening if this ever matters.)
+  for (const s of ["prepack", "prepare", "postpack"]) {
+    if (pkg.scripts && Object.prototype.hasOwnProperty.call(pkg.scripts, s)) {
+      fail(`package.json defines \`${s}\` — it would run at pack time and could mutate content after the leak scan; remove it`);
+    }
+  }
+
+  // Leak-scan the ship-set IMMEDIATELY before packing, so the byte-checked
+  // tarball is guaranteed to be the leak-scanned content (Codex round-2: a
+  // tree-based scan at publish time can diverge from the uploaded tgz).
+  console.log(`[verify-tarball] leak-scanning the ship-set …`);
+  const leak = spawnSync(process.execPath, [join(scriptsDir, "scan-leaks.mjs")], { cwd: publishRoot, stdio: ["ignore", "inherit", "inherit"] });
+  if (!ok(leak)) fail(`scan-leaks refused (exit ${leak.status}) — fix the leak before packing`);
+
+  console.log(`[verify-tarball] packing the real artifact …`);
+  const pack = runNpm(["pack", "--json"]);
+  if (!ok(pack)) fail(`\`npm pack\` exited ${pack.status}\n${merged(pack)}`);
+  let packInfo;
+  try {
+    const arr = JSON.parse(pack.stdout);
+    packInfo = Array.isArray(arr) ? arr[0] : null;
+  } catch {
+    packInfo = null;
+  }
+  if (!packInfo || typeof packInfo.filename !== "string" || typeof packInfo.integrity !== "string") {
+    fail("`npm pack --json` output missing filename/integrity — cannot bind the artifact");
+  }
+  const tgzName = packInfo.filename;
+  const tgzPath = join(publishRoot, tgzName);
+  if (!existsSync(tgzPath)) fail(`packed file not found at ${tgzPath}`);
+  const tarballSha256 = createHash("sha256").update(readFileSync(tgzPath)).digest("hex");
+
+  const checks = [];
+  tempRoot = mkdtempSync(join(tmpdir(), "vortex-tarball-verify-"));
+
+  // Fixture: a tiny instance whose zero-config source-map scan (tools/) will
+  // find one known symbol — index+find then prove the whole bundled path:
+  // CLI entry → source-map module → node:sqlite open → scan → insert → query.
+  const fixture = join(tempRoot, "instance");
+  mkdirSync(join(fixture, "tools"), { recursive: true });
+  writeFileSync(
+    join(fixture, "tools", "sample.mjs"),
+    "// fixture symbol for the tarball smoke test\nexport function vortexTarballSmokeSample() { return 1; }\n",
+  );
+  writeFileSync(join(fixture, "package.json"), JSON.stringify({ name: "tarball-fixture", type: "module" }, null, 2));
+
+  console.log(`[verify-tarball] clean install into ${fixture} …`);
+  const inst = runNpm(["i", tgzPath, "--no-fund", "--no-audit", "--loglevel=error"], { cwd: fixture });
+  if (!ok(inst)) fail(`clean install failed (${inst.status})\n${merged(inst)}`);
+  checks.push(`clean temp-dir install of ${tgzName} (sha256 ${tarballSha256.slice(0, 12)}…)`);
+
+  // Run the installed CLI via its JS entry directly — no .cmd shim, no shell.
+  const installedPkg = JSON.parse(readFileSync(join(fixture, "node_modules", "@vortex-os", "base", "package.json"), "utf8"));
+  const binRel = typeof installedPkg.bin === "string" ? installedPkg.bin : installedPkg.bin?.vortex;
+  if (!binRel) fail("installed package declares no `vortex` bin");
+  const cliJs = join(fixture, "node_modules", "@vortex-os", "base", binRel);
+
+  const list = runNode(cliJs, ["--list"], { cwd: fixture });
+  if (!ok(list) || !/source-map/.test(merged(list))) {
+    fail(`\`vortex --list\` (${list.status}) does not mention source-map — CLI or bundle broken\n${merged(list)}`);
+  }
+  checks.push("CLI boots: `vortex --list` includes source-map");
+
+  const index = runNode(cliJs, ["source-map", "index"], { cwd: fixture });
+  const idxOut = merged(index);
+  const m = idxOut.match(/total\s+(\d+)\s+symbols/);
+  if (!ok(index) || !m || Number(m[1]) < 1) {
+    fail(`\`source-map index\` (${index.status}) did not report >=1 symbols — bundled sqlite path broken?\n${idxOut}`);
+  }
+  checks.push(`\`source-map index\` indexed ${m[1]} symbol(s) (bundled node:sqlite path exercised)`);
+
+  const find = runNode(cliJs, ["source-map", "find", "vortexTarballSmokeSample"], { cwd: fixture });
+  const findOut = merged(find);
+  if (!ok(find) || !/vortexTarballSmokeSample/.test(findOut) || !/sample\.mjs:\d+/.test(findOut)) {
+    fail(`\`source-map find\` (${find.status}) did not return the fixture symbol with file:line\n${findOut}`);
+  }
+  checks.push("`source-map find` returns the fixture symbol with a file:line pointer");
+
+  writeFileSync(
+    stampPath,
+    JSON.stringify(
+      {
+        schema: "vortex-tarball-verification/1",
+        version,
+        tgzName,
+        tarballSha256,
+        integrity: packInfo.integrity,
+        at: new Date().toISOString(),
+        host: hostname(),
+        platform: `${process.platform} ${process.arch}`,
+        node: process.version,
+        checks,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  succeeded = true;
+  console.log(`[verify-tarball] stamped ${version} — tarball sha256 ${tarballSha256.slice(0, 16)}… (tgz kept for publish-verified.mjs)`);
+  for (const c of checks) console.log(`[verify-tarball]   ✓ ${c}`);
+} catch (e) {
+  rmSync(stampPath, { force: true });
+  console.error(`\n[verify-tarball] FAILED — no stamp written: ${e instanceof SmokeFailure ? e.message : e}`);
+} finally {
+  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+}
+if (!succeeded) process.exit(1);
