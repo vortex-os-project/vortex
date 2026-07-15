@@ -1,0 +1,63 @@
+{
+  "name": "@vortex-os/code-map",
+  "version": "0.1.0",
+  "description": "Add-on — a multi-language code graph for analyzing large service codebases, layered on @vortex-os/base. Indexes files, symbols, imports/exports, call sites and references into a local SQLite database (web-tree-sitter WASM parsing, no native builds), with honest resolution grades (resolved/inferred/unresolved + reason) so the agent never over-claims. Query with find/callers/callees/refs/impact/status.",
+  "license": "MIT",
+  "author": "vortex-os-project",
+  "homepage": "https://github.com/vortex-os-project/vortex#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vortex-os-project/vortex.git",
+    "directory": "modules/code-map"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./store": {
+      "types": "./dist/store.d.ts",
+      "default": "./dist/store.js"
+    }
+  },
+  "files": [
+    "dist",
+    "scripts/code-map.mjs",
+    "README.md"
+  ],
+  "bin": {
+    "code-map": "scripts/code-map.mjs"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify": "node scripts/verify.mjs",
+    "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && npm run build && node scripts/verify.mjs && node scripts/scan-leaks.mjs"
+  },
+  "dependencies": {
+    "web-tree-sitter": "0.26.11",
+    "tree-sitter-javascript": "0.25.0",
+    "tree-sitter-typescript": "0.23.2",
+    "tree-sitter-python": "0.25.0",
+    "tree-sitter-php": "0.24.2",
+    "tree-sitter-java": "0.23.5",
+    "tree-sitter-go": "0.25.0"
+  },
+  "peerDependencies": {
+    "@vortex-os/base": ">=0.18.0 <1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@vortex-os/base": {
+      "optional": false
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

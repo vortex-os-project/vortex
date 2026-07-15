@@ -1,0 +1,69 @@
+<!-- docs-version: 0.1.0 -->
+
+# @vortex-os/code-map
+
+Add-on — a **multi-language code graph** for analyzing large service codebases,
+layered on `@vortex-os/base`. It indexes files, symbols, raw import/export
+facts, **call sites and references** into a local SQLite database, so an agent
+can answer *"where is this symbol / who calls it / what references it / what is
+the blast radius of changing it"* with `file:line` evidence instead of
+re-reading the tree every session.
+
+Where `source-map` (bundled free in base) is a regex-built symbol dictionary,
+`code-map` is a parsed graph: web-tree-sitter (WASM — **no native builds**)
+with the official grammar packages for JavaScript, TypeScript, TSX, Python,
+PHP, Java and Go.
+
+## Honesty model
+
+Every call/reference edge carries a grade — the agent must never over-claim:
+
+| grade | meaning |
+|---|---|
+| `resolved` | pinned to a definition: same-file def, a relative-import binding (through re-export barrels and `as` aliases, computed to a fixpoint), or a `self`/`this` method on the containing class |
+| `inferred` | exactly one global candidate (never used for `obj.method()` receiver calls) |
+| `unresolved` | name preserved with a reason (`module-unresolved`, `ambiguous(n)`, `receiver-unknown`, …) and a candidate count |
+
+`status` reports unresolved ratios per language — v1 resolves **relative**
+module paths only; package-name resolution (tsconfig paths, PSR-4, classpath,
+Go modules) is the v2 resolver layer.
+
+## Usage
+
+```
+npx code-map add-target <repo-root>      # register + first index
+npx code-map index [--full]              # incremental / full rebuild
+npx code-map find <name>                 # definitions
+npx code-map callers <name|file:line>    # who calls this
+npx code-map callees <name|file:line>    # what this calls
+npx code-map refs <name|file:line>       # every graded reference
+npx code-map impact <file|symbol>        # change-impact candidates (2 hops)
+npx code-map status                      # health + unresolved ratios
+npx code-map export --json <file>        # data-contract summary
+```
+
+Targets live in the instance's `.agent/vortex.json` under `codeMap.targets[]`
+(`solution`, `root`, optional `include`/`exclude`/`maxFileSize`).
+
+## Mechanics (short)
+
+- **Store**: `data/_indexes/code-map.g<N>.sqlite` via built-in `node:sqlite`
+  (Node ≥ 22.5). The index is a disposable derivative — schema/extractor
+  version mismatch discards and rebuilds (PRAGMA user_version).
+- **Freshness**: file manifest (size/mtime as a hash-cache hint, sha256 from
+  the exact parsed bytes to confirm). Git HEAD/dirty is advisory only.
+- **Incremental**: one transaction per batch; name-level invalidation — adding
+  or deleting a same-name export re-grades affected edges project-wide,
+  including through re-export chains (bounded fixpoint).
+- **Full rebuild**: a new generation file + atomic pointer swap
+  (`code-map.active.json`), grace-period GC, heartbeat-guarded single indexer.
+- **Scan hygiene**: respects `.gitignore` (`git ls-files -co --exclude-standard`),
+  default-excludes vendor/build/minified/oversize files, explicit budget caps
+  (truncation is always reported, never silent).
+
+## Verify / release gate
+
+`npm run verify` loads every grammar (ABI gate) and runs a three-language
+fixture through index → alias-chain caller attribution → barrel re-export
+resolution → self-method resolution → the incremental demote/re-promote cycle.
+`prepublishOnly` chains changelog gate → docs gate → build → verify → leak scan.
