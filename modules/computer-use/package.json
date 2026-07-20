@@ -58,7 +58,8 @@
     "test:coord": "pwsh -NoProfile -File scripts/test-speak-coord.ps1",
     "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && node scripts/scan-leaks.mjs",
     "test:reply": "node scripts/test-reply-voice.mjs",
-    "test:g2p": "node scripts/test-g2p.mjs"
+    "test:g2p": "node scripts/test-g2p.mjs",
+    "test:num": "node scripts/test-num-hangul.mjs"
   },
   "peerDependencies": {
     "@vortex-os/base": ">=0.3.0 <1.0.0"

@@ -39,6 +39,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { composeSpokenReply, budgetChars, parseTurn, applyLexicon, mergeLexicon } from './reply-voice.mjs';
 import { transliterateLatin } from './g2p-hangul.mjs';
+import { spokenNumerals } from './num-hangul.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -112,7 +113,8 @@ function replyVoiceConfig(cwd) {
   const settleTimeoutMs = envSettle != null && envSettle > 0 ? Math.min(envSettle, 30000) : 7000;
   const lexicon = rv.lexicon && typeof rv.lexicon === 'object' ? rv.lexicon : null;
   const autoTransliterate = rv.autoTransliterate !== false;   // default on; the lexicon stays the taste override
-  return { budgetSeconds, lockWaitMs, settleTimeoutMs, lexicon, autoTransliterate };
+  const numerals = rv.spokenNumerals !== false;               // default on; digits before native counters → 우리말 수사
+  return { budgetSeconds, lockWaitMs, settleTimeoutMs, lexicon, autoTransliterate, numerals };
 }
 
 // Lazy CMU-dictionary lookup for the automatic transliteration (fetched once by fetch-cmudict.mjs; no dict file
@@ -261,9 +263,11 @@ function main() {
   const engine = (s.engine === 'supertonic' || (s.engine === 'auto' && supertonicReady(s.modelDir, s.voice))) ? 'supertonic' : 'fallback';
   const budget = budgetChars(cfg.budgetSeconds, engine, s.speed);
   // Pronunciation layers after composition, right before the TTS (owner-approved 2026-07-14): the explicit
-  // lexicon first (taste overrides), then automatic English→Hangul for whatever Latin remains — dictionary words
+  // lexicon first (taste overrides), then spoken numerals (digits before native counters → 우리말 수사,
+  // owner-approved 2026-07-21), then automatic English→Hangul for whatever Latin remains — dictionary words
   // via CMU phonemes, acronym-ish leftovers as letter names. No native-English phonology in the reading.
   let line = applyLexicon(composeSpokenReply(res.turn.text, budget), mergeLexicon(cfg.lexicon));
+  if (cfg.numerals) line = spokenNumerals(line);
   if (cfg.autoTransliterate && /[A-Za-z]/.test(line)) line = transliterateLatin(line, cmudictLookup());
   // Diag identifies WHAT was picked without persisting reply content (Codex r1 fix 5): a short hash by default;
   // set VORTEX_CU_REPLY_DIAG_TEXT=1 to record the plaintext lead while actively debugging a wrong-line pick.

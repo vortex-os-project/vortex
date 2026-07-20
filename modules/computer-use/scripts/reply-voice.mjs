@@ -52,6 +52,8 @@ export const DEFAULT_LEXICON = {
   'config': '컨피그',
   'ontos': '온토스',
   'base': '베이스',
+  'package-lock': '패키지락',
+  'package': '패키지',
   'worklog': '워크로그',
   'changelog': '체인지로그',
   'readme': '리드미',
