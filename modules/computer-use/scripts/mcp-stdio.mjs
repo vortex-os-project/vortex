@@ -11,13 +11,14 @@
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { readFileSync, unlinkSync, statSync, mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
+import { readFileSync, readdirSync, unlinkSync, statSync, mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { createHmac, randomBytes } from 'node:crypto';
 import { NoiseFilter, resolveFilterConfig } from './noise-filter.mjs';
 import { sanitizeForSpeech, buildUtterance, estimateSpeechMs, SpeechBudget } from './speech-safety.mjs';
 import { parseVlmConfig, vlmGate, buildChatBody, extractText, SYNTH_PNG_B64, DEFAULT_VLM_PROMPT } from './vlm.mjs';
 import { classifyActivity } from './activity.mjs';
+import { procTable, chainFromTable, sameInstance } from './proc-ancestry.mjs';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const plat = process.platform;
@@ -563,11 +564,14 @@ if (plat === 'win32') {
   } catch {}
 }
 
-// Per-user state dir (mirrors speak-coord.ps1 Get-CUStateDir) + a cwd-derived key. The Stop reply-voice hook runs
-// as a SEPARATE process and cannot be handed our resolved voice (Claude Code passes no session id to MCP servers),
-// so we PUBLISH this session's resolved TTS settings to a cwd-keyed file; the hook (which gets cwd on stdin) reads
-// it back and speaks in the SAME voice/gain/speed. Keyed by cwd, not session — two sessions in one instance dir
-// share the last writer's voice (a rare, benign collision).
+// Per-user state dir (mirrors speak-coord.ps1 Get-CUStateDir). The Stop reply-voice hook runs as a SEPARATE
+// process and cannot be handed our resolved voice (Claude Code passes no session id to MCP servers), so we
+// PUBLISH this session's resolved TTS settings for the hook to read back and speak in the SAME voice/gain/speed.
+// Two files: (1) active-tts-pid-<pid>.json carries our ancestor PID chain — the hook picks the publisher whose
+// chain intersects ITS OWN chain, since both descend from the same AI-host process. This is the session-accurate
+// path (owner-approved 2026-07-21): the old cwd key alone made a second same-dir session OVERWRITE the first
+// session's file, flipping the first session's readings to the newcomer's voice mid-day. (2) The legacy
+// cwd-keyed file stays as the fallback for chain-walk failures and older hooks.
 function cuStateDir() {
   const d = process.env.VORTEX_CU_STATE_DIR || (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'vortex-computer-use') : join(homedir(), '.vortex', 'computer-use'));
   try { mkdirSync(d, { recursive: true }); } catch {}
@@ -575,8 +579,32 @@ function cuStateDir() {
 }
 function cwdKey(p) { return String(p || process.cwd()).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'default'; }
 const ACTIVE_TTS_PATH = join(cuStateDir(), `active-tts-${cwdKey(process.cwd())}.json`);
+// Atomic publish (Codex r1 #6): a hook may read mid-write, so write a temp file and rename it into place —
+// rename on one volume is atomic on Windows and POSIX; a torn JSON read is then impossible.
+function writeJsonAtomic(p, obj) {
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(obj));
+  renameSync(tmp, p);
+}
 try {
-  writeFileSync(ACTIVE_TTS_PATH, JSON.stringify({ engine: TTS_ENGINE, voice: TTS_VOICE, gain: TTS_GAIN, speed: TTS_SPEED, lang: TTS_LANG, modelDir: TTS_MODEL_DIR, agentMaxChars: AGENT_MAX_CHARS, pid: process.pid }));
+  const payload = { engine: TTS_ENGINE, voice: TTS_VOICE, gain: TTS_GAIN, speed: TTS_SPEED, lang: TTS_LANG, modelDir: TTS_MODEL_DIR, agentMaxChars: AGENT_MAX_CHARS, pid: process.pid };
+  // One process-table snapshot serves the ancestor chain, our own creation stamp (lets the hook detect PID
+  // reuse — Codex r1 #4), and the housekeeping prune of files whose publisher instance is gone. Best-effort:
+  // on snapshot failure `hosts` degrades to [ppid] and `created` to null.
+  const table = procTable();
+  const created = table.get(process.pid)?.created ?? null;
+  try {
+    for (const n of readdirSync(cuStateDir())) {
+      const m = n.match(/^active-tts-pid-(\d+)\.json$/);
+      if (!m || Number(m[1]) === process.pid) continue;
+      let c = null; try { c = JSON.parse(readFileSync(join(cuStateDir(), n), 'utf8')); } catch {}
+      if (!sameInstance(table, Number(m[1]), c && c.created)) { try { unlinkSync(join(cuStateDir(), n)); } catch {} }
+    }
+  } catch {}
+  // pid-keyed (session-accurate) file FIRST, legacy cwd-keyed file second — a hook firing in between then sees
+  // the newer, more precise key already in place (Codex r1 #6).
+  writeJsonAtomic(join(cuStateDir(), `active-tts-pid-${process.pid}.json`), { ...payload, created, hosts: chainFromTable(table) });
+  writeJsonAtomic(ACTIVE_TTS_PATH, payload);
 } catch {}
 
 // Speak a finalized utterance without blocking the watch loop.

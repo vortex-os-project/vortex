@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+// Integration checks for the session-accurate voice lookup (activeTts in speak-reply-hook.mjs) + the pure
+// helpers in proc-ancestry.mjs. Run: npm run test:activetts. Uses a TEMP state dir via VORTEX_CU_STATE_DIR —
+// never touches the real one. The headline scenario is the 2026-07-21 owner report: two same-dir sessions,
+// the second session's cwd-file overwrite must no longer flip the first session's voice — WITH the legacy
+// cwd file present under its REAL key, exactly as a live server publishes it (Codex r1 #8).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cu-tts-test-'));
+process.env.VORTEX_CU_STATE_DIR = tmp;
+
+const { activeTts } = await import('./speak-reply-hook.mjs');
+const { procTable, chainFromTable, sameInstance, nearestCommonDepth, parseEtime } = await import('./proc-ancestry.mjs');
+
+let pass = 0, fail = 0;
+const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
+const write = (name, obj) => fs.writeFileSync(path.join(tmp, name), JSON.stringify(obj));
+const clean = () => { for (const n of fs.readdirSync(tmp)) fs.unlinkSync(path.join(tmp, n)); };
+const CWD_KEY = String(process.cwd()).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'default';
+
+console.log('=== pure helpers (synthetic table) ===');
+const T = new Map([[10, { ppid: 20, created: 100 }], [20, { ppid: 30, created: 90 }], [30, { ppid: 40, created: 80 }], [40, { ppid: 0, created: 70 }]]);
+check('chainFromTable walks nearest-first', JSON.stringify(chainFromTable(T, 10)) === '[20,30,40]', JSON.stringify(chainFromTable(T, 10)));
+const C = new Map([[1, { ppid: 2, created: 5 }], [2, { ppid: 1, created: 6 }]]);
+check('chainFromTable survives a ppid cycle', JSON.stringify(chainFromTable(C, 1)) === '[2]', JSON.stringify(chainFromTable(C, 1)));
+check('sameInstance: created match', sameInstance(T, 10, 102) === true);
+check('sameInstance: created mismatch = PID reuse', sameInstance(T, 10, 500) === false);
+check('sameInstance: unknown created falls back to presence', sameInstance(T, 10, null) === true);
+check('nearestCommonDepth picks the closest hop', nearestCommonDepth([20, 30, 40], [40, 30]) === 1);
+check('nearestCommonDepth disjoint = Infinity', nearestCommonDepth([20, 30], [99]) === Infinity);
+check('parseEtime mm:ss', parseEtime('05:09') === 309);
+check('parseEtime hh:mm:ss', parseEtime('2:05:09') === 7509);
+check('parseEtime dd-hh:mm:ss', parseEtime('3-2:05:09') === 266709);
+check('parseEtime garbage → null', parseEtime('elapsed') === null);
+
+// Live fixtures: this process plays "my session's server", its parent plays "the other session's server" —
+// both genuinely alive and instance-verified against the real process table.
+const table = procTable();
+const myChain = chainFromTable(table);
+const myCreated = table.get(process.pid)?.created ?? null;
+const parentCreated = table.get(process.ppid)?.created ?? null;
+const farAncestor = myChain[Math.min(2, myChain.length - 1)];   // a shared "terminal-level" ancestor
+console.log(`(live fixtures: chain depth ${myChain.length}, far ancestor idx ${Math.min(2, myChain.length - 1)})`);
+
+console.log('=== headline: second same-dir session must not flip my voice ===');
+clean();
+write(`active-tts-${CWD_KEY}.json`, { voice: 'F1', engine: 'supertonic', pid: process.ppid });          // overwritten legacy file (bug shape, REAL key)
+write(`active-tts-pid-${process.pid}.json`, { voice: 'M1', engine: 'supertonic', pid: process.pid, created: myCreated, hosts: myChain });
+write(`active-tts-pid-${process.ppid}.json`, { voice: 'F1', engine: 'supertonic', pid: process.ppid, created: parentCreated, hosts: [999999901, farAncestor] });
+let got = activeTts(process.cwd());
+check('my session keeps M1 (nearest-ancestor wins over terminal-level match)', got && got.voice === 'M1', got && got.voice);
+
+console.log('=== sole live publisher, chain intersects → picked ===');
+clean();
+write(`active-tts-pid-${process.pid}.json`, { voice: 'M2', engine: 'supertonic', pid: process.pid, created: myCreated, hosts: myChain });
+got = activeTts(process.cwd());
+check('sole live matching publisher wins', got && got.voice === 'M2', got && got.voice);
+
+console.log('=== PID reuse: stale created → not my instance → legacy fallback ===');
+clean();
+write(`active-tts-pid-${process.pid}.json`, { voice: 'F3', engine: 'supertonic', pid: process.pid, created: 12345, hosts: myChain });   // live pid, wrong instance
+write(`active-tts-${CWD_KEY}.json`, { voice: 'M4', engine: 'supertonic', pid: process.pid });
+got = activeTts(process.cwd());
+check('created-mismatch publisher ignored, legacy cwd file used', got && got.voice === 'M4', got && got.voice);
+
+console.log('=== live publishers but no/ambiguous match → silence, legacy stays closed ===');
+clean();
+write(`active-tts-${CWD_KEY}.json`, { voice: 'F5', engine: 'supertonic', pid: process.ppid });          // would be the WRONG voice
+write(`active-tts-pid-${process.pid}.json`, { voice: 'M5', engine: 'supertonic', pid: process.pid, created: myCreated, hosts: [999999905] });
+write(`active-tts-pid-${process.ppid}.json`, { voice: 'F5', engine: 'supertonic', pid: process.ppid, created: parentCreated, hosts: [999999906] });
+got = activeTts(process.cwd());
+check('disjoint chains → null (silence beats another session\'s voice)', got === null, JSON.stringify(got));
+
+clean();
+write(`active-tts-${CWD_KEY}.json`, { voice: 'F5', engine: 'supertonic', pid: process.ppid });
+write(`active-tts-pid-${process.pid}.json`, { voice: 'M5', engine: 'supertonic', pid: process.pid, created: myCreated, hosts: [farAncestor] });
+write(`active-tts-pid-${process.ppid}.json`, { voice: 'F5', engine: 'supertonic', pid: process.ppid, created: parentCreated, hosts: [farAncestor] });
+got = activeTts(process.cwd());
+check('same-depth tie → null (ambiguity is never a pick)', got === null, JSON.stringify(got));
+
+try { clean(); fs.rmdirSync(tmp); } catch {}
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

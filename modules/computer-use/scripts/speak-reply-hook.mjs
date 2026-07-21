@@ -28,8 +28,12 @@
 //   set 0 to restore the old drop-when-busy. Settle timeout: VORTEX_CU_REPLY_SETTLE_MS (default 7000).
 //
 // Voice consistency: Claude Code passes no session id to MCP servers, so the hook can't be handed the session's
-// claimed voice directly. The MCP server PUBLISHES its resolved TTS settings to a cwd-keyed file (active-tts-<key>.json);
-// this hook reads it back by its own cwd so it speaks in the SAME voice/gain/speed as the agent's manual `speak`.
+// claimed voice directly. The MCP server PUBLISHES its resolved TTS settings: primarily to a pid-keyed file
+// carrying the server's ancestor PID chain (active-tts-pid-<pid>.json) — this hook walks ITS OWN ancestors and
+// picks the live publisher whose chain intersects, since both descend from the same AI-host process. That makes
+// the voice session-accurate even when several sessions share one instance dir (owner-approved 2026-07-21; the
+// old cwd-only key let a second same-dir session overwrite the first one's voice). The legacy cwd-keyed file
+// (active-tts-<cwdkey>.json) stays as the fallback chain: cwd → install root → single live publisher.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -40,6 +44,7 @@ import { fileURLToPath } from 'node:url';
 import { composeSpokenReply, budgetChars, parseTurn, applyLexicon, mergeLexicon } from './reply-voice.mjs';
 import { transliterateLatin } from './g2p-hangul.mjs';
 import { spokenNumerals } from './num-hangul.mjs';
+import { procTable, chainFromTable, sameInstance, nearestCommonDepth } from './proc-ancestry.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -59,23 +64,67 @@ function sleepSync(ms) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer
 const INSTANCE_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
 // Read this session's resolved TTS settings (published by the MCP server) so the hook matches its voice.
-// Lookup order: the session cwd's key → the install-root key (cwd-drift recovery) → the SINGLE live publisher
-// (exactly one active-tts file whose recorded pid is alive; with several live hosts we stay conservative).
+// Primary path: pid-keyed publishers (active-tts-pid-<pid>.json, carrying the server's ancestor chain +
+// creation stamp). One process-table snapshot verifies each publisher is the SAME process instance (pid AND
+// creation time — a reused pid doesn't pass; Codex r1 #4) and yields OUR ancestor chain; the candidate sharing
+// the NEAREST common ancestor wins (both descend from this session's AI-host process, which is closer than the
+// terminal ancestors every session shares — Codex r1 #1). A TIE at the same depth, or no intersection at all,
+// resolves to NULL — while live pid publishers exist the overwrite-prone legacy files are OFF LIMITS, since
+// falling back to the cwd file would resurrect exactly the reported bug (last same-dir server wins; Codex r1
+// #2). Only a degraded snapshot (no table — CIM/proc unavailable) accepts a SOLE live publisher unverified.
+// Legacy fallbacks (cwd key → install-root key → single live cwd-keyed publisher) serve only when no pid-keyed
+// publisher is alive (old server version, or every session's server is gone).
 // Returns null if nothing sensible exists — the caller then stays SILENT rather than guess a voice/language
 // that might be wrong (silence beats speaking in the wrong voice). Present-but-partial falls back per field.
-function activeTts(cwd) {
+export function activeTts(cwd) {   // exported for the integration check in test-active-tts.mjs
   let s = null;
-  for (const k of new Set([cwdKey(cwd), cwdKey(INSTANCE_ROOT)])) {
+  let pidPublishersLive = false;
+  try {
+    const dir = cuStateDir();
+    const cands = [];
+    for (const n of fs.readdirSync(dir)) {
+      if (!/^active-tts-pid-\d+\.json$/.test(n)) continue;
+      let c; try { c = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { continue; }
+      if (c && typeof c === 'object' && c.pid) cands.push(c);
+    }
+    if (cands.length) {
+      const table = procTable();
+      const degraded = !(table instanceof Map) || table.size === 0;
+      const live = degraded
+        ? cands.filter((c) => { try { process.kill(c.pid, 0); return true; } catch { return false; } })
+        : cands.filter((c) => sameInstance(table, c.pid, c.created));
+      if (live.length) {
+        pidPublishersLive = true;
+        if (degraded) {
+          if (live.length === 1) s = live[0];   // can't walk chains: a sole live publisher is the best available floor
+        } else {
+          const mine = chainFromTable(table);
+          let best = null, bestD = Infinity, tie = false;
+          for (const c of live) {
+            const d = nearestCommonDepth(mine, c.hosts);
+            if (d < bestD) { best = c; bestD = d; tie = false; }
+            else if (d === bestD && d !== Infinity) tie = true;
+          }
+          if (best && !tie && bestD !== Infinity) s = best;
+          // tie / disjoint: s stays null and pidPublishersLive keeps the legacy path closed — silence over a
+          // voice that is provably some OTHER session's.
+        }
+      }
+    }
+  } catch {}
+  for (const k of (s || pidPublishersLive) ? [] : new Set([cwdKey(cwd), cwdKey(INSTANCE_ROOT)])) {
     try { s = JSON.parse(fs.readFileSync(path.join(cuStateDir(), `active-tts-${k}.json`), 'utf8')); } catch { s = null; }
     if (s && typeof s === 'object') break;
     s = null;
   }
-  if (!s) {
+  if (!s && !pidPublishersLive) {
     try {
       const dir = cuStateDir();
       const live = [];
       for (const n of fs.readdirSync(dir)) {
-        if (!/^active-tts-.*\.json$/.test(n)) continue;
+        // pid-keyed files were already tried in the chain-match pass above — counting them here too would
+        // double-count every server (cwd file + pid file) and wrongly trip the >1 conservative bail-out.
+        if (!/^active-tts-.*\.json$/.test(n) || /^active-tts-pid-/.test(n)) continue;
         let c; try { c = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { continue; }
         if (!c || typeof c !== 'object' || !c.pid) continue;
         try { process.kill(c.pid, 0); live.push(c); } catch {}   // keep only publishers still running
