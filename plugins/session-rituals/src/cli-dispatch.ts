@@ -287,6 +287,44 @@ function readCuratePayload(args: readonly string[]): CuratePayload {
 }
 
 /**
+ * Read piped stdin, or `undefined` when nothing was piped.
+ *
+ * Returns immediately for an interactive terminal (`isTTY`) so a plain
+ * `vortex log "title"` never hangs waiting for input that will not come. A hook
+ * or CI run can hand us an open-but-silent stdin, so the read is also bounded by
+ * a short timeout rather than trusting the stream to end.
+ */
+async function readPipedStdin(timeoutMs = 2000): Promise<string | undefined> {
+  const stream = process.stdin;
+  if (!stream || stream.isTTY) return undefined;
+  return await new Promise<string | undefined>((resolve) => {
+    let data = "";
+    let done = false;
+    const finish = (v: string | undefined) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stream.removeListener("data", onData);
+      stream.removeListener("end", onEnd);
+      stream.removeListener("error", onErr);
+      resolve(v);
+    };
+    const onData = (c: Buffer | string) => {
+      data += typeof c === "string" ? c : c.toString("utf8");
+    };
+    const onEnd = () => finish(data.length > 0 ? data : undefined);
+    const onErr = () => finish(undefined);
+    // On timeout keep whatever already arrived: a partial body beats none, and
+    // `bodyChars` in the result still shows the caller what actually landed.
+    const timer = setTimeout(() => finish(data.length > 0 ? data : undefined), timeoutMs);
+    timer.unref?.();
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("error", onErr);
+  });
+}
+
+/**
  * Run the `vortex` CLI for the given argv (already sliced past `node script`).
  * Returns the process exit code (0 success, 1 on error) instead of calling
  * `process.exit`, so callers/tests stay in control.
@@ -501,6 +539,23 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       // `vortex vortex …` form drops the leading `vortex` word.
       const subArgv = isVortexSub ? argv : argv.slice(1);
       const result = await runSlashArgv("vortex", subArgv, { registry, context });
+      out(JSON.stringify(result, null, 2) + "\n");
+      return 0;
+    }
+
+    // `vortex log` takes free-form text that may carry a piped BODY, so it gets
+    // the argv path too: `argvToSlash`+`runSlash` would re-quote the title (the
+    // quotes are not stripped again by the non-quote-aware runner, which is how
+    // `## "My title"` headings got written) and collapse its newlines. stdin is
+    // read here because it is the only channel a Windows `.cmd` wrapper cannot
+    // truncate — see logCommand's doc comment.
+    if (name === "log") {
+      const stdin = await readPipedStdin();
+      const result = await runSlashArgv("log", argv.slice(1), {
+        registry,
+        context,
+        ...(stdin === undefined ? {} : { stdin }),
+      });
       out(JSON.stringify(result, null, 2) + "\n");
       return 0;
     }

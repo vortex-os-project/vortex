@@ -5,6 +5,11 @@ import type { CommandArg, CommandInput } from "./types.js";
 export interface RunOptions {
   readonly registry: CommandRegistry;
   readonly context: ModuleContext;
+  /**
+   * Content piped in on stdin, forwarded to the handler as `CommandInput.stdin`.
+   * The CLI supplies this; the typed-slash path leaves it undefined.
+   */
+  readonly stdin?: string;
 }
 
 /**
@@ -33,7 +38,7 @@ export class CommandNotFoundError extends Error {
  */
 export async function runSlash(
   input: string,
-  { registry, context }: RunOptions,
+  { registry, context, stdin }: RunOptions,
 ): Promise<unknown> {
   const trimmed = input.trim().replace(/^\//, "");
   if (trimmed.length === 0) {
@@ -55,6 +60,7 @@ export async function runSlash(
     raw: trimmed,
     args,
     rest,
+    ...(stdin === undefined ? {} : { stdin }),
     context,
   };
   return command.handler(ci);
@@ -74,7 +80,7 @@ export async function runSlash(
 export async function runSlashArgv(
   name: string,
   argv: readonly string[],
-  { registry, context }: RunOptions,
+  { registry, context, stdin }: RunOptions,
 ): Promise<unknown> {
   if (name.length === 0) {
     throw new Error("Empty command name");
@@ -89,6 +95,7 @@ export async function runSlashArgv(
     args,
     rest: argv.join(" "),
     argv,
+    ...(stdin === undefined ? {} : { stdin }),
     context,
   };
   return command.handler(ci);

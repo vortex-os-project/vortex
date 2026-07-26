@@ -16,7 +16,7 @@ import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, write
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
-import { runSlash } from "@vortex-os/slash-commands";
+import { runSlash, runSlashArgv } from "@vortex-os/slash-commands";
 import { sqlite as ontosSqlite } from "@vortex-os/ontos";
 import {
   createRitualRegistry,
@@ -534,6 +534,77 @@ try {
       }
     } finally {
       await rm(logHelpTmp, { recursive: true, force: true });
+    }
+  }
+
+  // /log SECTION BODY — regression guard for the silent-content-loss bug
+  // (2026-07-26): `log` hardcoded an empty body, and the CLI's argvToSlash
+  // requote leaked literal quotes into the heading (`## "## title"`), so a
+  // multi-line worklog section written through the CLI was reduced to a mangled
+  // heading with no way to notice. Body now arrives via stdin (the only channel
+  // a Windows .cmd wrapper cannot truncate) or as the remainder of a multi-line
+  // title, and `bodyChars`/`bodySource` make what landed visible.
+  {
+    const logBodyTmp = await mkdtemp(join(tmpdir(), "vortex-log-body-"));
+    try {
+      await mkdir(join(logBodyTmp, "data"), { recursive: true });
+      const ctx = () => makeContext(logBodyTmp);
+      const reg = () => createRitualRegistry();
+
+      // 1. body piped on stdin wins and is written verbatim.
+      const piped = "first body line\n\n- bullet\n";
+      const r1 = await runSlashArgv("log", ["Piped section"], {
+        registry: reg(),
+        context: ctx(),
+        stdin: piped,
+      });
+      const t1 = await readFile(r1.path, "utf8");
+      if (r1.bodySource !== "stdin" || r1.bodyChars !== piped.trim().length) {
+        fail(`/log stdin body — expected bodySource:stdin + bodyChars:${piped.trim().length}, got ${JSON.stringify({ bodySource: r1.bodySource, bodyChars: r1.bodyChars })}`);
+      } else if (!t1.includes("## Piped section") || !t1.includes("- bullet")) {
+        fail(`/log stdin body — section/body missing from file: ${JSON.stringify(t1.slice(-160))}`);
+      } else {
+        log("/log stdin body OK (body written, bodySource:stdin, bodyChars reported)");
+      }
+
+      // 2. a multi-line title splits: line 1 heading, remainder body.
+      const r2 = await runSlashArgv("log", ["Split section\nline two\nline three"], {
+        registry: reg(),
+        context: ctx(),
+      });
+      const t2 = await readFile(r2.path, "utf8");
+      if (r2.sectionTitle !== "Split section" || r2.bodySource !== "title-remainder") {
+        fail(`/log multi-line title — expected title "Split section" + bodySource:title-remainder, got ${JSON.stringify({ sectionTitle: r2.sectionTitle, bodySource: r2.bodySource })}`);
+      } else if (!t2.includes("## Split section") || !t2.includes("line three")) {
+        fail(`/log multi-line title — heading/body malformed: ${JSON.stringify(t2.slice(-160))}`);
+      } else {
+        log("/log multi-line title OK (first line heading, remainder body)");
+      }
+
+      // 3. wrapping quotes and a leading `## ` are stripped — no `## "## x"`.
+      const r3 = await runSlashArgv("log", ['"## Quoted heading"'], {
+        registry: reg(),
+        context: ctx(),
+      });
+      const t3 = await readFile(r3.path, "utf8");
+      if (r3.sectionTitle !== "Quoted heading") {
+        fail(`/log title normalization — expected "Quoted heading", got ${JSON.stringify(r3.sectionTitle)}`);
+      } else if (t3.includes('## "') || t3.includes("## ## ")) {
+        fail(`/log title normalization — quote/heading pollution survived: ${JSON.stringify(t3.slice(-160))}`);
+      } else {
+        log("/log title normalization OK (wrapping quotes + leading `## ` stripped)");
+      }
+
+      // 4. title-only stays title-only, and says so — the empty body is now
+      //    REPORTED (bodyChars:0) rather than indistinguishable from success.
+      const r4 = await runSlashArgv("log", ["Title only"], { registry: reg(), context: ctx() });
+      if (r4.bodyChars !== 0 || r4.bodySource !== "none") {
+        fail(`/log title-only — expected bodyChars:0 + bodySource:none, got ${JSON.stringify({ bodyChars: r4.bodyChars, bodySource: r4.bodySource })}`);
+      } else {
+        log("/log title-only OK (empty body reported as bodyChars:0 / bodySource:none)");
+      }
+    } finally {
+      await rm(logBodyTmp, { recursive: true, force: true });
     }
   }
 
