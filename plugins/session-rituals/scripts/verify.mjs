@@ -10,7 +10,7 @@
 //   node plugins/session-rituals/scripts/verify.mjs
 
 import { createHash } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5140,6 +5140,74 @@ async function verifyVortex(log, fail) {
         delete process.env.VORTEX_REPO_ROOT;
         process.chdir(instB);
         const inInstance = resolveRepoRoot(); // cwd is an instance → cwd wins over pointer
+        // A SUBDIRECTORY of an instance must resolve to that instance, not to
+        // itself and not to the global pointer. Regression guard for the nested
+        // `data/` tree a subdir-cwd used to create (2026-06-23 incident).
+        const deep = join(instB, "data", "Projects", "deep", "nested");
+        await mkdir(deep, { recursive: true });
+        process.chdir(deep);
+        const fromSubdir = resolveRepoRoot();
+        // Depth must not be capped: a cwd 40 levels down still finds its root.
+        // An arbitrary cap would silently restore the very bug this fixes.
+        const veryDeep = join(instB, ...Array.from({ length: 40 }, (_, i) => `d${i}`));
+        await mkdir(veryDeep, { recursive: true });
+        process.chdir(veryDeep);
+        const fromVeryDeep = resolveRepoRoot();
+        // Env override still wins from inside an enclosing instance.
+        process.env.VORTEX_REPO_ROOT = instA;
+        const envBeatsEnclosing = resolveRepoRoot();
+        delete process.env.VORTEX_REPO_ROOT;
+        // NESTED instance: the NEAREST enclosing root wins, not the outer one.
+        const nestedRoot = join(instB, "data", "Projects", "innerInstance");
+        await mkdir(join(nestedRoot, ".agent"), { recursive: true });
+        await writeFile(join(nestedRoot, ".agent", "vortex.json"), "{}\n", "utf8");
+        const belowNested = join(nestedRoot, "src", "deep");
+        await mkdir(belowNested, { recursive: true });
+        process.chdir(belowNested);
+        const fromNested = resolveRepoRoot();
+        // A profile-only marker (legacy) must NOT capture descendants — a test
+        // fixture or archived copy would otherwise hijack every project below it.
+        const fixture = join(nonInst, "fixture");
+        await mkdir(join(fixture, "data", "_memory"), { recursive: true });
+        await writeFile(join(fixture, "data", "_memory", "user_profile.md"), "x\n", "utf8");
+        const belowFixture = join(fixture, "projects", "app");
+        await mkdir(belowFixture, { recursive: true });
+        process.chdir(belowFixture);
+        const fromBelowFixture = resolveRepoRoot(); // → pointer (instA), NOT the fixture
+        // ...but standing exactly ON it still counts, as it always has.
+        process.chdir(fixture);
+        const onFixture = resolveRepoRoot();
+        // Junction/symlink: (a) a link OUTSIDE any instance pointing INTO one must
+        // resolve through the physical path, and (b) when the lexical and physical
+        // walks land on DIFFERENT instances, the physical one wins. Skipped where
+        // the platform refuses to create links (unprivileged CI).
+        let linkOutcome = "skipped (no symlink permission)";
+        const target = join(instB, "data", "Projects", "linked");
+        await mkdir(target, { recursive: true });
+        const outsideLink = join(nonInst, "aliasIntoB"); // outside any instance
+        const insideLink = join(instA, "aliasIntoB"); // inside instA, targets instB
+        let linksReady = false;
+        try {
+          // ONLY link creation is allowed to be refused (unprivileged CI). Nothing
+          // else belongs in this catch: a crash in chdir/resolveRepoRoot must fail
+          // the suite, not be reported as "link unsupported".
+          symlinkSync(target, outsideLink, "junction"); // "junction" == dir symlink on POSIX
+          symlinkSync(target, insideLink, "junction");
+          linksReady = true;
+        } catch (e) {
+          linkOutcome = `skipped (${e?.code ?? "link unsupported"})`;
+        }
+        if (linksReady) {
+          process.chdir(outsideLink);
+          const viaLinkFromOutside = resolveRepoRoot();
+          process.chdir(insideLink);
+          const viaLinkCollision = resolveRepoRoot();
+          if (viaLinkFromOutside !== instB)
+            fail(`resolveRepoRoot: link into an instance should resolve physically to ${instB}, got ${viaLinkFromOutside}`);
+          else if (viaLinkCollision !== instB)
+            fail(`resolveRepoRoot: on lexical(${instA})/physical(${instB}) disagreement the physical instance must win, got ${viaLinkCollision}`);
+          else linkOutcome = "link cases OK (physical resolution + physical-wins-on-disagreement)";
+        }
         process.chdir(nonInst);
         const viaPointer = resolveRepoRoot(); // cwd not an instance → global pointer
         process.env.VORTEX_REPO_ROOT = instB;
@@ -5150,10 +5218,16 @@ async function verifyVortex(log, fail) {
         process.chdir(nonInst);
         const viaCwd = resolveRepoRoot();
         if (inInstance !== instB) fail(`resolveRepoRoot: cwd-instance should win, got ${inInstance}`);
+        else if (fromSubdir !== instB) fail(`resolveRepoRoot: subdir should resolve to enclosing instance ${instB}, got ${fromSubdir}`);
+        else if (fromVeryDeep !== instB) fail(`resolveRepoRoot: 40-deep subdir must still find ${instB}, got ${fromVeryDeep}`);
+        else if (envBeatsEnclosing !== instA) fail(`resolveRepoRoot: env must outrank enclosing instance, got ${envBeatsEnclosing}`);
+        else if (fromNested !== nestedRoot) fail(`resolveRepoRoot: nearest nested instance should win, got ${fromNested}`);
+        else if (fromBelowFixture !== instA) fail(`resolveRepoRoot: profile-only ancestor must NOT capture descendants (expected pointer ${instA}), got ${fromBelowFixture}`);
+        else if (onFixture !== fixture) fail(`resolveRepoRoot: profile-only marker should still count for cwd itself, got ${onFixture}`);
         else if (viaPointer !== instA) fail(`resolveRepoRoot: should use pointer, got ${viaPointer}`);
         else if (viaEnv !== instB) fail(`resolveRepoRoot: env override should win, got ${viaEnv}`);
         else if (viaCwd !== nonInst) fail(`resolveRepoRoot: no pointer → cwd, got ${viaCwd}`);
-        else log(`resolveRepoRoot precedence OK (env > cwd-instance > pointer > cwd)`);
+        else log(`resolveRepoRoot precedence OK (env > cwd-instance > enclosing manifest > pointer > cwd; depth-uncapped, nested-nearest, profile-only not inherited) — ${linkOutcome}`);
       } finally {
         process.chdir(origCwd);
         if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;

@@ -32,9 +32,14 @@ import {
   gapWindowSinceArg,
   autoReindexMemory,
   catchUpSessions,
+  resolveRepoRoot,
 } from "@vortex-os/session-rituals";
 
-const repoRoot = process.cwd();
+// Same resolution the CLI uses — env override, then cwd, then the nearest
+// ENCLOSING instance, then the global pointer. Raw `process.cwd()` here used to
+// make a session opened in a subdirectory of an instance write a nested `data/`
+// tree into that subdirectory instead of into the instance.
+const repoRoot = resolveRepoRoot();
 const ctx = makeContext(repoRoot);
 const config = loadVortexConfig(ctx);
 if (!config.autoRecord.sessionStart) process.exit(0); // disabled via vortex.json

@@ -32,11 +32,12 @@ import {
   rmSync,
   statSync,
   utimesSync,
+  realpathSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { hostname, homedir, setPriority, constants as osConstants } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   makeContext,
   loadVortexConfig,
@@ -185,22 +186,112 @@ export async function buildRegistry(): Promise<CommandRegistry> {
 }
 
 /**
+ * Is `dir` an instance by its AUTHORITATIVE marker? Deliberately stricter than
+ * `isInstanceRoot`, which also accepts a bare `data/_memory/user_profile.md`.
+ *
+ * That legacy marker is safe as a test of the directory you are STANDING in —
+ * you chose to be there. It is not safe to project onto every descendant: a test
+ * fixture, an archived copy, a template shipping sample memory, or a git worktree
+ * carrying tracked VortEX data would silently capture every project checked out
+ * beneath it and redirect writes into the fixture. `.agent/vortex.json` is
+ * written by `vortex init` and means "an instance lives here", so ancestor
+ * discovery uses only that. (Same predicate `resolveInstanceRoot` in guard.ts
+ * uses, so guards and writers agree on which instance is current.)
+ */
+function hasInstanceManifest(dir: string): boolean {
+  return existsSync(join(dir, ".agent", "vortex.json"));
+}
+
+/**
+ * Walk up from `startDir` to the nearest ENCLOSING instance root, or null.
+ *
+ * This is what makes "running inside an instance uses that instance" true for a
+ * SUBDIRECTORY, not just for the instance root itself. Without it, a command run
+ * from e.g. `<instance>/data/Projects/foo/` treated `foo/` as the root and wrote
+ * a whole nested `data/` tree there — an instance-shaped folder buried inside the
+ * real instance's own content (observed 2026-06-23: a nested
+ * `data/_session-archive/` with three Codex sessions, auto-committed by the
+ * archive sync, plus a stub worklog under another project folder).
+ *
+ * Termination is structural, not a depth cap: `dirname(dir) === dir` is already
+ * true at a POSIX root, a Windows drive root, and a UNC share root, so the walk
+ * always ends. An arbitrary cap would silently reproduce the original bug for a
+ * deeply nested cwd, which is exactly the case that needs this most.
+ */
+function walkUpToManifest(startDir: string): string | null {
+  let dir = resolve(startDir);
+  for (;;) {
+    if (hasInstanceManifest(dir)) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * `walkUpToManifest` over BOTH spellings of the cwd — the lexical path and, when
+ * it differs, the physical one behind any junction/symlink.
+ *
+ * Two distinct problems need this. A link whose target sits inside an instance
+ * (`C:\work` -> `D:\vortex\data\Projects`) has lexical ancestors that never reach
+ * `D:\vortex`, so a lexical-only walk falls through and recreates a nested `data/`
+ * tree. And a link the other way — `A\link` inside instance A pointing into
+ * instance B — makes the two walks disagree about which instance is "nearest".
+ *
+ * ON DISAGREEMENT THE PHYSICAL ROOT WINS. The files a command actually reads and
+ * writes live at the real path, so that is the instance the work belongs to;
+ * letting the answer depend on which spelling of the path the user happened to
+ * type would make records land in whichever instance they navigated through.
+ * A failure to read the real path is not fatal — the lexical answer stands.
+ */
+function nearestInstanceRoot(startDir: string): string | null {
+  const lexical = walkUpToManifest(startDir);
+  let physical: string | null = null;
+  try {
+    const real = realpathSync(startDir);
+    if (real !== resolve(startDir)) physical = walkUpToManifest(real);
+  } catch {
+    /* cwd unreadable — the lexical answer is all we have */
+  }
+  if (physical && lexical && physical !== lexical) return physical;
+  return lexical ?? physical;
+}
+
+/**
  * Resolve the repo root every entry point should use. Precedence:
  *   1. `VORTEX_REPO_ROOT` env — explicit override always wins.
  *   2. cwd, if cwd is itself an initialized instance — running inside an instance
  *      uses that instance (so multiple instances on one machine still work).
- *   3. the global pointer (`~/.claude/vortex-global.json`), set by
+ *      LEGACY EXCEPTION: this step alone still accepts a bare
+ *      `data/_memory/user_profile.md` (an instance predating `.agent/vortex.json`).
+ *      Step 3 does not, so such a directory is an instance while you stand ON it
+ *      and not from a child. That cliff is deliberate compatibility, not a model:
+ *      giving a legacy root an `.agent/vortex.json` removes it.
+ *   3. the nearest ANCESTOR carrying `.agent/vortex.json` — (2) extended to
+ *      subdirectories, but only on the authoritative marker (see
+ *      `hasInstanceManifest`). A folder you are standing inside beats the global
+ *      pointer: being within an instance is a stronger signal than a machine-wide
+ *      default, and it is the same policy (2) already applies at the root itself.
+ *   4. the global pointer (`~/.claude/vortex-global.json`), set by
  *      `vortex global-setup` — so commands run from any other folder record to
  *      the one central instance.
- *   4. cwd — the original fallback.
- * Until global-setup runs (no pointer), this is identical to the old behavior:
- * env override, else cwd.
+ *   5. cwd — the original fallback.
+ *
+ * BEHAVIOR CHANGE (step 3, base 0.18.30). Previously a subdirectory of instance B
+ * fell through to the global pointer, so a `global-setup` user working inside B
+ * recorded to the central instance A; now it records to B. This is deliberate —
+ * "global" was never meant to outrank the instance you are standing in, and the
+ * old behavior is what produced nested `data/` trees when no pointer existed. A
+ * user who genuinely wants the pointer everywhere sets `VORTEX_REPO_ROOT`, which
+ * still wins over everything.
  */
 export function resolveRepoRoot(): string {
   const override = process.env.VORTEX_REPO_ROOT?.trim();
   if (override) return override;
   const cwd = process.cwd();
   if (isInstanceRoot(cwd)) return cwd;
+  const enclosing = nearestInstanceRoot(cwd);
+  if (enclosing) return enclosing;
   const pointer = readGlobalInstancePointer();
   if (pointer) return pointer;
   return cwd;
