@@ -17,6 +17,7 @@
 import type { CodeMapStore } from "./store.js";
 import { pathKey } from "./store.js";
 import type { LangId } from "./languages.js";
+import { builtinsFor } from "./builtins.js";
 
 const JS_EXT_CANDIDATES = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.mjs"];
 const FIXPOINT_MAX_ROUNDS = 32; // legit deep reexport chains, not only cycles (Codex)
@@ -53,7 +54,19 @@ export function moduleCandidates(importerRelPath: string, spec: string, lang: La
       if (!spec.startsWith("./") && !spec.startsWith("../")) return [];
       const base = joinRel(dir, spec);
       if (base === null) return [];
-      return JS_EXT_CANDIDATES.map((ext) => pathKey(base + ext));
+      const out = JS_EXT_CANDIDATES.map((ext) => pathKey(base + ext));
+      // TS ESM idiom: source says `./store.js` (the COMPILED name) while the
+      // file on disk is store.ts — swap the JS extension for its TS family
+      // (extension-SPECIFIC per the TS resolution reference: .mjs pairs with
+      // .mts only, never .ts — Codex round-2 #7). The literal on-disk .js
+      // still wins when both exist: the index models what the runtime loads.
+      const TS_SWAPS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx", ".ts"], ".mjs": [".mts"], ".cjs": [".cts"] };
+      const m = /\.(mjs|cjs|jsx|js)$/.exec(base);
+      if (m) {
+        const stem = base.slice(0, -m[0].length);
+        for (const ext of TS_SWAPS["." + m[1]] ?? []) out.push(pathKey(stem + ext));
+      }
+      return out;
     }
     case "python": {
       const m = /^(\.+)(.*)$/.exec(spec);
@@ -215,7 +228,7 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
     `SELECT id, container_id FROM symbols WHERE file_id = ? AND name = ? AND container_id IS NULL`,
   );
   const importBinding = db.prepare(
-    `SELECT i.resolved_file_id AS fid, i.imported_name AS orig FROM imports i
+    `SELECT i.resolved_file_id AS fid, i.imported_name AS orig, i.module_specifier AS spec FROM imports i
      WHERE i.file_id = ? AND i.kind = 'import' AND i.local_alias = ? LIMIT 1`,
   );
   const effExport = db.prepare(
@@ -242,10 +255,11 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
   for (;;) {
     const rows = db
       .prepare(
-        `SELECT e.id, e.src_file_id, e.src_symbol_id, e.dst_name, e.receiver FROM edges e
+        `SELECT e.id, e.src_file_id, e.src_symbol_id, e.dst_name, e.receiver, e.provenance, f.lang FROM edges e
+         JOIN files f ON f.id = e.src_file_id
          WHERE e.project_id = ? AND e.id > ? ${where} ORDER BY e.id LIMIT 2000`,
       )
-      .all(projectId, lastId) as Array<{ id: number; src_file_id: number; src_symbol_id: number | null; dst_name: string; receiver: string | null }>;
+      .all(projectId, lastId) as Array<{ id: number; src_file_id: number; src_symbol_id: number | null; dst_name: string; receiver: string | null; provenance: string; lang: LangId }>;
     if (!rows.length) break;
     for (const e of rows) {
       lastId = e.id;
@@ -254,6 +268,23 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
       let resolution = "unresolved";
       let reason = "no-candidate";
       let candidates = 0;
+      const builtins = builtinsFor(e.lang);
+      // extractor scope tags ride the FIRST provenance token ("js:call+local
+      // rr@1 …") — matched on that token only, so no other provenance content
+      // can ever collide with them (Codex round-1 #10)
+      const tag0 = e.provenance.split(" ", 1)[0];
+      const calleeLocal = tag0.endsWith("+local");
+      const receiverLocal = tag0.endsWith("+rlocal");
+
+      // calls to a function-locally-bound name (params, local vars) — the
+      // extractor tagged them `+local`: statically unknowable by design, not a
+      // resolution failure. Keep them out of every other lookup (a local
+      // binding shadows module scope).
+      if (calleeLocal) {
+        update.run(null, null, "unresolved", "local-binding", 0, e.id);
+        unresolvedN++;
+        continue;
+      }
 
       const receiverIsSelf = e.receiver !== null && SELF_RECEIVERS.has(e.receiver);
       if (e.receiver !== null && receiverIsSelf && e.src_symbol_id !== null) {
@@ -282,7 +313,40 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
         // receiver call: NEVER globally inferred; count candidates for the agent
         const g = globalMatches.all(projectId, e.dst_name) as Array<{ file_id: number; symbol_id: number | null }>;
         candidates = g.length;
-        reason = "receiver-unknown";
+        if (receiverLocal) {
+          // the receiver is a function-local binding — a parameter named
+          // `console` is NOT the platform console; classification order puts
+          // the local fact above every global guess (Codex round-1 #6)
+          reason = "receiver-local";
+        } else {
+          // an import-bound receiver outranks the builtin guess (a project
+          // import named `JSON` is the project's JSON, not the platform's)
+          const rb = importBinding.get(e.src_file_id, e.receiver) as { fid: number | null; spec: string | null } | undefined;
+          if (rb) {
+            if (rb.fid !== null) {
+              reason = "receiver-unknown"; // project module object — member resolution is v2
+            } else if (rb.spec !== null && !rb.spec.startsWith(".")) {
+              // external (package/stdlib) module object: fs.readFileSync,
+              // path.join — out of project scope by design (v2 resolves these)
+              reason = "receiver-external";
+            } else {
+              // a RELATIVE receiver import that did not resolve is a broken
+              // import — actionable, do not launder it into needs-type
+              // (Codex round-2 #5)
+              reason = "module-unresolved";
+            }
+          } else if ((localDef.all(e.src_file_id, e.receiver) as unknown[]).length > 0) {
+            // a same-file top-level binding named like a builtin is the
+            // PROJECT's object (`const console = makeConsole()`), never the
+            // platform's (Codex round-2 #5)
+            reason = "receiver-unknown";
+          } else if (builtins.has(e.receiver)) {
+            // console.log / Math.max / JSON.stringify — platform surface
+            reason = "receiver-builtin";
+          } else {
+            reason = "receiver-unknown";
+          }
+        }
       } else {
         // (1) single same-file top-level definition
         const locals = localDef.all(e.src_file_id, e.dst_name) as Array<{ id: number }>;
@@ -296,10 +360,13 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
           candidates = locals.length;
         } else {
           // (2) import binding
-          const binding = importBinding.get(e.src_file_id, e.dst_name) as { fid: number | null; orig: string | null } | undefined;
+          const binding = importBinding.get(e.src_file_id, e.dst_name) as { fid: number | null; orig: string | null; spec: string | null } | undefined;
           if (binding) {
             if (binding.fid === null) {
-              reason = "module-unresolved";
+              // a RELATIVE specifier that did not resolve is a broken import
+              // (actionable); a bare/package/stdlib specifier is out of v1
+              // scope by design (package resolution = v2) — separate the two.
+              reason = binding.spec !== null && !binding.spec.startsWith(".") ? "external-module" : "module-unresolved";
             } else {
               const lookupName = binding.orig === "*" || binding.orig === null ? e.dst_name : binding.orig;
               const target = effExport.get(binding.fid, lookupName) as { symbol_id: number | null } | undefined;
@@ -335,6 +402,11 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
               reason = "unique-global";
             } else if (g.length > 1) {
               reason = `ambiguous(${g.length})`;
+            } else if (builtins.has(e.dst_name)) {
+              // no project candidate AND a known platform global — the project
+              // symbol always wins first (g.length check above), so this can
+              // never shadow real project code.
+              reason = "global-builtin";
             }
           }
         }

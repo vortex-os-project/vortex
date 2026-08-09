@@ -22,11 +22,25 @@ Every call/reference edge carries a grade — the agent must never over-claim:
 |---|---|
 | `resolved` | pinned to a definition: same-file def, a relative-import binding (through re-export barrels and `as` aliases, computed to a fixpoint), or a `self`/`this` method on the containing class |
 | `inferred` | exactly one global candidate (never used for `obj.method()` receiver calls) |
-| `unresolved` | name preserved with a reason (`module-unresolved`, `ambiguous(n)`, `receiver-unknown`, …) and a candidate count |
+| `unresolved` | name preserved with a reason and a candidate count |
 
-`status` reports unresolved ratios per language — v1 resolves **relative**
-module paths only; package-name resolution (tsconfig paths, PSR-4, classpath,
-Go modules) is the v2 resolver layer.
+Extraction is **scope-aware** (JS family + Python): references to function-local
+bindings (params, locals, loop vars) are intra-function noise for a cross-symbol
+graph and are not emitted; calls to them survive graded `local-binding`.
+Unresolved reasons separate what a v1 static pass cannot or should not resolve
+from what is actionable:
+
+| bucket | reasons | meaning |
+|---|---|---|
+| external | `external-module`, `global-builtin`, `receiver-builtin`, `receiver-external` | platform/package surface — package-name resolution is the v2 layer |
+| local | `local-binding`, `receiver-local` | calls to/on function-local bindings (statically unknowable) |
+| needs-type | `receiver-unknown`, `method-not-found`, `no-containing-class` | receiver calls needing type analysis (v2) |
+| ambiguous | `ambiguous(n)`, `ambiguous-local(n)`, `ambiguous-method(n)` | several same-name candidates — qualify with `file:line` |
+| broken | `module-unresolved`, `name-not-exported` | a RELATIVE import that does not resolve — actionable |
+| unknown | `no-candidate` | genuine unknowns — actionable |
+
+`status` prints these buckets per language; `index` prints
+**actionable-unresolved** (ambiguous + broken + unknown) beside the raw ratio.
 
 ## Usage
 

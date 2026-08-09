@@ -74,6 +74,81 @@ W("py/lib.py", "def process(data):\n    return data * 2\n");
 W("py/app.py", "from .lib import process\n\ndef run():\n    return process(41)\n");
 W("php/helper.php", "<?php\nfunction do_work($x) {\n    return $x + 1;\n}\n");
 W("php/index.php", "<?php\nrequire './helper.php';\ndo_work(5);\n");
+// v3 scope/classification fixtures
+W(
+  "src/scopes.js",
+  "import { join } from 'node:path';\n" +
+    "export function calc(alpha) {\n" +
+    "  const beta = alpha + 1;\n" +
+    "  console.log(JSON.stringify(beta));\n" +
+    "  return join('a', String(beta));\n" +
+    "}\n" +
+    "export function run(cb) {\n" +
+    "  return cb();\n" +
+    "}\n",
+);
+W(
+  "py/scopes.py",
+  "def tally(items):\n" +
+    "    total = 0\n" +
+    "    for it in items:\n" +
+    "        total += it\n" +
+    "    print(total)\n" +
+    "    return total\n",
+);
+// Codex round-1 boundary fixtures — over-suppression is silent data loss:
+// block-scoped shadowing must NOT swallow the function-level import call,
+// and a parameter named like a builtin must NOT classify as the platform.
+W(
+  "src/scopes2.js",
+  "import { helper } from './util.js';\n" + //                          L1
+    "export function g() {\n" + //                                      L2
+    "  helper(1);\n" + //                                               L3
+    "  { const helper = 0; void helper; }\n" + //                       L4
+    "  return helper(2);\n" + //                                        L5
+    "}\n" +
+    "export function h(console) {\n" + //                               L7
+    "  console.log('shadowed');\n" + //                                 L8
+    "}\n" +
+    "export function k() {\n" + //                                      L10 strict block fn decl
+    "  helper(3);\n" + //                                               L11
+    "  { function helper() {} }\n" + //                                 L12
+    "  return helper(4);\n" + //                                        L13
+    "}\n" +
+    "const console2 = { log() { return 1; } };\n" + //                  L15 module-local receiver
+    "export function m() {\n" + //                                      L16
+    "  console2.log('module-local');\n" + //                            L17
+    "}\n",
+);
+// a RELATIVE receiver import that does not resolve must stay BROKEN, not needs-type
+W("src/consumer4.js", "import * as api from './missing2.js';\napi.run();\n");
+// TS ESM idiom: import path names the COMPILED .js while the source is .ts
+W("src/tsuser.ts", "import { Greeter } from './greeter.js';\nexport function make(): Greeter {\n  return new Greeter();\n}\n");
+W(
+  "py/scopes2.py",
+  "from .lib import process\n" + //                                     L1
+    "\n" +
+    "def comp(rows):\n" + //                                            L3
+    "    vals = [process for process in rows]\n" + //                   L4
+    "    return process(1)\n" + //                                      L5
+    "\n" +
+    "def comp2():\n" + //                                               L7 leftmost iterable = enclosing scope
+    "    return [process for process in process()]\n" + //              L8
+    "\n" +
+    "def outer():\n" + //                                               L10
+    "    process = 5\n" + //                                            L11
+    "    def inner():\n" + //                                           L12
+    "        global process\n" + //                                     L13
+    "        return process(2)\n" + //                                  L14
+    "    return inner\n" + //                                           L15
+    "\n" +
+    "def outer2():\n" + //                                              L17 nonlocal = closure-local
+    "    callback = process\n" + //                                     L18
+    "    def inner2():\n" + //                                          L19
+    "        nonlocal callback\n" + //                                  L20
+    "        return callback(3)\n" + //                                 L21
+    "    return inner2\n",
+);
 
 const { runIndex } = await import(dist("indexer.js"));
 const { openStore } = await import(dist("store.js"));
@@ -90,8 +165,121 @@ const q = async (sql, ...params) => {
 try {
   const full = await runIndex(lab, { full: true });
   const fx = full.projects[0];
-  check("full index parses all files", fx.files === 12 && fx.parsed === 12, JSON.stringify(fx));
+  check("full index parses all files", fx.files === 18 && fx.parsed === 18, JSON.stringify(fx));
   check("reexport fixpoint converged", fx.fixpointConverged);
+
+  // ── scope BOUNDARIES (Codex round-1) — over-suppression = silent data loss ──
+  // block-scoped shadowing: both function-level helper() calls must stay
+  // resolved; only the block's own `void helper` reference is suppressed
+  const blockShadow = await q(
+    `SELECT e.resolution, e.kind FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes2.js' AND e.dst_name = 'helper'`,
+  );
+  check(
+    "block shadowing (const AND strict block fn decl) does not swallow function-level import calls",
+    blockShadow.length === 4 && blockShadow.every((r) => r.kind === "call" && r.resolution === "resolved"),
+    JSON.stringify(blockShadow),
+  );
+  // a module-level binding named like a builtin is the project's, not the platform's
+  const moduleRecv = await q(
+    `SELECT e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes2.js' AND e.receiver = 'console2' AND e.kind = 'call'`,
+  );
+  check("module-local receiver classified receiver-unknown (not builtin)", moduleRecv.length === 1 && moduleRecv[0].resolution_reason === "receiver-unknown", JSON.stringify(moduleRecv));
+  // broken RELATIVE receiver import stays in the broken bucket
+  const brokenRecv = await q(
+    `SELECT e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%consumer4.js' AND e.dst_name = 'run' AND e.kind = 'call'`,
+  );
+  check("unresolved relative receiver import graded module-unresolved", brokenRecv.length === 1 && brokenRecv[0].resolution_reason === "module-unresolved", JSON.stringify(brokenRecv));
+  // a parameter named `console` is NOT the platform console
+  const shadowedBuiltin = await q(
+    `SELECT e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes2.js' AND e.dst_name = 'log' AND e.receiver = 'console'`,
+  );
+  check("locally-bound builtin-name receiver classified receiver-local", shadowedBuiltin.length === 1 && shadowedBuiltin[0].resolution_reason === "receiver-local", JSON.stringify(shadowedBuiltin));
+  // comprehension targets do not leak into the function scope
+  const compLeak = await q(
+    `SELECT e.resolution FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes2.py' AND e.dst_name = 'process' AND e.kind = 'call' AND e.src_line = 5`,
+  );
+  check("comprehension target does not swallow later import call", compLeak.length === 1 && compLeak[0].resolution === "resolved", JSON.stringify(compLeak));
+  // PEP: the LEFTMOST iterable evaluates in the ENCLOSING scope — even when it
+  // calls the very name the comprehension target shadows
+  const leftmostIter = await q(
+    `SELECT e.resolution FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes2.py' AND e.dst_name = 'process' AND e.kind = 'call' AND e.src_line = 8`,
+  );
+  check("leftmost comprehension iterable resolves in enclosing scope", leftmostIter.length === 1 && leftmostIter[0].resolution === "resolved", JSON.stringify(leftmostIter));
+  // nonlocal is CLOSURE-local, not module-global
+  const nonlocalCall = await q(
+    `SELECT e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes2.py' AND e.dst_name = 'callback' AND e.kind = 'call' AND e.src_line = 21`,
+  );
+  check("nonlocal call graded local-binding (closure-local)", nonlocalCall.length === 1 && nonlocalCall[0].resolution_reason === "local-binding", JSON.stringify(nonlocalCall));
+  // TS ESM idiom: `./greeter.js` in source must resolve to greeter.ts on disk
+  const tsEsm = await q(
+    `SELECT e.resolution, (SELECT path FROM files WHERE id = e.dst_file_id) AS dst
+     FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%tsuser.ts' AND e.dst_name = 'Greeter' AND e.kind = 'call'`,
+  );
+  check(
+    "TS .js import specifier resolves to the .ts source",
+    tsEsm.length === 1 && tsEsm[0].resolution === "resolved" && /greeter\.ts$/.test(tsEsm[0].dst ?? ""),
+    JSON.stringify(tsEsm),
+  );
+  // nested `global` bypasses an enclosing function's same-name local
+  const nestedGlobal = await q(
+    `SELECT e.resolution FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes2.py' AND e.dst_name = 'process' AND e.kind = 'call' AND e.src_line = 14`,
+  );
+  check("nested global reaches module scope through enclosing local", nestedGlobal.length === 1 && nestedGlobal[0].resolution === "resolved", JSON.stringify(nestedGlobal));
+
+  // ── v3: scope-aware extraction + external/builtin classification ─────────────
+  // function-local bindings (params, locals, loop vars) must produce NO
+  // reference edges — they were the dominant noise source (measured 2026-08-09:
+  // 26,834 of 28,491 no-candidate rows were locals like `e`, `p`, `r`).
+  const localRefs = await q(
+    `SELECT e.dst_name, e.kind FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes.js' AND e.dst_name IN ('alpha','beta')
+     UNION ALL
+     SELECT e.dst_name, e.kind FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes.py' AND e.dst_name IN ('items','total','it')`,
+  );
+  check("local bindings produce no edges (js+py)", localRefs.length === 0, JSON.stringify(localRefs));
+
+  // a CALL to a local binding is kept but graded local-binding, not no-candidate
+  const cbCall = await q(
+    `SELECT e.resolution, e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes.js' AND e.dst_name = 'cb' AND e.kind = 'call'`,
+  );
+  check("local callback call graded local-binding", cbCall.length === 1 && cbCall[0].resolution_reason === "local-binding", JSON.stringify(cbCall));
+
+  // console.log / JSON.stringify → receiver-builtin; join (node:path) → external-module
+  const builtinRecv = await q(
+    `SELECT e.dst_name, e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes.js' AND e.kind = 'call' AND e.receiver IN ('console','JSON')`,
+  );
+  check(
+    "builtin receivers classified (console/JSON)",
+    builtinRecv.length === 2 && builtinRecv.every((r) => r.resolution_reason === "receiver-builtin"),
+    JSON.stringify(builtinRecv),
+  );
+  const extModule = await q(
+    `SELECT e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes.js' AND e.kind = 'call' AND e.dst_name = 'join'`,
+  );
+  check("package import call classified external-module", extModule.length === 1 && extModule[0].resolution_reason === "external-module", JSON.stringify(extModule));
+  const jsBuiltinCall = await q(
+    `SELECT e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes.js' AND e.kind = 'call' AND e.dst_name = 'String'`,
+  );
+  check("global builtin call classified (String)", jsBuiltinCall.length === 1 && jsBuiltinCall[0].resolution_reason === "global-builtin", JSON.stringify(jsBuiltinCall));
+  const pyBuiltinCall = await q(
+    `SELECT e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+     WHERE f.path_key LIKE '%scopes.py' AND e.kind = 'call' AND e.dst_name = 'print'`,
+  );
+  check("python builtin call classified (print)", pyBuiltinCall.length === 1 && pyBuiltinCall[0].resolution_reason === "global-builtin", JSON.stringify(pyBuiltinCall));
 
   // alias-chain attribution: main.js `h(1)` must pin to util.js helper
   const aliasCallers = await q(

@@ -21,7 +21,7 @@ import { join, dirname, basename } from "node:path";
  *  triggers a FULL rebuild into a fresh generation (never an in-place reset of
  *  the active DB: that would break generation isolation and, under --solution,
  *  silently drop the other projects — Codex code review). */
-export const CODE_MAP_VERSION = 2;
+export const CODE_MAP_VERSION = 3; // v3: scope-aware extraction (local-binding suppression) + external/builtin classification
 
 /** Minimal structural type for node:sqlite (compiles on older @types/node too). */
 export interface SqliteStatement {

@@ -248,17 +248,37 @@ async function cmdStatus(store: CodeMapStore, out: Out): Promise<void> {
       const edges = (db.prepare(`SELECT COUNT(*) AS n FROM edges WHERE project_id = ?`).get(p.id) as { n: number }).n;
       out(`\n${p.solution} (${p.root}) — indexed ${p.indexed_at ?? "never"} · head ${p.vcs_head?.slice(0, 8) ?? "non-git"}${p.dirty ? " (dirty)" : ""}`);
       out(`  files ${files} · symbols ${syms} · edges ${edges}`);
+      // Category buckets over resolution_reason — "unresolved" alone conflates
+      // failures with things no static v1 pass could or should resolve:
+      //   ok         resolved + inferred
+      //   external   platform/package surface (out of project scope by design)
+      //   local      calls to function-local bindings (callbacks — unknowable)
+      //   needs-type receiver calls needing type analysis (v2)
+      //   ambiguous  several same-name candidates (needs qualification)
+      //   broken     relative import that does not resolve / name not exported
+      //   unknown    genuine no-candidate remainder
       const perLang = db
         .prepare(
-          `SELECT f.lang, COUNT(DISTINCT f.id) AS files,
-                  SUM(CASE WHEN e.resolution = 'unresolved' THEN 1 ELSE 0 END) AS unres, COUNT(e.id) AS total
+          `SELECT f.lang, COUNT(DISTINCT f.id) AS files, COUNT(e.id) AS total,
+                  SUM(CASE WHEN e.resolution IN ('resolved','inferred') THEN 1 ELSE 0 END) AS ok,
+                  SUM(CASE WHEN e.resolution_reason IN ('external-module','global-builtin','receiver-builtin','receiver-external') THEN 1 ELSE 0 END) AS external,
+                  SUM(CASE WHEN e.resolution_reason IN ('local-binding','receiver-local') THEN 1 ELSE 0 END) AS localb,
+                  SUM(CASE WHEN e.resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class') THEN 1 ELSE 0 END) AS needstype,
+                  -- note: module-unresolved includes broken RECEIVER imports too (round-2 #5)
+                  SUM(CASE WHEN e.resolution_reason LIKE 'ambiguous%' THEN 1 ELSE 0 END) AS ambig,
+                  SUM(CASE WHEN e.resolution_reason IN ('module-unresolved','name-not-exported') THEN 1 ELSE 0 END) AS broken,
+                  SUM(CASE WHEN e.resolution_reason = 'no-candidate' THEN 1 ELSE 0 END) AS unknown
            FROM files f LEFT JOIN edges e ON e.src_file_id = f.id
            WHERE f.project_id = ? GROUP BY f.lang ORDER BY files DESC`,
         )
-        .all(p.id) as Array<{ lang: string; files: number; unres: number | null; total: number }>;
+        .all(p.id) as Array<{ lang: string; files: number; total: number; ok: number | null; external: number | null; localb: number | null; needstype: number | null; ambig: number | null; broken: number | null; unknown: number | null }>;
       for (const l of perLang) {
-        const pct = l.total ? Math.round(((l.unres ?? 0) / l.total) * 100) : 0;
-        out(`  ${l.lang}: ${l.files} files, ${l.total} edges, ${pct}% unresolved`);
+        if (!l.total) {
+          out(`  ${l.lang}: ${l.files} files, 0 edges`);
+          continue;
+        }
+        const pct = (n: number | null): string => `${Math.round(((n ?? 0) / l.total) * 100)}%`;
+        out(`  ${l.lang}: ${l.files} files, ${l.total} edges — ok ${pct(l.ok)} · external ${pct(l.external)} · local ${pct(l.localb)} · needs-type ${pct(l.needstype)} · ambiguous ${pct(l.ambig)} · broken ${pct(l.broken)} · unknown ${pct(l.unknown)}`);
       }
       out(`  freshness: manifest-checked at index time; run \`code-map index\` to refresh (this readout is probably-fresh, not verified)`);
     }
@@ -289,7 +309,7 @@ async function cmdAddTarget(instanceRoot: string, root: string, solutionArg: str
   out(`indexing now…`);
   const summary = await runIndex(instanceRoot, { solution, full: false, log: out });
   for (const p of summary.projects) {
-    out(`[${p.solution}] files ${p.files} · symbols ${p.symbols} · edges ${p.edges} · unresolved ${p.unresolvedPct}%`);
+    out(`[${p.solution}] files ${p.files} · symbols ${p.symbols} · edges ${p.edges} · actionable-unresolved ${p.actionablePct}%`);
   }
 }
 
@@ -346,7 +366,7 @@ export async function runCodeMapCli(argv: string[], instanceRoot: string, out: O
         const summary = await runIndex(instanceRoot, { solution: flag("--solution"), full: rest.includes("--full"), log: out });
         for (const p of summary.projects) {
           out(
-            `[${p.solution}] files ${p.files} · parsed ${p.parsed} (skipped ${p.skipped}) · deleted ${p.deleted} · symbols ${p.symbols} · edges ${p.edges} · unresolved ${p.unresolvedPct}%` +
+            `[${p.solution}] files ${p.files} · parsed ${p.parsed} (skipped ${p.skipped}) · deleted ${p.deleted} · symbols ${p.symbols} · edges ${p.edges} · actionable-unresolved ${p.actionablePct}% (raw unresolved ${p.unresolvedPct}% — \`code-map status\` breaks it down)` +
               (p.truncated ? " · TRUNCATED (file budget)" : "") +
               (p.fixpointConverged ? "" : " · reexport fixpoint NOT converged (cycle?)"),
           );

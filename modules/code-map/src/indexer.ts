@@ -29,7 +29,11 @@ export interface ProjectSummary {
   deleted: number;
   symbols: number;
   edges: number;
+  /** raw share of edges with resolution='unresolved' (includes out-of-scope) */
   unresolvedPct: number;
+  /** share that is ACTIONABLE: ambiguous / broken imports / genuine unknowns —
+   *  excludes external (platform/package), local-binding and needs-type-analysis */
+  actionablePct: number;
   truncated: boolean;
   fixpointConverged: boolean;
 }
@@ -200,7 +204,7 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
     const stats = edgeStats(db, projectId);
     return {
       solution: target.solution, files: scanned.length, parsed: 0, skipped: 0, deleted: 0,
-      symbols: stats.symbols, edges: stats.edges, unresolvedPct: stats.unresolvedPct,
+      symbols: stats.symbols, edges: stats.edges, unresolvedPct: stats.unresolvedPct, actionablePct: stats.actionablePct,
       truncated, fixpointConverged: true,
     };
   }
@@ -392,14 +396,28 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
     symbols: stats.symbols,
     edges: stats.edges,
     unresolvedPct: stats.unresolvedPct,
+    actionablePct: stats.actionablePct,
     truncated,
     fixpointConverged,
   };
 }
 
-function edgeStats(db: CodeMapStore["db"], projectId: number): { symbols: number; edges: number; unresolvedPct: number } {
+function edgeStats(db: CodeMapStore["db"], projectId: number): { symbols: number; edges: number; unresolvedPct: number; actionablePct: number } {
   const symbols = (db.prepare(`SELECT COUNT(*) AS n FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = ?`).get(projectId) as { n: number }).n;
   const edges = (db.prepare(`SELECT COUNT(*) AS n FROM edges WHERE project_id = ?`).get(projectId) as { n: number }).n;
   const unresolved = (db.prepare(`SELECT COUNT(*) AS n FROM edges WHERE project_id = ? AND resolution = 'unresolved'`).get(projectId) as { n: number }).n;
-  return { symbols, edges, unresolvedPct: edges ? Math.round((unresolved / edges) * 1000) / 10 : 0 };
+  // actionable = a human/agent could actually fix or disambiguate these:
+  // ambiguous candidates, broken relative imports, genuine unknowns. External
+  // platform/package surface, local callbacks and needs-type receivers are
+  // out of static v1 scope BY DESIGN and would only inflate the number.
+  const actionable = (db.prepare(
+    `SELECT COUNT(*) AS n FROM edges WHERE project_id = ? AND resolution = 'unresolved'
+       AND (resolution_reason LIKE 'ambiguous%' OR resolution_reason IN ('module-unresolved','name-not-exported','no-candidate'))`,
+  ).get(projectId) as { n: number }).n;
+  return {
+    symbols,
+    edges,
+    unresolvedPct: edges ? Math.round((unresolved / edges) * 1000) / 10 : 0,
+    actionablePct: edges ? Math.round((actionable / edges) * 1000) / 10 : 0,
+  };
 }

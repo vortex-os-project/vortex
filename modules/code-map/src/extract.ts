@@ -73,14 +73,40 @@ function countErrors(root: Node): number {
   return count;
 }
 
+/** One lexical scope frame. `globals` (Python only) lists names a `global`
+ *  statement rebinds to module scope — lookup must STOP there and report
+ *  "not local" even when an enclosing function binds the same name. */
+interface ScopeFrame {
+  bound: Set<string>;
+  globals: Set<string> | null;
+}
+
 interface Ctx {
   lang: LangId;
   result: ExtractResult;
   containerStack: number[];
+  /** Lexical scopes BELOW module level: function frames (params + hoisted
+   *  `var`/function declarations) and block frames (`let`/`const`/class/
+   *  catch/for-of bindings at their actual block, per JS semantics — hoisting
+   *  them to the function would silently swallow references to same-name
+   *  imports used elsewhere in the function; Codex round-1 #2). References to
+   *  locally-bound names are suppressed at extraction; CALLS to them are kept
+   *  tagged `+local` so the resolver grades them `local-binding` instead of a
+   *  fake `no-candidate` failure. */
+  scopeStack: ScopeFrame[];
 }
 
 function currentContainer(ctx: Ctx): number {
   return ctx.containerStack.length ? ctx.containerStack[ctx.containerStack.length - 1] : -1;
+}
+
+function isLocallyBound(ctx: Ctx, name: string): boolean {
+  for (let i = ctx.scopeStack.length - 1; i >= 0; i--) {
+    const frame = ctx.scopeStack[i];
+    if (frame.globals?.has(name)) return false; // `global x` — module scope, cross-file relevant
+    if (frame.bound.has(name)) return true;
+  }
+  return false;
 }
 
 function addSymbol(ctx: Ctx, nameNode: Node, defNode: Node, kind: string, exported: boolean): number {
@@ -118,6 +144,330 @@ function stripQuotes(s: string): string {
   return s.replace(/^['"`]|['"`]$/g, "");
 }
 
+// ── lexical scope collection (JS family + Python) ────────────────────────────────
+//
+// Two-pass per function: bindings are collected UP FRONT (pre-scan of the body,
+// stopping at nested function scopes) because both languages hoist — a name
+// assigned anywhere in the function is local to the WHOLE function, including
+// lines above the assignment. Walk-order collection would leak early references.
+
+const JS_FN_SCOPE_TYPES = new Set([
+  "function_declaration",
+  "generator_function_declaration",
+  "function_expression",
+  "generator_function",
+  "arrow_function",
+  "method_definition",
+  "function_signature",
+]);
+
+/** Collect the names a JS destructuring pattern binds (left sides only —
+ *  default values and computed keys are expressions, not bindings). */
+function collectJsPatternNames(n: Node, out: Set<string>): void {
+  switch (n.type) {
+    case "identifier":
+    case "shorthand_property_identifier_pattern":
+      out.add(n.text);
+      return;
+    // TypeScript wraps every parameter: (required|optional)_parameter with a
+    // `pattern` field (the binding) plus type/value fields (expressions — skip)
+    case "required_parameter":
+    case "optional_parameter": {
+      const pattern = n.childForFieldName("pattern");
+      if (pattern) collectJsPatternNames(pattern, out);
+      return;
+    }
+    case "assignment_pattern":
+    case "object_assignment_pattern": {
+      // `{ callback = fallback }` — the object form is its own node type
+      const left = n.childForFieldName("left");
+      if (left) collectJsPatternNames(left, out);
+      return;
+    }
+    case "pair_pattern": {
+      const value = n.childForFieldName("value");
+      if (value) collectJsPatternNames(value, out);
+      return;
+    }
+    case "object_pattern":
+    case "array_pattern":
+    case "rest_pattern":
+      for (const c of n.namedChildren) if (c) collectJsPatternNames(c, out);
+      return;
+  }
+}
+
+/** FUNCTION-frame bindings: parameters + what actually hoists to function
+ *  scope in JS — `var` declarators (any depth below, stopping at nested
+ *  functions) and function declarations that sit DIRECTLY in the function
+ *  body. Block-nested function declarations are block-scoped in strict mode
+ *  (ES modules/TS are always strict — Codex round-2 #1), so those are
+ *  collected by the block frame instead, as are `let`/`const`/`class`/catch/
+ *  for-of bindings (round-1 #2). Descent stops at nested function scopes and
+ *  class bodies.
+ *
+ *  Known residual (round-2 #3, accepted): default-parameter expressions are
+ *  visited under this frame, so `function f(a = load()) { var load; }` would
+ *  suppress the default's outer `load` — a same-name collision between a
+ *  default expression and a body `var`/body-level function declaration.
+ *  Splitting into a params-frame + body-frame requires re-ordering the child
+ *  traversal around the container stack (symbol containment would break if
+ *  the body is visited outside its definition's container push); the
+ *  collision is vanishingly rare in real code, so v1 keeps one frame. */
+function collectJsFunctionBindings(fnNode: Node): ScopeFrame {
+  const out = new Set<string>();
+  // a NAMED function expression binds its own name inside itself —
+  // `const x = function foo() { return foo(); }` must not let the recursive
+  // call falsely resolve to an unrelated module `foo` (Codex round-3; the
+  // named class-EXPRESSION analogue is a documented residual: class bodies
+  // are not frames)
+  if (fnNode.type === "function_expression" || fnNode.type === "generator_function") {
+    const own = fnNode.childForFieldName("name");
+    if (own) out.add(own.text);
+  }
+  const params = fnNode.childForFieldName("parameters") ?? fnNode.childForFieldName("parameter");
+  if (params) {
+    if (params.type === "identifier") out.add(params.text); // arrow single-param form
+    else for (const c of params.namedChildren) if (c) collectJsPatternNames(c, out);
+  }
+  const body = fnNode.childForFieldName("body");
+  if (!body) return { bound: out, globals: null };
+  // function declarations DIRECTLY in the body block hoist to function scope
+  if (body.type === "statement_block") {
+    for (const c of body.namedChildren) {
+      if (c && (c.type === "function_declaration" || c.type === "generator_function_declaration")) {
+        const nm = c.childForFieldName("name");
+        if (nm) out.add(nm.text);
+      }
+    }
+  }
+  const scan = (n: Node): void => {
+    if (JS_FN_SCOPE_TYPES.has(n.type)) return; // nested scope — its own world
+    if (n.type === "class_declaration" || n.type === "class_expression") return;
+    if (n.type === "variable_declaration") {
+      // `var` — the one declaration form that IS function-scoped at any depth
+      for (const d of n.namedChildren) {
+        if (!d || d.type !== "variable_declarator") continue;
+        const nm = d.childForFieldName("name");
+        if (nm) collectJsPatternNames(nm, out);
+      }
+    }
+    for (const c of n.namedChildren) if (c) scan(c);
+  };
+  scan(body);
+  return { bound: out, globals: null };
+}
+
+const JS_BLOCK_SCOPE_TYPES = new Set(["statement_block", "for_statement", "for_in_statement", "catch_clause", "switch_body"]);
+
+/** BLOCK-frame bindings — only what THIS node itself declares (nested blocks
+ *  collect their own when visited): direct `let`/`const` declarators, direct
+ *  class declarations, a for-of/for-in DECLARED left pattern, a for(;;)
+ *  lexical initializer, a catch parameter. */
+function collectJsBlockBindings(n: Node): Set<string> {
+  const out = new Set<string>();
+  const declarators = (decl: Node): void => {
+    for (const d of decl.namedChildren) {
+      if (!d || d.type !== "variable_declarator") continue;
+      const nm = d.childForFieldName("name");
+      if (nm) collectJsPatternNames(nm, out);
+    }
+  };
+  // strict-mode block-scoped declarations a block owns directly: let/const
+  // (+`using`), class declarations, and — in modules, which are always strict —
+  // function declarations too (Codex round-2 #1)
+  const direct = (c: Node): void => {
+    if (c.type === "lexical_declaration" || c.type === "using_declaration") declarators(c);
+    else if (c.type === "class_declaration" || c.type === "function_declaration" || c.type === "generator_function_declaration") {
+      const nm = c.childForFieldName("name");
+      if (nm) out.add(nm.text);
+    }
+  };
+  switch (n.type) {
+    case "statement_block":
+      for (const c of n.namedChildren) if (c) direct(c);
+      break;
+    case "switch_body":
+      // `case A: const y = …` declares directly under switch_case — no
+      // statement_block wrapper — and JS scopes it to the whole switch body
+      for (const sc of n.namedChildren) {
+        if (!sc || (sc.type !== "switch_case" && sc.type !== "switch_default")) continue;
+        for (const c of sc.namedChildren) if (c) direct(c);
+      }
+      break;
+    case "for_statement": {
+      const init = n.childForFieldName("initializer");
+      if (init && init.type === "lexical_declaration") declarators(init);
+      break;
+    }
+    case "for_in_statement": {
+      // binds ONLY when declared — `for (x of y)` assigns an OUTER x
+      const declared = n.children.some((c) => c && (c.type === "const" || c.type === "let" || c.type === "var" || c.type === "using"));
+      const left = n.childForFieldName("left");
+      if (declared && left) collectJsPatternNames(left, out);
+      break;
+    }
+    case "catch_clause": {
+      const p = n.childForFieldName("parameter");
+      if (p) collectJsPatternNames(p, out);
+      break;
+    }
+  }
+  return out;
+}
+
+/** Names a Python parameter list binds (names only, never default values). */
+function collectPyParamNames(params: Node, out: Set<string>): void {
+  for (const c of params.namedChildren) {
+    if (!c) continue;
+    switch (c.type) {
+      case "identifier":
+        out.add(c.text);
+        break;
+      case "default_parameter":
+      case "typed_default_parameter": {
+        const nm = c.childForFieldName("name");
+        if (nm) out.add(nm.text);
+        break;
+      }
+      case "typed_parameter": {
+        const id = c.namedChildren.find((x) => x && x.type === "identifier");
+        if (id) out.add(id.text);
+        break;
+      }
+      case "list_splat_pattern":
+      case "dictionary_splat_pattern": {
+        const id = c.namedChildren.find((x) => x && x.type === "identifier");
+        if (id) out.add(id.text);
+        break;
+      }
+    }
+  }
+}
+
+/** Identifiers a Python assignment-target–like node binds. */
+function collectPyTargetNames(n: Node, out: Set<string>): void {
+  switch (n.type) {
+    case "identifier":
+      out.add(n.text);
+      return;
+    case "pattern_list":
+    case "tuple_pattern":
+    case "list_pattern":
+      for (const c of n.namedChildren) if (c) collectPyTargetNames(c, out);
+      return;
+    case "list_splat_pattern": {
+      // starred target:  a, *rest = values  (Codex round-3)
+      for (const c of n.namedChildren) if (c) collectPyTargetNames(c, out);
+      return;
+    }
+    case "as_pattern": {
+      const alias = n.childForFieldName("alias");
+      if (alias) collectPyTargetNames(alias, out);
+      return;
+    }
+    // attribute (self.x) / subscript (d[k]) mutate objects, they bind no name
+  }
+}
+
+const PY_COMPREHENSION_TYPES = new Set(["list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
+
+/** Bindings of one Python FUNCTION scope. `global`/`nonlocal` names go into
+ *  the frame's `globals` set — lookup stops there so a nested `global x`
+ *  reaches module scope even when an ENCLOSING function binds `x` (Codex
+ *  round-1 #5; nonlocal names stay resolvable to the enclosing frame, which
+ *  is still function-local — correct for suppression purposes).
+ *  Comprehension targets are NOT collected here: py3 gives comprehensions
+ *  their own scope, so folding their targets into the function would swallow
+ *  same-name module references used elsewhere in the function (Codex #4) —
+ *  they get their own frame at the comprehension node instead. */
+function collectPyScopeBindings(fnNode: Node): ScopeFrame {
+  const out = new Set<string>();
+  const globals = new Set<string>();
+  const nonlocals = new Set<string>();
+  const params = fnNode.childForFieldName("parameters");
+  if (params) collectPyParamNames(params, out);
+  const body = fnNode.childForFieldName("body");
+  if (!body) return { bound: out, globals };
+  const scan = (n: Node): void => {
+    if (PY_COMPREHENSION_TYPES.has(n.type)) {
+      // own scope — but iterables/conditions INSIDE it may contain walrus
+      // assignments that (per PEP 572) bind in the enclosing function; the
+      // honest 80% skips that corner and stops here.
+      return;
+    }
+    switch (n.type) {
+      case "function_definition":
+      case "lambda": {
+        // nested scope: only its NAME binds here
+        const nm = n.childForFieldName("name");
+        if (nm) out.add(nm.text);
+        return;
+      }
+      case "class_definition": {
+        const nm = n.childForFieldName("name");
+        if (nm) out.add(nm.text);
+        return;
+      }
+      case "global_statement":
+        // rebinds to MODULE scope — lookup must stop and report "not local"
+        for (const c of n.namedChildren) if (c && c.type === "identifier") globals.add(c.text);
+        return;
+      case "nonlocal_statement":
+        // rebinds to the nearest ENCLOSING function — still function-local
+        // for suppression purposes: drop from THIS frame, let the lookup
+        // continue into enclosing frames (round-2 #4: treating it like
+        // `global` wrongly re-emitted closure locals as module references)
+        for (const c of n.namedChildren) if (c && c.type === "identifier") nonlocals.add(c.text);
+        return;
+      case "assignment":
+      case "augmented_assignment": {
+        const left = n.childForFieldName("left");
+        if (left) collectPyTargetNames(left, out);
+        break; // right side may contain walrus
+      }
+      case "named_expression": {
+        // walrus  x := ...
+        const nm = n.childForFieldName("name");
+        if (nm) collectPyTargetNames(nm, out);
+        break;
+      }
+      case "for_statement": {
+        const left = n.childForFieldName("left");
+        if (left) collectPyTargetNames(left, out);
+        break;
+      }
+      case "as_pattern": {
+        // with open(f) as fh / except E as e
+        const alias = n.childForFieldName("alias");
+        if (alias) collectPyTargetNames(alias, out);
+        break;
+      }
+    }
+    for (const c of n.namedChildren) if (c) scan(c);
+  };
+  scan(body);
+  for (const name of globals) out.delete(name);
+  for (const name of nonlocals) out.delete(name);
+  return { bound: out, globals };
+}
+
+/** Bindings of one comprehension frame: its own for_in_clause targets
+ *  (nested comprehensions collect their own when visited). */
+function collectPyComprehensionBindings(compNode: Node): Set<string> {
+  const out = new Set<string>();
+  const scan = (n: Node): void => {
+    if (n !== compNode && (PY_COMPREHENSION_TYPES.has(n.type) || n.type === "lambda" || n.type === "function_definition")) return;
+    if (n.type === "for_in_clause") {
+      const left = n.childForFieldName("left");
+      if (left) collectPyTargetNames(left, out);
+    }
+    for (const c of n.namedChildren) if (c) scan(c);
+  };
+  scan(compNode);
+  return out;
+}
+
 // ── JavaScript / TypeScript / TSX ────────────────────────────────────────────────
 
 const JS_DEF_KINDS: Record<string, string> = {
@@ -143,6 +493,26 @@ function jsIsExported(n: Node): boolean {
 
 function extractJsFamily(root: Node, ctx: Ctx): void {
   const visit = (n: Node): void => {
+    if (JS_FN_SCOPE_TYPES.has(n.type)) {
+      ctx.scopeStack.push(collectJsFunctionBindings(n));
+    } else if (JS_BLOCK_SCOPE_TYPES.has(n.type)) {
+      const bound = collectJsBlockBindings(n);
+      if (!bound.size) {
+        visitInner(n);
+        return;
+      }
+      ctx.scopeStack.push({ bound, globals: null });
+    } else {
+      visitInner(n);
+      return;
+    }
+    try {
+      visitInner(n);
+    } finally {
+      ctx.scopeStack.pop();
+    }
+  };
+  const visitInner = (n: Node): void => {
     const defKind = JS_DEF_KINDS[n.type];
     if (defKind) {
       const nameNode = n.childForFieldName("name");
@@ -288,11 +658,15 @@ function extractJsFamily(root: Node, ctx: Ctx): void {
         const fn = n.childForFieldName("function");
         if (fn) {
           if (fn.type === "identifier") {
-            addEdge(ctx, "call", fn, null, `js:call`);
+            addEdge(ctx, "call", fn, null, isLocallyBound(ctx, fn.text) ? `js:call+local` : `js:call`);
           } else if (fn.type === "member_expression") {
             const prop = fn.childForFieldName("property");
             const obj = fn.childForFieldName("object");
-            if (prop && prop.type === "property_identifier") addEdge(ctx, "call", prop, obj?.text ?? null, `js:method-call`);
+            // a call on a locally-bound receiver can never be classified from
+            // globals (e.g. a parameter named `console` is NOT the platform
+            // console — Codex round-1 #6): tag it for the resolver
+            const rlocal = obj?.type === "identifier" && isLocallyBound(ctx, obj.text) ? "+rlocal" : "";
+            if (prop && prop.type === "property_identifier") addEdge(ctx, "call", prop, obj?.text ?? null, `js:method-call${rlocal}`);
             if (obj) visit(obj);
           } else {
             visit(fn);
@@ -304,13 +678,14 @@ function extractJsFamily(root: Node, ctx: Ctx): void {
       }
       case "new_expression": {
         const ctor = n.childForFieldName("constructor");
-        if (ctor && ctor.type === "identifier") addEdge(ctx, "call", ctor, null, `js:new`);
+        if (ctor && ctor.type === "identifier") addEdge(ctx, "call", ctor, null, isLocallyBound(ctx, ctor.text) ? `js:new+local` : `js:new`);
         const args = n.childForFieldName("arguments");
         if (args) visit(args);
         return;
       }
       case "identifier": {
-        addEdge(ctx, "reference", n, null, `js:ref`);
+        // references to function-local bindings are intra-function noise — skip
+        if (!isLocallyBound(ctx, n.text)) addEdge(ctx, "reference", n, null, `js:ref`);
         return;
       }
       case "assignment_expression": {
@@ -337,6 +712,42 @@ function extractJsFamily(root: Node, ctx: Ctx): void {
 
 function extractPython(root: Node, ctx: Ctx): void {
   const visit = (n: Node): void => {
+    if (n.type === "function_definition" || n.type === "lambda") {
+      ctx.scopeStack.push(collectPyScopeBindings(n));
+      try {
+        visitInner(n);
+      } finally {
+        ctx.scopeStack.pop();
+      }
+      return;
+    }
+    if (PY_COMPREHENSION_TYPES.has(n.type)) {
+      // PEP semantics: the LEFTMOST iterable is evaluated in the ENCLOSING
+      // scope — visit it before the comprehension frame exists (round-2 #2),
+      // then everything else (targets, body, later clauses) inside the frame.
+      const children = n.namedChildren.filter((c): c is Node => c !== null);
+      const firstFor = children.find((c) => c.type === "for_in_clause");
+      const firstIter = firstFor?.childForFieldName("right") ?? null;
+      if (firstIter) visit(firstIter);
+      ctx.scopeStack.push({ bound: collectPyComprehensionBindings(n), globals: null });
+      try {
+        for (const c of children) {
+          if (firstFor && c.id === firstFor.id) {
+            for (const cc of firstFor.namedChildren) {
+              if (cc && (!firstIter || cc.id !== firstIter.id)) visit(cc);
+            }
+          } else {
+            visit(c);
+          }
+        }
+      } finally {
+        ctx.scopeStack.pop();
+      }
+      return;
+    }
+    visitInner(n);
+  };
+  const visitInner = (n: Node): void => {
     switch (n.type) {
       case "function_definition":
       case "class_definition": {
@@ -390,11 +801,12 @@ function extractPython(root: Node, ctx: Ctx): void {
         const fn = n.childForFieldName("function");
         if (fn) {
           if (fn.type === "identifier") {
-            addEdge(ctx, "call", fn, null, "py:call");
+            addEdge(ctx, "call", fn, null, isLocallyBound(ctx, fn.text) ? "py:call+local" : "py:call");
           } else if (fn.type === "attribute") {
             const attr = fn.childForFieldName("attribute");
             const obj = fn.childForFieldName("object");
-            if (attr) addEdge(ctx, "call", attr, obj?.text ?? null, "py:method-call");
+            const rlocal = obj?.type === "identifier" && isLocallyBound(ctx, obj.text) ? "+rlocal" : "";
+            if (attr) addEdge(ctx, "call", attr, obj?.text ?? null, `py:method-call${rlocal}`);
             if (obj) visit(obj);
           } else {
             visit(fn);
@@ -405,7 +817,7 @@ function extractPython(root: Node, ctx: Ctx): void {
         return;
       }
       case "identifier": {
-        addEdge(ctx, "reference", n, null, "py:ref");
+        if (!isLocallyBound(ctx, n.text)) addEdge(ctx, "reference", n, null, "py:ref");
         return;
       }
     }
@@ -676,7 +1088,7 @@ function extractGo(root: Node, ctx: Ctx): void {
 
 export function extract(root: Node, lang: LangId): ExtractResult {
   const result: ExtractResult = { symbols: [], imports: [], edges: [], errorCount: 0 };
-  const ctx: Ctx = { lang, result, containerStack: [] };
+  const ctx: Ctx = { lang, result, containerStack: [], scopeStack: [] };
   switch (lang) {
     case "javascript":
     case "typescript":
