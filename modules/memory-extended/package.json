@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/memory-extended",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "Add-on cluster — extended memory namespaces (sqlite, vector, sessionArchive, recall, consolidate) layered on @vortex-os/base.",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -45,6 +45,7 @@
   },
   "files": [
     "dist",
+    "scripts/instance-root.mjs",
     "scripts/rebuild-memory-sqlite.mjs",
     "scripts/rebuild-memory-vector.mjs",
     "scripts/mcp-stdio.mjs",

@@ -35,10 +35,13 @@ import {
   readExtractionRun,
 } from "../dist/enrich/index.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
+import { resolveInstanceDataDir } from "./instance-root.mjs";
 
 const VALID_CATEGORIES = new Set(["worklog", "decision", "memory"]);
 const args = process.argv.slice(2);
-let dataDir = resolve(process.cwd(), "data");
+// Default: the enclosing instance, not the cwd (see instance-root.mjs).
+// An explicit --data-dir below still overrides it.
+let dataDir = resolveInstanceDataDir(resolve(process.cwd(), "data"));
 let dbPath = null;
 let mode = null; // "emit" | "ingest"
 let ioFile = null;

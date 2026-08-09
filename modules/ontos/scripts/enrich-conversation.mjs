@@ -29,6 +29,7 @@ import {
   ingestObjectProposals,
 } from "../dist/enrich/index.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
+import { resolveInstanceDataDir } from "./instance-root.mjs";
 import { confirmAndWriteback } from "../dist/writeback.js";
 
 // Versions stamped on chunk state — a bump triggers reprocessing (Codex #16).
@@ -37,7 +38,9 @@ const PROMPT_VERSION = "conv-rules-0.1";
 const SCHEMA_VERSION = "1";
 
 const args = process.argv.slice(2);
-let dataDir = resolve(process.cwd(), "data");
+// Default: the enclosing instance, not the cwd (see instance-root.mjs).
+// An explicit --data-dir below still overrides it.
+let dataDir = resolveInstanceDataDir(resolve(process.cwd(), "data"));
 let dbPath = null;
 let archiveDir = null;
 let oneTranscript = null;

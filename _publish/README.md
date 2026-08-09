@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.29 -->
+<!-- docs-version: 0.18.30 -->
 
 ```
  __   __       _   _____  __
@@ -67,6 +67,18 @@ npx vortex statusline       # Claude Code status-bar renderer (see below)
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)
 npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
 ```
+
+**Which instance do these record to?** In order: `VORTEX_REPO_ROOT` if set, else the
+current folder when it is itself an instance, else the **nearest enclosing
+instance** — the closest ancestor carrying `.agent/vortex.json` — else the global
+pointer from `vortex global-setup`, else the current folder. The enclosing-instance
+step is new in 0.18.30 and is what makes a command (or a session hook) run from a
+project folder *inside* an instance record to that instance; before it, such a run
+treated the project folder as a root of its own and created a nested `data/` tree
+there. **Behavior change to know about:** if you use `global-setup` and work inside
+a *second* instance's subfolder, that work now records to the instance you are
+standing in rather than to the global one — set `VORTEX_REPO_ROOT` if you want the
+global instance everywhere.
 
 ## Self-improvement loop (failure ledger)
 

@@ -11,9 +11,12 @@ import { join, resolve } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
+import { resolveInstanceDataDir } from "./instance-root.mjs";
 
 const args = process.argv.slice(2);
-let dataDir = resolve(process.cwd(), "data");
+// Default: the enclosing instance, not the cwd (see instance-root.mjs).
+// An explicit --data-dir below still overrides it.
+let dataDir = resolveInstanceDataDir(resolve(process.cwd(), "data"));
 let dbPath = null;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);

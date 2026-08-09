@@ -1,6 +1,6 @@
 # @vortex-os/memory-extended
 
-<!-- docs-version: 0.7.5 -->
+<!-- docs-version: 0.7.6 -->
 
 Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `@vortex-os/base`. Adds derived indexes and a conversation archive while keeping the base's markdown `_memory/` layer as the single source of truth.
 
@@ -163,7 +163,13 @@ npx vortex-mcp-recall --data-dir ./data
 ```
 
 It self-resolves the data dir from `--data-dir`, then `VORTEX_DATA_DIR`, then the
-cwd, and reads the recall index at `<dataDir>/_indexes/memory.sqlite`. The
+**nearest enclosing instance** (the closest ancestor of the cwd carrying
+`.agent/vortex.json` → its `data/`), and only then the bare cwd. That middle step
+is what makes a launch from *inside* a project folder still find the instance —
+before 0.7.6 it handed back the project folder itself. `rebuild-memory-sqlite` and
+`rebuild-memory-vector` resolve their defaults the same way; their explicit flags
+(`--memory-dir`, `--db`, `--data-dir`) still override everything.
+It reads the recall index at `<dataDir>/_indexes/memory.sqlite`. The
 embedder loads once at startup and is reused for every query.
 
 Claude Desktop (`claude_desktop_config.json`, one-time setup):

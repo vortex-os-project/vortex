@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.13 -->
+<!-- docs-version: 0.3.14 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -62,6 +62,11 @@ verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
 - **`scripts/`** — `rebuild-ontos` (read-only deterministic rebuild from
   `_failures`/`decision-log`/`_memory`/`runbooks`); `enrich-ontos --emit|--ingest`
   (the agent I/O wrapper) and `--gc` (reconcile orphans after rename/delete).
+  All three resolve their data dir the same way (0.3.14): `--data-dir` wins, then
+  `VORTEX_REPO_ROOT`, then the **nearest enclosing instance** — the closest ancestor
+  of the cwd carrying `.agent/vortex.json` — and only then the old `<cwd>/data`.
+  Run from a project folder *inside* an instance they used to point at that folder
+  instead of the instance, finding nothing.
 - **CLI** — `vortex ontos check | why <target>` via `@vortex-os/base` (optional;
   base works without ontos installed).
 

@@ -26,6 +26,7 @@
 import { join } from "node:path";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from "node:fs";
 import { vector, mcp } from "../dist/index.js";
+import { resolveInstanceDataDir } from "./instance-root.mjs";
 
 function getFlag(argv, name) {
   const i = argv.indexOf(name);
@@ -36,7 +37,15 @@ function hasFlag(argv, name) {
 }
 
 function resolveDataDir(argv, env) {
-  return getFlag(argv, "--data-dir") ?? env.VORTEX_DATA_DIR?.trim() ?? process.cwd();
+  // The enclosing instance sits between the explicit inputs and the bare-cwd
+  // fallback (see instance-root.mjs): launched from a subdirectory of an
+  // instance this used to hand back that subdirectory as the data dir. The
+  // historical cwd fallback is preserved for the case where nothing encloses it.
+  return (
+    getFlag(argv, "--data-dir") ??
+    env.VORTEX_DATA_DIR?.trim() ??
+    resolveInstanceDataDir(process.cwd())
+  );
 }
 
 function resolveDbPath(dataDir) {

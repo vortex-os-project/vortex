@@ -16,9 +16,12 @@ import { resolve, join } from "node:path";
 import { MemorySqliteStore } from "../dist/sqlite/index.js";
 import { MemoryVectorStore, createLocalEmbedder } from "../dist/vector/index.js";
 import { SessionArchiveStore } from "../dist/sessionArchive/index.js";
+import { resolveInstanceDataDir } from "./instance-root.mjs";
 
 const args = process.argv.slice(2);
-let dataDir = resolve(process.cwd(), "data");
+// Default: the enclosing instance, not the cwd (see instance-root.mjs).
+// An explicit --data-dir below still overrides it.
+let dataDir = resolveInstanceDataDir(resolve(process.cwd(), "data"));
 let dbPath = null;
 let doSessions = false;
 let sessionsOnly = false;
