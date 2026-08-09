@@ -8,6 +8,7 @@
 // deletes that would erase the evidence.
 
 import { join } from "node:path";
+import { appendFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { CODE_MAP_VERSION, CodeMapStore, IndexLock, createStagingGeneration, gcGenerations, indexDirOf, nowIso, openStore } from "./store.js";
 import { extract, type ExtractResult } from "./extract.js";
 import { parserFor, grammarVersions } from "./languages.js";
@@ -100,7 +101,9 @@ export async function runIndex(instanceRoot: string, opts: IndexOptions = {}): P
       store.close();
       gcGenerations(indexDirOf(instanceRoot));
     }
-    return { full, generation: store.gen, projects, ms: Date.now() - t0 };
+    const summary: IndexSummary = { full, generation: store.gen, projects, ms: Date.now() - t0 };
+    appendRunLog(instanceRoot, opts.solution ?? null, summary);
+    return summary;
   } catch (e) {
     try {
       store?.close();
@@ -400,6 +403,39 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
     truncated,
     fixpointConverged,
   };
+}
+
+/** Run history — one JSON line per index run, DELIBERATELY OUTSIDE the sqlite:
+ *  the index is a disposable derivative (full rebuilds swap to a fresh
+ *  generation file), while run history is a LOG that must survive rebuilds.
+ *  Best-effort: a failed append never fails the index. Capped by rewrite. */
+const RUNS_FILE = "code-map.runs.jsonl";
+const RUNS_KEEP = 200;
+function appendRunLog(instanceRoot: string, solution: string | null, s: IndexSummary): void {
+  try {
+    const path = join(indexDirOf(instanceRoot), RUNS_FILE);
+    const line = JSON.stringify({
+      at: nowIso(),
+      full: s.full,
+      solution,
+      ms: s.ms,
+      generation: s.generation,
+      projects: s.projects.map((p) => ({
+        solution: p.solution, files: p.files, parsed: p.parsed, deleted: p.deleted,
+        symbols: p.symbols, edges: p.edges, actionablePct: p.actionablePct,
+      })),
+    });
+    appendFileSync(path, line + "\n", "utf8");
+    // cap: rewrite keeping the newest RUNS_KEEP lines once the file grows past ~2×
+    try {
+      if (statSync(path).size > 512 * 1024) {
+        const lines = readFileSync(path, "utf8").split("\n").filter(Boolean);
+        if (lines.length > RUNS_KEEP) writeFileSync(path, lines.slice(-RUNS_KEEP).join("\n") + "\n", "utf8");
+      }
+    } catch { /* cap is best-effort too */ }
+  } catch {
+    /* history must never break indexing */
+  }
 }
 
 function edgeStats(db: CodeMapStore["db"], projectId: number): { symbols: number; edges: number; unresolvedPct: number; actionablePct: number } {

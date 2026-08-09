@@ -217,6 +217,20 @@ try {
      WHERE f.path_key LIKE '%scopes2.py' AND e.dst_name = 'callback' AND e.kind = 'call' AND e.src_line = 21`,
   );
   check("nonlocal call graded local-binding (closure-local)", nonlocalCall.length === 1 && nonlocalCall[0].resolution_reason === "local-binding", JSON.stringify(nonlocalCall));
+  // run history log: one JSON line per index run, OUTSIDE the sqlite (survives rebuilds)
+  {
+    const runsPath = join(lab, "data", "_indexes", "code-map.runs.jsonl");
+    let runs = [];
+    try {
+      runs = (await import("node:fs")).readFileSync(runsPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    } catch { /* missing = fail below */ }
+    check(
+      "index run appends to the runs log",
+      runs.length >= 1 && runs[0].projects?.[0]?.solution === "fixture" && typeof runs[0].ms === "number",
+      JSON.stringify(runs[0] ?? null),
+    );
+  }
+
   // TS ESM idiom: `./greeter.js` in source must resolve to greeter.ts on disk
   const tsEsm = await q(
     `SELECT e.resolution, (SELECT path FROM files WHERE id = e.dst_file_id) AS dst
