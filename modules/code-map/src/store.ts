@@ -21,7 +21,7 @@ import { join, dirname, basename } from "node:path";
  *  triggers a FULL rebuild into a fresh generation (never an in-place reset of
  *  the active DB: that would break generation isolation and, under --solution,
  *  silently drop the other projects — Codex code review). */
-export const CODE_MAP_VERSION = 3; // v3: scope-aware extraction (local-binding suppression) + external/builtin classification
+export const CODE_MAP_VERSION = 4; // v4: symbols.doc (leading comment / docstring); v3: scope-aware extraction + external/builtin classification
 
 /** Minimal structural type for node:sqlite (compiles on older @types/node too). */
 export interface SqliteStatement {
@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS symbols (
   end_line INTEGER NOT NULL,
   exported INTEGER NOT NULL DEFAULT 0,
   signature TEXT,
+  doc TEXT,
   container_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS imports (

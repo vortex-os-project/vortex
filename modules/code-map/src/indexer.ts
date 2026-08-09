@@ -253,8 +253,8 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insSym = db.prepare(
-      `INSERT INTO symbols (file_id, name, qualified_name, kind, start_byte, end_byte, line, col, end_line, exported, signature, container_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO symbols (file_id, name, qualified_name, kind, start_byte, end_byte, line, col, end_line, exported, signature, doc, container_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insImp = db.prepare(
       `INSERT INTO imports (file_id, kind, module_specifier, imported_name, local_alias, exported_name, line, candidate_path, resolved_file_id)
@@ -294,7 +294,7 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
         const qparts: string[] = [s.name];
         for (let c = s.containerIdx; c >= 0; c = p.ex.symbols[c].containerIdx) qparts.unshift(p.ex.symbols[c].name);
         const id = Number(
-          insSym.run(fileId, s.name, qparts.join("."), s.kind, s.startByte, s.endByte, s.line, s.col, s.endLine, s.exported ? 1 : 0, s.signature, containerDbId).lastInsertRowid,
+          insSym.run(fileId, s.name, qparts.join("."), s.kind, s.startByte, s.endByte, s.line, s.col, s.endLine, s.exported ? 1 : 0, s.signature, s.doc, containerDbId).lastInsertRowid,
         );
         symDbIds.push(id);
         symbolCount++;

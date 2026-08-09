@@ -62,7 +62,7 @@ mkdirSync(join(lab, "proj", "py"), { recursive: true });
 mkdirSync(join(lab, "proj", "php"), { recursive: true });
 writeFileSync(join(lab, ".agent", "vortex.json"), JSON.stringify({ codeMap: { targets: [{ solution: "fixture", root: "proj" }] } }));
 const W = (rel, content) => writeFileSync(join(lab, "proj", rel), content);
-W("src/util.js", "export function helper(x) {\n  return x + 1;\n}\nexport function twice(x) {\n  return helper(helper(x));\n}\n");
+W("src/util.js", "// Adds one to the given number.\nexport function helper(x) {\n  return x + 1;\n}\nexport function twice(x) {\n  return helper(helper(x));\n}\n");
 W("src/main.js", "import { helper as h } from './util.js';\nh(1);\n");
 W("src/greeter.ts", "export class Greeter {\n  greet(): string {\n    return this.prefix() + 'hi';\n  }\n  prefix(): string {\n    return '> ';\n  }\n}\n");
 W("src/barrel.js", "export * from './util.js';\n");
@@ -90,6 +90,7 @@ W(
 W(
   "py/scopes.py",
   "def tally(items):\n" +
+    '    """Sums the given items."""\n' +
     "    total = 0\n" +
     "    for it in items:\n" +
     "        total += it\n" +
@@ -217,6 +218,18 @@ try {
      WHERE f.path_key LIKE '%scopes2.py' AND e.dst_name = 'callback' AND e.kind = 'call' AND e.src_line = 21`,
   );
   check("nonlocal call graded local-binding (closure-local)", nonlocalCall.length === 1 && nonlocalCall[0].resolution_reason === "local-binding", JSON.stringify(nonlocalCall));
+  // doc extraction: leading comment (JS) and docstring (Python) land in symbols.doc
+  const docs = await q(
+    `SELECT s.name, s.doc FROM symbols s JOIN files f ON f.id = s.file_id
+     WHERE s.name IN ('helper','tally') AND (f.path_key LIKE '%util.js' OR f.path_key LIKE '%scopes.py')`,
+  );
+  const docBy = Object.fromEntries(docs.map((d) => [d.name, d.doc]));
+  check(
+    "leading comment + docstring extracted into symbols.doc",
+    docBy.helper === "Adds one to the given number." && docBy.tally === "Sums the given items.",
+    JSON.stringify(docBy),
+  );
+
   // run history log: one JSON line per index run, OUTSIDE the sqlite (survives rebuilds)
   {
     const runsPath = join(lab, "data", "_indexes", "code-map.runs.jsonl");

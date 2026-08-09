@@ -19,6 +19,8 @@ export interface RawSymbol {
   endLine: number;
   exported: boolean;
   signature: string | null;
+  /** leading doc comment / Python docstring, cleaned to one line (or null) */
+  doc: string | null;
   /** index into the result's symbols array, -1 for top-level */
   containerIdx: number;
 }
@@ -109,6 +111,70 @@ function isLocallyBound(ctx: Ctx, name: string): boolean {
   return false;
 }
 
+// ── doc comments ─────────────────────────────────────────────────────────────────
+// The one-line "what is this" a UI can show next to a symbol: the comment block
+// directly above the definition (//, /* */, #) or — for Python — the docstring.
+// Honest 80%: adjacency is strict (a blank line breaks attachment), text is
+// flattened to one cleaned line and capped.
+
+const DOC_MAX = 220;
+
+function cleanDocText(raw: string): string | null {
+  const text = raw
+    .split(/\r?\n/)
+    .map((l) =>
+      l
+        .replace(/^\s*\/\*\*?/, "")
+        .replace(/\*\/\s*$/, "")
+        .replace(/^\s*\*\s?/, "")
+        .replace(/^\s*\/\/\/?\s?/, "")
+        .replace(/^\s*#\s?/, "")
+        .trim(),
+    )
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return null;
+  return text.length > DOC_MAX ? text.slice(0, DOC_MAX - 1) + "…" : text;
+}
+
+/** Wrappers whose PRECEDING comment belongs to the inner definition. */
+const DOC_ANCHOR_WRAPPERS = new Set(["export_statement", "lexical_declaration", "variable_declaration", "decorated_definition"]);
+
+function leadingCommentDoc(defNode: Node): string | null {
+  let anchor: Node = defNode;
+  for (let i = 0; i < 3 && anchor.parent && DOC_ANCHOR_WRAPPERS.has(anchor.parent.type); i++) anchor = anchor.parent;
+  const parts: string[] = [];
+  let expectRow = anchor.startPosition.row - 1;
+  let cur = anchor.previousNamedSibling;
+  while (cur && cur.type === "comment" && cur.endPosition.row === expectRow) {
+    parts.unshift(cur.text);
+    expectRow = cur.startPosition.row - 1;
+    cur = cur.previousNamedSibling;
+  }
+  return parts.length ? cleanDocText(parts.join("\n")) : null;
+}
+
+function pyDocstring(defNode: Node): string | null {
+  const body = defNode.childForFieldName("body");
+  const first = body?.namedChildren?.[0];
+  if (first && first.type === "expression_statement") {
+    const str = first.namedChildren.find((c) => c !== null && c.type === "string");
+    if (str) {
+      return cleanDocText(str.text.replace(/^[rbufRBUF]{0,2}("""|'''|"|')/, "").replace(/("""|'''|"|')\s*$/, ""));
+    }
+  }
+  return leadingCommentDoc(defNode); // 독스트링이 없으면 위쪽 # 주석
+}
+
+function docFor(ctx: Ctx, defNode: Node): string | null {
+  if (ctx.lang === "python" && (defNode.type === "function_definition" || defNode.type === "class_definition")) {
+    return pyDocstring(defNode);
+  }
+  return leadingCommentDoc(defNode);
+}
+
 function addSymbol(ctx: Ctx, nameNode: Node, defNode: Node, kind: string, exported: boolean): number {
   const p = pos(defNode);
   ctx.result.symbols.push({
@@ -121,6 +187,7 @@ function addSymbol(ctx: Ctx, nameNode: Node, defNode: Node, kind: string, export
     endLine: defNode.endPosition.row + 1,
     exported,
     signature: firstLineSignature(defNode),
+    doc: docFor(ctx, defNode),
     containerIdx: currentContainer(ctx),
   });
   return ctx.result.symbols.length - 1;
