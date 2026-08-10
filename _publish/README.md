@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.30 -->
+<!-- docs-version: 0.18.31 -->
 
 ```
  __   __       _   _____  __
@@ -66,6 +66,7 @@ npx vortex update           # refresh framework templates (never clobbers your e
 npx vortex statusline       # Claude Code status-bar renderer (see below)
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)
 npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
+npx vortex dashboard        # local read-only status dashboard (see below)
 ```
 
 **Which instance do these record to?** In order: `VORTEX_REPO_ROOT` if set, else the
@@ -154,6 +155,29 @@ signature, and the preceding doc comment as a primary-source pointer.
 
 The regex indexer is an honest 80%: a symbol it misses is still a grep away,
 and an important claim still closes by reading the pointed-at file.
+
+## Status dashboard (`vortex dashboard`)
+
+A LOCAL, read-only web page over the instance's `data/` — record counts, active
+handoffs, recurring failures, the ontos knowledge graph, code-map visualization,
+health checks. Loopback only (127.0.0.1), never writes to your data, and no
+extra installs (Node built-ins).
+
+```bash
+npx vortex dashboard            # start (or confirm) this instance's dashboard
+npx vortex dashboard status     # running? whose? which version?
+npx vortex dashboard stop       # stop THIS instance's server (never another's)
+npx vortex dashboard enable     # auto-launch at session start (recorded in .agent/vortex.json)
+npx vortex dashboard disable    # never auto-launch, never re-offer
+```
+
+Nothing starts without a yes: until you decide, the session-start report carries
+a one-time offer; `enable`/`disable` records the answer (`dashboard.autoLaunch`)
+so it is never re-asked. Auto-launched servers stop on their own when the last
+AI session closes. Two instances on one machine never touch each other's server
+(identity is checked before any restart/stop); use `dashboard.port` to run them
+side by side. Optional `dashboard.pagesDir` serves your own docs/diagram pages
+from inside the instance.
 
 ## Claude Code status bar (on by default)
 

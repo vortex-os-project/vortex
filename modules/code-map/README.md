@@ -1,4 +1,4 @@
-<!-- docs-version: 0.1.0 -->
+<!-- docs-version: 0.1.1 -->
 
 # @vortex-os/code-map
 
@@ -56,8 +56,13 @@ npx code-map status                      # health + unresolved ratios
 npx code-map export --json <file>        # data-contract summary
 ```
 
-Targets live in the instance's `.agent/vortex.json` under `codeMap.targets[]`
-(`solution`, `root`, optional `include`/`exclude`/`maxFileSize`).
+Targets are **machine-local** (0.1.1): the authoritative list lives next to the
+index in `data/_indexes/code-map.targets.json` (`solution`, `root`, optional
+`include`/`exclude`/`maxFileSize`) — per-PC, exactly like the analysis DB, so
+two machines syncing one instance no longer break each other with paths that
+only exist on one of them. A legacy `.agent/vortex.json` → `codeMap.targets[]`
+list is migrated once (keeping only targets that resolve on THIS machine) and
+then ignored; register new repos with `code-map add-target <repo-root>`.
 
 ## Mechanics (short)
 
