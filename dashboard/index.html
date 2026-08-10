@@ -1,0 +1,883 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VortEX Dashboard</title>
+<style>
+  /* Redesign: angular console (radius 3px + top accent line) · teal accent · monospace numerals.
+     Self-contained — no external fonts/CDN (loopback-only local dashboard, must work offline).
+     Uses JetBrains Mono / Cascadia only if locally installed, else a system monospace fallback.
+     Class names/structure preserved — only design tokens & component looks changed. */
+  :root {
+    --bg:#0b0d12; --panel:#10131a; --panel2:#161a22; --line:#232936;
+    --txt:#e5e8ef; --dim:#99a2b3; --accent:#3fbdb2; --acc2:#6fd6cc;
+    --ok:#4fbf8b; --warn:#e0a35c; --bad:#e0697f; --info:#6ea8d8;
+    --mono:ui-monospace,"JetBrains Mono","Cascadia Mono","Cascadia Code",Consolas,"D2Coding",monospace; --rad:3px;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+    font:12px/1.55 system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans CJK KR","Noto Sans CJK JP","Noto Sans CJK SC",sans-serif;
+    -webkit-font-smoothing:antialiased;
+    background-image:radial-gradient(900px 480px at 88% -8%, color-mix(in srgb,var(--accent) 8%,transparent), transparent 60%); background-attachment:fixed; }
+  .mono,code,.card .n,.bar,.bar .v { font-family:var(--mono); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header {
+    position: sticky; top:0; z-index:5; background:rgba(15,17,21,.95); backdrop-filter: blur(4px);
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:12px 22px; border-bottom:1px solid var(--line);
+  }
+  header h1 { font-size:17px; margin:0; }
+  header .spacer { flex:1; }
+  .live { font-size:12px; color:var(--dim); display:inline-flex; align-items:center; gap:6px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--ok); }
+  .dot.off { background:var(--bad); }
+  /* 상태 LED: 평평한 원이 아니라 하이라이트+글로우, 활성 시 부드러운 펄스(의미있는 모션). */
+  .led { display:inline-block; width:9px; height:9px; border-radius:50%; vertical-align:middle; margin-right:6px;
+    background:radial-gradient(circle at 35% 30%, rgba(255,255,255,.5), transparent 45%), #4b5160;
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.3); }
+  /* on = running RIGHT NOW: a STEADY (no pulse) vivid neon-green LED with a layered outer glow = "bloom".
+     The stacked box-shadows (tight bright core → wider soft halo) read like a real glowing LED on a panel. */
+  .led.on { background:radial-gradient(circle at 35% 30%, rgba(255,255,255,.95), rgba(120,255,190,.85) 38%, #1be673 72%);
+    box-shadow:0 0 3px 1px #4dffa6, 0 0 8px 2px rgba(40,235,140,.8), 0 0 16px 5px rgba(40,235,140,.42), inset 0 0 2px rgba(255,255,255,.55); }
+  /* warn = a service that SHOULD be running but is stopped/stalled — same LED treatment, amber. */
+  .led.warn { background:radial-gradient(circle at 35% 30%, rgba(255,255,255,.9), rgba(255,210,130,.85) 38%, #f0a93a 72%);
+    box-shadow:0 0 3px 1px #ffcf7a, 0 0 8px 2px rgba(240,169,58,.7), 0 0 15px 4px rgba(240,169,58,.38), inset 0 0 2px rgba(255,255,255,.5); }
+  .led.idle { opacity:.45; }
+  .ctrl { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dim); }
+  button, select {
+    background:var(--panel2); color:var(--txt); border:1px solid var(--line); border-radius:var(--rad);
+    padding:5px 10px; cursor:pointer; font-size:12px; font-family:var(--mono);
+  }
+  button:hover, select:hover { border-color:var(--accent); }
+  main { padding:18px 22px; max-width:1180px; margin:0 auto; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:24px 0 10px; }
+  a.ghlink { font-size:11px; font-weight:400; text-transform:none; letter-spacing:0; margin-left:8px; }
+  details > summary { cursor:pointer; list-style:none; }
+  details > summary::-webkit-details-marker { display:none; }
+  details > summary h2 { display:inline-block; margin:24px 0 10px; }
+  details > summary h2::before { content:"▸ "; color:var(--accent); }
+  details[open] > summary h2::before { content:"▾ "; }
+
+  .attn { border:1px solid var(--line); border-left:2px solid var(--warn); background:var(--panel); border-radius:var(--rad); padding:12px 16px; }
+  .attn.clear { border-left-color: var(--ok); }
+  .attn h3 { margin:0 0 8px; font-size:13px; }
+  .attn ul { list-style:none; margin:0; padding:0; }
+  .attn li { padding:5px 0; border-bottom:1px solid var(--line); font-size:13px; display:flex; gap:8px; align-items:baseline; }
+  .attn li:last-child { border-bottom:0; }
+
+  /* hero cards: the few KPIs that earn the most visual weight */
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:15px 17px; border-left:2px solid var(--line); transition:border-color .22s; }
+  .card.risk { border-left-color:var(--bad); } .card.attn2 { border-left-color:var(--warn); } .card.kb { border-left-color:var(--accent); } .card.act { border-left-color:var(--ok); }
+  .card.click { cursor:pointer; } .card.click:hover { border-color:var(--accent); }
+  .card .n { font-size:36px; font-weight:700; line-height:1.05; letter-spacing:-.02em; } .card .l { font-size:14px; color:var(--dim); margin-top:3px; }
+  /* mini progress bar usable inside any card (the .bar .track styles below are grid-scoped) */
+  .card .track { display:block; background:var(--panel2); border-radius:5px; height:7px; overflow:hidden; }
+  .card .fill { display:block; background:var(--accent); height:100%; min-width:2px; border-radius:5px; }
+  .spark { vertical-align:middle; margin-top:6px; display:block; }
+  /* instant hover tooltip for [data-tip] targets (sparkline points etc.) — native SVG <title>
+     needs a ~1s dwell on a tiny hit area, which reads as "nothing happens" */
+  #sparktip { position:fixed; z-index:50; display:none; background:var(--panel2); border:1px solid var(--line);
+    color:var(--txt); font-family:var(--mono); font-size:11px; padding:3px 8px; border-radius:var(--rad);
+    pointer-events:none; white-space:nowrap; box-shadow:0 2px 8px rgba(0,0,0,.45); }
+  /* secondary stats: demoted, compact, low weight */
+  .ministats { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .ministats .ms { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:6px 11px; font-size:13px; color:var(--dim); }
+  .ministats .ms b { color:var(--txt); font-size:15px; margin-right:6px; }
+
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  @media (max-width:760px){ .grid2 { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:14px 16px; position:relative; }
+  /* angular console signature: a thin teal accent line along the top edge of each panel */
+  .panel::before { content:""; position:absolute; left:-1px; right:-1px; top:-1px; height:2px; border-radius:var(--rad) var(--rad) 0 0;
+    background:linear-gradient(90deg,var(--accent),transparent 70%); opacity:.8; }
+
+  .bar { display:grid; grid-template-columns:150px 1fr 38px; align-items:center; gap:8px; margin:5px 0; font-size:15px; }
+  .bar span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bar .track { display:block; background:var(--panel2); border-radius:5px; height:9px; overflow:hidden; }
+  .bar .fill { display:block; background:var(--accent); height:100%; min-width:2px; border-radius:5px; }
+  .bar .v { text-align:right; color:var(--dim); }
+
+  ul.list { list-style:none; margin:0; padding:0; }
+  ul.list li { padding:6px 0; border-bottom:1px solid var(--line); font-size:15px; }
+  ul.list li:last-child { border-bottom:0; }
+  ul.list .meta { color:var(--dim); font-size:12px; }
+  .step { color:var(--dim); font-size:12px; margin-left:14px; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:99px; font-size:11px; white-space:nowrap; }
+  .pill.ok{background:#15311f;color:var(--ok);} .pill.warn{background:#332c12;color:var(--warn);}
+  .pill.bad{background:#34161a;color:var(--bad);} .pill.info{background:#1b2433;color:var(--accent);}
+  .muted{color:var(--dim);} .err{color:var(--bad);} .fixhint{color:var(--accent);font-size:11px;margin-top:2px;}
+  code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px;}
+  .foot{margin-top:26px;font-size:12px;color:var(--dim);}
+</style>
+</head>
+<body>
+<header>
+  <h1 data-i18n="app.title">🌀 VortEX</h1>
+  <span class="live"><span class="dot" id="dot"></span><span id="updated" data-i18n="hdr.connecting">…</span></span>
+  <span class="spacer"></span>
+  <span class="ctrl"><button id="refreshBtn" data-i18n="hdr.refresh" data-i18n-title="hdr.refresh">↻</button></span>
+  <span class="ctrl"><button id="pauseBtn">⏸</button></span>
+  <span class="ctrl"><span data-i18n="hdr.interval">interval</span>
+    <select id="interval"></select>
+  </span>
+  <span class="ctrl"><span data-i18n="hdr.lang">language</span>
+    <select id="lang">
+      <option value="en">English</option>
+      <option value="ko">한국어</option>
+      <option value="ja">日本語</option>
+      <option value="zh">中文</option>
+    </select>
+  </span>
+</header>
+<main>
+  <h2 data-i18n="sec.activity">activity</h2>
+  <div class="panel" id="activity"></div>
+
+  <h2 data-i18n="sec.glance">glance</h2>
+  <div class="cards" id="cards"></div>
+  <div class="ministats" id="ministats"></div>
+
+  <h2 data-i18n="sec.vitals">instance vitals</h2>
+  <div class="cards" id="vitals"></div>
+
+  <h2 data-i18n="sec.workers">workers</h2>
+  <div class="panel" id="workers"></div>
+
+  <h2 data-i18n="sec.attn">attention</h2>
+  <div class="attn" id="attn"></div>
+
+  <div class="grid2">
+    <div>
+      <h2><span data-i18n="sec.ontos">ontos</span> <a class="ghlink" href="/graph" target="_blank" rel="noopener" data-i18n="link.graph">graph</a> <a class="ghlink" href="/concepts" data-i18n="link.concepts">concepts</a></h2>
+      <div class="panel" id="ontos"></div>
+    </div>
+    <div>
+      <details open><summary><h2 data-i18n="sec.sessions">sessions</h2></summary>
+        <div class="panel" id="sessions"></div>
+      </details>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div>
+      <h2 id="sec-failures" data-i18n="sec.failures">failures</h2>
+      <div class="panel" id="failures"></div>
+    </div>
+    <div>
+      <h2 id="sec-handoffs" data-i18n="sec.handoffs">handoffs</h2>
+      <div class="panel" id="handoffs"></div>
+    </div>
+  </div>
+
+  <details open><summary><h2 data-i18n="sec.worklogs">worklogs</h2></summary>
+    <div class="panel" id="recent"></div>
+  </details>
+
+  <details><summary><h2 id="sec-health" data-i18n="sec.health">health</h2></summary>
+    <div class="panel">
+      <button id="healthBtn" data-i18n="health.run">run</button>
+      <span class="ctrl" style="margin-left:14px"><span data-i18n="health.fixLabel">fix:</span>
+        <button class="fixbtn" data-key="audit">npm audit fix</button>
+        <button class="fixbtn" data-key="reindex">reindex</button>
+        <button class="fixbtn" data-key="rebuild-ontos">rebuild-ontos</button>
+      </span>
+      <span class="muted" id="healthMeta"></span>
+      <div id="fixout" style="margin-top:8px"></div>
+      <div id="health" style="margin-top:10px"></div>
+    </div>
+  </details>
+
+  <p class="foot" data-i18n="foot">read-only</p>
+</main>
+
+<script>
+// ── safe localStorage (private mode / blocked storage can throw) ──
+function lsGet(k){ try { return localStorage.getItem(k); } catch { return null; } }
+function lsSet(k,v){ try { localStorage.setItem(k,v); } catch { /* storage blocked — non-fatal */ } }
+// ── i18n catalog (UI chrome only; user data — worklog/handoff titles, record text — stays in its original language) ──
+const I18N = {
+  en: {
+    "app.title":"🌀 VortEX","hdr.connecting":"Connecting…","hdr.refresh":"↻ Refresh","hdr.pause":"⏸ Pause","hdr.resume":"▶ Resume",
+    "hdr.interval":"Interval","hdr.lang":"Language","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
+    "sec.activity":"Current activity (agent · transcript)","sec.workers":"Background work (workers)","sec.attn":"Needs attention",
+    "sec.glance":"At a glance","sec.ontos":"Ontology (ontos)","link.graph":"🕸 View knowledge graph →","link.concepts":"📖 Concept guide →","sec.sessions":"Conversation sessions",
+    "sec.failures":"Recurring failures (ladder)","sec.handoffs":"Active hand-offs (next steps)","sec.worklogs":"Recent worklogs",
+    "sec.health":"System health (doctor · heavy → button)",
+    "act.noTranscript":"No active session transcript found","act.working":"working","act.recent":"recent","act.idle":"idle",
+    "act.sessionInfo":"session {0} · {1}","act.now":"Now:","act.topic":"Topic:","act.thinking":"thinking…","act.writing":"writing response…",
+    "tool.codex":"Codex cross-check","tool.publish":"npm publish","tool.audit":"package / audit","tool.git":"git commit/push","tool.verify":"verify / test","tool.reindex":"reindex","tool.shell":"shell command","tool.subagent":"sub-agent","tool.web":"web lookup","tool.edit":"edit file","tool.read":"read file","tool.search":"code search","tool.toolsearch":"tool search","tool.generic":"tool",
+    "ago.dash":"—","ago.sec":"{0}s ago","ago.min":"{0}m ago","ago.hour":"{0}h ago","ago.day":"{0}d ago","common.noRecord":"no record","common.none":"none",
+    "attn.title":"👀 {0} to review","attn.clear":"✓ Nothing needs attention now","attn.clearSub":"No escalated failures · no open hand-off steps.",
+    "attn.ladder":"ladder ×{0}","attn.remain":"{0} left","attn.handoff":"hand-off","attn.index":"index","attn.ontosFresh":"ontos index updated {0}","attn.ontosHint":"(rebuild-ontos if stale)",
+    "wk.none":"No info",
+    "wk.autoTitle":"Ontos autopilot (standing loop)","wk.autoRunning":"running","wk.autoStopped":"stopped","wk.autoRunInfo":"PID {0} · every {1} min · {2}","wk.autoStoppedInfo":"not running · stale pid file (PID {0})","wk.autoBacklog":"draining extraction backlog · {0} left","wk.autoBacklogDone":"extraction backlog clear",
+    "wk.vecTitle":"Vector / recall index worker","wk.running":"running","wk.runningInfo":"PID {0} · running {1}s",
+    "wk.deadlock":"dead lock","wk.deadlockInfo":"worker crash trace (PID {0}{1}) — auto-reclaimed at next session start","wk.idle":"idle","wk.idleInfo":"not running now · last index update {0}",
+    "wk.noProc":"no process","wk.ttlExpired":"TTL expired","wk.idxDesc":"Index conversations for search (for /recall) · {0}/{1} done, {2} unindexed","wk.idxEmpty":"(excl. {0} empty)","wk.idxLive":"(excl. {0} in-progress)","wk.idxNone":"No index info (before memory.sqlite)",
+    "wk.extTitle":"Knowledge-graph extraction","wk.inSession":"in-session","wk.lastExtract":"last extract {0}","wk.failChunk":"failed chunks {0}",
+    "wk.extDesc":"Extract facts·relations from conversations into the graph (ontos) — each host extracts only its own (total {0}/{1})",
+    "wk.proposals":"Candidates — relations {0}","wk.confirmed":"confirmed {0}","wk.objects":"objects {0}","wk.extNone":"No extraction info (before ontos index, or add-on not installed)",
+    "wk.tierConvTitle":"Conversation mining (normalized)","wk.tierWorklog":"Worklog mining","wk.tierWorklogPending":"{0} pending","wk.tierCurated":"Curated extraction (free · deterministic)","wk.tierCuratedInfo":"objects {0} · relations {1} · index updated {2}","wk.tierRun":"extracting… {0} {1}","wk.tierDetail":"detail / extract →","wk.tierRunning":"running","wk.tierStopped":"stopped",
+    "wk.workersLabel":"Extraction workers","wk.workerChip":"worker {0}","wk.workersResting":"resting · waiting for next batch","wk.workersCount":"{0} running",
+    "wk.extRunningInfo":"{0} · PID {1} · last DB write {2} ago","wk.extRecent":"recent progress","wk.extRecentInfo":"no live extraction process · last DB write {0} ago","wk.extWaiting":"waiting","wk.extWaitingInfo":"pending work · agent session alive {0} · last DB write {1} ago","wk.extStalled":"stalled","wk.extStalledInfo":"pending work but no extraction process · last DB write {0} ago","wk.extDone":"done","wk.extDoneInfo":"no pending extraction · last DB write {0} ago","wk.extIdleInfo":"no live extraction process · last DB write {0} ago",
+    "wk.extTruth":"True complete {0}/{1} · scan-only {2} · legacy/unclassified left {3}","wk.hostScanOnly":"· scan-only {0}","wk.hostCodexNote":"· codex sessions extract this (not here)","wk.hostPending":"· {0} left","wk.hostLegacyPending":"Legacy/unclassified left {0}","wk.done":"done",
+    "host.claude":"Claude (claude-code)","host.codex":"Codex",
+    "card.failuresOpen":"Failures (open)","card.handoffsActive":"Hand-offs (active)","card.ontosProposals":"ontos candidates","card.sessions":"Conversations",
+    "card.worklog":"Worklogs","card.memory":"Memories","card.decisions":"Decisions","card.runbooks":"Runbooks","card.inbox":"Inbox","card.ontosObjects":"ontos objects","card.ontosRelations":"ontos relations",
+    "sec.vitals":"Instance vitals",
+    "vit.tokens":"Session tokens","vit.tokensSub":"in {0} · out {1} · cache {2}","vit.tokensNone":"No active transcript","vit.context":"context now",
+    "vit.gpu":"GPU","vit.vram":"VRAM","vit.gpuUtil":"util {0}%","vit.gpuNone":"GPU info unavailable",
+    "vit.companion":"computer-use companion","vit.compActive":"active","vit.compIdle":"idle","vit.compNone":"No companion activity yet","vit.compLast":"last: {0}",
+    "vit.versions":"Installed @vortex-os","vit.versionsNone":"Not resolvable (no instance root)",
+    "vit.sessions":"Active sessions","vit.sessionsSub":"running now","vit.kanban":"hand-offs: {0} to do · {1} done",
+    "ontos.summary":"objects {0} · relations {1} · candidates {2}","ontos.objTypes":"Object types","ontos.relTypes":"Relation types","ontos.none":"No ontos index (before rebuild-ontos, or add-on not installed)",
+    "sess.summary":"{0} sessions archived · latest {1}","sess.trend":"sessions / month",
+    "fail.openCount":"{0} open failures","fail.none":"No open recurring failures ✓",
+    "ho.remain":"{0} left","ho.done":"done?","ho.none":"No active hand-offs",
+    "recent.none":"No worklogs",
+    "hdr.disconnected":"Disconnected (server stopped?)","st.pass":"pass","st.warn":"warn","st.fail":"fail","st.info":"info","stage.promote":"promote","stage.gate":"gate","stage.recorded":"recorded",
+    "health.run":"Run check now","health.fixLabel":"Fix (run after confirm):","health.cached":" (cached {0}s ago)","health.justRan":" (just ran)",
+    "health.overall":"Overall: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"Fix (manual): ","health.checking":"Checking… (incl. npm audit, may take tens of seconds)","health.failed":"Check failed",
+    "health.running":"{0} running… (may take tens of seconds)","health.fixOk":"done","health.fixFail":"failed / warn","health.fixNoOut":"(no output)","health.runFail":"Run failed (server connection?)",
+    "fix.audit":"Run `npm audit fix`? It changes dependencies (package-lock).","fix.reindex":"Run `vortex reindex`? It regenerates the _INDEX.md files.","fix.rebuild-ontos":"Run `rebuild-ontos`? It regenerates the ontos index (a derived artifact).",
+    "foot":"Read-only · 127.0.0.1 only · v3 prototype. Click an item to open the source file read-only.",
+  },
+  ko: {
+    "app.title":"🌀 VortEX 상태","hdr.connecting":"연결 중…","hdr.refresh":"↻ 갱신","hdr.pause":"⏸ 일시정지","hdr.resume":"▶ 재개",
+    "hdr.interval":"주기","hdr.lang":"언어","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
+    "sec.activity":"현재 활동 (에이전트 · transcript)","sec.workers":"백그라운드 작업 (워커)","sec.attn":"주의 필요",
+    "sec.glance":"한눈에","sec.ontos":"온톨로지 (ontos)","link.graph":"🕸 지식 그래프 보기 →","link.concepts":"📖 개념 가이드 →","sec.sessions":"대화 세션",
+    "sec.failures":"반복 실패 (사다리)","sec.handoffs":"활성 핸드오프 (다음 단계)","sec.worklogs":"최근 워크로그",
+    "sec.health":"시스템 건강 (doctor · 무거움 → 버튼)",
+    "act.noTranscript":"활성 세션 transcript를 찾지 못함","act.working":"작업 중","act.recent":"최근","act.idle":"유휴",
+    "act.sessionInfo":"세션 {0} · {1}","act.now":"지금:","act.topic":"주제:","act.thinking":"생각 중…","act.writing":"응답 작성 중…",
+    "tool.codex":"Codex 교차검증","tool.publish":"npm 게시","tool.audit":"패키지/감사","tool.git":"git 커밋/푸시","tool.verify":"검증/테스트","tool.reindex":"재색인","tool.shell":"셸 명령","tool.subagent":"서브에이전트","tool.web":"웹 조회","tool.edit":"파일 수정","tool.read":"파일 읽기","tool.search":"코드 검색","tool.toolsearch":"도구 검색","tool.generic":"도구",
+    "ago.dash":"—","ago.sec":"{0}초 전","ago.min":"{0}분 전","ago.hour":"{0}시간 전","ago.day":"{0}일 전","common.noRecord":"기록 없음","common.none":"없음",
+    "attn.title":"👀 살펴볼 것 {0}건","attn.clear":"✓ 지금 주의할 항목 없음","attn.clearSub":"반복실패 비-에스컬레이션 · 핸드오프 남은 단계 없음.",
+    "attn.ladder":"사다리 ×{0}","attn.remain":"남은 {0}","attn.handoff":"핸드오프","attn.index":"색인","attn.ontosFresh":"ontos 색인 갱신 {0}","attn.ontosHint":"(오래되면 rebuild-ontos)",
+    "wk.none":"정보 없음",
+    "wk.autoTitle":"Ontos 오토파일럿 (상시 루프)","wk.autoRunning":"실행 중","wk.autoStopped":"멈춤","wk.autoRunInfo":"PID {0} · {1}분마다 · {2}","wk.autoStoppedInfo":"실행 안 됨 · 남은 pid 파일 (PID {0})","wk.autoBacklog":"추출 백로그 소진 중 · {0}건 남음","wk.autoBacklogDone":"추출 백로그 모두 소진",
+    "wk.vecTitle":"벡터 / recall 색인 워커","wk.running":"작동 중","wk.runningInfo":"PID {0} · {1}초째 실행",
+    "wk.deadlock":"죽은 락","wk.deadlockInfo":"워커 비정상 종료 흔적 (PID {0}{1}) — 다음 세션 시작 때 자동 회수","wk.idle":"유휴","wk.idleInfo":"지금 돌고 있지 않음 · 마지막 색인 갱신 {0}",
+    "wk.noProc":"프로세스 없음","wk.ttlExpired":"TTL 만료","wk.idxDesc":"대화를 검색 가능한 형태로 색인(/recall 검색용) · {0}/{1} 완료, {2}개 미색인","wk.idxEmpty":"(빈 세션 {0}개 제외)","wk.idxLive":"(진행 중 {0}개 제외)","wk.idxNone":"색인 정보 없음 (memory.sqlite 전)",
+    "wk.extTitle":"지식그래프 추출","wk.inSession":"세션 내 처리","wk.lastExtract":"마지막 추출 {0}","wk.failChunk":"실패 청크 {0}",
+    "wk.extDesc":"대화에서 사실·관계를 뽑아 지식그래프(ontos)로 — 호스트마다 자기 대화만 추출 (전체 {0}/{1})",
+    "wk.proposals":"후보 — 관계 {0}","wk.confirmed":"확정 {0}","wk.objects":"객체 {0}","wk.extNone":"지식그래프 추출 정보 없음 (ontos 색인 전이거나 애드온 미설치)",
+    "wk.tierConvTitle":"대화 마이닝 (normalized)","wk.tierWorklog":"워크로그 마이닝","wk.tierWorklogPending":"남음 {0}","wk.tierCurated":"큐레이션 추출 (무료 · 결정론)","wk.tierCuratedInfo":"객체 {0} · 관계 {1} · 색인 갱신 {2}","wk.tierRun":"추출중.. {0} {1}","wk.tierDetail":"상세 보기 · 추출 →","wk.tierRunning":"작업중","wk.tierStopped":"중지",
+    "wk.workersLabel":"추출 일꾼","wk.workerChip":"워커 {0}","wk.workersResting":"휴식 중 · 다음 묶음 대기","wk.workersCount":"{0}명 가동",
+    "wk.extRunningInfo":"{0} · PID {1} · 마지막 DB 쓰기 {2} 전","wk.extRecent":"최근 진행","wk.extRecentInfo":"살아 있는 추출 프로세스는 없음 · 마지막 DB 쓰기 {0} 전","wk.extWaiting":"대기","wk.extWaitingInfo":"남은 작업 있음 · 에이전트 세션 살아 있음 {0} · 마지막 DB 쓰기 {1} 전","wk.extStalled":"정체","wk.extStalledInfo":"남은 작업이 있는데 추출 프로세스가 없음 · 마지막 DB 쓰기 {0} 전","wk.extDone":"완료","wk.extDoneInfo":"대기 중인 추출 없음 · 마지막 DB 쓰기 {0} 전","wk.extIdleInfo":"살아 있는 추출 프로세스는 없음 · 마지막 DB 쓰기 {0} 전",
+    "wk.extTruth":"실제 완료 {0}/{1} · 스캔만 {2} · 레거시/미분류 남음 {3}","wk.hostScanOnly":"· 스캔만 {0}","wk.hostCodexNote":"· codex 세션이 추출(여기선 안 함)","wk.hostPending":"· {0}개 남음","wk.hostLegacyPending":"레거시/미분류 남음 {0}","wk.done":"완료",
+    "host.claude":"Claude (claude-code)","host.codex":"Codex",
+    "card.failuresOpen":"실패(열림)","card.handoffsActive":"핸드오프(활성)","card.ontosProposals":"ontos 후보","card.sessions":"대화 세션",
+    "card.worklog":"워크로그","card.memory":"메모리","card.decisions":"결정","card.runbooks":"런북","card.inbox":"인박스","card.ontosObjects":"ontos 객체","card.ontosRelations":"ontos 관계",
+    "sec.vitals":"인스턴스 상태",
+    "vit.tokens":"세션 토큰","vit.tokensSub":"입력 {0} · 출력 {1} · 캐시 {2}","vit.tokensNone":"활성 transcript 없음","vit.context":"현재 컨텍스트",
+    "vit.gpu":"GPU","vit.vram":"VRAM(영상메모리)","vit.gpuUtil":"사용률 {0}%","vit.gpuNone":"GPU 정보 없음",
+    "vit.companion":"computer-use 컴패니언","vit.compActive":"활동","vit.compIdle":"유휴","vit.compNone":"컴패니언 활동 없음","vit.compLast":"마지막: {0}",
+    "vit.versions":"설치된 @vortex-os","vit.versionsNone":"확인 불가 (인스턴스 루트 없음)",
+    "vit.sessions":"활성 세션","vit.sessionsSub":"지금 실행 중","vit.kanban":"핸드오프 할 일 {0} · 완료 {1}",
+    "ontos.summary":"객체 {0} · 관계 {1} · 후보 {2}","ontos.objTypes":"객체 타입","ontos.relTypes":"관계 타입","ontos.none":"ontos 색인 없음 (rebuild-ontos 전이거나 애드온 미설치)",
+    "sess.summary":"아카이브 총 {0} 세션 · 최근 {1}","sess.trend":"월별 세션",
+    "fail.openCount":"열린 실패 {0}건","fail.none":"열린 반복 실패 없음 ✓",
+    "ho.remain":"남은 {0}","ho.done":"완료?","ho.none":"활성 핸드오프 없음",
+    "recent.none":"워크로그 없음",
+    "hdr.disconnected":"연결 끊김 (서버 종료?)","st.pass":"통과","st.warn":"경고","st.fail":"실패","st.info":"정보","stage.promote":"승격","stage.gate":"게이트","stage.recorded":"기록됨",
+    "health.run":"지금 점검 실행","health.fixLabel":"수정(확인 후 실행):","health.cached":" (캐시 {0}초 전)","health.justRan":" (방금 실행)",
+    "health.overall":"전체: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"고치기(수동): ","health.checking":"점검 중… (npm audit 포함, 수십 초 가능)","health.failed":"점검 실패",
+    "health.running":"{0} 실행 중… (수십 초 걸릴 수 있음)","health.fixOk":"완료","health.fixFail":"실패 / 경고","health.fixNoOut":"(출력 없음)","health.runFail":"실행 실패 (서버 연결?)",
+    "fix.audit":"`npm audit fix` 를 실행할까요? 의존성(package-lock)을 바꿉니다.","fix.reindex":"`vortex reindex` 를 실행할까요? _INDEX.md 들을 재생성합니다.","fix.rebuild-ontos":"`rebuild-ontos` 를 실행할까요? ontos 색인(파생물)을 재생성합니다.",
+    "foot":"읽기 전용 · 127.0.0.1 전용 · v3 프로토타입. 항목 클릭 시 원본 파일을 읽기 전용으로 엽니다(뒤로가기로 복귀).",
+  },
+  ja: {
+    "app.title":"🌀 VortEX","hdr.connecting":"接続中…","hdr.refresh":"↻ 更新","hdr.pause":"⏸ 一時停止","hdr.resume":"▶ 再開",
+    "hdr.interval":"間隔","hdr.lang":"言語","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
+    "sec.activity":"現在の活動（エージェント・transcript）","sec.workers":"バックグラウンド処理（ワーカー）","sec.attn":"要注意",
+    "sec.glance":"ひと目で","sec.ontos":"オントロジー（ontos）","link.graph":"🕸 ナレッジグラフを見る →","link.concepts":"📖 コンセプトガイド →","sec.sessions":"会話セッション",
+    "sec.failures":"繰り返す失敗（ラダー）","sec.handoffs":"アクティブな引き継ぎ（次のステップ）","sec.worklogs":"最近のワークログ",
+    "sec.health":"システム健全性（doctor・重い→ボタン）",
+    "act.noTranscript":"アクティブなセッションの transcript が見つかりません","act.working":"作業中","act.recent":"最近","act.idle":"アイドル",
+    "act.sessionInfo":"セッション {0} · {1}","act.now":"現在:","act.topic":"トピック:","act.thinking":"思考中…","act.writing":"応答を作成中…",
+    "tool.codex":"Codex クロスチェック","tool.publish":"npm 公開","tool.audit":"パッケージ/監査","tool.git":"git コミット/プッシュ","tool.verify":"検証/テスト","tool.reindex":"再インデックス","tool.shell":"シェルコマンド","tool.subagent":"サブエージェント","tool.web":"Web 照会","tool.edit":"ファイル編集","tool.read":"ファイル読み取り","tool.search":"コード検索","tool.toolsearch":"ツール検索","tool.generic":"ツール",
+    "ago.dash":"—","ago.sec":"{0}秒前","ago.min":"{0}分前","ago.hour":"{0}時間前","ago.day":"{0}日前","common.noRecord":"記録なし","common.none":"なし",
+    "attn.title":"👀 確認すべき {0}件","attn.clear":"✓ 今は注意が必要な項目はありません","attn.clearSub":"エスカレーションした失敗なし · 引き継ぎの残ステップなし。",
+    "attn.ladder":"ラダー ×{0}","attn.remain":"残り {0}","attn.handoff":"引き継ぎ","attn.index":"インデックス","attn.ontosFresh":"ontos インデックス更新 {0}","attn.ontosHint":"（古ければ rebuild-ontos）",
+    "wk.none":"情報なし",
+    "wk.autoTitle":"Ontos オートパイロット（常駐ループ）","wk.autoRunning":"稼働中","wk.autoStopped":"停止","wk.autoRunInfo":"PID {0} · {1}分ごと · {2}","wk.autoStoppedInfo":"未稼働 · 残存pidファイル (PID {0})","wk.autoBacklog":"抽出バックログ消化中 · 残り{0}件","wk.autoBacklogDone":"抽出バックログ完了",
+    "wk.vecTitle":"ベクトル / recall インデックスワーカー","wk.running":"稼働中","wk.runningInfo":"PID {0} · {1}秒間 実行中",
+    "wk.deadlock":"デッドロック","wk.deadlockInfo":"ワーカー異常終了の痕跡（PID {0}{1}）— 次のセッション開始時に自動回収","wk.idle":"アイドル","wk.idleInfo":"現在は実行していません · 最終インデックス更新 {0}",
+    "wk.noProc":"プロセスなし","wk.ttlExpired":"TTL 期限切れ","wk.idxDesc":"会話を検索可能な形でインデックス化（/recall 用）· {0}/{1} 完了、{2} 件 未インデックス","wk.idxEmpty":"(空セッション{0}件を除く)","wk.idxLive":"(進行中{0}件を除く)","wk.idxNone":"インデックス情報なし（memory.sqlite 前）",
+    "wk.extTitle":"ナレッジグラフ抽出","wk.inSession":"セッション内処理","wk.lastExtract":"最終抽出 {0}","wk.failChunk":"失敗チャンク {0}",
+    "wk.extDesc":"会話から事実・関係を抽出してナレッジグラフ（ontos）へ — ホストごとに自分の会話のみ抽出（全体 {0}/{1}）",
+    "wk.proposals":"候補 — 関係 {0}","wk.confirmed":"確定 {0}","wk.objects":"オブジェクト {0}","wk.extNone":"抽出情報なし（ontos インデックス前、またはアドオン未インストール）",
+    "wk.extRunningInfo":"{0} · PID {1} · 最後の DB 書き込み {2} 前","wk.extRecent":"最近進行","wk.extRecentInfo":"稼働中の抽出プロセスなし · 最後の DB 書き込み {0} 前","wk.extWaiting":"待機","wk.extWaitingInfo":"未処理あり · エージェントセッション稼働中 {0} · 最後の DB 書き込み {1} 前","wk.extStalled":"停滞","wk.extStalledInfo":"未処理があるのに抽出プロセスなし · 最後の DB 書き込み {0} 前","wk.extDone":"完了","wk.extDoneInfo":"保留中の抽出なし · 最後の DB 書き込み {0} 前","wk.extIdleInfo":"稼働中の抽出プロセスなし · 最後の DB 書き込み {0} 前",
+    "wk.extTruth":"実完了 {0}/{1} · スキャンのみ {2} · レガシー/未分類 残り {3}","wk.hostScanOnly":"· スキャンのみ {0}","wk.hostCodexNote":"· codex セッションが抽出（ここでは行わない）","wk.hostPending":"· 残り {0} 件","wk.hostLegacyPending":"レガシー/未分類 残り {0}","wk.done":"完了",
+    "host.claude":"Claude (claude-code)","host.codex":"Codex",
+    "card.failuresOpen":"失敗（未対応）","card.handoffsActive":"引き継ぎ（アクティブ）","card.ontosProposals":"ontos 候補","card.sessions":"会話",
+    "card.worklog":"ワークログ","card.memory":"メモリ","card.decisions":"決定","card.runbooks":"ランブック","card.inbox":"受信箱","card.ontosObjects":"ontos オブジェクト","card.ontosRelations":"ontos 関係",
+    "sec.vitals":"インスタンス状態",
+    "vit.tokens":"セッショントークン","vit.tokensSub":"入力 {0} · 出力 {1} · キャッシュ {2}","vit.tokensNone":"アクティブな transcript なし","vit.context":"現在のコンテキスト",
+    "vit.gpu":"GPU","vit.vram":"VRAM","vit.gpuUtil":"使用率 {0}%","vit.gpuNone":"GPU情報なし",
+    "vit.companion":"computer-use コンパニオン","vit.compActive":"アクティブ","vit.compIdle":"アイドル","vit.compNone":"コンパニオンの活動なし","vit.compLast":"最後: {0}",
+    "vit.versions":"インストール済み @vortex-os","vit.versionsNone":"解決不可（インスタンスルートなし）",
+    "vit.sessions":"アクティブセッション","vit.sessionsSub":"実行中","vit.kanban":"引き継ぎ 未対応 {0} · 完了 {1}",
+    "ontos.summary":"オブジェクト {0} · 関係 {1} · 候補 {2}","ontos.objTypes":"オブジェクト型","ontos.relTypes":"関係型","ontos.none":"ontos インデックスなし（rebuild-ontos 前、またはアドオン未インストール）",
+    "sess.summary":"アーカイブ計 {0} セッション · 最新 {1}","sess.trend":"月別セッション",
+    "fail.openCount":"未対応の失敗 {0} 件","fail.none":"未対応の繰り返し失敗なし ✓",
+    "ho.remain":"残り {0}","ho.done":"完了?","ho.none":"アクティブな引き継ぎなし",
+    "recent.none":"ワークログなし",
+    "hdr.disconnected":"切断（サーバー停止?）","st.pass":"合格","st.warn":"警告","st.fail":"失敗","st.info":"情報","stage.promote":"昇格","stage.gate":"ゲート","stage.recorded":"記録",
+    "health.run":"今すぐ点検","health.fixLabel":"修正（確認後に実行）:","health.cached":"（キャッシュ {0}秒前）","health.justRan":"（実行直後）",
+    "health.overall":"全体: {0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修正（手動）: ","health.checking":"点検中…（npm audit を含む、数十秒かかる場合あり）","health.failed":"点検失敗",
+    "health.running":"{0} 実行中…（数十秒かかる場合あり）","health.fixOk":"完了","health.fixFail":"失敗 / 警告","health.fixNoOut":"（出力なし）","health.runFail":"実行失敗（サーバー接続?）",
+    "fix.audit":"`npm audit fix` を実行しますか? 依存関係（package-lock）を変更します。","fix.reindex":"`vortex reindex` を実行しますか? _INDEX.md を再生成します。","fix.rebuild-ontos":"`rebuild-ontos` を実行しますか? ontos インデックス（派生物）を再生成します。",
+    "foot":"読み取り専用 · 127.0.0.1 のみ · v3 プロトタイプ。項目をクリックすると元ファイルを読み取り専用で開きます（戻るで復帰）。",
+  },
+  zh: {
+    "app.title":"🌀 VortEX","hdr.connecting":"连接中…","hdr.refresh":"↻ 刷新","hdr.pause":"⏸ 暂停","hdr.resume":"▶ 继续",
+    "hdr.interval":"间隔","hdr.lang":"语言","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
+    "sec.activity":"当前活动（智能体 · transcript）","sec.workers":"后台任务（worker）","sec.attn":"需要关注",
+    "sec.glance":"概览","sec.ontos":"本体（ontos）","link.graph":"🕸 查看知识图谱 →","link.concepts":"📖 概念指南 →","sec.sessions":"对话会话",
+    "sec.failures":"重复失败（阶梯）","sec.handoffs":"活动交接（后续步骤）","sec.worklogs":"最近的工作日志",
+    "sec.health":"系统健康（doctor · 较重 → 按钮）",
+    "act.noTranscript":"未找到活动会话的 transcript","act.working":"工作中","act.recent":"最近","act.idle":"空闲",
+    "act.sessionInfo":"会话 {0} · {1}","act.now":"当前：","act.topic":"主题：","act.thinking":"思考中…","act.writing":"正在生成回复…",
+    "tool.codex":"Codex 交叉验证","tool.publish":"npm 发布","tool.audit":"包/审计","tool.git":"git 提交/推送","tool.verify":"验证/测试","tool.reindex":"重新索引","tool.shell":"shell 命令","tool.subagent":"子智能体","tool.web":"网络查询","tool.edit":"编辑文件","tool.read":"读取文件","tool.search":"代码搜索","tool.toolsearch":"工具搜索","tool.generic":"工具",
+    "ago.dash":"—","ago.sec":"{0}秒前","ago.min":"{0}分钟前","ago.hour":"{0}小时前","ago.day":"{0}天前","common.noRecord":"无记录","common.none":"无",
+    "attn.title":"👀 待查看 {0} 项","attn.clear":"✓ 当前无需关注的项目","attn.clearSub":"无升级的失败 · 无未完成的交接步骤。",
+    "attn.ladder":"阶梯 ×{0}","attn.remain":"剩余 {0}","attn.handoff":"交接","attn.index":"索引","attn.ontosFresh":"ontos 索引更新于 {0}","attn.ontosHint":"（过旧则 rebuild-ontos）",
+    "wk.none":"无信息",
+    "wk.autoTitle":"Ontos 自动驾驶（常驻循环）","wk.autoRunning":"运行中","wk.autoStopped":"已停止","wk.autoRunInfo":"PID {0} · 每 {1} 分钟 · {2}","wk.autoStoppedInfo":"未运行 · 残留 pid 文件 (PID {0})","wk.autoBacklog":"正在消化抽取积压 · 剩余 {0}","wk.autoBacklogDone":"抽取积压已清空",
+    "wk.vecTitle":"向量 / recall 索引 worker","wk.running":"运行中","wk.runningInfo":"PID {0} · 已运行 {1} 秒",
+    "wk.deadlock":"死锁","wk.deadlockInfo":"worker 异常退出痕迹（PID {0}{1}）— 下次会话开始时自动回收","wk.idle":"空闲","wk.idleInfo":"当前未运行 · 上次索引更新 {0}",
+    "wk.noProc":"无进程","wk.ttlExpired":"TTL 已过期","wk.idxDesc":"将对话索引为可检索形式（用于 /recall）· {0}/{1} 完成，{2} 项未索引","wk.idxEmpty":"(已排除{0}个空会话)","wk.idxLive":"(已排除{0}个进行中会话)","wk.idxNone":"无索引信息（memory.sqlite 之前）",
+    "wk.extTitle":"知识图谱抽取","wk.inSession":"会话内处理","wk.lastExtract":"上次抽取 {0}","wk.failChunk":"失败分块 {0}",
+    "wk.extDesc":"从对话中抽取事实·关系到知识图谱（ontos）— 每个 host 仅抽取自己的对话（共 {0}/{1}）",
+    "wk.proposals":"候选 — 关系 {0}","wk.confirmed":"已确认 {0}","wk.objects":"对象 {0}","wk.extNone":"无抽取信息（ontos 索引之前，或插件未安装）",
+    "wk.extRunningInfo":"{0} · PID {1} · 距上次 DB 写入 {2} 前","wk.extRecent":"最近有进展","wk.extRecentInfo":"没有存活的提取进程 · 距上次 DB 写入 {0} 前","wk.extWaiting":"等待中","wk.extWaitingInfo":"仍有待处理工作 · 智能体会话仍存活 {0} · 距上次 DB 写入 {1} 前","wk.extStalled":"停滞","wk.extStalledInfo":"仍有待处理工作但没有提取进程 · 距上次 DB 写入 {0} 前","wk.extDone":"完成","wk.extDoneInfo":"没有待处理提取 · 距上次 DB 写入 {0} 前","wk.extIdleInfo":"没有存活的提取进程 · 距上次 DB 写入 {0} 前",
+    "wk.extTruth":"真实完成 {0}/{1} · 仅扫描 {2} · 旧版/未分类剩余 {3}","wk.hostScanOnly":"· 仅扫描 {0}","wk.hostCodexNote":"· codex 会话由其自身抽取（此处不做）","wk.hostPending":"· 剩余 {0} 项","wk.hostLegacyPending":"旧版/未分类剩余 {0}","wk.done":"完成",
+    "host.claude":"Claude (claude-code)","host.codex":"Codex",
+    "card.failuresOpen":"失败（未处理）","card.handoffsActive":"交接（活动）","card.ontosProposals":"ontos 候选","card.sessions":"对话",
+    "card.worklog":"工作日志","card.memory":"记忆","card.decisions":"决策","card.runbooks":"运行手册","card.inbox":"收件箱","card.ontosObjects":"ontos 对象","card.ontosRelations":"ontos 关系",
+    "sec.vitals":"实例状态",
+    "vit.tokens":"会话 token","vit.tokensSub":"输入 {0} · 输出 {1} · 缓存 {2}","vit.tokensNone":"无活动 transcript","vit.context":"当前上下文",
+    "vit.gpu":"GPU","vit.vram":"显存","vit.gpuUtil":"使用率 {0}%","vit.gpuNone":"无 GPU 信息",
+    "vit.companion":"computer-use 伴侣","vit.compActive":"活动","vit.compIdle":"空闲","vit.compNone":"暂无伴侣活动","vit.compLast":"最后: {0}",
+    "vit.versions":"已安装 @vortex-os","vit.versionsNone":"无法解析（无实例根）",
+    "vit.sessions":"活动会话","vit.sessionsSub":"运行中","vit.kanban":"交接 待办 {0} · 完成 {1}",
+    "ontos.summary":"对象 {0} · 关系 {1} · 候选 {2}","ontos.objTypes":"对象类型","ontos.relTypes":"关系类型","ontos.none":"无 ontos 索引（rebuild-ontos 之前，或插件未安装）",
+    "sess.summary":"已归档共 {0} 个会话 · 最近 {1}","sess.trend":"每月会话",
+    "fail.openCount":"未处理失败 {0} 项","fail.none":"无未处理的重复失败 ✓",
+    "ho.remain":"剩余 {0}","ho.done":"完成?","ho.none":"无活动交接",
+    "recent.none":"无工作日志",
+    "hdr.disconnected":"连接断开（服务器已停止?）","st.pass":"通过","st.warn":"警告","st.fail":"失败","st.info":"信息","stage.promote":"升级","stage.gate":"门控","stage.recorded":"已记录",
+    "health.run":"立即检查","health.fixLabel":"修复（确认后执行）：","health.cached":"（缓存 {0} 秒前）","health.justRan":"（刚刚执行）",
+    "health.overall":"总体：{0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修复（手动）：","health.checking":"检查中…（含 npm audit，可能耗时数十秒）","health.failed":"检查失败",
+    "health.running":"{0} 执行中…（可能耗时数十秒）","health.fixOk":"完成","health.fixFail":"失败 / 警告","health.fixNoOut":"（无输出）","health.runFail":"执行失败（服务器连接?）",
+    "fix.audit":"运行 `npm audit fix`？它会改动依赖（package-lock）。","fix.reindex":"运行 `vortex reindex`？它会重新生成各 _INDEX.md。","fix.rebuild-ontos":"运行 `rebuild-ontos`？它会重新生成 ontos 索引（派生物）。",
+    "foot":"只读 · 仅 127.0.0.1 · v3 原型。点击条目以只读方式打开源文件（返回键回到仪表盘）。",
+  },
+};
+const SUPPORTED = ["en","ko","ja","zh"];
+const LOCALES = { en:"en-US", ko:"ko-KR", ja:"ja-JP", zh:"zh-CN" };
+// language precedence: explicit choice (localStorage) > browser best-match > English default. Never override an explicit choice.
+function detectLang() {
+  const saved = lsGet("vx_lang");
+  if (saved && SUPPORTED.includes(saved)) return saved;
+  const cands = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"];
+  for (const l of cands) { const base = String(l).toLowerCase().split("-")[0]; if (SUPPORTED.includes(base)) return base; }
+  return "en";
+}
+let LANG = detectLang();
+let LOCALE = LOCALES[LANG] || "en-US";
+function t(key, ...args) {
+  let s = (I18N[LANG] && I18N[LANG][key]);
+  if (s == null) s = (I18N.en[key] != null ? I18N.en[key] : key);
+  args.forEach((a, i) => { s = s.split("{" + i + "}").join(String(a)); });
+  return s;
+}
+function applyStaticI18n() {
+  document.documentElement.lang = LANG;
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.getAttribute("data-i18n")); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.getAttribute("data-i18n-title")); });
+  // interval options carry a dynamic unit, so (re)build them on each language change
+  const sel = $("interval");
+  const opts = [["3000", t("opt.sec", 3)], ["5000", t("opt.sec", 5)], ["10000", t("opt.sec", 10)], ["30000", t("opt.sec", 30)], ["0", t("opt.manual")]];
+  sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
+  sel.value = String(intervalMs);
+  $("pauseBtn").textContent = paused ? t("hdr.resume") : t("hdr.pause");
+}
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;" }[c]));
+const viewHref = (p) => p ? `/view?path=${encodeURIComponent(p)}` : null;
+// open source files in the SAME tab so the browser Back button (and the viewer's "← 뒤로") return to the dashboard
+const fileLink = (p, text) => viewHref(p) ? `<a href="${viewHref(p)}">${esc(text)}</a>` : esc(text);
+// coerce a server-supplied numeric to a finite number for safe innerHTML interpolation (escape any non-number fallback)
+const numv = (v) => Number.isFinite(+v) ? +v : esc(String(v ?? "-"));
+// compact a count for a hero number: 1234 → 1.2K, 1_200_000 → 1.2M (matches the statusline's K/M style)
+const fmtNum = (v) => { const n = +v || 0; let s; if (n >= 1e6) s = (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M"; else if (n >= 1e3) s = (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "K"; else return String(n); return s.replace(".0", ""); };
+
+function ago(iso) {
+  if (!iso) return t("ago.dash");
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 90) return t("ago.sec", Math.round(s));
+  if (s < 5400) return t("ago.min", Math.round(s / 60));
+  if (s < 172800) return t("ago.hour", Math.round(s / 3600));
+  return t("ago.day", Math.round(s / 86400));
+}
+function bars(obj) {
+  const e = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]);
+  if (!e.length) return `<span class="muted">${esc(t("common.none"))}</span>`;
+  const top = Math.max(1, ...e.map(([, n]) => n));
+  return e.map(([k, n]) =>
+    `<div class="bar"><span title="${esc(k)}">${esc(k)}</span><span class="track"><span class="fill" style="width:${(n/top)*100}%"></span></span><span class="v">${numv(n)}</span></div>`).join("");
+}
+// inline sparkline — show a trend alongside a point-in-time number (best practice). Pure SVG, no deps.
+// `labels` (optional, same length as values) names each point; hovering a point shows "label: value"
+// via a native SVG <title> tooltip (invisible widened hit circles, no JS).
+function sparkline(values, labels, w = 116, h = 26) {
+  if (labels != null && !Array.isArray(labels)) { h = arguments.length >= 3 ? w : 26; w = labels; labels = null; } // old (values, w[, h]) callers
+  // filter values and labels TOGETHER so a non-finite value can't shift the tooltips off their points
+  const pairs = (values || []).map((n, i) => [n, labels ? labels[i] : null]).filter(([n]) => Number.isFinite(n));
+  const v = pairs.map(([n]) => n);
+  if (v.length < 2) return "";
+  const max = Math.max(...v), min = Math.min(...v), flat = max === min, span = (max - min) || 1, step = w / (v.length - 1);
+  const yOf = (n) => flat ? h / 2 : (h - ((n - min) / span) * (h - 4) - 2); // all-equal → centered flat line, not pinned to the floor
+  const pts = v.map((n, i) => `${(i * step).toFixed(1)},${yOf(n).toFixed(1)}`).join(" ");
+  const lx = w, ly = yOf(v[v.length - 1]);
+  // full-height column bands (not tiny circles): hovering ANYWHERE on the graph hits the nearest
+  // point, and the shared #sparktip tooltip appears instantly (no native-<title> dwell delay)
+  const hits = pairs.map(([n, l], i) => {
+    const tip = l != null ? `${l}: ${n}` : String(n);
+    const x0 = Math.max(0, i * step - step / 2), x1 = Math.min(w, i * step + step / 2);
+    return `<rect x="${x0.toFixed(1)}" y="0" width="${(x1 - x0).toFixed(1)}" height="${h}" fill="transparent" pointer-events="all" data-tip="${esc(tip)}"/>`;
+  }).join("");
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">` +
+    `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round"/>` +
+    `<circle cx="${(lx).toFixed(1)}" cy="${ly.toFixed(1)}" r="2.2" fill="var(--accent)"/>${hits}</svg>`;
+}
+
+// ── instant [data-tip] tooltip (delegated on document, so the 5s re-renders can't detach it) ──
+const tipEl = document.createElement("div");
+tipEl.id = "sparktip";
+document.body.appendChild(tipEl);
+document.addEventListener("mousemove", (e) => {
+  const t = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (t) {
+    tipEl.textContent = t.getAttribute("data-tip") || "";
+    tipEl.style.left = Math.min(window.innerWidth - 120, e.clientX + 12) + "px";
+    tipEl.style.top = Math.max(4, e.clientY - 30) + "px";
+    tipEl.style.display = "block";
+  } else if (tipEl.style.display !== "none") {
+    tipEl.style.display = "none";
+  }
+});
+
+// ── State / controls (persisted) ─────────────────────────────────────────
+let paused = lsGet("vx_paused") === "1";
+let intervalMs = Number(lsGet("vx_interval") ?? "5000");
+let timer = null;
+function applyControls() {
+  $("pauseBtn").textContent = paused ? t("hdr.resume") : t("hdr.pause");
+  $("interval").value = String(intervalMs);
+  if (timer) { clearInterval(timer); timer = null; }
+  if (!paused && intervalMs > 0) timer = setInterval(poll, intervalMs);
+}
+$("pauseBtn").onclick = () => { paused = !paused; lsSet("vx_paused", paused ? "1" : "0"); applyControls(); if (!paused) poll(); };
+$("interval").onchange = (e) => { intervalMs = Number(e.target.value); lsSet("vx_interval", String(intervalMs)); applyControls(); };
+$("refreshBtn").onclick = () => poll();
+$("lang").onchange = (e) => { LANG = e.target.value; LOCALE = LOCALES[LANG] || "en-US"; lsSet("vx_lang", LANG); applyStaticI18n(); if (online && lastStatus) renderStatus(lastStatus); else if (!online) showDisconnected(); if (lastHealth) renderHealth(lastHealth); };
+
+// ── Needs Attention ──────────────────────────────────────────────────────
+function renderAttn(s) {
+  const items = [];
+  const esc8 = (s.failures.topKeys || []).filter((k) => k.stage === "promote");
+  for (const k of esc8) items.push(`<li title="${esc(k.what||k.key)}"><span class="pill bad">${esc(t("attn.ladder", k.count))}</span> ${esc(k.what||k.key)} <span class="meta">${esc(k.key)}</span></li>`);
+  const ho = (s.recent.handoffs || []).filter((h) => h.openSteps > 0);
+  for (const h of ho) items.push(`<li><span class="pill warn">${esc(t("attn.remain", h.openSteps))}</span> ${esc(t("attn.handoff"))} ${fileLink(h.path, h.title)} <span class="meta">${esc(h.date||"")}</span></li>`);
+  const fr = s.freshness || {};
+  if (fr.ontosIndex) items.push(`<li><span class="pill info">${esc(t("attn.index"))}</span> ${esc(t("attn.ontosFresh", ago(fr.ontosIndex)))} <span class="meta">${esc(t("attn.ontosHint"))}</span></li>`);
+  if (items.length) {
+    $("attn").className = "attn";
+    $("attn").innerHTML = `<h3>${esc(t("attn.title", items.length))}</h3><ul>${items.join("")}</ul>`;
+  } else {
+    $("attn").className = "attn clear";
+    $("attn").innerHTML = `<h3>${esc(t("attn.clear"))}</h3><span class="muted">${esc(t("attn.clearSub"))}</span>`;
+  }
+}
+
+function renderActivity(a) {
+  if (!a || !a.available) { $("activity").innerHTML = `<span class="muted">${esc(t("act.noTranscript"))}</span>`; return; }
+  const secs = Math.round(a.ageMs / 1000);
+  const ageTxt = secs < 90 ? t("ago.sec", secs) : secs < 5400 ? t("ago.min", Math.round(secs / 60)) : t("ago.hour", Math.round(secs / 3600));
+  const fresh = a.ageMs < 60000 ? `<span class="pill ok">${esc(t("act.working"))}</span>` : a.ageMs < 600000 ? `<span class="pill warn">${esc(t("act.recent"))}</span>` : `<span class="pill info">${esc(t("act.idle"))}</span>`;
+  // lastAction / recentTools arrive from the server as STABLE KEYS (act.* / tool.*), translated here.
+  const actionTxt = a.lastAction ? tlabel(a.lastAction) : "";
+  const hostTxt = a.host === "codex" ? t("host.codex") : a.host === "claude-code" ? t("host.claude") : (a.host || "");
+  const hostPill = hostTxt ? `<span class="pill info">${esc(hostTxt)}</span> ` : "";
+  $("activity").innerHTML =
+    `<div style="margin-bottom:6px">${fresh} ${hostPill}<span class="muted">${esc(t("act.sessionInfo", a.session, ageTxt))}</span></div>` +
+    (actionTxt ? `<div><b>${esc(t("act.now"))}</b> ${esc(actionTxt)}</div>` : "") +
+    (a.topic ? `<div style="margin-top:4px"><b>${esc(t("act.topic"))}</b> <span class="muted">${esc(a.topic)}</span></div>` : "") +
+    (a.recentTools && a.recentTools.length ? `<div style="margin-top:5px">${a.recentTools.map((k) => `<span class="pill info" style="margin-right:4px">${esc(tlabel(k))}</span>`).join("")}</div>` : "") +
+    (a.lastText ? `<div class="meta" style="margin-top:6px">${esc(a.lastText)}</div>` : "");
+}
+// translate a server-emitted label key (tool.* / act.*); fall back to the raw string for unknown keys
+function tlabel(k) { return (I18N[LANG] && I18N[LANG][k] != null) ? I18N[LANG][k] : (I18N.en[k] != null ? I18N.en[k] : k); }
+// translate a fixed status enum (stage.* / st.*); fall back to the raw token for anything unmapped
+function tEnum(p, v) { const k = p + "." + v; return ((I18N[LANG] && I18N[LANG][k] != null) || I18N.en[k] != null) ? t(k) : v; }
+function pct(a, b) { return b > 0 ? Math.round((a / b) * 100) : 0; }
+function progBar(done, total) {
+  const p = pct(done, total);
+  return `<div class="bar"><span>${numv(done)} / ${numv(total)}</span><span class="track"><span class="fill" style="width:${p}%"></span></span><span class="v">${p}%</span></div>`;
+}
+function fmtTime(iso) {
+  if (!iso) return t("common.noRecord");
+  // A date-only value ("2026-06-26", no time-of-day) parses as MIDNIGHT UTC, which toLocaleString then
+  // renders as 09:00 in KST (UTC+9) — a fake "오전 9시". new Date() does NOT return NaN for it, so the old
+  // isNaN guard missed it. Detect date-only explicitly and show just the date, never a fabricated time.
+  if (typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return d.toLocaleString(LOCALE, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+function hostExtractRows(x) {
+  const label = (h) => h === "claude-code" ? t("host.claude") : h === "codex" ? t("host.codex") : h;
+  if (!x.perHost || !x.perHost.length) {
+    return `<div class="muted" style="margin:8px 0 2px"><b>${x.completed}/${x.total}</b></div>` + progBar(x.completed, x.total);
+  }
+  const rows = x.perHost.map((p) => {
+    let note;
+    const bits = [];
+    if (p.scanOnly > 0) bits.push(t("wk.hostScanOnly", p.scanOnly));
+    if (p.pending > 0) bits.push(t("wk.hostPending", p.pending));
+    else bits.push(t("wk.done"));
+    if (p.host === "codex" && p.completed === 0 && p.scanOnly === 0) bits.push(t("wk.hostCodexNote"));
+    note = bits.length === 1 && p.pending <= 0 ? ` <span class="pill ok">${esc(bits[0])}</span>` : ` <span class="muted">${esc(bits.join(" "))}</span>`;
+    return `<div class="muted" style="margin:8px 0 2px">${esc(label(p.host))} <b>${p.completed}/${p.total}</b>${note}</div>` + progBar(p.completed, p.total);
+  });
+  if (x.legacyPending > 0) {
+    rows.push(`<div class="muted" style="margin:8px 0 2px">? <b>0/${x.legacyPending}</b> <span class="muted">${esc(t("wk.hostLegacyPending", x.legacyPending))}</span></div>` + progBar(0, x.legacyPending));
+  }
+  return rows.join("");
+}
+function extractionStateLine(x) {
+  const label = (h) => h === "claude-code" ? t("host.claude") : h === "codex" ? t("host.codex") : h;
+  const touched = ago(x.lastTouched);
+  const pids = Array.isArray(x.activePids) && x.activePids.length ? x.activePids.join(", ") : "—";
+  const kinds = Array.isArray(x.activeKinds) && x.activeKinds.length ? x.activeKinds.join(", ") : "enrich-conversation";
+  const hosts = Array.isArray(x.agentHosts) && x.agentHosts.length ? x.agentHosts.map(label).join(" · ") : t("common.none");
+  if (x.state === "running") {
+    return `<span class="pill ok">${esc(t("wk.running"))}</span> <span class="muted">${esc(t("wk.extRunningInfo", kinds, pids, touched))}</span>`;
+  }
+  if (x.state === "recent") {
+    return `<span class="pill ok">${esc(t("wk.extRecent"))}</span> <span class="muted">${esc(t("wk.extRecentInfo", touched))}</span>`;
+  }
+  if (x.state === "waiting") {
+    return `<span class="pill info">${esc(t("wk.extWaiting"))}</span> <span class="muted">${esc(t("wk.extWaitingInfo", hosts, touched))}</span>`;
+  }
+  if (x.state === "stalled") {
+    return `<span class="pill warn">${esc(t("wk.extStalled"))}</span> <span class="muted">${esc(t("wk.extStalledInfo", touched))}</span>`;
+  }
+  if (x.state === "done") {
+    return `<span class="pill ok">${esc(t("wk.extDone"))}</span> <span class="muted">${esc(t("wk.extDoneInfo", touched))}</span>`;
+  }
+  return `<span class="pill info">${esc(t("wk.idle"))}</span> <span class="muted">${esc(t("wk.extIdleInfo", touched))}</span>`;
+}
+// Status LED: on = 실행/최근 진행(초록 글로우+펄스), warn = 정체/락(앰버), idle = 유휴(흐릿).
+function led(s) { return `<span class="led ${s}" title="${s === 'on' ? '실행 중' : s === 'warn' ? '주의' : '유휴'}"></span>`; }
+function renderWorkers(w) {
+  if (!w) { $("workers").innerHTML = `<span class="muted">${esc(t("wk.none"))}</span>`; return; }
+  const v = w.vectorize || {}, idx = w.index || {}, x = w.extraction || {}, a = w.autopilot || {};
+  // Autopilot = the standing pwsh loop that drains the extraction backlog. Shown first so "what is
+  // actually running right now" leads the workers panel. Only rendered when configured (pid file or live).
+  let aBlock = "";
+  if (a.present || a.running) {
+    let aLine;
+    if (a.running) {
+      const hm = [a.host, a.model].filter(Boolean).join(" · ") || "—";
+      aLine = `<span class="pill ok">${esc(t("wk.autoRunning"))}</span> <span class="muted">${esc(t("wk.autoRunInfo", a.pid, a.intervalMinutes ?? "?", hm))}</span>`;
+    } else {
+      aLine = `<span class="pill info">${esc(t("wk.autoStopped"))}</span> <span class="muted">${esc(t("wk.autoStoppedInfo", a.pid))}</span>`;
+    }
+    let backlog = "";
+    if (a.running && x.available) {
+      backlog = x.pending > 0
+        ? `<div class="muted" style="margin:4px 0 2px">${esc(t("wk.autoBacklog", x.pending))}</div>${progBar(x.completed, x.total)}`
+        : `<div class="muted" style="margin:4px 0 2px"><span class="pill ok">${esc(t("wk.autoBacklogDone"))}</span></div>`;
+    }
+    aBlock =
+      `<div>${led(a.running ? "on" : "idle")}<b>${esc(t("wk.autoTitle"))}</b> &nbsp; ${aLine}</div>${backlog}`;
+  }
+  let vLine;
+  if (v.running) {
+    vLine = `<span class="pill ok">${esc(t("wk.running"))}</span> <span class="muted">${esc(t("wk.runningInfo", v.pid, Math.round((v.ageMs || 0) / 1000)))}</span>`;
+  } else if (v.lockPresent) {
+    const why = [v.ownerDead ? t("wk.noProc") : "", v.ttlExpired ? t("wk.ttlExpired") : ""].filter(Boolean).join(" · ");
+    vLine = `<span class="pill warn">${esc(t("wk.deadlock"))}</span> <span class="muted">${esc(t("wk.deadlockInfo", v.pid, why ? " · " + why : ""))}</span>`;
+  } else {
+    vLine = `<span class="pill info">${esc(t("wk.idle"))}</span> <span class="muted">${esc(t("wk.idleInfo", fmtTime(idx.lastUpdate)))}</span>`;
+  }
+  const idxBlock = idx.available
+    ? `<div class="muted" style="margin:8px 0 2px">${esc(t("wk.idxDesc", idx.indexed, (idx.indexable ?? idx.total), idx.pending))}${idx.empty > 0 ? " " + esc(t("wk.idxEmpty", idx.empty)) : ""}${idx.live > 0 ? " " + esc(t("wk.idxLive", idx.live)) : ""}</div>${progBar(idx.indexed, (idx.indexable ?? idx.total))}`
+    : `<div class="muted" style="margin-top:8px">${esc(t("wk.idxNone"))}</div>`;
+  let xBlock;
+  if (x.available) {
+    const failPill = x.chunkFailed > 0 ? ` <span class="pill bad">${esc(t("wk.failChunk", x.chunkFailed))}</span>` : "";
+    // Tiered extraction (2026-07-06): three tiers, three counters. The live-run pill
+    // (advisory marker) leads; conversation keeps its per-host rows; worklog mining gets
+    // its own hash-aware counter; curated extraction shows results (no progress concept).
+    const run = x.run;
+    // live extraction workers (워커1·워커2·…) — the claude -p processes spawned RIGHT NOW, whether
+    // by the autopilot loop or a dashboard batch (runner workers carry the same command-line marker).
+    // The green LED above means the engine is on the job; this line shows the moment-to-moment count
+    // (0 = resting between batches, N = N chunks being read in parallel).
+    const wpids = Array.isArray(x.workerPids) ? x.workerPids : [];
+    const workerLine = (a.running || run)
+      ? (wpids.length > 0
+          ? `<div class="muted" style="margin:4px 0 2px">${esc(t("wk.workersLabel"))}: ${wpids.slice(0, 8).map((pid, i) => `<span class="pill ok" style="margin-right:5px;font-variant-numeric:tabular-nums">${esc(t("wk.workerChip", i + 1))}<span style="opacity:.55">:</span>${esc(String(pid))}</span>`).join("")}</div>`
+          : `<div class="muted" style="margin:4px 0 2px">${esc(t("wk.workersLabel"))}: <span class="pill info">${esc(t("wk.workersResting"))}</span></div>`)
+      : "";
+    // Per-tier live state (2026-07-07, user request): each mining line carries its own LED +
+    // running/stopped pill. Conversation = autopilot loop OR a conversation batch/process;
+    // worklog = a worklog batch OR a live enrich-ontos process. Curated stays results-only —
+    // it is a fast deterministic script, over before a "running" state would even be visible.
+    const kinds = Array.isArray(x.activeKinds) ? x.activeKinds : [];
+    const convLive = !!(a.running || (run && run.kind === "conversation") || kinds.includes("enrich-conversation"));
+    const wlLive = !!((run && run.kind === "worklog") || kinds.includes("enrich-ontos"));
+    const tierPill = (live) => live
+      ? ` <span class="pill ok">${esc(t("wk.tierRunning"))}</span>`
+      : ` <span class="pill info" style="opacity:.65">${esc(t("wk.tierStopped"))}</span>`;
+    const runPill = run
+      ? `<div style="margin:4px 0 2px"><span class="pill warn">${esc(t("wk.tierRun", run.kind === "worklog" ? t("wk.tierWorklog") : run.kind, (typeof run.done === "number" && typeof run.total === "number") ? `${run.done}/${run.total}` : ""))}</span></div>`
+      : "";
+    const wl = x.worklog;
+    const wlBlock = wl
+      ? `<div class="muted" style="margin:10px 0 2px">${led(wlLive ? "on" : "idle")}<b>${esc(t("wk.tierWorklog"))}</b>${tierPill(wlLive)} <b>${wl.mined}/${wl.total}</b>${wl.pending > 0 ? ` <span class="muted">${esc(t("wk.tierWorklogPending", wl.pending))}</span>` : ` <span class="pill ok">${esc(t("wk.done"))}</span>`}</div>` + progBar(wl.mined, wl.total)
+      : "";
+    const cu = x.curated;
+    const cuBlock = cu
+      ? `<div class="muted" style="margin:10px 0 2px"><b>${esc(t("wk.tierCurated"))}</b> <span class="muted">${esc(t("wk.tierCuratedInfo", cu.objects, cu.relations, fmtTime(cu.indexMtime)))}</span></div>`
+      : "";
+    const detailLink = `<div style="margin-top:8px"><a href="/extraction" style="color:var(--accent);font-size:12.5px;text-decoration:none">${esc(t("wk.tierDetail"))}</a></div>`;
+    xBlock =
+      `<div>${led(x.state === 'running' || run ? 'on' : 'idle')}<b>${esc(t("wk.extTitle"))}</b> <span class="pill info">${esc(t("wk.inSession"))}</span> <span class="muted">· ${esc(t("wk.lastExtract", fmtTime(x.lastTouched || x.lastExtract)))}${failPill}</span></div>` +
+      runPill +
+      `<div class="muted" style="margin:4px 0 2px">${extractionStateLine(x)}</div>` +
+      workerLine +
+      `<div class="muted" style="margin:8px 0 2px">${led(convLive ? "on" : "idle")}<b>${esc(t("wk.tierConvTitle"))}</b>${tierPill(convLive)}</div>` +
+      `<div class="muted" style="margin:2px 0 2px">${esc(t("wk.extTruth", x.completed, x.total, x.scanOnly, x.legacyPending))}</div>` +
+      hostExtractRows(x) +
+      wlBlock +
+      cuBlock +
+      `<div class="muted" style="margin-top:6px">${esc(t("wk.proposals", x.relProposed))} <span class="pill ok">${esc(t("wk.confirmed", x.relConfirmed))}</span> · ${esc(t("wk.objects", x.objProposed))} <span class="pill ok">${esc(t("wk.confirmed", x.objConfirmed))}</span></div>` +
+      detailLink;
+  } else {
+    xBlock = `<div class="muted" style="margin-top:8px">${esc(t("wk.extNone"))}</div>`;
+  }
+  // Layout (user-requested): ② vector/recall on top (independent), then ① autopilot ENGINE with
+  // ③ extraction tiered beneath it (indent + left rule) so the engine→work relationship reads visually.
+  const vBlock = `<div>${led(v.running ? 'on' : (v.lockPresent ? 'warn' : 'idle'))}<b>${esc(t("wk.vecTitle"))}</b> &nbsp; ${vLine}</div>${idxBlock}`;
+  const group = aBlock
+    ? aBlock + `<div style="margin:8px 0 0 13px;padding-left:14px;border-left:2px solid var(--line)">${xBlock}</div>`
+    : xBlock;
+  $("workers").innerHTML =
+    vBlock +
+    `<div style="height:12px;border-bottom:1px solid var(--line);margin:12px 0"></div>` +
+    group;
+}
+// ── Instance vitals: 4 live cards (token budget · companion · versions · sessions/kanban) ──
+function renderVitals(s) {
+  const out = [];
+  // 0) GPU / VRAM (nvidia-smi) — first card so a VRAM/util spike (suspected crash trigger) is seen at a glance.
+  const gpu = s.gpu;
+  const gpuMeta = (g) => [esc(g.name || "GPU"),
+    g.utilPct != null ? esc(t("vit.gpuUtil", g.utilPct)) : "",
+    g.tempC != null ? numv(g.tempC) + "°C" : ""].filter(Boolean).join(" · ");
+  if (gpu && gpu.memTotalMb && gpu.memUsedMb != null) {
+    // full data (nvidia-smi, or Windows fallback when total is trustworthy): VRAM % bar
+    const usedG = gpu.memUsedMb / 1024, totG = gpu.memTotalMb / 1024;
+    const p = Math.max(0, Math.min(100, Math.round((gpu.memUsedMb / gpu.memTotalMb) * 100)));
+    const col = p >= 90 ? "var(--bad)" : p >= 70 ? "var(--warn)" : "var(--ok)";
+    const bar = `<div class="meta" style="margin-top:9px;display:flex;justify-content:space-between"><span>${esc(t("vit.vram"))}</span><span>${usedG.toFixed(1)}/${totG.toFixed(0)} GB · ${numv(p)}%</span></div>` +
+      `<span class="track" style="margin-top:4px"><span class="fill" style="width:${numv(p)}%;background:${col}"></span></span>`;
+    out.push(`<div class="card"><div class="n">${numv(p)}%</div><div class="l">${esc(t("vit.gpu"))}</div><div class="meta" style="margin-top:6px">${gpuMeta(gpu)}</div>${bar}</div>`);
+  } else if (gpu && gpu.memUsedMb != null) {
+    // cross-vendor fallback with used VRAM but no trustworthy total: show used GB + util, no % bar
+    out.push(`<div class="card"><div class="n">${(gpu.memUsedMb / 1024).toFixed(1)}<span style="font-size:15px"> GB</span></div><div class="l">${esc(t("vit.gpu"))} <span class="muted" style="font-size:11px">${esc(t("vit.vram"))}</span></div><div class="meta" style="margin-top:6px">${gpuMeta(gpu)}</div></div>`);
+  } else {
+    out.push(`<div class="card"><div class="n">—</div><div class="l">${esc(t("vit.gpu"))}</div><div class="meta" style="margin-top:6px">${esc(t("vit.gpuNone"))}</div></div>`);
+  }
+  // 1) session token budget (cumulative .total) + current context-window occupancy (.ctx*, at-a-glance bar)
+  const tk = s.tokens;
+  const tokenCard = (tk) => {
+    const host = tk.host === "codex" ? t("host.codex") : tk.host === "claude-code" ? t("host.claude") : "";
+    // transcript age — so a card can never masquerade as "now" (the server also
+    // freshness-gates stale hosts out, but the age is shown even for live ones)
+    const age = tk.transcriptAt ? ` · ${esc(ago(tk.transcriptAt))}` : "";
+    const sub = `<div class="meta" style="margin-top:6px">${host ? esc(host) + " · " : ""}${esc(t("vit.tokensSub", fmtNum(tk.input), fmtNum(tk.output), fmtNum((tk.cacheRead || 0) + (tk.cacheCreate || 0))))}${age}</div>`;
+    let ctx = "";
+    if (Number.isFinite(tk.ctxWindow) && tk.ctxWindow > 0) {
+      const p = Math.max(0, Math.min(100, +tk.ctxPct || 0));
+      const col = p >= 80 ? "var(--bad)" : p >= 50 ? "var(--warn)" : "var(--ok)"; // health color, like the statusline
+      ctx = `<div class="meta" style="margin-top:9px;display:flex;justify-content:space-between"><span>${esc(t("vit.context"))}</span><span>${esc(fmtNum(tk.ctxUsed))}/${esc(fmtNum(tk.ctxWindow))} · ${numv(p)}%</span></div>` +
+            `<span class="track" style="margin-top:4px"><span class="fill" style="width:${numv(p)}%;background:${col}"></span></span>`;
+    }
+    return `<div class="card act"><div class="n">${esc(fmtNum(tk.total))}</div><div class="l">${esc(t("vit.tokens"))}</div>${sub}${ctx}</div>`;
+  };
+  const tokenCards = tk && Array.isArray(tk.byHost) && tk.byHost.length ? tk.byHost : (tk ? [tk] : []);
+  if (tokenCards.length) {
+    for (const one of tokenCards) out.push(tokenCard(one));
+  } else {
+    out.push(`<div class="card act"><div class="n">—</div><div class="l">${esc(t("vit.tokens"))}</div><div class="meta" style="margin-top:6px">${esc(t("vit.tokensNone"))}</div></div>`);
+  }
+  // 2) computer-use companion — last audited tool + recent activity (content stays HMAC'd server-side)
+  const cp = s.companion;
+  if (cp && cp.available) {
+    const pill = cp.recent60 > 0 ? `<span class="pill ok">${esc(t("vit.compActive"))}</span>` : `<span class="pill info">${esc(t("vit.compIdle"))}</span>`;
+    out.push(`<div class="card kb"><div class="n">${numv(cp.recent60)}</div><div class="l">${esc(t("vit.companion"))} ${pill}</div><div class="meta" style="margin-top:6px">${esc(t("vit.compLast", cp.lastTool || "—"))} · ${esc(ago(cp.lastAt))}</div></div>`);
+  } else {
+    out.push(`<div class="card kb"><div class="n">—</div><div class="l">${esc(t("vit.companion"))}</div><div class="meta" style="margin-top:6px">${esc(t("vit.compNone"))}</div></div>`);
+  }
+  // 3) installed @vortex-os/* versions — read straight from node_modules
+  const vs = s.versions;
+  out.push((vs && vs.length)
+    ? `<div class="card"><div class="l" style="margin-bottom:9px">${esc(t("vit.versions"))}</div>${vs.map((v) => `<span class="pill info" style="display:inline-block;margin:0 5px 5px 0">${esc(v.name)} ${esc(v.version)}</span>`).join("")}</div>`
+    : `<div class="card"><div class="l">${esc(t("vit.versions"))}</div><div class="meta" style="margin-top:6px">${esc(t("vit.versionsNone"))}</div></div>`);
+  // 4) active sessions + hand-off kanban (todo/done across active hand-offs)
+  const kb = s.kanban || {};
+  const tot = (kb.todo || 0) + (kb.done || 0);
+  const bar = tot > 0 ? `<span class="track" style="margin-top:7px"><span class="fill" style="width:${pct(kb.done || 0, tot)}%"></span></span>` : "";
+  const byHost = kb.activeByHost || {};
+  const hostLine = `${esc(t("host.claude"))} ${numv(byHost["claude-code"] || 0)} · ${esc(t("host.codex"))} ${numv(byHost.codex || 0)}`;
+  out.push(`<div class="card attn2"><div class="n">${numv(kb.activeSessions || 0)}</div><div class="l">${esc(t("vit.sessions"))} <span class="muted" style="font-size:11px">${esc(t("vit.sessionsSub"))}</span></div><div class="meta" style="margin-top:6px">${hostLine}</div><div class="meta" style="margin-top:3px">${esc(t("vit.kanban", kb.todo || 0, kb.done || 0))}</div>${bar}</div>`);
+  $("vitals").innerHTML = out.join("");
+}
+
+function renderStatus(s) {
+  lastStatus = s;
+  $("dot").className = "dot";
+  $("updated").textContent = t("hdr.updated", new Date(s.generatedAt).toLocaleTimeString(LOCALE)) + (paused ? t("hdr.paused") : "");
+  renderActivity(s.activity);
+  renderWorkers(s.workers);
+  renderAttn(s);
+
+  const c = s.counts, o = s.ontos;
+  // sessions-by-month trend for the conversations hero card (hover a point → "YYYY-MM: n")
+  const monthEntries = Object.entries(s.sessions.byMonth || {}).sort((a, b) => a[0] < b[0] ? -1 : 1);
+  const spark = sparkline(monthEntries.map(([, n]) => n), monthEntries.map(([k]) => k));
+  const hero = [
+    ["card.failuresOpen", c.failuresOpen, "risk", "sec-failures", ""],
+    ["card.handoffsActive", c.handoffsActive, "attn2", "sec-handoffs", ""],
+    ["card.ontosProposals", o.proposals, "kb", null, ""],
+    ["card.sessions", c.sessions, "act", null, spark],
+  ];
+  $("cards").innerHTML = hero.map(([l, n, cls, anchor, extra]) =>
+    `<div class="card ${cls}${anchor ? " click" : ""}"${anchor ? ` onclick="document.getElementById('${anchor}').scrollIntoView({behavior:'smooth'})"` : ""}><div class="n">${numv(n)}</div><div class="l">${esc(t(l))}</div>${extra || ""}</div>`).join("");
+
+  const mini = [
+    ["card.worklog", c.worklog], ["card.memory", c.memory], ["card.decisions", c.decisions],
+    ["card.runbooks", c.runbooks], ["card.inbox", c.inbox], ["card.ontosObjects", o.objects], ["card.ontosRelations", o.relations],
+  ];
+  $("ministats").innerHTML = mini.map(([l, n]) => `<span class="ms"><b>${numv(n)}</b>${esc(t(l))}</span>`).join("");
+
+  renderVitals(s);
+
+  $("ontos").innerHTML = o.available
+    ? `<div class="muted" style="margin-bottom:6px">${esc(t("ontos.summary", o.objects, o.relations, o.proposals))}</div>
+       <b>${esc(t("ontos.objTypes"))}</b>${bars(o.objectsByType)}<div style="height:8px"></div><b>${esc(t("ontos.relTypes"))}</b>${bars(o.relationsByType)}`
+    : `<span class="muted">${esc(t("ontos.none"))}</span>`;
+
+  const fr = s.freshness || {};
+  $("sessions").innerHTML = `<div class="muted" style="margin-bottom:6px">${esc(t("sess.summary", s.sessions.total, ago(fr.latestSession)))}</div>${bars(s.sessions.byMonth)}`;
+
+  $("failures").innerHTML = (s.failures.topKeys && s.failures.topKeys.length)
+    ? `<div class="muted" style="margin-bottom:6px">${esc(t("fail.openCount", s.failures.open))}</div><ul class="list">` +
+      s.failures.topKeys.map((k) => {
+        const pill = k.stage === "promote" ? "bad" : k.stage === "gate" ? "warn" : "info";
+        const what = k.what && k.what !== k.key ? `<div class="meta">${esc(k.what)}</div>` : "";
+        return `<li title="${esc(k.what||k.key)}"><span class="pill ${pill}">×${numv(k.count)} · ${esc(tEnum("stage", k.stage))}</span> ${fileLink(k.path, k.key)} <span class="meta">${esc(k.last||"")}</span>${what}</li>`;
+      }).join("") + "</ul>"
+    : `<span class="muted">${esc(t("fail.none"))}</span>`;
+
+  $("handoffs").innerHTML = (s.recent.handoffs && s.recent.handoffs.length)
+    ? '<ul class="list">' + s.recent.handoffs.map((h) =>
+        `<li>${h.openSteps > 0 ? `<span class="pill warn">${esc(t("ho.remain", h.openSteps))}</span> ` : `<span class="pill ok">${esc(t("ho.done"))}</span> `}${fileLink(h.path, h.title)} <span class="meta">${esc(h.date||"")}</span>` +
+        (h.steps && h.steps.length ? h.steps.map((t2) => `<div class="step">• ${esc(t2)}</div>`).join("") : "") + "</li>").join("") + "</ul>"
+    : `<span class="muted">${esc(t("ho.none"))}</span>`;
+
+  $("recent").innerHTML = (s.recent.worklogs && s.recent.worklogs.length)
+    ? '<ul class="list">' + s.recent.worklogs.map((w) => `<li>${fileLink(w.path, w.title)}<div class="meta">${esc(w.name)}</div></li>`).join("") + "</ul>"
+    : `<span class="muted">${esc(t("recent.none"))}</span>`;
+}
+
+let lastStatus = null, lastHealth = null, online = true;
+function showDisconnected() { $("dot").className = "dot off"; $("updated").textContent = t("hdr.disconnected"); }
+async function poll() {
+  try {
+    const r = await fetch("/api/status");
+    online = true;
+    renderStatus(await r.json());
+  } catch {
+    online = false;
+    showDisconnected();
+  }
+}
+
+// ── Health (on demand) ────────────────────────────────────────────────────
+function renderHealth(h) {
+  lastHealth = h;
+  if (h.error) { $("health").innerHTML = `<span class="err">${esc(h.error)}</span>`; return; }
+  $("healthMeta").textContent = h.cached ? t("health.cached", Math.round(h.ageMs/1000)) : t("health.justRan");
+  const sev = (st) => ({ pass:"ok", warn:"warn", fail:"bad", info:"info" }[st] || "info");
+  const FIX = {
+    indexes:"npx vortex reindex", wikilinks:"npx vortex reindex", "dependency-audit":"npm audit fix",
+    "addons-current":"npm i <pkg>@latest", "runbook-aging":"re-verify runbook, then update last_tested",
+  };
+  const rows = (h.checks || []).map((c) => {
+    const hint = (c.status === "warn" || c.status === "fail") && FIX[c.id] ? `<div class="fixhint">${esc(t("health.fixHint"))}<code>${esc(FIX[c.id])}</code></div>` : "";
+    return `<li><span class="pill ${sev(c.status)}">${esc(tEnum("st", c.status))}</span> ${esc(c.label)} <div class="meta">${esc(c.detail||"")}</div>${hint}</li>`;
+  }).join("");
+  $("health").innerHTML = `<div class="muted" style="margin-bottom:6px">${esc(t("health.overall", h.status||"?", h.summary?.pass ?? "?", h.summary?.warn ?? "?", h.summary?.fail ?? "?"))}</div><ul class="list">${rows}</ul>`;
+}
+$("healthBtn").onclick = async () => {
+  $("healthBtn").disabled = true;
+  $("health").innerHTML = `<span class="muted">${esc(t("health.checking"))}</span>`;
+  try { renderHealth(await (await fetch("/api/health?force=1")).json()); }
+  catch { $("health").innerHTML = `<span class="err">${esc(t("health.failed"))}</span>`; }
+  finally { $("healthBtn").disabled = false; }
+};
+
+// ── Fix actions (confirmed; the dashboard runs an allowlisted command) ─────
+document.querySelectorAll(".fixbtn").forEach((b) => {
+  b.addEventListener("click", async () => {
+    const key = b.dataset.key;
+    if (!confirm(t("fix." + key) || (key + " ?"))) return;
+    b.disabled = true;
+    $("fixout").innerHTML = `<span class="muted">${esc(t("health.running", key))}</span>`;
+    try {
+      const r = await fetch("/api/fix?key=" + encodeURIComponent(key), { method: "POST", headers: { "X-Vortex-Dashboard": "1" } });
+      const j = await r.json();
+      $("fixout").innerHTML =
+        `<b>${esc(j.label || key)}</b> ${j.ok ? `<span class="pill ok">${esc(t("health.fixOk"))}</span>` : `<span class="pill bad">${esc(t("health.fixFail"))}</span>`}` +
+        `<pre style="white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px;margin-top:6px;max-height:220px;overflow:auto;font-size:12px">${esc(j.output || j.error || t("health.fixNoOut"))}</pre>`;
+      poll();
+      renderHealth(await (await fetch("/api/health?force=1")).json());
+    } catch {
+      $("fixout").innerHTML = `<span class="err">${esc(t("health.runFail"))}</span>`;
+    } finally {
+      b.disabled = false;
+    }
+  });
+});
+
+// ── boot ───────────────────────────────────────────────────────────────────
+$("lang").value = LANG;
+applyStaticI18n();
+applyControls();
+poll();
+</script>
+</body>
+</html>

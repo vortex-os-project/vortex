@@ -70,3 +70,14 @@ await writeFile(join(dest, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + "
 process.stdout.write(
   `[prepare-assets] wrote template index ${join(dest, MANIFEST_NAME)} — ${files.length} files @ base ${pkg.version}\n`,
 );
+
+// --- status dashboard (dashboard/ → _publish/dashboard/) ---
+// Ships INSIDE the package and runs from node_modules via `vortex dashboard` — it is NOT a
+// template (never copied into instances, no manifest entry, not part of the update
+// lifecycle; updates arrive with the package itself). Clean-copy (rm first) so a file
+// deleted at the source can never linger in the published tarball.
+const dashSrc = join(repoRoot, "dashboard");
+const dashDest = join(publishRoot, "dashboard");
+await rm(dashDest, { recursive: true, force: true });
+await cp(dashSrc, dashDest, { recursive: true });
+process.stdout.write(`[prepare-assets] copied dashboard -> ${dashDest}\n`);

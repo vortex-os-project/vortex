@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>코드맵 — VortEX</title>
+<style>
+  :root {
+    --bg:#0b0d12; --card:#10131a; --card2:#161a22; --line:#232936;
+    --fg:#e5e8ef; --sub:#99a2b3; --accent:#3fbdb2; --accent2:#6fd6cc;
+    --blue:#7aa2f7; --amber:#e0af68; --red:#e0697f; --green:#9ece6a;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg); color:var(--fg);
+    font:14px/1.65 system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; }
+  .wrap { max-width:1060px; margin:0 auto; padding:20px 22px 60px; }
+  header { display:flex; align-items:baseline; gap:12px; margin:6px 0 18px; padding-left:44px; }
+  header h1 { font-size:19px; margin:0; }
+  header .sub { color:var(--sub); font-size:12.5px; }
+  .step { background:var(--card); border:1px solid var(--line); border-radius:10px;
+    margin:0 0 14px; padding:14px 16px 16px; transition:opacity .2s; }
+  .step.off { opacity:.45; pointer-events:none; }
+  .step h2 { font-size:14.5px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+  .step h2 .n { display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px;
+    border-radius:50%; background:var(--card2); border:1px solid var(--line); color:var(--accent);
+    font-size:12px; flex:none; }
+  .step h2 .hint { font-weight:400; font-size:12px; color:var(--sub); margin-left:auto; }
+  table.targets { width:100%; border-collapse:collapse; font-size:13px; }
+  table.targets th, table.targets td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  table.targets th { color:var(--sub); font-weight:500; font-size:12px; }
+  table.targets td.path { color:var(--sub); word-break:break-all; }
+  .addrow { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  input[type=text] { background:var(--card2); border:1px solid var(--line); border-radius:6px;
+    color:var(--fg); padding:7px 10px; font:inherit; }
+  #newRoot { flex:1 1 300px; } #newSol { width:150px; }
+  button { background:var(--card2); border:1px solid var(--line); border-radius:6px; color:var(--fg);
+    padding:7px 14px; font:inherit; cursor:pointer; transition:border-color .15s,color .15s; }
+  button:hover:not(:disabled) { border-color:var(--accent); color:var(--accent2); }
+  button:disabled { opacity:.45; cursor:default; }
+  button.primary { border-color:var(--accent); color:var(--accent); }
+  .runrow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .runrow label { color:var(--sub); font-size:12.5px; display:flex; gap:5px; align-items:center; }
+  #joblog { display:none; background:#0a0c10; border:1px solid var(--line); border-radius:8px;
+    margin-top:10px; padding:10px 12px; max-height:230px; overflow-y:auto;
+    font:12px/1.55 Consolas,monospace; color:#b8c0cf; white-space:pre-wrap; word-break:break-all; }
+  #joblog.on { display:block; }
+  .jobstate { font-size:12.5px; color:var(--sub); margin-left:auto; }
+  .jobstate .run { color:var(--amber); } .jobstate .ok { color:var(--green); } .jobstate .bad { color:var(--red); }
+  #runsBox { margin-top:12px; }
+  #runsBox h4 { margin:0 0 6px; font-size:12px; color:var(--sub); font-weight:500; }
+  table.runs { width:100%; border-collapse:collapse; font-size:12px; }
+  table.runs th, table.runs td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); color:var(--sub); }
+  table.runs th { font-weight:500; font-size:11px; }
+  table.runs td b { color:var(--fg); font-weight:600; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:10px; }
+  .pcard { background:var(--card2); border:1px solid var(--line); border-radius:8px; padding:11px 13px; }
+  .pcard h3 { margin:0 0 2px; font-size:14px; color:var(--accent2); }
+  .pcard .meta { color:var(--sub); font-size:11.5px; margin-bottom:8px; word-break:break-all; }
+  .pcard .nums { display:flex; gap:14px; font-size:12.5px; margin-bottom:8px; }
+  .pcard .nums b { font-size:15px; display:block; color:var(--fg); }
+  .bar { display:flex; height:10px; border-radius:5px; overflow:hidden; background:#0a0c10; margin:2px 0 6px; }
+  .bar i { display:block; height:100%; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:11px; color:var(--sub); }
+  .legend i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:4px; }
+  .lang { font-size:11.5px; color:var(--sub); margin-top:6px; }
+  .pcard .viewbtn { margin-top:8px; font-size:12px; padding:4px 11px; }
+  select { background:var(--card2); border:1px solid var(--line); border-radius:6px; color:var(--fg);
+    padding:7px 10px; font:inherit; cursor:pointer; }
+  .empty { color:var(--sub); font-size:13px; padding:6px 2px; }
+  /* 폴더 선택 모달 */
+  #fbOverlay { position:fixed; inset:0; z-index:2000; background:rgba(0,0,0,.55); display:none;
+    align-items:center; justify-content:center; }
+  #fbOverlay.on { display:flex; }
+  #fbBox { width:min(640px, 92vw); max-height:78vh; display:flex; flex-direction:column;
+    background:var(--card); border:1px solid var(--line); border-radius:12px;
+    box-shadow:0 8px 40px rgba(0,0,0,.6); }
+  #fbHead { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); }
+  #fbHead .fbquick { display:flex; gap:6px; margin-left:auto; align-items:center; flex-wrap:wrap; }
+  button.mini { padding:3px 9px; font-size:12px; border-radius:5px; }
+  #fbPath { padding:8px 14px; font:12px/1.5 Consolas,monospace; color:var(--accent2);
+    border-bottom:1px solid var(--line); word-break:break-all; background:#0a0c10; }
+  #fbList { overflow-y:auto; flex:1; min-height:220px; padding:6px 0; }
+  #fbList .d { display:flex; align-items:center; gap:9px; padding:6px 16px; cursor:pointer; font-size:13px; }
+  #fbList .d:hover { background:#1b2029; }
+  #fbList .d .gitb { margin-left:auto; font-size:10.5px; color:var(--green); border:1px solid #2a4030;
+    border-radius:4px; padding:0 6px; }
+  #fbList .fberr, #fbList .fbempty { color:var(--sub); padding:14px 16px; font-size:12.5px; }
+  #fbFoot { display:flex; align-items:center; gap:10px; padding:10px 14px; border-top:1px solid var(--line); }
+  #fbFoot #fbGitNote { font-size:12px; color:var(--sub); }
+  #fbFoot #fbPick { margin-left:auto; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🧩 코드맵</h1>
+    <span class="sub">저장소를 등록하고 분석하면, 함수·호출 관계를 지도로 봅니다</span>
+  </header>
+
+  <!-- 1단계: 대상 등록 -->
+  <section class="step" id="step1">
+    <h2><span class="n">1</span> 분석 대상 등록 <span class="hint">로컬에 클론해 둔 저장소 폴더를 지정합니다</span></h2>
+    <div id="tgtbox"><div class="empty">불러오는 중…</div></div>
+    <div class="addrow">
+      <input type="text" id="newRoot" placeholder="분석할 저장소 폴더 — 찾아보기로 고르세요">
+      <button id="browseBtn">📁 찾아보기</button>
+      <input type="text" id="newSol" placeholder="이름(선택)">
+      <button id="addBtn" class="primary">등록 + 첫 분석</button>
+    </div>
+  </section>
+
+  <!-- 2단계: 분석 -->
+  <section class="step off" id="step2">
+    <h2><span class="n">2</span> 분석 실행 <span class="jobstate" id="jobstate"></span></h2>
+    <div class="runrow">
+      <select id="runSol"><option value="">전체 대상 (증분)</option></select>
+      <label><input type="checkbox" id="runFull"> 전체 재구축</label>
+      <button id="runBtn" class="primary">분석 시작</button>
+    </div>
+    <div id="joblog"></div>
+    <div id="runsBox"></div>
+  </section>
+
+  <!-- 3단계: 결과 -->
+  <section class="step off" id="step3">
+    <h2><span class="n">3</span> 분석 결과 <span class="hint">ok = 연결 성공 · broken/unknown = 조치 대상</span></h2>
+    <div class="cards" id="pcards"><div class="empty">아직 분석 결과가 없습니다</div></div>
+  </section>
+
+  <!-- 4단계: 시각화 (전체 화면 지면) -->
+  <section class="step off" id="step4">
+    <h2><span class="n">4</span> 시각화 <span class="hint">전체 화면 지도에서 봅니다</span></h2>
+    <div class="runrow">
+      <select id="gProject"></select>
+      <button id="vizFiles" class="primary">🗺 전체 구조 보기</button>
+      <button id="vizCalls">🔍 함수 호출 지도</button>
+    </div>
+  </section>
+</div>
+
+<!-- 폴더 선택 모달 -->
+<div id="fbOverlay">
+  <div id="fbBox">
+    <div id="fbHead">
+      <b>폴더 선택</b>
+      <span class="fbquick">
+        <button class="mini" id="fbDocs">문서</button>
+        <button class="mini" id="fbHome">홈</button>
+        <span id="fbDrives"></span>
+      </span>
+      <button class="mini" id="fbClose">✕</button>
+    </div>
+    <div id="fbPath"></div>
+    <div id="fbList"></div>
+    <div id="fbFoot">
+      <span id="fbGitNote"></span>
+      <button id="fbUp" class="mini">⬆ 상위 폴더</button>
+      <button id="fbPick" class="primary">이 폴더 선택</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const H = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  const POST = (u, body) => fetch(u, { method:"POST", headers:{ "x-vortex-dashboard":"1", "content-type":"application/json" }, body: JSON.stringify(body||{}) }).then(r=>r.json());
+  const GET = (u) => fetch(u).then(r=>r.json());
+  const GETH = (u) => fetch(u, { headers: { "x-vortex-dashboard": "1" } }).then(r => r.json());
+  const BUCKETS = [
+    ["ok","연결 성공","#9ece6a"], ["external","외부(패키지·내장)","#565f73"], ["localb","지역 바인딩","#3b4457"],
+    ["needstype","타입분석 필요","#7aa2f7"], ["ambig","중복 후보","#e0af68"], ["broken","깨진 임포트","#e0697f"], ["unknown","정체불명","#c33e5b"],
+  ];
+  let ST = null;
+  let jobTimer = null;
+
+  async function refresh() {
+    try { ST = await GET("/api/code-map/status"); } catch { ST = null; }
+    renderTargets(); renderRun(); renderCards(); renderGraphControls(); renderRuns();
+    const hasTargets = !!(ST && ST.targets && ST.targets.length);
+    const hasData = !!(ST && ST.projects && ST.projects.some(p => p.buckets && p.buckets.total > 0));
+    $("#step2").classList.toggle("off", !hasTargets);
+    $("#step3").classList.toggle("off", !hasData);
+    $("#step4").classList.toggle("off", !hasData);
+    if (ST && ST.job && ST.job.running) watchJob();
+  }
+
+  function renderTargets() {
+    const box = $("#tgtbox");
+    if (!ST) { box.innerHTML = '<div class="empty">서버 응답이 없습니다</div>'; return; }
+    if (!ST.installed) { box.innerHTML = '<div class="empty">code-map 부속이 설치되어 있지 않습니다 (인스턴스에 @vortex-os/code-map 필요)</div>'; return; }
+    if (!ST.targets.length) { box.innerHTML = '<div class="empty">등록된 대상이 없습니다 — 아래에 저장소 경로를 넣고 등록하세요</div>'; return; }
+    const bySol = new Map((ST.projects||[]).map(p => [p.solution, p]));
+    box.innerHTML = '<table class="targets"><tr><th>이름</th><th>경로</th><th>마지막 분석</th><th>기준 커밋</th></tr>' +
+      ST.targets.map(t => {
+        const p = bySol.get(t.solution);
+        const when = p && p.indexedAt ? new Date(p.indexedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
+        const head = p && p.head ? p.head + (p.dirty ? " (수정중)" : "") : "—";
+        return `<tr><td><b>${H(t.solution)}</b></td><td class="path">${H(t.root)}</td><td>${H(when)}</td><td>${H(head)}</td></tr>`;
+      }).join("") + "</table>";
+  }
+
+  // ── 폴더 선택 모달 ──────────────────────────────────────────────────────
+  let fbDir = "";
+  async function fbLoad(dir) {
+    const r = await GETH("/api/code-map/browse" + (dir ? "?dir=" + encodeURIComponent(dir) : "")).catch(() => null);
+    if (!r) return;
+    fbDir = r.dir;
+    $("#fbPath").textContent = r.dir;
+    $("#fbUp").disabled = !r.parent;
+    $("#fbUp").dataset.dir = r.parent || "";
+    $("#fbGitNote").innerHTML = r.isGit ? '✔ 이 폴더는 <b style="color:var(--green)">깃 저장소</b>입니다' : "";
+    $("#fbDocs").dataset.dir = r.docs || r.home; $("#fbHome").dataset.dir = r.home;
+    $("#fbDrives").innerHTML = (r.drives || []).map(d => `<button class="mini" data-dir="${H(d)}">${H(d.slice(0,2))}</button>`).join("");
+    $("#fbDrives").querySelectorAll("button").forEach(b => b.addEventListener("click", () => fbLoad(b.dataset.dir)));
+    const list = $("#fbList");
+    if (r.error) { list.innerHTML = `<div class="fberr">${H(r.error)}</div>`; return; }
+    if (!r.dirs.length) { list.innerHTML = '<div class="fbempty">하위 폴더가 없습니다 — 아래 "이 폴더 선택"을 누르세요</div>'; return; }
+    list.innerHTML = r.dirs.map(d =>
+      `<div class="d" data-name="${H(d.name)}">📁 ${H(d.name)}${d.git ? '<span class="gitb">git</span>' : ""}</div>`).join("");
+    list.querySelectorAll(".d").forEach(el => el.addEventListener("click", () => {
+      fbLoad(fbDir.replace(/[\\/]+$/, "") + "\\" + el.dataset.name);
+    }));
+  }
+  $("#browseBtn").addEventListener("click", () => { $("#fbOverlay").classList.add("on"); fbLoad($("#newRoot").value.trim() || ""); });
+  $("#fbClose").addEventListener("click", () => $("#fbOverlay").classList.remove("on"));
+  $("#fbOverlay").addEventListener("click", (e) => { if (e.target === $("#fbOverlay")) $("#fbOverlay").classList.remove("on"); });
+  $("#fbUp").addEventListener("click", () => { if ($("#fbUp").dataset.dir) fbLoad($("#fbUp").dataset.dir); });
+  $("#fbDocs").addEventListener("click", () => fbLoad($("#fbDocs").dataset.dir));
+  $("#fbHome").addEventListener("click", () => fbLoad($("#fbHome").dataset.dir));
+  $("#fbPick").addEventListener("click", () => {
+    $("#newRoot").value = fbDir;
+    $("#fbOverlay").classList.remove("on");
+    if (!$("#newSol").value.trim()) $("#newSol").value = fbDir.split(/[\\/]/).filter(Boolean).pop() || "";
+  });
+
+  // ── 등록 ────────────────────────────────────────────────────────────────
+  $("#addBtn").addEventListener("click", async () => {
+    const root = $("#newRoot").value.trim();
+    if (!root) { $("#newRoot").focus(); return; }
+    $("#addBtn").disabled = true;
+    const r = await POST("/api/code-map/add-target", { root, solution: $("#newSol").value.trim() || undefined }).catch(e => ({ error: String(e) }));
+    $("#addBtn").disabled = false;
+    if (r.error) { alert(r.error); return; }
+    $("#newRoot").value = ""; $("#newSol").value = "";
+    watchJob();
+  });
+
+  // ── 분석 실행 ───────────────────────────────────────────────────────────
+  function renderRun() {
+    const sel = $("#runSol");
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">전체 대상 (증분)</option>' +
+      (ST && ST.targets ? ST.targets.map(t => `<option value="${H(t.solution)}">${H(t.solution)}</option>`).join("") : "");
+    sel.value = cur;
+    const running = !!(ST && ST.job && ST.job.running);
+    $("#runBtn").disabled = running; $("#addBtn").disabled = running;
+  }
+  $("#runFull").addEventListener("change", () => { if ($("#runFull").checked) $("#runSol").value = ""; $("#runSol").disabled = $("#runFull").checked; });
+  $("#runBtn").addEventListener("click", async () => {
+    $("#runBtn").disabled = true;
+    const r = await POST("/api/code-map/index", { solution: $("#runSol").value || undefined, full: $("#runFull").checked }).catch(e => ({ error: String(e) }));
+    if (r.error) { alert(r.error); $("#runBtn").disabled = false; return; }
+    watchJob();
+  });
+
+  function watchJob() {
+    if (jobTimer) return;
+    $("#joblog").classList.add("on");
+    const tick = async () => {
+      let j; try { j = await GET("/api/code-map/job"); } catch { j = null; }
+      if (j) {
+        const el = $("#joblog");
+        el.textContent = j.lines.join("\n");
+        el.scrollTop = el.scrollHeight;
+        $("#jobstate").innerHTML = j.running
+          ? `<span class="run">⏳ ${H(j.kind)} 진행 중…</span>`
+          : (j.exitCode === 0 ? '<span class="ok">✅ 완료</span>' : (j.exitCode == null ? "" : `<span class="bad">❌ 실패 (코드 ${j.exitCode})</span>`));
+        if (!j.running) {
+          clearInterval(jobTimer); jobTimer = null;
+          refresh();
+          return;
+        }
+      }
+    };
+    jobTimer = setInterval(tick, 1000);
+    tick();
+  }
+
+  // ── 실행 이력 ───────────────────────────────────────────────────────────
+  async function renderRuns() {
+    const box = $("#runsBox");
+    let r; try { r = await GET("/api/code-map/runs"); } catch { r = null; }
+    const runs = (r && r.runs) || [];
+    if (!runs.length) { box.innerHTML = ""; return; }
+    const rows = runs.slice(0, 8).map(x => {
+      const when = new Date(x.at).toLocaleString("ko-KR", { month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit" });
+      const what = x.full ? "전체 재구축" : (x.solution || "전체(증분)");
+      const parsed = x.projects.reduce((a, p) => a + (p.parsed || 0), 0);
+      const sums = x.projects.map(p => `${p.solution} ${p.edges.toLocaleString()}엣지·조치 ${p.actionablePct}%`).join(" · ");
+      return `<tr><td>${H(when)}</td><td><b>${H(what)}</b></td><td>${(x.ms/1000).toFixed(1)}초</td><td>${parsed}파일 재분석</td><td>${H(sums)}</td></tr>`;
+    }).join("");
+    box.innerHTML = `<h4>실행 이력 (최근 ${Math.min(8, runs.length)}건)</h4>
+      <table class="runs"><tr><th>시각</th><th>대상</th><th>소요</th><th>변경</th><th>결과</th></tr>${rows}</table>`;
+  }
+
+  // ── 결과 카드 ───────────────────────────────────────────────────────────
+  function pct(n, tot) { return tot ? Math.round((n / tot) * 100) : 0; }
+  function renderCards() {
+    const box = $("#pcards");
+    const ps = (ST && ST.projects) || [];
+    if (!ps.length) { box.innerHTML = '<div class="empty">아직 분석 결과가 없습니다</div>'; return; }
+    box.innerHTML = ps.map(p => {
+      const b = p.buckets || {}; const tot = b.total || 0;
+      const bar = BUCKETS.map(([k,,c]) => { const v = pct(b[k]||0, tot); return v ? `<i style="width:${v}%;background:${c}"></i>` : ""; }).join("");
+      const legend = BUCKETS.map(([k,label,c]) => { const v = b[k]||0; return v ? `<span><i style="background:${c}"></i>${label} ${pct(v,tot)}%</span>` : ""; }).join("");
+      const langs = (p.perLang||[]).map(l => `${H(l.lang)} ${l.files}파일`).join(" · ");
+      const when = p.indexedAt ? new Date(p.indexedAt).toLocaleString("ko-KR") : "—";
+      return `<div class="pcard"><h3>${H(p.solution)}</h3>
+        <div class="meta">${H(p.root)} · ${H(when)}${p.head ? " · " + H(p.head) + (p.dirty ? " (수정중)" : "") : ""}</div>
+        <div class="nums"><span><b>${p.files.toLocaleString()}</b>파일</span><span><b>${p.symbols.toLocaleString()}</b>심볼</span><span><b>${tot.toLocaleString()}</b>연결선</span></div>
+        <div class="bar">${bar}</div><div class="legend">${legend}</div>
+        <div class="lang">${langs}</div>
+        <button class="viewbtn" data-pid="${p.id}">🗺 구조 보기 →</button></div>`;
+    }).join("");
+    box.querySelectorAll(".viewbtn").forEach(el => el.addEventListener("click", () => {
+      location.href = `/code-map/viz?project=${el.dataset.pid}&mode=files`;
+    }));
+  }
+
+  // ── 시각화 실행대 ───────────────────────────────────────────────────────
+  function renderGraphControls() {
+    const sel = $("#gProject"); const cur = sel.value;
+    const ps = (ST && ST.projects) || [];
+    sel.innerHTML = ps.map(p => `<option value="${p.id}">${H(p.solution)}</option>`).join("");
+    if (cur && ps.some(p => String(p.id) === cur)) sel.value = cur;
+  }
+  $("#vizFiles").addEventListener("click", () => { location.href = `/code-map/viz?project=${$("#gProject").value}&mode=files`; });
+  $("#vizCalls").addEventListener("click", () => { location.href = `/code-map/viz?project=${$("#gProject").value}&mode=calls`; });
+
+  refresh();
+})();
+</script>
+</body>
+</html>

@@ -464,6 +464,17 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return runFailureCli(argv.slice(1), ctx.dataDir, out, err);
     }
 
+    // `vortex dashboard [status|stop|enable|disable]` — the local read-only status
+    // dashboard shipped inside base (dashboard/). Roots at the nearest instance like
+    // `failure` (the server must serve THE instance you are standing in). Lazy import;
+    // no registry/embedder needed.
+    if (argv[0] === "dashboard") {
+      const { runDashboardCli } = await import("./dashboard.js");
+      const { resolveInstanceRoot } = await import("./guard.js");
+      const root = resolveInstanceRoot(process.cwd()) ?? repoRoot;
+      return runDashboardCli(argv.slice(1), root, out, err);
+    }
+
     // `vortex source-map index|find|stats` — queryable map of the user's own
     // source code (generic solution/system/feature/kind columns; targets from
     // `.agent/vortex.json` → sourceMap). Deterministic, no LLM, no registry;
@@ -601,6 +612,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
           `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
           `  source-map     —  queryable map of your own source code (\`index\` rebuilds from .agent/vortex.json sourceMap.targets; \`find <term>\` answers "does my X do Y? where?"; \`stats\`)\n` +
+          `  dashboard      —  local read-only status dashboard on 127.0.0.1 (\`status\`/\`stop\`; \`enable\`/\`disable\` = auto-launch at session start via .agent/vortex.json dashboard.autoLaunch)\n` +
           `  guard          —  deterministic hooks (\`write\` = PreToolUse control-byte deny; \`failure-admission\` = Stop self-admission nudge; wired by \`vortex init\`)\n\n` +
           `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
@@ -1996,6 +2008,52 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     }
   }
 
+  // Status dashboard (ships in base as dashboard/; managed by `vortex dashboard
+  // enable|disable` → .agent/vortex.json dashboard.autoLaunch — read raw by
+  // dashboard.ts, not via loadVortexConfig, the same self-owned-config pattern
+  // statusline uses for settings.json):
+  //  - autoLaunch === true → run the packaged singleton launcher SYNCHRONOUSLY
+  //    with --auto-exit (server dies with the last AI session, like the old
+  //    instance-local hook). Sync is fine: already-running probe ≈ 100ms and a
+  //    fresh spawn returns immediately (the server detaches); only the rare
+  //    stale-restart path waits a few seconds — and its one-line outcome then
+  //    lands in THIS report instead of vanishing into a detached void.
+  //  - key ABSENT → offer once (the report line tells the agent to record
+  //    either answer, so the offer never repeats). Explicit false → silent.
+  let dashboardLaunch: string | null = null;
+  let dashboardOffer = false;
+  try {
+    const { readDashboardConfig, resolveDashboardDir } = await import("./dashboard.js");
+    const dcfg = readDashboardConfig(repoRoot);
+    if (dcfg.autoLaunch === true) {
+      const dashDir = resolveDashboardDir();
+      if (dashDir) {
+        const args = [join(dashDir, "launch.mjs"), "--auto-exit", "--data-dir", ctx.dataDir];
+        if (typeof dcfg.pagesDir === "string" && dcfg.pagesDir) {
+          args.push("--pages-dir", isAbsolute(dcfg.pagesDir) ? dcfg.pagesDir : resolve(repoRoot, dcfg.pagesDir));
+        }
+        const p = Number(dcfg.port);
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) args.push("--port", String(p));
+        const stdout = execFileSync(process.execPath, args, {
+          encoding: "utf8",
+          timeout: 20_000,
+          windowsHide: true,
+        });
+        // The launcher's last line is its outcome (started / already running / hands-off
+        // diagnostic); page-check ⚠️ lines above it are kept too — they are actionable.
+        const linesOut = stdout
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^\[dashboard-launch\]\s*/, "").trim())
+          .filter(Boolean);
+        dashboardLaunch = linesOut.length > 0 ? linesOut.join(" · ") : null;
+      }
+    } else if (dcfg.autoLaunch === undefined && resolveDashboardDir()) {
+      dashboardOffer = true;
+    }
+  } catch {
+    // never block the session report on the dashboard (launcher crash/timeout included)
+  }
+
   // Global-usage offer (existing-user path): if this machine has not enabled
   // "VortEX from any folder" and the user has not declined, offer it once per
   // session. Reads the global ~/.claude state; never blocks the report.
@@ -2033,6 +2091,8 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       ontosCrossVendorEgress: ontosCrossVendorEgress || undefined,
       vectorizeSetup: vectorizeSetupStarted || undefined,
       ttsDownloadSetup: ttsDownloadStarted || undefined,
+      dashboardLaunch: dashboardLaunch ?? undefined,
+      dashboardOffer: dashboardOffer || undefined,
       templateUpdate: templateUpdate ?? undefined,
       updateCheck: updateCheck ?? undefined,
       addonsBehind: addonsBehind && addonsBehind.length > 0 ? addonsBehind : undefined,

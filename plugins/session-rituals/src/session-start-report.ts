@@ -680,6 +680,20 @@ export function renderSessionStartReport(
      */
     readonly ttsDownloadSetup?: boolean;
     /**
+     * Outcome line from the status-dashboard auto-launch (dashboard.autoLaunch is on and
+     * the session-start ritual ran the packaged singleton launcher — already-running,
+     * started, or a hands-off/port diagnostic). Rendered verbatim as a 📊 line.
+     */
+    readonly dashboardLaunch?: string;
+    /**
+     * One-time offer: base ships the local status dashboard, this instance has not
+     * decided on auto-launch (`dashboard.autoLaunch` absent), and the user hasn't
+     * declined. The agent asks once; on yes → `vortex dashboard enable` (+ `vortex
+     * dashboard` to start now), on no → `vortex dashboard disable` (records the
+     * decision so it is never re-asked).
+     */
+    readonly dashboardOffer?: boolean;
+    /**
      * Update lifecycle "signal 1" (local, no network): framework templates that
      * the installed package has but this instance hasn't applied yet. `pending`
      * = files that would be cleanly refreshed; `conflicts` = files the user
@@ -1058,6 +1072,10 @@ export function renderSessionStartReport(
     );
   }
 
+  if (extras?.dashboardLaunch) {
+    lines.push(`- 📊 dashboard: ${extras.dashboardLaunch}`);
+  }
+
   sectionBreak();
   const tu = extras?.templateUpdate;
   if (tu && (tu.pending > 0 || tu.conflicts > 0)) {
@@ -1095,6 +1113,17 @@ export function renderSessionStartReport(
     });
     lines.push(
       `- ⬆️ add-on(s) behind latest: ${parts.join(", ")} — read-only; ask the user before updating (no auto-bump)`,
+    );
+  }
+
+  // One-time dashboard offer: base ships a local read-only status dashboard but never
+  // starts a web server without an explicit yes. Ask once; either answer is recorded in
+  // `.agent/vortex.json` (dashboard.autoLaunch), so the offer never repeats.
+  if (extras?.dashboardOffer) {
+    lines.push(
+      "- 📊 status dashboard available: a LOCAL, read-only web page (127.0.0.1) showing this instance's records, handoffs, knowledge graph and health. " +
+        "Offer it to the user ONCE: on yes run `vortex dashboard enable` then `vortex dashboard` (auto-launches at session start from then on); " +
+        "on no run `vortex dashboard disable` so this offer never repeats.",
     );
   }
 

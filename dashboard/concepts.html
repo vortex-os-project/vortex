@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VortEX 개념 가이드 — 기억 3층과 지식그래프</title>
+<style>
+  :root {
+    --bg:#0b0d12; --panel:#10131a; --panel2:#161a22; --line:#232936;
+    --txt:#e5e8ef; --dim:#99a2b3; --accent:#3fbdb2; --acc2:#6fd6cc;
+    --ok:#4fbf8b; --warn:#e0a35c; --bad:#e0697f; --info:#6ea8d8;
+    --mono:ui-monospace,"JetBrains Mono","Cascadia Mono","Cascadia Code",Consolas,"D2Coding",monospace; --rad:6px;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+    font:14px/1.7 system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif;
+    background-image:radial-gradient(900px 480px at 88% -8%, color-mix(in srgb,var(--accent) 8%,transparent), transparent 60%); background-attachment:fixed; }
+  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+  main { max-width:880px; margin:0 auto; padding:28px 22px 80px; }
+  h1 { font-size:24px; margin:8px 0 4px; }
+  .sub { color:var(--dim); margin-bottom:26px; }
+  h2 { font-size:18px; margin:40px 0 10px; padding-top:18px; border-top:1px solid var(--line); color:var(--acc2); }
+  h3 { font-size:15px; margin:20px 0 6px; }
+  p { margin:8px 0; }
+  code { font-family:var(--mono); font-size:12.5px; background:var(--panel2); border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:14px 18px; margin:12px 0; }
+  .tier { display:flex; gap:12px; flex-wrap:wrap; margin:14px 0; }
+  .tier .card { flex:1 1 240px; margin:0; }
+  .tier .card b.t { display:block; font-size:14.5px; margin-bottom:6px; }
+  .pill { display:inline-block; border-radius:999px; padding:1px 9px; font-size:11.5px; border:1px solid var(--line); vertical-align:middle; }
+  .pill.ok { color:var(--ok); border-color:color-mix(in srgb,var(--ok) 45%,transparent); }
+  .pill.info { color:var(--info); border-color:color-mix(in srgb,var(--info) 45%,transparent); }
+  .pill.warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 45%,transparent); }
+  .muted { color:var(--dim); }
+  table { border-collapse:collapse; width:100%; margin:10px 0; font-size:13px; }
+  th, td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
+  th { background:var(--panel2); font-weight:600; }
+  .flow { font-family:var(--mono); font-size:12.5px; background:var(--panel2); border:1px solid var(--line);
+    border-radius:var(--rad); padding:12px 16px; overflow-x:auto; white-space:pre; line-height:1.9; }
+  .led { display:inline-block; width:9px; height:9px; border-radius:50%; vertical-align:middle; margin-right:5px;
+    background:radial-gradient(circle at 35% 30%, rgba(255,255,255,.5), transparent 45%), #4b5160; box-shadow:inset 0 0 0 1px rgba(0,0,0,.3); }
+  .led.on { background:radial-gradient(circle at 35% 30%, rgba(255,255,255,.95), rgba(120,255,190,.85) 38%, #1be673 72%);
+    box-shadow:0 0 4px 1px rgba(27,230,115,.8), 0 0 12px 3px rgba(27,230,115,.35); }
+  .led.idle { opacity:.45; }
+  .toc { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:12px 18px; }
+  .toc a { display:inline-block; margin-right:14px; }
+  .faq dt { font-weight:600; margin-top:14px; }
+  .faq dd { margin:4px 0 0 0; color:var(--dim); }
+  .back { font-size:13px; }
+  .note { border-left:3px solid var(--warn); padding-left:12px; color:var(--dim); font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <p class="back"><a href="/">← 대시보드로</a></p>
+  <h1>🌀 VortEX 개념 가이드</h1>
+  <p class="sub">VortEX가 당신의 기록을 어떻게 기억하고, 잇고, 활용하는가 — 대시보드에 나오는 용어들의 뜻과 함께.<br><span style="font-size:12px">base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신</span></p>
+
+  <div class="toc">
+    <a href="#layers">기억 3층</a>
+    <a href="#graph">지식그래프와 온톨로지</a>
+    <a href="#types">타입 체계</a>
+    <a href="#tiers">추출 3단계</a>
+    <a href="#lifecycle">후보 → 확정</a>
+    <a href="#dashboard">대시보드 용어</a>
+    <a href="#graphview">그래프 화면 읽는 법</a>
+    <a href="#faq">자주 묻는 것</a>
+  </div>
+
+  <h2 id="layers">1. 기억 3층 — 찾기 · 잇기 · 다듬기</h2>
+  <p>VortEX는 당신의 대화와 기록을 세 가지 방식으로 기억합니다. 각 층은 답하는 질문이 다릅니다.</p>
+  <div class="tier">
+    <div class="card"><b class="t">🔎 검색 색인 (recall)</b>
+      "그 얘기 어디서 했지?"에 답합니다. 메모리와 지난 대화를 잘게 쪼개 의미 검색이 되게 색인합니다. 자동으로 유지되고, 찾아줄 뿐 내용을 해석하지는 않습니다.</div>
+    <div class="card"><b class="t">🕸 지식그래프 (확정 지식)</b>
+      "무엇이 무엇과 어떻게 연결되나?"에 답합니다. 점(개체)과 선(관계)의 그물 — 문제가 어떤 규칙으로 방지되고, 어떤 결정이 어떤 결정을 대체했는지. 확정된 것만 들어옵니다.</div>
+    <div class="card"><b class="t">💡 후보층 (미확정 지식)</b>
+      AI가 대화·워크로그에서 읽어낸 사실 후보들의 대기소입니다. 확정 전에도 <em>조심스러운 말투로</em> 이미 활용됩니다. 대시보드의 "제안" 숫자가 이 층의 크기입니다.</div>
+  </div>
+  <p class="note">참고: 명령어(CLI)와 내부 데이터에는 아직 "제안(proposal)" · "승격(promote)"이라는 옛 이름이 남아 있습니다. 이 가이드와 대시보드의 "후보"가 곧 "제안", "확정"이 곧 "승격"입니다. 한편 "반복 실패(사다리)" 패널의 "승격(promote)"은 별개 개념 — 반복된 실수에 기계적 방어책 도입을 제안하는 단계 — 이니 혼동하지 않아도 됩니다.</p>
+
+  <h2 id="graph">2. 지식그래프와 온톨로지 — 무엇이 다른가</h2>
+  <p><b>온톨로지</b>는 "어떤 종류의 점과 선이 허용되는가"라는 <em>규칙 목록</em>이고, <b>지식그래프</b>는 그 규칙대로 실제로 쌓인 <em>구조물</em>입니다. 레고로 비유하면 온톨로지는 부품 카탈로그와 결합 규칙, 지식그래프는 조립된 작품입니다.</p>
+  <p>그래서 매일 늘어나는 것은 지식그래프이고, 온톨로지(규칙)는 거의 고정되어 있습니다. 대시보드의 "온톨로지 (ontos)" 패널에서 객체·관계 숫자가 커지는 것 = 지식그래프의 성장입니다.</p>
+
+  <h2 id="types">3. 타입 체계 — 허용되는 점과 선</h2>
+  <h3>점(객체) 6종</h3>
+  <table>
+    <tr><th>타입</th><th>뜻</th><th>주로 어디서 오나</th></tr>
+    <tr><td><code>problem</code> 문제</td><td>겪은 문제, 반복 실수</td><td>실패 장부</td></tr>
+    <tr><td><code>decision</code> 결정</td><td>"X로 가기로 했다"</td><td>결정 로그</td></tr>
+    <tr><td><code>rule</code> 규칙</td><td>지키기로 한 원칙·메모리</td><td>메모리(_memory)</td></tr>
+    <tr><td><code>action</code> 행동</td><td>절차·해결 조치·런북</td><td>런북, 기록 본문</td></tr>
+    <tr><td><code>component</code> 구성요소</td><td>시스템·도구·부품</td><td>기록 본문</td></tr>
+    <tr><td><code>person</code> 사람</td><td>등장 인물</td><td>기록 본문</td></tr>
+  </table>
+  <h3>선(관계) 11종 — 주요 연결 제약과 함께</h3>
+  <table>
+    <tr><th>관계</th><th>뜻</th><th>허용 방향(제약)</th></tr>
+    <tr><td><code>recurs-as</code></td><td>~로 재발한다</td><td>문제 → 문제 (같은 실수의 반복 발생)</td></tr>
+    <tr><td><code>covered-by</code></td><td>~규칙으로 방지된다</td><td>문제 → 규칙</td></tr>
+    <tr><td><code>resolved-by</code></td><td>~로 해결됐다</td><td>문제 → 행동</td></tr>
+    <tr><td><code>causes</code></td><td>~의 원인이다</td><td>구성요소·문제·결정 → (무엇이든)</td></tr>
+    <tr><td><code>supersedes</code></td><td>~를 대체한다</td><td>결정·규칙 → 결정·규칙</td></tr>
+    <tr><td><code>contradicts</code></td><td>~와 모순된다</td><td>결정·규칙 ↔ 같은 타입끼리</td></tr>
+    <tr><td><code>builds-on</code></td><td>~위에 세워졌다</td><td>결정·규칙 → 결정·규칙</td></tr>
+    <tr><td><code>applies</code></td><td>~를 적용한다</td><td>결정·행동·규칙 → 규칙</td></tr>
+    <tr><td><code>affects</code></td><td>~에 영향을 준다</td><td>(무엇이든) → 구성요소</td></tr>
+    <tr><td><code>depends-on</code></td><td>~에 의존한다</td><td>구성요소 → 구성요소</td></tr>
+    <tr><td><code>relates-to</code></td><td>관련된다</td><td>제약 없음 (타입을 넘나드는 연결용)</td></tr>
+  </table>
+  <p class="muted">제약에 어긋나는 후보(예: "규칙이 문제로 해결됐다")는 저장 단계에서 거부됩니다 — 그물이 엉키지 않게 하는 문지기입니다.</p>
+
+  <h2 id="tiers">4. 추출 3단계 — 비용과 신뢰의 사다리</h2>
+  <div class="tier">
+    <div class="card"><b class="t">큐레이션 추출 <span class="pill ok">무료 · 상시</span></b>
+      결정로그·실패장부·메모리·런북처럼 <em>이미 정제된 기록</em>의 명시적 구조를 AI 없이 규칙만으로 읽어 그래프에 올립니다. 유일하게 <b>확정 그래프로 직행</b>하는 공급원입니다 — 사람이 다듬어 적은 것만 믿기 때문입니다. 기록이 바뀌어 있으면 세션 시작 때 자동으로 다시 세워지므로 따로 재구축을 챙길 필요가 없습니다.</div>
+    <div class="card"><b class="t">워크로그 마이닝 <span class="pill info">저비용 · 제안식</span></b>
+      하루 작업의 요약본(워크로그)을 AI가 읽고 사실 후보를 뽑습니다. 대화 마이닝의 약 1/20 비용. 산출물은 전부 <b>후보층</b>으로 갑니다. 최근 며칠치 미채굴 워크로그가 있으면 세션 시작 보고의 ⛏ 줄이 가벼운 채굴을 한 번 제안합니다 — 에이전트가 "최근 며칠치 채굴할까요?"라고 묻는 것이 이것입니다.</div>
+    <div class="card"><b class="t">대화 마이닝 <span class="pill warn">고비용 · 선택</span></b>
+      대화 원문 전체를 청크로 나눠 AI가 읽습니다. 가장 깊게 캐지만 토큰이 많이 들어 기본은 꺼져 있습니다 — 설정(<code>ontos.conversationExtraction</code>)으로 옵트인하거나 1회성으로만 돌릴 수 있습니다. 역시 <b>후보층</b>까지만 갑니다.</div>
+  </div>
+
+  <h2 id="lifecycle">5. 후보 → 확정 — 지식은 어떻게 어른이 되나</h2>
+  <div class="flow">AI가 읽어낸 사실
+   │  (타입 제약·인용 검증 통과)
+   ▼
+💡 후보  ──  대화에서 이미 활용: "기록상 ~였던 것 같은데요" (조심스러운 말투)
+   │
+   ├─ 신뢰가 자라는 길: 다른 세션에서 또 확인됨 · 교차 검증 통과 · 사용자가 그 위에 작업을 이어감
+   ├─ 신뢰가 꺾이는 길: 사용자가 교정 → "반박됨" 표시, 더 조심스러워짐
+   ▼
+✅ 확정  ──  사용자가 긍정("맞아 / 그렇게 해")  또는  같은 사실이 정제 기록에 적힘
+   │         → 단정하는 말투 가능, "왜?" 답변의 근거 사슬에 정식 편입
+   ▼
+🛡 가드  ──  확정 중에서도 기록 출처 + 결정론/명시 증거 + 무반박인 것만
+             배포·커밋 직전 "이거 전에도 터졌어요" 경고의 근거가 될 자격</div>
+  <p class="muted">🛡 가드 자격 지식이 실제로 쓰이는 곳: npm 배포·git push 같은 위험 동작 직전의 확인 대화상자입니다. "이 실수 ×N회 재발 — 덮는 규칙: X"처럼 재발 횟수에 해결책(덮는 규칙·방어 조치)까지 그래프에서 이어 붙여 보여줍니다.</p>
+  <p>핵심 설계: <b>사용자는 승인하지 않고, 교정합니다.</b> 후보 수천 건은 승인 대기 줄이 아니라 이미 쓰이는 작업 기억입니다. 에이전트가 대화 중 적절한 순간에 "이거 확정해 둘까요?"를 가볍게 물을 수는 있지만(세션당 한두 번), 검토 작업을 시키는 일은 없습니다. 답하지 않으면 후보로 안전하게 남습니다.</p>
+
+  <h2 id="dashboard">6. 대시보드 용어 사전</h2>
+  <table>
+    <tr><th>표시</th><th>뜻</th></tr>
+    <tr><td>객체 N · 관계 M</td><td>확정 지식그래프의 점과 선 개수. 큐레이션 추출 + 확정된 후보만 셉니다.</td></tr>
+    <tr><td>제안 N</td><td>후보층의 크기 (관계 후보 + 객체 후보, 미확정분). 마이닝이 돌면 여기가 늘어납니다.</td></tr>
+    <tr><td><span class="led on"></span>지식그래프 추출</td><td>지금 어떤 추출 작업이든 돌고 있으면 초록. 대화·워크로그 마이닝 공통.</td></tr>
+    <tr><td>대화 마이닝 <span class="pill ok">작업중</span>/<span class="pill info">중지</span></td><td>대화 원문 채굴이 지금 도는지. 오토파일럿(상시 루프) 또는 단발 배치.</td></tr>
+    <tr><td>워크로그 마이닝 n/m</td><td>워크로그 파일 m개 중 n개 채굴됨. 채굴 후 파일이 수정되면 다시 "대기"로 셉니다(내용 기준). 채굴 결과 사실이 0건인 파일도 "검토 완료" 도장이 찍혀 대기 목록에 계속 남지 않습니다.</td></tr>
+    <tr><td>큐레이션 추출 — 객체·관계·갱신 시각</td><td>결과만 표시합니다. 순식간에 끝나는 작업이라 "작업중" 상태가 없습니다.</td></tr>
+    <tr><td>추출 일꾼: 워커1:PID</td><td>지금 파일/청크를 읽고 있는 AI 워커 프로세스들. 쉬는 중이면 "휴식 중".</td></tr>
+    <tr><td>오토파일럿</td><td>대화 마이닝 백로그를 알아서 소진하는 상시 루프(선택 기능). 꺼져 있어도 단발 배치는 가능합니다.</td></tr>
+  </table>
+
+  <h2 id="graphview">7. 그래프 화면 읽는 법 (🕸 지식 그래프 보기)</h2>
+  <p>그래프 화면에는 <b>확정 지식만</b> 그려집니다 — 후보층은 아예 나오지 않습니다. 그러니 보이는 모든 점과 선은 이미 믿기로 한 것들입니다.</p>
+  <p><b>평소에 보이는 선</b>은 전체 관계를 아주 옅게 깔아 둔 것입니다. 특히 가장 수가 많은 "재발한다(recurs-as)" 선은 화면을 뒤덮지 않도록 거의 배경색에 가깝게 숨겨 둡니다.</p>
+  <p><b>마우스를 점에 올리면</b> 그 점에 붙은 선 전부를 밝게 다시 그립니다 — 평소에 숨겨져 있던 재발 선까지 이때 드러납니다. 즉 오버레이로 나타나는 선은 <em>새로운 종류의 데이터가 아니라</em>, 같은 확정 관계를 표시 강도만 올려 보여주는 것입니다. 점을 클릭하면 선택 상태로 고정되어 상세 카드(타입·연결 수·최근성·관계 내역)가 열립니다.</p>
+
+  <h2 id="faq">8. 자주 묻는 것</h2>
+  <dl class="faq">
+    <dt>제안(후보)이 수천 건인데 다 승인해야 하나?</dt>
+    <dd>아니요. 후보는 승인 없이도 이미 조심스럽게 활용됩니다. 확정은 대화가 자연스럽게 만들어 주는 것이고, 밀린 숙제가 아닙니다.</dd>
+    <dt>워크로그를 채굴했는데 객체(점)가 하나도 안 늘었다. 실패인가?</dt>
+    <dd>정상이며 오히려 좋은 신호입니다. 등장 개체가 전부 이미 그래프에 있어서 새 점 없이 기존 점 사이의 선(관계 후보)만 늘어난 것 — 그물이 촘촘해진 것입니다.</dd>
+    <dt>같은 사실이 대화 마이닝과 워크로그 마이닝에서 겹치면 낭비인가?</dt>
+    <dd>같은 삼중항(점-선-점)은 한 줄로 병합되고 신뢰만 올라갑니다. 겹침은 낭비가 아니라 교차 확인입니다.</dd>
+    <dt>recall 검색과 지식그래프는 뭐가 다른가?</dt>
+    <dd>recall은 "관련 대목 찾기"(문서 검색), 지식그래프는 "구조로 잇기"(왜/무엇과 연결). 서로 다른 색인이며 둘 다 자동 유지됩니다.</dd>
+    <dt>그래프 화면 숫자와 온톨로지 패널 숫자가 다르다?</dt>
+    <dd>그래프 화면과 "객체·관계" 숫자는 확정 지식만, "제안" 숫자는 후보층을 셉니다. 층이 다르면 숫자도 다릅니다.</dd>
+  </dl>
+
+  <p class="back" style="margin-top:40px"><a href="/">← 대시보드로</a> · <a href="/graph" target="_blank" rel="noopener">🕸 지식 그래프 보기</a> · <a href="/extraction">⛏ 추출 상세</a></p>
+</main>
+</body>
+</html>

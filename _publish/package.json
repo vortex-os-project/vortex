@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/base",
-  "version": "0.18.30",
+  "version": "0.18.31",
   "description": "Base entry point for VortEX — a Multi-Agent Personal AI Work OS framework",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -44,6 +44,7 @@
     "dist",
     "bin",
     "templates",
+    "dashboard",
     "README.md",
     "LICENSE"
   ],

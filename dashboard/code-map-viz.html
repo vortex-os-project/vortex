@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>코드맵 시각화 — VortEX</title>
+<style>
+  :root {
+    --bg:#0a0c10; --card:#10131a; --card2:#161a22; --line:#232936;
+    --fg:#e5e8ef; --sub:#99a2b3; --accent:#3fbdb2; --accent2:#6fd6cc;
+    --blue:#7aa2f7; --amber:#e0af68; --green:#9ece6a;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--fg);
+    font:13.5px/1.5 system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; }
+  #bar { position:fixed; top:0; left:0; right:0; z-index:100; display:flex; align-items:center;
+    gap:10px; padding:9px 14px 9px 58px; background:rgba(16,19,26,.95); border-bottom:1px solid var(--line);
+    flex-wrap:wrap; }
+  #bar a.back { color:var(--sub); text-decoration:none; font-size:12.5px; }
+  #bar a.back:hover { color:var(--accent2); }
+  #bar b.title { font-size:14px; }
+  .modetabs { display:flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
+  .modetabs .tab { border:0; border-radius:0; padding:6px 13px; background:var(--card2); color:var(--fg);
+    font:inherit; cursor:pointer; }
+  .modetabs .tab.active { background:var(--accent); color:#0b0d12; }
+  select, input[type=text] { background:var(--card2); border:1px solid var(--line); border-radius:6px;
+    color:var(--fg); padding:6px 10px; font:inherit; }
+  #symwrap { position:relative; flex:0 1 300px; display:none; }
+  #symwrap.on { display:block; }
+  #symq { width:100%; }
+  #gHops { display:none; } #gHops.on { display:inline-block; }
+  #suggest { position:absolute; top:100%; left:0; right:0; z-index:120; background:var(--card2);
+    border:1px solid var(--line); border-radius:0 0 8px 8px; max-height:300px; overflow-y:auto; display:none; }
+  #suggest.on { display:block; }
+  #suggest .it { padding:7px 12px; cursor:pointer; font-size:12.5px; display:flex; gap:8px; align-items:baseline; }
+  #suggest .it:hover { background:#1b2029; }
+  #suggest .it .k { color:var(--sub); font-size:11px; flex:none; width:56px; }
+  #suggest .it .f { color:var(--sub); font-size:11px; margin-left:auto; word-break:break-all; text-align:right; }
+  /* width/height 100% 필수: canvas는 대체 요소라 inset:0만으로는 늘어나지 않고
+     고유 크기(vw×dpr)로 남는다 → 화면 배율 150%에서 모든 그림이 우하단으로
+     dpr² (2.25배) 밀려 보이던 치우침의 진짜 원인 (2026-08-10 좌표 실측으로 확인) */
+  #gcanvas { position:fixed; inset:0; width:100%; height:100%; cursor:grab; }
+  #ginfo { position:fixed; left:12px; bottom:12px; z-index:90; background:rgba(16,19,26,.94);
+    border:1px solid var(--line); border-radius:8px; padding:9px 13px; font-size:12px; color:var(--sub);
+    max-width:min(620px, 72vw); word-break:break-all; }
+  #ginfo b { color:var(--fg); }
+  #ginfo .chip { display:inline-block; margin:3px 5px 0 0; padding:2px 9px; border:1px solid var(--line);
+    border-radius:999px; color:var(--accent2); cursor:pointer; font-size:11.5px; }
+  #ginfo .chip:hover { border-color:var(--accent); }
+  #gtip { position:fixed; pointer-events:none; background:rgba(10,12,16,.95); border:1px solid var(--line);
+    border-radius:6px; padding:5px 9px; font-size:11.5px; display:none; z-index:130; max-width:420px; word-break:break-all; }
+  #gnote { position:fixed; right:12px; z-index:90; font-size:11.5px; color:var(--sub);
+    background:rgba(16,19,26,.85); border:1px solid var(--line); border-radius:8px; padding:6px 11px;
+    bottom:12px; transition:bottom .18s; }
+  body.panel-on #gnote { bottom:calc(var(--panelH) + 12px); }
+  body.panel-on #ginfo { bottom:calc(var(--panelH) + 12px); }
+  /* 하단 주요 함수 패널 (Sourcetrail의 그래프+코드 분할 구도 차용) */
+  :root { --panelH: 264px; }
+  #panel { position:fixed; left:0; right:0; bottom:0; height:var(--panelH); z-index:95;
+    background:rgba(13,16,22,.97); border-top:1px solid var(--line); display:none;
+    flex-direction:column; }
+  body.panel-on #panel { display:flex; }
+  #panelResize { position:absolute; top:-4px; left:0; right:0; height:9px; cursor:ns-resize; z-index:97; }
+  #panelResize:hover, body.resizing #panelResize { background:linear-gradient(to bottom, transparent 3px, var(--accent) 4px, transparent 6px); }
+  body.resizing { user-select:none; cursor:ns-resize; }
+  table.hubs tr.row.sel { background:#123029; }
+  table.hubs tr.row.sel td.nm { color:var(--accent2); }
+  table.hubs tr.row.sel td:first-child { box-shadow:inset 3px 0 0 var(--accent); }
+  #panelHead { display:flex; align-items:center; gap:10px; padding:7px 14px; border-bottom:1px solid var(--line);
+    font-size:12.5px; color:var(--sub); }
+  #panelHead b { color:var(--fg); }
+  #pFilter { width:200px; padding:4px 9px; font-size:12px; }
+  #panelBody { overflow-y:auto; flex:1; }
+  table.hubs { width:100%; border-collapse:collapse; font-size:12px; }
+  table.hubs th, table.hubs td { text-align:left; padding:4px 12px; border-bottom:1px solid #1a1f29;
+    white-space:nowrap; }
+  table.hubs th { position:sticky; top:0; background:#0d1016; color:var(--sub); font-weight:500;
+    font-size:11px; cursor:pointer; user-select:none; }
+  table.hubs th.on { color:var(--accent2); }
+  table.hubs tr.row { cursor:pointer; }
+  table.hubs tr.row:hover { background:#1b2029; }
+  table.hubs tr.row.ingraph td:first-child::before { content:"●"; color:var(--accent); margin-right:5px; font-size:9px; }
+  table.hubs td.nm { color:var(--fg); font-weight:600; }
+  table.hubs td.sig { color:var(--sub); max-width:420px; overflow:hidden; text-overflow:ellipsis;
+    font-family:Consolas,monospace; font-size:11px; }
+  table.hubs td.fl { color:var(--sub); font-size:11px; }
+  table.hubs td.num { text-align:right; color:var(--accent2); }
+  /* 상단바 버튼 — 기본(브라우저) 스타일이 새면 흰 버튼이 튀므로 지면 팔레트로 명시 */
+  #bar button.plain { font:inherit; font-size:12.5px; padding:6px 12px; cursor:pointer;
+    background:var(--card2); color:var(--fg); border:1px solid var(--line); border-radius:6px; }
+  #bar button.plain:hover { border-color:var(--accent2); }
+  #bar button.plain.on { border-color:var(--accent); color:var(--accent2); background:#12201d; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <a class="back" href="/code-map">← 코드맵</a>
+  <b class="title">🧩 시각화</b>
+  <span class="modetabs">
+    <button id="modeFiles" class="tab active">전체 구조</button>
+    <button id="modeCalls" class="tab">함수 호출 지도</button>
+  </span>
+  <select id="gProject"></select>
+  <span id="symwrap">
+    <input type="text" id="symq" placeholder="함수/클래스 이름 검색 (2글자 이상)" autocomplete="off">
+    <div id="suggest"></div>
+  </span>
+  <select id="gHops" title="선택한 함수에서 호출 관계를 몇 다리까지 펼쳐 보여줄지">
+    <option value="1">직접 호출만</option>
+    <option value="2" selected>호출의 호출까지</option>
+    <option value="3">세 다리까지</option>
+  </select>
+  <button id="backBtn" class="plain" style="display:none">◀ 이전</button>
+  <button id="panelBtn" class="plain on">☰ 함수 목록</button>
+</div>
+<canvas id="gcanvas"></canvas>
+<div id="ginfo"></div>
+<div id="gtip"></div>
+<div id="gnote"></div>
+<div id="panel">
+  <div id="panelResize" title="드래그해서 높이 조절"></div>
+  <div id="panelHead">
+    <b>주요 함수</b> <span id="panelMeta"></span>
+    <input type="text" id="pFilter" placeholder="이름/파일 거르기">
+    <span style="margin-left:auto">행 클릭 = 호출 지도 · <span style="color:var(--accent)">●</span> = 현재 그래프에 표시 중</span>
+  </div>
+  <div id="panelBody"><div style="padding:14px;color:var(--sub)">불러오는 중…</div></div>
+</div>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const H = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  const GET = (u) => fetch(u).then(r => r.json());
+  const KIND_COLOR = { function:"#7aa2f7", method:"#3fbdb2", class:"#e0af68", interface:"#e0af68", variable:"#99a2b3" };
+  const LANG_COLOR = { typescript:"#7aa2f7", tsx:"#7aa2f7", javascript:"#e0af68", python:"#9ece6a", php:"#c084fc", java:"#e0697f", go:"#2dd4bf" };
+  const Q = new URL(location.href).searchParams;
+
+  const cv = $("#gcanvas"); const ctx = cv.getContext("2d");
+  let G = null, view = { x:0, y:0, k:1 };
+  let dragging = null, panning = null, hover = null, seedId = 0;
+  let userView = false; // 사용자가 직접 확대/이동하면 자동 맞춤을 멈춘다
+  let rafOn = false;
+  function ensureLoop() { if (!rafOn) { rafOn = true; requestAnimationFrame(step); } }
+  let MODE = Q.get("mode") === "calls" ? "calls" : "files";
+  let PROJECTS = [];
+
+  function vw() { return window.innerWidth; }
+  function vh() { return window.innerHeight; }
+  // 패널 높이 — 경계선 드래그로 조절, localStorage에 기억
+  let panelH = Math.max(120, Math.min(vh() - 160, Number(localStorage.getItem("cmPanelH")) || 264));
+  document.documentElement.style.setProperty("--panelH", panelH + "px");
+  // 그래프가 실제로 보이는 높이 — 하단 패널이 열려 있으면 그만큼 위에서 중심을 잡는다
+  function visH() { return document.body.classList.contains("panel-on") ? vh() - panelH : vh(); }
+  let resizing = null;
+  $("#panelResize").addEventListener("mousedown", (e) => {
+    resizing = { y: e.clientY, h: panelH };
+    document.body.classList.add("resizing");
+    e.preventDefault();
+  });
+  function fitCanvas() {
+    cv.width = vw() * devicePixelRatio;
+    cv.height = vh() * devicePixelRatio;
+    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  }
+  window.addEventListener("resize", () => { fitCanvas(); if (G) G.alpha = Math.max(G.alpha, 0.05); });
+
+  function setMode(m) {
+    MODE = m;
+    $("#modeFiles").classList.toggle("active", m === "files");
+    $("#modeCalls").classList.toggle("active", m === "calls");
+    $("#symwrap").classList.toggle("on", m === "calls");
+    $("#gHops").classList.toggle("on", m === "calls");
+    $("#gnote").innerHTML = m === "files"
+      ? '점 크기=심볼 수 · 색=언어(<span style="color:#7aa2f7">TS</span>·<span style="color:#e0af68">JS</span>·<span style="color:#9ece6a">PY</span>) · 파일 클릭=주요 함수 · 휠=확대'
+      : '실선=확정 · 점선=추정 · <span style="color:#7aa2f7">함수</span>·<span style="color:#3fbdb2">메서드</span>·<span style="color:#e0af68">클래스</span> · 노드 클릭=드릴다운 · 휠=확대';
+  }
+  $("#modeFiles").addEventListener("click", () => { setMode("files"); loadOverview(); });
+  $("#modeCalls").addEventListener("click", () => {
+    setMode("calls");
+    // 빈 화면 방지: 가장 많이 호출되는 함수를 자동으로 그려준다
+    if ((!G || (G.nodes[0] && G.nodes[0].type === "file")) && HUBS.length) {
+      $("#symq").value = HUBS[0].name;
+      loadGraph(HUBS[0].id);
+    } else if (!G || !G.nodes.length) {
+      $("#ginfo").innerHTML = '위 검색창에 함수 이름을 입력하거나, 아래 목록에서 행을 클릭하세요';
+    }
+    $("#symq").focus();
+  });
+
+  // ── 이동 이력: 파고든 뒤 "◀ 이전"/Esc로 되돌아가기 ──────────────────────
+  const HIST = [];
+  function pushView(v) {
+    const top = HIST[HIST.length - 1];
+    if (top && top.t === v.t && top.id === v.id) return; // 같은 화면 중복 방지
+    HIST.push(v);
+    $("#backBtn").style.display = HIST.length > 1 ? "" : "none";
+  }
+  function goBack() {
+    if (HIST.length < 2) return;
+    HIST.pop();                       // 현재 화면 버림
+    const prev = HIST[HIST.length - 1];
+    $("#backBtn").style.display = HIST.length > 1 ? "" : "none";
+    if (prev.t === "files") { setMode("files"); loadOverview(true); }
+    else { setMode("calls"); $("#symq").value = prev.name || ""; loadGraph(prev.id, true); }
+  }
+  $("#backBtn").addEventListener("click", goBack);
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") goBack(); });
+
+  function currentProjectId() {
+    return Number($("#gProject").value || 0) || (PROJECTS.length ? PROJECTS[0].id : 0);
+  }
+
+  async function loadOverview(noPush) {
+    const pid = currentProjectId();
+    if (!pid) return;
+    if (!noPush) pushView({ t: "files" });
+    const r = await GET(`/api/code-map/overview?project=${pid}`).catch(e => ({ error: String(e) }));
+    if (r.error) { $("#ginfo").innerHTML = H(r.error); return; }
+    fitCanvas();
+    seedId = 0;
+    const W = vw(), Hh = visH();
+    const maxSym = Math.max(1, ...r.nodes.map(n => n.symbols));
+    const nodes = r.nodes.map((n, i) => ({
+      id: n.id, type: "file", name: n.path.split("/").pop(), path: n.path, lang: n.lang,
+      symbols: n.symbols, degree: n.degree, top: n.top,
+      x: W/2 + Math.cos(i * 2.399963) * (34 + Math.sqrt(i) * 34),
+      y: Hh/2 + Math.sin(i * 2.399963) * (30 + Math.sqrt(i) * 28),
+      vx: 0, vy: 0,
+      r: 4 + Math.sqrt(n.symbols / maxSym) * 9,
+    }));
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const links = r.links.map(l => ({ s: byId.get(l.source), t: byId.get(l.target), w: Math.min(3, 0.7 + Math.log2(1 + l.n) * 0.6) })).filter(l => l.s && l.t);
+    G = { nodes, links, byId, W, H: Hh, alpha: 1 };
+    view = { x: 0, y: 0, k: 1 };
+    userView = false;
+    const proj = PROJECTS.find(p => p.id === pid);
+    $("#ginfo").innerHTML = `<b>${H(proj ? proj.solution : "")}</b> — 파일 ${nodes.length}개 · 임포트 연결 ${links.length}개${r.truncated ? " · (연결 많은 순 상한)" : ""}<br><span style="font-size:11px">파일을 클릭하면 그 파일의 주요 함수가 여기 나옵니다</span>`;
+    ensureLoop();
+  }
+
+  async function loadGraph(symbolId, noPush) {
+    seedId = symbolId;
+    if (!noPush) pushView({ t: "calls", id: symbolId, name: ($("#symq").value || "") });
+    const hops = $("#gHops").value;
+    const r = await GET(`/api/code-map/graph?symbol=${symbolId}&hops=${hops}`).catch(e => ({ error: String(e) }));
+    if (r.error) { $("#ginfo").innerHTML = H(r.error); return; }
+    fitCanvas();
+    const W = vw(), Hh = visH();
+    const nodes = r.nodes.map(n => ({ ...n, type: "sym",
+      x: W/2 + (Math.cos(n.id % 6.28) * (80 + n.depth * 170)) + (n.id % 37) - 18,
+      y: Hh/2 + (Math.sin(n.id % 6.28) * (70 + n.depth * 140)) + (n.id % 23) - 11,
+      vx:0, vy:0, r: n.id === symbolId ? 12 : (n.exported ? 8 : 6.5) }));
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const links = r.links.map(l => ({ s: byId.get(l.source), t: byId.get(l.target), resolution: l.resolution, w: 1 })).filter(l => l.s && l.t);
+    G = { nodes, links, byId, W, H: Hh, alpha: 1 };
+    view = { x: 0, y: 0, k: 1 };
+    userView = false;
+    const seed = byId.get(symbolId);
+    $("#ginfo").innerHTML = seed
+      ? (links.length
+        ? `<b>${H(seed.name)}</b> [${H(seed.kind)}] — ${H(seed.file)}:${seed.line}<br>노드 ${nodes.length}개 · 연결 ${links.length}개${r.truncated ? " · (상한 도달)" : ""}`
+        : `<b>${H(seed.name)}</b> [${H(seed.kind)}] — ${H(seed.file)}:${seed.line}<br><span style="color:var(--amber)">이 심볼은 기록된 호출 관계가 없습니다</span> — 다른 함수를 검색하거나 아래 목록에서 골라 보세요`)
+      : "";
+    ensureLoop();
+    if (HUBS.length) renderHubs();
+  }
+
+  function showFileInfo(n) {
+    const chips = (n.top || []).map(t => `<span class="chip" data-sid="${t.id}" data-name="${H(t.name)}">${H(t.name)}()</span>`).join("");
+    $("#ginfo").innerHTML = `<b>${H(n.path)}</b> · ${H(n.lang)} · 심볼 ${n.symbols}개 · 연결 ${n.degree}<br>` +
+      (chips ? `주요 함수 (클릭 = 호출 지도): ${chips}` : '<span style="font-size:11px">내보낸 함수가 없는 파일입니다</span>');
+    $("#ginfo").querySelectorAll(".chip").forEach(el => el.addEventListener("click", () => {
+      setMode("calls");
+      $("#symq").value = el.dataset.name;
+      loadGraph(Number(el.dataset.sid));
+    }));
+  }
+
+  // 노드 묶음을 '보이는 영역'(상단바 아래 ~ 패널 위) 중앙에 자동 정렬 —
+  // 소수 노드일 때 초기 배치가 치우친 채 굳는 문제의 근본 해결 (2026-08-10 운영자 지적)
+  function autoFit() {
+    if (!G || !G.nodes.length) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const n of G.nodes) {
+      x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r);
+      x1 = Math.max(x1, n.x + n.r + 90); y1 = Math.max(y1, n.y + n.r); // +90: 라벨 폭
+    }
+    const bw = Math.max(60, x1 - x0), bh = Math.max(60, y1 - y0);
+    const top = 56, pad = 46;
+    // 아주 좁은 창에서 가용 폭/높이가 음수가 되면 배율이 뒤집히므로 최소값을 보장한다
+    const availW = Math.max(80, vw() - pad * 2), availH = Math.max(80, visH() - top - pad);
+    const k = Math.min(1.1, availW / bw, availH / bh);
+    view.k = k;
+    view.x = pad + (availW - bw * k) / 2 - x0 * k;
+    view.y = top + (availH - bh * k) / 2 - y0 * k;
+  }
+
+  function step() {
+    if (!G) { rafOn = false; return; }
+    const { nodes, links } = G;
+    if (G.alpha > 0.02) {
+      for (let i = 0; i < nodes.length; i++) {
+        const a = nodes[i];
+        for (let j = i + 1; j < nodes.length; j++) {
+          const b = nodes[j];
+          let dx = a.x - b.x, dy = a.y - b.y;
+          let d2 = dx*dx + dy*dy || 1;
+          if (d2 < 46000) {
+            const f = Math.min(1800 / d2, 4) * G.alpha;
+            const d = Math.sqrt(d2);
+            dx /= d; dy /= d;
+            a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+          }
+        }
+        a.vx += (G.W/2 - a.x) * 0.0013 * G.alpha;
+        a.vy += (G.H/2 - a.y) * 0.0016 * G.alpha;
+      }
+      for (const l of links) {
+        let dx = l.t.x - l.s.x, dy = l.t.y - l.s.y;
+        const d = Math.sqrt(dx*dx + dy*dy) || 1;
+        const f = (d - 110) * 0.008 * G.alpha;
+        dx /= d; dy /= d;
+        l.s.vx += dx * f * d * 0.02; l.s.vy += dy * f * d * 0.02;
+        l.t.vx -= dx * f * d * 0.02; l.t.vy -= dy * f * d * 0.02;
+      }
+      for (const n of nodes) {
+        if (dragging === n) { n.vx = 0; n.vy = 0; continue; }
+        n.x += n.vx; n.y += n.vy; n.vx *= 0.82; n.vy *= 0.82;
+      }
+      G.alpha *= 0.986;
+    }
+    // 사용자가 직접 화면을 만지기 전까지는 매 프레임 중앙 정렬을 유지한다 —
+    // 식은 뒤 상태가 어긋나도 복구되도록 alpha 조건 밖으로 이동 (2026-08-10 치우침 재발 수정).
+    // 단 노드 드래그·팬·패널 리사이즈 중에는 카메라를 건드리면 좌표계가 흔들리므로 쉰다.
+    if (!userView && !dragging && !panning && !resizing) autoFit();
+    draw();
+    requestAnimationFrame(step);
+  }
+  // 디버그용 상태 창구 (콘솔에서 __cm()로 현재 뷰 상태 확인)
+  window.__cm = () => ({ view: { ...view }, userView, alpha: G && G.alpha, nodes: G ? G.nodes.length : 0,
+    vw: vw(), vh: vh(), visH: visH(), dpr: devicePixelRatio });
+
+  function draw() {
+    const { nodes, links } = G;
+    ctx.clearRect(0, 0, vw(), vh());
+    ctx.save();
+    ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
+    for (const l of links) {
+      ctx.beginPath();
+      ctx.setLineDash(l.resolution === "inferred" ? [4, 4] : []);
+      ctx.strokeStyle = "rgba(120,140,170,.32)";
+      ctx.lineWidth = l.w || 1;
+      ctx.moveTo(l.s.x, l.s.y); ctx.lineTo(l.t.x, l.t.y); ctx.stroke();
+      const dx = l.t.x - l.s.x, dy = l.t.y - l.s.y, d = Math.sqrt(dx*dx+dy*dy)||1;
+      const ax = l.t.x - dx/d * (l.t.r + 4), ay = l.t.y - dy/d * (l.t.r + 4);
+      ctx.beginPath(); ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(120,140,170,.48)";
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(ax - dx/d*6 - dy/d*3, ay - dy/d*6 + dx/d*3);
+      ctx.lineTo(ax - dx/d*6 + dy/d*3, ay - dy/d*6 - dx/d*3);
+      ctx.fill();
+    }
+    for (const n of nodes) {
+      ctx.beginPath();
+      ctx.fillStyle = n.type === "file" ? (LANG_COLOR[n.lang] || "#8892a6") : (KIND_COLOR[n.kind] || "#8892a6");
+      ctx.arc(n.x, n.y, n.r, 0, 6.284);
+      ctx.fill();
+      if (n.id === seedId && n.type === "sym") { ctx.strokeStyle = "#e5e8ef"; ctx.lineWidth = 2; ctx.stroke(); }
+      if (n === hover) { ctx.strokeStyle = "#6fd6cc"; ctx.lineWidth = 1.5; ctx.stroke(); }
+      const showLabel = n.type === "file"
+        ? (view.k > 0.75 || n.r >= 9 || n === hover)
+        : (view.k > 0.5 || n.depth <= 1 || n.id === seedId);
+      if (showLabel) {
+        ctx.fillStyle = (n.id === seedId && n.type === "sym") ? "#e5e8ef" : "#9aa4b8";
+        ctx.font = (n.id === seedId ? "600 " : "") + "11px system-ui";
+        ctx.fillText(n.name.length > 28 ? n.name.slice(0, 27) + "…" : n.name, n.x + n.r + 4, n.y + 4);
+      }
+    }
+    ctx.restore();
+  }
+
+  const toWorld = (mx, my) => ({ x: (mx - view.x) / view.k, y: (my - view.y) / view.k });
+  const nodeAt = (mx, my) => {
+    if (!G) return null;
+    const p = toWorld(mx, my);
+    for (let i = G.nodes.length - 1; i >= 0; i--) {
+      const n = G.nodes[i];
+      if ((n.x-p.x)**2 + (n.y-p.y)**2 <= (n.r+3)**2) return n;
+    }
+    return null;
+  };
+  cv.addEventListener("mousedown", (e) => {
+    const n = nodeAt(e.clientX, e.clientY);
+    if (n) { dragging = n; dragging.__moved = false; }
+    else panning = { mx: e.clientX, my: e.clientY, vx: view.x, vy: view.y }; // userView는 실제로 끌었을 때만
+    cv.style.cursor = "grabbing";
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (resizing) {
+      panelH = Math.max(120, Math.min(vh() - 160, resizing.h + (resizing.y - e.clientY)));
+      document.documentElement.style.setProperty("--panelH", panelH + "px");
+      return;
+    }
+    if (dragging) {
+      const p = toWorld(e.clientX, e.clientY);
+      dragging.x = p.x; dragging.y = p.y; dragging.__moved = true;
+      if (G) G.alpha = Math.max(G.alpha, 0.12);
+      return;
+    }
+    if (panning) {
+      // 3px 이하의 미세 이동은 클릭으로 간주 — 자동 정렬을 끄지 않는다
+      if (!panning.live && Math.abs(e.clientX - panning.mx) + Math.abs(e.clientY - panning.my) <= 3) return;
+      panning.live = true; userView = true;
+      view.x = panning.vx + (e.clientX - panning.mx); view.y = panning.vy + (e.clientY - panning.my); return;
+    }
+    const n = nodeAt(e.clientX, e.clientY);
+    hover = n;
+    const tip = $("#gtip");
+    if (n) {
+      tip.style.display = "block";
+      tip.style.left = (e.clientX + 14) + "px";
+      tip.style.top = (e.clientY + 10) + "px";
+      tip.innerHTML = n.type === "file"
+        ? `<b>${H(n.path)}</b><br>${H(n.lang)} · 심볼 ${n.symbols} · 연결 ${n.degree}`
+        : `<b>${H(n.name)}</b> [${H(n.kind)}]<br>${H(n.file)}:${n.line}`;
+      cv.style.cursor = "pointer";
+    } else { tip.style.display = "none"; if (!panning && !dragging) cv.style.cursor = "grab"; }
+  });
+  window.addEventListener("mouseup", () => {
+    if (resizing) {
+      resizing = null;
+      document.body.classList.remove("resizing");
+      localStorage.setItem("cmPanelH", String(panelH));
+      if (G) { G.alpha = Math.max(G.alpha, 0.06); if (!userView) autoFit(); }
+      return;
+    }
+    if (dragging && !dragging.__moved) {
+      // 클릭 = 선택: 정보 레이어 + 하단 표에서 그 항목 포커스 (드릴다운은 더블클릭/버튼)
+      if (dragging.type === "file") { selectNode(dragging); showFileInfo(dragging); focusRowsByFile(dragging.path); }
+      else selectSym(dragging);
+    }
+    dragging = null; panning = null; cv.style.cursor = "grab";
+  });
+  cv.addEventListener("dblclick", (e) => {
+    const n = nodeAt(e.clientX, e.clientY);
+    if (n && n.type === "sym" && n.id !== seedId) { $("#symq").value = n.name; loadGraph(n.id); }
+    else if (!n) { userView = false; autoFit(); if (G) G.alpha = Math.max(G.alpha, 0.05); } // 빈 곳 더블클릭 = 화면 재정렬
+  });
+
+  // ── 선택 상태: 그래프 강조 + 하단 표 포커스 ─────────────────────────────
+  let selKey = null; // "sym:<id>" | "file:<id>"
+  function selectNode(n) { selKey = n.type + ":" + n.id; }
+  function isSelected(n) { return selKey === n.type + ":" + n.id; }
+  function selectSym(n) {
+    selectNode(n);
+    const canDrill = n.id !== seedId;
+    $("#ginfo").innerHTML = `<b>${H(n.name)}</b> [${H(n.kind)}${n.exported ? " · 공개" : ""}] — ${H(n.file)}:${n.line}` +
+      (canDrill ? ` <span class="chip" id="drillBtn">◎ 이 함수 중심으로 그리기</span>` : " · 현재 중심") +
+      `<br><span style="font-size:11px">더블클릭으로도 중심 이동이 됩니다</span>`;
+    const b = $("#drillBtn");
+    if (b) b.addEventListener("click", () => { $("#symq").value = n.name; loadGraph(n.id); });
+    focusRow(n.id);
+  }
+  function focusRow(sid) {
+    const body = $("#panelBody");
+    body.querySelectorAll("tr.row.sel").forEach(el => el.classList.remove("sel"));
+    const row = body.querySelector(`tr.row[data-sid="${sid}"]`);
+    if (row) { row.classList.add("sel"); row.scrollIntoView({ block: "nearest" }); }
+  }
+  function focusRowsByFile(path) {
+    const body = $("#panelBody");
+    body.querySelectorAll("tr.row.sel").forEach(el => el.classList.remove("sel"));
+    let first = null;
+    for (const s of HUBS) {
+      if (s.file !== path) continue;
+      const row = body.querySelector(`tr.row[data-sid="${s.id}"]`);
+      if (row) { row.classList.add("sel"); if (!first) first = row; }
+    }
+    if (first) first.scrollIntoView({ block: "nearest" });
+  }
+  cv.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    userView = true;
+    const k2 = Math.min(4, Math.max(0.2, view.k * (e.deltaY < 0 ? 1.12 : 0.89)));
+    view.x = e.clientX - (e.clientX - view.x) * (k2 / view.k);
+    view.y = e.clientY - (e.clientY - view.y) * (k2 / view.k);
+    view.k = k2;
+  }, { passive: false });
+  $("#gHops").addEventListener("change", () => { if (seedId) loadGraph(seedId); });
+  $("#gProject").addEventListener("change", () => { if (MODE === "files") loadOverview(); loadHubs(); });
+
+  // ── 하단 주요 함수 패널 ──────────────────────────────────────────────────
+  let HUBS = [];
+  let hubSort = "incoming";
+  $("#panelBtn").addEventListener("click", () => {
+    document.body.classList.toggle("panel-on");
+    $("#panelBtn").classList.toggle("on", document.body.classList.contains("panel-on"));
+    if (G) G.alpha = Math.max(G.alpha, 0.05);
+  });
+  async function loadHubs() {
+    const pid = currentProjectId();
+    if (!pid) return;
+    const r = await GET(`/api/code-map/hubs?project=${pid}&limit=120`).catch(() => ({ symbols: [] }));
+    HUBS = r.symbols || [];
+    renderHubs();
+  }
+  function renderHubs() {
+    const q = ($("#pFilter").value || "").toLowerCase();
+    const inGraph = new Set(G && G.nodes[0] && G.nodes[0].type === "sym" ? G.nodes.map(n => n.id) : []);
+    let rows = HUBS.filter(s => !q || s.name.toLowerCase().includes(q) || s.file.toLowerCase().includes(q));
+    rows = [...rows].sort((a, b) => hubSort === "script"
+      ? String(a.file).split("/").pop().localeCompare(String(b.file).split("/").pop())
+      : (b[hubSort] || 0) - (a[hubSort] || 0));
+    $("#panelMeta").textContent = `— ${rows.length}개 (호출 관계 상위)`;
+    const th = (key, label) => `<th class="${hubSort === key ? "on" : ""}" data-k="${key}">${label}${hubSort === key ? (key === "script" ? " ▴" : " ▾") : ""}</th>`;
+    // 설명 칸: 한국어 설명(docKo, 에이전트 생성) > 원문 주석 > 정의 첫 줄 순으로 보여준다
+    const descOf = (s) => s.docKo ? H(s.docKo)
+      : (s.doc ? `<span style="opacity:.8">${H(s.doc)}</span>` : `<span style="opacity:.55">${H(s.signature || "")}</span>`);
+    $("#panelBody").innerHTML = `<table class="hubs"><tr>
+        ${th("script", "스크립트")}<th>이름</th><th>종류</th>${th("incoming", "호출받음")}${th("outgoing", "호출함")}<th>설명</th><th>위치</th></tr>` +
+      rows.map(s => `<tr class="row ${inGraph.has(s.id) ? "ingraph" : ""}" data-sid="${s.id}" data-name="${H(s.name)}">
+        <td class="fl">${H(String(s.file).split("/").pop())}</td>
+        <td class="nm">${H(s.name)}</td><td>${H(s.kind)}${s.exported ? " · 공개" : ""}</td>
+        <td class="num">${s.incoming}</td><td class="num">${s.outgoing}</td>
+        <td class="sig" title="${H(s.docKo || s.doc || s.signature || "")}">${descOf(s)}</td>
+        <td class="fl">${H(s.file)}:${s.line}</td></tr>`).join("") + "</table>";
+    $("#panelBody").querySelectorAll("th[data-k]").forEach(el => el.addEventListener("click", () => {
+      hubSort = el.dataset.k; renderHubs();
+    }));
+    $("#panelBody").querySelectorAll("tr.row").forEach(el => {
+      el.addEventListener("click", () => {
+        setMode("calls");
+        $("#symq").value = el.dataset.name;
+        loadGraph(Number(el.dataset.sid));
+      });
+      // Sourcetrail식 상호 하이라이트: 행에 마우스를 올리면 그래프의 그 노드가 밝아진다
+      el.addEventListener("mouseenter", () => { if (G) { const n = G.byId.get(Number(el.dataset.sid)); if (n) hover = n; } });
+      el.addEventListener("mouseleave", () => { if (hover && hover.id === Number(el.dataset.sid)) hover = null; });
+    });
+  }
+  $("#pFilter").addEventListener("input", renderHubs);
+
+  // 심볼 검색 자동완성
+  let sugTimer = null, sugGen = 0;
+  $("#symq").addEventListener("input", () => {
+    clearTimeout(sugTimer);
+    const gen = ++sugGen; // 입력 즉시 증가 — 진행 중이던 이전 요청·타이머를 전부 무효화 (늦은 응답이 최신 목록을 덮지 않게)
+    const q = $("#symq").value.trim();
+    if (q.length < 2) { $("#suggest").classList.remove("on"); return; }
+    sugTimer = setTimeout(async () => {
+      const r = await GET(`/api/code-map/symbols?q=${encodeURIComponent(q)}&project=${currentProjectId()}`).catch(() => ({ symbols: [] }));
+      if (gen !== sugGen) return;
+      const box = $("#suggest");
+      if (!r.symbols.length) { box.classList.remove("on"); return; }
+      box.innerHTML = r.symbols.map(s =>
+        `<div class="it" data-id="${s.id}" data-name="${H(s.name)}"><span class="k">${H(s.kind)}</span><b>${H(s.qname || s.name)}</b><span class="f">${H(s.file)}:${s.line}</span></div>`).join("");
+      box.classList.add("on");
+      box.querySelectorAll(".it").forEach(el => el.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        box.classList.remove("on");
+        // 입력창에는 짧은 이름만 — qualified name이 그대로 남던 버그 수정 (2026-08-10)
+        $("#symq").value = el.dataset.name;
+        loadGraph(Number(el.dataset.id));
+      }));
+    }, 220);
+  });
+  $("#symq").addEventListener("blur", () => setTimeout(() => $("#suggest").classList.remove("on"), 180));
+
+  // ── 부팅: 프로젝트 목록 → URL 파라미터 반영 ─────────────────────────────
+  (async () => {
+    document.body.classList.add("panel-on"); // 분할 화면이 기본 (그래프 위 · 함수 목록 아래)
+    fitCanvas();
+    setMode(MODE);
+    const st = await GET("/api/code-map/status").catch(() => null);
+    PROJECTS = (st && st.projects) || [];
+    const sel = $("#gProject");
+    sel.innerHTML = PROJECTS.map(p => `<option value="${p.id}">${H(p.solution)}</option>`).join("");
+    const qp = Number(Q.get("project") || 0);
+    if (qp && PROJECTS.some(p => p.id === qp)) sel.value = String(qp);
+    const seed = Number(Q.get("symbol") || 0);
+    if (seed) { setMode("calls"); loadGraph(seed); }
+    else if (MODE === "files") loadOverview();
+    await loadHubs();
+    if (!seed && MODE === "calls" && HUBS.length) { $("#symq").value = HUBS[0].name; loadGraph(HUBS[0].id); }
+  })();
+})();
+</script>
+</body>
+</html>

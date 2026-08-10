@@ -1,0 +1,2896 @@
+#!/usr/bin/env node
+// VortEX status dashboard — ships inside @vortex-os/base (dashboard/), run via `vortex dashboard`.
+//
+// A tiny LIVE local dashboard: a loopback-only (127.0.0.1) HTTP server, READ-ONLY,
+// no framework, no extra installs (Node built-in `http` + the instance's better-sqlite3).
+// The page polls /api/status every few seconds and re-reads the data fresh each time, so
+// counts update without a manual regenerate. Heavy checks (vortex doctor / npm audit) are
+// NOT on the cheap poll — they run on demand via /api/health and are cached.
+//
+// Run:  node server.mjs [--port 7777] [--data-dir <path>] [--pages-dir <path>] [--open]
+// Data reads are best-effort/fail-open on purpose: an instance without ontos/code-map/etc.
+// just shows those cards empty. Future refactor: reuse the session-start report / doctor /
+// ontos store functions instead of reading files/sqlite directly — see README.
+
+import http from "node:http";
+import { readFileSync, readdirSync, existsSync, statSync, realpathSync, openSync, readSync, closeSync, writeFileSync } from "node:fs";
+import { join, dirname, basename, resolve, relative, isAbsolute, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { execFile, exec, execFileSync, spawn } from "node:child_process";
+import { tmpdir, homedir } from "node:os";
+import { EXTRA_PAGES } from "./pages.mjs";
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+
+// Version of the package this dashboard shipped in (@vortex-os/base/package.json is the
+// parent dir when packaged). Part of the server identity so the launcher can restart a
+// server left over from an OLDER npm install even when file mtimes are inconclusive.
+function packageVersion() {
+  try {
+    const pj = JSON.parse(readFileSync(join(SCRIPT_DIR, "..", "package.json"), "utf8"));
+    return typeof pj.version === "string" ? pj.version : null;
+  } catch {
+    return null; // repo checkout / unexpected layout — identity just omits it
+  }
+}
+const PKG_VERSION = packageVersion();
+
+// Server self-description for launch.mjs's stale-code restart (see /api/server): pid to kill,
+// scriptDir so the launcher only ever kills a server running THIS dashboard, and codeStampMs — the
+// newest code-file mtime AS SEEN AT BOOT. The launcher compares the CURRENT newest mtime against
+// this stamp (not against wall-clock boot time), so a future-dated or oddly-stamped file can never
+// cause a restart loop: right after a restart the stamp equals what's on disk. Loopback-only
+// server, so exposing pid/paths is local info. KEEP codeFileStampMs() IN SYNC with launch.mjs's
+// newestCodeMtimeMs() — same directory, same extension rule.
+const SERVER_BOOT_MS = Date.now();
+function codeFileStampMs() {
+  let newest = 0;
+  try {
+    for (const f of readdirSync(SCRIPT_DIR)) {
+      if (!/\.(mjs|js|html|css)$/i.test(f)) continue;
+      try { newest = Math.max(newest, statSync(join(SCRIPT_DIR, f)).mtimeMs); } catch { /* raced */ }
+    }
+  } catch { /* unreadable dir — stamp 0 means "unknown", launcher fails open */ }
+  return newest;
+}
+const CODE_STAMP_MS = codeFileStampMs();
+// dataDir/pagesDir/version joined 2026-08-11 (multi-instance safety): the launcher must
+// only ever restart/kill a server that serves the SAME instance — scriptDir alone is not
+// enough once the dashboard ships in a package (a global install would share one scriptDir
+// across every instance on the machine). DATA_DIR/PAGES_DIR are module consts initialized
+// before listen(), so reading them here (call time) is safe.
+const serverIdentity = () => ({
+  pid: process.pid,
+  bootMs: SERVER_BOOT_MS,
+  codeStampMs: CODE_STAMP_MS,
+  scriptDir: SCRIPT_DIR,
+  dataDir: DATA_DIR,
+  pagesDir: PAGES_DIR,
+  version: PKG_VERSION,
+});
+
+// ── args ──────────────────────────────────────────────────────────────────
+function argVal(name, fallback) {
+  const i = process.argv.indexOf(name);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+}
+// Port precedence: --port flag > VORTEX_DASHBOARD_PORT env > 7777. Out-of-range or
+// non-numeric values fall back to the default instead of letting Node pick something odd.
+function validPort(v) {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+}
+const WANT_PORT = validPort(argVal("--port", "")) ?? validPort(process.env.VORTEX_DASHBOARD_PORT) ?? 7777;
+const OPEN = process.argv.includes("--open");
+// --singleton: if the port is already taken, this is a duplicate launch → exit quietly (don't drift
+//   to another port). --auto-exit: self-terminate when no Claude Code session is left running.
+const SINGLETON = process.argv.includes("--singleton");
+const AUTO_EXIT = process.argv.includes("--auto-exit");
+
+// ── locate the instance data dir (walk up until we find data/_indexes or data/_memory) ──
+function resolveDataDir() {
+  const explicit = argVal("--data-dir", process.env.VORTEX_DATA_DIR || "");
+  if (explicit && existsSync(explicit)) return explicit;
+  let dir = SCRIPT_DIR;
+  for (let i = 0; i < 12; i++) {
+    const cand = join(dir, "data");
+    if (existsSync(join(cand, "_indexes")) || existsSync(join(cand, "_memory"))) return cand;
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+const DATA_DIR = resolveDataDir();
+
+// ── small fs helpers (all best-effort: a missing dir is just 0) ─────────────
+function listMd(dir, { recursive = false } = {}) {
+  const out = [];
+  const walk = (d) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      if (e.isDirectory()) {
+        if (recursive && !e.name.startsWith("_archive")) walk(join(d, e.name));
+      } else if (e.isFile() && e.name.endsWith(".md")) {
+        out.push(join(d, e.name));
+      }
+    }
+  };
+  walk(dir);
+  return out;
+}
+function countMd(sub, opts) {
+  if (!DATA_DIR) return 0;
+  return listMd(join(DATA_DIR, sub), opts).filter((p) => !basename(p).startsWith("_INDEX")).length;
+}
+function readFrontmatter(path) {
+  try {
+    const txt = readFileSync(path, "utf8");
+    const m = txt.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (!m) return {};
+    const fm = {};
+    for (const line of m[1].split(/\r?\n/)) {
+      const kv = line.match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+      if (kv) fm[kv[1]] = kv[2].trim();
+    }
+    return fm;
+  } catch {
+    return {};
+  }
+}
+function h1Title(path) {
+  try {
+    const m = readFileSync(path, "utf8").match(/^#\s+(.+)$/m);
+    return m ? m[1].trim() : basename(path).replace(/\.md$/, "");
+  } catch {
+    return basename(path);
+  }
+}
+
+// ── ontos sqlite (read-only; better-sqlite3 ships with the instance) ────────
+let Database = null;
+async function getDatabase() {
+  if (Database) return Database;
+  try {
+    ({ default: Database } = await import("better-sqlite3"));
+  } catch {
+    Database = null;
+  }
+  return Database;
+}
+// ── @vortex-os/ontos module (tiered-extraction status helpers, 2026-07-06) ──
+// Lazy dynamic import from the INSTANCE's node_modules; an older ontos without the
+// helpers (or a missing add-on) resolves to null and every tiered feature degrades
+// to "not shown" — the dashboard must keep working against any installed version.
+let ontosModCache; // undefined = not tried · null = unavailable · object = loaded
+async function getOntosModule() {
+  if (ontosModCache !== undefined) return ontosModCache;
+  try {
+    const root = DATA_DIR ? resolve(DATA_DIR, "..") : null;
+    const entry = root ? join(root, "node_modules", "@vortex-os", "ontos", "dist", "index.js") : null;
+    const fm = root ? join(root, "node_modules", "@vortex-os", "ontos", "dist", "internal", "frontmatter.js") : null;
+    if (!entry || !existsSync(entry)) {
+      ontosModCache = null;
+    } else {
+      const mod = await import(pathToFileURL(entry).href);
+      let frontmatter = null;
+      try {
+        if (fm && existsSync(fm)) frontmatter = await import(pathToFileURL(fm).href);
+      } catch {
+        /* per-file status degrades to id-level */
+      }
+      ontosModCache = { ...mod, __frontmatter: frontmatter };
+    }
+  } catch {
+    ontosModCache = null;
+  }
+  return ontosModCache;
+}
+
+async function readOntos() {
+  const out = { available: false, objects: 0, relations: 0, proposals: 0, objectsByType: {}, relationsByType: {} };
+  if (!DATA_DIR) return out;
+  const db = join(DATA_DIR, "_indexes", "ontos.sqlite");
+  if (!existsSync(db)) return out;
+  const D = await getDatabase();
+  if (!D) return out;
+  let conn;
+  try {
+    conn = new D(db, { readonly: true, fileMustExist: true });
+    const count = (sql) => {
+      try {
+        return conn.prepare(sql).get()?.n ?? 0;
+      } catch {
+        return 0;
+      }
+    };
+    const group = (sql) => {
+      const o = {};
+      try {
+        for (const r of conn.prepare(sql).all()) o[r.k ?? "?"] = r.n;
+      } catch {
+        /* table may not exist */
+      }
+      return o;
+    };
+    out.objects = count("SELECT COUNT(*) n FROM objects");
+    out.relations = count("SELECT COUNT(*) n FROM relations");
+    out.proposals =
+      count("SELECT COUNT(*) n FROM relation_proposals") + count("SELECT COUNT(*) n FROM object_proposals");
+    out.objectsByType = group("SELECT type k, COUNT(*) n FROM objects GROUP BY type ORDER BY n DESC");
+    out.relationsByType = group("SELECT rel k, COUNT(*) n FROM relations GROUP BY rel ORDER BY n DESC");
+    out.available = true;
+  } catch {
+    out.available = false;
+  } finally {
+    try {
+      conn?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  return out;
+}
+
+// ── failures: open count + top recurring keys ───────────────────────────────
+function readFailures() {
+  const res = { open: 0, topKeys: [] };
+  if (!DATA_DIR) return res;
+  const files = listMd(join(DATA_DIR, "_failures"));
+  const byKey = new Map();
+  for (const f of files) {
+    if (basename(f).startsWith("_INDEX")) continue;
+    const fm = readFrontmatter(f);
+    if (fm.status && fm.status !== "open") continue;
+    res.open++;
+    const key = fm.recurrence_key || "(unkeyed)";
+    const created = fm.created || "";
+    const cur = byKey.get(key) || { key, count: 0, guardDenied: 0, last: "", what: "", path: "" };
+    cur.count++;
+    // guard_denied = a defense BLOCKED the attempt — visible, but must not escalate
+    // the ladder ("the better the guard works, the louder it asks for a guard" paradox;
+    // fixed in the ledger 2026-07-10, mirrored here).
+    if (fm.signal === "guard_denied") cur.guardDenied++;
+    // keep the most-recent occurrence's human (usually Korean) H1 + its path, as the readable "what"
+    if (created >= cur.last) { cur.last = created; cur.what = h1Title(f); cur.path = relPath(f); }
+    byKey.set(key, cur);
+  }
+  // Ladder stage mirrors the failure ledger: 1 recorded · 2 gate · 3+ promote (escalate),
+  // computed on the ESCALATION count (open minus guard-blocked).
+  res.topKeys = [...byKey.values()]
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10)
+    .map((k) => {
+      const esc = k.count - k.guardDenied;
+      return { ...k, stage: esc >= 3 ? "promote" : esc === 2 ? "gate" : "recorded" };
+    });
+  return res;
+}
+
+// ── conversation sessions (normalized archive) ──────────────────────────────
+function readSessions() {
+  // byHost + idToHost let the workers panel attribute extraction per host (claude-code vs codex),
+  // since each host extracts only its OWN transcripts. transcript_id == the .jsonl basename (a uuid).
+  const res = { total: 0, byMonth: {}, byHost: {}, idToHost: {} };
+  if (!DATA_DIR) return res;
+  const root = join(DATA_DIR, "_session-archive", "normalized");
+  const walk = (d, month, host) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      if (e.isDirectory()) {
+        const h = e.name === "claude-code" || e.name === "codex" ? e.name : host;
+        walk(join(d, e.name), month ? `${month}-${e.name}` : e.name, h);
+      } else if (e.isFile() && e.name.endsWith(".jsonl")) {
+        res.total++;
+        const mk = month || "?";
+        res.byMonth[mk] = (res.byMonth[mk] || 0) + 1;
+        const hk = host || "?";
+        res.byHost[hk] = (res.byHost[hk] || 0) + 1;
+        res.idToHost[e.name.replace(/\.jsonl$/, "")] = hk;
+      }
+    }
+  };
+  walk(root, "", null);
+  return res;
+}
+
+// ── recent activity ─────────────────────────────────────────────────────────
+function recentWorklogs(n = 6) {
+  if (!DATA_DIR) return [];
+  return listMd(join(DATA_DIR, "worklog"), { recursive: true })
+    .sort((a, b) => basename(b).localeCompare(basename(a)))
+    .slice(0, n)
+    .map((p) => ({ name: basename(p), title: h1Title(p), path: relPath(p) }));
+}
+function freshness() {
+  const f = { ontosIndex: null, latestSession: null };
+  if (!DATA_DIR) return f;
+  try {
+    f.ontosIndex = statSync(join(DATA_DIR, "_indexes", "ontos.sqlite")).mtime.toISOString();
+  } catch {
+    /* no index */
+  }
+  // newest jsonl mtime under the normalized session archive
+  let newest = 0;
+  const walk = (d) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const full = join(d, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.name.endsWith(".jsonl")) {
+        try {
+          const m = statSync(full).mtimeMs;
+          if (m > newest) newest = m;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+  walk(join(DATA_DIR, "_session-archive", "normalized"));
+  if (newest) f.latestSession = new Date(newest).toISOString();
+  return f;
+}
+function relPath(abs) {
+  try {
+    return DATA_DIR ? relative(DATA_DIR, abs).replace(/\\/g, "/") : basename(abs);
+  } catch {
+    return basename(abs);
+  }
+}
+function handoffDetail(p) {
+  let openSteps = 0;
+  const steps = [];
+  try {
+    for (const line of readFileSync(p, "utf8").split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:[-*]|\d+[.)])\s+\[\s\]\s+(.+\S)\s*$/);
+      if (m) {
+        openSteps++;
+        if (steps.length < 3) steps.push(m[1].trim());
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+  const dm = basename(p).match(/(\d{4}-\d{2}-\d{2})/);
+  return { name: basename(p), path: relPath(p), title: h1Title(p), openSteps, steps, date: dm ? dm[1] : "" };
+}
+function activeHandoffs() {
+  if (!DATA_DIR) return [];
+  return listMd(join(DATA_DIR, "_handoff"))
+    .filter((p) => !basename(p).startsWith("_INDEX"))
+    .sort((a, b) => basename(b).localeCompare(basename(a)))
+    .map(handoffDetail);
+}
+
+// ── the live status payload (cheap; safe to poll) ───────────────────────────
+// ── current activity (tail the live agent session transcript) ───────────────
+// Claude Code and Codex use different JSONL shapes, so we normalize the newest
+// project transcript into user/assistant/tool events before rendering activity.
+// This is "last action" granularity (transcripts update at message/tool boundaries),
+// not a live token stream. Read-only.
+function transcriptsDir() {
+  if (!INSTANCE_ROOT) return null;
+  const enc = INSTANCE_ROOT.replace(/[:\\/]/g, "-"); // each :/\ → one dash (C:\…\my-vortex → C--…-my-vortex)
+  return join(homedir(), ".claude", "projects", enc);
+}
+function newestTranscript() {
+  const dir = transcriptsDir();
+  if (!dir || !existsSync(dir)) return null;
+  let best = null, bestM = 0;
+  for (const e of readdirSync(dir)) {
+    if (!e.endsWith(".jsonl")) continue;
+    try {
+      const m = statSync(join(dir, e)).mtimeMs;
+      if (m > bestM) { bestM = m; best = join(dir, e); }
+    } catch { /* skip */ }
+  }
+  return best ? { path: best, mtime: bestM } : null;
+}
+function codexSessionsDir() {
+  return join(homedir(), ".codex", "sessions");
+}
+function codexSessionForThisProject(path) {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.alloc(Math.min(65536, statSync(path).size));
+      const n = readSync(fd, buf, 0, buf.length, 0);
+      const first = buf.subarray(0, n).toString("utf8").split("\n")[0];
+      const o = JSON.parse(first);
+      const cwd = o?.payload?.cwd;
+      return cwd && INSTANCE_ROOT && resolve(cwd).toLowerCase() === resolve(INSTANCE_ROOT).toLowerCase();
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+function newestCodexTranscript() {
+  const root = codexSessionsDir();
+  if (!existsSync(root)) return null;
+  let best = null, bestM = 0;
+  const walk = (d) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith(".jsonl")) {
+        try {
+          const m = statSync(p).mtimeMs;
+          if (m > bestM && codexSessionForThisProject(p)) { bestM = m; best = p; }
+        } catch { /* skip */ }
+      }
+    }
+  };
+  walk(root);
+  return best ? { path: best, mtime: bestM, host: "codex" } : null;
+}
+// A HUMAN-conversation codex session (TUI), as opposed to an agent-driven headless
+// `codex exec` run (cross-checks). The meta line stamps it: originator "codex-tui" /
+// source "cli" = interactive; "codex_exec" / "exec" = headless. Unreadable -> false.
+function codexSessionIsInteractive(path) {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.alloc(Math.min(65536, statSync(path).size));
+      const n = readSync(fd, buf, 0, buf.length, 0);
+      const first = buf.subarray(0, n).toString("utf8").split("\n")[0];
+      const o = JSON.parse(first);
+      const src = o?.payload?.source;
+      const orig = String(o?.payload?.originator || "");
+      if (src === "exec" || /exec/i.test(orig)) return false;
+      return src === "cli" || /tui/i.test(orig);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+// The token card's codex source (user decision 2026-07-09): "the codex a HUMAN is
+// talking to right now" — ANY folder (interactive codex usually runs in ~, not in this
+// project), but interactive sessions only; agent `codex exec` runs never qualify.
+// TTL-cached (Codex review): this scans the WHOLE sessions tree (not just this
+// project's), and the token card is polled — without a cache the walk cost would
+// scale with total codex history on every poll.
+const INTERACTIVE_TX_CACHE_MS = 5000;
+let interactiveTxCache = { at: 0, value: null };
+function newestInteractiveCodexTranscript() {
+  const now = Date.now();
+  if (now - interactiveTxCache.at < INTERACTIVE_TX_CACHE_MS) return interactiveTxCache.value;
+  interactiveTxCache = { at: now, value: scanNewestInteractiveCodexTranscript() };
+  return interactiveTxCache.value;
+}
+function scanNewestInteractiveCodexTranscript() {
+  const root = codexSessionsDir();
+  if (!existsSync(root)) return null;
+  let best = null, bestM = 0;
+  const walk = (d) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith(".jsonl")) {
+        try {
+          const m = statSync(p).mtimeMs;
+          if (m > bestM && codexSessionIsInteractive(p)) { bestM = m; best = p; }
+        } catch { /* skip */ }
+      }
+    }
+  };
+  walk(root);
+  return best ? { path: best, mtime: bestM, host: "codex" } : null;
+}
+function codexTranscriptsForThisProject() {
+  const root = codexSessionsDir();
+  if (!existsSync(root)) return [];
+  const out = [];
+  const walk = (d) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith(".jsonl")) {
+        try {
+          if (codexSessionForThisProject(p)) out.push({ path: p, mtime: statSync(p).mtimeMs, host: "codex" });
+        } catch { /* skip */ }
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+function newestTokenTranscript() {
+  const claude = newestTranscript();
+  const codex = newestCodexTranscript();
+  if (codex && (!claude || codex.mtime >= claude.mtime)) return codex;
+  return claude ? { ...claude, host: "claude-code" } : null;
+}
+function newestActivityTranscript() {
+  return newestTokenTranscript();
+}
+function sessionIdFromTranscriptPath(p, host) {
+  const stem = basename(p).replace(/\.jsonl$/, "");
+  if (host === "codex") {
+    const m = stem.match(/([0-9a-f]{4,}-[0-9a-f-]{20,})$/i);
+    return m ? m[1] : stem;
+  }
+  return stem;
+}
+function tailJsonl(path, bytes = 450000) {
+  let txt = "";
+  try {
+    const sz = statSync(path).size;
+    const start = Math.max(0, sz - bytes);
+    const fd = openSync(path, "r");
+    try {
+      const len = sz - start;
+      const buf = Buffer.alloc(len);
+      const n = readSync(fd, buf, 0, len, start);
+      txt = buf.subarray(0, n).toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+    const lines = txt.split("\n").filter(Boolean);
+    if (start > 0 && lines.length) lines.shift(); // drop the partial first line
+    return lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+const ACTIVITY_WIDE_TAIL_BYTES = 4000000;
+// Return a STABLE label KEY (tool.*), not a localized string — the dashboard page translates it
+// per the active UI language (i18n). The raw tool name is the fallback for anything unmapped.
+function toolLabel(name, input) {
+  const cmd = (input && (input.command || input.cmd)) || "";
+  if (name === "Bash" || name === "PowerShell" || name === "shell_command" || name === "functions.shell_command") {
+    if (/codex\s+exec/.test(cmd)) return "tool.codex";
+    if (/npm\s+publish/.test(cmd)) return "tool.publish";
+    if (/npm\s+(i|install|audit)/.test(cmd)) return "tool.audit";
+    if (/git\s+(commit|push)/.test(cmd)) return "tool.git";
+    if (/verify\.mjs|--check|\btest\b/.test(cmd)) return "tool.verify";
+    if (/rebuild-ontos|reindex/.test(cmd)) return "tool.reindex";
+    return "tool.shell";
+  }
+  if (name === "Task" || name === "Agent") return "tool.subagent";
+  if (name === "WebFetch" || name === "WebSearch") return "tool.web";
+  if (name === "web_search_call") return "tool.web";
+  if (name === "Edit" || name === "Write" || name === "MultiEdit" || name === "NotebookEdit" || name === "apply_patch") return "tool.edit";
+  if (name === "Read") return "tool.read";
+  if (name === "Grep" || name === "Glob") return "tool.search";
+  if (name === "ToolSearch") return "tool.toolsearch";
+  return name || "tool.generic";
+}
+function textFromParts(parts, types) {
+  if (typeof parts === "string") return parts;
+  if (!Array.isArray(parts)) return "";
+  const allowed = new Set(types);
+  return parts
+    .filter((p) => p && allowed.has(p.type) && typeof p.text === "string")
+    .map((p) => p.text)
+    .join(" ");
+}
+function cleanActivityTopic(raw) {
+  return String(raw || "")
+    .replace(/\[현재 시각[^\]]*\]/g, "")
+    .replace(/\[Image[^\]]*\]/gi, "")
+    .replace(/<image\b[^>]*>/gi, "")
+    .replace(/<\/image>/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function isRealUserTopic(raw) {
+  const text = cleanActivityTopic(raw);
+  if (!text) return false;
+  if (/^# AGENTS\.md instructions\b/i.test(text)) return false;
+  if (/^<INSTRUCTIONS>/i.test(text)) return false;
+  if (/^<environment_context>/i.test(text)) return false;
+  if (/^<permissions instructions>/i.test(text)) return false;
+  if (/<local-command-(stdout|stderr|caveat|metadata|command)>/i.test(text)) return false;
+  if (/^<task-notification>/i.test(text)) return false;
+  return true;
+}
+function safeJsonObject(s) {
+  if (!s || typeof s !== "string") return {};
+  try {
+    const o = JSON.parse(s);
+    return o && typeof o === "object" ? o : {};
+  } catch {
+    return {};
+  }
+}
+function normalizeActivityEntries(host, entries) {
+  const out = [];
+  for (const e of entries) {
+    if (host === "codex") {
+      const p = e.payload || {};
+      if (e.type !== "response_item") continue;
+      if (p.type === "message" && p.role === "user") {
+        const text = textFromParts(p.content, ["input_text"]);
+        if (isRealUserTopic(text)) out.push({ kind: "user", text: cleanActivityTopic(text) });
+      } else if (p.type === "message" && p.role === "assistant") {
+        const text = textFromParts(p.content, ["output_text"]);
+        if (text.trim()) out.push({ kind: "assistant", text: text.trim() });
+      } else if (p.type === "function_call") {
+        out.push({ kind: "tool", tool: toolLabel(p.name, safeJsonObject(p.arguments)) });
+      } else if (p.type === "custom_tool_call") {
+        out.push({ kind: "tool", tool: toolLabel(p.name || "apply_patch", {}) });
+      } else if (p.type === "web_search_call") {
+        out.push({ kind: "tool", tool: toolLabel("web_search_call", {}) });
+      }
+      continue;
+    }
+
+    if (e.type === "user") {
+      const c = e.message && e.message.content;
+      if (Array.isArray(c) && c.some((p) => p && p.type === "tool_result")) continue;
+      const text = textFromParts(c, ["text"]);
+      if (isRealUserTopic(text)) out.push({ kind: "user", text: cleanActivityTopic(text) });
+    } else if (e.type === "assistant") {
+      const parts = e.message && e.message.content;
+      if (!Array.isArray(parts)) continue;
+      for (const p of parts) {
+        if (p && p.type === "text" && typeof p.text === "string" && p.text.trim()) {
+          out.push({ kind: "assistant", text: p.text.trim() });
+        } else if (p && p.type === "tool_use") {
+          out.push({ kind: "tool", tool: toolLabel(p.name, p.input) });
+        }
+      }
+    }
+  }
+  return out;
+}
+function activity() {
+  const t = newestActivityTranscript();
+  if (!t) return { available: false };
+  const host = t.host || "claude-code";
+  let entries = normalizeActivityEntries(host, tailJsonl(t.path));
+  // Codex turns can carry large image/tool records. If the cheap tail misses the
+  // latest user turn, widen once so the topic does not go blank.
+  if (!entries.some((e) => e.kind === "user")) {
+    entries = normalizeActivityEntries(host, tailJsonl(t.path, ACTIVITY_WIDE_TAIL_BYTES));
+  }
+  // Boundary = the last GENUINE user turn (the current question). Everything we report about the
+  // "current" turn must come from AFTER this index — otherwise, while the agent is still thinking,
+  // we'd show the PREVIOUS answer/tools under the new question (a real bug the user caught).
+  let lastUserIdx = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].kind !== "user") continue;
+    lastUserIdx = i;
+    break;
+  }
+  // topic: cleaned text of the last user turn; fall back to earlier turns if it was image-only/empty
+  let topic = "";
+  for (let i = lastUserIdx; i >= 0 && !topic; i--) {
+    const e = entries[i];
+    if (e.kind !== "user") continue;
+    if (e.text) topic = e.text;
+  }
+  topic = topic.slice(0, 220);
+  // current-turn assistant content = entries strictly AFTER the last user turn
+  let lastText = "";
+  const tools = [];
+  for (let i = lastUserIdx + 1; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.kind === "assistant" && e.text) lastText = e.text;
+    if (e.kind === "tool" && e.tool) tools.push(e.tool);
+  }
+  const recent = tools.slice(-6);
+  const thinking = lastText === "" && tools.length === 0; // user asked; agent hasn't produced anything yet
+  return {
+    available: true,
+    host,
+    session: sessionIdFromTranscriptPath(t.path, host).slice(0, 8),
+    ageMs: Date.now() - t.mtime,
+    topic,
+    thinking,
+    // STABLE keys (act.* / tool.*) — the dashboard page localizes them. recent[] are already tool.* keys.
+    lastAction: thinking ? "act.thinking" : recent.length ? recent[recent.length - 1] : "act.writing",
+    recentTools: recent,
+    lastText: lastText.slice(0, 240),
+  };
+}
+
+// ── background workers (vector index worker + ontology extraction) ──────────
+// Two DIFFERENT shapes (verified against the framework source):
+//  • Vector/recall index worker = a REAL detached process, guarded by a lock file at
+//    data/_indexes/.vectorize.lock (format "<pid>-<hrtime>"; stale if >6h OR owner PID dead).
+//    So we can say "running / idle / dead-lock" for real.
+//  • Ontology extraction = agent-mediated WITHIN a session (NOT a standing daemon). There is no
+//    durable worker lock, but we can still probe SHORT-LIVED ingest/scan processes + the ontos DB
+//    write heartbeat to distinguish "actively moving / waiting for an agent / likely stalled".
+const VECTORIZE_LOCK_TTL_MS = 6 * 60 * 60 * 1000; // mirrors base acquireVectorizeLock
+const EXTRACTION_RECENT_WRITE_MS = 2 * 60 * 1000;
+const EXTRACTION_STALL_MS = 10 * 60 * 1000;
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return !!e && e.code === "EPERM"; // EPERM = exists but not ours; ESRCH = gone
+  }
+}
+function readVectorizeWorker() {
+  const out = { lockPresent: false, running: false, pid: null, ageMs: null, ttlExpired: false, ownerDead: false };
+  if (!DATA_DIR) return out;
+  const lockPath = join(DATA_DIR, "_indexes", ".vectorize.lock");
+  if (!existsSync(lockPath)) return out;
+  out.lockPresent = true;
+  try {
+    const pid = parseInt(readFileSync(lockPath, "utf8").trim().split("-")[0], 10);
+    out.pid = Number.isFinite(pid) ? pid : null;
+    out.ageMs = Date.now() - statSync(lockPath).mtimeMs;
+    out.ttlExpired = out.ageMs >= VECTORIZE_LOCK_TTL_MS;
+    out.ownerDead = !pidAlive(out.pid);
+    out.running = !out.ttlExpired && !out.ownerDead;
+  } catch {
+    /* best-effort */
+  }
+  return out;
+}
+const EXTRACTION_PROCESS_CACHE_MS = 2000;
+let extractionProcessCache = { at: 0, value: null };
+function liveExtractionProcesses() {
+  const now = Date.now();
+  if (extractionProcessCache.value && now - extractionProcessCache.at < EXTRACTION_PROCESS_CACHE_MS) {
+    return { ...extractionProcessCache.value, pids: [...(extractionProcessCache.value.pids || [])], kinds: [...(extractionProcessCache.value.kinds || [])], agentHosts: [...(extractionProcessCache.value.agentHosts || [])] };
+  }
+  const counts = liveAgentProcessCounts();
+  const agentHosts = Object.keys(counts).filter((h) => (counts[h] || 0) > 0);
+  const value = { running: false, pids: [], kinds: [], agentHosts };
+  if (process.platform === "win32") {
+    const out = psOutput(
+      "$p=Get-CimInstance Win32_Process | Where-Object { " +
+        "($_.Name -ieq 'node.exe' -or $_.Name -ieq 'npm.exe') -and " +
+        "($_.CommandLine -match 'enrich-conversation|enrich-ontos|vortex catch-up') " +
+      "}; " +
+      "$p | ForEach-Object { " +
+        "$kind = if($_.CommandLine -match 'enrich-conversation'){ 'enrich-conversation' } " +
+                "elseif($_.CommandLine -match 'vortex catch-up'){ 'vortex catch-up' } " +
+                "else { 'enrich-ontos' }; " +
+        "Write-Output ($_.ProcessId.ToString() + '|' + $kind) }"
+    );
+    for (const line of String(out || "").split(/\r?\n/).filter(Boolean)) {
+      const [pidStr, kind] = line.split("|");
+      const pid = parseInt(pidStr, 10);
+      if (Number.isFinite(pid)) value.pids.push(pid);
+      if (kind) value.kinds.push(kind);
+    }
+    value.running = value.pids.length > 0;
+    value.kinds = [...new Set(value.kinds)];
+  }
+  extractionProcessCache = { at: now, value };
+  return { ...value, pids: [...value.pids], kinds: [...value.kinds], agentHosts: [...value.agentHosts] };
+}
+// Ontos autopilot = a standing pwsh supervisor loop (.codex/ontos-autopilot.ps1) that drains the
+// extraction backlog every N minutes. It is NOT node/npm, so liveExtractionProcesses() never sees it.
+// Source of truth = the .codex/ontos-autopilot.pid file THIS instance's autopilot writes. We anchor on
+// that exact PID (never a "first pwsh that mentions ontos-autopilot" — that could bind to another
+// instance or a reused PID) and, on Windows, confirm the live process really IS our pwsh autopilot
+// (right name + ontos-autopilot in its CommandLine) before trusting it / reading its -Interval/-Host/-Model.
+const AUTOPILOT_PROCESS_CACHE_MS = 2000;
+let autopilotProcessCache = { at: 0, pid: null, value: undefined };
+// Probe ONE pid on Windows and classify it relative to THIS instance's autopilot. Returns:
+//   { ours:true, intervalMinutes, host, model } — confirmed: pwsh + ontos-autopilot under THIS instance root
+//   { ours:false }                              — a process is there but it is NOT our autopilot (PID reused)
+//   null                                        — no/empty output (process gone, or the probe itself failed)
+// Anchoring on the instance's own script path is what stops a *different* instance's autopilot (which would
+// also be pwsh+ontos-autopilot) from misbinding when it happens to reuse this pid. Targeted -Filter, not a walk.
+function autopilotProcByPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const now = Date.now();
+  if (autopilotProcessCache.value !== undefined && autopilotProcessCache.pid === pid && now - autopilotProcessCache.at < AUTOPILOT_PROCESS_CACHE_MS) {
+    return autopilotProcessCache.value;
+  }
+  let value = null;
+  if (process.platform === "win32") {
+    const out = psOutput(
+      `$p=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
+      "if($p){ Write-Output ($p.Name + '|' + $p.CommandLine) }"
+    );
+    const line = String(out || "").split(/\r?\n/).filter(Boolean)[0];
+    if (line) {
+      const bar = line.indexOf("|");
+      const name = line.slice(0, bar).trim();
+      const cmd = line.slice(bar + 1);
+      const scriptPath = join(INSTANCE_ROOT, ".codex", "ontos-autopilot.ps1").toLowerCase();
+      const ours = /^(pwsh|powershell)\.exe$/i.test(name) && /ontos-autopilot/i.test(cmd) && cmd.toLowerCase().includes(scriptPath);
+      if (ours) {
+        const interval = (cmd.match(/-IntervalMinutes\s+(\d+)/i) || [])[1];
+        value = {
+          ours: true,
+          intervalMinutes: interval ? Number(interval) : null,
+          host: (cmd.match(/-HostName\s+(\S+)/i) || [])[1] || null,
+          model: (cmd.match(/-Model\s+(\S+)/i) || [])[1] || null,
+        };
+      } else {
+        value = { ours: false }; // some process holds this pid, but it isn't our autopilot
+      }
+    }
+    // no line → value stays null (process gone, or probe failed — caller falls back to pidAlive)
+  }
+  autopilotProcessCache = { at: now, pid, value };
+  return value;
+}
+function readAutopilot() {
+  const out = { present: false, running: false, pid: null, ageMs: null, intervalMinutes: null, host: null, model: null, pidFileStale: false };
+  if (!INSTANCE_ROOT) return out;
+  const pidPath = join(INSTANCE_ROOT, ".codex", "ontos-autopilot.pid");
+  if (!existsSync(pidPath)) return out; // not configured → caller renders nothing
+  let filePid = null;
+  try {
+    filePid = parseInt(readFileSync(pidPath, "utf8").trim().split(/\s+/)[0], 10);
+    out.ageMs = Date.now() - statSync(pidPath).mtimeMs;
+  } catch {
+    /* best-effort */
+  }
+  if (!Number.isInteger(filePid) || filePid <= 0) return out; // empty/corrupt pid file → treat as not configured
+  out.present = true;
+  out.pid = filePid;
+  // pidAlive() is the source of truth for "running" on every platform (incl. Windows) — it never depends on
+  // a PowerShell probe succeeding, so a slow/failed CIM call can't flip a live autopilot to "stale".
+  if (!pidAlive(filePid)) {
+    out.pidFileStale = true; // pid no longer exists → genuinely stale/crashed
+    return out;
+  }
+  out.running = true;
+  if (process.platform === "win32") {
+    const proc = autopilotProcByPid(filePid);
+    if (proc && proc.ours === false) {
+      // pid is alive but a DIFFERENT process now holds it (reused) — not our autopilot
+      out.running = false;
+      out.pidFileStale = true;
+    } else if (proc && proc.ours) {
+      out.intervalMinutes = proc.intervalMinutes;
+      out.host = proc.host;
+      out.model = proc.model;
+    }
+    // proc === null → probe inconclusive; trust pidAlive (running=true), just without metadata
+  }
+  return out;
+}
+async function readWorkers(sessions) {
+  const total = (sessions && sessions.total) || 0;
+  const byHost = (sessions && sessions.byHost) || {};
+  const idToHost = (sessions && sessions.idToHost) || {};
+  const mtimeIso = (file) => {
+    try {
+      return statSync(join(DATA_DIR, "_indexes", file)).mtime.toISOString();
+    } catch {
+      return null;
+    }
+  };
+  const workers = {
+    autopilot: readAutopilot(),
+    vectorize: readVectorizeWorker(),
+    // "indexed" = sessions that actually have vectors (searchable by /recall), NOT the new-style
+    // completion-marker count (session_index_state) — most sessions were indexed before that marker
+    // existed, so the marker count badly understates real coverage. session_chunks is the truth.
+    index: { available: false, indexed: 0, total, indexable: total, empty: 0, live: 0, pending: 0, orphans: 0, markers: 0, lastUpdate: null },
+    extraction: {
+      available: false, extracted: 0, completed: 0, scanned: 0, scanOnly: 0, total, pending: 0, legacyPending: 0, chunkFailed: 0,
+      relProposed: 0, relConfirmed: 0, objProposed: 0, objConfirmed: 0, lastExtract: null,
+      lastTouched: null, lastTouchedAgeMs: null, state: "none", activePids: [], activeKinds: [], agentHosts: [],
+      liveWorkers: 0, workerPids: [], perHost: [],
+    },
+  };
+  if (!DATA_DIR) return workers;
+  const D = await getDatabase();
+  if (!D) return workers;
+  const withDb = (file, fn) => {
+    const p = join(DATA_DIR, "_indexes", file);
+    if (!existsSync(p)) return;
+    let conn;
+    try {
+      conn = new D(p, { readonly: true, fileMustExist: true });
+      const n = (sql) => {
+        try {
+          return conn.prepare(sql).get()?.n ?? 0;
+        } catch {
+          return 0;
+        }
+      };
+      const val = (sql, col) => {
+        try {
+          return conn.prepare(sql).get()?.[col] ?? null;
+        } catch {
+          return null;
+        }
+      };
+      const all = (sql) => {
+        try {
+          return conn.prepare(sql).all();
+        } catch {
+          return [];
+        }
+      };
+      fn(n, val, all);
+    } catch {
+      /* db locked / unreadable */
+    } finally {
+      try {
+        conn?.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  // memory.sqlite → vector index progress. indexed = vectorized sessions that STILL have a current
+  // normalized transcript file (the INTERSECTION with idToHost), NOT the raw DISTINCT session_id count.
+  // Stale sessions whose transcript was pruned/renamed linger in session_chunks; counting them raw
+  // pushed the numerator past the denominator (e.g. 186/176). Intersect + clamp so indexed ≤ total.
+  withDb("memory.sqlite", (n, val, all) => {
+    const known = new Set(Object.keys(idToHost));
+    const vecIds = all("SELECT DISTINCT session_id FROM session_chunks").map((r) => r.session_id);
+    const vecSet = new Set(vecIds);
+    const present = vecIds.filter((id) => known.has(id)).length;
+    workers.index.indexed = Math.min(present, total);
+    workers.index.orphans = Math.max(0, vecIds.length - present); // vectorized but no current transcript file
+    workers.index.markers = n("SELECT COUNT(*) n FROM session_index_state"); // new-style completion stamps (info)
+    // "empty" = sessions the indexer VISITED and found nothing embeddable (expected 0 chunks) that still have
+    // no vectors — e.g. trivial probe/ping sessions ("Reply with exactly: ok"). They can NEVER produce chunks,
+    // so counting them as pending showed a phantom backlog that never clears. Exclude from the denominator:
+    // progress is measured against sessions that actually have content (indexable = total − empty).
+    const emptyIds = all("SELECT session_id FROM session_index_state WHERE expected = 0").map((r) => r.session_id);
+    const emptySet = new Set(emptyIds);
+    workers.index.empty = emptyIds.filter((id) => known.has(id) && !vecSet.has(id)).length;
+    // Exclude the CURRENT live session from the count. Its transcript is still open, so the indexer
+    // cannot vectorize it yet (it only indexes CLOSED sessions), yet the mid-session archive tick has
+    // already written its normalized file — so it would otherwise sit as a permanent phantom "+1
+    // unindexed" every time you glance mid-conversation. Drop it from the denominator the same way empty
+    // sessions are dropped, but ONLY when it is genuinely the unindexed live one (known · not vectorized
+    // · not empty), so a REAL backlog (other unindexed sessions) still shows. liveId = the newest live
+    // agent transcript for this instance (Claude Code or Codex).
+    const liveTs = [
+      newestTranscript() ? { ...newestTranscript(), host: "claude-code" } : null,
+      ...codexTranscriptsForThisProject(),
+    ].filter(Boolean);
+    // "live" must mean ACTIVELY OPEN, not merely newest. A live session's transcript is appended every
+    // turn, so require a recent mtime. Without this we would hide a genuine backlog — a just-closed-but-
+    // unindexed session, or the newest of many stranded sessions if the indexer died — because those are
+    // NOT being written and so fall outside the window (Codex 2026-06-28: "newest" ≠ "live"). The 15-min
+    // window matches the archive-tick cadence; a session idle longer simply reappears as 1 pending (honest).
+    const LIVE_RECENT_MS = 15 * 60 * 1e3;
+    const liveIds = new Set();
+    for (const liveT of liveTs) {
+      const liveAgeMs = Date.now() - liveT.mtime;
+      const liveFresh = liveAgeMs >= 0 && liveAgeMs < LIVE_RECENT_MS; // >=0 guards clock skew
+      const liveId = sessionIdFromTranscriptPath(liveT.path, liveT.host);
+      if (liveFresh && liveId && known.has(liveId) && !vecSet.has(liveId) && !emptySet.has(liveId)) liveIds.add(liveId);
+    }
+    workers.index.live = liveIds.size;
+    workers.index.indexable = Math.max(0, total - workers.index.empty - workers.index.live);
+    workers.index.available = true;
+    workers.index.pending = Math.max(0, workers.index.indexable - workers.index.indexed);
+  });
+  workers.index.lastUpdate = mtimeIso("memory.sqlite"); // ≈ when the worker last wrote the index (run end)
+  // ontos.sqlite → extraction watermark + proposal counts
+  workers.extraction.lastTouched = mtimeIso("ontos.sqlite"); // actual sqlite write heartbeat (scan/ingest/confirm)
+  withDb("ontos.sqlite", (n, val, all) => {
+    const completedRows = n("SELECT COUNT(*) n FROM conversation_extraction_state WHERE extracted_at IS NOT NULL");
+    const stateRows = all("SELECT transcript_id, extracted_at FROM conversation_extraction_state");
+    workers.extraction.completed = completedRows;
+    workers.extraction.extracted = completedRows; // keep legacy field name aligned to true completion
+    workers.extraction.scanned = stateRows.length;
+    workers.extraction.scanOnly = Math.max(0, workers.extraction.scanned - workers.extraction.completed);
+    workers.extraction.lastExtract = val("SELECT MAX(extracted_at) m FROM conversation_extraction_state", "m"); // date-granularity
+    // per-host: distinguish truly completed transcripts from scan-only watermarks.
+    const completedByHost = {};
+    const scanOnlyByHost = {};
+    for (const r of stateRows) {
+      const h = idToHost[r.transcript_id] || "?";
+      if (r.extracted_at) completedByHost[h] = (completedByHost[h] || 0) + 1;
+      else scanOnlyByHost[h] = (scanOnlyByHost[h] || 0) + 1;
+    }
+    const legacyTotal = byHost["?"] || 0;
+    const legacyCompleted = completedByHost["?"] || 0;
+    workers.extraction.legacyPending = Math.max(0, legacyTotal - legacyCompleted);
+    workers.extraction.perHost = Object.keys(byHost)
+      .filter((h) => h !== "?")
+      .sort()
+      .map((h) => {
+        const completed = completedByHost[h] || 0;
+        const scanOnly = scanOnlyByHost[h] || 0;
+        return { host: h, extracted: completed, completed, scanOnly, total: byHost[h], pending: Math.max(0, byHost[h] - completed) };
+      });
+    workers.extraction.chunkFailed = n("SELECT COUNT(*) n FROM conversation_chunk_state WHERE status LIKE 'failed%'");
+    workers.extraction.relProposed = n("SELECT COUNT(*) n FROM relation_proposals WHERE confirmed IS NULL AND rejected_at IS NULL");
+    workers.extraction.relConfirmed = n("SELECT COUNT(*) n FROM relation_proposals WHERE confirmed IS NOT NULL");
+    workers.extraction.objProposed = n("SELECT COUNT(*) n FROM object_proposals WHERE confirmed IS NULL AND rejected_at IS NULL");
+    workers.extraction.objConfirmed = n("SELECT COUNT(*) n FROM object_proposals WHERE confirmed IS NOT NULL");
+    workers.extraction.available = true;
+    workers.extraction.pending = Math.max(0, total - workers.extraction.completed);
+  });
+  if (workers.extraction.lastTouched) {
+    const t = Date.parse(workers.extraction.lastTouched);
+    workers.extraction.lastTouchedAgeMs = Number.isFinite(t) ? Math.max(0, Date.now() - t) : null;
+  }
+  // Tiered extraction (2026-07-06 decision): split the card into the three tiers —
+  // conversation mining (the per-host counters above), worklog mining (its own ledger,
+  // enrichment_state via ontos's enrichmentStatus — hash-aware, same math as the session
+  // report), and curated extraction (no progress concept: rebuilt whole each run, so it
+  // shows RESULTS + last index write). Plus the advisory live-run marker.
+  workers.extraction.worklog = null;
+  workers.extraction.curated = null;
+  workers.extraction.run = null;
+  try {
+    const om = await getOntosModule();
+    if (om && DATA_DIR) {
+      const dbp = join(DATA_DIR, "_indexes", "ontos.sqlite");
+      if (om.sqlite && om.enrich && typeof om.enrich.enrichmentStatus === "function" && existsSync(dbp)) {
+        const st = new om.sqlite.OntosStore(dbp);
+        try {
+          const es = om.enrich.enrichmentStatus(st, DATA_DIR, { categories: ["worklog"] });
+          const w = es?.categories?.worklog;
+          if (w && typeof w.total === "number") {
+            workers.extraction.worklog = { total: w.total, mined: w.enriched, pending: w.pending };
+          }
+          const c = st.counts();
+          workers.extraction.curated = { objects: c.objects, relations: c.relations, indexMtime: mtimeIso("ontos.sqlite") };
+        } finally {
+          st.close();
+        }
+      }
+      if (om.enrich && typeof om.enrich.readExtractionRun === "function") {
+        workers.extraction.run = om.enrich.readExtractionRun(DATA_DIR) || null;
+      }
+    }
+  } catch {
+    /* older ontos / probe failure — the tier split simply doesn't render */
+  }
+  const xp = liveExtractionProcesses();
+  workers.extraction.activePids = xp.pids;
+  workers.extraction.activeKinds = xp.kinds;
+  workers.extraction.agentHosts = xp.agentHosts;
+  workers.extraction.workerPids = liveExtractionWorkerPids();
+  workers.extraction.liveWorkers = workers.extraction.workerPids.length;
+  // State is intentionally just TWO values (user decision 2026-06-26): running (구동) / idle (유휴).
+  // The old recent/waiting/stalled/done gradations — which drove an amber LED — were dropped as noise:
+  // the card now answers only "is an extraction worker actively processing right now, or not". Running =
+  // a live extraction/agent process, OR a standing autopilot loop that still has backlog left to drain
+  // (a live runner with pending work is draining even between DB writes). Everything else is idle. The
+  // detail text still reports the last DB-write age, so "when did it last do something" is not lost.
+  if (!workers.extraction.available) {
+    workers.extraction.state = "none";
+  } else if (xp.running || (workers.autopilot && workers.autopilot.running && workers.extraction.pending > 0)) {
+    workers.extraction.state = "running";
+  } else {
+    workers.extraction.state = "idle";
+  }
+  return workers;
+}
+
+// Small bounded POST-body reader (the extraction run route takes its targets as JSON).
+function readRequestBody(req, maxBytes) {
+  return new Promise((resolveBody, rejectBody) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > maxBytes) { rejectBody(new Error("body too large")); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", rejectBody);
+  });
+}
+
+// ── extraction detail items (the /extraction page's data) ───────────────────
+// Per-item extracted/pending status for BOTH minable kinds. Worklog rows are
+// hash-aware when the installed ontos ships the helpers (same math as the session
+// report); conversation rows are id-level (extracted_at stamp), matching the
+// worker-panel counters. Read-only; a missing add-on returns available:false.
+async function extractionItems() {
+  const out = { available: false, running: null, worklog: [], conversation: [] };
+  if (!DATA_DIR) return out;
+  const om = await getOntosModule();
+  if (!om) return out;
+  out.available = true;
+  try {
+    if (om.enrich && typeof om.enrich.readExtractionRun === "function") {
+      out.running = om.enrich.readExtractionRun(DATA_DIR) || null;
+    }
+  } catch {
+    /* treated as not running */
+  }
+  const dbp = join(DATA_DIR, "_indexes", "ontos.sqlite");
+  if (!existsSync(dbp) || !om.sqlite) return out;
+  // worklog rows
+  try {
+    if (om.enrich && typeof om.enrich.listEnrichableRecords === "function") {
+      const st = new om.sqlite.OntosStore(dbp);
+      try {
+        const parse = om.__frontmatter?.parseFrontmatter;
+        const stamped = new Set(st.allEnrichmentPaths().map((p) => resolve(p)));
+        for (const { path } of om.enrich.listEnrichableRecords(DATA_DIR, ["worklog"])) {
+          let extracted = false;
+          let date = null;
+          try {
+            if (parse && typeof om.enrich.needsEnrichment === "function") {
+              const { frontmatter, body } = parse(readFileSync(path, "utf8"));
+              extracted = !om.enrich.needsEnrichment(st, { path, category: "worklog", frontmatter, body });
+              date = typeof om.enrich.recordDate === "function" ? om.enrich.recordDate(path, frontmatter) : null;
+            } else {
+              extracted = stamped.has(resolve(path)); // id-level fallback (older ontos)
+              date = typeof om.enrich.recordDate === "function" ? om.enrich.recordDate(path, {}) : null;
+            }
+          } catch {
+            /* unreadable file — keep as pending */
+          }
+          out.worklog.push({ rel: relative(DATA_DIR, path).replace(/\\/g, "/"), date, extracted });
+        }
+      } finally {
+        st.close();
+      }
+    }
+  } catch {
+    /* worklog list unavailable — tab renders empty */
+  }
+  // conversation rows
+  try {
+    const st = new om.sqlite.OntosStore(dbp);
+    try {
+      const done = new Set(typeof st.extractedTranscriptIds === "function" ? st.extractedTranscriptIds() : []);
+      const root = join(DATA_DIR, "_session-archive", "normalized");
+      const walk = (dir) => {
+        let entries;
+        try {
+          entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const e of entries) {
+          const p = join(dir, e.name);
+          if (e.isDirectory()) walk(p);
+          else if (e.isFile() && e.name.endsWith(".jsonl")) {
+            const id = e.name.slice(0, -".jsonl".length);
+            out.conversation.push({
+              rel: relative(DATA_DIR, p).replace(/\\/g, "/"),
+              id,
+              host: basename(dirname(p)),
+              extracted: done.has(id),
+            });
+          }
+        }
+      };
+      walk(root);
+    } finally {
+      st.close();
+    }
+  } catch {
+    /* conversation list unavailable — tab renders empty */
+  }
+  out.worklog.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")) || a.rel.localeCompare(b.rel));
+  out.conversation.sort((a, b) => b.rel.localeCompare(a.rel)); // path carries YYYY/MM — newest first
+  return out;
+}
+
+// Close the spawn→first-marker race: right after launching a runner, report busy until
+// its marker appears (or 8s passes — a runner that failed to start must not wedge the UI).
+let extractionSpawnAt = 0;
+
+// ── /extraction — the extraction detail page (tabs · per-item buttons · polling) ──
+function extractionPageHtml() {
+  // Self-contained page in the dashboard's dark idiom. All data comes from
+  // /api/extraction/items (polled every 4s while a run is live, 15s otherwise);
+  // runs go through POST /api/extraction/run with the dashboard header.
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>지식그래프 추출 상세</title>
+<style>
+  :root{--bg:#0f1115;--card:#171a21;--line:#2a2f3a;--ink:#e6e9ef;--mut:#9aa3b2;--ok:#39d98a;--warn:#e8b65a;--acc:#7aa2f7}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI","Malgun Gothic",system-ui,sans-serif}
+  header{padding:14px 20px;border-bottom:1px solid var(--line);background:var(--card);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  h1{font-size:18px;margin:0}
+  header a{color:var(--acc);text-decoration:none;font-size:13px}
+  #runbar{padding:10px 20px;border-bottom:1px solid var(--line);font-size:13.5px;display:none;background:#1a2030}
+  #runbar .sp{display:inline-block;width:11px;height:11px;border:2px solid var(--acc);border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite;vertical-align:-1px;margin-right:7px}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  nav{display:flex;gap:2px;padding:12px 20px 0}
+  nav button{background:var(--card);border:1px solid var(--line);border-bottom:none;color:var(--mut);padding:8px 16px;border-radius:8px 8px 0 0;cursor:pointer;font:inherit;font-size:13.5px}
+  nav button.on{color:var(--ink);background:#1e2330;font-weight:600}
+  main{padding:0 20px 40px}
+  .panel{background:#131720;border:1px solid var(--line);border-radius:0 10px 10px 10px;padding:14px 16px}
+  .bar{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;font-size:13px;color:var(--mut)}
+  .bar button{background:var(--acc);border:none;color:#0b0d12;font:inherit;font-size:13px;font-weight:600;border-radius:7px;padding:6px 13px;cursor:pointer}
+  .bar button:disabled{opacity:.35;cursor:default}
+  .bar label{cursor:pointer}
+  .provider{display:flex;align-items:center;gap:7px;margin-right:3px}
+  .provider .seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .provider .seg button{background:#171c26;color:var(--mut);border:0;border-right:1px solid var(--line);border-radius:0;padding:5px 10px;font-weight:400}
+  .provider .seg button:last-child{border-right:0}
+  .provider .seg button.on{background:#26334e;color:var(--ink);font-weight:600}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  td{padding:6px 8px;border-bottom:1px solid #1e232e;vertical-align:middle}
+  td.path{word-break:break-all;color:var(--ink)}
+  td.st{white-space:nowrap;width:110px}
+  td.ck{width:30px}td.act{width:90px;text-align:right}
+  .pill{display:inline-block;border-radius:20px;padding:1px 9px;font-size:12px}
+  .pill.done{background:rgba(57,217,138,.13);color:var(--ok)}
+  .pill.pend{background:rgba(232,182,90,.13);color:var(--warn)}
+  .pill.busy{background:rgba(122,162,247,.15);color:var(--acc)}
+  td .go{background:#232b3d;border:1px solid #33405c;color:var(--acc);font:inherit;font-size:12px;border-radius:6px;padding:3px 11px;cursor:pointer}
+  td .go:disabled{opacity:.3;cursor:default}
+  .muted{color:var(--mut)}
+  .note{font-size:12.5px;color:var(--mut);margin:10px 2px}
+  .warnbar{background:rgba(232,182,90,.1);border:1px solid rgba(232,182,90,.35);color:var(--warn);border-radius:8px;padding:8px 12px;margin:0 0 10px;font-size:12.5px;display:none}
+</style></head><body>
+<header><h1>지식그래프 추출 상세</h1><a href="/">← 대시보드</a><span class="muted" id="sum" style="font-size:12.5px"></span></header>
+<div id="runbar"><span class="sp"></span><span id="runtxt"></span></div>
+<nav>
+  <button id="tabW" class="on">워크로그 마이닝</button>
+  <button id="tabC">대화 마이닝 (normalized)</button>
+</nav>
+<main><div class="panel">
+  <div class="warnbar" id="costwarn">⚠️ 대화 마이닝은 <b>토큰을 많이 씁니다</b> — 대화 원문을 약 6,000자 조각으로 나눠 조각마다 LLM을 1회씩 호출합니다. 긴 대화 1건이 수십 회 호출이 될 수 있고, 세션이 이어져 내용이 바뀐 대화는 처음부터 다시 추출됩니다. 꼭 필요한 대화만 골라 돌리는 것을 권장합니다.</div>
+  <div class="bar">
+    <div class="provider" id="provider"><span>추출 엔진</span><span class="seg"><button id="useCodex" type="button">Codex 경제형 자동</button><button id="useClaude" type="button">Claude 경제형 자동</button></span></div>
+    <button id="runSel" disabled>선택 항목 추출</button>
+    <label><input type="checkbox" id="selAll"> 미추출 전체선택</label>
+    <span id="cnt"></span>
+  </div>
+  <table><tbody id="rows"></tbody></table>
+  <div class="note" id="note"></div>
+</div></main>
+<script>
+(function(){
+  var kind = "worklog";          // current tab
+  var data = null;               // last /api/extraction/items payload
+  var launched = {};             // rel -> true for rows THIS page sent to the runner
+  var worklogBackend = localStorage.getItem("vortex.extraction.worklogBackend") === "claude" ? "claude" : "codex";
+  var sel = { worklog: {}, conversation: {} };  // per-tab rel -> true — selection SURVIVES re-renders
+                                 // (the poll rebuilds the rows every 4-15s, which used to wipe every
+                                 // checkbox mid-scroll) and never leaks across tabs
+  var timer = null;
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+  function running(){ return !!(data && data.running); }
+  function rows(){ return data ? (kind === "worklog" ? data.worklog : data.conversation) : []; }
+  function render(){
+    var list = rows();
+    var busy = running();
+    document.getElementById("tabW").className = kind === "worklog" ? "on" : "";
+    document.getElementById("tabC").className = kind === "conversation" ? "on" : "";
+    document.getElementById("provider").style.display = kind === "worklog" ? "flex" : "none";
+    document.getElementById("useCodex").className = worklogBackend === "codex" ? "on" : "";
+    document.getElementById("useClaude").className = worklogBackend === "claude" ? "on" : "";
+    document.getElementById("useCodex").disabled = busy;
+    document.getElementById("useClaude").disabled = busy;
+    var rb = document.getElementById("runbar");
+    if (busy) {
+      var r = data.running;
+      var prog = (typeof r.done === "number" && typeof r.total === "number") ? (r.done + "/" + r.total) : "";
+      var engine = r.backend && r.model ? " · " + r.backend + "/" + r.model : "";
+      document.getElementById("runtxt").textContent = "추출 진행 중 — " + (r.kind === "worklog" ? "워크로그" : r.kind === "conversation" ? "대화" : r.kind) + " " + prog + engine + " · 완료되면 목록이 자동 갱신됩니다 (다른 추출 버튼은 잠금)";
+      rb.style.display = "block";
+    } else { rb.style.display = "none"; if (Object.keys(launched).length && data) launched = {}; }
+    var html = "";
+    var pendCount = 0, doneCount = 0;
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (it.extracted) doneCount++; else pendCount++;
+      if (it.extracted && sel[kind][it.rel]) delete sel[kind][it.rel];   // done → drop from selection
+      var st = it.extracted ? '<span class="pill done">추출됨</span>'
+             : (busy && launched[it.rel]) ? '<span class="pill busy">추출중..</span>'
+             : '<span class="pill pend">미추출</span>';
+      var meta = kind === "worklog" ? (it.date || "") : (it.host || "");
+      html += '<tr><td class="ck">' + (it.extracted ? "" : '<input type="checkbox" class="pick" data-rel="' + esc(it.rel) + '"' + (sel[kind][it.rel] ? " checked" : "") + (busy ? " disabled" : "") + '>') + '</td>'
+            + '<td class="path">' + esc(it.rel) + (meta ? ' <span class="muted">· ' + esc(meta) + '</span>' : "") + '</td>'
+            + '<td class="st">' + st + '</td>'
+            + '<td class="act">' + (it.extracted ? "" : '<button class="go" data-rel="' + esc(it.rel) + '"' + (busy ? " disabled" : "") + '>추출</button>') + '</td></tr>';
+    }
+    document.getElementById("rows").innerHTML = html || '<tr><td class="muted">항목 없음</td></tr>';
+    document.getElementById("cnt").textContent = "미추출 " + pendCount + " · 추출됨 " + doneCount;
+    document.getElementById("costwarn").style.display = kind === "conversation" ? "block" : "none";
+    document.getElementById("sum").textContent = data && !data.available ? "ontos 애드온이 없거나 색인이 없습니다" : "";
+    document.getElementById("note").textContent = kind === "worklog"
+      ? "워크로그 마이닝: 요약 기록만 LLM으로 분석 — 대화 마이닝의 약 1/20 비용. 결과는 후보(candidate) 지식으로 쌓이고 확인을 거쳐 확정됩니다. 순차 처리라 한 건당 1분 안팎 걸립니다."
+      : "대화 마이닝: 대화 원문을 청크로 나눠 LLM 분석 — 고비용. 버튼 클릭이 곧 명시적 1회 옵트인입니다(6/29 상시 마이닝 중단 결정은 유지). 결과는 후보 지식으로 쌓입니다.";
+    wire();
+  }
+  function wire(){
+    var picks = document.querySelectorAll(".pick");
+    var btn = document.getElementById("runSel");
+    function refresh(){
+      var n = 0; for (var k in sel[kind]) if (sel[kind][k]) n++;
+      btn.disabled = running() || n === 0;
+      // sequential runner ≈ 1 item/min — show a rough duration once the batch gets big
+      var engine = kind === "worklog" ? (worklogBackend === "codex" ? "Codex 경제형으로 " : "Claude 경제형으로 ") : "";
+      btn.textContent = n > 0 ? engine + "선택 " + n + "개 추출" + (n > 30 ? " (약 " + n + "분 소요)" : "") : "선택 항목 추출";
+    }
+    for (var i = 0; i < picks.length; i++) picks[i].onchange = function(e){
+      var rel = e.target.getAttribute("data-rel");
+      if (e.target.checked) sel[kind][rel] = true; else delete sel[kind][rel];
+      refresh();
+    };
+    document.getElementById("selAll").onchange = function(e){
+      // operate on the CURRENT tab's pending rows (all rows are rendered — no pagination)
+      for (var i = 0; i < picks.length; i++) {
+        var rel = picks[i].getAttribute("data-rel");
+        picks[i].checked = e.target.checked;
+        if (e.target.checked) sel[kind][rel] = true; else delete sel[kind][rel];
+      }
+      refresh();
+    };
+    btn.onclick = function(){
+      var rels = []; for (var k in sel[kind]) if (sel[kind][k]) rels.push(k);
+      run(rels);
+    };
+    var gos = document.querySelectorAll(".go");
+    for (var i = 0; i < gos.length; i++) gos[i].onclick = function(){ run([this.getAttribute("data-rel")]); };
+    refresh();
+  }
+  function run(rels){
+    if (!rels.length || running()) return;
+    // conversation mining is the token-heavy path — make the cost explicit at the click.
+    // NB: this whole page is a server-side TEMPLATE LITERAL — any backslash escape meant
+    // for the BROWSER needs a doubled backslash here (and even comments pass through this
+    // string), or the served script dies with a SyntaxError (2026-07-13, shipped twice).
+    if (kind === "conversation" && !confirm(
+      "대화 마이닝 " + rels.length + "건을 시작합니다.\\n\\n" +
+      "대화 원문을 약 6,000자 조각으로 나눠 조각마다 LLM을 1회씩 호출하는 고비용 작업입니다 — 긴 대화 1건이 수십 회 호출이 될 수 있습니다.\\n\\n진행할까요?")) return;
+    for (var i = 0; i < rels.length; i++) { launched[rels[i]] = true; delete sel[kind][rels[i]]; }
+    document.getElementById("selAll").checked = false;
+    // targets go in the POST BODY (JSON): a full backlog of long Korean paths overflows a URL query
+    fetch("/api/extraction/run", {
+      method: "POST",
+      headers: { "x-vortex-dashboard": "1", "content-type": "application/json" },
+      body: JSON.stringify({ kind: kind, targets: rels, backend: kind === "worklog" ? worklogBackend : undefined })
+    }).then(function(r){ return r.json(); }).then(function(j){
+      if (!j.started) { alert(j.error || "실행 실패"); launched = {}; }
+      // optimistic busy: fake a running state until the first real poll sees the marker
+      if (j.started && data) data.running = data.running || { kind: kind, done: 0, total: rels.length, backend: j.backend || "source-host", model: "economy-auto" };
+      render(); schedule(true);
+    }).catch(function(){ launched = {}; render(); });
+  }
+  function load(){
+    fetch("/api/extraction/items").then(function(r){ return r.json(); }).then(function(j){
+      data = j; render(); schedule();
+    }).catch(function(){ schedule(); });
+  }
+  function schedule(fast){
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(load, fast || running() ? 4000 : 15000);
+  }
+  document.getElementById("tabW").onclick = function(){ kind = "worklog"; document.getElementById("selAll").checked = false; render(); };
+  document.getElementById("tabC").onclick = function(){ kind = "conversation"; document.getElementById("selAll").checked = false; render(); };
+  document.getElementById("useCodex").onclick = function(){ worklogBackend = "codex"; localStorage.setItem("vortex.extraction.worklogBackend", worklogBackend); render(); };
+  document.getElementById("useClaude").onclick = function(){ worklogBackend = "claude"; localStorage.setItem("vortex.extraction.worklogBackend", worklogBackend); render(); };
+  load();
+})();
+</script></body></html>`;
+}
+
+// ── (다) installed @vortex-os/* versions — read straight from node_modules ───
+function readVersions() {
+  if (!INSTANCE_ROOT) return null;
+  const out = [];
+  for (const n of ["base", "ontos", "computer-use", "memory-extended"]) {
+    try {
+      const pj = JSON.parse(readFileSync(join(INSTANCE_ROOT, "node_modules", "@vortex-os", n, "package.json"), "utf8"));
+      if (pj && pj.version) out.push({ name: n, version: pj.version });
+    } catch { /* not installed → skip */ }
+  }
+  return out;
+}
+
+// ── (나) computer-use companion — last audit activity (cu-<day>.jsonl) ───────
+// The audit log stores tool + timestamp only (spoken/captured CONTENT is HMAC'd, not plaintext),
+// so we surface "last tool + when + how active recently", never the actual words/pixels.
+function readCompanion() {
+  const dir = join(process.env.LOCALAPPDATA || join(homedir(), ".local", "share"), "vortex-computer-use", "audit");
+  const out = { available: false, lastTool: null, lastAt: null, recent60: 0 };
+  let files;
+  try { files = readdirSync(dir).filter((f) => /^cu-.*\.jsonl$/.test(f)).sort(); } catch { return out; }
+  if (!files.length) return out;
+  let lines;
+  try { lines = readFileSync(join(dir, files[files.length - 1]), "utf8").trim().split("\n").filter(Boolean); } catch { return out; }
+  if (!lines.length) return out;
+  out.available = true;
+  try { const last = JSON.parse(lines[lines.length - 1]); out.lastTool = last.tool || null; out.lastAt = last.ts || null; } catch { /* */ }
+  const now = Date.now();
+  for (let i = lines.length - 1; i >= 0 && i > lines.length - 300; i--) {
+    try { const o = JSON.parse(lines[i]); if (now - Date.parse(o.ts) < 60000) out.recent60++; else break; } catch { /* */ }
+  }
+  return out;
+}
+
+// ── (가) token meter — sum the CURRENT session transcript's usage (mtime-cached) ─
+// Claude Code transcripts carry per-message `message.usage` (input/output/cache tokens).
+// `total` = CUMULATIVE spend across every turn (a budget gauge — grows forever, can hit millions).
+// `ctx*` = CURRENT context-window occupancy ≈ the LAST request's input+cache tokens (a point-in-time
+//   fill, bounded by the window) — distinct from total, mirrors what the statusline shows. Window size
+//   is inferred from the model id ([1m] → 1M, else 200K). Cached on (path,mtime) so a 5s poll doesn't
+//   re-read an unchanged multi-MB transcript.
+const _tokCache = new Map();
+function cleanTokenVal(v) {
+  if (!v) return null;
+  const { transcriptMtime, ...rest } = v;
+  return rest;
+}
+function readTokenTranscript(t) {
+  if (!t) return null;
+  const key = `${t.host}\0${t.path}`;
+  const cached = _tokCache.get(key);
+  if (cached && cached.mtime === t.mtime && cached.val) return cached.val;
+  if (t.host === "codex") {
+    let last = null;
+    try {
+      for (const l of readFileSync(t.path, "utf8").split("\n")) {
+        if (!l) continue;
+        let o; try { o = JSON.parse(l); } catch { continue; }
+        if (o?.type === "event_msg" && o?.payload?.type === "token_count") last = o.payload.info || null;
+      }
+    } catch { return null; }
+    if (!last) return null;
+    const total = last.total_token_usage || {};
+    const lu = last.last_token_usage || {};
+    const input = total.input_tokens || 0;
+    const output = total.output_tokens || 0;
+    const cacheRead = total.cached_input_tokens || 0;
+    const cacheCreate = 0;
+    const ctxUsed = lu.input_tokens || 0;
+    const ctxWindow = last.model_context_window || 0;
+    const ctxPct = ctxWindow > 0 ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100)) : 0;
+    const val = { input, output, cacheRead, cacheCreate, total: total.total_tokens || (input + output + cacheRead),
+      ctxUsed, ctxWindow, ctxPct, model: "codex", host: "codex", transcriptMtime: t.mtime, transcriptAt: t.mtime };
+    _tokCache.set(key, { mtime: t.mtime, val });
+    return val;
+  }
+  let input = 0, output = 0, cacheRead = 0, cacheCreate = 0, ctxUsed = 0, maxCtx = 0, model = "";
+  try {
+    for (const l of readFileSync(t.path, "utf8").split("\n")) {
+      if (!l) continue;
+      let o; try { o = JSON.parse(l); } catch { continue; }
+      const u = o && o.message && o.message.usage;
+      if (!u) continue;
+      input += u.input_tokens || 0; output += u.output_tokens || 0;
+      cacheRead += u.cache_read_input_tokens || 0; cacheCreate += u.cache_creation_input_tokens || 0;
+      // current context fill = this request's in-context tokens (input + both caches; output is generated, not in-context).
+      // Keep the LAST one seen → the most recent request's occupancy; track the MAX to infer the window tier.
+      const cu = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      if (cu > 0) { ctxUsed = cu; if (cu > maxCtx) maxCtx = cu; if (o.message.model) model = o.message.model; }
+    }
+  } catch { return null; }
+  // Window size isn't recorded in the transcript (the model logs as e.g. "claude-opus-4-8", the [1m] tier
+  // marker is dropped). So: honor an explicit override (VORTEX_DASHBOARD_CTX_WINDOW, set by launch.mjs to
+  // match the model this instance runs), else infer the tier — once occupancy has ever exceeded 200K the
+  // window must be the 1M tier; below that it's ambiguous, so assume the 200K baseline.
+  const envWin = parseInt(process.env.VORTEX_DASHBOARD_CTX_WINDOW || "", 10);
+  const ctxWindow = Number.isFinite(envWin) && envWin > 0 ? envWin : (maxCtx > 200000 ? 1000000 : 200000);
+  const ctxPct = ctxWindow > 0 ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100)) : 0;
+  const val = { input, output, cacheRead, cacheCreate, total: input + output + cacheRead + cacheCreate,
+    ctxUsed, ctxWindow, ctxPct, model, host: "claude-code", transcriptMtime: t.mtime, transcriptAt: t.mtime };
+  _tokCache.set(key, { mtime: t.mtime, val });
+  return val;
+}
+// A token card claims to describe the CURRENT session — so a host whose newest
+// transcript is old AND has no live process is dropped (a weeks-old codex session
+// at 88% context reads as "happening now", which misled; 2026-07-08 fix).
+// Codex (user decision 2026-07-09): the card shows the newest HUMAN (TUI) session
+// from any folder, and only while a human codex process is alive or the transcript
+// is fresh — agent `codex exec` cross-checks neither appear nor keep the card up.
+// If no human is using codex, the card simply isn't shown.
+const TOKEN_FRESH_MS = 30 * 60_000;
+function readTokens() {
+  const claude = newestTranscript();
+  const transcripts = [
+    claude ? { ...claude, host: "claude-code" } : null,
+    newestInteractiveCodexTranscript()
+  ].filter(Boolean);
+  const live = liveAgentProcessCounts();
+  const now = Date.now();
+  const liveFor = (host) => (host === "codex" ? liveInteractiveCodexCount() : (live[host] || 0));
+  const byHost = transcripts
+    .filter((t) => now - (t.mtime || 0) < TOKEN_FRESH_MS || liveFor(t.host) > 0)
+    .map(readTokenTranscript).filter(Boolean);
+  if (!byHost.length) return null;
+  const latest = byHost.reduce((a, b) => (b.transcriptMtime || 0) > (a.transcriptMtime || 0) ? b : a);
+  return { ...cleanTokenVal(latest), byHost: byHost.map(cleanTokenVal) };
+}
+
+// ── (라) active sessions + handoff kanban ────────────────────────────────────
+// activeSessions = host-aware live-ish agent sessions. Claude prefers the framework statusline's
+// own count cache; Codex is counted from this project's recent session transcripts. Transcript mtime
+// is a rough liveness signal, but it is better for this dashboard than showing Claude-only zero while
+// Codex is actively writing. Kanban = hand-off checkbox items (`- [ ]` → todo, `- [x]` → done).
+function psOutput(script) {
+  if (process.platform !== "win32") return null;
+  try {
+    return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      timeout: 3000,
+      encoding: "utf8",
+      windowsHide: true
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+function psCount(script) {
+  const out = psOutput(script);
+  if (out == null) return null;
+  try {
+    const n = parseInt(out, 10);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+function liveClaudeProcessCount() {
+  const n = psCount(
+    "@(Get-CimInstance Win32_Process | Where-Object { " +
+      "($_.Name -ieq 'claude.exe' -and $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=') -or " +
+      "($_.Name -ieq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](?:@anthropic-ai[\\\\/])?claude') " +
+    "}).Count"
+  );
+  return n == null ? 0 : n;
+}
+function liveCodexProcessCount() {
+  const n = psCount(
+    "$p=Get-CimInstance Win32_Process; " +
+    "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' }).Count; " +
+    "if($native -gt 0){$native}else{@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' }).Count}"
+  );
+  return n == null ? 0 : n;
+}
+// Interactive (human TUI) codex processes only — excludes `codex exec` by command
+// line. A null CommandLine (access denied) is kept: errs toward showing the card,
+// the same fail-open direction as the rest of the panel. Cached like the others.
+const INTERACTIVE_CODEX_CACHE_MS = 2000;
+let interactiveCodexCache = { at: 0, value: null };
+function liveInteractiveCodexCount() {
+  const now = Date.now();
+  if (interactiveCodexCache.value != null && now - interactiveCodexCache.at < INTERACTIVE_CODEX_CACHE_MS) {
+    return interactiveCodexCache.value;
+  }
+  const n = psCount(
+    "$p=Get-CimInstance Win32_Process; " +
+    "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' -and $_.CommandLine -notmatch '\\sexec(\\s|$)' }).Count; " +
+    "if($native -gt 0){$native}else{@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' -and $_.CommandLine -notmatch '\\sexec(\\s|$)' }).Count}"
+  );
+  const v = n == null ? 0 : n;
+  interactiveCodexCache = { at: now, value: v };
+  return v;
+}
+const AGENT_PROCESS_CACHE_MS = 2000;
+let agentProcessCountsCache = { at: 0, value: null };
+function liveAgentProcessCounts() {
+  const now = Date.now();
+  if (agentProcessCountsCache.value && now - agentProcessCountsCache.at < AGENT_PROCESS_CACHE_MS) {
+    return { ...agentProcessCountsCache.value };
+  }
+  const out = psOutput(
+    "$p=Get-CimInstance Win32_Process; " +
+    // Human sessions only (user decision 2026-07-07): extraction workers carry the
+    // VORTEX_ONTOS_WORKER marker in their command line — exclude them from the count
+    // (the extraction card's worker chip still shows them separately).
+    // Also exclude Claude Code's own infrastructure (2026-07-08 fix — the count read 5
+    // with ONE real session open): the background daemon (`claude.exe daemon run`), its
+    // pty host (`--bg-pty-host`), and any claude.exe whose PARENT is another claude.exe
+    // (daemon-spawned helpers/session runners). A human session is launched from a
+    // terminal, so its parent is never claude.exe.
+    "$cl=@($p|Where-Object { " +
+      "($_.Name -ieq 'claude.exe' -and $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=') -or " +
+      "($_.Name -ieq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](?:@anthropic-ai[\\\\/])?claude') " +
+    "}); " +
+    "$ids=@($cl|ForEach-Object ProcessId); " +
+    "$claude=@($cl|Where-Object { " +
+      "$ids -notcontains $_.ParentProcessId -and " +
+      "$_.CommandLine -notmatch 'VORTEX_ONTOS_WORKER' -and " +
+      "$_.CommandLine -notmatch '\\sdaemon\\s+run|--bg-pty-host' " +
+    "}).Count; " +
+    "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' }).Count; " +
+    "if($native -gt 0){$codex=$native}else{$codex=@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' }).Count}; " +
+    "Write-Output \"$claude,$codex\""
+  );
+  const [claude, codex] = String(out || "").split(",").map((v) => parseInt(v, 10));
+  const value = {
+    "claude-code": Number.isFinite(claude) ? claude : 0,
+    codex: Number.isFinite(codex) ? codex : 0
+  };
+  agentProcessCountsCache = { at: now, value };
+  return { ...value };
+}
+let extractionWorkerCache = { at: 0, value: [] };
+const EXTRACTION_WORKER_CACHE_MS = 2000;
+// Live extraction worker PIDs — the claude.exe processes the autopilot spawned to read chunks. Each
+// worker's extraction prompt carries the VORTEX_ONTOS_WORKER marker (passed as a CLI arg), so the
+// worker's claude.exe command line contains it; the interactive Claude Code session never does. The
+// cmd.exe / pwsh wrappers also carry the marker, so we match claude.exe ONLY → one PID per live worker.
+// Returned as a PID list so the dashboard can show 워커1:pid · 워커2:pid …; the count is its length.
+function liveExtractionWorkerPids() {
+  const now = Date.now();
+  if (now - extractionWorkerCache.at < EXTRACTION_WORKER_CACHE_MS) return [...extractionWorkerCache.value];
+  const out = psOutput(
+    "@(Get-CimInstance Win32_Process | Where-Object { " +
+      "$_.Name -ieq 'claude.exe' -and $_.CommandLine -match 'VORTEX_ONTOS_WORKER' } | " +
+      "ForEach-Object { $_.ProcessId }) -join ','"
+  );
+  const pids = String(out || "").split(",").map((s) => parseInt(s.trim(), 10)).filter((n) => Number.isFinite(n) && n > 0);
+  extractionWorkerCache = { at: now, value: pids };
+  return [...pids];
+}
+function readKanban() {
+  const out = { activeSessions: 0, activeByHost: { "claude-code": 0, codex: 0 }, todo: 0, done: 0, items: [] };
+  out.activeByHost = liveAgentProcessCounts();
+  out.activeSessions = out.activeByHost["claude-code"] + out.activeByHost.codex;
+  for (const p of listMd(join(DATA_DIR, "_handoff"))) {
+    let txt; try { txt = readFileSync(p, "utf8"); } catch { continue; }
+    for (const m of txt.matchAll(/^\s*-\s*\[([ xX])\]\s+(.+)$/gm)) {
+      const done = m[1].toLowerCase() === "x";
+      if (done) out.done++; else out.todo++;
+      if (out.items.length < 40) out.items.push({ done, text: m[2].trim().slice(0, 120) });
+    }
+  }
+  return out;
+}
+
+// ── GPU / VRAM — cross-vendor, cached (≤1 probe / 3s). Added after a GPU/VRAM crash so a spike is visible.
+//    Tier 1 nvidia-smi (richest: used/total/util/temp). Tier 2 (AMD/Intel/iGPU) = WDDM WMI perf classes,
+//    whose property names are English regardless of OS locale — unlike Get-Counter paths, which are
+//    localized (e.g. Korean) and break an English-path query. Returns null when no GPU info is obtainable. ──
+let gpuCache = { at: 0, value: undefined };
+const GPU_CACHE_MS = 3000;
+function readGpuNvidia() {
+  try {
+    const out = execFileSync(
+      "nvidia-smi",
+      ["--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"],
+      { timeout: 4000, encoding: "utf8", windowsHide: true }
+    );
+    const lines = String(out || "").split(/\r?\n/).filter(Boolean);
+    if (!lines.length) return null;
+    // multi-GPU: report the GPU with the HIGHEST VRAM use (the one most likely spiking — the reason this
+    // card exists), and note how many others there are, rather than silently showing only GPU 0.
+    const gpus = lines.map((l) => {
+      const p = l.split(",").map((s) => s.trim());
+      return { name: p[0] || null, memUsedMb: Number(p[1]), memTotalMb: Number(p[2]), utilPct: Number(p[3]), tempC: Number(p[4]) };
+    });
+    const g = gpus.reduce((a, b) => ((Number(b.memUsedMb) || 0) > (Number(a.memUsedMb) || 0) ? b : a));
+    return {
+      name: (g.name || "GPU") + (gpus.length > 1 ? ` (+${gpus.length - 1})` : ""),
+      memUsedMb: Number.isFinite(g.memUsedMb) ? g.memUsedMb : null,
+      memTotalMb: Number.isFinite(g.memTotalMb) ? g.memTotalMb : null,
+      utilPct: Number.isFinite(g.utilPct) ? g.utilPct : null,
+      tempC: Number.isFinite(g.tempC) ? g.tempC : null,
+      source: "nvidia-smi",
+    };
+  } catch {
+    return null; // nvidia-smi missing / no NVIDIA GPU
+  }
+}
+function readGpuWindows() {
+  if (process.platform !== "win32") return null;
+  try {
+    const out = psOutput(
+      "$m=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue; " +
+      "$used=[int64](($m | Measure-Object -Property DedicatedUsage -Sum).Sum); " +
+      "$e=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue; " +
+      "$util=[int](($e | Measure-Object -Property UtilizationPercentage -Sum).Sum); " +
+      "$v=Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Sort-Object AdapterRAM -Descending | Select-Object -First 1; " +
+      "Write-Output ($v.Name + '|' + $used + '|' + $util)"
+    );
+    const line = String(out || "").split(/\r?\n/).filter(Boolean)[0];
+    if (!line) return null;
+    const f = line.split("|").map((s) => s.trim());
+    const usedMb = Math.round(Number(f[1]) / 1048576);
+    const util = Number(f[2]);
+    // memTotalMb is deliberately null here: DedicatedUsage is summed across ALL adapters but a per-adapter
+    // total (Win32_VideoController.AdapterRAM) can't be reliably paired with it on multi-GPU boxes — pairing
+    // them would produce a wrong %. So the fallback shows aggregate used VRAM + approx util only, no % bar.
+    return {
+      name: f[0] || null,
+      memUsedMb: Number.isFinite(usedMb) && usedMb >= 0 ? usedMb : null,
+      memTotalMb: null,
+      utilPct: Number.isFinite(util) ? Math.min(100, util) : null,
+      tempC: null,
+      source: "windows",
+    };
+  } catch {
+    return null;
+  }
+}
+function readGpu() {
+  const now = Date.now();
+  if (gpuCache.value !== undefined && now - gpuCache.at < GPU_CACHE_MS) return gpuCache.value;
+  const value = readGpuNvidia() || readGpuWindows() || null;
+  gpuCache = { at: now, value };
+  return value;
+}
+async function buildStatus() {
+  const ontos = await readOntos();
+  const failures = readFailures();
+  const sessions = readSessions();
+  const workers = await readWorkers(sessions);
+  return {
+    generatedAt: new Date().toISOString(),
+    dataDir: DATA_DIR,
+    server: serverIdentity(),
+    counts: {
+      memory: countMd("_memory"),
+      worklog: countMd("worklog", { recursive: true }),
+      decisions: countMd("decision-log"),
+      runbooks: countMd("runbooks"),
+      handoffsActive: activeHandoffs().length,
+      failuresOpen: failures.open,
+      sessions: sessions.total,
+      inbox: countMd("inbox"),
+    },
+    ontos,
+    failures,
+    sessions,
+    workers,
+    versions: readVersions(),
+    gpu: readGpu(),
+    companion: readCompanion(),
+    tokens: readTokens(),
+    kanban: readKanban(),
+    freshness: freshness(),
+    activity: activity(),
+    recent: { worklogs: recentWorklogs(), handoffs: activeHandoffs().slice(0, 8) },
+  };
+}
+
+// ── health (EXPENSIVE: vortex doctor; cached, on demand only) ───────────────
+let healthCache = { at: 0, data: null };
+const HEALTH_TTL_MS = 5 * 60 * 1000;
+function runDoctor() {
+  return new Promise((resolve) => {
+    if (!DATA_DIR) return resolve({ error: "no data dir" });
+    const bin = join(DATA_DIR, "..", "node_modules", "@vortex-os", "base", "bin", "vortex.mjs");
+    if (!existsSync(bin)) return resolve({ error: "vortex CLI not found" });
+    execFile(
+      process.execPath,
+      [bin, "doctor"],
+      { cwd: join(DATA_DIR, ".."), timeout: 30000, windowsHide: true },
+      (err, stdout) => {
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          resolve({ error: "doctor produced no parseable JSON" });
+        }
+      },
+    );
+  });
+}
+async function getHealth(force) {
+  const now = Date.now();
+  if (!force && healthCache.data && now - healthCache.at < HEALTH_TTL_MS) {
+    return { ...healthCache.data, cached: true, ageMs: now - healthCache.at };
+  }
+  const data = await runDoctor();
+  healthCache = { at: now, data };
+  return { ...data, cached: false, ageMs: 0 };
+}
+
+// ── server ──────────────────────────────────────────────────────────────────
+// ── safe fix actions (allowlisted; the ONLY things /api/fix will run) ───────
+// Keyed, never free text. Each is idempotent / reversible-ish and does not touch the user's
+// records: audit fix → lockfile; reindex / rebuild-ontos → regenerated indexes. Run ONLY on an
+// explicit, CSRF-guarded POST from the dashboard page (see /api/fix).
+const INSTANCE_ROOT = DATA_DIR ? resolve(DATA_DIR, "..") : null;
+const FIX_ACTIONS = {
+  audit: { label: "npm audit fix", shell: "npm audit fix" }, // fixed string; npm is npm.cmd on Windows → needs a shell
+  reindex: {
+    label: "vortex reindex",
+    argv: INSTANCE_ROOT ? [join(INSTANCE_ROOT, "node_modules", "@vortex-os", "base", "bin", "vortex.mjs"), "reindex"] : null,
+  },
+  "rebuild-ontos": {
+    label: "rebuild-ontos",
+    argv: INSTANCE_ROOT ? [join(INSTANCE_ROOT, "node_modules", "@vortex-os", "ontos", "scripts", "rebuild-ontos.mjs")] : null,
+  },
+};
+
+function htmlEscape(s) {
+  return String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+}
+// ── tiny dependency-free Markdown renderer (for the read-only .md viewer) ─────
+// Renders the common constructs in the user's own notes (headings · bold/italic · lists ·
+// blockquotes · code · links · wikilinks · hr). Input is HTML-escaped FIRST, so it cannot inject
+// markup; only an allowlisted href scheme (http/https/relative) becomes a real link.
+function mdInline(s) {
+  s = s.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, url) => {
+    if (!/^(https?:\/\/|\/|\.\.?\/)/.test(url)) return m; // only safe schemes → real link, else leave literal
+    const safe = url.replace(/"/g, "&quot;");
+    return `<a href="${safe}" target="_blank" rel="noopener">${txt}</a>`;
+  });
+  s = s.replace(/\[\[([^\]]+)\]\]/g, (_, t) => `<span class="wl">${t}</span>`); // wikilink → styled, not a link
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*\w])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  return s;
+}
+function mdToHtml(src) {
+  const E = htmlEscape;
+  const lines = String(src).replace(/\r\n?/g, "\n").split("\n");
+  let html = "", i = 0, inUl = false, inOl = false;
+  const closeLists = () => { if (inUl) { html += "</ul>"; inUl = false; } if (inOl) { html += "</ol>"; inOl = false; } };
+  const isBlocky = (l) => /^(#{1,6}\s|```|\s*>|\s*[-*+]\s|\s*\d+[.)]\s)/.test(l) || /^\s*([-*_])\1\1+\s*$/.test(l);
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^```/.test(line)) {                                   // fenced code
+      closeLists(); i++; let code = "";
+      while (i < lines.length && !/^```/.test(lines[i])) { code += lines[i] + "\n"; i++; }
+      i++; html += `<pre><code>${E(code)}</code></pre>`; continue;
+    }
+    if (/^\s*([-*_])\1\1+\s*$/.test(line)) { closeLists(); html += "<hr>"; i++; continue; } // hr
+    const h = line.match(/^(#{1,6})\s+(.*)$/);                 // heading
+    if (h) { closeLists(); html += `<h${h[1].length}>${mdInline(E(h[2]))}</h${h[1].length}>`; i++; continue; }
+    if (/^\s*>/.test(line)) {                                  // blockquote (recurse on inner)
+      closeLists(); let q = "";
+      while (i < lines.length && /^\s*>/.test(lines[i])) { q += lines[i].replace(/^\s*>\s?/, "") + "\n"; i++; }
+      html += `<blockquote>${mdToHtml(q)}</blockquote>`; continue;
+    }
+    const ul = line.match(/^\s*[-*+]\s+(.*)$/);                // unordered list
+    if (ul) { if (inOl) { html += "</ol>"; inOl = false; } if (!inUl) { html += "<ul>"; inUl = true; } html += `<li>${mdInline(E(ul[1]))}</li>`; i++; continue; }
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);              // ordered list
+    if (ol) { if (inUl) { html += "</ul>"; inUl = false; } if (!inOl) { html += "<ol>"; inOl = true; } html += `<li>${mdInline(E(ol[1]))}</li>`; i++; continue; }
+    if (/^\s*$/.test(line)) { closeLists(); i++; continue; }   // blank
+    closeLists();                                             // paragraph
+    let para = line; i++;
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !isBlocky(lines[i])) { para += "\n" + lines[i]; i++; }
+    html += `<p>${mdInline(E(para)).replace(/\n/g, "<br>")}</p>`;
+  }
+  closeLists();
+  return html;
+}
+// pull a leading `---\n…\n---` frontmatter block out so it can be shown compact (not as body noise)
+function splitFrontmatter(src) {
+  const m = String(src).match(/^---\n([\s\S]*?)\n---\n?/);
+  return m ? { fm: m[1], body: src.slice(m[0].length) } : { fm: null, body: src };
+}
+// ── extra docs/diagram pages (instance-authored, optional) ──────────────────
+// Served at /pages/<slug> from the manifest in pages.mjs (single source of truth — the
+// menu and the launcher self-check read the same list). Only manifest FILENAMES ever reach
+// the filesystem — nothing from the URL does — so there is no traversal surface.
+// Dir resolution: --pages-dir flag > VORTEX_DASHBOARD_PAGES_DIR env > legacy sibling layout
+// (SCRIPT_DIR's parent, for a pre-promotion copy still living inside data/). A relative
+// value resolves against INSTANCE_ROOT. SECURITY: the resolved dir must live INSIDE the
+// instance root (realpath, so symlink tricks don't escape) — these pages are served as
+// same-origin HTML with access to the dashboard's APIs, so an outside dir is refused.
+function resolvePagesDir() {
+  const want = argVal("--pages-dir", process.env.VORTEX_DASHBOARD_PAGES_DIR || "");
+  const legacy = join(SCRIPT_DIR, "..");
+  const candidate = want
+    ? isAbsolute(want) ? want : INSTANCE_ROOT ? resolve(INSTANCE_ROOT, want) : null
+    : EXTRA_PAGES.some((p) => existsSync(join(legacy, p.file))) ? legacy : null;
+  if (!candidate || !INSTANCE_ROOT) return null;
+  try {
+    const caseNorm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+    const real = realpathSync(candidate);
+    const root = realpathSync(INSTANCE_ROOT);
+    const rel = relative(caseNorm(root), caseNorm(real));
+    const inside = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    if (!inside) {
+      console.log(`[dashboard] pages dir refused (outside the instance): ${candidate}`);
+      return null;
+    }
+    return real;
+  } catch {
+    return null; // dir missing/unreadable → just no extra pages
+  }
+}
+const PAGES_DIR = resolvePagesDir();
+const pageBySlug = new Map(EXTRA_PAGES.map((p) => [p.slug, p]));
+// Availability is re-checked per call, so a newly-authored page appears without a restart.
+function availablePages() {
+  if (!PAGES_DIR) return [];
+  return EXTRA_PAGES.filter((p) => existsSync(join(PAGES_DIR, p.file)));
+}
+// ── code-map (코드맵) — 대상/색인/그래프 API ─────────────────────────────────
+// Reads go through the code-map library (pointer/generation-safe readers);
+// index runs are ATTACHED child processes of the SHIM with cwd + VORTEX_REPO_ROOT
+// pinned to the instance root — the June-23 nested-data incident class is
+// double-guarded here (the shim itself also refuses outside an instance).
+let cmStoreMod = null;
+async function getCodeMapStoreMod() {
+  if (!INSTANCE_ROOT) return null;
+  if (!cmStoreMod) {
+    const p = join(INSTANCE_ROOT, "node_modules", "@vortex-os", "code-map", "dist", "store.js");
+    if (!existsSync(p)) return null;
+    try {
+      cmStoreMod = await import(pathToFileURL(p).href);
+    } catch {
+      return null;
+    }
+  }
+  return cmStoreMod;
+}
+function codeMapTargets() {
+  // The machine-local list (data/_indexes/code-map.targets.json) is authoritative
+  // — it's per-PC, like the index DB. Fall back to the legacy synced config but
+  // keep only targets that resolve on THIS machine (mirrors the library's one-time
+  // migration), so the page never shows another PC's dead paths.
+  const norm = (x) => ({ solution: String(x?.solution || ""), root: String(x?.root || "") });
+  try {
+    const raw = JSON.parse(readFileSync(join(INSTANCE_ROOT, "data", "_indexes", "code-map.targets.json"), "utf8"));
+    if (Array.isArray(raw?.targets)) return raw.targets.map(norm).filter((x) => x.root);
+  } catch {
+    /* no local list yet -> fall through to legacy */
+  }
+  try {
+    const cfg = JSON.parse(readFileSync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"));
+    const t = cfg?.codeMap?.targets;
+    if (Array.isArray(t)) {
+      return t
+        .map(norm)
+        .filter((x) => x.root)
+        .filter((x) => {
+          try {
+            return statSync(resolve(INSTANCE_ROOT, x.root)).isDirectory();
+          } catch {
+            return false;
+          }
+        });
+    }
+  } catch {
+    /* no config */
+  }
+  return [];
+}
+// one code-map job at a time; the page polls /api/code-map/job for the log tail
+const cmJob = { running: false, kind: "", startedAt: 0, endedAt: 0, exitCode: null, lines: [] };
+function cmJobPush(chunk) {
+  for (const l of String(chunk).split(/\r?\n/)) {
+    const line = l.replace(/\s+$/, "");
+    if (!line || /ExperimentalWarning|--trace-warnings/.test(line)) continue;
+    cmJob.lines.push(line.slice(0, 400));
+    if (cmJob.lines.length > 300) cmJob.lines.splice(0, cmJob.lines.length - 300);
+  }
+}
+function cmSpawn(args, kindLabel) {
+  const shim = join(INSTANCE_ROOT, "node_modules", "@vortex-os", "code-map", "scripts", "code-map.mjs");
+  if (!existsSync(shim)) return { error: "code-map이 설치되어 있지 않습니다" };
+  cmJob.running = true;
+  cmJob.kind = kindLabel;
+  cmJob.startedAt = Date.now();
+  cmJob.endedAt = 0;
+  cmJob.exitCode = null;
+  cmJob.lines = [];
+  cmJobPush(`$ code-map ${args.join(" ")}`);
+  try {
+    const c = spawn(process.execPath, [shim, ...args], {
+      cwd: INSTANCE_ROOT,
+      windowsHide: true,
+      env: { ...process.env, VORTEX_REPO_ROOT: INSTANCE_ROOT },
+    });
+    c.stdout.on("data", (d) => cmJobPush(d));
+    c.stderr.on("data", (d) => cmJobPush(d));
+    c.on("error", (e) => {
+      cmJobPush(`spawn error: ${e.message}`);
+      cmJob.running = false;
+      cmJob.endedAt = Date.now();
+      cmJob.exitCode = -1;
+    });
+    c.on("exit", (code) => {
+      cmJob.running = false;
+      cmJob.endedAt = Date.now();
+      cmJob.exitCode = code;
+      cmJobPush(`(종료 코드 ${code})`);
+    });
+  } catch (e) {
+    cmJob.running = false;
+    cmJob.endedAt = Date.now();
+    cmJob.exitCode = -1;
+    cmJobPush(`spawn failed: ${e.message}`);
+    return { error: "실행에 실패했습니다" };
+  }
+  return { started: true };
+}
+const CM_BUCKET_SQL = `
+  COUNT(e.id) AS total,
+  SUM(CASE WHEN e.resolution IN ('resolved','inferred') THEN 1 ELSE 0 END) AS ok,
+  SUM(CASE WHEN e.resolution_reason IN ('external-module','global-builtin','receiver-builtin','receiver-external') THEN 1 ELSE 0 END) AS external,
+  SUM(CASE WHEN e.resolution_reason IN ('local-binding','receiver-local') THEN 1 ELSE 0 END) AS localb,
+  SUM(CASE WHEN e.resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class') THEN 1 ELSE 0 END) AS needstype,
+  SUM(CASE WHEN e.resolution_reason LIKE 'ambiguous%' THEN 1 ELSE 0 END) AS ambig,
+  SUM(CASE WHEN e.resolution_reason IN ('module-unresolved','name-not-exported') THEN 1 ELSE 0 END) AS broken,
+  SUM(CASE WHEN e.resolution_reason = 'no-candidate' THEN 1 ELSE 0 END) AS unknown`;
+async function codeMapStatus() {
+  const targets = codeMapTargets();
+  const out = { installed: false, targets, projects: [], job: cmJobPublic() };
+  const mod = await getCodeMapStoreMod();
+  if (!mod) return out;
+  out.installed = true;
+  let store = null;
+  try {
+    store = await mod.openStore(INSTANCE_ROOT, { readonly: true });
+    const db = store.db;
+    const projects = db.prepare(`SELECT id, solution, root, vcs_head, dirty, indexed_at FROM projects ORDER BY solution`).all();
+    for (const p of projects) {
+      const files = db.prepare(`SELECT COUNT(*) AS n FROM files WHERE project_id = ?`).get(p.id).n;
+      const syms = db.prepare(`SELECT COUNT(*) AS n FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = ?`).get(p.id).n;
+      const perLang = db
+        .prepare(
+          `SELECT f.lang, COUNT(DISTINCT f.id) AS files, ${CM_BUCKET_SQL}
+           FROM files f LEFT JOIN edges e ON e.src_file_id = f.id
+           WHERE f.project_id = ? GROUP BY f.lang ORDER BY files DESC`,
+        )
+        .all(p.id);
+      const tot = db.prepare(`SELECT ${CM_BUCKET_SQL} FROM edges e WHERE e.project_id = ?`).get(p.id);
+      out.projects.push({
+        id: p.id,
+        solution: p.solution,
+        root: p.root,
+        head: p.vcs_head ? String(p.vcs_head).slice(0, 8) : null,
+        dirty: !!p.dirty,
+        indexedAt: p.indexed_at,
+        files,
+        symbols: syms,
+        buckets: tot,
+        perLang,
+      });
+    }
+  } catch {
+    /* empty/locked index — return what we have */
+  } finally {
+    try { store?.close(); } catch { /* already closed */ }
+  }
+  return out;
+}
+// 함수별 한국어 한 줄 설명 오버레이 — 에이전트가 소스를 읽고 생성해 두는 사이드카.
+// 키: "<프로젝트 solution>::<파일 상대경로>::<qualified_name 또는 name>" → 한국어 설명.
+// (solution 접두사: 프로젝트끼리 같은 상대경로·심볼명이 겹칠 수 있어 — Codex 지적 2026-08-10)
+let cmDocsKoCache = { mtime: -1, map: {} };
+function codeMapDocsKo() {
+  if (!INSTANCE_ROOT) return {};
+  const p = join(INSTANCE_ROOT, "data", "_indexes", "code-map.docs-ko.json");
+  try {
+    const st = statSync(p);
+    if (st.mtimeMs !== cmDocsKoCache.mtime) {
+      // 내용 검증: 객체가 아니거나 값이 문자열이 아니면 버린다 (깨진 파일이 hubs 응답을 500으로 만들지 않게)
+      const raw = JSON.parse(readFileSync(p, "utf8"));
+      const map = {};
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === "string" && v.trim()) map[k] = v.slice(0, 200);
+        }
+      }
+      cmDocsKoCache = { mtime: st.mtimeMs, map };
+    }
+  } catch {
+    cmDocsKoCache = { mtime: -1, map: {} };
+  }
+  return cmDocsKoCache.map;
+}
+function cmJobPublic() {
+  return {
+    running: cmJob.running,
+    kind: cmJob.kind,
+    startedAt: cmJob.startedAt,
+    endedAt: cmJob.endedAt,
+    exitCode: cmJob.exitCode,
+    lines: cmJob.lines.slice(-120),
+  };
+}
+/** Neighborhood subgraph for the drill-down view: seed symbol → graded
+ *  callers+callees, breadth-first up to `hops`, hard node/link caps so a hub
+ *  symbol can never return an unreadable hairball. */
+async function codeMapGraph(projectId, symbolId, hops) {
+  const mod = await getCodeMapStoreMod();
+  if (!mod) return { error: "not installed" };
+  let store = null;
+  try {
+    store = await mod.openStore(INSTANCE_ROOT, { readonly: true });
+    const db = store.db;
+    const NODE_CAP = 140;
+    const LINK_CAP = 420;
+    const symById = db.prepare(
+      `SELECT s.id, s.name, s.kind, s.line, s.exported, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?`,
+    );
+    const calleesOf = db.prepare(
+      `SELECT DISTINCT e.dst_symbol_id AS id FROM edges e
+       WHERE e.kind = 'call' AND e.resolution IN ('resolved','inferred') AND e.dst_symbol_id IS NOT NULL
+         AND e.src_symbol_id IN (SELECT id FROM symbols WHERE id = ? OR container_id = ?) LIMIT 60`,
+    );
+    const callersOf = db.prepare(
+      `SELECT DISTINCT COALESCE(s2.container_id, e.src_symbol_id) AS id FROM edges e
+       LEFT JOIN symbols s2 ON s2.id = e.src_symbol_id AND s2.kind NOT IN ('function','method','class')
+       WHERE e.kind = 'call' AND e.resolution IN ('resolved','inferred') AND e.dst_symbol_id = ?
+         AND e.src_symbol_id IS NOT NULL LIMIT 60`,
+    );
+    const linkRows = db.prepare(
+      `SELECT DISTINCT e.src_symbol_id AS s, e.dst_symbol_id AS d, e.resolution AS r FROM edges e
+       WHERE e.kind = 'call' AND e.resolution IN ('resolved','inferred')
+         AND e.src_symbol_id IS NOT NULL AND e.dst_symbol_id IS NOT NULL`,
+    );
+    const nodes = new Map();
+    const addNode = (id, depth) => {
+      if (id == null || nodes.has(id) || nodes.size >= NODE_CAP) return false;
+      const row = symById.get(id);
+      if (!row) return false;
+      nodes.set(id, { id, name: row.name, kind: row.kind, file: String(row.path).replace(/\\/g, "/"), line: row.line, exported: !!row.exported, depth });
+      return true;
+    };
+    addNode(symbolId, 0);
+    let frontier = [symbolId];
+    for (let h = 1; h <= hops && frontier.length && nodes.size < NODE_CAP; h++) {
+      const next = [];
+      for (const id of frontier) {
+        for (const r of calleesOf.all(id, id)) if (addNode(r.id, h)) next.push(r.id);
+        for (const r of callersOf.all(id)) if (addNode(r.id, h)) next.push(r.id);
+        if (nodes.size >= NODE_CAP) break;
+      }
+      frontier = next;
+    }
+    // links among the collected node set (both endpoints mapped to container-level nodes)
+    const links = [];
+    const seen = new Set();
+    for (const e of linkRows.all()) {
+      const s = nodes.has(e.s) ? e.s : null;
+      const d = nodes.has(e.d) ? e.d : null;
+      if (s == null || d == null || s === d) continue;
+      const key = s + ">" + d;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      links.push({ source: s, target: d, resolution: e.r });
+      if (links.length >= LINK_CAP) break;
+    }
+    return { nodes: [...nodes.values()], links, truncated: nodes.size >= NODE_CAP || links.length >= LINK_CAP };
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  } finally {
+    try { store?.close(); } catch { /* already closed */ }
+  }
+}
+
+function send(res, code, body, type = "application/json") {
+  // Shared hamburger menu on EVERY served HTML page: inject /menu.js into successful full-page
+  // HTML responses (dashboard, /graph, /concepts, /extraction, /pages/*) so the left drawer
+  // works everywhere without editing each page. Skipped when the page already carries it.
+  if (
+    code === 200 && typeof body === "string" && String(type).startsWith("text/html") &&
+    // already carries the menu? match a real script tag, not just the substring (a doc SHOWING
+    // the string in a code sample must not suppress its own menu) — Codex review fix
+    !/<script\b[^>]*\bsrc=["'][^"']*\/menu\.js["']/i.test(body)
+  ) {
+    const tag = '<script src="/menu.js" defer></script>';
+    // inject before the LAST </body> (case-insensitive) — the first one could be inside a code
+    // sample/string in a doc page, which would corrupt the page — Codex review fix
+    const idx = body.toLowerCase().lastIndexOf("</body>");
+    body = idx >= 0 ? body.slice(0, idx) + tag + body.slice(idx) : body + "\n" + tag;
+  }
+  res.writeHead(code, {
+    "content-type": type,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(body);
+}
+// DNS-rebinding guard: a malicious page can point its own hostname at 127.0.0.1 and then
+// read this loopback server cross-origin. The browser still sends THAT hostname as Host,
+// so accepting only loopback names closes the trick. No Host header (curl HTTP/1.0 probes)
+// stays allowed — the attack requires a browser, and browsers always send Host.
+function hostAllowed(req) {
+  const raw = String(req.headers.host || "");
+  if (!raw) return true;
+  const name = raw.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  return name === "127.0.0.1" || name === "localhost" || name === "::1";
+}
+const server = http.createServer(async (req, res) => {
+  try {
+    if (!hostAllowed(req)) return send(res, 403, "forbidden host", "text/plain");
+    const url = (req.url || "/").split("?")[0];
+    if (url === "/" || url === "/index.html") {
+      const html = join(SCRIPT_DIR, "index.html");
+      return existsSync(html)
+        ? send(res, 200, readFileSync(html, "utf8"), "text/html; charset=utf-8")
+        : send(res, 500, "index.html missing", "text/plain");
+    }
+    if (url === "/menu.js") {
+      const f = join(SCRIPT_DIR, "menu.js");
+      if (!existsSync(f)) return send(res, 404, "menu.js missing", "text/plain");
+      // Prepend the availability list so the drawer only shows /pages/* entries that exist
+      // on THIS machine (an instance without the authored diagram pages hides them).
+      const avail = availablePages().map(({ slug, icon, label, dev }) => ({ slug, icon, label, dev }));
+      const inject = `window.__vxPages = ${JSON.stringify(avail)};\n`;
+      return send(res, 200, inject + readFileSync(f, "utf8"), "application/javascript; charset=utf-8");
+    }
+    if (url.startsWith("/pages/")) {
+      const page = pageBySlug.get(url.slice("/pages/".length));
+      if (!page) return send(res, 404, "unknown page", "text/plain");
+      if (!PAGES_DIR) return send(res, 404, "no pages dir configured", "text/plain");
+      const abs = join(PAGES_DIR, page.file);
+      if (!existsSync(abs)) return send(res, 404, "page file missing", "text/plain");
+      // The DIR is containment-checked at boot, but a manifest-named FILE inside it could
+      // itself be a symlink pointing outside the instance — realpath the file too and
+      // serve it only from within the instance (Codex round 2).
+      try {
+        const caseNorm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+        const rel = relative(caseNorm(realpathSync(INSTANCE_ROOT)), caseNorm(realpathSync(abs)));
+        if (rel.startsWith("..") || isAbsolute(rel)) return send(res, 404, "page outside the instance", "text/plain");
+      } catch {
+        return send(res, 404, "page unreadable", "text/plain");
+      }
+      return send(res, 200, readFileSync(abs, "utf8"), "text/html; charset=utf-8");
+    }
+    if (url === "/concepts") {
+      // Concept guide (static, read fresh per request like index.html so edits need no restart).
+      const cg = join(SCRIPT_DIR, "concepts.html");
+      return existsSync(cg)
+        ? send(res, 200, readFileSync(cg, "utf8"), "text/html; charset=utf-8")
+        : send(res, 404, "concepts.html missing", "text/plain");
+    }
+    if (url === "/code-map") {
+      // 코드맵 페이지 (static, read fresh per request so edits need no restart).
+      const cm = join(SCRIPT_DIR, "code-map.html");
+      return existsSync(cm)
+        ? send(res, 200, readFileSync(cm, "utf8"), "text/html; charset=utf-8")
+        : send(res, 404, "code-map.html missing", "text/plain");
+    }
+    if (url === "/code-map/viz") {
+      // 시각화 전용 전체 화면 지면 (2026-08-10 운영자: 위저드 안 560px는 좁다)
+      const cmv = join(SCRIPT_DIR, "code-map-viz.html");
+      return existsSync(cmv)
+        ? send(res, 200, readFileSync(cmv, "utf8"), "text/html; charset=utf-8")
+        : send(res, 404, "code-map-viz.html missing", "text/plain");
+    }
+    if (url === "/graph") {
+      // Reuse the ontos-graph-viewer generators — generate a FRESH self-contained graph HTML from the
+      // current ontos.sqlite and serve it (no duplication). ASYNC (execFile) so a slow build never blocks.
+      // `?v=3d` → WebGPU particle/edge-flow viewer; `?v=2d` → Canvas viewer. Bare /graph serves a tiny
+      // wrapper with a 2D/3D selector (remembered in localStorage, DEFAULT 3D) over a full-page iframe.
+      if (!DATA_DIR) return send(res, 500, "<p>data dir not found</p>", "text/html");
+      let v = "";
+      try { v = new URL(req.url, "http://localhost").searchParams.get("v") || ""; } catch { /* bad url */ }
+      if (v !== "2d" && v !== "3d") {
+        const wrapper =
+          '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>ontos 그래프</title>' +
+          '<style>html,body{margin:0;height:100%;background:#0b0d12;font-family:"Segoe UI","Malgun Gothic",sans-serif}' +
+          '#sel{position:fixed;top:10px;right:14px;z-index:10;background:rgba(23,26,33,.92);border:1px solid #2a2f3a;border-radius:8px;padding:6px 9px;color:#e6e9ef;font-size:14px;box-shadow:0 2px 10px rgba(0,0,0,.5)}' +
+          '#sel select{background:#1e222b;color:#e6e9ef;border:1px solid #2a2f3a;border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer;margin-left:4px}' +
+          '#gf{position:absolute;inset:0;width:100%;height:100%;border:0}</style></head><body>' +
+          '<div id="sel">표현 <select id="v"><option value="3d">3D · WebGPU (입자·번개)</option><option value="2d">2D · Canvas</option></select></div>' +
+          '<iframe id="gf" allow="fullscreen"></iframe>' +
+          '<script>(function(){var K="ontosGraphVariant",x=localStorage.getItem(K);if(x!=="2d"&&x!=="3d")x="3d";' +
+          'function src(v){return "/graph?v="+v+"&embed=1"}document.getElementById("v").value=x;document.getElementById("gf").src=src(x);' +
+          'document.getElementById("v").addEventListener("change",function(e){var nv=e.target.value;localStorage.setItem(K,nv);document.getElementById("gf").src=src(nv);});})();</script>' +
+          "</body></html>";
+        return send(res, 200, wrapper, "text/html; charset=utf-8");
+      }
+      const genFile = v === "3d" ? "gen-edgeflow-webgpu.mjs" : "gen.mjs";
+      const gen = join(DATA_DIR, "Tools", "ontos-graph-viewer", genFile);
+      if (!existsSync(gen)) return send(res, 404, `<p>graph generator not found (${htmlEscape(genFile)})</p>`, "text/html");
+      const out = join(tmpdir(), v === "3d" ? "vortex-ontos-graph-3d.html" : "vortex-ontos-graph-2d.html");
+      return execFile(process.execPath, [gen, DATA_DIR, out], { timeout: 25000, windowsHide: true }, (err) => {
+        if (err) return send(res, 500, `<p>graph generation failed: ${htmlEscape(String(err.message || err))}</p>`, "text/html; charset=utf-8");
+        try {
+          send(res, 200, readFileSync(out, "utf8"), "text/html; charset=utf-8");
+        } catch {
+          send(res, 500, "<p>graph read failed</p>", "text/html; charset=utf-8");
+        }
+      });
+    }
+    if (url === "/view") {
+      // Read-only source viewer. STRICT containment: resolve under DATA_DIR, realpath (symlink-safe),
+      // require the real path to stay inside DATA_DIR, and only serve .md / .jsonl. Never lists/serves
+      // anything else — defends against ?path=../../ traversal and symlink escape.
+      if (!DATA_DIR) return send(res, 500, "data dir not found", "text/plain");
+      let q = "";
+      try {
+        q = new URL(req.url, "http://localhost").searchParams.get("path") || "";
+      } catch {
+        /* bad url */
+      }
+      let real, rootReal;
+      try {
+        rootReal = realpathSync(DATA_DIR);
+        real = realpathSync(resolve(DATA_DIR, q));
+      } catch {
+        return send(res, 404, "not found", "text/plain");
+      }
+      const rel = relative(rootReal, real);
+      if (rel.startsWith("..") || isAbsolute(rel)) return send(res, 403, "outside data dir", "text/plain");
+      if (!/\.(md|jsonl)$/i.test(real)) return send(res, 403, "only .md / .jsonl files", "text/plain");
+      let st;
+      try {
+        st = statSync(real);
+      } catch {
+        return send(res, 404, "not found", "text/plain");
+      }
+      if (!st.isFile()) return send(res, 403, "not a regular file", "text/plain"); // dir / device / fifo → refuse
+      const CAP = 200000;
+      let body, note = "";
+      try {
+        if (st.size > CAP) {
+          // Read only the first CAP bytes — never pull a huge file fully into memory (DoS guard, codex).
+          const fd = openSync(real, "r");
+          try {
+            const buf = Buffer.alloc(CAP);
+            const n = readSync(fd, buf, 0, CAP, 0);
+            body = buf.subarray(0, n).toString("utf8");
+          } finally {
+            closeSync(fd);
+          }
+          note = `\n\n… (${CAP.toLocaleString()}바이트에서 잘림)`;
+        } else {
+          body = readFileSync(real, "utf8");
+        }
+      } catch {
+        return send(res, 404, "not found", "text/plain");
+      }
+      const relDisp = rel.replace(/\\/g, "/");
+      const isMd = /\.md$/i.test(real);
+      let content;
+      if (isMd) {
+        const { fm, body: md } = splitFrontmatter(body + note);
+        const fmBlock = fm ? `<div class="fm">${htmlEscape(fm)}</div>` : "";
+        content = fmBlock + `<article class="md">${mdToHtml(md)}</article>`;
+      } else {
+        content = `<pre>${htmlEscape(body + note)}</pre>`; // .jsonl etc. → raw, as before
+      }
+      // Back link works whether opened in a new tab (no history → href="/" loads the dashboard) or the
+      // same tab (history.back()). Either way the user lands back on the dashboard.
+      const html =
+        `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${htmlEscape(relDisp)}</title>` +
+        `<style>body{background:#0f1115;color:#e6e9ef;font:14px/1.65 system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif;margin:0;padding:18px 22px}` +
+        `.wrap{max-width:860px;margin:0 auto}h1.title{font:600 14px system-ui;color:#7aa2f7;margin:0 0 4px;word-break:break-all}` +
+        `.bar{color:#9aa3b2;font:12px system-ui;margin-bottom:16px}.bar a{color:#7aa2f7;text-decoration:none;border:1px solid #2a2f3a;border-radius:6px;padding:2px 9px;margin-right:8px}.bar a:hover{border-color:#7aa2f7}` +
+        `.fm{color:#9aa3b2;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;background:#14171d;border:1px solid #2a2f3a;border-left:3px solid #2a2f3a;border-radius:6px;padding:8px 12px;margin-bottom:16px}` +
+        `.md{word-wrap:break-word}.md h1,.md h2,.md h3,.md h4{line-height:1.3;margin:20px 0 8px}.md h1{font-size:23px;border-bottom:1px solid #2a2f3a;padding-bottom:5px}.md h2{font-size:19px;border-bottom:1px solid #2a2f3a;padding-bottom:4px}.md h3{font-size:16px}.md h4{font-size:14px;color:#cbd2de}` +
+        `.md p{margin:9px 0}.md a{color:#7aa2f7}.md ul,.md ol{margin:8px 0;padding-left:24px}.md li{margin:3px 0}.md code{background:#1e222b;padding:1px 6px;border-radius:4px;font:12px ui-monospace,Consolas,monospace}` +
+        `.md pre{background:#171a21;border:1px solid #2a2f3a;border-radius:8px;padding:12px 14px;overflow:auto}.md pre code{background:none;padding:0;font-size:12.5px;line-height:1.5}` +
+        `.md blockquote{margin:10px 0;padding:2px 14px;border-left:3px solid #3a4150;color:#aab2c0}.md hr{border:0;border-top:1px solid #2a2f3a;margin:18px 0}` +
+        `.md .wl{color:#7aa2f7;background:#1b2433;border-radius:4px;padding:0 5px;font-size:.95em}.md strong{color:#f0f3f9}` +
+        `pre{white-space:pre-wrap;word-break:break-word;background:#171a21;border:1px solid #2a2f3a;border-radius:8px;padding:14px;font:12.5px/1.5 ui-monospace,Consolas,monospace}</style>` +
+        `<div class="wrap"><div class="bar"><a href="/" onclick="if(window.history.length>1){history.back();return false}">← 뒤로</a><span>읽기 전용 · ${htmlEscape(relDisp)}</span></div>` +
+        content + `</div>`;
+      return send(res, 200, html, "text/html; charset=utf-8");
+    }
+    if (url === "/extraction") return send(res, 200, extractionPageHtml(), "text/html; charset=utf-8");
+    if (url === "/api/extraction/items") return send(res, 200, JSON.stringify(await extractionItems()));
+    if (url === "/api/extraction/run") {
+      // Mutating route — same protections as /api/fix (POST + dashboard header + same-host origin),
+      // plus a single-process guard: one extraction batch at a time, ever.
+      if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
+      if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
+      const origin2 = req.headers.origin;
+      if (origin2 && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(origin2)) return send(res, 403, JSON.stringify({ error: "foreign origin" }));
+      if (!DATA_DIR) return send(res, 400, JSON.stringify({ error: "data dir not found" }));
+      let kind = "";
+      let backend = "";
+      let targetsRaw = [];
+      // Preferred: JSON body {kind, targets:[...]} — a full backlog of long Korean rel paths
+      // overflows a URL query / header-size limit. Query params kept as a fallback.
+      if (/application\/json/i.test(String(req.headers["content-type"] || ""))) {
+        try {
+          const body = await readRequestBody(req, 512 * 1024);
+          const j = JSON.parse(body || "{}");
+          kind = typeof j.kind === "string" ? j.kind : "";
+          backend = typeof j.backend === "string" ? j.backend : "";
+          targetsRaw = Array.isArray(j.targets) ? j.targets.map((s) => String(s).trim()).filter(Boolean) : [];
+        } catch {
+          return send(res, 400, JSON.stringify({ error: "bad JSON body" }));
+        }
+      } else {
+        try {
+          const q = new URL(req.url, "http://localhost").searchParams;
+          kind = q.get("kind") || "";
+          backend = q.get("backend") || "";
+          targetsRaw = (q.get("targets") || "").split(",").map((s) => s.trim()).filter(Boolean);
+        } catch {
+          /* bad url */
+        }
+      }
+      if (kind !== "worklog" && kind !== "conversation") return send(res, 400, JSON.stringify({ error: "kind must be worklog|conversation" }));
+      if (kind === "worklog") {
+        if (!backend) backend = "codex";
+        if (backend !== "claude" && backend !== "codex") return send(res, 400, JSON.stringify({ error: "backend must be claude|codex" }));
+      } else {
+        backend = "auto"; // conversation extraction always follows each transcript's source host
+      }
+      // Cap = a runaway backstop only (the whole worklog backlog is ~220): selection is no
+      // longer limited to 20 — the sequential runner just takes ~1 min/item for big batches.
+      if (targetsRaw.length === 0 || targetsRaw.length > 500) return send(res, 400, JSON.stringify({ error: "1..500 targets required" }));
+      // single-process guard: a live marker (or a just-spawned runner that hasn't written
+      // its marker yet) refuses a second batch — the UI shows 추출중 and disables buttons.
+      const om = await getOntosModule();
+      let live = null;
+      try {
+        live = om?.enrich && typeof om.enrich.readExtractionRun === "function" ? om.enrich.readExtractionRun(DATA_DIR) : null;
+      } catch {
+        live = null;
+      }
+      if (live || Date.now() - extractionSpawnAt < 8000) {
+        return send(res, 409, JSON.stringify({ error: "extraction already running", running: live }));
+      }
+      // Validate every target: inside the right subtree, right extension, exists. The
+      // runner re-checks (belt+braces) — a traversal-y rel path dies here first.
+      const baseDir = kind === "worklog" ? join(DATA_DIR, "worklog") : join(DATA_DIR, "_session-archive", "normalized");
+      const ext = kind === "worklog" ? ".md" : ".jsonl";
+      const abs = [];
+      for (const rel of targetsRaw) {
+        const p = resolve(DATA_DIR, rel);
+        if (!p.startsWith(baseDir + sep) || !p.endsWith(ext) || !existsSync(p)) {
+          return send(res, 400, JSON.stringify({ error: `invalid target: ${rel}` }));
+        }
+        abs.push(p);
+      }
+      const runner = join(DATA_DIR, "Tools", "ontos-extract-runner.ps1");
+      if (!existsSync(runner)) return send(res, 500, JSON.stringify({ error: "runner script not found (data/Tools/ontos-extract-runner.ps1)" }));
+      // A big batch of long Korean paths can overflow the ~32K Windows command line —
+      // hand the list over via a temp file instead (the runner deletes it after reading).
+      const targetsJoined = abs.join(";");
+      let runnerArgs;
+      if (targetsJoined.length > 4000) {
+        const tf = join(tmpdir(), `vortex-extract-targets-${Date.now()}-${Math.floor(Math.random() * 1e6)}.txt`);
+        writeFileSync(tf, targetsJoined, "utf8");
+        runnerArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", runner, "-Kind", kind, "-Backend", backend, "-TargetsFile", tf];
+      } else {
+        runnerArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", runner, "-Kind", kind, "-Backend", backend, "-Targets", targetsJoined];
+      }
+      // ATTACHED spawn on purpose: `detached: true` makes this pwsh exit 0 immediately
+      // without running the script (reproduced 2026-07-06 — same spawn works attached,
+      // pid-verified end-to-end). On Windows an attached child is NOT killed when the
+      // parent exits (no job object), and the runner ingests per item, so even a server
+      // restart mid-batch loses nothing beyond the in-flight item.
+      const launchRunner = (exe, onError) => {
+        try {
+          const c = spawn(exe, runnerArgs, { stdio: "ignore", windowsHide: true, cwd: INSTANCE_ROOT || undefined });
+          c.on("error", onError);
+          c.unref();
+          return true;
+        } catch {
+          onError();
+          return false;
+        }
+      };
+      // pwsh (7+) first; async spawn failure falls back to Windows PowerShell 5.1.
+      launchRunner("pwsh", () => launchRunner("powershell", () => {}));
+      extractionSpawnAt = Date.now();
+      return send(res, 202, JSON.stringify({ started: true, kind, backend: kind === "worklog" ? backend : "source-host", targets: targetsRaw.length }));
+    }
+    // ── /api/code-map/* — 코드맵 페이지 전용 ─────────────────────────────────
+    if (url === "/api/code-map/status") {
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      return send(res, 200, JSON.stringify(await codeMapStatus()));
+    }
+    if (url === "/api/code-map/job") return send(res, 200, JSON.stringify(cmJobPublic()));
+    if (url === "/api/code-map/runs") {
+      // 분석 실행 이력 — code-map이 남기는 추가 전용 로그(jsonl, 색인 재구축과 무관하게 보존)
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      const p = join(INSTANCE_ROOT, "data", "_indexes", "code-map.runs.jsonl");
+      let runs = [];
+      try {
+        runs = readFileSync(p, "utf8").split("\n").filter(Boolean).slice(-30)
+          .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+          .filter(Boolean).reverse();
+      } catch { /* 아직 이력 없음 */ }
+      return send(res, 200, JSON.stringify({ runs }));
+    }
+    if (url === "/api/code-map/symbols") {
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      let q = "", project = 0;
+      try {
+        const sp = new URL(req.url, "http://localhost").searchParams;
+        q = (sp.get("q") || "").trim();
+        project = Number(sp.get("project") || 0) || 0;
+      } catch { /* bad url */ }
+      if (q.length < 2 || q.length > 120) return send(res, 200, JSON.stringify({ symbols: [] }));
+      const mod = await getCodeMapStoreMod();
+      if (!mod) return send(res, 200, JSON.stringify({ symbols: [] }));
+      let store = null;
+      try {
+        store = await mod.openStore(INSTANCE_ROOT, { readonly: true });
+        // prefix match, exported+shortest first; LIKE escape for _ and %
+        // 호출 지도의 시드가 될 수 있는 종류만 후보로 올린다 — 지역 변수까지
+        // 검색에 노출돼 외톨이 노드가 그려지던 버그의 근본 수정 (2026-08-10).
+        const esc = q.replace(/([%_\\])/g, "\\$1");
+        const rows = store.db
+          .prepare(
+            `SELECT s.id, s.name, s.qualified_name, s.kind, s.line, s.exported, f.path, f.project_id
+             FROM symbols s JOIN files f ON f.id = s.file_id
+             WHERE s.name LIKE ? ESCAPE '\\' AND s.kind IN ('function','method','class')
+               ${project ? "AND f.project_id = ?" : ""}
+             ORDER BY (s.name = ?) DESC, (s.container_id IS NULL) DESC, s.exported DESC, LENGTH(s.name), s.name LIMIT 30`,
+          )
+          .all(...(project ? [esc + "%", project, q] : [esc + "%", q]));
+        return send(res, 200, JSON.stringify({
+          symbols: rows.map((r) => ({
+            id: r.id, name: r.name, qname: r.qualified_name, kind: r.kind, line: r.line,
+            exported: !!r.exported, file: String(r.path).replace(/\\/g, "/"), project: r.project_id,
+          })),
+        }));
+      } catch {
+        return send(res, 200, JSON.stringify({ symbols: [] }));
+      } finally {
+        try { store?.close(); } catch { /* already closed */ }
+      }
+    }
+    if (url === "/api/code-map/graph") {
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      let symbol = 0, hops = 2, project = 0;
+      try {
+        const sp = new URL(req.url, "http://localhost").searchParams;
+        symbol = Number(sp.get("symbol") || 0) || 0;
+        project = Number(sp.get("project") || 0) || 0;
+        hops = Math.min(3, Math.max(1, Number(sp.get("hops") || 2) || 2));
+      } catch { /* bad url */ }
+      if (!symbol) return send(res, 400, JSON.stringify({ error: "symbol id required" }));
+      void project; // seed symbol already pins the project
+      return send(res, 200, JSON.stringify(await codeMapGraph(project, symbol, hops)));
+    }
+    if (url === "/api/code-map/hubs") {
+      // 하단 패널용 주요 함수 목록: 호출받는 횟수(incoming) 순 — Sourcetrail의
+      // "심볼 중심 탐색"과 CodeScene의 "핫스팟 우선" 패턴 차용 (2026-08-10).
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      let project = 0, limit = 60;
+      try {
+        const sp = new URL(req.url, "http://localhost").searchParams;
+        project = Number(sp.get("project") || 0) || 0;
+        limit = Math.min(200, Math.max(10, Number(sp.get("limit") || 60) || 60));
+      } catch { /* bad url */ }
+      if (!project) return send(res, 400, JSON.stringify({ error: "project id required" }));
+      const mod = await getCodeMapStoreMod();
+      if (!mod) return send(res, 500, JSON.stringify({ error: "code-map not installed" }));
+      let store = null;
+      try {
+        store = await mod.openStore(INSTANCE_ROOT, { readonly: true });
+        const rows = store.db.prepare(
+          `SELECT s.id, s.name, s.qualified_name AS qname, s.kind, s.line, s.exported, s.signature, s.doc, f.path,
+                  (SELECT COUNT(*) FROM edges e WHERE e.dst_symbol_id = s.id AND e.kind = 'call'
+                     AND e.resolution IN ('resolved','inferred')) AS incoming,
+                  (SELECT COUNT(*) FROM edges e WHERE e.kind = 'call' AND e.dst_symbol_id IS NOT NULL
+                     AND e.src_symbol_id IN (SELECT s2.id FROM symbols s2 WHERE s2.id = s.id OR s2.container_id = s.id)) AS outgoing
+           FROM symbols s JOIN files f ON f.id = s.file_id
+           WHERE f.project_id = ? AND s.container_id IS NULL AND s.kind IN ('function','class','method')
+           ORDER BY incoming DESC, s.exported DESC, outgoing DESC LIMIT ?`,
+        ).all(project, limit);
+        const docsKo = codeMapDocsKo();
+        const solution = (store.db.prepare(`SELECT solution FROM projects WHERE id = ?`).get(project) || {}).solution || "";
+        return send(res, 200, JSON.stringify({
+          symbols: rows.map((r) => {
+            const file = String(r.path).replace(/\\/g, "/");
+            return {
+              id: r.id, name: r.name, qname: r.qname, kind: r.kind, line: r.line, exported: !!r.exported,
+              signature: r.signature ? String(r.signature).slice(0, 160) : null,
+              doc: r.doc ? String(r.doc).slice(0, 220) : null,
+              docKo: docsKo[`${solution}::${file}::${r.qname || r.name}`] || null,
+              file,
+              incoming: r.incoming, outgoing: r.outgoing,
+            };
+          }),
+        }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: String(e?.message || e) }));
+      } finally {
+        try { store?.close(); } catch { /* already closed */ }
+      }
+    }
+    if (url === "/api/code-map/overview") {
+      // 전체 구조(파일 지도): 파일 = 노드(크기∝심볼 수, 색=언어), 임포트 = 선(굵기∝횟수).
+      // 검색 없이 프로젝트만 고르면 아키텍처가 한눈에 보이는 뷰 (2026-08-10 운영자 요청).
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      let project = 0;
+      try { project = Number(new URL(req.url, "http://localhost").searchParams.get("project") || 0) || 0; } catch { /* bad url */ }
+      if (!project) return send(res, 400, JSON.stringify({ error: "project id required" }));
+      const mod = await getCodeMapStoreMod();
+      if (!mod) return send(res, 500, JSON.stringify({ error: "code-map not installed" }));
+      let store = null;
+      try {
+        store = await mod.openStore(INSTANCE_ROOT, { readonly: true });
+        const db = store.db;
+        const files = db.prepare(
+          `SELECT f.id, f.path, f.lang, COUNT(s.id) AS syms FROM files f
+           LEFT JOIN symbols s ON s.file_id = f.id
+           WHERE f.project_id = ? GROUP BY f.id`,
+        ).all(project);
+        const links = db.prepare(
+          `SELECT i.file_id AS src, i.resolved_file_id AS dst, COUNT(*) AS n FROM imports i
+           JOIN files f ON f.id = i.file_id
+           WHERE f.project_id = ? AND i.resolved_file_id IS NOT NULL AND i.resolved_file_id != i.file_id
+           GROUP BY i.file_id, i.resolved_file_id`,
+        ).all(project);
+        // 파일별 대표(내보낸) 심볼 몇 개 — 클릭 시 함수 지도로 파고드는 손잡이
+        const tops = db.prepare(
+          `SELECT s.file_id AS fid, s.id, s.name FROM symbols s JOIN files f ON f.id = s.file_id
+           WHERE f.project_id = ? AND s.exported = 1 AND s.container_id IS NULL
+             AND s.kind IN ('function','class','method') ORDER BY s.file_id, s.line`,
+        ).all(project);
+        const topBy = new Map();
+        for (const t of tops) {
+          const arr = topBy.get(t.fid) || [];
+          if (arr.length < 5) { arr.push({ id: t.id, name: t.name }); topBy.set(t.fid, arr); }
+        }
+        // 상한: 노드가 많으면 연결도(degree)+심볼 수 상위만 남긴다
+        const NODE_CAP = 260;
+        const degree = new Map();
+        for (const l of links) {
+          degree.set(l.src, (degree.get(l.src) || 0) + l.n);
+          degree.set(l.dst, (degree.get(l.dst) || 0) + l.n);
+        }
+        let keep = files;
+        let truncated = false;
+        if (files.length > NODE_CAP) {
+          keep = [...files].sort((a, b) => ((degree.get(b.id) || 0) + b.syms) - ((degree.get(a.id) || 0) + a.syms)).slice(0, NODE_CAP);
+          truncated = true;
+        }
+        const keepIds = new Set(keep.map((f) => f.id));
+        return send(res, 200, JSON.stringify({
+          nodes: keep.map((f) => ({
+            id: f.id, path: String(f.path).replace(/\\/g, "/"), lang: f.lang, symbols: f.syms,
+            degree: degree.get(f.id) || 0, top: topBy.get(f.id) || [],
+          })),
+          links: links.filter((l) => keepIds.has(l.src) && keepIds.has(l.dst)).map((l) => ({ source: l.src, target: l.dst, n: l.n })),
+          truncated,
+        }));
+      } catch (e) {
+        return send(res, 500, JSON.stringify({ error: String(e?.message || e) }));
+      } finally {
+        try { store?.close(); } catch { /* already closed */ }
+      }
+    }
+    if (url === "/api/code-map/browse") {
+      // 폴더 선택 모달용 디렉터리 목록. 브라우저의 기본 폴더 선택창은 보안상 절대
+      // 경로를 내주지 않으므로, 루프백 전용 서버가 대신 나열한다 (읽기 전용 — 이름만,
+      // 파일 내용은 어떤 경로로도 안 나감). fetch 전용이라 대시보드 헤더를 요구.
+      if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
+      let dirQ = "";
+      try { dirQ = new URL(req.url, "http://localhost").searchParams.get("dir") || ""; } catch { /* bad url */ }
+      const drives = [];
+      for (let c = 65; c <= 90; c++) {
+        const d = String.fromCharCode(c) + ":\\";
+        try { if (existsSync(d)) drives.push(d); } catch { /* locked drive */ }
+      }
+      let dir = dirQ ? resolve(dirQ) : "";
+      if (!dir) {
+        const docs = join(homedir(), "Documents");
+        dir = existsSync(docs) ? docs : homedir();
+      }
+      let entries = [];
+      let error = null;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && !/^(\$|System Volume Information)/i.test(e.name))
+          .map((e) => {
+            let hasGit = false;
+            try { hasGit = existsSync(join(dir, e.name, ".git")); } catch { /* denied */ }
+            return { name: e.name, git: hasGit };
+          })
+          .sort((a, b) => (b.git - a.git) || a.name.localeCompare(b.name, "ko"));
+      } catch (e) {
+        error = "폴더를 열 수 없습니다 (권한 또는 경로 문제)";
+      }
+      const parent = dirname(dir);
+      return send(res, 200, JSON.stringify({
+        dir,
+        parent: parent !== dir ? parent : null,
+        isGit: existsSync(join(dir, ".git")),
+        dirs: entries.slice(0, 400),
+        drives,
+        home: homedir(),
+        docs: existsSync(join(homedir(), "Documents")) ? join(homedir(), "Documents") : null,
+        error,
+      }));
+    }
+    if (url === "/api/code-map/index") {
+      // Mutating route — same protections as /api/fix (POST + dashboard header + same-host origin).
+      if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
+      if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
+      const orig = req.headers.origin;
+      if (orig && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(orig)) return send(res, 403, JSON.stringify({ error: "foreign origin" }));
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      if (cmJob.running) return send(res, 409, JSON.stringify({ error: "이미 분석이 진행 중입니다", job: cmJobPublic() }));
+      let solution = "", full = false;
+      try {
+        const body = JSON.parse((await readRequestBody(req, 64 * 1024)) || "{}");
+        solution = typeof body.solution === "string" ? body.solution.trim() : "";
+        full = body.full === true;
+      } catch {
+        return send(res, 400, JSON.stringify({ error: "bad JSON body" }));
+      }
+      // --full rebuilds ALL targets by design (cannot be combined with --solution)
+      const args = ["index"];
+      if (full) args.push("--full");
+      else if (solution) {
+        if (!codeMapTargets().some((t) => t.solution === solution)) return send(res, 400, JSON.stringify({ error: "unknown solution" }));
+        args.push("--solution", solution);
+      }
+      const r = cmSpawn(args, full ? "전체 재구축" : solution ? `분석: ${solution}` : "분석(증분)");
+      return send(res, r.error ? 500 : 202, JSON.stringify(r.error ? r : { started: true, job: cmJobPublic() }));
+    }
+    if (url === "/api/code-map/add-target") {
+      // Mutating route — writes .agent/vortex.json via the shim, then indexes.
+      if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
+      if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
+      const orig2 = req.headers.origin;
+      if (orig2 && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(orig2)) return send(res, 403, JSON.stringify({ error: "foreign origin" }));
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      if (cmJob.running) return send(res, 409, JSON.stringify({ error: "이미 작업이 진행 중입니다", job: cmJobPublic() }));
+      let root = "", solution = "";
+      try {
+        const body = JSON.parse((await readRequestBody(req, 64 * 1024)) || "{}");
+        root = typeof body.root === "string" ? body.root.trim() : "";
+        solution = typeof body.solution === "string" ? body.solution.trim() : "";
+      } catch {
+        return send(res, 400, JSON.stringify({ error: "bad JSON body" }));
+      }
+      if (!root) return send(res, 400, JSON.stringify({ error: "root path required" }));
+      if (solution && !/^[\w.-]{1,64}$/.test(solution)) return send(res, 400, JSON.stringify({ error: "solution: 영문/숫자/._- 만" }));
+      // 검증: 실제로 존재하는 디렉터리만 (경로 자체는 로컬 사용자의 선택 — loopback 전용 서버)
+      const abs = resolve(INSTANCE_ROOT, root);
+      let stat0 = null;
+      try { stat0 = statSync(abs); } catch { /* missing */ }
+      if (!stat0 || !stat0.isDirectory()) return send(res, 400, JSON.stringify({ error: `폴더가 없습니다: ${abs}` }));
+      if (codeMapTargets().some((t) => resolve(INSTANCE_ROOT, t.root) === abs)) {
+        return send(res, 409, JSON.stringify({ error: "이미 등록된 대상입니다" }));
+      }
+      const args2 = ["add-target", abs];
+      if (solution) args2.push("--solution", solution);
+      const r2 = cmSpawn(args2, `등록+분석: ${solution || basename(abs)}`);
+      return send(res, r2.error ? 500 : 202, JSON.stringify(r2.error ? r2 : { started: true, job: cmJobPublic() }));
+    }
+    if (url === "/api/status") return send(res, 200, JSON.stringify(await buildStatus()));
+    // Cheap launcher probe — identity only, none of buildStatus's file-system sweep.
+    if (url === "/api/server") return send(res, 200, JSON.stringify({ server: serverIdentity() }));
+    if (url === "/api/health") return send(res, 200, JSON.stringify(await getHealth((req.url || "").includes("force=1"))));
+    if (url === "/api/fix") {
+      // The ONE mutating route. Runs only an ALLOWLISTED action (FIX_ACTIONS), only on POST, only
+      // with the dashboard's own custom header + a same-host (or absent) Origin — so a random web
+      // page you visit cannot CSRF localhost into running `npm audit fix` etc.
+      if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
+      if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
+      const origin = req.headers.origin;
+      if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(origin)) return send(res, 403, JSON.stringify({ error: "foreign origin" }));
+      let key = "";
+      try {
+        key = new URL(req.url, "http://localhost").searchParams.get("key") || "";
+      } catch {
+        /* bad url */
+      }
+      // own-property only — so "__proto__"/"toString"/"constructor" can't slip past as "known" keys.
+      if (!Object.hasOwn(FIX_ACTIONS, key)) return send(res, 400, JSON.stringify({ error: "unknown fix key" }));
+      if (!INSTANCE_ROOT) return send(res, 400, JSON.stringify({ error: "instance root not found — fixes unavailable" }));
+      const action = FIX_ACTIONS[key];
+      if (action.argv === null) return send(res, 400, JSON.stringify({ error: "fix unavailable" }));
+      const cwd = INSTANCE_ROOT;
+      const done = (err, stdout, stderr) => {
+        const out = `${stdout || ""}\n${stderr || ""}`.trim().slice(-4000) || "(no output)";
+        send(res, 200, JSON.stringify({ key, label: action.label, ok: !err, output: out }));
+      };
+      if (action.shell) {
+        exec(action.shell, { cwd, timeout: 180000, windowsHide: true }, done); // fixed literal string, no interpolation
+        return;
+      }
+      execFile(process.execPath, action.argv, { cwd, timeout: 180000, windowsHide: true }, done);
+      return;
+    }
+    return send(res, 404, JSON.stringify({ error: "not found" }));
+  } catch (e) {
+    send(res, 500, JSON.stringify({ error: String((e && e.message) || e) }));
+  }
+});
+
+// ── auto-exit: shut down when the LAST AI session (any host) closes ─────────
+// The user's ORIGINAL spec was "when Claude closes, the dashboard stops". The singleton launcher (one
+// dashboard shared across many terminals / hosts) later dropped that shutdown. Restored 2026-06-26 as
+// the CORRECT form: stop only when the LAST AI session is gone — Claude Code AND Codex, not Claude-only.
+//
+// "How many AI agent sessions are open?" — counts BOTH hosts with the SAME filters as
+// liveAgentProcessCounts(), so the panel and the shutdown agree. Claude Code = native claude.exe (minus
+// Desktop's AnthropicClaude install + Electron --type= children) OR an npm node.exe wrapper
+// (node_modules/[@anthropic-ai/]claude) — counting the node.exe wrapper fixes the old "npm install →
+// claude.exe count is 0 → false shutdown" caveat, so auto-exit is now safe on either build. Codex =
+// native codex.exe OR node.exe running @openai/codex/bin/codex.js. Background ontos extraction workers
+// (claude.exe carrying VORTEX_ONTOS_WORKER) ARE counted on purpose: while the autopilot is grinding —
+// often unattended — the dashboard should stay up so the run can be watched; it exits once that ends too.
+// Returns null on a failed probe → "unknown", which NEVER counts as zero (uncertainty must not shut down).
+function countAgentSessions() {
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      const script =
+        "$p=Get-CimInstance Win32_Process; " +
+        "$claude=@($p|Where-Object { " +
+          "($_.Name -ieq 'claude.exe' -and $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=') -or " +
+          "($_.Name -ieq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](?:@anthropic-ai[\\\\/])?claude') " +
+        "}).Count; " +
+        "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' }).Count; " +
+        "if($native -gt 0){$codex=$native}else{$codex=@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' }).Count}; " +
+        "Write-Output ($claude + $codex)";
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+        { timeout: 4000, windowsHide: true }, (err, stdout) => {
+          if (err) return resolve(null); // probe failed → unknown (never treat as 0)
+          const n = Number.parseInt(String(stdout).trim(), 10);
+          resolve(Number.isFinite(n) ? n : null);
+        });
+    } else {
+      // Linux/mac: claude + codex by process name; pgrep exit 1 = no match = 0, any other error = unknown.
+      execFile("pgrep", ["-x", "claude"], { timeout: 4000 }, (e1, o1) => {
+        const c = e1 ? (e1.code === 1 ? 0 : null) : String(o1).split(/\r?\n/).filter(Boolean).length;
+        execFile("pgrep", ["-x", "codex"], { timeout: 4000 }, (e2, o2) => {
+          const x = e2 ? (e2.code === 1 ? 0 : null) : String(o2).split(/\r?\n/).filter(Boolean).length;
+          const known = (c || 0) + (x || 0);
+          if (known > 0) return resolve(known);               // at least one host CONFIRMED alive → keep running
+          if (c === null || x === null) return resolve(null); // total looks 0 but a probe was unknown → unknown, never shut down
+          resolve(0);                                         // both probes succeeded and both 0 → confirmed zero
+        });
+      });
+    }
+  });
+}
+// Exit only after the count is a CONFIRMED 0 for two consecutive checks (~2 min grace) — a failed
+// probe (null) resets the streak, so uncertainty never triggers a shutdown.
+function startAutoExitMonitor() {
+  const CHECK_MS = 60_000, NEEDED = 2;
+  let zeroStreak = 0;
+  setInterval(async () => {
+    const n = await countAgentSessions();
+    if (n === null) { zeroStreak = 0; return; }
+    if (n <= 0) {
+      if (++zeroStreak >= NEEDED) {
+        console.log("[dashboard] no AI session (Claude/Codex) left — self-exiting");
+        process.exit(0);
+      }
+    } else {
+      zeroStreak = 0;
+    }
+  }, CHECK_MS);
+}
+
+function listen(port, triesLeft = 10) {
+  server.once("error", (e) => {
+    if (e.code === "EADDRINUSE" && SINGLETON) {
+      console.log(`[dashboard] port ${port} already serving — another instance owns it; exiting (singleton)`);
+      process.exit(0);
+    }
+    if (e.code === "EADDRINUSE" && triesLeft > 0) {
+      listen(port + 1, triesLeft - 1);
+    } else {
+      console.error(`[dashboard] could not listen: ${e.message}`);
+      process.exit(1);
+    }
+  });
+  server.listen(port, "127.0.0.1", () => {
+    const u = `http://127.0.0.1:${port}/`;
+    console.log(`[dashboard] VortEX status dashboard on ${u}${PKG_VERSION ? ` (base ${PKG_VERSION})` : ""}`);
+    console.log(`[dashboard] data dir: ${DATA_DIR || "(NOT FOUND — pass --data-dir)"}`);
+    if (PAGES_DIR) console.log(`[dashboard] pages dir: ${PAGES_DIR}`);
+    console.log(`[dashboard] read-only · loopback only · Ctrl-C to stop`);
+    if (AUTO_EXIT) {
+      console.log(`[dashboard] auto-exit on · will stop when the last AI session (Claude/Codex) closes`);
+      startAutoExitMonitor();
+    }
+    if (OPEN) {
+      const cmd = process.platform === "win32" ? "cmd" : process.platform === "darwin" ? "open" : "xdg-open";
+      const args = process.platform === "win32" ? ["/c", "start", "", u] : [u];
+      try {
+        execFile(cmd, args, { windowsHide: true });
+      } catch {
+        /* opening is best-effort */
+      }
+    }
+  });
+}
+listen(WANT_PORT);
