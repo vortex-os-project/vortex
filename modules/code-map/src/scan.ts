@@ -3,12 +3,12 @@
 // content hash, computed from the SAME byte buffer that gets parsed (stat is
 // re-checked after the read to close the scan/parse TOCTOU window).
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync, lstatSync, existsSync, readFileSync as readSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, lstatSync, existsSync, writeFileSync, mkdirSync, renameSync, readFileSync as readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { langForPath, type LangId } from "./languages.js";
-import { pathKey } from "./store.js";
+import { pathKey, indexDirOf } from "./store.js";
 
 export interface CodeMapTarget {
   solution: string;
@@ -36,19 +36,93 @@ const DEFAULT_EXCLUDE_DIRS = new Set([
   "__pycache__", ".venv", "venv", "target", "bin", "obj", ".next", ".nuxt", ".cache",
 ]);
 
-export function loadTargets(instanceRoot: string): CodeMapTarget[] {
+const TARGETS_FILE = "code-map.targets.json";
+
+/** Machine-local target list, kept next to the (also machine-local) index in
+ *  data/_indexes/. "What to analyze" is therefore per-PC, exactly like the
+ *  analysis DB — it is NOT synced through .agent/vortex.json. */
+function targetsFilePath(instanceRoot: string): string {
+  return join(indexDirOf(instanceRoot), TARGETS_FILE);
+}
+
+function sanitizeTargets(list: unknown): CodeMapTarget[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (t): t is CodeMapTarget =>
+      !!t && typeof (t as CodeMapTarget).solution === "string" && typeof (t as CodeMapTarget).root === "string",
+  );
+}
+
+function readLocalTargets(instanceRoot: string): CodeMapTarget[] | null {
+  let text: string;
+  try {
+    text = readFileSync(targetsFilePath(instanceRoot), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; // absent -> caller migrates
+    throw e; // permission/IO error: do NOT fall back to legacy (would clobber this PC's list)
+  }
+  // The file exists -> it is authoritative. A parse error MUST surface rather than
+  // silently re-seed from the synced config (which would overwrite this PC's list).
+  const raw = JSON.parse(text) as { targets?: unknown };
+  return sanitizeTargets(raw?.targets);
+}
+
+function readLegacyTargets(instanceRoot: string): CodeMapTarget[] {
   try {
     const raw = JSON.parse(readFileSync(join(instanceRoot, ".agent", "vortex.json"), "utf8")) as {
-      codeMap?: { targets?: CodeMapTarget[] };
+      codeMap?: { targets?: unknown };
     };
-    const targets = raw?.codeMap?.targets;
-    if (Array.isArray(targets)) {
-      return targets.filter((t) => t && typeof t.solution === "string" && typeof t.root === "string");
-    }
+    return sanitizeTargets(raw?.codeMap?.targets);
   } catch {
-    /* missing/broken config -> no targets */
+    return []; // missing/broken config -> nothing to migrate
   }
-  return [];
+}
+
+/** Atomic write of the machine-local target list (internal). */
+function saveTargets(instanceRoot: string, targets: CodeMapTarget[]): void {
+  const dir = indexDirOf(instanceRoot);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, TARGETS_FILE);
+  const tmp = path + ".tmp-" + randomUUID();
+  writeFileSync(tmp, JSON.stringify({ targets }, null, 2) + "\n");
+  renameSync(tmp, path);
+}
+
+export function loadTargets(instanceRoot: string): CodeMapTarget[] {
+  const local = readLocalTargets(instanceRoot);
+  if (local !== null) return local; // per-PC list is authoritative once it exists
+  // One-time migration from the legacy synced config: keep only targets whose
+  // root resolves to a directory ON THIS MACHINE, so each PC inherits just the
+  // repos it can actually analyze (another PC's absolute paths are dropped), then
+  // freeze the result locally so the list is thereafter per-PC.
+  const seed = readLegacyTargets(instanceRoot).filter((t) => {
+    try {
+      return statSync(targetRootAbs(instanceRoot, t)).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  try {
+    saveTargets(instanceRoot, seed);
+  } catch {
+    /* best-effort seed; still return the computed list */
+  }
+  return seed;
+}
+
+/** Register a target in the machine-local list (dedup by resolved root). */
+export function addTarget(
+  instanceRoot: string,
+  target: CodeMapTarget,
+): { added: boolean; targets: CodeMapTarget[] } {
+  const targets = loadTargets(instanceRoot);
+  const abs = targetRootAbs(instanceRoot, target);
+  if (targets.some((t) => targetRootAbs(instanceRoot, t) === abs)) {
+    return { added: false, targets };
+  }
+  const next = [...targets, target];
+  saveTargets(instanceRoot, next);
+  return { added: true, targets: next };
 }
 
 export function targetRootAbs(instanceRoot: string, target: CodeMapTarget): string {

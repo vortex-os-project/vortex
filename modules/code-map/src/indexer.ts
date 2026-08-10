@@ -70,7 +70,7 @@ export async function runIndex(instanceRoot: string, opts: IndexOptions = {}): P
   const allTargets = loadTargets(instanceRoot);
   let targets = allTargets.filter((t) => !opts.solution || t.solution === opts.solution);
   if (!targets.length) {
-    throw new Error(opts.solution ? `code-map: no target named '${opts.solution}' in .agent/vortex.json` : "code-map: no targets registered — run `code-map add-target <root>` first");
+    throw new Error(opts.solution ? `code-map: no target named '${opts.solution}' in the code-map target list` : "code-map: no targets registered — run `code-map add-target <root>` first");
   }
   const lock = IndexLock.acquire(indexDirOf(instanceRoot));
   if (!lock) throw new Error("code-map: another indexer is running (live heartbeat) — try again later");

@@ -5,10 +5,10 @@
 // agent can relay them as "likely/candidate", never as fact. Multi-SELECT reads
 // run inside one read transaction (consistent snapshot under WAL).
 
-import { readFileSync, renameSync, writeFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync, statSync } from "node:fs";
 import { openStore, type CodeMapStore } from "./store.js";
 import { runIndex } from "./indexer.js";
+import { addTarget } from "./scan.js";
 
 type Out = (line: string) => void;
 
@@ -286,25 +286,13 @@ async function cmdStatus(store: CodeMapStore, out: Out): Promise<void> {
 }
 
 async function cmdAddTarget(instanceRoot: string, root: string, solutionArg: string | undefined, out: Out): Promise<void> {
-  const cfgPath = join(instanceRoot, ".agent", "vortex.json");
-  let cfg: Record<string, unknown> = {};
-  try {
-    cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-  } catch {
-    /* start fresh */
-  }
-  const codeMap = (cfg.codeMap ?? {}) as { targets?: Array<Record<string, unknown>> };
-  const targets = Array.isArray(codeMap.targets) ? codeMap.targets : [];
   const solution = solutionArg ?? root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "project";
-  if (targets.some((t) => t.root === root)) {
+  // Writes the machine-local target list (per-PC), NOT the synced .agent/vortex.json.
+  const { added } = addTarget(instanceRoot, { solution, root });
+  if (!added) {
     out(`target with root '${root}' already registered — no change`);
     return;
   }
-  targets.push({ solution, root });
-  (cfg as Record<string, unknown>).codeMap = { ...codeMap, targets };
-  const tmp = cfgPath + ".tmp-" + process.pid;
-  writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n");
-  renameSync(tmp, cfgPath);
   out(`registered code-map target '${solution}' -> ${root}`);
   out(`indexing now…`);
   const summary = await runIndex(instanceRoot, { solution, full: false, log: out });
