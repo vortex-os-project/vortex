@@ -6,3 +6,4 @@ export { loadTargets, addTarget, listTargetFiles, readFileVerified, gitHead, typ
 export { extract, type ExtractResult, type RawSymbol, type RawImport, type RawEdge } from "./extract.js";
 export { langForPath, loadLanguage, parserFor, allLangIds, grammarVersions, supportedExtensions, type LangId } from "./languages.js";
 export { moduleCandidates, computeEffectiveExports, resolveImports, resolveEdges } from "./resolve.js";
+export { loadResolveConfig, EMPTY_RESOLVE_CONFIG, type ResolveConfig, type TsAlias, type PkgEntry, type Psr4Entry } from "./projconfig.js";

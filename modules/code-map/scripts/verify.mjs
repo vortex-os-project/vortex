@@ -62,6 +62,9 @@ mkdirSync(join(lab, "proj", "src"), { recursive: true });
 mkdirSync(join(lab, "proj", "py"), { recursive: true });
 mkdirSync(join(lab, "proj", "php"), { recursive: true });
 mkdirSync(join(lab, "proj2", "src"), { recursive: true });
+mkdirSync(join(lab, "proj", "src", "lib"), { recursive: true });
+mkdirSync(join(lab, "proj", "pkg"), { recursive: true });
+mkdirSync(join(lab, "proj", "php", "lib"), { recursive: true });
 writeFileSync(
   join(lab, ".agent", "vortex.json"),
   JSON.stringify({ codeMap: { targets: [{ solution: "fixture", root: "proj" }, { solution: "fixture2", root: "proj2" }] } }),
@@ -109,6 +112,20 @@ W(
   "py/euser.py",
   "from .engine import Engine\n\ndef run():\n    e = Engine()\n    return e.start()\n\ndef run2(e2: Engine):\n    return e2.start()\n\ndef run3():\n    z = Engine()\n    z = object()\n    return z.start()\n\ndef run4(e3: Engine):\n    e3 = object()\n    return e3.start()\n\ng1 = Engine()\n\ndef wg():\n    global g1\n    g1 = object()\n\ng1.start()\n",
 );
+// ── P1b fixtures: package/absolute import resolution ─────────────────────────────
+W("tsconfig.json", JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@lib/*": ["src/lib/*"] } } }));
+W("composer.json", JSON.stringify({ autoload: { "psr-4": { "Fix\\": "php/lib/" } } }));
+W("src/lib/al.ts", "export class AL {\n  spin(): number {\n    return 1;\n  }\n}\n");
+W("src/aluser.ts", "import { AL } from '@lib/al';\nexport function useAl(a: AL) {\n  return a.spin();\n}\n"); // tsconfig paths alias
+W("src/burl.ts", "import { AL } from 'src/lib/al';\nexport function useB(b: AL) {\n  return b.spin();\n}\n"); // baseUrl bare specifier
+W("pkg/__init__.py", "");
+W("pkg/mod.py", "class PM:\n    def whirl(self):\n        return 1\n");
+W("py/absuser.py", "from pkg.mod import PM\n\ndef use(p: PM):\n    return p.whirl()\n"); // python ABSOLUTE import from the project root
+W("php/lib/Widget.php", "<?php\nnamespace Fix;\nclass Widget {\n    public function spin() {\n        return 1;\n    }\n}\n");
+W("php/psruser.php", "<?php\nuse Fix\\Widget;\nfunction useW(Widget $w) {\n    return $w->spin();\n}\n"); // PSR-4 namespace use
+mkdirSync(join(lab, "proj", "sub"), { recursive: true });
+W("sub/tsconfig.json", JSON.stringify({ extends: "../tsconfig.json" }));
+W("sub/subuser.ts", "import { AL } from '@lib/al';\nexport function useSub(s: AL) {\n  return s.spin();\n}\n"); // inherited paths must resolve against the ORIGINATING config's dir
 // round-2 regression file: module-level rebinding + block-nested reassignment
 W(
   "src/euser3.js",
@@ -234,7 +251,7 @@ const q = async (sql, ...params) => {
 try {
   const full = await runIndex(lab, { full: true });
   const fx = full.projects.find((p) => p.solution === "fixture");
-  check("full index parses all files", fx.files === 28 && fx.parsed === 28, JSON.stringify(fx));
+  check("full index parses all files", fx.files === 37 && fx.parsed === 37, JSON.stringify(fx));
   check("reexport fixpoint converged", fx.fixpointConverged);
 
   // ── scope BOUNDARIES (Codex round-1) — over-suppression = silent data loss ──
@@ -659,6 +676,68 @@ try {
     "class rename re-grades the typed-method-not-found edge too (receiver_type invalidation proper)",
     renamedStop[0]?.resolution === "unresolved" && renamedStop[0]?.resolution_reason !== "typed-method-not-found",
     JSON.stringify(renamedStop[0]),
+  );
+
+  // ── P1b: package/absolute import resolution ──────────────────────────────────
+  const tsAlias = await grades("%aluser.ts", "spin");
+  check(
+    "P1b ts: tsconfig paths alias resolves the import AND the typed receiver (@lib/al)",
+    tsAlias[0]?.resolution === "resolved" && tsAlias[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(tsAlias[0]),
+  );
+  const tsSub = await grades("%subuser.ts", "spin");
+  check(
+    "P1b ts: extends-inherited paths resolve against the ORIGINATING config dir (sub/tsconfig)",
+    tsSub[0]?.resolution === "resolved" && tsSub[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(tsSub[0]),
+  );
+  const tsBurl = await grades("%burl.ts", "spin");
+  check(
+    "P1b ts: baseUrl bare specifier resolves (src/lib/al)",
+    tsBurl[0]?.resolution === "resolved" && tsBurl[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(tsBurl[0]),
+  );
+  const pyAbs = await grades("%absuser.py", "whirl");
+  check(
+    "P1b py: ABSOLUTE import resolves from the project root (from pkg.mod import PM)",
+    pyAbs[0]?.resolution === "resolved" && pyAbs[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(pyAbs[0]),
+  );
+  const phpPsr = await grades("%psruser.php", "spin");
+  check(
+    "P1b php: PSR-4 `use` resolves through composer.json (Fix\\Widget)",
+    phpPsr[0]?.resolution === "resolved" && phpPsr[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(phpPsr[0]),
+  );
+  // editing the resolve CONFIG must re-resolve the whole project on the next
+  // INCREMENTAL run (config_hash carries the resolve config)
+  W("tsconfig.json", JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@lib/*": ["src/lib2/*"] } } }));
+  await runIndex(lab, {});
+  const tsAliasAfter = await grades("%aluser.ts", "spin");
+  check(
+    "P1b: tsconfig edit re-resolves on an incremental run (alias retargeted -> de-graded)",
+    tsAliasAfter[0]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(tsAliasAfter[0]),
+  );
+  // a LATE-created file satisfying the retargeted alias must pull the importer
+  // back to resolved on the next incremental run (new-file invalidation hooks)
+  mkdirSync(join(lab, "proj", "src", "lib2"), { recursive: true });
+  W("src/lib2/al.ts", "export class AL {\n  spin(): number {\n    return 2;\n  }\n}\n");
+  await runIndex(lab, {});
+  const tsAliasLate = await grades("%aluser.ts", "spin");
+  check(
+    "P1b: late-created alias target re-resolves the importer back to typed",
+    tsAliasLate[0]?.resolution === "resolved" && tsAliasLate[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(tsAliasLate[0]),
+  );
+  // composer.json is part of the resolve config too
+  W("composer.json", JSON.stringify({ autoload: { "psr-4": { "Fix\\": "php/elsewhere/" } } }));
+  await runIndex(lab, {});
+  const phpPsrAfter = await grades("%psruser.php", "spin");
+  check(
+    "P1b: composer.json edit re-resolves on an incremental run (PSR-4 retargeted -> de-graded)",
+    phpPsrAfter[0]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(phpPsrAfter[0]),
   );
 
   // ── P0 E2E: verified freshness against a REAL git repo (Codex round-2 #5) ────

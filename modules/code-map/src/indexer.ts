@@ -13,6 +13,7 @@ import { CODE_MAP_VERSION, CodeMapStore, IndexLock, createStagingGeneration, gcG
 import { extract, type ExtractResult } from "./extract.js";
 import { parserFor, grammarVersions } from "./languages.js";
 import { gitHead, isMinifiedContent, listTargetFiles, loadTargets, readFileVerified, targetRootAbs, type CodeMapTarget, type ScannedFile } from "./scan.js";
+import { loadResolveConfig } from "./projconfig.js";
 import { computeEffectiveExports, resolveEdges, resolveImports } from "./resolve.js";
 import { createHash } from "node:crypto";
 
@@ -122,12 +123,23 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
   const { files: scanned, truncated, viaGit } = listTargetFiles(rootAbs, target);
   log(`[${target.solution}] scan: ${scanned.length} files (${viaGit ? "git" : "walk"}${truncated ? ", TRUNCATED at budget cap" : ""})`);
 
-  // project row
+  // project row — config_hash covers target options AND the resolve config
+  // (tsconfig aliases / package names / PSR-4 / py roots): editing tsconfig or
+  // composer.json re-resolves the whole project on the next incremental run
   const vcs = gitHead(rootAbs);
+  const rcfg = loadResolveConfig(rootAbs);
+  const cfgHash = configHash(target) + ":" + rcfg.hash;
+  const prevCfg = (db.prepare(`SELECT config_hash FROM projects WHERE solution = ? AND root = ?`).get(target.solution, target.root) as { config_hash: string } | undefined)?.config_hash;
+  const cfgChanged = !full && prevCfg !== undefined && prevCfg !== cfgHash;
+  if (cfgChanged) log(`[${target.solution}] resolve config changed — re-resolving the whole project`);
+  // the NEW config_hash is recorded only WITH the re-resolution results (inside
+  // the batch transaction below) — writing it up front would let a crash strand
+  // the old resolution under the new hash, silently skipping the re-resolve
+  // forever (Codex P1b #1). The upsert here keeps the stored hash on conflict.
   db.prepare(
     `INSERT INTO projects (solution, root, vcs_head, dirty, config_hash, indexed_at) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(solution, root) DO UPDATE SET vcs_head = excluded.vcs_head, dirty = excluded.dirty, config_hash = excluded.config_hash`,
-  ).run(target.solution, target.root, vcs.head, vcs.dirty ? 1 : 0, configHash(target), nowIso());
+     ON CONFLICT(solution, root) DO UPDATE SET vcs_head = excluded.vcs_head, dirty = excluded.dirty`,
+  ).run(target.solution, target.root, vcs.head, vcs.dirty ? 1 : 0, cfgHash, nowIso());
   const projectId = (db.prepare(`SELECT id FROM projects WHERE solution = ? AND root = ?`).get(target.solution, target.root) as { id: number }).id;
 
   // manifest diff
@@ -203,7 +215,9 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
   }
   log(`[${target.solution}] parse: ${parsed.length} changed (${unchangedAfterHash} mtime-only), ${deletedIds.length} deleted`);
 
-  if (!parsed.length && !deletedIds.length && !full) {
+  // cfgChanged bypasses the no-op shortcut: a tsconfig/composer edit changes
+  // ZERO source files yet must re-resolve every import and re-grade every edge
+  if (!parsed.length && !deletedIds.length && !full && !cfgChanged) {
     const stats = edgeStats(db, projectId);
     return {
       solution: target.solution, files: scanned.length, parsed: 0, skipped: 0, deleted: 0,
@@ -335,11 +349,28 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
       for (const base of newFileBaseKeys) {
         for (const r of q.all(projectId, base) as Array<{ file_id: number }>) dirtyImporterIds.add(r.file_id);
       }
+      // candidate_path stores only the FIRST (highest-priority) candidate, so
+      // a new file satisfying a LOWER-priority alias target / index fallback
+      // would be missed — for UNRESOLVED imports and for RESOLVED multi-
+      // candidate (non-relative) imports, whose current answer a new file can
+      // OUTRANK, re-resolve the importer (Codex P1b rounds 1 #2 / 2 #1).
+      // Relative imports keep the precise candidate_path hook above.
+      for (const r of db
+        .prepare(
+          `SELECT DISTINCT i.file_id FROM imports i JOIN files f ON f.id = i.file_id
+           WHERE f.project_id = ? AND i.module_specifier IS NOT NULL
+             AND (i.resolved_file_id IS NULL
+                  OR (i.module_specifier NOT LIKE './%' AND i.module_specifier NOT LIKE '../%'))`,
+        )
+        .all(projectId) as Array<{ file_id: number }>) {
+        dirtyImporterIds.add(r.file_id);
+      }
     }
 
-    // resolution passes (order per design §4.6)
-    const importScope = full ? null : [...new Set([...newFileIds, ...dirtyImporterIds])];
-    resolveImports(store, projectId, importScope && importScope.length ? importScope : full ? null : newFileIds);
+    // resolution passes (order per design §4.6); a changed resolve config
+    // re-resolves EVERY import and re-grades EVERY edge of the project
+    const importScope = full || cfgChanged ? null : [...new Set([...newFileIds, ...dirtyImporterIds])];
+    resolveImports(store, projectId, importScope && importScope.length ? importScope : full || cfgChanged ? null : newFileIds, rcfg);
     const fp = computeEffectiveExports(store, projectId);
     fixpointConverged = fp.converged;
     if (!full) {
@@ -376,9 +407,9 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
     // even when ee_changed is empty — e.g. the module now resolves but lacks the
     // name: module-unresolved must become name-not-exported (round-2 B4).
     const edgeFileScope = [...new Set([...newFileIds, ...dirtyImporterIds])];
-    resolveEdges(store, projectId, full ? null : { fileIds: edgeFileScope, names: [...dirtyNames], nulled: true });
+    resolveEdges(store, projectId, full || cfgChanged ? null : { fileIds: edgeFileScope, names: [...dirtyNames], nulled: true });
 
-    db.prepare(`UPDATE projects SET indexed_at = ? WHERE id = ?`).run(nowIso(), projectId);
+    db.prepare(`UPDATE projects SET indexed_at = ?, config_hash = ? WHERE id = ?`).run(nowIso(), cfgHash, projectId);
     db.exec("COMMIT");
   } catch (e) {
     try {

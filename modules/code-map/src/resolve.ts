@@ -18,8 +18,35 @@ import type { CodeMapStore } from "./store.js";
 import { pathKey } from "./store.js";
 import type { LangId } from "./languages.js";
 import { builtinsFor } from "./builtins.js";
+import type { ResolveConfig } from "./projconfig.js";
 
 const JS_EXT_CANDIDATES = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.mjs"];
+
+// Node builtin module names — never candidates for project files (P1b #6).
+// From the runtime itself so the list never goes stale (round-2 #8).
+import { builtinModules } from "node:module";
+const NODE_BUILTIN_MODULES = new Set(builtinModules.map((m) => m.replace(/^node:/, "")));
+
+/** Candidates for a target that IS the project root ("" base). */
+const ROOT_INDEX_CANDIDATES = ["index.ts", "index.tsx", "index.js", "index.mjs"];
+
+/** Every on-disk shape a normalized JS/TS base path may denote (extensions,
+ *  index files, and the TS-ESM compiled-name idiom). */
+function jsFileCandidates(base: string): string[] {
+  const out = JS_EXT_CANDIDATES.map((ext) => pathKey(base + ext));
+  // TS ESM idiom: source says `./store.js` (the COMPILED name) while the
+  // file on disk is store.ts — swap the JS extension for its TS family
+  // (extension-SPECIFIC per the TS resolution reference: .mjs pairs with
+  // .mts only, never .ts — Codex round-2 #7). The literal on-disk .js
+  // still wins when both exist: the index models what the runtime loads.
+  const TS_SWAPS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx", ".ts"], ".mjs": [".mts"], ".cjs": [".cts"] };
+  const m = /\.(mjs|cjs|jsx|js)$/.exec(base);
+  if (m) {
+    const stem = base.slice(0, -m[0].length);
+    for (const ext of TS_SWAPS["." + m[1]] ?? []) out.push(pathKey(stem + ext));
+  }
+  return out;
+}
 const FIXPOINT_MAX_ROUNDS = 32; // legit deep reexport chains, not only cycles (Codex)
 
 function dirOf(relPath: string): string {
@@ -44,63 +71,152 @@ function joinRel(baseDir: string, spec: string): string | null {
   return out.join("/");
 }
 
-/** Candidate path keys an importer's specifier may denote (v1: relative only). */
-export function moduleCandidates(importerRelPath: string, spec: string, lang: LangId): string[] {
+/** Candidate path keys an importer's specifier may denote. Relative specifiers
+ *  resolve against the importer's directory; with a ResolveConfig (P1b), bare
+ *  specifiers also try tsconfig aliases/baseUrl, workspace package names,
+ *  Python source roots and PHP PSR-4. Candidates only — a candidate resolves
+ *  when the file actually exists in the project. */
+export function moduleCandidates(importerRelPath: string, spec: string, lang: LangId, cfg: ResolveConfig | null = null): string[] {
   const dir = dirOf(importerRelPath);
   switch (lang) {
     case "javascript":
     case "typescript":
     case "tsx": {
-      if (!spec.startsWith("./") && !spec.startsWith("../")) return [];
-      const base = joinRel(dir, spec);
-      if (base === null) return [];
-      const out = JS_EXT_CANDIDATES.map((ext) => pathKey(base + ext));
-      // TS ESM idiom: source says `./store.js` (the COMPILED name) while the
-      // file on disk is store.ts — swap the JS extension for its TS family
-      // (extension-SPECIFIC per the TS resolution reference: .mjs pairs with
-      // .mts only, never .ts — Codex round-2 #7). The literal on-disk .js
-      // still wins when both exist: the index models what the runtime loads.
-      const TS_SWAPS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx", ".ts"], ".mjs": [".mts"], ".cjs": [".cts"] };
-      const m = /\.(mjs|cjs|jsx|js)$/.exec(base);
-      if (m) {
-        const stem = base.slice(0, -m[0].length);
-        for (const ext of TS_SWAPS["." + m[1]] ?? []) out.push(pathKey(stem + ext));
+      if (spec.startsWith("./") || spec.startsWith("../")) {
+        const base = joinRel(dir, spec);
+        return base === null ? [] : jsFileCandidates(base);
       }
-      return out;
+      if (!cfg) return [];
+      // Node builtin modules never map to project files — a project dir that
+      // happens to be named `fs` must not capture them (Codex P1b #6)
+      if (spec.startsWith("node:") || NODE_BUILTIN_MODULES.has(spec.split("/")[0])) return [];
+      const out: string[] = [];
+      const importerKey = pathKey(importerRelPath);
+      // (1) tsconfig paths/baseUrl — TS semantics: the DEEPEST config whose
+      // dir contains the importer GOVERNS it outright (an alias-less nested
+      // config shields its subtree from parent aliases — round-2 #2), and
+      // within that config the MOST SPECIFIC single pattern is chosen
+      // (exact > longest prefix > longest suffix), never tried cumulatively.
+      let governing: string | null = null;
+      for (const d of cfg.tsConfigDirs) {
+        if (d !== "" && !importerKey.startsWith(d + "/")) continue;
+        if (governing === null || d.length > governing.length) governing = d;
+      }
+      let best: (typeof cfg.tsAliases)[number] | null = null;
+      if (governing !== null) {
+        for (const a of cfg.tsAliases) {
+          if (a.scopeDir !== governing) continue;
+          if (a.exact) {
+            if (spec !== a.prefix) continue;
+          } else {
+            if (!spec.startsWith(a.prefix) || !spec.endsWith(a.suffix) || spec.length < a.prefix.length + a.suffix.length) continue;
+          }
+          if (
+            !best ||
+            Number(a.exact) > Number(best.exact) ||
+            (a.exact === best.exact && (a.prefix.length > best.prefix.length || (a.prefix.length === best.prefix.length && a.suffix.length > best.suffix.length)))
+          ) {
+            best = a;
+          }
+        }
+      }
+      if (best) {
+        const wildcard = best.exact ? null : spec.slice(best.prefix.length, spec.length - best.suffix.length || undefined);
+        for (const t of best.targets) {
+          const base = joinRel("", wildcard !== null ? t.replace("*", wildcard) : t);
+          if (base === null) continue;
+          out.push(...(base === "" ? ROOT_INDEX_CANDIDATES.map((c) => pathKey(c)) : jsFileCandidates(base)));
+        }
+      }
+      // (2) workspace package names: '@scope/pkg' or '@scope/pkg/subpath'
+      for (const p of cfg.packages) {
+        if (spec !== p.name && !spec.startsWith(p.name + "/")) continue;
+        const sub = spec === p.name ? null : spec.slice(p.name.length + 1);
+        if (sub) {
+          const base = joinRel(p.dir, "./" + sub);
+          if (base) out.push(...jsFileCandidates(base));
+        } else {
+          for (const main of p.mains) {
+            const base = joinRel(p.dir, "./" + main);
+            if (base) out.push(...jsFileCandidates(base));
+          }
+          for (const idx of ["index", "src/index"]) {
+            const base = joinRel(p.dir, "./" + idx);
+            if (base) out.push(...jsFileCandidates(base));
+          }
+        }
+        break; // longest name matched first (config is sorted)
+      }
+      return [...new Set(out)];
     }
     case "python": {
       const m = /^(\.+)(.*)$/.exec(spec);
-      if (!m) return []; // absolute module paths need package roots (v2)
-      const ups = m[1].length - 1;
-      let d = dir;
-      for (let i = 0; i < ups; i++) d = dirOf(d);
-      const tail = m[2].replace(/^\./, "").replace(/\./g, "/");
-      const base = tail ? (d ? d + "/" + tail : tail) : d;
-      return [pathKey(base + ".py"), pathKey(base + "/__init__.py")];
+      if (m) {
+        const ups = m[1].length - 1;
+        let d = dir;
+        for (let i = 0; i < ups; i++) {
+          if (!d) return []; // climbed past the project root — invalid import, never clamp (Codex P1b #5)
+          d = dirOf(d);
+        }
+        const tail = m[2].replace(/^\./, "").replace(/\./g, "/");
+        const base = tail ? (d ? d + "/" + tail : tail) : d;
+        // package (dir/__init__.py) outranks a same-name module — FileFinder
+        // checks directories before file extensions (Codex P1b #5)
+        return [pathKey(base + "/__init__.py"), pathKey(base + ".py")];
+      }
+      if (!cfg) return [];
+      // ABSOLUTE import: configured source roots FIRST (project root, then
+      // conventional src dirs), the importer's own directory LAST — a script-
+      // layout heuristic must never outrank a real package root (Codex P1b #4)
+      const tail = spec.replace(/\./g, "/");
+      const roots = [...new Set([...cfg.pyRoots, dir])];
+      const out: string[] = [];
+      for (const r of roots) {
+        const base = r ? r + "/" + tail : tail;
+        out.push(pathKey(base + "/__init__.py"), pathKey(base + ".py"));
+      }
+      return [...new Set(out)];
     }
     case "php": {
-      // require/include with a relative or bare path (namespace `use` has no file
-      // meaning without an autoloader — those specs contain backslashes).
-      if (spec.includes("\\")) return [];
+      // namespace `use` (backslashed OR a bare class name when an empty-prefix
+      // mapping exists) resolves through composer PSR-4 (P1b); require/include
+      // with a relative or bare path stays path-based. Composer semantics:
+      // longest prefix first but SHORTER prefixes stay as fallbacks — file
+      // existence decides, so all matching mappings contribute candidates
+      // (Codex P1b #7).
+      const psr4Candidates = (): string[] => {
+        if (!cfg) return [];
+        const out: string[] = [];
+        for (const e of cfg.psr4) {
+          if (!spec.startsWith(e.nsPrefix)) continue;
+          const rest = spec.slice(e.nsPrefix.length).replace(/\\/g, "/");
+          if (!rest) continue;
+          for (const d of e.dirs) out.push(pathKey((d ? d + "/" : "") + rest + ".php"));
+        }
+        return out;
+      };
+      if (spec.includes("\\")) return psr4Candidates();
       const cleaned = spec.replace(/^\.\//, "");
       const base = spec.startsWith("../") || spec.startsWith("./") ? joinRel(dir, spec) : joinRel(dir, "./" + cleaned);
-      if (base === null) return [];
-      return [pathKey(base)];
+      const pathCands = base === null ? [] : [pathKey(base)];
+      // a bare `use Foo` (global class) is reachable through an empty-prefix
+      // PSR-4 mapping — path candidates first (require specs carry extensions)
+      return [...pathCands, ...psr4Candidates()];
     }
     default:
-      return []; // java/go: package-based (v2)
+      return []; // java/go: package-based (still v2)
   }
 }
 
 /** Primary candidate stored on the imports row — the hook that lets a NEWLY
  *  CREATED file mark its importers dirty (round-2 B3.4). */
-export function primaryCandidate(importerRelPath: string, spec: string, lang: LangId): string | null {
-  const c = moduleCandidates(importerRelPath, spec, lang);
+export function primaryCandidate(importerRelPath: string, spec: string, lang: LangId, cfg: ResolveConfig | null = null): string | null {
+  const c = moduleCandidates(importerRelPath, spec, lang, cfg);
   return c.length ? c[0].replace(/\.(ts|tsx|js|mjs|cjs|jsx|py)$/, "") : null;
 }
 
 /** Re-resolve imports.resolved_file_id (+candidate_path) for the given files. */
-export function resolveImports(store: CodeMapStore, projectId: number, fileIds: number[] | null): void {
+export function resolveImports(store: CodeMapStore, projectId: number, fileIds: number[] | null, cfg: ResolveConfig | null = null): void {
   const db = store.db;
   const where = fileIds ? `AND i.file_id IN (${fileIds.join(",")})` : "";
   const rows = db
@@ -113,7 +229,7 @@ export function resolveImports(store: CodeMapStore, projectId: number, fileIds: 
   const byKey = db.prepare(`SELECT id FROM files WHERE project_id = ? AND path_key = ?`);
   const update = db.prepare(`UPDATE imports SET resolved_file_id = ?, candidate_path = ? WHERE id = ?`);
   for (const row of rows) {
-    const candidates = moduleCandidates(row.path.replace(/\\/g, "/"), row.spec, row.lang);
+    const candidates = moduleCandidates(row.path.replace(/\\/g, "/"), row.spec, row.lang, cfg);
     let resolved: number | null = null;
     for (const key of candidates) {
       const hit = byKey.get(projectId, key) as { id: number } | undefined;
@@ -122,7 +238,7 @@ export function resolveImports(store: CodeMapStore, projectId: number, fileIds: 
         break;
       }
     }
-    update.run(resolved, primaryCandidate(row.path.replace(/\\/g, "/"), row.spec, row.lang), row.id);
+    update.run(resolved, primaryCandidate(row.path.replace(/\\/g, "/"), row.spec, row.lang, cfg), row.id);
   }
 }
 

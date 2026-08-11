@@ -72,6 +72,14 @@ project's `indexedHead`/`dirtyAtIndex`/`parseStatus` — so two artifacts are
 comparable and an old one is explainable (JSON is the canonical artifact;
 HTML reports render FROM it — direction decision 2026-08-12).
 
+Bare specifiers resolve through the project's own configuration (0.1.2):
+tsconfig/jsconfig `baseUrl`+`paths` (with `extends`, deepest-config-governs,
+most-specific-single-pattern semantics), workspace package.json names, Python
+absolute imports from the project/src roots, and composer PSR-4 — all as
+CANDIDATES verified against files that actually exist in the project. The
+resolve config is hashed into the index, so editing tsconfig/composer
+re-resolves the project on the next incremental run.
+
 Targets are **machine-local** (0.1.1): the authoritative list lives next to the
 index in `data/_indexes/code-map.targets.json` (`solution`, `root`, optional
 `include`/`exclude`/`maxFileSize`) — per-PC, exactly like the analysis DB, so
