@@ -827,12 +827,28 @@ export async function runSourceMapFind(
       /* freshness is advisory — never block a query on it */
     }
 
+    // Layering (2026-08-12 decision): source-map stays the always-on base layer;
+    // when the @vortex-os/code-map add-on has an ACTIVE graph index, point the
+    // reader at the deeper call-graph answers. Validated probe, still with no
+    // code dependency on the add-on: the pointer must parse, name a plausible
+    // generation file, and that DB must exist — a stale/corrupt marker alone
+    // must not announce an active index (Codex round-2 #3).
+    let codeMapActive = false;
+    try {
+      const idxDir = join(instanceRoot, "data", "_indexes");
+      const ptr = JSON.parse(readFileSync(join(idxDir, "code-map.active.json"), "utf8")) as { file?: unknown };
+      codeMapActive = typeof ptr?.file === "string" && /^code-map\.g\d+\.sqlite$/.test(ptr.file) && existsSync(join(idxDir, ptr.file));
+    } catch {
+      /* missing/corrupt pointer -> not active */
+    }
+
     if (json) {
-      out(JSON.stringify({ symbols: rows, notes: annotated, staleTargets: stale }, null, 2) + "\n");
+      out(JSON.stringify({ symbols: rows, notes: annotated, staleTargets: stale, codeMapActive }, null, 2) + "\n");
       return 0;
     }
     if (rows.length === 0 && annotated.length === 0) {
       out(`(no hits for "${term}")\n`);
+      if (codeMapActive) out(`[deeper] code-map graph index is active — try \`code-map find <term>\` (AST index; covers more languages)\n`);
       if (stale.length > 0) out(`[source-map] stale target(s) ${stale.join(", ")} — background reindex started, retry shortly\n`);
       return 0;
     }
@@ -851,6 +867,7 @@ export async function runSourceMapFind(
       }
     }
     out(`\n${rows.length} hit(s)${rows.length === limit ? " (capped — raise --limit)" : ""}\n`);
+    if (codeMapActive) out(`[deeper] code-map graph index is active — \`code-map <callers|callees|impact> <name>\` for call-graph answers\n`);
     if (stale.length > 0) out(`[source-map] stale target(s): ${stale.join(", ")} — background reindex started\n`);
     return 0;
   } finally {
