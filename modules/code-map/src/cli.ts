@@ -5,12 +5,175 @@
 // agent can relay them as "likely/candidate", never as fact. Multi-SELECT reads
 // run inside one read transaction (consistent snapshot under WAL).
 
-import { writeFileSync, statSync } from "node:fs";
-import { openStore, type CodeMapStore } from "./store.js";
+import { writeFileSync, statSync, readFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openStore, CODE_MAP_VERSION, type CodeMapStore } from "./store.js";
 import { runIndex } from "./indexer.js";
-import { addTarget } from "./scan.js";
+import { addTarget, gitHead } from "./scan.js";
 
 type Out = (line: string) => void;
+
+/** Analyzer (package) version — part of every artifact's reproducibility stamp. */
+function analyzerVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")) as { version?: string };
+    return pkg.version ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Cross-file resolution maturity per language (mirrors resolve.ts moduleCandidates).
+ *  Queries print these so an empty/thin answer is never mistaken for "no callers" —
+ *  in these languages the graph is structurally under-connected in v1. */
+const CROSSFILE_GAP: Record<string, string> = {
+  php: "php: cross-file resolution covers require/include paths only (namespace `use` needs autoloader mapping — v2); cross-file callers/impact are under-reported",
+  java: "java: cross-file resolution is not implemented in v1 (package-based imports — v2); cross-file callers/impact are structurally under-reported",
+  go: "go: cross-file resolution is not implemented in v1 (package-based imports — v2); cross-file callers/impact are structurally under-reported",
+};
+
+/** Empty-index hint: distinguishes "no such symbol" from "nothing was analyzed". */
+function emptyIndexHint(store: CodeMapStore): string | null {
+  const n = (store.db.prepare(`SELECT COUNT(*) AS n FROM files`).get() as { n: number }).n;
+  return n === 0 ? "note: the index is EMPTY — register a target with `code-map add-target <root>` then `code-map index`" : null;
+}
+
+/** Analysis-blind-spot notes for a located symbol: language gaps + method
+ *  receiver blindness. "No rows" without these notes would read as evidence.
+ *  DB-only — safe inside a read transaction. */
+function coverageNotes(store: CodeMapStore, sym: SymbolRow): string[] {
+  const notes: string[] = [];
+  const lang = (store.db.prepare(`SELECT lang FROM files WHERE id = ?`).get(sym.file_id) as { lang: string } | undefined)?.lang;
+  if (lang && CROSSFILE_GAP[lang]) notes.push(`note: ${CROSSFILE_GAP[lang]}`);
+  if (sym.kind === "method") {
+    // Project-scoped on purpose: common method names (run/get/close) exist in
+    // every indexed repo, and a cross-project count is not a candidate set
+    // (Codex round-1 #5). The project_id prefix also matches idx_edges_dstname.
+    const n = (
+      store.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM edges WHERE project_id = (SELECT project_id FROM files WHERE id = ?)
+           AND dst_name = ? AND kind = 'call' AND resolution = 'unresolved'
+           AND resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class')`,
+        )
+        .get(sym.file_id, sym.name) as { n: number }
+    ).n;
+    notes.push(
+      `note: '${sym.name}' is a METHOD and v1 does not type-resolve receivers — ` +
+        (n > 0
+          ? `${n} unresolved receiver call site(s) of this name exist in this project and MAY belong here (\`code-map refs ${sym.name}\`)`
+          : `an empty caller list here is weak evidence, not proof of no callers`),
+    );
+  }
+  return notes;
+}
+
+// ── freshness (verified against the repo's CURRENT state, honestly bounded) ──────
+
+export type WorkingTree = "clean" | "dirty-now" | "dirty-at-index" | "dirty-both" | "unknown";
+export interface Freshness {
+  /** true = repo head moved since indexing; null = unverifiable (non-git / git failed). */
+  headStale: boolean | null;
+  workingTree: WorkingTree;
+  verdict: "verified" | "stale" | "working-tree-ahead" | "index-from-uncommitted" | "unverifiable";
+}
+
+/** Pure verdict — exported for the verify suite. A boolean dirty flag cannot
+ *  prove two dirty working trees equal, so dirty-both is UNVERIFIABLE, never
+ *  "verified" (Codex round-1 #2: stale=false must not overclaim). */
+export function freshnessVerdict(
+  indexedHead: string | null,
+  dirtyAtIndex: boolean,
+  currentHead: string | null,
+  currentDirty: boolean | null,
+): Freshness {
+  const headStale = indexedHead && currentHead ? indexedHead !== currentHead : null;
+  const workingTree: WorkingTree =
+    currentDirty == null ? "unknown"
+    : dirtyAtIndex && currentDirty ? "dirty-both"
+    : dirtyAtIndex ? "dirty-at-index"
+    : currentDirty ? "dirty-now"
+    : "clean";
+  let verdict: Freshness["verdict"];
+  if (headStale === null) verdict = "unverifiable";
+  else if (headStale) verdict = "stale";
+  else if (workingTree === "clean") verdict = "verified";
+  else if (workingTree === "dirty-now") verdict = "working-tree-ahead";
+  else if (workingTree === "dirty-at-index") verdict = "index-from-uncommitted";
+  else verdict = "unverifiable"; // dirty-both / unknown
+  return { headStale, workingTree, verdict };
+}
+
+function freshnessHuman(f: Freshness, indexedHead: string | null, currentHead: string | null): string {
+  const ih = indexedHead?.slice(0, 8);
+  const ch = currentHead?.slice(0, 8);
+  switch (f.verdict) {
+    case "stale":
+      return `freshness: STALE — indexed ${ih}, repo now at ${ch} — run \`code-map index\``;
+    case "verified":
+      return `freshness: verified current (head ${ch}, clean)`;
+    case "working-tree-ahead":
+      return `freshness: head matches (${ch}) but the repo has uncommitted changes the index has not seen — run \`code-map index\``;
+    case "index-from-uncommitted":
+      return `freshness: head matches (${ch}) but the index was built from uncommitted changes that are gone now — run \`code-map index\``;
+    default:
+      return `freshness: unverifiable (non-git root, git unavailable, or both trees dirty) — re-run \`code-map index\` for current-state answers`;
+  }
+}
+
+interface ProjectVcs {
+  solution: string;
+  root: string;
+  vcs_head: string | null;
+  dirty: number;
+}
+
+/** DB-only project lookup for a file — call INSIDE the read transaction. */
+function projectVcsOf(store: CodeMapStore, fileId: number): ProjectVcs | null {
+  return (
+    (store.db
+      .prepare(`SELECT p.solution, p.root, p.vcs_head, p.dirty FROM projects p JOIN files f ON f.project_id = p.id WHERE f.id = ?`)
+      .get(fileId) as ProjectVcs | undefined) ?? null
+  );
+}
+
+/** Distinct project contexts for a result set's files — DB-only, inside txn.
+ *  Capped: a multi-project answer gets one freshness line per project, max 3. */
+function projectVcsOfFiles(store: CodeMapStore, fileIds: number[]): ProjectVcs[] {
+  const seen = new Set<string>();
+  const list: ProjectVcs[] = [];
+  for (const id of fileIds) {
+    const ctx = projectVcsOf(store, id);
+    if (ctx && !seen.has(ctx.root)) {
+      seen.add(ctx.root);
+      list.push(ctx);
+      if (list.length >= 3) break;
+    }
+  }
+  return list;
+}
+
+/** Git check + note — call OUTSIDE the transaction (gitHead can take seconds;
+ *  holding a read snapshot that long delays WAL checkpoints — Codex round-1 #1).
+ *  Emits on EVERY located result — including "unverifiable", which must never
+ *  be silent (round-1 #3 / round-2 #1). A null ctx means the query located no
+ *  symbol at all (its own message already printed) — the only silent case;
+ *  a located file always has a project row (FK integrity). */
+function emitFreshnessNote(ctx: ProjectVcs | null, out: Out, indent: string, label = false): void {
+  if (!ctx) return;
+  let currentHead: string | null = null;
+  let currentDirty: boolean | null = null;
+  try {
+    const now = gitHead(ctx.root);
+    currentHead = now.head;
+    currentDirty = now.head ? now.dirty : null;
+  } catch {
+    /* fall through to unverifiable */
+  }
+  const f = freshnessVerdict(ctx.vcs_head, !!ctx.dirty, currentHead, currentDirty);
+  out(`${indent}note: ${label ? `[${ctx.solution}] ` : ""}${freshnessHuman(f, ctx.vcs_head, currentHead)}`);
+}
 
 interface SymbolRow {
   id: number;
@@ -50,6 +213,8 @@ function requireOneSymbol(store: CodeMapStore, arg: string, out: Out): SymbolRow
   const syms = findSymbols(store, arg);
   if (!syms.length) {
     out(`no symbol found for '${arg}' — try \`code-map find <name>\` or check \`code-map status\``);
+    const empty = emptyIndexHint(store);
+    if (empty) out(empty);
     return null;
   }
   if (syms.length > 1 && !/:\d+$/.test(arg)) {
@@ -77,20 +242,24 @@ function readTxn<T>(store: CodeMapStore, fn: () => T): T {
 // ── commands ─────────────────────────────────────────────────────────────────────
 
 async function cmdFind(store: CodeMapStore, name: string, out: Out): Promise<void> {
-  readTxn(store, () => {
+  const ctxs = readTxn(store, (): ProjectVcs[] => {
     const syms = findSymbols(store, name);
     if (!syms.length) {
       out(`no symbol named '${name}' in the index`);
-      return;
+      const empty = emptyIndexHint(store);
+      if (empty) out(empty);
+      return [];
     }
     for (const s of syms) out(fmtSym(s));
+    return projectVcsOfFiles(store, syms.map((s) => s.file_id));
   });
+  for (const c of ctxs) emitFreshnessNote(c, out, "", ctxs.length > 1);
 }
 
 async function cmdCallers(store: CodeMapStore, arg: string, out: Out): Promise<void> {
-  readTxn(store, () => {
+  const freshCtx = readTxn(store, (): ProjectVcs | null => {
     const sym = requireOneSymbol(store, arg, out);
-    if (!sym) return;
+    if (!sym) return null;
     out(`callers of ${fmtSym(sym)}`);
     const rows = store.db
       .prepare(
@@ -111,13 +280,16 @@ async function cmdCallers(store: CodeMapStore, arg: string, out: Out): Promise<v
       .get(sym.name, sym.id) as { n: number };
     if (loose.n > 0) out(`  (+${loose.n} same-name call sites not attributed to this symbol — \`code-map refs ${sym.name}\` lists them with grades)`);
     if (!rows.length && loose.n === 0) out(`  (none in the index)`);
+    for (const n of coverageNotes(store, sym)) out(`  ${n}`);
+    return projectVcsOf(store, sym.file_id);
   });
+  emitFreshnessNote(freshCtx, out, "  ");
 }
 
 async function cmdCallees(store: CodeMapStore, arg: string, out: Out): Promise<void> {
-  readTxn(store, () => {
+  const freshCtx = readTxn(store, (): ProjectVcs | null => {
     const sym = requireOneSymbol(store, arg, out);
-    if (!sym) return;
+    if (!sym) return null;
     out(`callees of ${fmtSym(sym)}`);
     const rows = store.db
       .prepare(
@@ -134,45 +306,65 @@ async function cmdCallees(store: CodeMapStore, arg: string, out: Out): Promise<v
       const target = r.dst_path ? ` -> ${r.dst_path}:${r.dst_line ?? "?"}` : "";
       out(`  L${r.src_line}: ${r.receiver ? r.receiver + "." : ""}${r.dst_name}${target}${gradeNote(r.resolution, r.resolution_reason, r.candidates)}`);
     }
+    const lang = (store.db.prepare(`SELECT lang FROM files WHERE id = ?`).get(sym.file_id) as { lang: string } | undefined)?.lang;
+    if (lang && CROSSFILE_GAP[lang]) out(`  note: ${CROSSFILE_GAP[lang]}`);
+    return projectVcsOf(store, sym.file_id);
   });
+  emitFreshnessNote(freshCtx, out, "  ");
 }
 
 async function cmdRefs(store: CodeMapStore, arg: string, out: Out): Promise<void> {
-  readTxn(store, () => {
+  const ctxs = readTxn(store, (): ProjectVcs[] => {
     const m = /^(.+):(\d+)$/.exec(arg);
     let name = arg;
     let symId: number | null = null;
+    let pinnedFileId: number | null = null;
     if (m) {
       const sym = requireOneSymbol(store, arg, out);
-      if (!sym) return;
+      if (!sym) return [];
       name = sym.name;
       symId = sym.id;
+      pinnedFileId = sym.file_id;
     }
     out(`references to '${name}'${symId ? " (pinned to file:line symbol; unpinned same-name rows included below)" : ""}`);
     const rows = store.db
       .prepare(
-        `SELECT e.kind, e.src_line, e.receiver, e.resolution, e.resolution_reason, e.candidates, f.path, p.solution
+        `SELECT e.kind, e.src_line, e.src_file_id, e.receiver, e.resolution, e.resolution_reason, e.candidates, f.path, p.solution
          FROM edges e JOIN files f ON f.id = e.src_file_id JOIN projects p ON p.id = e.project_id
          WHERE e.dst_name = ? ${symId ? "" : ""} ORDER BY (e.resolution = 'resolved') DESC, f.path, e.src_line LIMIT 800`,
       )
-      .all(name) as Array<{ kind: string; src_line: number; receiver: string | null; resolution: string; resolution_reason: string; candidates: number; path: string; solution: string }>;
+      .all(name) as Array<{ kind: string; src_line: number; src_file_id: number; receiver: string | null; resolution: string; resolution_reason: string; candidates: number; path: string; solution: string }>;
     if (!rows.length) out(`  (none in the index)`);
     for (const r of rows) {
       out(`  [${r.kind}] ${r.solution}:${r.path}:${r.src_line}${r.receiver ? ` (${r.receiver}.)` : ""}${gradeNote(r.resolution, r.resolution_reason, r.candidates)}`);
     }
+    // Freshness keys off the projects actually ANSWERING: the pinned symbol's
+    // project FIRST, then each project among the returned rows — a pinned query
+    // still lists same-name rows from other projects (round-3 #1). Deduped and
+    // capped in the helper.
+    const ids = pinnedFileId != null ? [pinnedFileId, ...rows.map((r) => r.src_file_id)] : rows.map((r) => r.src_file_id);
+    return projectVcsOfFiles(store, ids);
   });
+  for (const c of ctxs) emitFreshnessNote(c, out, "  ", ctxs.length > 1);
 }
 
 async function cmdImpact(store: CodeMapStore, arg: string, out: Out): Promise<void> {
-  readTxn(store, () => {
+  const freshCtx = readTxn(store, (): ProjectVcs | null => {
     const db = store.db;
-    // seed file set: a symbol arg starts from its resolved/inferred referrers
+    // seed file set: a symbol arg starts from its resolved/inferred referrers.
+    // seedOriginFileId is the file the QUERY is about (the symbol's own file /
+    // the named file) — blind-spot and freshness notes key off it, never off
+    // whichever referrer happened to come back first (Codex round-1 #4).
     let seedFiles = new Map<number, string>(); // id -> path
+    let seedSym: SymbolRow | null = null;
+    let seedOriginFileId: number;
     const m = /^(.+):(\d+)$/.exec(arg);
     const asSymbol = findSymbols(store, arg);
     if (asSymbol.length === 1 || m) {
       const sym = requireOneSymbol(store, arg, out);
-      if (!sym) return;
+      if (!sym) return null;
+      seedSym = sym;
+      seedOriginFileId = sym.file_id;
       out(`impact candidates for symbol ${fmtSym(sym)}`);
       const direct = db
         .prepare(
@@ -190,10 +382,11 @@ async function cmdImpact(store: CodeMapStore, arg: string, out: Out): Promise<vo
         .all(`%${arg.replace(/\\/g, "/").toLowerCase()}`) as Array<{ id: number; path: string }>;
       if (fileRow.length !== 1) {
         out(fileRow.length ? `ambiguous file '${arg}' — be more specific` : `no file matching '${arg}' in the index`);
-        return;
+        return null;
       }
       out(`impact candidates for file ${fileRow[0].path}`);
       seedFiles.set(fileRow[0].id, fileRow[0].path);
+      seedOriginFileId = fileRow[0].id;
     }
 
     // fixed 2-hop reverse expansion over BOTH adjacency sources (round-2 note):
@@ -224,65 +417,182 @@ async function cmdImpact(store: CodeMapStore, arg: string, out: Out): Promise<vo
       }
     }
     out(`total candidate files: ${seen.size} (file-level hops are an over-approximation by design)`);
+    // Blind-spot notes: over-approximate hops still UNDER-report when the SEED's
+    // language has no cross-file candidates in v1, or the seed is a method —
+    // emitted even when there are zero referrers (that empty result is exactly
+    // the case that must not read as "no impact").
+    const seedLang = (db.prepare(`SELECT lang FROM files WHERE id = ?`).get(seedOriginFileId) as { lang: string } | undefined)?.lang;
+    if (seedLang && CROSSFILE_GAP[seedLang]) out(`note: ${CROSSFILE_GAP[seedLang]}`);
+    if (seedSym?.kind === "method") for (const n of coverageNotes(store, seedSym).filter((s) => s.includes("METHOD"))) out(n);
+    return projectVcsOf(store, seedOriginFileId);
+  });
+  emitFreshnessNote(freshCtx, out, "");
+}
+
+// ── shared status collection (status / status --json / export share one truth) ────
+
+interface LangBuckets {
+  lang: string;
+  files: number;
+  edges: number;
+  ok: number;
+  external: number;
+  local: number;
+  needsType: number;
+  ambiguous: number;
+  broken: number;
+  unknown: number;
+}
+
+/** DB-derived project status — collected INSIDE the short read transaction. */
+interface ProjectStatusDb {
+  id: number;
+  solution: string;
+  root: string;
+  indexedAt: string | null;
+  indexedHead: string | null;
+  dirtyAtIndex: boolean;
+  files: number;
+  symbols: number;
+  edges: number;
+  parseStatus: Record<string, number>;
+  langs: LangBuckets[];
+}
+
+
+/** Reproducibility stamp shared by status --json and export — the minimum a
+ *  reader needs to know WHICH code, WHICH analyzer and HOW complete (P0). */
+function indexMeta(store: CodeMapStore): { schemaVersion: number; generation: number; codeMapVersion: number; analyzerVersion: string } {
+  return { schemaVersion: 1, generation: store.gen, codeMapVersion: CODE_MAP_VERSION, analyzerVersion: analyzerVersion() };
+}
+
+/** DB-only collection — batched GROUP BY project_id queries (one pass per
+ *  table, not 5 statements per project), run INSIDE the read transaction. */
+function collectProjectsDb(store: CodeMapStore): ProjectStatusDb[] {
+  const db = store.db;
+  const projects = db.prepare(`SELECT id, solution, root, vcs_head, dirty, indexed_at FROM projects ORDER BY solution`).all() as Array<{
+    id: number; solution: string; root: string; vcs_head: string | null; dirty: number; indexed_at: string | null;
+  }>;
+  const fileCounts = new Map<number, number>();
+  const parseStatus = new Map<number, Record<string, number>>();
+  for (const r of db.prepare(`SELECT project_id AS pid, parse_status AS s, COUNT(*) AS n FROM files GROUP BY project_id, parse_status`).all() as Array<{ pid: number; s: string; n: number }>) {
+    fileCounts.set(r.pid, (fileCounts.get(r.pid) ?? 0) + r.n);
+    const ps = parseStatus.get(r.pid) ?? {};
+    ps[r.s] = r.n;
+    parseStatus.set(r.pid, ps);
+  }
+  const symCounts = new Map<number, number>();
+  for (const r of db.prepare(`SELECT f.project_id AS pid, COUNT(*) AS n FROM symbols s JOIN files f ON f.id = s.file_id GROUP BY f.project_id`).all() as Array<{ pid: number; n: number }>) {
+    symCounts.set(r.pid, r.n);
+  }
+  const edgeCounts = new Map<number, number>();
+  for (const r of db.prepare(`SELECT project_id AS pid, COUNT(*) AS n FROM edges GROUP BY project_id`).all() as Array<{ pid: number; n: number }>) {
+    edgeCounts.set(r.pid, r.n);
+  }
+  // Category buckets over resolution_reason — "unresolved" alone conflates
+  // failures with things no static v1 pass could or should resolve:
+  //   ok         resolved + inferred
+  //   external   platform/package surface (out of project scope by design)
+  //   local      calls to function-local bindings (callbacks — unknowable)
+  //   needs-type receiver calls needing type analysis (v2)
+  //   ambiguous  several same-name candidates (needs qualification)
+  //   broken     relative import that does not resolve / name not exported
+  //   unknown    genuine no-candidate remainder
+  const langRows = db
+    .prepare(
+      `SELECT f.project_id AS pid, f.lang, COUNT(DISTINCT f.id) AS files, COUNT(e.id) AS total,
+              SUM(CASE WHEN e.resolution IN ('resolved','inferred') THEN 1 ELSE 0 END) AS ok,
+              SUM(CASE WHEN e.resolution_reason IN ('external-module','global-builtin','receiver-builtin','receiver-external') THEN 1 ELSE 0 END) AS external,
+              SUM(CASE WHEN e.resolution_reason IN ('local-binding','receiver-local') THEN 1 ELSE 0 END) AS localb,
+              SUM(CASE WHEN e.resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class') THEN 1 ELSE 0 END) AS needstype,
+              -- note: module-unresolved includes broken RECEIVER imports too (round-2 #5)
+              SUM(CASE WHEN e.resolution_reason LIKE 'ambiguous%' THEN 1 ELSE 0 END) AS ambig,
+              SUM(CASE WHEN e.resolution_reason IN ('module-unresolved','name-not-exported') THEN 1 ELSE 0 END) AS broken,
+              SUM(CASE WHEN e.resolution_reason = 'no-candidate' THEN 1 ELSE 0 END) AS unknown
+       FROM files f LEFT JOIN edges e ON e.src_file_id = f.id
+       GROUP BY f.project_id, f.lang ORDER BY files DESC`,
+    )
+    .all() as Array<{ pid: number; lang: string; files: number; total: number; ok: number | null; external: number | null; localb: number | null; needstype: number | null; ambig: number | null; broken: number | null; unknown: number | null }>;
+  const langsByProject = new Map<number, LangBuckets[]>();
+  for (const l of langRows) {
+    const list = langsByProject.get(l.pid) ?? [];
+    list.push({
+      lang: l.lang,
+      files: l.files,
+      edges: l.total,
+      ok: l.ok ?? 0,
+      external: l.external ?? 0,
+      local: l.localb ?? 0,
+      needsType: l.needstype ?? 0,
+      ambiguous: l.ambig ?? 0,
+      broken: l.broken ?? 0,
+      unknown: l.unknown ?? 0,
+    });
+    langsByProject.set(l.pid, list);
+  }
+  return projects.map((p) => ({
+    id: p.id,
+    solution: p.solution,
+    root: p.root,
+    indexedAt: p.indexed_at,
+    indexedHead: p.vcs_head,
+    dirtyAtIndex: !!p.dirty,
+    files: fileCounts.get(p.id) ?? 0,
+    symbols: symCounts.get(p.id) ?? 0,
+    edges: edgeCounts.get(p.id) ?? 0,
+    parseStatus: parseStatus.get(p.id) ?? {},
+    langs: langsByProject.get(p.id) ?? [],
+  }));
+}
+
+/** Git verification — OUTSIDE the transaction. One `rev-parse` per project.
+ *  Generic so callers that decorate rows (export adds exportedSymbols) keep
+ *  their extra fields in the type. */
+function verifyProjectsFreshness<T extends ProjectStatusDb>(rows: T[]): Array<T & { currentHead: string | null; currentDirty: boolean | null; freshness: Freshness }> {
+  return rows.map((p) => {
+    let currentHead: string | null = null;
+    let currentDirty: boolean | null = null;
+    try {
+      const now = gitHead(p.root);
+      currentHead = now.head;
+      currentDirty = now.head ? now.dirty : null;
+    } catch {
+      /* advisory — verdict becomes unverifiable */
+    }
+    return { ...p, currentHead, currentDirty, freshness: freshnessVerdict(p.indexedHead, p.dirtyAtIndex, currentHead, currentDirty) };
   });
 }
 
-async function cmdStatus(store: CodeMapStore, out: Out): Promise<void> {
-  readTxn(store, () => {
-    const db = store.db;
-    const projects = db.prepare(`SELECT id, solution, root, vcs_head, dirty, indexed_at FROM projects ORDER BY solution`).all() as Array<{
-      id: number; solution: string; root: string; vcs_head: string | null; dirty: number; indexed_at: string | null;
-    }>;
-    if (!projects.length) {
-      out("index is empty — register a target with `code-map add-target <root>` then `code-map index`");
-      return;
-    }
-    let dbSize = 0;
-    try {
-      dbSize = statSync(store.dbPath).size;
-    } catch { /* fine */ }
-    out(`generation g${store.gen} · db ${(dbSize / 1024 / 1024).toFixed(1)}MB · ${store.dbPath}`);
-    for (const p of projects) {
-      const files = (db.prepare(`SELECT COUNT(*) AS n FROM files WHERE project_id = ?`).get(p.id) as { n: number }).n;
-      const syms = (db.prepare(`SELECT COUNT(*) AS n FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = ?`).get(p.id) as { n: number }).n;
-      const edges = (db.prepare(`SELECT COUNT(*) AS n FROM edges WHERE project_id = ?`).get(p.id) as { n: number }).n;
-      out(`\n${p.solution} (${p.root}) — indexed ${p.indexed_at ?? "never"} · head ${p.vcs_head?.slice(0, 8) ?? "non-git"}${p.dirty ? " (dirty)" : ""}`);
-      out(`  files ${files} · symbols ${syms} · edges ${edges}`);
-      // Category buckets over resolution_reason — "unresolved" alone conflates
-      // failures with things no static v1 pass could or should resolve:
-      //   ok         resolved + inferred
-      //   external   platform/package surface (out of project scope by design)
-      //   local      calls to function-local bindings (callbacks — unknowable)
-      //   needs-type receiver calls needing type analysis (v2)
-      //   ambiguous  several same-name candidates (needs qualification)
-      //   broken     relative import that does not resolve / name not exported
-      //   unknown    genuine no-candidate remainder
-      const perLang = db
-        .prepare(
-          `SELECT f.lang, COUNT(DISTINCT f.id) AS files, COUNT(e.id) AS total,
-                  SUM(CASE WHEN e.resolution IN ('resolved','inferred') THEN 1 ELSE 0 END) AS ok,
-                  SUM(CASE WHEN e.resolution_reason IN ('external-module','global-builtin','receiver-builtin','receiver-external') THEN 1 ELSE 0 END) AS external,
-                  SUM(CASE WHEN e.resolution_reason IN ('local-binding','receiver-local') THEN 1 ELSE 0 END) AS localb,
-                  SUM(CASE WHEN e.resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class') THEN 1 ELSE 0 END) AS needstype,
-                  -- note: module-unresolved includes broken RECEIVER imports too (round-2 #5)
-                  SUM(CASE WHEN e.resolution_reason LIKE 'ambiguous%' THEN 1 ELSE 0 END) AS ambig,
-                  SUM(CASE WHEN e.resolution_reason IN ('module-unresolved','name-not-exported') THEN 1 ELSE 0 END) AS broken,
-                  SUM(CASE WHEN e.resolution_reason = 'no-candidate' THEN 1 ELSE 0 END) AS unknown
-           FROM files f LEFT JOIN edges e ON e.src_file_id = f.id
-           WHERE f.project_id = ? GROUP BY f.lang ORDER BY files DESC`,
-        )
-        .all(p.id) as Array<{ lang: string; files: number; total: number; ok: number | null; external: number | null; localb: number | null; needstype: number | null; ambig: number | null; broken: number | null; unknown: number | null }>;
-      for (const l of perLang) {
-        if (!l.total) {
-          out(`  ${l.lang}: ${l.files} files, 0 edges`);
-          continue;
-        }
-        const pct = (n: number | null): string => `${Math.round(((n ?? 0) / l.total) * 100)}%`;
-        out(`  ${l.lang}: ${l.files} files, ${l.total} edges — ok ${pct(l.ok)} · external ${pct(l.external)} · local ${pct(l.localb)} · needs-type ${pct(l.needstype)} · ambiguous ${pct(l.ambig)} · broken ${pct(l.broken)} · unknown ${pct(l.unknown)}`);
+async function cmdStatus(store: CodeMapStore, out: Out, json: boolean): Promise<void> {
+  const dbRows = readTxn(store, () => collectProjectsDb(store));
+  const projects = verifyProjectsFreshness(dbRows);
+  let dbSize = 0;
+  try {
+    dbSize = statSync(store.dbPath).size;
+  } catch { /* fine */ }
+  if (json) {
+    out(JSON.stringify({ ...indexMeta(store), dbPath: store.dbPath, dbSizeBytes: dbSize, projects: projects.map(({ id: _id, ...rest }) => rest) }, null, 2));
+    return;
+  }
+  if (!projects.length) {
+    out("index is empty — register a target with `code-map add-target <root>` then `code-map index`");
+    return;
+  }
+  out(`generation g${store.gen} · analyzer v${analyzerVersion()} (index v${CODE_MAP_VERSION}) · db ${(dbSize / 1024 / 1024).toFixed(1)}MB · ${store.dbPath}`);
+  for (const p of projects) {
+    out(`\n${p.solution} (${p.root}) — indexed ${p.indexedAt ?? "never"} · head ${p.indexedHead?.slice(0, 8) ?? "non-git"}${p.dirtyAtIndex ? " (dirty)" : ""}`);
+    const ps = Object.entries(p.parseStatus).filter(([k]) => k !== "ok").map(([k, v]) => `${k} ${v}`).join(" · ");
+    out(`  files ${p.files}${ps ? ` (${ps})` : ""} · symbols ${p.symbols} · edges ${p.edges}`);
+    for (const l of p.langs) {
+      if (!l.edges) {
+        out(`  ${l.lang}: ${l.files} files, 0 edges`);
+        continue;
       }
-      out(`  freshness: manifest-checked at index time; run \`code-map index\` to refresh (this readout is probably-fresh, not verified)`);
+      const pct = (n: number): string => `${Math.round((n / l.edges) * 100)}%`;
+      out(`  ${l.lang}: ${l.files} files, ${l.edges} edges — ok ${pct(l.ok)} · external ${pct(l.external)} · local ${pct(l.local)} · needs-type ${pct(l.needsType)} · ambiguous ${pct(l.ambiguous)} · broken ${pct(l.broken)} · unknown ${pct(l.unknown)}`);
     }
-  });
+    out(`  ${freshnessHuman(p.freshness, p.indexedHead, p.currentHead)}`);
+  }
 }
 
 async function cmdAddTarget(instanceRoot: string, root: string, solutionArg: string | undefined, out: Out): Promise<void> {
@@ -302,29 +612,30 @@ async function cmdAddTarget(instanceRoot: string, root: string, solutionArg: str
 }
 
 async function cmdExport(store: CodeMapStore, file: string, out: Out): Promise<void> {
-  readTxn(store, () => {
+  // DB reads inside the short transaction; git verification and the file write
+  // happen AFTER commit (Codex round-1 #1 — no process spawns / IO in the txn).
+  const collected = readTxn(store, () => {
     const db = store.db;
-    const projects = db.prepare(`SELECT id, solution, root, indexed_at FROM projects`).all() as Array<{ id: number; solution: string; root: string; indexed_at: string | null }>;
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      generation: store.gen,
-      projects: projects.map((p) => ({
-        solution: p.solution,
-        root: p.root,
-        indexedAt: p.indexed_at,
-        symbols: (db.prepare(`SELECT COUNT(*) AS n FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = ?`).get(p.id) as { n: number }).n,
-        edges: (db.prepare(`SELECT COUNT(*) AS n FROM edges WHERE project_id = ?`).get(p.id) as { n: number }).n,
-        exportedSymbols: db
-          .prepare(
-            `SELECT s.name, s.kind, f.path, s.line FROM symbols s JOIN files f ON f.id = s.file_id
-             WHERE f.project_id = ? AND s.exported = 1 AND s.container_id IS NULL ORDER BY f.path LIMIT 5000`,
-          )
-          .all(p.id),
-      })),
-    };
-    writeFileSync(file, JSON.stringify(payload, null, 2));
-    out(`exported summary to ${file}`);
+    return collectProjectsDb(store).map((p) => ({
+      ...p,
+      exportedSymbols: db
+        .prepare(
+          `SELECT s.name, s.kind, f.path, s.line FROM symbols s JOIN files f ON f.id = s.file_id
+           WHERE f.project_id = ? AND s.exported = 1 AND s.container_id IS NULL ORDER BY f.path LIMIT 5000`,
+        )
+        .all(p.id),
+    }));
   });
+  // JSON is the CANONICAL artifact (HTML renders FROM it — decision 2026-08-12):
+  // every export carries the reproducibility stamp (which code, which analyzer,
+  // how complete) so two exports are comparable and an old one is explainable.
+  const payload = {
+    ...indexMeta(store),
+    exportedAt: new Date().toISOString(),
+    projects: verifyProjectsFreshness(collected).map(({ id: _id, ...rest }) => rest),
+  };
+  writeFileSync(file, JSON.stringify(payload, null, 2));
+  out(`exported summary to ${file} (schema v${payload.schemaVersion}, analyzer v${payload.analyzerVersion})`);
 }
 
 const USAGE = `code-map — multi-language code graph (files · symbols · imports · calls · references)
@@ -335,7 +646,7 @@ const USAGE = `code-map — multi-language code graph (files · symbols · impor
   code-map callees <name|file:line>             what this symbol calls
   code-map refs <name|file:line>                every graded reference
   code-map impact <file|symbol>                 change-impact candidates (2 hops)
-  code-map status                               index health + unresolved ratios
+  code-map status [--json]                      index health + VERIFIED freshness + unresolved ratios
   code-map add-target <root> [--solution <s>]   register + index a repo
   code-map export --json <file>                 data-contract summary JSON
 
@@ -386,7 +697,7 @@ export async function runCodeMapCli(argv: string[], instanceRoot: string, out: O
       case "status": {
         const store = await openStore(instanceRoot, { readonly: true });
         try {
-          await cmdStatus(store, out);
+          await cmdStatus(store, out, rest.includes("--json"));
         } finally {
           store.close();
         }

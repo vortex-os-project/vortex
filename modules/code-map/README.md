@@ -42,6 +42,16 @@ from what is actionable:
 `status` prints these buckets per language; `index` prints
 **actionable-unresolved** (ambiguous + broken + unknown) beside the raw ratio.
 
+Queries state their own blind spots (0.1.2 — a thin answer must read as *thin
+analysis*, never as *no callers*): `callers`/`impact` on a **method** warn that
+v1 does not type-resolve receivers (with the count of same-name unresolved
+receiver sites that may belong to it); queries seeded in php/java/go note that
+cross-file resolution is structurally under-connected in v1; a miss
+distinguishes "no such symbol" from "the index is EMPTY". `status` and symbol
+queries also **verify freshness** against the repo's current git head (one
+`rev-parse` per project) and say `STALE (indexed abc123, repo now at def456)`
+instead of guessing.
+
 ## Usage
 
 ```
@@ -52,9 +62,15 @@ npx code-map callers <name|file:line>    # who calls this
 npx code-map callees <name|file:line>    # what this calls
 npx code-map refs <name|file:line>       # every graded reference
 npx code-map impact <file|symbol>        # change-impact candidates (2 hops)
-npx code-map status                      # health + unresolved ratios
-npx code-map export --json <file>        # data-contract summary
+npx code-map status [--json]             # health + VERIFIED freshness + unresolved ratios
+npx code-map export --json <file>        # data-contract summary (canonical JSON)
 ```
+
+`status --json` and `export` carry a **reproducibility stamp** —
+`schemaVersion` · `generation` · `codeMapVersion` · `analyzerVersion` plus each
+project's `indexedHead`/`dirtyAtIndex`/`parseStatus` — so two artifacts are
+comparable and an old one is explainable (JSON is the canonical artifact;
+HTML reports render FROM it — direction decision 2026-08-12).
 
 Targets are **machine-local** (0.1.1): the authoritative list lives next to the
 index in `data/_indexes/code-map.targets.json` (`solution`, `root`, optional

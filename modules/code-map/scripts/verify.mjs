@@ -6,7 +6,8 @@
 // demote/re-promote cycle for export-cardinality changes. Any drift in grammar
 // versions, extraction queries or resolver semantics fails the publish here.
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -60,8 +61,21 @@ mkdirSync(join(lab, ".agent"), { recursive: true });
 mkdirSync(join(lab, "proj", "src"), { recursive: true });
 mkdirSync(join(lab, "proj", "py"), { recursive: true });
 mkdirSync(join(lab, "proj", "php"), { recursive: true });
-writeFileSync(join(lab, ".agent", "vortex.json"), JSON.stringify({ codeMap: { targets: [{ solution: "fixture", root: "proj" }] } }));
+mkdirSync(join(lab, "proj2", "src"), { recursive: true });
+writeFileSync(
+  join(lab, ".agent", "vortex.json"),
+  JSON.stringify({ codeMap: { targets: [{ solution: "fixture", root: "proj" }, { solution: "fixture2", root: "proj2" }] } }),
+);
 const W = (rel, content) => writeFileSync(join(lab, "proj", rel), content);
+const W2 = (rel, content) => writeFileSync(join(lab, "proj2", rel), content);
+// method receiver-count project isolation (Codex P0 round-1 #5): the SAME
+// unresolved receiver method name exists once per project — the METHOD note on
+// fixture's Widget.frob must count only fixture's site, never fixture2's.
+W("src/widget.ts", "export class Widget {\n  frob(): void {\n    return;\n  }\n}\n");
+W("src/thingmod.js", "export const thing = {};\n");
+W("src/widgetuser.js", "import { thing } from './thingmod.js';\nthing.frob();\n");
+W2("src/other-thing.js", "export const gadget = {};\n");
+W2("src/other-user.js", "import { gadget } from './other-thing.js';\ngadget.frob();\n");
 W("src/util.js", "// Adds one to the given number.\nexport function helper(x) {\n  return x + 1;\n}\nexport function twice(x) {\n  return helper(helper(x));\n}\n");
 W("src/main.js", "import { helper as h } from './util.js';\nh(1);\n");
 W("src/greeter.ts", "export class Greeter {\n  greet(): string {\n    return this.prefix() + 'hi';\n  }\n  prefix(): string {\n    return '> ';\n  }\n}\n");
@@ -165,8 +179,8 @@ const q = async (sql, ...params) => {
 
 try {
   const full = await runIndex(lab, { full: true });
-  const fx = full.projects[0];
-  check("full index parses all files", fx.files === 18 && fx.parsed === 18, JSON.stringify(fx));
+  const fx = full.projects.find((p) => p.solution === "fixture");
+  check("full index parses all files", fx.files === 21 && fx.parsed === 21, JSON.stringify(fx));
   check("reexport fixpoint converged", fx.fixpointConverged);
 
   // ── scope BOUNDARIES (Codex round-1) — over-suppression = silent data loss ──
@@ -396,6 +410,106 @@ try {
   await runIndex(lab, {});
   const lateAfter = await lateGrade();
   check("NEW file arrival resolves the dangling import's edge", lateAfter?.resolution === "resolved", JSON.stringify(lateAfter));
+
+  // ── P0 data contract: status --json carries the reproducibility stamp ────────
+  const { runCodeMapCli } = await import(dist("cli.js"));
+  const jsonLines = [];
+  await runCodeMapCli(["status", "--json"], lab, (l) => jsonLines.push(l), (l) => jsonLines.push(l));
+  let stat = null;
+  try {
+    stat = JSON.parse(jsonLines.join("\n"));
+  } catch {
+    /* the checks below fail with the raw output as detail */
+  }
+  // full-string semver incl. prerelease/build — "1.2.3garbage" must FAIL (round-3 #2)
+  const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+  check(
+    "status --json parses and carries the reproducibility stamp (analyzer version must be REAL, not 'unknown')",
+    stat?.schemaVersion === 1 && typeof stat?.generation === "number" && typeof stat?.codeMapVersion === "number" && SEMVER.test(stat?.analyzerVersion ?? ""),
+    jsonLines.join("").slice(0, 200),
+  );
+  const proj = stat?.projects?.[0];
+  check(
+    "status --json project rows carry parseStatus/langs/freshness",
+    !!proj && typeof proj.parseStatus === "object" && Array.isArray(proj.langs) && typeof proj.freshness?.verdict === "string",
+    JSON.stringify(proj ?? null)?.slice(0, 200),
+  );
+  check(
+    "non-git fixture verdict is unverifiable (a git failure must never read as verified)",
+    proj?.freshness?.verdict === "unverifiable",
+    JSON.stringify(proj?.freshness),
+  );
+
+  // ── P0 data contract: export mirrors the stamp + per-project freshness ───────
+  const expFile = join(lab, "export.json");
+  await runCodeMapCli(["export", "--json", expFile], lab, () => {}, () => {});
+  let exp = null;
+  try {
+    exp = JSON.parse(readFileSync(expFile, "utf8"));
+  } catch {
+    /* the check below fails */
+  }
+  check(
+    "export carries the reproducibility stamp + per-project freshness + symbols",
+    exp?.schemaVersion === 1 && typeof exp?.codeMapVersion === "number" && SEMVER.test(exp?.analyzerVersion ?? "") &&
+      typeof exp?.projects?.[0]?.freshness?.verdict === "string" && Array.isArray(exp?.projects?.[0]?.exportedSymbols),
+    JSON.stringify(exp ?? null)?.slice(0, 200),
+  );
+
+  // ── P0: method receiver-count is PROJECT-scoped (Codex round-1 #5) ────────────
+  const callersOut = [];
+  await runCodeMapCli(["callers", "widget.ts:2"], lab, (l) => callersOut.push(l), (l) => callersOut.push(l));
+  const methodNote = callersOut.find((l) => l.includes("METHOD"));
+  check(
+    "method same-name receiver count is project-scoped (fixture2's site not counted)",
+    !!methodNote && methodNote.includes("1 unresolved receiver call site(s)"),
+    methodNote ?? callersOut.join(" | ").slice(0, 300),
+  );
+  check(
+    "callers always ends with a freshness note",
+    callersOut.some((l) => l.includes("freshness:")),
+    callersOut.join(" | ").slice(0, 300),
+  );
+
+  // ── P0 E2E: verified freshness against a REAL git repo (Codex round-2 #5) ────
+  let gitOk = true;
+  try {
+    execFileSync("git", ["--version"], { stdio: "ignore" });
+  } catch {
+    gitOk = false;
+    console.log("  (git unavailable — freshness E2E skipped)");
+  }
+  if (gitOk) {
+    const g = (args, cwd) => execFileSync("git", ["-c", "user.name=v", "-c", "user.email=v@x", ...args], { cwd, stdio: "pipe" });
+    const proj3 = join(lab, "proj3");
+    mkdirSync(proj3, { recursive: true });
+    writeFileSync(join(proj3, "a.js"), "export function ga() {\n  return 1;\n}\n");
+    g(["init", "-q"], proj3);
+    g(["add", "-A"], proj3);
+    g(["commit", "-q", "-m", "init"], proj3);
+    const { addTarget } = await import(dist("scan.js"));
+    addTarget(lab, { solution: "gitfix", root: proj3 });
+    await runIndex(lab, { solution: "gitfix" });
+    const verdictOf = async () => {
+      const lines = [];
+      await runCodeMapCli(["status", "--json"], lab, (l) => lines.push(l), (l) => lines.push(l));
+      return JSON.parse(lines.join("\n")).projects.find((p) => p.solution === "gitfix")?.freshness?.verdict;
+    };
+    let v = await verdictOf();
+    check("git E2E: clean indexed repo => verified", v === "verified", v);
+    writeFileSync(join(proj3, "a.js"), "export function ga() {\n  return 2;\n}\n");
+    v = await verdictOf();
+    check("git E2E: uncommitted change => working-tree-ahead", v === "working-tree-ahead", v);
+    await runIndex(lab, { solution: "gitfix" }); // index the DIRTY tree
+    g(["checkout", "--", "a.js"], proj3);
+    v = await verdictOf();
+    check("git E2E: indexed-dirty then restored => index-from-uncommitted", v === "index-from-uncommitted", v);
+    writeFileSync(join(proj3, "a.js"), "export function ga() {\n  return 3;\n}\n");
+    g(["add", "-A"], proj3);
+    g(["commit", "-q", "-m", "move"], proj3);
+    v = await verdictOf();
+    check("git E2E: repo head moved => stale", v === "stale", v);
+  }
 } finally {
   try {
     rmSync(lab, { recursive: true, force: true });
@@ -403,6 +517,21 @@ try {
     /* Windows: WAL handles may briefly linger — temp dir is self-cleaning */
   }
 }
+
+// ── P0: freshness verdict matrix (pure — Codex round-1 #2/#3: stale=false must
+// not overclaim; a boolean dirty flag cannot prove two dirty trees equal) ─────────
+console.log("[verify] freshness verdict matrix");
+const { freshnessVerdict } = await import(dist("cli.js"));
+const V = (ih, di, ch, cd) => freshnessVerdict(ih, di, ch, cd).verdict;
+check("head moved => stale (dirty flags irrelevant)", V("a", false, "b", false) === "stale" && V("a", true, "b", true) === "stale");
+check("same head, both clean => verified", V("a", false, "a", false) === "verified");
+check("same head, dirty now only => working-tree-ahead", V("a", false, "a", true) === "working-tree-ahead");
+check("same head, dirty at index only => index-from-uncommitted", V("a", true, "a", false) === "index-from-uncommitted");
+check("same head, both dirty => unverifiable", V("a", true, "a", true) === "unverifiable");
+check(
+  "non-git / git failure => unverifiable (never silent, never verified)",
+  V(null, false, "a", false) === "unverifiable" && V("a", false, null, null) === "unverifiable" && V(null, false, null, null) === "unverifiable",
+);
 
 if (failures) {
   console.error(`[verify] ${failures} check(s) FAILED`);

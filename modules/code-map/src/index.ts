@@ -1,5 +1,5 @@
 // @vortex-os/code-map — public surface.
-export { runCodeMapCli } from "./cli.js";
+export { runCodeMapCli, freshnessVerdict, type Freshness, type WorkingTree } from "./cli.js";
 export { runIndex, type IndexOptions, type IndexSummary, type ProjectSummary } from "./indexer.js";
 export { openStore, createStagingGeneration, gcGenerations, CodeMapStore, IndexLock, CODE_MAP_VERSION, SCHEMA, pathKey, indexDirOf } from "./store.js";
 export { loadTargets, addTarget, listTargetFiles, readFileVerified, gitHead, type CodeMapTarget } from "./scan.js";
