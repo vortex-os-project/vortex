@@ -55,12 +55,12 @@ function coverageNotes(store: CodeMapStore, sym: SymbolRow): string[] {
         .prepare(
           `SELECT COUNT(*) AS n FROM edges WHERE project_id = (SELECT project_id FROM files WHERE id = ?)
            AND dst_name = ? AND kind = 'call' AND resolution = 'unresolved'
-           AND resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class')`,
+           AND resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class','typed-method-not-found')`,
         )
         .get(sym.file_id, sym.name) as { n: number }
     ).n;
     notes.push(
-      `note: '${sym.name}' is a METHOD and v1 does not type-resolve receivers — ` +
+      `note: '${sym.name}' is a METHOD — declared-type receivers resolve, but UNTYPED receivers and inherited methods do not — ` +
         (n > 0
           ? `${n} unresolved receiver call site(s) of this name exist in this project and MAY belong here (\`code-map refs ${sym.name}\`)`
           : `an empty caller list here is weak evidence, not proof of no callers`),
@@ -504,7 +504,7 @@ function collectProjectsDb(store: CodeMapStore): ProjectStatusDb[] {
               SUM(CASE WHEN e.resolution IN ('resolved','inferred') THEN 1 ELSE 0 END) AS ok,
               SUM(CASE WHEN e.resolution_reason IN ('external-module','global-builtin','receiver-builtin','receiver-external') THEN 1 ELSE 0 END) AS external,
               SUM(CASE WHEN e.resolution_reason IN ('local-binding','receiver-local') THEN 1 ELSE 0 END) AS localb,
-              SUM(CASE WHEN e.resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class') THEN 1 ELSE 0 END) AS needstype,
+              SUM(CASE WHEN e.resolution_reason IN ('receiver-unknown','method-not-found','no-containing-class','typed-method-not-found') THEN 1 ELSE 0 END) AS needstype,
               -- note: module-unresolved includes broken RECEIVER imports too (round-2 #5)
               SUM(CASE WHEN e.resolution_reason LIKE 'ambiguous%' THEN 1 ELSE 0 END) AS ambig,
               SUM(CASE WHEN e.resolution_reason IN ('module-unresolved','name-not-exported') THEN 1 ELSE 0 END) AS broken,

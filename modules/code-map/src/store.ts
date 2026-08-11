@@ -21,7 +21,7 @@ import { join, dirname, basename } from "node:path";
  *  triggers a FULL rebuild into a fresh generation (never an in-place reset of
  *  the active DB: that would break generation isolation and, under --solution,
  *  silently drop the other projects — Codex code review). */
-export const CODE_MAP_VERSION = 4; // v4: symbols.doc (leading comment / docstring); v3: scope-aware extraction + external/builtin classification
+export const CODE_MAP_VERSION = 5; // v5: edges.receiver_type — declared-type receiver resolution (P1a); v4: symbols.doc; v3: scope-aware extraction
 
 /** Minimal structural type for node:sqlite (compiles on older @types/node too). */
 export interface SqliteStatement {
@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS edges (
   src_byte INTEGER NOT NULL,
   dst_name TEXT NOT NULL,
   receiver TEXT,
+  receiver_type TEXT,
   dst_symbol_id INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
   dst_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
   resolution TEXT NOT NULL CHECK(resolution IN ('resolved','inferred','unresolved')),

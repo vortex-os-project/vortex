@@ -260,12 +260,12 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
       `INSERT INTO imports (file_id, kind, module_specifier, imported_name, local_alias, exported_name, line, candidate_path, resolved_file_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     );
-    db.exec(`CREATE TEMP TABLE IF NOT EXISTS staging_edges (
+    db.exec(`DROP TABLE IF EXISTS staging_edges`); // schema may differ from an older session's temp table
+    db.exec(`CREATE TEMP TABLE staging_edges (
       file_id INTEGER, kind TEXT, src_symbol_id INTEGER, line INTEGER, col INTEGER, byte INTEGER,
-      dst_name TEXT, receiver TEXT, provenance TEXT)`);
-    db.exec(`DELETE FROM staging_edges`);
+      dst_name TEXT, receiver TEXT, receiver_type TEXT, provenance TEXT)`);
     const insStage = db.prepare(
-      `INSERT INTO staging_edges (file_id, kind, src_symbol_id, line, col, byte, dst_name, receiver, provenance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO staging_edges (file_id, kind, src_symbol_id, line, col, byte, dst_name, receiver, receiver_type, provenance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     const newFileIds: number[] = [];
@@ -303,7 +303,7 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
         insImp.run(fileId, imp.kind, imp.moduleSpecifier, imp.importedName, imp.localAlias, imp.exportedName, imp.line, null);
       }
       for (const e of p.ex.edges) {
-        insStage.run(fileId, e.kind, e.containerIdx >= 0 ? symDbIds[e.containerIdx] : null, e.line, e.col, e.byte, e.name, e.receiver, e.provenance);
+        insStage.run(fileId, e.kind, e.containerIdx >= 0 ? symDbIds[e.containerIdx] : null, e.line, e.col, e.byte, e.name, e.receiver, e.receiverType, e.provenance);
       }
     }
 
@@ -318,8 +318,8 @@ async function indexProject(store: CodeMapStore, instanceRoot: string, target: C
     // reference-edge volume control: calls always; references only when the name
     // exists as a project symbol OR as one of the file's import aliases.
     db.prepare(
-      `INSERT INTO edges (project_id, kind, src_file_id, src_symbol_id, src_line, src_col, src_byte, dst_name, receiver, dst_symbol_id, dst_file_id, resolution, resolution_reason, candidates, provenance)
-       SELECT ?, se.kind, se.file_id, se.src_symbol_id, se.line, se.col, se.byte, se.dst_name, se.receiver, NULL, NULL, 'unresolved', 'pending', 0, se.provenance || ' ' || ?
+      `INSERT INTO edges (project_id, kind, src_file_id, src_symbol_id, src_line, src_col, src_byte, dst_name, receiver, receiver_type, dst_symbol_id, dst_file_id, resolution, resolution_reason, candidates, provenance)
+       SELECT ?, se.kind, se.file_id, se.src_symbol_id, se.line, se.col, se.byte, se.dst_name, se.receiver, se.receiver_type, NULL, NULL, 'unresolved', 'pending', 0, se.provenance || ' ' || ?
        FROM staging_edges se
        WHERE se.kind = 'call'
           OR EXISTS (SELECT 1 FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = ? AND s.name = se.dst_name)

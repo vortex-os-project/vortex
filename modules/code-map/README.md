@@ -20,7 +20,7 @@ Every call/reference edge carries a grade — the agent must never over-claim:
 
 | grade | meaning |
 |---|---|
-| `resolved` | pinned to a definition: same-file def, a relative-import binding (through re-export barrels and `as` aliases, computed to a fixpoint), or a `self`/`this` method on the containing class |
+| `resolved` | pinned to a definition: same-file def, a relative-import binding (through re-export barrels and `as` aliases, computed to a fixpoint), a `self`/`this` method on the containing class, or a **declared-type receiver** (0.1.2: `x.m()` where `x`'s type is statically provable — annotation, `new T()` binding, typed class field, PHP static scope — and maps to a class through the same provable chains; a wrong type is never guessed: shadowed/reassigned/qualified names drop the capture) |
 | `inferred` | exactly one global candidate (never used for `obj.method()` receiver calls) |
 | `unresolved` | name preserved with a reason and a candidate count |
 
@@ -34,7 +34,7 @@ from what is actionable:
 |---|---|---|
 | external | `external-module`, `global-builtin`, `receiver-builtin`, `receiver-external` | platform/package surface — package-name resolution is the v2 layer |
 | local | `local-binding`, `receiver-local` | calls to/on function-local bindings (statically unknowable) |
-| needs-type | `receiver-unknown`, `method-not-found`, `no-containing-class` | receiver calls needing type analysis (v2) |
+| needs-type | `receiver-unknown`, `method-not-found`, `no-containing-class`, `typed-method-not-found` | receiver calls needing type analysis beyond 0.1.2's declared-type pass (`typed-method-not-found` = class known, method absent — inheritance is v2) |
 | ambiguous | `ambiguous(n)`, `ambiguous-local(n)`, `ambiguous-method(n)` | several same-name candidates — qualify with `file:line` |
 | broken | `module-unresolved`, `name-not-exported` | a RELATIVE import that does not resolve — actionable |
 | unknown | `no-candidate` | genuine unknowns — actionable |

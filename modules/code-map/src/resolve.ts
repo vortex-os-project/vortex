@@ -217,6 +217,12 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
       const ins = db.prepare(`INSERT OR IGNORE INTO dirty_names (name) VALUES (?)`);
       for (const n of scope.names) ins.run(n);
       parts.push(`e.dst_name IN (SELECT name FROM dirty_names)`);
+      // a typed-receiver edge depends on the TYPE's definition too: renaming
+      // class T must re-grade every `x.m()` that resolved through T (P1a)
+      parts.push(`e.receiver_type IN (SELECT name FROM dirty_names)`);
+      // PHP names are case-insensitive: a `$p->START()` edge must re-grade
+      // when method `start` changes (round-3 #6) — php rows only, NOCASE
+      parts.push(`(f.lang = 'php' AND EXISTS (SELECT 1 FROM dirty_names dn WHERE dn.name = e.dst_name COLLATE NOCASE OR dn.name = e.receiver_type COLLATE NOCASE))`);
     }
     if (scope.nulled) parts.push(`(e.dst_symbol_id IS NULL AND e.resolution = 'resolved')`);
     if (!parts.length) return { resolvedN: 0, inferredN: 0, unresolvedN: 0 };
@@ -240,14 +246,62 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
      WHERE f.project_id = ? AND ee.name = ? LIMIT 25`,
   );
   const symbolById = db.prepare(`SELECT id, kind, container_id, file_id FROM symbols WHERE id = ?`);
+  // kind-filtered: a nested class or class-level field of the same name must
+  // never be confirmed as a call destination (Codex P1a #8; static/instance
+  // mismatch within methods is a documented v2 residual — same class, same name)
   const methodOnClass = db.prepare(
-    `SELECT id FROM symbols WHERE container_id = ? AND name = ? LIMIT 2`,
+    `SELECT id FROM symbols WHERE container_id = ? AND name = ? AND kind IN ('method','function') LIMIT 2`,
+  );
+  // PHP class and method names are case-INsensitive by language semantics —
+  // `phpengine $e` legitimately names PhpEngine (Codex P1a round-2 #8)
+  const methodOnClassCI = db.prepare(
+    `SELECT id FROM symbols WHERE container_id = ? AND name = ? COLLATE NOCASE AND kind IN ('method','function') LIMIT 2`,
+  );
+  // class-kind filter INSIDE the SQL: a LIMIT applied before the kind filter
+  // could hide the real class behind same-name non-class symbols (P1a #9)
+  const classLocal = db.prepare(
+    `SELECT id, file_id FROM symbols WHERE file_id = ? AND name = ? AND container_id IS NULL
+     AND kind IN ('class','interface','trait','enum','record') LIMIT 2`,
+  );
+  const classLocalCI = db.prepare(
+    `SELECT id, file_id FROM symbols WHERE file_id = ? AND name = ? COLLATE NOCASE AND container_id IS NULL
+     AND kind IN ('class','interface','trait','enum','record') LIMIT 2`,
   );
   const update = db.prepare(
     `UPDATE edges SET dst_symbol_id = ?, dst_file_id = ?, resolution = ?, resolution_reason = ?, candidates = ? WHERE id = ?`,
   );
 
   const CLASS_KINDS = new Set(["class", "interface", "trait", "enum", "record"]);
+
+  /** Resolve a receiver's declared TYPE name to a class-kind symbol, from the
+   *  edge's file: (1) unique same-file top-level class, (2) an import binding
+   *  of that name through the effective-export chain. No global inference —
+   *  a type is only honored when its origin is provable (P1a). */
+  // per-run memo: many edges in one file share the same receiver type — the
+  // 5-statement chain per edge is wasteful without it (Codex P1a #11)
+  const typedClassCache = new Map<string, { id: number; file_id: number } | null>();
+  const resolveClassByName = (srcFileId: number, typeName: string, ci: boolean): { id: number; file_id: number } | null => {
+    const key = (ci ? "i" : "s") + srcFileId + ":" + typeName;
+    const hit = typedClassCache.get(key);
+    if (hit !== undefined) return hit;
+    let out: { id: number; file_id: number } | null = null;
+    const locals = (ci ? classLocalCI : classLocal).all(srcFileId, typeName) as Array<{ id: number; file_id: number }>;
+    if (locals.length === 1) out = locals[0];
+    else if (locals.length === 0) {
+      const binding = importBinding.get(srcFileId, typeName) as { fid: number | null; orig: string | null } | undefined;
+      if (binding && binding.fid !== null) {
+        const lookupName = binding.orig === "*" || binding.orig === null ? typeName : binding.orig;
+        const target = effExport.get(binding.fid, lookupName) as { symbol_id: number | null } | undefined;
+        if (target && target.symbol_id !== null) {
+          const sym = symbolById.get(target.symbol_id) as { id: number; kind: string; file_id: number } | undefined;
+          if (sym && CLASS_KINDS.has(sym.kind)) out = { id: sym.id, file_id: sym.file_id };
+        }
+      }
+    } // >1 same-file classes: ambiguous — never guess a type
+    typedClassCache.set(key, out);
+    return out;
+  };
+
   let resolvedN = 0;
   let inferredN = 0;
   let unresolvedN = 0;
@@ -255,11 +309,11 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
   for (;;) {
     const rows = db
       .prepare(
-        `SELECT e.id, e.src_file_id, e.src_symbol_id, e.dst_name, e.receiver, e.provenance, f.lang FROM edges e
+        `SELECT e.id, e.src_file_id, e.src_symbol_id, e.dst_name, e.receiver, e.receiver_type, e.provenance, f.lang FROM edges e
          JOIN files f ON f.id = e.src_file_id
          WHERE e.project_id = ? AND e.id > ? ${where} ORDER BY e.id LIMIT 2000`,
       )
-      .all(projectId, lastId) as Array<{ id: number; src_file_id: number; src_symbol_id: number | null; dst_name: string; receiver: string | null; provenance: string; lang: LangId }>;
+      .all(projectId, lastId) as Array<{ id: number; src_file_id: number; src_symbol_id: number | null; dst_name: string; receiver: string | null; receiver_type: string | null; provenance: string; lang: LangId }>;
     if (!rows.length) break;
     for (const e of rows) {
       lastId = e.id;
@@ -310,6 +364,37 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
           reason = "no-containing-class";
         }
       } else if (e.receiver !== null) {
+        // (2.5) declared-type receiver first (P1a): extraction saw the
+        // receiver's declared/new-bound type — resolve the TYPE to a class,
+        // then the method on it. A capture that is not provably a class falls
+        // through to the untyped classification unchanged.
+        let typedHandled = false;
+        if (e.receiver_type !== null) {
+          const ci = e.lang === "php"; // PHP names are case-insensitive
+          const cls = resolveClassByName(e.src_file_id, e.receiver_type, ci);
+          if (cls) {
+            typedHandled = true;
+            const methods = (ci ? methodOnClassCI : methodOnClass).all(cls.id, e.dst_name) as Array<{ id: number }>;
+            if (methods.length === 1) {
+              dstSym = methods[0].id;
+              dstFile = cls.file_id;
+              resolution = "resolved";
+              reason = "receiver-typed";
+            } else if (methods.length > 1) {
+              reason = `ambiguous-method(${methods.length})`;
+              candidates = methods.length;
+            } else {
+              // the class is known but the method is not ON it — inherited/
+              // mixin methods need hierarchy analysis (v2); distinct from
+              // receiver-unknown, and the class's file is still a pointer
+              reason = "typed-method-not-found";
+              dstFile = cls.file_id;
+            }
+          }
+        }
+        if (typedHandled) {
+          // graded by the typed path above
+        } else {
         // receiver call: NEVER globally inferred; count candidates for the agent
         const g = globalMatches.all(projectId, e.dst_name) as Array<{ file_id: number; symbol_id: number | null }>;
         candidates = g.length;
@@ -346,6 +431,7 @@ export function resolveEdges(store: CodeMapStore, projectId: number, scope: Edge
           } else {
             reason = "receiver-unknown";
           }
+        }
         }
       } else {
         // (1) single same-file top-level definition

@@ -76,6 +76,60 @@ W("src/thingmod.js", "export const thing = {};\n");
 W("src/widgetuser.js", "import { thing } from './thingmod.js';\nthing.frob();\n");
 W2("src/other-thing.js", "export const gadget = {};\n");
 W2("src/other-user.js", "import { gadget } from './other-thing.js';\ngadget.frob();\n");
+// P1a declared-type receiver fixtures — one per language/typing form
+W("src/engine.js", "export class Engine {\n  start() {\n    return 1;\n  }\n}\n");
+W(
+  "src/euser.js",
+  "import { Engine } from './engine.js';\n" + //           L1
+    "const e = new Engine();\n" + //                        L2 module-level new binding
+    "e.start();\n" + //                                     L3 -> receiver-typed
+    "const g = getEngine();\n" + //                         L4 not a class
+    "g.start();\n" + //                                     L5 -> falls through untyped
+    "e.stop();\n" + //                                      L6 -> typed-method-not-found
+    "let r = new Engine();\n" + //                          L7 inferred…
+    "r = getEngine();\n" + //                               L8 …then REASSIGNED — poisoned
+    "r.start();\n" + //                                     L9 -> must NOT be receiver-typed
+    "export function sh(Engine) {\n" + //                   L10 param SHADOWS the class
+    "  const s = new Engine();\n" + //                      L11 constructs the param
+    "  return s.start();\n" + //                            L12 -> must NOT be receiver-typed
+    "}\n",
+);
+W(
+  "src/euser2.ts",
+  "import { Engine } from './engine.js';\n" +
+    "export function boot(e: Engine) {\n  return e.start();\n}\n" + // param annotation
+    "export class Holder {\n  private eng: Engine;\n  constructor(eng: Engine) {\n    this.eng = eng;\n  }\n  go() {\n    return this.eng.start();\n  }\n}\n" + // typed field via this.eng
+    "export class ReadonlyHolder {\n  constructor(readonly eng2: Engine) {}\n  go2() {\n    return this.eng2.start();\n  }\n}\n" + // readonly parameter property
+    "export class Box<Engine> {\n  constructor(readonly value: Engine) {}\n  run() {\n    return this.value.start();\n  }\n}\n" + // CLASS type param shadows the class
+    "export class Multi {\n  eng3 = new Engine();\n  reset() {\n    this.eng3 = getSomething();\n  }\n  use() {\n    return this.eng3.start();\n  }\n}\n" + // second write in ANOTHER method kills the inference
+    "export class ArrowKill {\n  eng4 = new Engine();\n  m() {\n    const f = () => {\n      this.eng4 = getX();\n    };\n    return f;\n  }\n  use4() {\n    return this.eng4.start();\n  }\n}\n", // a write inside an ARROW inherits the method's `this` — counts
+);
+W("py/engine.py", "class Engine:\n    def start(self):\n        return 1\n");
+W(
+  "py/euser.py",
+  "from .engine import Engine\n\ndef run():\n    e = Engine()\n    return e.start()\n\ndef run2(e2: Engine):\n    return e2.start()\n\ndef run3():\n    z = Engine()\n    z = object()\n    return z.start()\n\ndef run4(e3: Engine):\n    e3 = object()\n    return e3.start()\n\ng1 = Engine()\n\ndef wg():\n    global g1\n    g1 = object()\n\ng1.start()\n",
+);
+// round-2 regression file: module-level rebinding + block-nested reassignment
+W(
+  "src/euser3.js",
+  "class Local {\n  hit() {\n    return 1;\n  }\n}\n" + //          L1-5
+    "let m = new Local();\n" + //                                  L6
+    "{\n  const inner = 1;\n  m = whatever();\n}\n" + //           L7-10 write inside a BLOCK
+    "m.hit();\n" + //                                              L11 -> must NOT be typed
+    "class Re {\n  go() {\n    return 1;\n  }\n}\n" + //           L12-16
+    "Re = other();\n" + //                                         L17 class name REBOUND
+    "const rr = new Re();\n" + //                                  L18
+    "rr.go();\n", //                                               L19 -> must NOT be typed
+);
+W(
+  "php/engine.php",
+  "<?php\nclass PhpEngine {\n    public function start() {\n        return 1;\n    }\n    public static function create() {\n        return new PhpEngine();\n    }\n}\n" +
+    "class PhpHolder {\n    private PhpEngine $eng;\n    public function __construct(private PhpEngine $eng3) {\n        $this->eng = new PhpEngine();\n    }\n    public function go() {\n        return $this->eng->start();\n    }\n    public function go2() {\n        return $this->eng3->start();\n    }\n}\n" +
+    "function phpBoot(PhpEngine $e) {\n    $h = fn($e) => $e->start();\n    return $e->start();\n}\n" + // arrow param SHADOWS the typed $e even in a transparent frame
+
+    "function phpRun() {\n    $x = new PhpEngine();\n    $x->start();\n    PhpEngine::create();\n    $f = function ($e) {\n        return $e->start();\n    };\n}\n" + // closure param SHADOWS phpBoot's typed $e — must stay untyped
+    "function phpCase(phpengine $p) {\n    return $p->START();\n}\n", // PHP names are case-insensitive
+);
 W("src/util.js", "// Adds one to the given number.\nexport function helper(x) {\n  return x + 1;\n}\nexport function twice(x) {\n  return helper(helper(x));\n}\n");
 W("src/main.js", "import { helper as h } from './util.js';\nh(1);\n");
 W("src/greeter.ts", "export class Greeter {\n  greet(): string {\n    return this.prefix() + 'hi';\n  }\n  prefix(): string {\n    return '> ';\n  }\n}\n");
@@ -180,7 +234,7 @@ const q = async (sql, ...params) => {
 try {
   const full = await runIndex(lab, { full: true });
   const fx = full.projects.find((p) => p.solution === "fixture");
-  check("full index parses all files", fx.files === 21 && fx.parsed === 21, JSON.stringify(fx));
+  check("full index parses all files", fx.files === 28 && fx.parsed === 28, JSON.stringify(fx));
   check("reexport fixpoint converged", fx.fixpointConverged);
 
   // ── scope BOUNDARIES (Codex round-1) — over-suppression = silent data loss ──
@@ -469,6 +523,142 @@ try {
     "callers always ends with a freshness note",
     callersOut.some((l) => l.includes("freshness:")),
     callersOut.join(" | ").slice(0, 300),
+  );
+
+  // ── P1a: declared-type receiver resolution ────────────────────────────────────
+  const grades = async (fileLike, name) =>
+    await q(
+      `SELECT e.resolution, e.resolution_reason FROM edges e JOIN files f ON f.id = e.src_file_id
+       WHERE f.path_key LIKE ? AND e.dst_name = ? AND e.kind = 'call' ORDER BY e.src_line`,
+      fileLike,
+      name,
+    );
+  const jsStart = await grades("%euser.js", "start");
+  check(
+    "js: module-level `new` binding types the receiver (e.start -> Engine.start)",
+    jsStart[0]?.resolution === "resolved" && jsStart[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(jsStart[0]),
+  );
+  check(
+    "js: non-class capture falls through untyped (g = getEngine(); g.start())",
+    jsStart[1]?.resolution === "unresolved" && jsStart[1]?.resolution_reason === "receiver-unknown",
+    JSON.stringify(jsStart[1]),
+  );
+  check(
+    "js: REASSIGNED inference is poisoned (r = new Engine(); r = getEngine(); r.start())",
+    jsStart[2]?.resolution === "unresolved" && jsStart[2]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(jsStart[2]),
+  );
+  check(
+    "js: shadowing param kills the type (function sh(Engine) { new Engine() })",
+    jsStart[3]?.resolution === "unresolved" && jsStart[3]?.resolution_reason === "receiver-local",
+    JSON.stringify(jsStart[3]),
+  );
+  const jsStop = await grades("%euser.js", "stop");
+  check(
+    "js: method absent on the known class => typed-method-not-found (not receiver-unknown)",
+    jsStop[0]?.resolution === "unresolved" && jsStop[0]?.resolution_reason === "typed-method-not-found",
+    JSON.stringify(jsStop[0]),
+  );
+  const tsStart = await grades("%euser2.ts", "start");
+  check(
+    "ts: param annotation, typed `this.field` AND readonly param property all resolve",
+    tsStart.length === 6 && tsStart.slice(0, 3).every((r) => r.resolution === "resolved" && r.resolution_reason === "receiver-typed"),
+    JSON.stringify(tsStart),
+  );
+  check(
+    "ts: CLASS type parameter shadows the class (Box<Engine>) — not typed",
+    tsStart[3]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(tsStart[3]),
+  );
+  check(
+    "ts: field written in a SECOND method (Multi.reset) kills the inference",
+    tsStart[4]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(tsStart[4]),
+  );
+  check(
+    "ts: a write inside an ARROW counts as a field write (ArrowKill)",
+    tsStart[5]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(tsStart[5]),
+  );
+  const jsExtra = await grades("%euser3.js", "hit");
+  const jsRebound = await grades("%euser3.js", "go");
+  check(
+    "js: block-nested reassignment poisons the module binding (m.hit)",
+    jsExtra[0]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(jsExtra[0]),
+  );
+  check(
+    "js: module-level class-name rebinding kills trust (Re = other(); new Re())",
+    jsRebound[0]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(jsRebound[0]),
+  );
+  const pyStart = await grades("%euser.py", "start");
+  check(
+    "py: `e = Engine()` and `e2: Engine` both resolve through the relative import",
+    pyStart.length === 5 && pyStart.slice(0, 2).every((r) => r.resolution === "resolved" && r.resolution_reason === "receiver-typed"),
+    JSON.stringify(pyStart),
+  );
+  check(
+    "py: reassigned inference is poisoned (z = Engine(); z = object(); z.start())",
+    pyStart[2]?.resolution === "unresolved" && pyStart[2]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(pyStart[2]),
+  );
+  check(
+    "py: PARAM reassignment kills its annotation (e3: Engine; e3 = object())",
+    pyStart[3]?.resolution === "unresolved" && pyStart[3]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(pyStart[3]),
+  );
+  check(
+    "py: a `global` write inside a function kills the module type (wg/g1)",
+    pyStart[4]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(pyStart[4]),
+  );
+  const phpStart = await grades("%engine.php", "start");
+  check(
+    "php: typed property, promoted ctor param, typed param and `new` binding all resolve",
+    phpStart.length === 6 && [0, 1, 3, 4].every((i) => phpStart[i]?.resolution === "resolved" && phpStart[i]?.resolution_reason === "receiver-typed"),
+    JSON.stringify(phpStart),
+  );
+  check(
+    "php: ARROW param shadows the outer typed $e even in a transparent frame",
+    phpStart[2]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(phpStart[2]),
+  );
+  check(
+    "php: closure param shadows the outer typed $e — stays untyped (frame isolation)",
+    phpStart[5]?.resolution_reason !== "receiver-typed",
+    JSON.stringify(phpStart[5]),
+  );
+  const phpCreate = await grades("%engine.php", "create");
+  check(
+    "php: static scope call resolves (PhpEngine::create)",
+    phpCreate[0]?.resolution === "resolved" && phpCreate[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(phpCreate[0]),
+  );
+  const phpCase = await grades("%engine.php", "START");
+  check(
+    "php: case-insensitive class+method names resolve (phpengine $p; $p->START())",
+    phpCase[0]?.resolution === "resolved" && phpCase[0]?.resolution_reason === "receiver-typed",
+    JSON.stringify(phpCase[0]),
+  );
+  // renaming the CLASS must de-grade typed edges in OTHER files. The decisive
+  // probe is e.stop(): dst_symbol is already NULL and unresolved, its dst_name
+  // ('stop') never enters dirty_names and its file is unchanged — ONLY the
+  // `receiver_type IN dirty_names` condition can re-grade it (Codex P1a #10).
+  W("src/engine.js", "export class EngineX {\n  start() {\n    return 1;\n  }\n}\n");
+  await runIndex(lab, {});
+  const renamed = await grades("%euser.js", "start");
+  check(
+    "class rename DE-GRADES typed receiver edges in other files",
+    renamed[0]?.resolution === "unresolved",
+    JSON.stringify(renamed[0]),
+  );
+  const renamedStop = await grades("%euser.js", "stop");
+  check(
+    "class rename re-grades the typed-method-not-found edge too (receiver_type invalidation proper)",
+    renamedStop[0]?.resolution === "unresolved" && renamedStop[0]?.resolution_reason !== "typed-method-not-found",
+    JSON.stringify(renamedStop[0]),
   );
 
   // ── P0 E2E: verified freshness against a REAL git repo (Codex round-2 #5) ────
