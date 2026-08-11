@@ -321,11 +321,20 @@
         const d = Math.sqrt(dx*dx + dy*dy) || 1;
         const f = (d - 110) * 0.008 * G.alpha;
         dx /= d; dy /= d;
-        l.s.vx += dx * f * d * 0.02; l.s.vy += dy * f * d * 0.02;
-        l.t.vx -= dx * f * d * 0.02; l.t.vy -= dy * f * d * 0.02;
+        // 임펄스 상한: (d-110)·d 비례 힘은 연결도 높은 허브(실측 367연결)에서
+        // 폭주해 전 노드가 NaN → 화면에서 사라졌다(2026-08-12 운영자 제보,
+        // P1b로 임포트 연결 급증 후 vortex-framework에서 첫 발현. 실제 위상
+        // 헤드리스 재현: 무상한 = 260노드 전부 NaN / 상한 = 최대이동 13px 안정).
+        let imp = f * d * 0.02;
+        if (imp > 6) imp = 6; else if (imp < -6) imp = -6;
+        l.s.vx += dx * imp; l.s.vy += dy * imp;
+        l.t.vx -= dx * imp; l.t.vy -= dy * imp;
       }
       for (const n of nodes) {
         if (dragging === n) { n.vx = 0; n.vy = 0; continue; }
+        // 속도 상한 — 어떤 힘 조합에서도 프레임당 이동을 제한해 발산 차단
+        if (n.vx > 16) n.vx = 16; else if (n.vx < -16) n.vx = -16;
+        if (n.vy > 16) n.vy = 16; else if (n.vy < -16) n.vy = -16;
         n.x += n.vx; n.y += n.vy; n.vx *= 0.82; n.vy *= 0.82;
       }
       G.alpha *= 0.986;

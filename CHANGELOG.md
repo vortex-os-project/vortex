@@ -27,6 +27,8 @@ Entries are in reverse-chronological order (newest first).
 
 ## [@vortex-os/base 0.18.32] — unreleased
 
+- **Dashboard code-map graph: nodes no longer vanish on link-dense projects (owner report 2026-08-12).** The force layout's link impulse grew with (distance−110)×distance, so a high-degree hub file (measured: one framework file with 367 connections after P1b import resolution multiplied the links) blew the velocities up to Infinity → every node's position went NaN → the whole graph appeared briefly and then disappeared. Reproduced headlessly with the REAL project topology (uncapped: all 260 nodes NaN; capped: stable at ≤13px/frame). Fix: per-link impulse capped (±6) and per-node velocity capped (±16/frame) — layouts on sparse graphs are visually unchanged, dense graphs now settle instead of exploding.
+
 - **source-map ↔ code-map layering (owner decision 2026-08-12): the two indexes now point at each other instead of ignoring each other.** `vortex source-map find` detects an ACTIVE code-map graph index (file-existence probe of `data/_indexes/code-map.active.json` — no code dependency on the add-on) and appends a `[deeper]` pointer to the call-graph commands (`--json` gets `codeMapActive`); source-map stays the always-on base layer. First step of the layering decided in decision-log `2026-08-12-codemap-direction-outputs-over-viz` (code-map answers when installed and fresh; source-map is the free fallback).
 
 ## [@vortex-os/code-map 0.1.1] — 2026-08-11
