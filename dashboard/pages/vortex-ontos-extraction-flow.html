@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ontos 추출 구조 — 큐레이션 우선 (2026-06-29 개편 · 0.3.12 배포 반영)</title>
+<style>
+  :root{--navy:#1b3a6b;--ink:#1f2733;--mut:#5d6b7d;--paper:#f4f6f9;--line:#c7d2de;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font-family:"Malgun Gothic","Segoe UI",system-ui,sans-serif;padding:26px 16px 70px}
+  .wrap{max-width:1220px;margin:0 auto}
+  .head{background:var(--navy);color:#fff;border-radius:10px;padding:16px 20px}
+  .head .dt{font-size:11px;letter-spacing:2px;opacity:.8}
+  .head h1{margin:4px 0 2px;font-size:21px}
+  .head .en{font-size:12px;opacity:.85}
+  .nav{margin:12px 0 0;display:flex;gap:8px;flex-wrap:wrap}
+  .nav a{display:inline-block;font-size:12.5px;color:#1b3a6b;text-decoration:none;background:#fff;border:1px solid #c7d2de;border-radius:7px;padding:7px 12px}
+  .nav a:hover{background:#eef2f7}
+  .legend{display:flex;gap:9px;flex-wrap:wrap;margin:14px 0 6px;font-size:12px}
+  .lg{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--line);border-radius:7px;padding:5px 9px}
+  .sw{width:12px;height:12px;border-radius:3px;flex:none}
+  .diagram{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;overflow-x:auto;margin-top:8px}
+  svg{display:block;width:100%;height:auto;min-width:1040px;font-family:"Malgun Gothic","Segoe UI",sans-serif}
+  .nodeT{font-size:12.5px;font-weight:700}
+  .nodeS{font-size:10.3px;fill:#5d6b7d;font-weight:400}
+  .path{font-size:10px;fill:#3a4855;font-family:Consolas,monospace}
+  .edgeL{font-size:10.5px;fill:#5d6b7d;font-weight:600}
+  .zoneL{font-size:12px;font-weight:800}
+  h2{font-size:14px;color:#fff;background:#2a5298;margin:24px 0 0;padding:8px 14px;border-radius:7px 7px 0 0}
+  .finds{background:#fff;border:1px solid var(--line);border-top:none;border-radius:0 0 8px 8px;padding:14px 16px}
+  .find{border-radius:8px;padding:11px 13px;margin:9px 0;font-size:13px}
+  .find.bad{background:#fdecef;border:1px solid #c62828}
+  .find.warn{background:#fff4e5;border:1px solid #e8820c}
+  .find.ok{background:#e9f7ec;border:1px solid #2e7d32}
+  .find.rec{background:#eef4fd;border:1px solid #1b6fd6}
+  .find .ct{font-weight:800;margin-bottom:4px}
+  .find.bad .ct{color:#c62828} .find.warn .ct{color:#c0670a}
+  .find.ok .ct{color:#2e7d32} .find.rec .ct{color:#1b4fa0}
+  .foot{margin-top:18px;border-top:2px solid var(--navy);padding-top:11px;color:var(--mut);font-size:11.5px}
+  code{font-family:Consolas,monospace;font-size:11px;background:#eef2f7;border:1px solid #dde4ee;border-radius:3px;padding:1px 4px;color:var(--navy)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="dt">처리 구조 도식 · 대화기록 흐름도의 짝 (ontos 편)</div>
+    <h1>ontos 지식그래프 추출 구조 — 큐레이션 우선</h1>
+    <div class="en">개편 2026-06-29 · 대화 원문(normalized) 상시 마이닝 → 큐레이션 기록 추출 + 온디맨드 상세 (토큰 단도리) · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신</div>
+  </div>
+  <div class="nav">
+    <a href="vortex-transcript-flow.html">← 대화기록 흐름도 (데이터가 어디로 가나)</a>
+    <a href="vortex-session-lifecycle.html">⏱ 세션 생애주기 (언제 무엇이 도나)</a>
+    <a href="vortex-ontos-extraction-tiers.html">🎚 3단계 강도 구조 (후속 문서)</a>
+  </div>
+
+  <div class="legend">
+    <div class="lg"><span class="sw" style="background:#138a72"></span> 큐레이션·결정적(무료)</div>
+    <div class="lg"><span class="sw" style="background:#d9820c"></span> 옵트인 게이트</div>
+    <div class="lg"><span class="sw" style="background:#7b3fb5"></span> LLM 마이닝(워크로그=제안식 · 대화=옵트인)</div>
+    <div class="lg"><span class="sw" style="background:#1b6fd6"></span> 검색·상세조회</div>
+    <div class="lg"><span class="sw" style="background:#2e7d32"></span> 기본 경로(토큰 0)</div>
+  </div>
+
+  <div class="diagram">
+  <svg viewBox="0 0 1040 700" role="img" aria-label="ontos 추출 구조">
+    <defs>
+      <marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#1b3a6b"/></marker>
+      <marker id="ahG" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#138a72"/></marker>
+      <marker id="ahP" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#7b3fb5"/></marker>
+      <marker id="ahB" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#1b6fd6"/></marker>
+      <marker id="ahO" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#d9820c"/></marker>
+    </defs>
+
+    <!-- ZONES -->
+    <rect x="24" y="150" width="628" height="268" rx="12" fill="#eaf6f1" stroke="#138a72" stroke-width="1.4"/>
+    <text class="zoneL" x="40" y="170" fill="#0e7490">큐레이션 소스 → 그래프 — 기본값 · 무료/저비용</text>
+    <rect x="672" y="150" width="344" height="268" rx="12" fill="#f4eefb" stroke="#7b3fb5" stroke-width="1.4"/>
+    <text class="zoneL" x="688" y="170" fill="#7b3fb5">대화 원문 마이닝 — 옵트인 · 기본 OFF</text>
+
+    <!-- CURATED sources -->
+    <g>
+      <rect x="44" y="182" width="268" height="58" rx="8" fill="#e2f5ef" stroke="#138a72" stroke-width="1.5"/>
+      <text class="nodeT" x="178" y="205" text-anchor="middle" fill="#138a72">📚 큐레이션 기록</text>
+      <text class="nodeS" x="178" y="223" text-anchor="middle">결정로그 · 실패장부 · _memory · 런북</text>
+    </g>
+    <g>
+      <rect x="346" y="182" width="286" height="58" rx="8" fill="#d5efe7" stroke="#138a72" stroke-width="1.5"/>
+      <text class="nodeT" x="489" y="205" text-anchor="middle" fill="#138a72">📝 워크로그 (강화)</text>
+      <text class="nodeS" x="489" y="223" text-anchor="middle">6하원칙(무엇·왜·어떻게) + 이벤트 흔적</text>
+    </g>
+    <!-- CURATED processing -->
+    <g>
+      <rect x="44" y="300" width="268" height="56" rx="8" fill="#fff" stroke="#138a72" stroke-width="1.5"/>
+      <text class="nodeT" x="178" y="322" text-anchor="middle">⚙ rebuild-ontos</text>
+      <text class="nodeS" x="178" y="339" text-anchor="middle">결정적 추출 · LLM 없음 · 무료</text>
+    </g>
+    <g>
+      <rect x="346" y="300" width="286" height="56" rx="8" fill="#fff" stroke="#7b3fb5" stroke-width="1.5"/>
+      <text class="nodeT" x="489" y="322" text-anchor="middle" fill="#7b3fb5">워크로그 마이닝 (enrich-ontos)</text>
+      <text class="nodeS" x="489" y="339" text-anchor="middle">~1/20 비용 · 세션 시작 ⛏️ 1회 제안 (0.3.12)</text>
+    </g>
+
+    <!-- CONVERSATION mining (gated) -->
+    <g>
+      <rect x="692" y="178" width="304" height="46" rx="8" fill="#e7f0fd" stroke="#1b6fd6" stroke-width="1.5"/>
+      <text class="nodeT" x="844" y="198" text-anchor="middle" fill="#1b6fd6">📁 대화 원문 (normalized)</text>
+      <text class="nodeS" x="844" y="214" text-anchor="middle">닫힌 세션 정규화본 (전체 분량)</text>
+    </g>
+    <g>
+      <rect x="692" y="240" width="304" height="42" rx="8" fill="#fff" stroke="#c7d2de" stroke-width="1.5"/>
+      <text class="nodeT" x="844" y="259" text-anchor="middle">⚙ enrich-conversation --scan</text>
+      <text class="nodeS" x="844" y="274" text-anchor="middle">청크화(~6000자) → 추출요청</text>
+    </g>
+    <g>
+      <rect x="692" y="298" width="304" height="50" rx="8" fill="#fdf0dd" stroke="#d9820c" stroke-width="1.7"/>
+      <text class="nodeT" x="844" y="317" text-anchor="middle" fill="#c0670a">🚦 옵트인 게이트 (신설 2026-06-29)</text>
+      <text class="path" x="844" y="334" text-anchor="middle">ontos.conversationExtraction (기본 false)</text>
+    </g>
+    <g>
+      <rect x="692" y="362" width="146" height="48" rx="8" fill="#e9f7ec" stroke="#2e7d32" stroke-width="1.5"/>
+      <text class="nodeT" x="765" y="382" text-anchor="middle" fill="#2e7d32">기본 OFF</text>
+      <text class="nodeS" x="765" y="399" text-anchor="middle">빈 출력 · 토큰 0</text>
+    </g>
+    <g>
+      <rect x="850" y="362" width="146" height="48" rx="8" fill="#f1e8fb" stroke="#7b3fb5" stroke-width="1.5"/>
+      <text class="nodeT" x="923" y="382" text-anchor="middle" fill="#7b3fb5">ON / --force</text>
+      <text class="nodeS" x="923" y="399" text-anchor="middle">청크당 LLM → 제안</text>
+    </g>
+
+    <!-- STORE -->
+    <path d="M330,486 V522 A150,8 0 0 0 630,522 V486 Z" fill="#e2f5ef" stroke="#138a72" stroke-width="1.5"/>
+    <ellipse cx="480" cy="486" rx="150" ry="8" fill="#c9efe4" stroke="#138a72" stroke-width="1.5"/>
+    <text class="nodeT" x="480" y="506" text-anchor="middle" fill="#138a72">🛢 ontos.sqlite (지식그래프)</text>
+    <text class="nodeS" x="480" y="520" text-anchor="middle">트러스트 그래프 + 제안(proposal)</text>
+
+    <!-- USE + LAZY DETAIL -->
+    <g>
+      <rect x="70" y="588" width="300" height="54" rx="8" fill="#f1e8fb" stroke="#7b3fb5" stroke-width="1.5"/>
+      <text class="nodeT" x="220" y="610" text-anchor="middle" fill="#7b3fb5">🧠 활용</text>
+      <text class="nodeS" x="220" y="627" text-anchor="middle">왜?(why) · 반복실패 가드 · 대화중 사실</text>
+    </g>
+    <g>
+      <rect x="410" y="588" width="330" height="54" rx="8" fill="#e7f0fd" stroke="#1b6fd6" stroke-width="1.5"/>
+      <text class="nodeT" x="575" y="610" text-anchor="middle" fill="#1b6fd6">🔎 상세는 온디맨드 (lazy detail)</text>
+      <text class="nodeS" x="575" y="627" text-anchor="middle">metadata.sqlite(FTS) / recall — 원본 대화</text>
+    </g>
+
+    <!-- EDGES -->
+    <g fill="none" stroke-width="2">
+      <line x1="178" y1="240" x2="178" y2="300" stroke="#138a72" marker-end="url(#ahG)"/>
+      <line x1="489" y1="240" x2="489" y2="300" stroke="#7b3fb5" marker-end="url(#ahP)"/>
+      <line x1="178" y1="356" x2="410" y2="478" stroke="#138a72" marker-end="url(#ahG)"/>
+      <line x1="489" y1="356" x2="505" y2="478" stroke="#7b3fb5" marker-end="url(#ahP)"/>
+      <line x1="844" y1="224" x2="844" y2="240" stroke="#1b6fd6" marker-end="url(#ahB)"/>
+      <line x1="844" y1="282" x2="844" y2="298" stroke="#1b3a6b" marker-end="url(#ah)"/>
+      <line x1="765" y1="348" x2="765" y2="362" stroke="#2e7d32" marker-end="url(#ahG)"/>
+      <line x1="923" y1="348" x2="923" y2="362" stroke="#7b3fb5" marker-end="url(#ahP)"/>
+      <line x1="900" y1="410" x2="600" y2="480" stroke="#7b3fb5" stroke-dasharray="5 3" marker-end="url(#ahP)"/>
+      <line x1="420" y1="528" x2="250" y2="588" stroke="#1b3a6b" marker-end="url(#ah)"/>
+      <line x1="520" y1="528" x2="560" y2="588" stroke="#1b6fd6" stroke-dasharray="5 3" marker-end="url(#ahB)"/>
+    </g>
+    <text class="edgeL" x="755" y="358" fill="#2e7d32">기본</text>
+    <text class="edgeL" x="928" y="358" fill="#7b3fb5">옵트인</text>
+    <text class="edgeL" x="700" y="436">기본 경로 = 마이닝 안 함(토큰 0)</text>
+    <text class="edgeL" x="612" y="470" fill="#7b3fb5">제안</text>
+    <text class="edgeL" x="508" y="420" fill="#7b3fb5">제안으로만</text>
+    <text class="edgeL" x="566" y="566" fill="#1b6fd6">필요할 때만</text>
+    <!-- normalized still feeds recall (annotation, not this reorg) -->
+    <text class="edgeL" x="688" y="660">※ normalized는 recall 벡터·키워드 색인의 대상으로 계속 동작 — 이 개편과 무관(안 놂).</text>
+  </svg>
+  </div>
+
+  <h2>무엇이 바뀌었나 — 전(前) vs 후(後)</h2>
+  <div class="finds">
+    <div class="find bad">
+      <div class="ct">전 (~2026-06-28) — 상시 전체 마이닝 <span class="gr x">토큰 폭증</span></div>
+      <p>닫힌 대화 <b>전부</b>를 청크(~6000자)당 <b>LLM 1콜</b>로 마이닝. 게다가 매 청크에 기존 객체 <b>전체 ID(336개 ≈ 5,100토큰)</b>를 동봉해 중복을 피하게 함 → <b>그래프가 커질수록 복리로</b> 비싸짐. 오토파일럿/에이전트가 매 세션 자동 실행하니, 긴 세션 하나가 수십 콜 + 수십만 토큰. <code>vortex update</code>만 한 사용자도 토큰 폭탄을 맞을 수 있는 기본값이었다.</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">후 (2026-06-29~) — 큐레이션 우선, 마이닝 옵트인 <span class="gr o">기본 OFF</span></div>
+      <p><b>① 그래프 = 큐레이션 소스에서.</b> 결정로그·실패장부·_memory·런북을 <code>rebuild-ontos</code>가 <b>결정적·무료(LLM 없음)</b>로 추출. 워크로그는 <b>6하원칙 + 이벤트 흔적</b>(결정/실패/반복실패→기계적방어)으로 강화해 그래프가 깨끗이 읽게 함. <b>② 대화 마이닝은 옵트인.</b> <code>enrich-conversation --scan</code>은 <code>ontos.conversationExtraction</code>(기본 false) 게이트 — OFF면 빈 출력·토큰 0. 켤 때만(또는 <code>--force</code> 일회성) 마이닝 — 게이트는 scan/emit에만 걸리고, 스킵 흔적은 <code>extraction_scan_status</code>(<code>curated-skip</code>/<code>mined</code>)로 남아 세션 시작 🧠 줄에 표시된다. <b>③ 상세는 온디맨드.</b> 그래프 사실의 원본 대화가 필요하면 그때 <code>metadata.sqlite</code> 전문검색 / recall로 조회(미리 안 씹음).</p>
+    </div>
+    <div class="find rec">
+      <div class="ct">효과 / 안전장치 <span class="gr r">핵심</span></div>
+      <p>업데이트하는 모든 사용자가 <b>기본적으로 토큰을 안 씀</b>(마이닝 OFF). 그래프의 핵심(주요 결정·반복 실패·인과)은 무료 기록 추출로 그대로 확보 — "이거 전에 겪음, 지금 X로 막힘" 가드도 유지. <b>normalized는 버려지지 않음</b>: recall(벡터·키워드) 검색 + 상세조회의 출처로 계속 쓰인다. 이중 보호: 인스턴스 오토파일럿 정지 + 코드 게이트.</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">고도화 — 배포 완료 (ontos 0.3.11~0.3.12, 2026-07-09 npm) <span class="gr o">배포됨</span></div>
+      <p><b>① extract-then-merge.</b> 추출 요청에 기존 객체 카탈로그를 싣지 않아 <b>청크당 ~5,100토큰 절감</b> — LLM은 후보만 추출하고, 병합은 <code>--ingest</code>의 <b>로컬 해석 사다리</b>(정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 · 애매하면 비병합)가 처리. 프로토콜은 2단: <code>--scan/--emit</code>이 추출 요청을 내면 → 에이전트가 저비용 모델로 충족 → <code>--ingest</code>가 로컬 병합. 대화록 단위 <b>완료 도장(extracted_at)은 --scan만</b> 찍고, --ingest는 청크 상태만 기록한다. <b>② 워크로그 마이닝(중간층).</b> <code>enrich-ontos --emit --category worklog|decision|memory --days/--limit/--record</code> — 대화 마이닝의 ~1/20 비용, 세션 시작 보고의 ⛏️ 줄이 최근(~10일) 미채굴 워크로그를 보고 가벼운 채굴 패스를 1회 제안. <code>--ingest</code>의 <code>reviewedEmpty</code> 도장이 "사실 0건 기록이 영원히 대기" 갭을 봉인. 실행 표식 <code>_indexes/ontos-extract-run.json</code>은 권고적 단일 실행 게이트(fail-open: 심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급). <b>③ 그 외.</b> 증거 행에 <b>message_at</b> 날짜 앵커(인용 메시지의 실제 발화 시각, 파싱값) · <code>recurringFailureGuard</code>가 재발 횟수와 함께 <b>해결책</b>(covered-by 규칙·resolved-by 방어)을 신뢰 그래프에서 조인해 반환(0.3.12) · 큐레이션 그래프는 세션 시작이 기록 변경 시 자동 재구축(base 0.18.27).</p>
+    </div>
+  </div>
+
+  <div class="foot">
+    근거(코드): 게이트 <code>ontos/scripts/enrich-conversation.mjs</code>(--scan/--emit) + <code>ontos/src/config.ts conversationExtractionFromConfig</code>(fail-closed, literal true) · 기록 추출 <code>ontos/scripts/rebuild-ontos.mjs</code> · 워크로그 지침·옵트인 안내 <code>AI-RULES.md</code>(Worklog / 자동추출 항목) · 상세 출처 <code>_session-archive/metadata.sqlite</code> events_fts(141k 이벤트) / recall. 배포: base 0.18.27 · ontos 0.3.12 · memory-extended 0.7.5 기준 · 2026-07-13 갱신 (npm 라이브). 내부 운영 설명용 · 살아있는 추적 문서.
+  </div>
+</div>
+</body>
+</html>

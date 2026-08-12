@@ -23,7 +23,7 @@
     ["🧩", "코드맵", "/code-map"],
     ["📖", "개념 가이드", "/concepts"],
     ...pages.filter((p) => !p.dev).map(pageItem),
-    ["divider", "내부 구조 · 개발자용", null],
+    ["divider", "내부 구조 · 동작 원리", null],
     ["⛏", "추출 상세보기", "/extraction"],
     ...pages.filter((p) => p.dev).map(pageItem),
   ];
@@ -95,6 +95,13 @@
   btn.addEventListener("click", () => setOpen(!document.documentElement.classList.contains("vx-menu-open")));
   overlay.addEventListener("click", () => setOpen(false));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") setOpen(false); });
+  // 메뉴 항목 클릭 = 그 지면으로 이동하겠다는 뜻 — 드로어를 닫고(다음 지면도 닫힌 채로
+  // 시작하도록 기억) 이동한다. 이전 동작(열림 상태 유지·복원)은 새 지면이 오버레이에
+  // 덮인 채 떠서 한 번 더 클릭해야 밝아지는 불편을 만들었다 (2026-08-13 사용자 보고).
+  drawer.addEventListener("click", (e) => {
+    const a = e.target && e.target.closest ? e.target.closest("a.vx-item") : null;
+    if (a) setOpen(false);
+  });
 
   const mount = () => {
     if (document.getElementById("vx-menu-btn")) return; // belt: never mount twice into one document

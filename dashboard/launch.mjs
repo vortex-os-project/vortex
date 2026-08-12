@@ -134,6 +134,9 @@ function checkPageScripts() {
     // dir against the instance root before passing it — a relative value here would
     // resolve against the launcher's cwd, which can be anywhere (Codex round 2).
     ...(PAGES_DIR && isAbsolute(PAGES_DIR) ? EXTRA_PAGES.map((p) => join(PAGES_DIR, p.file)) : []),
+    // Packaged snapshots (dashboard/pages/) ship with base and are served as the
+    // fallback — check them too (2026-08-13).
+    ...EXTRA_PAGES.map((p) => join(HERE, "pages", p.file)),
   ];
   for (const file of pages) {
     if (!existsSync(file)) continue; // absent page = a 404 the server reports itself

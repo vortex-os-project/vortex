@@ -4,9 +4,11 @@
 //   menu.js     → drawer labels/icons (via the injected window.__vxPages, so the browser
 //                 only ever sees pages that actually exist)
 //   launch.mjs  → page-script syntax self-check list
-// These pages are NOT shipped in the package: they are instance-authored documents (the
-// author's architecture diagrams, release notes). When --pages-dir is absent or a file is
-// missing, the server omits it and the menu hides the entry — nothing breaks.
+// The pipeline docs (dev:true + any file present in dashboard/pages/) SHIP with the package
+// as snapshots — every install sees the internal-structure pages (2026-08-13). An
+// instance-authored copy in --pages-dir overrides the packaged snapshot per file (the
+// author's live originals win). A page missing from BOTH places (e.g. release notes, an
+// instance-authored document) is simply omitted and the menu hides the entry — nothing breaks.
 export const EXTRA_PAGES = [
   { slug: "vortex-release-notes", file: "vortex-release-notes.html", icon: "📝", label: "릴리스 노트", dev: false },
   { slug: "vortex-session-lifecycle", file: "vortex-session-lifecycle.html", icon: "🔄", label: "세션 생애주기", dev: true },

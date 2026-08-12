@@ -1114,10 +1114,16 @@ function readRequestBody(req, maxBytes) {
 // report); conversation rows are id-level (extracted_at stamp), matching the
 // worker-panel counters. Read-only; a missing add-on returns available:false.
 async function extractionItems() {
-  const out = { available: false, running: null, worklog: [], conversation: [] };
-  if (!DATA_DIR) return out;
+  const out = { available: false, reason: null, indexMissing: false, running: null, worklog: [], conversation: [] };
+  if (!DATA_DIR) {
+    out.reason = "no-data-dir";
+    return out;
+  }
   const om = await getOntosModule();
-  if (!om) return out;
+  if (!om) {
+    out.reason = "ontos-missing"; // base without the add-on — the page renders an install notice
+    return out;
+  }
   out.available = true;
   try {
     if (om.enrich && typeof om.enrich.readExtractionRun === "function") {
@@ -1127,7 +1133,10 @@ async function extractionItems() {
     /* treated as not running */
   }
   const dbp = join(DATA_DIR, "_indexes", "ontos.sqlite");
-  if (!existsSync(dbp) || !om.sqlite) return out;
+  if (!existsSync(dbp) || !om.sqlite) {
+    out.indexMissing = true; // add-on installed but no index yet — softer notice than "no add-on"
+    return out;
+  }
   // worklog rows
   try {
     if (om.enrich && typeof om.enrich.listEnrichableRecords === "function") {
@@ -1202,6 +1211,15 @@ async function extractionItems() {
 // its marker appears (or 8s passes — a runner that failed to start must not wedge the UI).
 let extractionSpawnAt = 0;
 
+// ── add-on notice page — a missing add-on reads as "install to unlock", never as an error ──
+function addonNoticeHtml(title, msgHtml) {
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${htmlEscape(title)}</title>
+<style>body{margin:0;background:#0f1115;color:#e6e9ef;font:15px/1.7 "Segoe UI","Malgun Gothic",system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.card{max-width:560px;margin:24px;background:#171a21;border:1px solid #2a2f3a;border-radius:12px;padding:26px 30px}
+h1{font-size:18px;margin:0 0 12px}code{background:#1e2330;border-radius:4px;padding:1px 6px}
+a{color:#7aa2f7}</style></head><body><div class="card"><h1>🧩 ${htmlEscape(title)}</h1><p>${msgHtml}</p><p><a href="/">← 대시보드로</a></p></div></body></html>`;
+}
+
 // ── /extraction — the extraction detail page (tabs · per-item buttons · polling) ──
 function extractionPageHtml() {
   // Self-contained page in the dashboard's dark idiom. All data comes from
@@ -1247,6 +1265,8 @@ function extractionPageHtml() {
   .muted{color:var(--mut)}
   .note{font-size:12.5px;color:var(--mut);margin:10px 2px}
   .warnbar{background:rgba(232,182,90,.1);border:1px solid rgba(232,182,90,.35);color:var(--warn);border-radius:8px;padding:8px 12px;margin:0 0 10px;font-size:12.5px;display:none}
+  .gate{background:rgba(122,162,247,.08);border:1px solid rgba(122,162,247,.35);color:var(--ink);border-radius:8px;padding:14px 16px;margin:0 0 10px;font-size:13.5px;line-height:1.8;display:none}
+  .gate code{background:#1e2330;border-radius:4px;padding:1px 6px}
 </style></head><body>
 <header><h1>지식그래프 추출 상세</h1><a href="/">← 대시보드</a><span class="muted" id="sum" style="font-size:12.5px"></span></header>
 <div id="runbar"><span class="sp"></span><span id="runtxt"></span></div>
@@ -1255,6 +1275,7 @@ function extractionPageHtml() {
   <button id="tabC">대화 마이닝 (normalized)</button>
 </nav>
 <main><div class="panel">
+  <div class="gate" id="gate"></div>
   <div class="warnbar" id="costwarn">⚠️ 대화 마이닝은 <b>토큰을 많이 씁니다</b> — 대화 원문을 약 6,000자 조각으로 나눠 조각마다 LLM을 1회씩 호출합니다. 긴 대화 1건이 수십 회 호출이 될 수 있고, 세션이 이어져 내용이 바뀐 대화는 처음부터 다시 추출됩니다. 꼭 필요한 대화만 골라 돌리는 것을 권장합니다.</div>
   <div class="bar">
     <div class="provider" id="provider"><span>추출 엔진</span><span class="seg"><button id="useCodex" type="button">Codex 경제형 자동</button><button id="useClaude" type="button">Claude 경제형 자동</button></span></div>
@@ -1281,6 +1302,24 @@ function extractionPageHtml() {
   function render(){
     var list = rows();
     var busy = running();
+    // ontos 애드온 없음 / 색인 없음 — 오류가 아니라 "애드온 종속 기능" 안내로 보여준다 (2026-08-13).
+    var gate = document.getElementById("gate");
+    var noAddon = !!(data && !data.available);
+    if (noAddon) {
+      gate.innerHTML = '<b>이 기능은 지식그래프(ontos) 애드온이 설치되어 있어야 동작합니다.</b><br>'
+        + '워크로그·대화 마이닝과 지식 그래프는 <code>@vortex-os/ontos</code> 애드온 기능입니다. '
+        + '인스턴스 폴더에서 <code>npm i @vortex-os/ontos</code>를 실행해 설치한 뒤 이 페이지를 새로고침해 주세요.';
+      gate.style.display = "block";
+    } else if (data && data.indexMissing) {
+      gate.innerHTML = '<b>ontos 색인이 아직 없습니다.</b><br>'
+        + '에이전트 세션을 한 번 시작하면 자동으로 만들어지고, 직접 만들려면 인스턴스 폴더에서 <code>npx rebuild-ontos</code>를 실행하면 됩니다.';
+      gate.style.display = "block";
+    } else {
+      gate.style.display = "none";
+    }
+    document.querySelector(".bar").style.display = noAddon ? "none" : "flex";
+    document.querySelector("table").style.display = noAddon ? "none" : "";
+    document.getElementById("note").style.display = noAddon ? "none" : "";
     document.getElementById("tabW").className = kind === "worklog" ? "on" : "";
     document.getElementById("tabC").className = kind === "conversation" ? "on" : "";
     document.getElementById("provider").style.display = kind === "worklog" ? "flex" : "none";
@@ -1313,8 +1352,8 @@ function extractionPageHtml() {
     }
     document.getElementById("rows").innerHTML = html || '<tr><td class="muted">항목 없음</td></tr>';
     document.getElementById("cnt").textContent = "미추출 " + pendCount + " · 추출됨 " + doneCount;
-    document.getElementById("costwarn").style.display = kind === "conversation" ? "block" : "none";
-    document.getElementById("sum").textContent = data && !data.available ? "ontos 애드온이 없거나 색인이 없습니다" : "";
+    document.getElementById("costwarn").style.display = (kind === "conversation" && !noAddon) ? "block" : "none";
+    document.getElementById("sum").textContent = noAddon ? "ontos 애드온 필요" : (data && data.indexMissing ? "색인 없음" : "");
     document.getElementById("note").textContent = kind === "worklog"
       ? "워크로그 마이닝: 요약 기록만 LLM으로 분석 — 대화 마이닝의 약 1/20 비용. 결과는 후보(candidate) 지식으로 쌓이고 확인을 거쳐 확정됩니다. 순차 처리라 한 건당 1분 안팎 걸립니다."
       : "대화 마이닝: 대화 원문을 청크로 나눠 LLM 분석 — 고비용. 버튼 클릭이 곧 명시적 1회 옵트인입니다(6/29 상시 마이닝 중단 결정은 유지). 결과는 후보 지식으로 쌓입니다.";
@@ -1903,11 +1942,16 @@ function resolvePagesDir() {
   }
 }
 const PAGES_DIR = resolvePagesDir();
+// Packaged snapshots of the pipeline docs (dashboard/pages/ inside the base package) — every
+// install gets the internal-structure pages, not only the author's machine (2026-08-13). An
+// instance-authored copy in --pages-dir (the author's live originals) overrides per file.
+const PACKAGED_PAGES_DIR = join(SCRIPT_DIR, "pages");
 const pageBySlug = new Map(EXTRA_PAGES.map((p) => [p.slug, p]));
 // Availability is re-checked per call, so a newly-authored page appears without a restart.
 function availablePages() {
-  if (!PAGES_DIR) return [];
-  return EXTRA_PAGES.filter((p) => existsSync(join(PAGES_DIR, p.file)));
+  return EXTRA_PAGES.filter(
+    (p) => (PAGES_DIR && existsSync(join(PAGES_DIR, p.file))) || existsSync(join(PACKAGED_PAGES_DIR, p.file))
+  );
 }
 // ── code-map (코드맵) — 대상/색인/그래프 API ─────────────────────────────────
 // Reads go through the code-map library (pointer/generation-safe readers);
@@ -2219,22 +2263,28 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, inject + readFileSync(f, "utf8"), "application/javascript; charset=utf-8");
     }
     if (url.startsWith("/pages/")) {
-      const page = pageBySlug.get(url.slice("/pages/".length));
+      // The authored pages cross-link each other as "vortex-*.html" (they also open as
+      // plain files) — accept the .html-suffixed form as an alias of the slug (Codex R1 #6).
+      const page = pageBySlug.get(url.slice("/pages/".length).replace(/\.html$/, ""));
       if (!page) return send(res, 404, "unknown page", "text/plain");
-      if (!PAGES_DIR) return send(res, 404, "no pages dir configured", "text/plain");
-      const abs = join(PAGES_DIR, page.file);
-      if (!existsSync(abs)) return send(res, 404, "page file missing", "text/plain");
-      // The DIR is containment-checked at boot, but a manifest-named FILE inside it could
-      // itself be a symlink pointing outside the instance — realpath the file too and
-      // serve it only from within the instance (Codex round 2).
-      try {
-        const caseNorm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
-        const rel = relative(caseNorm(realpathSync(INSTANCE_ROOT)), caseNorm(realpathSync(abs)));
-        if (rel.startsWith("..") || isAbsolute(rel)) return send(res, 404, "page outside the instance", "text/plain");
-      } catch {
-        return send(res, 404, "page unreadable", "text/plain");
+      // An instance-authored copy (--pages-dir) wins; the packaged snapshot is the fallback.
+      const instAbs = PAGES_DIR ? join(PAGES_DIR, page.file) : null;
+      if (instAbs && existsSync(instAbs)) {
+        // The DIR is containment-checked at boot, but a manifest-named FILE inside it could
+        // itself be a symlink pointing outside the instance — realpath the file too and
+        // serve it only from within the instance (Codex round 2).
+        try {
+          const caseNorm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+          const rel = relative(caseNorm(realpathSync(INSTANCE_ROOT)), caseNorm(realpathSync(instAbs)));
+          if (rel.startsWith("..") || isAbsolute(rel)) return send(res, 404, "page outside the instance", "text/plain");
+        } catch {
+          return send(res, 404, "page unreadable", "text/plain");
+        }
+        return send(res, 200, readFileSync(instAbs, "utf8"), "text/html; charset=utf-8");
       }
-      return send(res, 200, readFileSync(abs, "utf8"), "text/html; charset=utf-8");
+      const pkgAbs = join(PACKAGED_PAGES_DIR, page.file);
+      if (!existsSync(pkgAbs)) return send(res, 404, "page file missing", "text/plain");
+      return send(res, 200, readFileSync(pkgAbs, "utf8"), "text/html; charset=utf-8");
     }
     if (url === "/concepts") {
       // Concept guide (static, read fresh per request like index.html so edits need no restart).
@@ -2263,9 +2313,37 @@ const server = http.createServer(async (req, res) => {
       // `?v=3d` → WebGPU particle/edge-flow viewer; `?v=2d` → Canvas viewer. Bare /graph serves a tiny
       // wrapper with a 2D/3D selector (remembered in localStorage, DEFAULT 3D) over a full-page iframe.
       if (!DATA_DIR) return send(res, 500, "<p>data dir not found</p>", "text/html");
+      // Generators ship WITH @vortex-os/ontos (scripts/graph-viewer/); a legacy instance copy
+      // in data/Tools/ontos-graph-viewer stays as a fallback. The old code required the legacy
+      // path — author-machine-only, so every other install got a 404 here (2026-08-13 fix).
+      const graphGen = (genFile) => {
+        const pkg = INSTANCE_ROOT
+          ? join(INSTANCE_ROOT, "node_modules", "@vortex-os", "ontos", "scripts", "graph-viewer", genFile)
+          : null;
+        if (pkg && existsSync(pkg)) return pkg;
+        const legacy = join(DATA_DIR, "Tools", "ontos-graph-viewer", genFile);
+        return existsSync(legacy) ? legacy : null;
+      };
+      const graphNotice = async () => {
+        const om = await getOntosModule();
+        return addonNoticeHtml("지식 그래프", om
+          ? "설치된 ontos 애드온에 그래프 생성기가 없습니다 — <code>@vortex-os/ontos</code>를 최신 버전으로 업데이트해 주세요."
+          : "지식 그래프는 <code>@vortex-os/ontos</code> 애드온이 설치되어 있어야 볼 수 있습니다.<br>" +
+            "인스턴스 폴더에서 <code>npm i @vortex-os/ontos</code>를 실행해 설치한 뒤 이 페이지를 새로고침해 주세요.");
+      };
+      // add-on present but no index yet: the generators would throw opening the missing
+      // sqlite and the page fell back to a raw 500 — show the softer notice instead (Codex R2 #1).
+      const indexMissingNotice = () => existsSync(join(DATA_DIR, "_indexes", "ontos.sqlite")) ? null
+        : addonNoticeHtml("지식 그래프", "ontos 색인이 아직 없습니다.<br>" +
+            "에이전트 세션을 한 번 시작하면 자동으로 만들어지고, 직접 만들려면 인스턴스 폴더에서 <code>npx rebuild-ontos</code>를 실행해 주세요.");
       let v = "";
       try { v = new URL(req.url, "http://localhost").searchParams.get("v") || ""; } catch { /* bad url */ }
       if (v !== "2d" && v !== "3d") {
+        if (!graphGen("gen.mjs") && !graphGen("gen-edgeflow-webgpu.mjs")) {
+          return send(res, 200, await graphNotice(), "text/html; charset=utf-8");
+        }
+        const idxNotice = indexMissingNotice();
+        if (idxNotice) return send(res, 200, idxNotice, "text/html; charset=utf-8");
         const wrapper =
           '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>ontos 그래프</title>' +
           '<style>html,body{margin:0;height:100%;background:#0b0d12;font-family:"Segoe UI","Malgun Gothic",sans-serif}' +
@@ -2281,8 +2359,10 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, wrapper, "text/html; charset=utf-8");
       }
       const genFile = v === "3d" ? "gen-edgeflow-webgpu.mjs" : "gen.mjs";
-      const gen = join(DATA_DIR, "Tools", "ontos-graph-viewer", genFile);
-      if (!existsSync(gen)) return send(res, 404, `<p>graph generator not found (${htmlEscape(genFile)})</p>`, "text/html");
+      const gen = graphGen(genFile);
+      if (!gen) return send(res, 200, await graphNotice(), "text/html; charset=utf-8");
+      const idxNotice2 = indexMissingNotice();
+      if (idxNotice2) return send(res, 200, idxNotice2, "text/html; charset=utf-8");
       const out = join(tmpdir(), v === "3d" ? "vortex-ontos-graph-3d.html" : "vortex-ontos-graph-2d.html");
       return execFile(process.execPath, [gen, DATA_DIR, out], { timeout: 25000, windowsHide: true }, (err) => {
         if (err) return send(res, 500, `<p>graph generation failed: ${htmlEscape(String(err.message || err))}</p>`, "text/html; charset=utf-8");
@@ -2414,9 +2494,17 @@ const server = http.createServer(async (req, res) => {
       // Cap = a runaway backstop only (the whole worklog backlog is ~220): selection is no
       // longer limited to 20 — the sequential runner just takes ~1 min/item for big batches.
       if (targetsRaw.length === 0 || targetsRaw.length > 500) return send(res, 400, JSON.stringify({ error: "1..500 targets required" }));
+      // Extraction is an ontos add-on feature: base alone still SHOWS the page, so a
+      // missing add-on must read as "install the add-on", not as a server error (2026-08-13).
+      const om = await getOntosModule();
+      if (!om) {
+        return send(res, 424, JSON.stringify({
+          code: "ontos-addon-required",
+          error: "지식그래프 추출은 ontos 애드온이 있어야 동작합니다. 인스턴스 폴더에서 `npm i @vortex-os/ontos` 실행 후 대시보드를 다시 열어 주세요.",
+        }));
+      }
       // single-process guard: a live marker (or a just-spawned runner that hasn't written
       // its marker yet) refuses a second batch — the UI shows 추출중 and disables buttons.
-      const om = await getOntosModule();
       let live = null;
       try {
         live = om?.enrich && typeof om.enrich.readExtractionRun === "function" ? om.enrich.readExtractionRun(DATA_DIR) : null;
@@ -2438,8 +2526,22 @@ const server = http.createServer(async (req, res) => {
         }
         abs.push(p);
       }
-      const runner = join(DATA_DIR, "Tools", "ontos-extract-runner.ps1");
-      if (!existsSync(runner)) return send(res, 500, JSON.stringify({ error: "runner script not found (data/Tools/ontos-extract-runner.ps1)" }));
+      // The runner ships WITH @vortex-os/ontos (scripts/) so every install has it; a legacy
+      // instance copy in data/Tools keeps working as a fallback. The old code required the
+      // data/Tools copy — a file that existed only on the author's machine, so every other
+      // install got a 500 here (2026-08-13 fix).
+      const packagedRunner = INSTANCE_ROOT
+        ? join(INSTANCE_ROOT, "node_modules", "@vortex-os", "ontos", "scripts", "ontos-extract-runner.ps1")
+        : null;
+      const legacyRunner = join(DATA_DIR, "Tools", "ontos-extract-runner.ps1");
+      const runner = packagedRunner && existsSync(packagedRunner) ? packagedRunner
+        : existsSync(legacyRunner) ? legacyRunner : null;
+      if (!runner) {
+        return send(res, 424, JSON.stringify({
+          code: "ontos-update-required",
+          error: "설치된 ontos 애드온에 추출 러너가 없습니다 — @vortex-os/ontos를 최신 버전으로 업데이트해 주세요.",
+        }));
+      }
       // A big batch of long Korean paths can overflow the ~32K Windows command line —
       // hand the list over via a temp file instead (the runner deletes it after reading).
       const targetsJoined = abs.join(";");
@@ -2447,9 +2549,11 @@ const server = http.createServer(async (req, res) => {
       if (targetsJoined.length > 4000) {
         const tf = join(tmpdir(), `vortex-extract-targets-${Date.now()}-${Math.floor(Math.random() * 1e6)}.txt`);
         writeFileSync(tf, targetsJoined, "utf8");
-        runnerArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", runner, "-Kind", kind, "-Backend", backend, "-TargetsFile", tf];
+        // -DataDir is explicit: the packaged runner lives under node_modules and cannot
+        // derive the instance's data dir from its own location (the legacy data/Tools copy could).
+        runnerArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", runner, "-Kind", kind, "-Backend", backend, "-DataDir", DATA_DIR, "-TargetsFile", tf];
       } else {
-        runnerArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", runner, "-Kind", kind, "-Backend", backend, "-Targets", targetsJoined];
+        runnerArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", runner, "-Kind", kind, "-Backend", backend, "-DataDir", DATA_DIR, "-Targets", targetsJoined];
       }
       // ATTACHED spawn on purpose: `detached: true` makes this pwsh exit 0 immediately
       // without running the script (reproduced 2026-07-06 — same spawn works attached,

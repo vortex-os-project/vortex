@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>대화기록 흐름도 (연결선) — 발생원→수집→처리→집적→제공</title>
+<style>
+  :root{--navy:#1b3a6b;--ink:#1f2733;--mut:#5d6b7d;--paper:#f4f6f9;--line:#c7d2de;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font-family:"Malgun Gothic","Segoe UI",system-ui,sans-serif;padding:26px 16px 70px}
+  .wrap{max-width:1220px;margin:0 auto}
+  .head{background:var(--navy);color:#fff;border-radius:10px;padding:16px 20px}
+  .head .dt{font-size:11px;letter-spacing:2px;opacity:.8}
+  .head h1{margin:4px 0 2px;font-size:21px}
+  .head .en{font-size:12px;opacity:.85}
+  .legend{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0 6px;font-size:12px}
+  .lg{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--line);border-radius:7px;padding:5px 9px}
+  .sw{width:12px;height:12px;border-radius:3px;flex:none}
+  .diagram{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;overflow-x:auto;margin-top:8px}
+  svg{display:block;width:100%;height:auto;min-width:1080px;font-family:"Malgun Gothic","Segoe UI",sans-serif}
+  .nodeT{font-size:12.5px;font-weight:700}
+  .nodeS{font-size:10.3px;fill:#5d6b7d;font-weight:400}
+  .nodeS.warn{fill:#c62828}
+  .path{font-size:10px;fill:#3a4855;font-family:Consolas,monospace}
+  .loopL{font-size:12px;font-weight:700;fill:#d9820c}
+  .edgeL{font-size:10.5px;fill:#5d6b7d;font-weight:600}
+  .zoneL{font-size:12px;font-weight:800}
+  .panT{font-size:12px;font-weight:800;fill:#1b3a6b}
+  .panK{font-size:11px;font-weight:700;fill:#138a72}
+  .panB{font-size:10.7px;fill:#3a4855}
+  .panW{font-size:10.7px;fill:#c0670a;font-weight:600}
+  h2{font-size:14px;color:#fff;background:#2a5298;margin:24px 0 0;padding:8px 14px;border-radius:7px 7px 0 0}
+  .finds{background:#fff;border:1px solid var(--line);border-top:none;border-radius:0 0 8px 8px;padding:14px 16px}
+  .find{border-radius:8px;padding:11px 13px;margin:9px 0;font-size:13px}
+  .find.bad{background:#fdecef;border:1px solid #c62828}
+  .find.warn{background:#fff4e5;border:1px solid #e8820c}
+  .find.ok{background:#e9f7ec;border:1px solid #2e7d32}
+  .find.rec{background:#eef4fd;border:1px solid #1b6fd6}
+  .find .ct{font-weight:800;margin-bottom:4px}
+  .find.bad .ct{color:#c62828} .find.warn .ct{color:#c0670a}
+  .find.ok .ct{color:#2e7d32} .find.rec .ct{color:#1b4fa0}
+  .gr{font-size:11px;font-weight:800;border-radius:5px;padding:1px 7px;margin-left:6px;white-space:nowrap}
+  .gr.x{background:#fdecef;color:#c62828;border:1px solid #c62828}
+  .gr.w{background:#fff4e5;color:#c0670a;border:1px solid #e8820c}
+  .gr.o{background:#e9f7ec;color:#2e7d32;border:1px solid #2e7d32}
+  .gr.r{background:#e7f0fd;color:#1b4fa0;border:1px solid #1b6fd6}
+  .flow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px;font-size:12px}
+  .nd{background:#fff;border:1px solid #c7d2de;border-radius:6px;padding:3px 8px}
+  .nd.bad{border-color:#c62828;color:#c62828}
+  .ar{color:#e8820c;font-weight:800}
+  .foot{margin-top:18px;border-top:2px solid var(--navy);padding-top:11px;color:var(--mut);font-size:11.5px}
+  code{font-family:Consolas,monospace;font-size:11px;background:#eef2f7;border:1px solid #dde4ee;border-radius:3px;padding:1px 4px;color:var(--navy)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="dt">개인정보 업무흐름도 형식 · 연결선 도식</div>
+    <h1>대화기록(Transcript) 흐름도 — 연결선</h1>
+    <div class="en">발생원 → 수집 → 처리 → 집적(DB) → 이용·제공 · 패키지 소속 구분 · 생애주기·보존 · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신</div>
+  </div>
+  <div style="margin:12px 0 0">
+    <a href="vortex-session-lifecycle.html" style="display:inline-block;font-size:12.5px;color:#1b3a6b;text-decoration:none;background:#fff;border:1px solid #c7d2de;border-radius:7px;padding:7px 12px">⏱ 세션 생애주기 — 시작 · 종료 · 주기 작업 보기 (시간 축) →</a>
+    <a href="vortex-ontos-extraction-flow.html" style="display:inline-block;margin-left:8px;font-size:12.5px;color:#7b3fb5;text-decoration:none;background:#fff;border:1px solid #c7d2de;border-radius:7px;padding:7px 12px">🧠 ontos 추출 구조 — 3단계 계층: 큐레이션·워크로그·대화 (2026-07-06 결정) →</a>
+  </div>
+  <div class="legend">
+    <div class="lg"><span class="sw" style="background:#1b6fd6"></span> 사람 세션</div>
+    <div class="lg"><span class="sw" style="background:#d9820c"></span> 워커 세션</div>
+    <div class="lg"><span class="sw" style="background:#138a72"></span> 집적·저장 (📁파일 / 🛢DB)</div>
+    <div class="lg"><span class="sw" style="background:#7b3fb5"></span> 처리</div>
+    <div class="lg"><span class="sw" style="background:#c62828"></span> 외부 제공·파기</div>
+    <div class="lg"><span class="sw" style="background:#64748b"></span> 차단(스캔 제외)</div>
+  </div>
+  <div class="legend">
+    <span style="font-size:12px;color:#5d6b7d;align-self:center">소속 패키지(배경 영역, 실선 테두리):</span>
+    <div class="lg"><span class="sw" style="background:#94a3b8"></span> HOST (vortex 외부)</div>
+    <div class="lg"><span class="sw" style="background:#0e7490"></span> memory-extended</div>
+    <div class="lg"><span class="sw" style="background:#7b3fb5"></span> ontos</div>
+    <div class="lg"><span class="sw" style="background:#15803d"></span> ⚙ base = 흐름 조율(세션 훅·트리거·락)</div>
+  </div>
+
+  <div class="diagram">
+  <svg viewBox="-120 0 1210 1004" role="img" aria-label="대화기록 흐름도">
+    <defs>
+      <marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#1b3a6b"/></marker>
+      <marker id="ahB" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#1b6fd6"/></marker>
+      <marker id="ahO" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#d9820c"/></marker>
+      <marker id="ahGray" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#64748b"/></marker>
+      <marker id="ahR" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#c62828"/></marker>
+      <marker id="ahP" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#7b3fb5"/></marker>
+    </defs>
+
+    <!-- PACKAGE ZONES (background; SOLID border = package, dashed orange = feedback loop) -->
+    <rect x="42" y="18" width="752" height="284" rx="12" fill="#eef0f4" stroke="#94a3b8" stroke-width="1.4"/>
+    <text class="zoneL" x="56" y="38" fill="#475569">HOST — Claude Code / Codex (vortex 외부)</text>
+    <rect x="44" y="340" width="650" height="298" rx="12" fill="#e9f3f7" stroke="#0e7490" stroke-width="1.4"/>
+    <text class="zoneL" x="58" y="360" fill="#0e7490">memory-extended · 수집(인제스트/ingest)·저장(아카이브)</text>
+    <rect x="44" y="678" width="226" height="290" rx="12" fill="#f3edfa" stroke="#7b3fb5" stroke-width="1.4"/>
+    <text class="zoneL" x="58" y="698" fill="#7b3fb5">ontos · 지식그래프</text>
+    <rect x="474" y="678" width="226" height="290" rx="12" fill="#e9f3f7" stroke="#0e7490" stroke-width="1.4"/>
+    <text class="zoneL" x="488" y="698" fill="#0e7490">memory-extended · 벡터·검색</text>
+
+    <!-- EDGES -->
+    <g fill="none" stroke="#1b3a6b" stroke-width="2">
+      <line x1="185" y1="104" x2="328" y2="152" marker-end="url(#ah)"/>
+      <line x1="430" y1="104" x2="334" y2="152" stroke="#94a3b8" stroke-dasharray="5 3" marker-end="url(#ahGray)"/>
+      <line x1="692" y1="104" x2="692" y2="152" marker-end="url(#ah)"/>
+      <line x1="330" y1="216" x2="330" y2="370" marker-end="url(#ah)"/>
+      <line x1="330" y1="424" x2="330" y2="448" marker-end="url(#ah)"/>
+      <!-- clean comb fan -->
+      <line x1="330" y1="496" x2="330" y2="524"/>
+      <line x1="155" y1="524" x2="585" y2="524"/>
+      <line x1="155" y1="524" x2="155" y2="552" marker-end="url(#ah)"/>
+      <line x1="370" y1="524" x2="370" y2="552" marker-end="url(#ah)"/>
+      <line x1="585" y1="524" x2="585" y2="564" marker-end="url(#ah)"/>
+      <line x1="155" y1="624" x2="155" y2="716" stroke-dasharray="5 3" marker-end="url(#ah)"/>
+      <line x1="585" y1="624" x2="585" y2="716" marker-end="url(#ah)"/>
+      <line x1="155" y1="772" x2="155" y2="810" marker-end="url(#ah)"/>
+      <line x1="585" y1="772" x2="585" y2="810" marker-end="url(#ah)"/>
+      <line x1="155" y1="856" x2="155" y2="902" marker-end="url(#ah)"/>
+    </g>
+    <line x1="692" y1="206" x2="692" y2="240" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#ahGray)"/>
+    <line x1="370" y1="624" x2="370" y2="716" fill="none" stroke="#c62828" stroke-width="2" marker-end="url(#ahR)"/>
+    <line x1="585" y1="902" x2="585" y2="858" fill="none" stroke="#1b6fd6" stroke-width="2.4" marker-end="url(#ahB)"/>
+
+    <text class="edgeL" x="455" y="118">호스트가 라이브 기록 작성 →</text>
+    <text class="edgeL" x="344" y="324">수집 시도 (⚙base 훅이 트리거)</text>
+    <text class="edgeL" x="163" y="668" fill="#7b3fb5">마이닝(옵트인)</text>
+    <text class="edgeL" x="163" y="884" fill="#c62828">전송(옵트인)</text>
+    <text class="edgeL" x="595" y="884" fill="#1b6fd6">↑ 조회(검색)</text>
+
+    <!-- feedback loop (wide left channel) -->
+    <polyline points="55,745 -78,745 -78,8 692,8 692,50" fill="none" stroke="#d9820c" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ahO)"/>
+    <text class="loopL" x="-30" y="470" text-anchor="middle">🔁 오토파일럿이</text>
+    <text class="loopL" x="-30" y="488" text-anchor="middle">추출하려 워커를</text>
+    <text class="loopL" x="-30" y="506" text-anchor="middle">(재)생성 → 그 워커는</text>
+    <text class="loopL" x="-30" y="524" text-anchor="middle">이제 임시폴더에 기록(미수집)</text>
+
+    <!-- HOST nodes -->
+    <g>
+      <rect x="90" y="50" width="190" height="54" rx="8" fill="#e7f0fd" stroke="#1b6fd6" stroke-width="1.5"/>
+      <text class="nodeT" x="185" y="74" text-anchor="middle" fill="#1b6fd6">🧑 사람 세션</text>
+      <text class="nodeS" x="185" y="90" text-anchor="middle">운영자가 직접 대화 (Claude·Codex)</text>
+    </g>
+    <g opacity="0.9">
+      <rect x="330" y="50" width="200" height="54" rx="8" fill="#eef1f5" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 3"/>
+      <rect x="428" y="41" width="82" height="17" rx="8" fill="#eef1f5" stroke="#64748b"/>
+      <text x="469" y="53" font-size="10" font-weight="700" fill="#475569" text-anchor="middle">✕ 폐지된 과정</text>
+      <text class="nodeT" x="430" y="74" text-anchor="middle" fill="#64748b" style="text-decoration:line-through">🤖 워커 세션 (옛날)</text>
+      <text class="nodeS" x="430" y="90" text-anchor="middle">cwd=레포 → 호스트 로그 (BUGFIX 7 이전)</text>
+    </g>
+    <g>
+      <rect x="600" y="50" width="185" height="54" rx="8" fill="#fdf0dd" stroke="#d9820c" stroke-width="1.5"/>
+      <rect x="700" y="41" width="56" height="17" rx="8" fill="#eef1f5" stroke="#64748b"/>
+      <text x="728" y="53" font-size="10" font-weight="700" fill="#475569" text-anchor="middle">스캔 밖</text>
+      <text class="nodeT" x="692" y="72" text-anchor="middle" fill="#d9820c">🤖 워커 (요즘)</text>
+      <text class="nodeS" x="692" y="87" text-anchor="middle">claude -p · codex 교차검증</text>
+      <text class="nodeS" x="692" y="99" text-anchor="middle">cwd=임시폴더 (레포 아님)</text>
+    </g>
+    <g>
+      <rect x="205" y="152" width="250" height="64" rx="8" fill="#fff" stroke="#c7d2de" stroke-width="1.5"/>
+      <text class="nodeT" x="330" y="173" text-anchor="middle">호스트 로그</text>
+      <text class="path" x="330" y="190" text-anchor="middle">~/.claude/projects/&lt;인스턴스&gt;/&lt;uuid&gt;.jsonl</text>
+      <text class="path" x="330" y="205" text-anchor="middle">~/.codex/sessions/&lt;날짜&gt;/&lt;uuid&gt;.jsonl</text>
+    </g>
+    <g>
+      <rect x="600" y="152" width="185" height="54" rx="8" fill="#fff" stroke="#c7d2de" stroke-width="1.5"/>
+      <text class="nodeT" x="692" y="169" text-anchor="middle">워커 로그 (수집 안 됨)</text>
+      <text class="path" x="692" y="184" text-anchor="middle">claude → ~/.claude/…-Temp/</text>
+      <text class="path" x="692" y="198" text-anchor="middle">codex → ~/.codex (그대로)</text>
+    </g>
+    <g>
+      <rect x="600" y="240" width="185" height="50" rx="8" fill="#eef1f5" stroke="#64748b" stroke-width="1.5"/>
+      <text class="nodeT" x="692" y="260" text-anchor="middle" fill="#475569">✕ 미수집</text>
+      <text class="nodeS" x="692" y="276" text-anchor="middle">수집 제외 → 저장 안 됨(정상)</text>
+    </g>
+
+    <!-- MEM-EXT 수집·저장 nodes -->
+    <g>
+      <rect x="200" y="370" width="260" height="54" rx="8" fill="#fff" stroke="#c62828" stroke-width="1.5" stroke-dasharray="5 3"/>
+      <text class="nodeT" x="330" y="392" text-anchor="middle">수집 게이트</text>
+      <text class="nodeS" x="330" y="408" text-anchor="middle">통과한 대화만 저장 · 조건 ▶ 우측</text>
+    </g>
+    <g>
+      <rect x="205" y="448" width="250" height="48" rx="8" fill="#fff" stroke="#c7d2de" stroke-width="1.5"/>
+      <text class="nodeT" x="330" y="468" text-anchor="middle">writeSession</text>
+      <text class="nodeS" x="330" y="484" text-anchor="middle">원본 1회 읽어 아래 3곳에 동시 저장</text>
+    </g>
+    <!-- INGEST stage callout: the gate+writeSession pair IS the ingest step -->
+    <g>
+      <rect x="470" y="376" width="219" height="118" rx="8" fill="#dcecf2" stroke="#0e7490" stroke-width="1.3" stroke-dasharray="4 3"/>
+      <text class="nodeT" x="579" y="397" text-anchor="middle" fill="#0e7490">🔻 인제스트(ingest) = 이 두 단계</text>
+      <text class="nodeS" x="579" y="414" text-anchor="middle">수집 게이트 + writeSession 묶음</text>
+      <text class="path" x="579" y="430" text-anchor="middle">sessionArchive.ingest()</text>
+      <text class="path" x="579" y="448" text-anchor="middle" fill="#0e7490">↳ catchUpSessions() 가 감쌈</text>
+      <text class="nodeS" x="579" y="464" text-anchor="middle">호출: 세션 시작·종료 훅 ·</text>
+      <text class="nodeS" x="579" y="478" text-anchor="middle">15분 틱 · vortex catch-up</text>
+    </g>
+    <!-- normalized folder -->
+    <rect x="55" y="552" width="80" height="18" rx="3" fill="#d5efe7" stroke="#138a72" stroke-width="1.5"/>
+    <rect x="55" y="564" width="200" height="60" rx="7" fill="#e2f5ef" stroke="#138a72" stroke-width="1.5"/>
+    <text class="nodeT" x="156" y="587" text-anchor="middle" fill="#138a72">📁 normalized/</text>
+    <text class="nodeS" x="156" y="602" text-anchor="middle">정규화 데이터 · 영구</text>
+    <text class="nodeS" x="156" y="616" text-anchor="middle">표준본 파일 · git 푸시</text>
+    <!-- raw folder -->
+    <rect x="300" y="552" width="56" height="18" rx="3" fill="#d5efe7" stroke="#138a72" stroke-width="1.5"/>
+    <rect x="300" y="564" width="140" height="60" rx="7" fill="#e2f5ef" stroke="#138a72" stroke-width="1.5"/>
+    <text class="nodeT" x="371" y="587" text-anchor="middle" fill="#138a72">📁 raw/</text>
+    <text class="nodeS" x="371" y="602" text-anchor="middle">원본 그대로 복사</text>
+    <text class="nodeS" x="371" y="616" text-anchor="middle">디버그용</text>
+    <!-- metadata.sqlite cylinder -->
+    <path d="M485,572 V616 A100,8 0 0 0 685,616 V572 Z" fill="#e2f5ef" stroke="#138a72" stroke-width="1.5"/>
+    <ellipse cx="585" cy="572" rx="100" ry="8" fill="#c9efe4" stroke="#138a72" stroke-width="1.5"/>
+    <text class="nodeT" x="585" y="592" text-anchor="middle" fill="#138a72">🛢 metadata.sqlite</text>
+    <text class="nodeS" x="585" y="606" text-anchor="middle">정규화 데이터 → DB행</text>
+    <text class="nodeS" x="585" y="618" text-anchor="middle">세션·이벤트·전문검색</text>
+
+    <!-- raw destroy (unzoned) -->
+    <g>
+      <rect x="300" y="716" width="140" height="48" rx="8" fill="#fdecef" stroke="#c62828" stroke-width="1.5"/>
+      <text class="nodeT" x="370" y="736" text-anchor="middle" fill="#c62828">30일 후 파기</text>
+      <text class="nodeS" x="370" y="752" text-anchor="middle">raw 보존기간</text>
+    </g>
+
+    <!-- ONTOS nodes -->
+    <g>
+      <rect x="55" y="716" width="200" height="54" rx="8" fill="#f1e8fb" stroke="#7b3fb5" stroke-width="1.5" stroke-dasharray="5 3"/>
+      <text class="nodeT" x="155" y="732" text-anchor="middle" fill="#7b3fb5">🧠 ontos 대화 마이닝</text>
+      <text class="nodeS" x="155" y="747" text-anchor="middle">옵트인·기본 OFF · 청크당 LLM 1회</text>
+      <text class="nodeS" x="155" y="761" text-anchor="middle">완료 도장(extracted_at)은 --scan만</text>
+    </g>
+    <path d="M55,818 V856 A100,8 0 0 0 255,856 V818 Z" fill="#e2f5ef" stroke="#138a72" stroke-width="1.5"/>
+    <ellipse cx="155" cy="818" rx="100" ry="8" fill="#c9efe4" stroke="#138a72" stroke-width="1.5"/>
+    <text class="nodeT" x="155" y="838" text-anchor="middle" fill="#138a72">🛢 ontos.sqlite</text>
+    <text class="nodeS" x="155" y="851" text-anchor="middle">지식그래프 제안</text>
+    <!-- ontos USE (활용) — capability exists but agent-driven, not an automatic flow -->
+    <line x1="256" y1="837" x2="284" y2="837" fill="none" stroke="#7b3fb5" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#ahP)"/>
+    <g>
+      <rect x="288" y="802" width="182" height="92" rx="8" fill="#f1e8fb" stroke="#7b3fb5" stroke-width="1.5" stroke-dasharray="5 3"/>
+      <text class="nodeT" x="379" y="822" text-anchor="middle" fill="#7b3fb5">🧠 활용 (이용)</text>
+      <text class="nodeS" x="379" y="838" text-anchor="middle">· "왜 이 결정?" 근거답(why)</text>
+      <text class="nodeS" x="379" y="852" text-anchor="middle">· 반복실패 가드(위험작업 前)</text>
+      <text class="nodeS" x="379" y="866" text-anchor="middle">· 대화 중 derived 사실(헷지)</text>
+      <text class="nodeS" x="379" y="884" text-anchor="middle" fill="#2e7d32">가드+질문 라우팅 framework 내장(base 0.18.27)</text>
+    </g>
+    <g>
+      <rect x="55" y="902" width="200" height="54" rx="8" fill="#fdecef" stroke="#c62828" stroke-width="1.5"/>
+      <text class="nodeT" x="155" y="924" text-anchor="middle" fill="#c62828">외부 AI 제공 (OpenAI)</text>
+      <text class="nodeS" x="155" y="940" text-anchor="middle">크로스벤더 검증 · 현재 ON</text>
+    </g>
+
+    <!-- MEM-EXT 검색 nodes -->
+    <g>
+      <rect x="485" y="716" width="200" height="54" rx="8" fill="#f1e8fb" stroke="#7b3fb5" stroke-width="1.5"/>
+      <text class="nodeT" x="585" y="738" text-anchor="middle" fill="#7b3fb5">⚙ vectorize 💥</text>
+      <text class="nodeS warn" x="585" y="754" text-anchor="middle">대화→청크→임베딩 · 결함(아래 ②)</text>
+    </g>
+    <path d="M485,818 V856 A100,8 0 0 0 685,856 V818 Z" fill="#e2f5ef" stroke="#138a72" stroke-width="1.5"/>
+    <ellipse cx="585" cy="818" rx="100" ry="8" fill="#c9efe4" stroke="#138a72" stroke-width="1.5"/>
+    <text class="nodeT" x="585" y="838" text-anchor="middle" fill="#138a72">🛢 memory.sqlite</text>
+    <text class="nodeS" x="585" y="851" text-anchor="middle">벡터 DB (session_chunks)</text>
+    <g>
+      <rect x="485" y="902" width="200" height="62" rx="8" fill="#e7f0fd" stroke="#1b6fd6" stroke-width="1.5"/>
+      <text class="nodeT" x="585" y="919" text-anchor="middle" fill="#1b6fd6">🔎 recall (이용·검색)</text>
+      <text class="nodeS" x="585" y="934" text-anchor="middle">memory.sqlite 벡터DB를 조회 (읽기전용)</text>
+      <text class="path" x="585" y="952" text-anchor="middle" fill="#1b6fd6">vortex recall · recall/engine.js</text>
+    </g>
+
+    <!-- RIGHT ANNOTATION PANEL -->
+    <rect x="812" y="150" width="262" height="438" rx="10" fill="#fbfcfe" stroke="#c7d2de" stroke-width="1.5"/>
+    <text class="panT" x="826" y="174">📋 수집 게이트 — 아래면 건너뜀</text>
+    <text class="panB" x="832" y="193">· 파일이 너무 큼</text>
+    <text class="panB" x="832" y="208">· 아직 작성 중(라이브 세션)</text>
+    <text class="panB" x="832" y="223">· 이미 수집됨(수정시각 비교)</text>
+    <text class="panB" x="832" y="238">· 사용자 발화가 0건</text>
+    <text class="panB" x="832" y="253">· 워커 세션 · 사소한 probe (신설)</text>
+    <text class="panK" x="826" y="274">✓ 워커·probe 내용필터 신설 (mx 0.7.4) — 첫 2개</text>
+    <text class="panK" x="826" y="288">  user 메시지 검사(Codex는 AGENTS.md가 #1→#2까지)</text>
+    <line x1="826" y1="292" x2="1060" y2="292" stroke="#dde4ee"/>
+    <text class="panT" x="826" y="312">🗄 각 DB에 무엇이 들어가나</text>
+    <text class="panK" x="826" y="333">📁 normalized/</text>
+    <text class="panB" x="832" y="348">대화 1건 = JSONL 파일</text>
+    <text class="panB" x="832" y="363">(턴별 메시지·도구호출 원문)</text>
+    <text class="panK" x="826" y="384">📁 raw/</text>
+    <text class="panB" x="832" y="399">위 파일의 무가공 복사본</text>
+    <text class="panK" x="826" y="420">🛢 metadata.sqlite</text>
+    <text class="panB" x="832" y="435">세션 1행(시각·경로) + 메시지</text>
+    <text class="panB" x="832" y="450">이벤트 + 전문검색 색인</text>
+    <text class="panK" x="826" y="471">🛢 memory.sqlite</text>
+    <text class="panB" x="832" y="486">대화를 수백 자 '청크'로 쪼개</text>
+    <text class="panB" x="832" y="501">임베딩 벡터(숫자열)로 · 본문은</text>
+    <text class="panB" x="832" y="516">발췌(excerpt)만 저장</text>
+    <text class="panK" x="826" y="537">🛢 ontos.sqlite</text>
+    <text class="panB" x="832" y="552">추출한 사실·관계 제안</text>
+    <text class="panB" x="832" y="567">(예: "운영자가 X를 결정")</text>
+    <text class="panB" x="832" y="582">증거 행에 message_at 날짜 앵커</text>
+  </svg>
+  </div>
+
+  <h2>점검 결과 — 결함 · 개선완료 · 권장 프로세스</h2>
+  <div class="finds">
+    <div class="find ok">
+      <div class="ct">결함 1 — 워커 기록 오염 <span class="gr o">해결</span></div>
+      <div class="flow">
+        <span class="nd">워커 위탁(claude -p)</span><span class="ar">→</span>
+        <span class="nd">신규: cwd=임시폴더 → 스캔 밖</span><span class="ar">→</span>
+        <span class="nd">유입 차단</span>
+      </div>
+      <p style="margin:8px 0 0"><b>(1) 신규 차단</b> — 요즘 워커는 임시폴더에서 실행(BUGFIX 7, <code>autopilot.ps1:214</code> <code>Set-Location $env:TEMP</code>) → 그 세션 로그가 인스턴스 폴더 밖에 떨어져 수집 스캔 범위 밖. <b>(2) 과거 정리</b> — 이미 쌓였던 옛 워커 260건 파기 완료(2026-06-27, 커밋 <code>87cbf96</code>). 사람 대화는 보존. <b>(3) 코덱스 워커(2026-06-28)</b> — 교차검증 codex도 동일 원리로 임시 cwd에서 실행(cwd≠레포 → 수집기가 건너뜀). <b>(4) 내용필터 신설(mx 0.7.4, 2026-06-29)</b> — 구조적 격리(임시 cwd)를 빠져나간 codex 워커/probe가 cwd=레포로 들어와 <b>매 동기화마다 재유입</b>되던 문제 → 수집 게이트가 <b>첫 2개 user 메시지</b>로 워커 마커(<code>VORTEX_ONTOS_WORKER_SESSION</code>)와 사소한 probe(<code>Respond with exactly: OK</code>)를 거름(Codex CLI는 AGENTS.md가 #1이라 #2까지 검사). probe 정규식은 <code>$</code>-앵커 단일토큰으로 좁혀 진짜 짧은 대화는 안 버림(Codex 교차검증이 느슨한 초안의 데이터손실 위험을 잡음). 보관함에 남아있던 워커1·probe2건도 제거.</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">결함 2 — 거대 단일 턴이 색인을 멈춤 (recall이 막혔던 원인) <span class="gr o">해결 · 배포 완료(0.7.3)</span></div>
+      <p><b>근본원인 정정(2026-06-27):</b> 벡터 개수가 아니라, <b>한 메시지(턴)가 지나치게 길 때</b>(최대 ~48만 자) 임베딩 토크나이저가 글자 수에 <b>제곱(O(n²))</b>으로 느려져 색인이 멈추거나 <code>스택 초과</code>로 죽는 것. (앞선 "벡터 1.3만 개" 가설은 이번 세션 추적으로 폐기 — <code>vector/session.js:304</code> 주석: 30만 자=276초, 100만 자=멈춤/스택초과.)</p>
+      <p style="margin:6px 0 0"><b>해결:</b> 임베딩 입력을 8000자로 컷(모델이 어차피 ~512토큰만 사용 → 품질 손실 없음). 임시 <code>session.js</code> 수정이 아니라 <b>임베더 단일 choke point</b>(<code>vector/embedder.js</code> <code>MAX_EMBED_CHARS=8000</code>)로 정식 반영 — 세션청크·메모리·쿼리 모든 경로 보호. <b>memory-extended 0.7.3에 배포·라이브</b>(설치본 <code>embedder.js</code>에 컷 존재 — 실측). 검증 — 48만 자 세션 <b>1.5시간 멈춤 → 8초</b>. (※ 임베더는 <code>device:"cpu"</code> 고정 — GPU 경합/멈춤 방지.)</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">결함 3 — 색인 락: 정지 락이 최대 6시간 차단 <span class="gr o">해결 · 배포 완료(0.18.22)</span></div>
+      <p><b>진단 정정:</b> 크래시는 이미 PID 생존 확인으로 즉시 회수됨 — 6시간이 실제로 무는 건 (1) PID 재사용 (2) 행(hang) 워커 둘뿐. 워커 경합은 BUGFIX 7(워커=temp)로 이미 완화돼 별도 코드 불필요.</p>
+      <p style="margin:6px 0 0"><b>구현 (framework 소스 <code>session-rituals/cli-dispatch.ts</code>):</b> 락 보유 워커가 빌드 중 <b>2분마다 락 mtime을 갱신(heartbeat)</b> — 소유 토큰 확인 후 갱신, <code>unref</code>, 종료 시 정리. 덕분에 <b>TTL 6시간 → 30분</b>으로 줄여도 정상적으로 오래 걸리는 빌드를 뺏지 않고, 정지/PID재사용 차단을 30분으로 캡. <b>base 0.18.22에 배포·라이브</b>(설치본 실측: <code>VECTORIZE_LOCK_TTL_MS=30분</code>·heartbeat 2분).</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">결함 4 — ontos/실패장부: 적재는 하나 활용이 자동 아님 <span class="gr o">해결 · framework 내장(base 0.18.24~0.18.27)</span></div>
+      <p>지식그래프(ontos.sqlite)·실패장부는 사실·관계·실수를 <b>추출·저장</b>하지만, 정작 <b>활용</b>(① "왜 이 결정?" 근거답 <code>why</code> ② 위험작업 前 반복실패 가드 ③ 대화 중 derived 사실)이 <b>자동 흐름 없이 에이전트가 그때그때 불러야</b> 동작했다. 자동으로 뜨던 건 세션 시작 개수 한 줄뿐.</p>
+      <p style="margin:6px 0 0"><b>Phase 1 (위험작업 가드) — 개발 인스턴스 원형 <code>guard-risky-action.mjs</code> (현재 framework 내장):</b> PreToolUse(Bash) 훅이 <code>publish</code> 직전 실패장부를 읽어 관련 누적 실패 + ALWAYS-ASK 규칙을 <b>사용자 확인(ask)</b>으로 띄움. 세그먼트 매칭(우회·오탐 차단).</p>
+      <p style="margin:6px 0 0"><b>Phase 2 (질문 라우팅) — 개발 인스턴스 원형 <code>route-memory-query.mjs</code> (현재 framework 내장):</b> UserPromptSubmit 훅이 "왜 …결정?" · "왜 자꾸 …터지나?" · "저번에 …했던" 같은 질문을 좁게 감지해, 답하기 전에 <code>ontos why</code> · <code>failure list</code> · <code>/recall</code>로 기록을 먼저 확인하라는 지시를 (사용자엔 안 보이게) 주입. 한글 <code>\b</code> 버그·인과 오발동 수정, 18+케이스 정밀도 검증, fail-open.</p>
+      <p style="margin:6px 0 0">둘 다 Codex 라운드2 통과·테스트 완료 후 <b>framework 승격 배포 완료(base 0.18.24~0.18.27)</b> — 위험 동작 가드(PreToolUse Bash)가 <code>npm/pnpm/yarn publish</code>·<code>git push</code> 직전 실패장부 맥락 + 체크리스트를 사용자 확인으로 띄우고, <b>0.18.27부터 지식그래프 맥락도 소비</b>("이 실수 ×N회 재발 — 덮는 규칙: X" 줄 추가 — 읽기 전용, 킬스위치 <code>guards.graphContext</code>); 메모리 라우터 가드(UserPromptSubmit)도 함께 내장. 남은 선택 과제: 백틱 슬러그 자동 <code>why</code> 빠른길.</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">결함 5 — 색인 워커가 세션 시작 때 자동 실행 안 됨 (2026-06-28 발견) <span class="gr o">해결 · base 0.18.23 배포 완료</span></div>
+      <p><b>증상:</b> recall 벡터 색인이 6/27 14:34 이후 19세션(청크 676개) 밀림. 부품은 모두 정상(분리실행 메커니즘·워커 명령·<code>autoRecord.vectorize</code> 기본 true·세션시작 스폰 호출 — 각각 실측)인데 실제 세션 시작에선 워커가 안 돎. <b>크래시 아님</b>(손으로 <code>vectorize --refresh</code> 돌리면 정상).</p>
+      <p style="margin:6px 0 0"><b>근본원인 확정(2026-06-29, 재현):</b> base의 <code>spawnDetachedWorker</code>가 job-breakaway(<code>Win32_Process.Create</code>)를 위해 <code>powershell.exe</code>를 <b><code>detached:true</code></b>로 띄우는데, <b>Windows에서 detached powershell는 콘솔이 없어 <code>-Command</code>를 실행하지 않고 그냥 exit 0</b> 한다(마커파일로 재현 확인). 그래서 (a) CIM 호출이 안 돼 워커가 안 생기고, (b) exit 0이라 폴백(<code>code!==0</code>)도 안 돌아 결국 <b>아무 워커도 안 뜸</b>. (옛 "Win32_Process.Create race 가설"은 폐기 — 오토파일럿 작업에서 같은 detached-pwsh no-op을 확인하며 규명.)</p>
+      <p style="margin:6px 0 0"><b>해결(base 0.18.23):</b> 그 powershell를 <b>non-detached</b>로 띄움 — CIM 한방(~1초 미만)이 실제로 돌고, WMI가 만든 워커는 breakaway라 powershell보다 오래 산다. 폴백도 다시 유효. <b>실제 호스트 검증</b>(수정 경로가 살아있는 <code>vortex vectorize --refresh</code> 워커를 WmiPrvSE-부모로 생성) + Codex 교차검증 → <b>base 0.18.23으로 npm 배포 완료</b>(현행 0.18.27에 포함; 0.18.25에서 색인 워커의 콘솔 창 번쩍임도 제거). <code>recall-refresh.mjs</code> 우회는 안전망으로 유지(락 보호 — 중복 무해).</p>
+    </div>
+    <div class="find rec">
+      <div class="ct">진행 상태 (체크리스트) <span class="gr r">갱신 2026-07-13</span></div>
+      <p style="margin:4px 0">✅ <b>결함 1</b>: 옛 워커 260건 파기(<code>87cbf96</code>) + 신규 claude 워커 임시폴더 격리 + <b>codex 교차검증 임시 cwd(2026-06-28)</b> → <b>해결</b>.</p>
+      <p style="margin:4px 0">🟢 <b>결함 2</b>: 8000자 컷을 임베더(<code>embedder.js</code>)로 정식 반영 → <b>memory-extended 0.7.3에 배포·라이브</b>(실측). 모든 임베드 경로 보호 → <b>해결</b>.</p>
+      <p style="margin:4px 0">🟢 <b>결함 3</b>: heartbeat + TTL 6시간→30분 → <b>base 0.18.22에 배포·라이브</b>(설치본 실측: TTL 30분·heartbeat 2분) → <b>해결</b>.</p>
+      <p style="margin:4px 0">🟢 <b>결함 4</b>: 활용 자동화 Phase 1·2 적용·검증 → <b>framework 승격 배포 완료(base 0.18.24~0.18.27)</b>: publish·git push 가드 + 메모리 라우터 가드 내장, 0.18.27부터 가드가 지식그래프 맥락 소비 → <b>해결</b>.</p>
+      <p style="margin:4px 0">🟢 <b>결함 5</b>(2026-06-28 발견 → 2026-06-29 확정·수정): 근본원인 = <b>Windows detached powershell no-op</b>(재현 확인). <b>base 0.18.23에서 non-detach로 수정 → npm 배포 완료</b>(현행 0.18.27 포함) → <b>해결</b>(우회 <code>recall-refresh.mjs</code>는 안전망 유지). </p>
+    </div>
+    <div class="find rec">
+      <div class="ct">현행 배포 규칙 — ontos 추출과 대화 마이닝 <span class="gr r">base 0.18.27 · ontos 0.3.12 · 2026-07-13</span></div>
+      <p style="margin:4px 0"><b>추출은 3단계 계층(2026-07-06 결정):</b> ① <b>큐레이션(결정론)</b> — <code>rebuild-ontos</code>가 decision-log·실패장부·<code>_memory</code>·runbooks에서 무료·항상 켜짐으로 추출, 기록 변경 시 세션 시작이 자동 재구축. ② <b>워크로그 마이닝(중간층)</b> — LLM으로 워크로그만 채굴(대화 마이닝의 약 1/20 비용), 세션 시작 보고의 ⛏️ 줄이 최근 미채굴 워크로그가 있으면 가벼운 채굴 패스를 1회 제안. ③ <b>대화 마이닝(고비용)</b> — 정규화 대화를 ~6,000자 청크로 나눠 <b>청크당 LLM 1회</b>, <b>옵트인·기본 OFF</b>(<code>ontos.conversationExtraction: true</code>, 1회성은 <code>--force</code>). 이 흐름도의 ontos 경로가 바로 ③.</p>
+      <p style="margin:4px 0"><b>게이트와 흔적:</b> 옵트인 게이트는 scan/emit만 막고, <code>--ingest</code>·신뢰 조작은 게이트 밖. 게이트가 건너뛴 대화는 <code>extraction_scan_status</code>에 가시 흔적(<code>curated-skip</code>/<code>mined</code>)으로 남아 세션 시작 🧠 줄에 표시. 대화 단위 완료 도장(<code>extracted_at</code>)은 <b><code>--scan</code>만</b> 찍고, <code>--ingest</code>는 청크 상태만 기록.</p>
+      <p style="margin:4px 0"><b>extract-then-merge:</b> 추출 요청에 기존 객체 카탈로그를 싣지 않아 청크당 ~5,100토큰 절감; 병합은 ingest의 로컬 해석 사다리(정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 — 애매하면 비병합). 증거 행에는 <b>message_at 날짜 앵커</b>(인용된 메시지의 실제 발화 시각 — LLM 출력이 아닌 파싱값).</p>
+      <p style="margin:4px 0"><b>실행 표식:</b> <code>_indexes/ontos-extract-run.json</code> — 권고적 단일 실행 게이트, fail-open(심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급).</p>
+    </div>
+  </div>
+
+  <h2>수명주기 — 어디에 얼마나 남고, 재색인하면 무엇이 사라지나</h2>
+  <div class="finds">
+    <p style="margin:2px 0 10px;font-size:13px">대화 1건은 호스트 로그(원본) 1개에서 출발해, 수집 시점에 <b>저장 사본 2개</b>와 <b>파생 색인 2개</b>로 갈라집니다. 핵심은 "무엇이 영구本(원본 격) 이고 무엇이 언제든 다시 만들 수 있는 파생물인가"입니다.</p>
+    <div class="diagram" style="padding:0;overflow-x:auto">
+      <table style="border-collapse:collapse;width:100%;min-width:640px;font-size:12.5px">
+        <thead>
+          <tr style="background:#1b3a6b;color:#fff;text-align:left">
+            <th style="padding:8px 10px">위치</th><th style="padding:8px 10px">정체</th>
+            <th style="padding:8px 10px">보존</th><th style="padding:8px 10px">git</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="border-bottom:1px solid #e3e9f0">
+            <td style="padding:7px 10px"><code>~/.claude/projects/…</code><br><code>~/.codex/sessions/…</code></td>
+            <td style="padding:7px 10px">호스트 로그 (원본)</td>
+            <td style="padding:7px 10px"><b style="color:#c62828">클로드·코덱스가 자기 정책으로 관리·삭제</b> — VortEX 통제 밖</td>
+            <td style="padding:7px 10px">—</td>
+          </tr>
+          <tr style="border-bottom:1px solid #e3e9f0;background:#fdf6ee">
+            <td style="padding:7px 10px">📁 <code>_session-archive/raw/</code></td>
+            <td style="padding:7px 10px">호스트 로그 <b>바이트 그대로 복사</b> (디버그용)</td>
+            <td style="padding:7px 10px"><b style="color:#c0670a">30일 후 자동 파기</b> (raw만, <code>sweepRawArchive</code>)</td>
+            <td style="padding:7px 10px">gitignore</td>
+          </tr>
+          <tr style="border-bottom:1px solid #e3e9f0;background:#e9f7ec">
+            <td style="padding:7px 10px">📁 <code>_session-archive/normalized/</code></td>
+            <td style="padding:7px 10px">정리된 대화 JSONL — <b>진짜 원본 격(source of truth)</b></td>
+            <td style="padding:7px 10px"><b style="color:#2e7d32">영구</b> — 커밋·동기화되는 본</td>
+            <td style="padding:7px 10px"><b>커밋됨</b></td>
+          </tr>
+          <tr style="border-bottom:1px solid #e3e9f0">
+            <td style="padding:7px 10px">🛢 <code>metadata.sqlite</code></td>
+            <td style="padding:7px 10px">세션·이벤트·전문검색 DB</td>
+            <td style="padding:7px 10px">파생물 — normalized에서 재생성</td>
+            <td style="padding:7px 10px">gitignore</td>
+          </tr>
+          <tr>
+            <td style="padding:7px 10px">🛢 <code>memory.sqlite</code> (<code>_indexes/</code>)</td>
+            <td style="padding:7px 10px">벡터 색인 (의미검색)</td>
+            <td style="padding:7px 10px">파생물 — metadata에서 재생성</td>
+            <td style="padding:7px 10px">gitignore</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="find ok" style="margin-top:12px">
+      <div class="ct">재색인은 안전 — 호스트 로그가 아니라 <b>normalized에서</b> 다시 만든다 <span class="gr o">핵심</span></div>
+      <p>재색인은 두 파생 DB(metadata·벡터)를 <b><code>normalized/</code> 파일에서</b> 다시 만듭니다(<code>reindexFromNormalized</code> → <code>rebuildSessionVectors</code>). 호스트 로그는 <b>최초 1회 수집 때만</b> 읽고, 그 뒤 재색인엔 일절 쓰지 않습니다. 즉 클로드·코덱스가 자기 세션파일을 지워도, raw가 30일에 사라져도, 과거 대화는 normalized(영구·git)에서 그대로 복원됩니다. 코드 주석: "normalized JSONL이 source of truth, sqlite는 로컬·파생·gitignore" (<code>store.js:237</code>).</p>
+    </div>
+    <div class="find warn">
+      <div class="ct">진짜로 잃는 경우는 딱 둘 <span class="gr w">유의</span></div>
+      <p style="margin:3px 0"><b>(a) 수집되기 전의 좁은 창</b> — 세션이 normalized로 떠지기 <i>전에</i> 호스트가 원본 로그를 지우면 사본이 없습니다. 보통 종료 훅 / 다음 세션 catch-up에서 바로 수집되어 창이 짧지만, "크래시로 종료 훅 불발 + 다음 catch-up 전 호스트가 삭제"의 드문 조합이면 빠질 수 있습니다.</p>
+      <p style="margin:3px 0"><b>(b) normalized 파일 자체 유실</b> — 커밋 안 함 / 푸시(백업) 안 함 / 수동 삭제. "영구"의 실체는 <b>저장소가 커밋되고 어딘가에 푸시(백업)되어 있다</b>는 것. 디스크 하나에만 있고 한 번도 푸시 안 했다면 그 디스크가 죽으면 끝. → 안전장치는 충분하고, 신경 쓸 건 <b>주기적 푸시/백업</b> 하나.</p>
+    </div>
+  </div>
+
+  <div class="foot">
+    근거(코드 추적): 인제스트 <code>memory-extended/sessionArchive/ingest.js:15,76-134</code>(게이트+writeSession) ← 감싸기 <code>session-rituals/catch-up.js catchUpSessions()</code>(끝나면 <code>reindexFromNormalized()</code>) · <code>adapters/claude-code.js:61,114-122,152-164</code> · 수집·보존 <code>store.js:62-67,187,209,237,249</code> · recall <code>base/index.js:4315 recallCommand</code> → <code>memory-extended/recall/engine.js recall()</code>(읽기전용 조회) · 재색인·임베딩 컷 <code>vector/session.js:230,304</code> · raw 30일 파기 <code>base/index.js:9043-9071 sweepRawArchive</code> + <code>.gitignore:16-28</code> · <code>ontos/enrich-conversation.mjs:98,121,175</code> · 락 <code>base/index.js:10513-10591</code> · 워커 temp 격리 <code>ontos-autopilot.ps1:214</code>. 내부 운영 설명용 · 살아있는 추적 문서 · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신.
+  </div>
+</div>
+</body>
+</html>

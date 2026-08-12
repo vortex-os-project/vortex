@@ -31,6 +31,9 @@
     "scripts/enrich-ontos.mjs",
     "scripts/enrich-conversation.mjs",
     "scripts/resolve-economy-model.mjs",
+    "scripts/ontos-extract-runner.ps1",
+    "scripts/ontos-model-resolver.psm1",
+    "scripts/graph-viewer",
     "model-policy.json",
     "README.md"
   ],

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>VortEX 첫걸음 코치 — 동작 흐름</title>
+<style>
+  :root {
+    --line: #9fb0c0; --box: #ffffff; --ink: #243240;
+    --blue: #2d6cdf; --green: #1e9e57; --amber: #d98a00; --red: #c44545; --gray: #8a96a3;
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "Malgun Gothic", "Segoe UI", sans-serif; background: #f2f5f8; color: var(--ink);
+         margin: 0; padding: 32px 24px 80px; line-height: 1.5; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 28px; }
+  h2 { font-size: 16px; margin: 44px 0 18px; padding-left: 10px; border-left: 4px solid var(--blue); }
+  .lane { max-width: 1020px; margin: 0 auto; }
+
+  .node { background: var(--box); border: 1.5px solid var(--line); border-radius: 10px;
+          padding: 12px 16px; margin: 0 auto; max-width: 560px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .node b { display: block; margin-bottom: 2px; }
+  .node small { color: var(--gray); }
+  .start { border-color: var(--blue); border-width: 2px; text-align: center; font-weight: 700; }
+  .decision { border-color: var(--amber); background: #fff8ec; }
+  .terminal-good { border-color: var(--green); background: #eefaf2; }
+  .terminal-quiet { border-color: var(--gray); background: #f3f4f6; color: #5b6671; }
+  .action { border-color: var(--blue); }
+  .rulebox { border: 1.5px dashed var(--red); background: #fff5f5; border-radius: 10px;
+             padding: 12px 16px; max-width: 760px; margin: 0 auto 8px; font-size: 13.5px; }
+  .rulebox b { color: var(--red); }
+
+  /* vertical arrow between stacked nodes */
+  .arrow { width: 0; margin: 0 auto; border-left: 2px solid var(--line); height: 26px; position: relative; }
+  .arrow::after { content: ""; position: absolute; bottom: -2px; left: -6px;
+                  border: 6px solid transparent; border-top: 8px solid var(--line); }
+
+  /* fan-out connector: stub from parent + horizontal rail + stub into each branch */
+  .branches { display: flex; gap: 16px; justify-content: center; align-items: stretch;
+              flex-wrap: wrap; margin: 0 0 6px; position: relative; padding-top: 34px; }
+  .branches::before { content: ""; position: absolute; top: 16px; left: 8%; right: 8%;
+                      border-top: 2px solid var(--line); }
+  .branches::after { content: ""; position: absolute; top: 0; left: 50%; height: 16px;
+                     border-left: 2px solid var(--line); }
+  .branch { flex: 1 1 200px; max-width: 310px; display: flex; flex-direction: column; position: relative; }
+  .branch::before { content: ""; position: absolute; top: -18px; left: 50%; height: 14px;
+                    border-left: 2px solid var(--line); }
+  .branch::after { content: ""; position: absolute; top: -6px; left: calc(50% - 5px);
+                   border: 5px solid transparent; border-top: 7px solid var(--line); }
+  .branch .tag { text-align: center; font-size: 12.5px; font-weight: 700; margin-bottom: 6px; }
+  .tag.g { color: var(--green); } .tag.q { color: var(--gray); } .tag.a { color: var(--amber); } .tag.b { color: var(--blue); }
+  .branch .node { max-width: none; flex: 1; font-size: 13.5px; }
+
+  /* numbered steps with a continuous spine */
+  .steps { position: relative; max-width: 760px; margin: 0 auto; }
+  .steps::before { content: ""; position: absolute; top: 10px; bottom: 28px; left: 17px;
+                   border-left: 2px solid var(--line); }
+  .step { display: flex; gap: 14px; position: relative; margin-bottom: 18px; }
+  .stepnum { flex: 0 0 36px; height: 36px; border-radius: 50%; background: var(--blue); color: #fff;
+             display: flex; align-items: center; justify-content: center; font-weight: 700;
+             margin-top: 6px; z-index: 1; box-shadow: 0 0 0 4px #f2f5f8; }
+  .step .node { flex: 1; max-width: none; }
+
+  code { background: #eef1f4; border-radius: 4px; padding: 1px 5px; font-size: 12.5px; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--gray); margin-top: 10px; }
+  .legend span::before { content: "■ "; }
+  .lg-b::before { color: var(--amber); } .lg-g::before { color: var(--green); }
+  .lg-q::before { color: var(--gray); } .lg-a::before { color: var(--blue); } .lg-r::before { color: var(--red); }
+</style>
+</head>
+<body>
+<div class="lane">
+  <h1>VortEX 첫걸음 코치(first-steps coach) — 전체 동작 흐름</h1>
+  <div class="sub">base 0.18.27 기준 · 2026-07-13 갱신
+    <div class="legend">
+      <span class="lg-b">판정(자동)</span><span class="lg-a">에이전트 행동</span>
+      <span class="lg-g">가치 도달 상태</span><span class="lg-q">침묵 상태</span><span class="lg-r">철칙</span>
+    </div>
+  </div>
+
+  <h2>1. 매 세션 시작 — 기계적 판정 (코드가 결정, 에이전트 재량 없음)</h2>
+  <div class="node start">세션 시작 보고 생성 시 자동 판정
+    <small style="font-weight:400">🎯 줄은 코치 가이드(<code>.agent/guides/onboarding.md</code>)가 있는 인스턴스에서만 출력</small></div>
+  <div class="arrow"></div>
+  <div class="node decision"><b>활성 목표 메모리가 있는가?</b>
+    <small>data/_memory/ 중 머리말 <code>kind: goal</code> + <code>status: active</code>(또는 status 없음) — <code>type: project</code>만으로는 인정 안 함(오탐 방지)</small></div>
+  <div class="branches">
+    <div class="branch"><div class="tag g">있음</div>
+      <div class="node terminal-good"><b>🎯 goals: 목표 목록 표시</b>
+        코치 종료 상태. 이후 세션의 제안은 전부 이 목표에 연결. 직군은 더 이상 사용되지 않음.</div></div>
+    <div class="branch"><div class="tag a">없음 → 거절 표식 확인</div>
+      <div class="node decision"><b>data/.vortex/first-steps.json의 <code>declined</code> 값은?</b>
+        <small>불량 값(달력에 없는 날짜·1년 초과·깨진 JSON)은 전부 "없음" 취급 — 영구 침묵 사고 방지(fail-open)</small></div></div>
+  </div>
+  <div class="branches">
+    <div class="branch"><div class="tag q">true (명시적 끔)</div>
+      <div class="node terminal-quiet"><b>침묵</b> 🎯 줄 자체가 안 뜸. "그만 물어봐"라고 명시한 상태 — 사용자가 먼저 다시 켜 달라고 하기 전까지 무언(가역: 다시 켜면 해제).</div></div>
+    <div class="branch"><div class="tag q">날짜 (아직 안 지남)</div>
+      <div class="node terminal-quiet"><b>침묵 (보류 중)</b> "지금 바빠요" 보류. 기한까지 무언.</div></div>
+    <div class="branch"><div class="tag a">날짜 (지났음)</div>
+      <div class="node action"><b>🎯 만료 보류 → 배당 재제안</b> 아래 3번 흐름으로. 빈손 인터뷰 금지.</div></div>
+    <div class="branch"><div class="tag a">없음 / 불량</div>
+      <div class="node action"><b>🎯 eligible → 코치 가동</b> 아래 2번 흐름으로.</div></div>
+  </div>
+
+  <h2>2. eligible — 첫걸음 흐름 (가이드 .agent/guides/onboarding.md)</h2>
+  <div class="rulebox"><b>철칙 (열의보다 우선)</b> — ① 한 턴에 결정 1개, 산출 시작 전 <b>설정 결정 최대 3회</b>(직군→기존 자산→목표; 3회를 채우고도 미션이 없으면 더 묻지 말고 범용 미션 — "이번 주에 한 일 하나를 정리해 드릴게요" — 제안. 미션 중 내용 질문은 허용하되 소량 객관식, 초안 가능해지는 순간 질문 중단 — 모름 항목을 명시한 초안이 추가 질문보다 낫다) ② 모든 질문은 선택지 2~4개(서술 강요 금지) ③ 모든 단계에 "건너뛰기" 명시 ④ 거절·보류는 즉시 존중, 같은 세션 재권유 금지 — 부드러운 "지금은 말고"는 끝이 아니라 <b>유예</b>(1회차 +2일 → 2회차 +5일 → 3회차부터 +6일 반복; 7일이 아닌 6일이라 요일이 매번 돌아 특정 요일에 고정되지 않음), <b>명시적 "그만 물어봐"만 영구 off</b>(가역) ⑤ 목표·상태 기록은 자동, <b>지식 문서·폴더는 제안→수락 후에만 작성</b> ⑥ 첫 산출물은 반드시 그 사용자의 재료로(범용 틀 문서 금지)</div>
+  <div class="arrow"></div>
+  <div class="node decision"><b>기존 사용자인가? (worklog·핸드오프·결정 기록이 이미 상당함)</b></div>
+  <div class="branches">
+    <div class="branch"><div class="tag b">예 — 인터뷰 생략</div>
+      <div class="node action">"기록을 보니 X·Y 작업이 진행 중인데, 목표로 등록해 둘까요?" → 수락 시 보이는 것에서 목표 메모리 작성 후 <b>종료</b>. 거절 시 소프트 유예로 기록(명시적 "그만"일 때만 영구 off).</div></div>
+    <div class="branch"><div class="tag a">아니오 — 신규</div>
+      <div class="node action">아래 5단계 표준 흐름 진행 ↓</div></div>
+  </div>
+
+  <div class="steps">
+    <div class="step"><div class="stepnum">1</div>
+      <div class="node action"><b>직군 — 복수 선택 질문 1개</b>
+        개발 / 시스템 엔지니어·인프라 / 사무·관리(보고·검토·기획) / 기타(한 단어로) / <b>건너뛰기</b><br>
+        <small>복수 선택 = 복합 직무(예: 개발팀장 겸 PM) 수용. 선택된 직군의 플레이북(.agent/guides/roles/*.md)을 읽고 혼합. 기타 → 범용 미션으로. <b>건너뛰기 → 소프트 유예 기록(+2/+5/+6일 규칙) + 마무리 한 줄("언제든 '첫걸음' 얘기를 꺼내 주세요 — 그만하라면 멈춥니다") + 즉시 종료</b>(호기심 보여도 같은 세션 재권유 금지).</small></div></div>
+    <div class="step"><div class="stepnum">2</div>
+      <div class="node action"><b>기존 자산 — 질문 1개, 분기점</b>
+        "제안 전에 훑어볼 문서·폴더·저장소가 있나요? 끌어다 놓거나 경로·주소를 붙여넣어 주세요 — 없으면 '딱히 없다'고 하셔도 됩니다."<br>
+        <small>서술 대신 입구만 받기: 읽고 파악하는 건 에이전트 몫. 신규 사용자 대부분은 줄 게 없는 게 정상(실패 아님 — 바로 이 코치의 대상). 다음 단계가 이 답에 따라 갈라짐.</small></div></div>
+    <div class="step"><div class="stepnum">3</div>
+      <div class="node action"><b>목표 — 자산 유무로 분기, 선택 즉시 저장</b>
+        자료를 받았으면 → 직접 읽고, <b>본 것에서 유도한</b> 첫걸음 1개를 그 사용자의 말로 제안(자료가 더 명확한 방향을 가리키면 기성 메뉴로 돌아가지 않음). 없으면(흔한 경우) → 직군 플레이북의 후보 첫걸음 3~4개 + 자유 입력.<br>
+        <small>후보는 일부러 작고 구체적인 ~10분 과제 — 예(시스템 엔지니어): 물려받은 설정 파일 해설 · 에러 진단 체크리스트 · 반복 수작업 스크립트화 · 설정 파일 보안 점검. CI/CD 구축 같은 프로젝트급은 첫걸음으로 제안 금지. 선택 즉시 <code>kind: goal</code> 메모리로 저장하고 한 줄로 알림.</small></div></div>
+    <div class="step"><div class="stepnum">4</div>
+      <div class="node action"><b>첫 미션 — 약 10분, 손에 잡히는 산출물 1개</b>
+        객관식 소량 인터뷰/받은 자산 읽기 → <b>대화 안에서 초안</b>(모름 항목 명시) → 보여주고 교정받기 → 저장 위치는 에이전트가 정해 <b>한 줄 default-yes로 1회 제안</b>(예: "projects/〈주제〉/에 저장할게요 — 폴더가 완벽할 필요는 없어요, 물어보시면 찾아 드립니다") → <b>수락 후에만 파일 작성</b> → worklog 기록.<br>
+        <small>버킷(projects/·reference/·reports/·tools/·personal-records/, 애매하면 inbox/; 맥락 노트는 _memory/, 반복 절차는 runbooks/)은 에이전트 내부 기준 — 사용자에게 나열하거나 고르게 하지 않음. 폴더는 산출물의 부산물로만 생김.</small></div></div>
+    <div class="step"><div class="stepnum">5</div>
+      <div class="node terminal-good"><b>마무리 — 다음 한 문장만 가르치고 종료</b>
+        생긴 것(산출물+목표)을 보여주고: "다음엔 '〈목표〉 이어서 하자'라고만 하시면 됩니다." <b>같은 세션에서 두 번째 미션 제안 금지.</b></div></div>
+  </div>
+
+  <h2>3. 만료된 보류 — 배당(dividend) 재제안</h2>
+  <div class="node start">보류 기한 경과 → 🎯 줄이 "증거 우선" 지시로 바뀜 (코드가 구분, 에이전트 재량 아님)</div>
+  <div class="arrow"></div>
+  <div class="node decision"><b>그 사이 쌓인 게 있는가?</b> <small>(worklog·세션 기록의 반복 주제)</small></div>
+  <div class="branches">
+    <div class="branch"><div class="tag g">있음</div>
+      <div class="node action"><b>증거를 앞세운 10분 제안</b> "최근 2주간 〈주제〉 작업 N건이 쌓였습니다 — 10분이면 runbook으로 묶고, 다음부턴 한마디로 실행됩니다." <small>새 일을 시키는 게 아니라 이미 한 일의 배당을 보여줌 → 바쁜 사용자도 10초 결정.</small></div></div>
+    <div class="branch"><div class="tag a">없음</div>
+      <div class="node action"><b>가벼운 범용 제안 1회</b> 또는 군말 없이 재유예(다음 간격은 deferred 횟수 기준 +2/+5/+6 규칙). <b>직군/목표 인터뷰 재시작 금지.</b></div></div>
+  </div>
+  <div class="rulebox" style="margin-top:14px"><b>반복 규칙</b> — 재제안은 사용자가 응하거나 명시적으로 끄기 전까지 유예 주기(3회차부터 ~6일)마다 계속 돌아옴. 그래서 매번 <b>한 문장으로 가볍게</b>(반복이 일하게 하고, 길이는 줄임), 그리고 "그만하라고 하시면 멈춥니다" 한 마디를 항상 곁들임 — 이 탈출구 고지가 반복 제안을 잔소리가 아니게 함.</div>
+
+  <h2>4. 상태·기록 (전부 기계가 읽는 자리)</h2>
+  <div class="branches" style="padding-top:0">
+    <div class="branch" style="max-width:480px"><div class="tag b">data/.vortex/first-steps.json</div>
+      <div class="node"><code>declined</code>: true(명시적 끔 — 가역) / "YYYY-MM-DD"(유예 만료일, +2/+5/+6 에스컬레이션) / false(활성)<br>
+      <code>events</code>: 제안·직군·목표·미션·유예(n)·완료 등 기계 코드 누적(기기 밖 전송 없음 — 코치 효과 측정용, 유예 간격도 이 횟수로 산정; <code>autoRecord.coachMetrics</code>로 끔)<br>
+      <code>logUntil</code>: 첫 이벤트+60일 — 기한 경과 또는 이벤트 200건 도달 시 window-closed 한 건을 끝으로 기록 동결(크기 유계; <code>declined</code>만 계속 갱신)<br>
+      <small>커밋은 이 파일만 경로 한정으로(다른 변경 절대 쓸어가지 않음)</small></div></div>
+    <div class="branch" style="max-width:480px"><div class="tag b">목표 메모리 (data/_memory/goal_*.md)</div>
+      <div class="node">머리말: <code>type: project</code> + <code>kind: goal</code> + <code>status: active|paused|done</code><br>
+      <small>active가 하나라도 있는 동안 코치 침묵 → 🎯 goals 표시로 전환(status 없음도 active 취급). done/paused 처리 시 사용자에게 알림.</small></div></div>
+  </div>
+  <style>.branches[style*="padding-top:0"]::before, .branches[style*="padding-top:0"]::after,
+         .branches[style*="padding-top:0"] .branch::before, .branches[style*="padding-top:0"] .branch::after { display:none; }</style>
+
+  <h2>5. 설계 포인트 (확정 동작 요약)</h2>
+  <div class="node" style="max-width:760px">
+    ① 켜짐/침묵의 경계는 전부 기계 판정 — 활성 목표 있음 → goals 표시, 없으면 거절 표식으로 분기(에이전트 재량 없음)<br>
+    ② 철칙 6개가 열의에 우선 — 특히 설정 결정 3회 상한과 "선택지로 묻기"<br>
+    ③ 건너뛰기·"지금은 말고" = 소프트 유예(+2/+5/+6일 에스컬레이션 — 6일 주기라 요일이 회전) · 명시적 "그만 물어봐"만 영구 off(가역)<br>
+    ④ 배당 재제안은 증거 우선 한 문장 — 빈손 인터뷰 금지, "그만하라면 멈춤" 탈출구 상시 고지<br>
+    ⑤ 기록 많은 기존 인스턴스는 인터뷰 없이 "보이는 작업을 목표로 등록할까요?" 1회 — 거절은 소프트 유예로 기록
+  </div>
+</div>
+</body>
+</html>

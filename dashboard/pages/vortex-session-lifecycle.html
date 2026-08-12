@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>세션 생애주기 — 시작·주기·종료 (레인)</title>
+<style>
+  :root{--navy:#1b3a6b;--ink:#1f2733;--mut:#5d6b7d;--paper:#f4f6f9;--line:#c7d2de;
+    --auto:#2e7d32;--ask:#1b6fd6;--net:#c0670a;--agent:#7b3fb5;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font-family:"Malgun Gothic","Segoe UI",system-ui,sans-serif;padding:26px 16px 70px}
+  .wrap{max-width:1180px;margin:0 auto}
+  .head{background:var(--navy);color:#fff;border-radius:10px;padding:16px 20px}
+  .head .dt{font-size:11px;letter-spacing:2px;opacity:.8}
+  .head h1{margin:4px 0 2px;font-size:21px}
+  .head .en{font-size:12px;opacity:.85}
+  .back{display:inline-block;margin:12px 0 0;font-size:12.5px;color:var(--navy);text-decoration:none;
+    background:#fff;border:1px solid var(--line);border-radius:7px;padding:6px 11px}
+  .back:hover{background:#eef2f7}
+  .legend{display:flex;gap:9px;flex-wrap:wrap;margin:14px 0 4px;font-size:12px}
+  .lg{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--line);border-radius:7px;padding:5px 9px}
+  .sw{width:12px;height:12px;border-radius:3px;flex:none}
+  .lanes{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
+  @media(max-width:880px){.lanes{grid-template-columns:1fr}}
+  .lane{background:#fff;border:1px solid var(--line);border-radius:12px;padding:0 0 12px;overflow:hidden}
+  .lane h2{margin:0;font-size:14.5px;color:#fff;padding:11px 14px}
+  .lane.start h2{background:#15803d}
+  .lane.tick h2{background:#7b3fb5}
+  .lane.end h2{background:#1b3a6b}
+  .lane .trig{font-size:11px;color:var(--mut);padding:7px 14px 2px}
+  .lane .trig code{font-family:Consolas,monospace;font-size:10.5px;background:#eef2f7;border:1px solid #dde4ee;border-radius:3px;padding:1px 4px;color:var(--navy)}
+  ol{margin:6px 0 0;padding:0 12px 0 34px}
+  li{margin:7px 0;font-size:12.7px;line-height:1.4}
+  .step{font-weight:700}
+  .desc{color:#41506180;color:#415061;font-size:11.6px}
+  .ul{list-style:none;padding:6px 12px 0;margin:6px 0 0}
+  .ul li{margin:8px 0}
+  .tag{display:inline-block;font-size:10px;font-weight:800;border-radius:5px;padding:1px 6px;margin-left:5px;white-space:nowrap;vertical-align:middle}
+  .t-auto{background:#e9f7ec;color:var(--auto);border:1px solid var(--auto)}
+  .t-ask{background:#e7f0fd;color:#1b4fa0;border:1px solid var(--ask)}
+  .t-net{background:#fff4e5;color:var(--net);border:1px solid var(--net)}
+  .t-agent{background:#f3edfa;color:var(--agent);border:1px solid var(--agent)}
+  .t-new{background:#fdecef;color:#c62828;border:1px solid #c62828}
+  .note{background:#fff;border:1px solid var(--line);border-radius:10px;padding:13px 16px;margin-top:16px;font-size:12.6px;line-height:1.55}
+  .note b{color:var(--navy)}
+  .foot{margin-top:18px;border-top:2px solid var(--navy);padding-top:11px;color:var(--mut);font-size:11.5px}
+  code{font-family:Consolas,monospace}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="dt">VortEX · 운영 흐름 (시간 축)</div>
+    <h1>세션 생애주기 — 시작 · 진행 중 주기 · 종료</h1>
+    <div class="en">"언제 무엇이 도는가" — 대화기록 흐름도(어디로 가는가)의 시간 축 짝 · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신</div>
+    <a class="back" href="vortex-transcript-flow.html">← 대화기록 흐름도(데이터가 어디로 가나)로</a>
+  </div>
+
+  <div class="legend">
+    <div class="lg"><span class="sw" style="background:#2e7d32"></span> 자동 (사용자 조치 불필요)</div>
+    <div class="lg"><span class="sw" style="background:#1b6fd6"></span> 확인 필요 (사용자 결정)</div>
+    <div class="lg"><span class="sw" style="background:#c0670a"></span> 네트워크 접촉</div>
+    <div class="lg"><span class="sw" style="background:#7b3fb5"></span> 에이전트 판단</div>
+    <div class="lg"><span class="sw" style="background:#c62828"></span> 이번에 새로 추가</div>
+  </div>
+
+  <div class="lanes">
+
+    <!-- 시작 -->
+    <div class="lane start">
+      <h2>① 세션 시작</h2>
+      <div class="trig">트리거: <code>SessionStart</code> 훅 → <code>vortex session-start</code> (보고는 화면이 아니라 컨텍스트로 주입 → 에이전트가 사용자에게 전달)</div>
+      <ol>
+        <li><span class="step">받아오기</span> <span class="tag t-net">네트워크</span><br><span class="desc">동기화 원격이 있으면 <code>git pull --ff-only</code>. 충돌·갈라짐이면 멈추고 보고(자동 해결 안 함).</span></li>
+        <li><span class="step">멈춘 깃 잠금 정리</span> <span class="tag t-auto">자동</span><br><span class="desc">크래시가 남긴 오래된 <code>index.lock</code>(TTL 초과)을 회수해 "매번 갈라짐" 오인 방지.</span></li>
+        <li><span class="step">환경 감지</span> <span class="tag t-auto">자동</span><br><span class="desc">설정돼 있으면 환경 라벨 해석 + <code>.agent/env/&lt;라벨&gt;.md</code>를 그 세션 운영 지침으로 읽음.</span></li>
+        <li><span class="step">메모리 색인 갱신</span> <span class="tag t-auto">자동</span><br><span class="desc">메모리 인덱스가 낡았으면 자동 재색인.</span></li>
+        <li><span class="step">지식그래프 자동 재구축</span> <span class="tag t-auto">자동</span> <span class="tag t-new">0.18.27</span><br><span class="desc">기록(결정로그·실패장부·메모리·런북)이 바뀌었으면 신뢰 그래프를 결정론 추출로 자동 재구축(LLM 비용 없음).</span></li>
+        <li><span class="step">빠진 워클로그 메우기</span> <span class="tag t-auto">자동</span><br><span class="desc">커밋은 있는데 기록 없는 날을 최신순 최대 3건 사후 복원(복원 표식 달아).</span></li>
+        <li><span class="step">상시 규칙 로드 + 인덱스 훑기</span> <span class="tag t-auto">자동</span><br><span class="desc"><code>scope: always</code> 규칙을 적재하고 <code>_INDEX</code>(메모리 한 줄 요약)를 스캔.</span></li>
+        <li><span class="step">recall 색인 워커 띄우기</span> <span class="tag t-auto">자동</span><br><span class="desc">백그라운드 분리 워커가 벡터 색인 빌드/갱신(락으로 한 번에 하나, 진행 중 하트비트). 0.18.25부터 세션 시작 배경 실행이 정식 지원 — 콘솔 창 번쩍임 없이 돎.</span></li>
+        <li><span class="step">상태 대시보드 자동 실행</span> <span class="tag t-auto">자동</span> <span class="tag t-new">0.18.31</span><br><span class="desc">base 내장 대시보드(127.0.0.1 읽기전용) — <code>dashboard.autoLaunch</code>가 켜져 있으면 단독(singleton) 실행기를 돌리고 결과가 📊 줄로 보고에 유입(마지막 AI 세션이 닫히면 서버 자동 종료). 미결정 인스턴스엔 시작 보고가 1회 제안 — <code>vortex dashboard enable/disable</code>로 응답이 기록되어 재질문 없음. 이 PC의 옛 로컬 훅(settings.local.json) 방식은 2026-08-11 폐지.</span></li>
+        <li><span class="step">대화 아카이브 자동 커밋</span> <span class="tag t-auto">자동</span><br><span class="desc">아카이브 경로만 커밋(다른 변경은 안 건드림) → 묵은 대화가 "미커밋"으로 안 남게.</span></li>
+        <li><span class="step">프레임워크 업데이트 확인</span> <span class="tag t-net">네트워크</span> <span class="tag t-ask">확인 필요</span><br><span class="desc">세션당 1회 새 버전 게시 여부 확인. 새 버전이면 한 번 묻고, 설치는 go-ahead 후.</span></li>
+        <li><span class="step">상태 표면화</span> <span class="tag t-auto">자동</span> <span class="tag t-new">0.18.27</span><br><span class="desc">🧠 온토스(개수·추출 스캔 상태), 반복 실패, 활성 핸드오프, 🎯 첫걸음/goals, ⛏️ 워크로그 채굴 제안(최근 ~10일 미채굴 워크로그가 있으면 가벼운 채굴 패스를 1회 제안)을 이모지 섹션 그룹으로 묶어 시작 보고에 모음.</span></li>
+        <li><span class="step">시작 보고 전달</span> <span class="tag t-agent">에이전트</span><br><span class="desc">주입된 보고의 핵심(최근 작업·진행 중·경고·결정 필요)을 첫 답변에서 사용자 언어로 전달.</span></li>
+      </ol>
+    </div>
+
+    <!-- 주기 -->
+    <div class="lane tick">
+      <h2>② 진행 중 (주기·매 턴)</h2>
+      <div class="trig">트리거: <code>Stop</code>(매 턴 끝) · <code>PreToolUse</code> · <code>UserPromptSubmit</code> 훅 + 옵트인 주기 틱</div>
+      <ul class="ul">
+        <li><span class="step">중간 아카이브 틱</span> <span class="tag t-ask">옵트인</span><br><span class="desc"><code>archiveTickMinutes</code> 켜면 N분마다 라이브 세션을 접어 아카이브 커밋(엄격 자동푸시: 아카이브 외 커밋 섞이면 보류).</span></li>
+        <li><span class="step">쓰기 가드</span> <span class="tag t-auto">자동</span><br><span class="desc"><code>PreToolUse</code> — 파일 쓰기의 제어문자 거부.</span></li>
+        <li><span class="step">위험작업 가드</span> <span class="tag t-new">신규</span> <span class="tag t-auto">자동</span><br><span class="desc"><code>PreToolUse(Bash)</code> — npm/pnpm/yarn publish·git push 직전 실패장부 맥락+체크리스트로 확인 대화상자. 0.18.27부터 지식그래프 맥락도 소비 — "이 실수 ×N회 재발 — 덮는 규칙: X" 줄 추가(읽기 전용, 킬스위치 <code>guards.graphContext</code>). (결함 4 Phase 1)</span></li>
+        <li><span class="step">질문 라우팅</span> <span class="tag t-new">신규</span> <span class="tag t-auto">자동</span><br><span class="desc"><code>UserPromptSubmit</code> — "왜 결정/왜 자꾸/저번에" 감지해 온토스·recall 확인 지시 주입. (결함 4 Phase 2)</span></li>
+        <li><span class="step">자기점검 가드</span> <span class="tag t-auto">자동</span><br><span class="desc"><code>Stop</code> — 미검증 단정·실패 자인 점검 넛지.</span></li>
+        <li><span class="step">답변 자동 음성</span> <span class="tag t-auto">자동</span><br><span class="desc"><code>Stop</code> — 답변을 소리내어 읽음(한국어는 한글 소리 표기 필요). ⚠ 화면 글리치 의심으로 이 인스턴스에선 현재 <b>끔</b>(<code>VORTEX_CU_REPLY_VOICE=off</code>, 2026-06-28 — 음성 끄고 글리치 재발 여부 검증 중).</span></li>
+        <li><span class="step">앰비언트 recall · 할일</span> <span class="tag t-agent">에이전트</span><br><span class="desc">과거 참조·"무엇 먼저?" 순간에 한 번씩 짧게 회상/제안.</span></li>
+      </ul>
+    </div>
+
+    <!-- 종료 -->
+    <div class="lane end">
+      <h2>③ 세션 종료</h2>
+      <div class="trig">트리거: <code>SessionEnd</code> 훅 → <code>vortex session-end</code> (크래시·강제 종료 시엔 안 돎 → 다음 시작/틱에서 처리)</div>
+      <ol>
+        <li><span class="step">자가 분리 넘김</span> <span class="tag t-auto">자동</span> <span class="tag t-new">0.18.26</span><br><span class="desc">종료 훅이 아카이브 동기화를 분리(detached) 자식 프로세스에 넘겨 Ctrl+D 종료에도 살아남음. 로그: <code>_indexes/.session-end.log</code>.</span></li>
+        <li><span class="step">대화 기록 안정 대기</span> <span class="tag t-auto">자동</span><br><span class="desc">기록이 다 쓰일 때까지 잠깐 기다린 뒤 접음.</span></li>
+        <li><span class="step">세션 아카이브</span> <span class="tag t-auto">자동</span><br><span class="desc">정규화 기록(영구·동기화본) + raw 복사(디버그용)로 접어 넣음.</span></li>
+        <li><span class="step">아카이브 자동 커밋</span> <span class="tag t-auto">자동</span><br><span class="desc">아카이브 경로만 커밋 → 그날 마지막 세션도 당일 기록으로 남음.</span></li>
+        <li><span class="step">자동 푸시</span> <span class="tag t-ask">옵트인</span> <span class="tag t-net">네트워크</span><br><span class="desc"><code>sync.autoPush</code> 켜졌으면 푸시(미푸시 커밋 전체가 함께 올라감). 기본은 꺼짐.</span></li>
+        <li><span class="step">raw 보존 청소</span> <span class="tag t-auto">자동</span><br><span class="desc">raw 복사본을 보존기간(기본 30일) 지나면 로컬 삭제(정규화본은 영구).</span></li>
+        <li><span class="step">핸드오프 청소</span> <span class="tag t-auto">자동</span><br><span class="desc">보존기간(기본 7일) 지난 핸드오프를 <code>_handoff/_archive</code>로 이동.</span></li>
+        <li><span class="step">받아온 세션 지연 색인</span> <span class="tag t-auto">자동</span><br><span class="desc">다른 PC에서 받아온(정규화) 세션을 다음 기회에 색인.</span></li>
+      </ol>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <b>읽는 법.</b> 이 문서는 <b>"언제 무엇이 도는가"</b>(시간 축)이고, 같이 두는 <a href="vortex-transcript-flow.html">대화기록 흐름도</a>는 <b>"데이터가 어디로 가는가"</b>(공간 축)입니다. 둘은 짝 — 예: 시작·종료·틱의 <b>"대화 아카이브 자동 커밋"</b>이 흐름도의 <code>normalized/</code>·<code>raw/</code>로 흘러갑니다.
+    <br><br>
+    <b>자동 vs 확인 필요.</b> 거의 다 <span style="color:var(--auto);font-weight:700">자동</span>(append-only 운영 기록 — 알아서 갱신, 사용자는 보고만 받음)입니다. <span style="color:#1b4fa0;font-weight:700">확인 필요</span>는 손에 꼽습니다 — 프레임워크 업데이트 설치, 자동 푸시 옵트인, 퍼블리시 가드. <code>git push</code>는 늘 명시적(자동 푸시 옵트인 제외).
+  </div>
+
+  <div class="note">
+    <b>🛡 ontos 추출 오토파일럿 — 세션 수명 가드</b> <span class="tag t-new">2026-06-29</span><br>
+    추출 백로그를 비우는 ontos 오토파일럿은 <b>분리(detached) 백그라운드 루프</b>라 한 턴을 넘겨 살아남지만, 예전엔 <b>띄운 세션이 닫힌 뒤에도 계속</b> 돌며 워커를 찍어내 한도를 태웠습니다(실패장부 <code>unguarded-background-loop-burned-usage-limit</code> · 2회). 이제 <b>세션 수명에 묶입니다</b> — 매 사이클 시작 · 웨이브 중(~10초) · 대기 슬립 중(~5초)마다 검사해 세 조건 중 하나면 진행 중 워커까지 정리하고 자체 종료:
+    <br>① <b>대화형 Claude Code가 하나도 안 살아있으면</b> 정지 — <code>claude.exe</code>에서 워커(<code>-p</code>)를 뺀 세션이 0이면 띄운 세션이 닫힌 것. 종료훅이 아니라 <b>폴링</b>이라 Ctrl-D·크래시도 잡음. ② <b>하드 런타임 상한</b>(기본 180분) — ①이 오작동해도 잡는 백스톱. ③ <b>stop-file</b>(<code>.codex/ontos-autopilot.stop</code> 생성)로 수동/훅 정지(~5–10초). 바빗터(node)엔 ps1이 먹통일 때를 대비한 강제종료 타이머.
+    <br><span class="desc">개발 인스턴스 전용 스크립트(배포본 미포함) — <code>.codex/ontos-autopilot.ps1</code> · <code>data/Tools/ontos-autopilot-run.mjs</code> (Codex 교차검증 통과). 프레임워크 정식(크로스플랫폼) 러너로 승격 대기 — 일반 설치본은 대시보드의 항목별 추출 버튼이 같은 역할을 합니다.</span>
+  </div>
+
+  <div class="foot">
+    근거: 공통 규칙 <code>AI-RULES.md</code> "기본 동작(auto/propose)" + 연결된 훅(<code>.claude/settings.json</code>: SessionStart/SessionEnd/Stop/PreToolUse/UserPromptSubmit) + 본 세션 코드 추적(vectorize 락·아카이브 store·가드 훅). 내부 운영 설명용 · 살아있는 추적 문서. 단계 세부는 설정(<code>.agent/vortex.json</code> autoRecord·sync)으로 끄거나 조정 가능.
+  </div>
+</div>
+</body>
+</html>
