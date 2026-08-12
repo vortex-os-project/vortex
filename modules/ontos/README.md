@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.14 -->
+<!-- docs-version: 0.3.15 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -62,7 +62,7 @@ verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
 - **`scripts/`** — `rebuild-ontos` (read-only deterministic rebuild from
   `_failures`/`decision-log`/`_memory`/`runbooks`); `enrich-ontos --emit|--ingest`
   (the agent I/O wrapper) and `--gc` (reconcile orphans after rename/delete).
-  All three resolve their data dir the same way (0.3.14): `--data-dir` wins, then
+  All three resolve their data dir the same way: `--data-dir` wins, then
   `VORTEX_REPO_ROOT`, then the **nearest enclosing instance** — the closest ancestor
   of the cwd carrying `.agent/vortex.json` — and only then the old `<cwd>/data`.
   Run from a project folder *inside* an instance they used to point at that folder
@@ -128,6 +128,18 @@ proposal**, kept separate from the trusted graph.
 **Still a follow-up:** sensitive-transcript handling (local model / redaction) is not done
 — pilot on **non-sensitive** transcripts only. Verified by 119 tests + a real-conversation
 dogfood (cross-model verification + the privacy gate, end-to-end on real data).
+
+## Dashboard integration
+
+`@vortex-os/base`'s status dashboard drives this add-on's mining and graph pages
+with assets that ship **in this package**: `scripts/ontos-extract-runner.ps1`
+(+ `ontos-model-resolver.psm1`) — the bounded per-item worklog/conversation
+extraction batch behind the dashboard's per-item 추출 buttons — and
+`scripts/graph-viewer/` (a fully offline 2D canvas generator and a 3D WebGPU
+generator) behind the dashboard's `/graph` page. The dashboard resolves them
+from the installed package (an instance-local `data/Tools` copy, if present,
+is used as a fallback). Without this add-on installed, those dashboard features
+show an install notice instead of erroring.
 
 ## Develop
 

@@ -1,4 +1,4 @@
-<!-- docs-version: 0.1.1 -->
+<!-- docs-version: 0.1.2 -->
 
 # @vortex-os/code-map
 
@@ -20,7 +20,7 @@ Every call/reference edge carries a grade — the agent must never over-claim:
 
 | grade | meaning |
 |---|---|
-| `resolved` | pinned to a definition: same-file def, a relative-import binding (through re-export barrels and `as` aliases, computed to a fixpoint), a `self`/`this` method on the containing class, or a **declared-type receiver** (0.1.2: `x.m()` where `x`'s type is statically provable — annotation, `new T()` binding, typed class field, PHP static scope — and maps to a class through the same provable chains; a wrong type is never guessed: shadowed/reassigned/qualified names drop the capture) |
+| `resolved` | pinned to a definition: same-file def, a relative-import binding (through re-export barrels and `as` aliases, computed to a fixpoint), a `self`/`this` method on the containing class, or a **declared-type receiver** (`x.m()` where `x`'s type is statically provable — annotation, `new T()` binding, typed class field, PHP static scope — and maps to a class through the same provable chains; a wrong type is never guessed: shadowed/reassigned/qualified names drop the capture) |
 | `inferred` | exactly one global candidate (never used for `obj.method()` receiver calls) |
 | `unresolved` | name preserved with a reason and a candidate count |
 
@@ -34,7 +34,7 @@ from what is actionable:
 |---|---|---|
 | external | `external-module`, `global-builtin`, `receiver-builtin`, `receiver-external` | platform/package surface — package-name resolution is the v2 layer |
 | local | `local-binding`, `receiver-local` | calls to/on function-local bindings (statically unknowable) |
-| needs-type | `receiver-unknown`, `method-not-found`, `no-containing-class`, `typed-method-not-found` | receiver calls needing type analysis beyond 0.1.2's declared-type pass (`typed-method-not-found` = class known, method absent — inheritance is v2) |
+| needs-type | `receiver-unknown`, `method-not-found`, `no-containing-class`, `typed-method-not-found` | receiver calls needing type analysis beyond the declared-type pass (`typed-method-not-found` = class known, method absent — inheritance is v2) |
 | ambiguous | `ambiguous(n)`, `ambiguous-local(n)`, `ambiguous-method(n)` | several same-name candidates — qualify with `file:line` |
 | broken | `module-unresolved`, `name-not-exported` | a RELATIVE import that does not resolve — actionable |
 | unknown | `no-candidate` | genuine unknowns — actionable |
@@ -42,7 +42,7 @@ from what is actionable:
 `status` prints these buckets per language; `index` prints
 **actionable-unresolved** (ambiguous + broken + unknown) beside the raw ratio.
 
-Queries state their own blind spots (0.1.2 — a thin answer must read as *thin
+Queries state their own blind spots (a thin answer must read as *thin
 analysis*, never as *no callers*): `callers`/`impact` on a **method** warn that
 v1 does not type-resolve receivers (with the count of same-name unresolved
 receiver sites that may belong to it); queries seeded in php/java/go note that
@@ -72,7 +72,7 @@ project's `indexedHead`/`dirtyAtIndex`/`parseStatus` — so two artifacts are
 comparable and an old one is explainable (JSON is the canonical artifact;
 HTML reports render FROM it — direction decision 2026-08-12).
 
-Bare specifiers resolve through the project's own configuration (0.1.2):
+Bare specifiers resolve through the project's own configuration:
 tsconfig/jsconfig `baseUrl`+`paths` (with `extends`, deepest-config-governs,
 most-specific-single-pattern semantics), workspace package.json names, Python
 absolute imports from the project/src roots, and composer PSR-4 — all as
@@ -80,7 +80,7 @@ CANDIDATES verified against files that actually exist in the project. The
 resolve config is hashed into the index, so editing tsconfig/composer
 re-resolves the project on the next incremental run.
 
-Targets are **machine-local** (0.1.1): the authoritative list lives next to the
+Targets are **machine-local**: the authoritative list lives next to the
 index in `data/_indexes/code-map.targets.json` (`solution`, `root`, optional
 `include`/`exclude`/`maxFileSize`) — per-PC, exactly like the analysis DB, so
 two machines syncing one instance no longer break each other with paths that

@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.31 -->
+<!-- docs-version: 0.18.32 -->
 
 ```
  __   __       _   _____  __
@@ -73,7 +73,7 @@ npx vortex dashboard        # local read-only status dashboard (see below)
 current folder when it is itself an instance, else the **nearest enclosing
 instance** — the closest ancestor carrying `.agent/vortex.json` — else the global
 pointer from `vortex global-setup`, else the current folder. The enclosing-instance
-step is new in 0.18.30 and is what makes a command (or a session hook) run from a
+step is what makes a command (or a session hook) run from a
 project folder *inside* an instance record to that instance; before it, such a run
 treated the project folder as a root of its own and created a nested `data/` tree
 there. **Behavior change to know about:** if you use `global-setup` and work inside
@@ -176,8 +176,13 @@ a one-time offer; `enable`/`disable` records the answer (`dashboard.autoLaunch`)
 so it is never re-asked. Auto-launched servers stop on their own when the last
 AI session closes. Two instances on one machine never touch each other's server
 (identity is checked before any restart/stop); use `dashboard.port` to run them
-side by side. Optional `dashboard.pagesDir` serves your own docs/diagram pages
-from inside the instance.
+side by side. The internal-structure pipeline docs (session lifecycle, transcript
+flow, extraction tiers, …) ship with the package and appear in the drawer menu on
+every install; an optional `dashboard.pagesDir` serves your own docs/diagram pages
+from inside the instance and overrides the shipped copies per file. The
+knowledge-graph pages (`/graph`, per-item mining on `/extraction`) light up when
+the `@vortex-os/ontos` add-on is installed — without it they show a plain install
+notice instead of an error.
 
 ## Claude Code status bar (on by default)
 
