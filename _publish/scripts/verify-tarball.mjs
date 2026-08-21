@@ -116,6 +116,15 @@ try {
   );
   writeFileSync(join(fixture, "package.json"), JSON.stringify({ name: "tarball-fixture", type: "module" }, null, 2));
 
+  // Pin the CLI to THIS fixture as the instance. Without it, resolveRepoRoot on a
+  // machine where `vortex global-setup` ran falls through to the global pointer
+  // (~/.claude/vortex-global.json) and the smoke queries the maintainer's REAL
+  // instance instead of the fixture — `source-map index` still reports >=1 but
+  // `find` never sees the fixture symbol, so the smoke fails on an unrelated host
+  // condition. VORTEX_REPO_ROOT is resolveRepoRoot's highest-precedence input, so
+  // this keeps the tarball smoke hermetic regardless of the host's global setup.
+  const smokeEnv = { ...process.env, VORTEX_REPO_ROOT: fixture };
+
   console.log(`[verify-tarball] clean install into ${fixture} …`);
   const inst = runNpm(["i", tgzPath, "--no-fund", "--no-audit", "--loglevel=error"], { cwd: fixture });
   if (!ok(inst)) fail(`clean install failed (${inst.status})\n${merged(inst)}`);
@@ -127,13 +136,13 @@ try {
   if (!binRel) fail("installed package declares no `vortex` bin");
   const cliJs = join(fixture, "node_modules", "@vortex-os", "base", binRel);
 
-  const list = runNode(cliJs, ["--list"], { cwd: fixture });
+  const list = runNode(cliJs, ["--list"], { cwd: fixture, env: smokeEnv });
   if (!ok(list) || !/source-map/.test(merged(list))) {
     fail(`\`vortex --list\` (${list.status}) does not mention source-map — CLI or bundle broken\n${merged(list)}`);
   }
   checks.push("CLI boots: `vortex --list` includes source-map");
 
-  const index = runNode(cliJs, ["source-map", "index"], { cwd: fixture });
+  const index = runNode(cliJs, ["source-map", "index"], { cwd: fixture, env: smokeEnv });
   const idxOut = merged(index);
   const m = idxOut.match(/total\s+(\d+)\s+symbols/);
   if (!ok(index) || !m || Number(m[1]) < 1) {
@@ -141,7 +150,7 @@ try {
   }
   checks.push(`\`source-map index\` indexed ${m[1]} symbol(s) (bundled node:sqlite path exercised)`);
 
-  const find = runNode(cliJs, ["source-map", "find", "vortexTarballSmokeSample"], { cwd: fixture });
+  const find = runNode(cliJs, ["source-map", "find", "vortexTarballSmokeSample"], { cwd: fixture, env: smokeEnv });
   const findOut = merged(find);
   if (!ok(find) || !/vortexTarballSmokeSample/.test(findOut) || !/sample\.mjs:\d+/.test(findOut)) {
     fail(`\`source-map find\` (${find.status}) did not return the fixture symbol with file:line\n${findOut}`);
