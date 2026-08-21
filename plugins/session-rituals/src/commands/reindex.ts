@@ -182,11 +182,30 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
   ],
   handler: async (input: CommandInput): Promise<readonly ReindexResult[]> => {
     const requested = input.args.dir;
-    const targets = requested
-      ? TARGETS.filter((t) => t.dir === requested)
-      : TARGETS;
+    // Normalize a requested target to its logical category name. The CLI takes
+    // category names (`projects`, `_memory`, `decision-log`, …), but a user
+    // naturally passes a folder case or a path (`Projects`, `data/_memory/`);
+    // without this those error as "Unknown reindex target" even though the
+    // category exists. Lowercase and take the path basename so they resolve.
+    const normalizeTarget = (s: string): string => {
+      const base = s.trim().replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? s;
+      return base.toLowerCase();
+    };
+    // A missing or blank arg means "reindex all" (unchanged behavior). But a
+    // NON-blank arg that normalizes to empty (e.g. "/", "///") is a real request
+    // that matches no category — it must hit the unknown-target error, not fall
+    // through to reindexing everything. So distinguish `undefined` (all) from a
+    // defined-but-empty normalized target (unknown).
+    const requestedNorm =
+      requested !== undefined && requested.trim() !== ""
+        ? normalizeTarget(requested)
+        : undefined;
+    const targets =
+      requestedNorm === undefined
+        ? TARGETS
+        : TARGETS.filter((t) => t.dir.toLowerCase() === requestedNorm);
 
-    if (requested && targets.length === 0) {
+    if (requestedNorm !== undefined && targets.length === 0) {
       throw new Error(
         `Unknown reindex target: "${requested}". Known: ${TARGETS.map((t) => t.dir).join(", ")}`,
       );
