@@ -12,6 +12,8 @@
   },
   "type": "module",
   "files": [
+    "scripts/proc-ancestry.mjs",
+    "scripts/num-hangul.mjs",
     "scripts/mcp-stdio.mjs",
     "scripts/noise-filter.mjs",
     "scripts/speech-safety.mjs",
