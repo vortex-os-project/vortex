@@ -3,6 +3,7 @@ import { DOMAIN_RANGE, RELATION_TYPES, domainRangeViolated, typeFromId } from ".
 import type { ObjectType, OntObject, OntRelation, RelationType } from "../types.js";
 import type { ExtractResult, LinkCandidate, RecordInput, RelationDiagnostic } from "./types.js";
 
+const ANCHOR_MAX = 400; // 앵커 창 크기 — 링크를 가운데 두고 앞뒤로 자른다
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
 
 function basenameSlug(path: string): string {
@@ -41,21 +42,32 @@ function rel(sourceId: string, r: RelationType, targetId: string, evidence: stri
  * reported so a link mentioned repeatedly can be ranked ahead of a passing one.
  */
 function wikilinks(sourceId: string, body: string, evidence: string): LinkCandidate[] {
-  const lines = body.split("\n");
-  const seen = new Map<string, { line: string; count: number }>();
-  for (const line of lines) {
+  const seen = new Map<string, { anchor: string; count: number }>();
+  for (const line of body.split("\n")) {
     for (const m of line.matchAll(WIKILINK)) {
       const parts = (m[1] ?? "").split("|");
       const targetRef = (parts[0] ?? "").trim();
       if (!targetRef) continue;
       const prev = seen.get(targetRef);
-      if (prev) prev.count += 1;
-      else seen.set(targetRef, { line: line.trim(), count: 1 });
+      if (prev) {
+        prev.count += 1;
+        continue;
+      }
+      // A WINDOW around the occurrence, not the head of the line: a long bullet can
+      // run past any cap and cut off the very link the anchor is supposed to explain
+      // (measured 2026-08-23 — 4 of 92 candidates had their own link truncated away,
+      // leaving the anchor unjudgeable). Centering keeps the clause on both sides.
+      const at = m.index ?? 0;
+      const half = Math.floor(ANCHOR_MAX / 2);
+      const start = Math.max(0, at - half);
+      const anchor = (start > 0 ? "…" : "") + line.slice(start, start + ANCHOR_MAX).trim() +
+        (start + ANCHOR_MAX < line.length ? "…" : "");
+      seen.set(targetRef, { anchor, count: 1 });
     }
   }
   const out: LinkCandidate[] = [];
-  for (const [targetRef, { line, count }] of seen) {
-    out.push({ sourceId, targetRef, evidence, anchor: line.slice(0, 400), occurrences: count });
+  for (const [targetRef, { anchor, count }] of seen) {
+    out.push({ sourceId, targetRef, evidence, anchor, occurrences: count });
   }
   return out;
 }
