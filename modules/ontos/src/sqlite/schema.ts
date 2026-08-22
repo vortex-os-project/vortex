@@ -208,4 +208,56 @@ CREATE TABLE IF NOT EXISTS extraction_scan_status (
   at TEXT NOT NULL,     -- ISO timestamp (caller-supplied)
   detail TEXT           -- optional JSON (e.g. emitted/deferred counts)
 );
+
+-- Untyped [[wikilink]] candidates (0.4.0). The extractor has always FOUND these
+-- and the rebuild only COUNTED them, so a link the author wrote in prose was
+-- discovered and thrown away every run (measured 2026-08-23 on the maintainer
+-- instance: 221 distinct pairs discarded, of which 151 had a resolvable target).
+-- Storing them turns the pile into a worklist an agent can type later.
+--
+-- LIFECYCLE CONTRACT (a vague version of this was the review's blocker):
+--   * cand_id      = sha256 of "source_id + newline + target_ref" — the dedup key; a pair seen on
+--                    several lines is ONE candidate (occurrences records how many).
+--   * generation   = a monotonically increasing integer the rebuild bumps ONCE per run.
+--                    Seen this run  -> last_seen_generation = G and stale_at = NULL.
+--                    Not seen       -> stale_at is stamped, the row is NOT deleted
+--                    (a deleted row loses the human verdict attached to it).
+--   * re-appearing -> the upsert clears stale_at; state is untouched.
+--   * ACTIVE       = state='open' AND stale_at IS NULL AND no adjudication matching the
+--                    CURRENT anchor_hash. Readers MUST use that predicate (a bare
+--                    "state=open" re-proposes links the author already removed).
+-- These rows survive clear(): they are derived from records but carry human verdicts,
+-- like the proposal tables.
+CREATE TABLE IF NOT EXISTS link_candidates (
+  cand_id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  target_ref TEXT NOT NULL,
+  evidence_path TEXT NOT NULL,
+  anchor TEXT NOT NULL,                        -- the line the link sits on (typing context)
+  anchor_hash TEXT NOT NULL,                   -- sha256 of the normalized anchor
+  occurrences INTEGER NOT NULL DEFAULT 1,
+  first_seen_generation INTEGER NOT NULL,
+  last_seen_generation INTEGER NOT NULL,
+  stale_at TEXT,                               -- ISO when it stopped appearing; NULL = live
+  state TEXT NOT NULL DEFAULT 'open'           -- open | typed | dismissed
+);
+CREATE INDEX IF NOT EXISTS idx_link_cand_active ON link_candidates(state, stale_at);
+CREATE INDEX IF NOT EXISTS idx_link_cand_source ON link_candidates(source_id);
+
+-- Human verdicts on candidates, kept in their OWN table so a rebuild can never
+-- resurrect or overwrite one. Keyed by (cand_id, anchor_hash) on purpose: a
+-- dismissal is a judgement about a SENTENCE, not about the file. Editing an
+-- unrelated paragraph keeps the dismissal (the anchor is unchanged); rewriting the
+-- sentence that carried the link re-surfaces the candidate for a fresh look.
+-- anchor_hash = '*' means "any anchor" (a standing dismissal, e.g. a target that is
+-- never worth linking) — written only on an explicit human instruction.
+CREATE TABLE IF NOT EXISTS link_adjudications (
+  cand_id TEXT NOT NULL,
+  anchor_hash TEXT NOT NULL,
+  verdict TEXT NOT NULL,                       -- typed | dismissed
+  rel TEXT,                                    -- the relation type chosen, when typed
+  decided_at TEXT NOT NULL,
+  decided_by TEXT,                             -- 'human' | 'agent' (agent = typed into a proposal)
+  PRIMARY KEY (cand_id, anchor_hash)
+);
 `;

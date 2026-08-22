@@ -27,12 +27,35 @@ function rel(sourceId: string, r: RelationType, targetId: string, evidence: stri
   };
 }
 
+/**
+ * Untyped `[[wikilink]]` seeds (§4), each with the LINE it occurred on.
+ *
+ * The anchor matters twice: the agent that later types the relation needs the
+ * sentence to read (a bare pair of ids is not typeable), and a human's
+ * dismissal is scoped to the anchor rather than to the whole file — a typo fix
+ * elsewhere in a long record must not un-dismiss a candidate, while a rewritten
+ * sentence must re-surface it (the store keys adjudications by anchor hash).
+ *
+ * One (source, target) pair can occur on several lines; the FIRST occurrence's
+ * line is kept, since the candidate is deduped on the pair. Occurrence count is
+ * reported so a link mentioned repeatedly can be ranked ahead of a passing one.
+ */
 function wikilinks(sourceId: string, body: string, evidence: string): LinkCandidate[] {
+  const lines = body.split("\n");
+  const seen = new Map<string, { line: string; count: number }>();
+  for (const line of lines) {
+    for (const m of line.matchAll(WIKILINK)) {
+      const parts = (m[1] ?? "").split("|");
+      const targetRef = (parts[0] ?? "").trim();
+      if (!targetRef) continue;
+      const prev = seen.get(targetRef);
+      if (prev) prev.count += 1;
+      else seen.set(targetRef, { line: line.trim(), count: 1 });
+    }
+  }
   const out: LinkCandidate[] = [];
-  for (const m of body.matchAll(WIKILINK)) {
-    const parts = (m[1] ?? "").split("|");
-    const targetRef = (parts[0] ?? "").trim();
-    if (targetRef) out.push({ sourceId, targetRef, evidence });
+  for (const [targetRef, { line, count }] of seen) {
+    out.push({ sourceId, targetRef, evidence, anchor: line.slice(0, 400), occurrences: count });
   }
   return out;
 }

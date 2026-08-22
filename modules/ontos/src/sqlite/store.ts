@@ -133,6 +133,56 @@ export function makeRelId(sourceId: string, rel: RelationType, targetId: string)
   return createHash("sha256").update(`${sourceId}\n${rel}\n${targetId}`).digest("hex").slice(0, 16);
 }
 
+/** Dedup key for a wikilink candidate. Newline preimage, same reasoning as makeRelId. */
+export function makeCandId(sourceId: string, targetRef: string): string {
+  return createHash("sha256").update(`${sourceId}\n${targetRef}`).digest("hex").slice(0, 16);
+}
+
+/**
+ * Hash of the anchor LINE, normalized first so cosmetic churn does not count as a
+ * rewrite: whitespace runs collapse and the ends are trimmed. Markdown emphasis and
+ * punctuation are deliberately NOT stripped — changing "원인은 X 였다" to "원인은 X 가
+ * 아니었다" must count as a different sentence.
+ */
+export function anchorHash(anchor: string): string {
+  const norm = anchor.replace(/\s+/g, " ").trim();
+  return createHash("sha256").update(norm).digest("hex").slice(0, 16);
+}
+
+/** One sighting of an untyped wikilink, as the rebuild hands it to the store. */
+export interface LinkCandidateInput {
+  readonly sourceId: string;
+  readonly targetRef: string;
+  readonly evidencePath: string;
+  readonly anchor: string;
+  readonly occurrences?: number;
+}
+
+/** A stored candidate row (see the lifecycle contract in schema.ts). */
+export interface LinkCandidateRow {
+  readonly candId: string;
+  readonly sourceId: string;
+  readonly targetRef: string;
+  readonly evidencePath: string;
+  readonly anchor: string;
+  readonly anchorHash: string;
+  readonly occurrences: number;
+  readonly firstSeenGeneration: number;
+  readonly lastSeenGeneration: number;
+  readonly staleAt: string | null;
+  readonly state: string;
+}
+
+/** A verdict on a candidate. `anchorHashOverride: "*"` = standing, survives rewrites. */
+export interface LinkAdjudication {
+  readonly candId: string;
+  readonly verdict: "typed" | "dismissed";
+  readonly rel?: string | null;
+  readonly decidedAt: string;
+  readonly decidedBy?: "human" | "agent" | null;
+  readonly anchorHashOverride?: string;
+}
+
 export interface TraverseOptions {
   /** Hop limit, capped at 3 (§5B). */
   readonly maxHops?: number;
@@ -1509,5 +1559,143 @@ export class OntosStore {
       )
       .get(problemId, problemId) as { n: number };
     return row.n;
+  }
+
+  // ── link candidates (0.4.0) ────────────────────────────────────────────────
+  // The extractor found these all along and the rebuild threw them away; these
+  // methods are the missing write path. The lifecycle contract lives beside the
+  // tables in schema.ts — keep the two in step.
+
+  /**
+   * The generation number for THIS rebuild: one more than the highest ever seen.
+   * Call once per run and pass it to every upsert, so "not seen this run" is a
+   * simple `last_seen_generation < G` comparison instead of a set difference.
+   */
+  nextCandidateGeneration(): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(MAX(last_seen_generation), 0) + 1 AS g FROM link_candidates")
+      .get() as { g: number };
+    return row.g;
+  }
+
+  /**
+   * Record one sighting. Clears `stale_at` (the link is back), refreshes the
+   * anchor/occurrences, and keeps `first_seen_generation`.
+   *
+   * When the ANCHOR CHANGED the state resets to 'open': the sentence that carried
+   * the link was rewritten, so a prior verdict about that sentence no longer
+   * applies. The verdict itself is not deleted — it stays in link_adjudications
+   * keyed by the OLD anchor hash and simply stops matching (so reverting the edit
+   * restores it).
+   */
+  upsertLinkCandidate(c: LinkCandidateInput, generation: number): void {
+    const candId = makeCandId(c.sourceId, c.targetRef);
+    const hash = anchorHash(c.anchor);
+    this.db
+      .prepare(
+        `INSERT INTO link_candidates
+           (cand_id, source_id, target_ref, evidence_path, anchor, anchor_hash,
+            occurrences, first_seen_generation, last_seen_generation, stale_at, state)
+         VALUES (@candId, @sourceId, @targetRef, @evidencePath, @anchor, @hash,
+                 @occurrences, @generation, @generation, NULL, 'open')
+         ON CONFLICT(cand_id) DO UPDATE SET
+           evidence_path = excluded.evidence_path,
+           anchor = excluded.anchor,
+           anchor_hash = excluded.anchor_hash,
+           occurrences = excluded.occurrences,
+           last_seen_generation = excluded.last_seen_generation,
+           stale_at = NULL,
+           state = CASE WHEN link_candidates.anchor_hash = excluded.anchor_hash
+                        THEN link_candidates.state ELSE 'open' END`,
+      )
+      .run({
+        candId,
+        sourceId: c.sourceId,
+        targetRef: c.targetRef,
+        evidencePath: c.evidencePath,
+        anchor: c.anchor,
+        hash,
+        occurrences: c.occurrences ?? 1,
+        generation,
+      });
+  }
+
+  /**
+   * Stamp every candidate not seen in generation `g` as stale. Returns how many
+   * were stamped. Deliberately an UPDATE, not a DELETE: the row carries the human
+   * verdict and the first-seen date, and the link may come back.
+   */
+  markUnseenCandidatesStale(generation: number, nowISO: string): number {
+    const res = this.db
+      .prepare(
+        `UPDATE link_candidates SET stale_at = ?
+           WHERE last_seen_generation < ? AND stale_at IS NULL`,
+      )
+      .run(nowISO, generation);
+    return Number(res.changes ?? 0);
+  }
+
+  /**
+   * Candidates that still need a relation name: live (not stale), state 'open',
+   * and with no adjudication matching the CURRENT anchor (or a standing '*' one).
+   * This predicate IS the active-set contract — a reader that filters on `state`
+   * alone would re-propose links the author has since deleted.
+   */
+  activeLinkCandidates(limit = 200): LinkCandidateRow[] {
+    return this.db
+      .prepare(
+        `SELECT cand_id AS candId, source_id AS sourceId, target_ref AS targetRef,
+                evidence_path AS evidencePath, anchor, anchor_hash AS anchorHash,
+                occurrences, first_seen_generation AS firstSeenGeneration,
+                last_seen_generation AS lastSeenGeneration, stale_at AS staleAt, state
+           FROM link_candidates c
+          WHERE c.state = 'open' AND c.stale_at IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM link_adjudications a
+               WHERE a.cand_id = c.cand_id
+                 AND (a.anchor_hash = c.anchor_hash OR a.anchor_hash = '*')
+            )
+          ORDER BY c.occurrences DESC, c.source_id, c.target_ref
+          LIMIT ?`,
+      )
+      .all(limit) as LinkCandidateRow[];
+  }
+
+  /**
+   * Record a verdict on a candidate. `anchorHashOverride = '*'` writes a standing
+   * verdict that survives any rewrite — only on an explicit human instruction.
+   * The candidate's own `state` is updated as a convenience for listings; the
+   * adjudication row is the authority.
+   */
+  adjudicateLinkCandidate(a: LinkAdjudication): void {
+    const row = this.db
+      .prepare("SELECT anchor_hash AS h FROM link_candidates WHERE cand_id = ?")
+      .get(a.candId) as { h: string } | undefined;
+    if (!row) return; // nothing to adjudicate — a stale id, not an error
+    const hash = a.anchorHashOverride ?? row.h;
+    this.db
+      .prepare(
+        `INSERT INTO link_adjudications (cand_id, anchor_hash, verdict, rel, decided_at, decided_by)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(cand_id, anchor_hash) DO UPDATE SET
+           verdict = excluded.verdict, rel = excluded.rel,
+           decided_at = excluded.decided_at, decided_by = excluded.decided_by`,
+      )
+      .run(a.candId, hash, a.verdict, a.rel ?? null, a.decidedAt, a.decidedBy ?? null);
+    if (!a.anchorHashOverride || a.anchorHashOverride === row.h) {
+      this.db
+        .prepare("UPDATE link_candidates SET state = ? WHERE cand_id = ?")
+        .run(a.verdict === "typed" ? "typed" : "dismissed", a.candId);
+    }
+  }
+
+  /** Counts for the session-start line / dashboards. */
+  linkCandidateStats(): { active: number; stale: number; adjudicated: number } {
+    const one = (sql: string): number => (this.db.prepare(sql).get() as { n: number }).n;
+    return {
+      active: this.activeLinkCandidates(100000).length,
+      stale: one("SELECT COUNT(*) AS n FROM link_candidates WHERE stale_at IS NOT NULL"),
+      adjudicated: one("SELECT COUNT(*) AS n FROM link_adjudications"),
+    };
   }
 }

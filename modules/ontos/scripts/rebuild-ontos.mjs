@@ -58,6 +58,9 @@ let skipped = 0;
 let objects = 0;
 let relations = 0;
 let links = 0;
+let candGeneration = 0;
+let candSeen = 0;
+let candStaled = 0;
 try {
   // One transaction = a TRUE rebuild: clear first (drop stale rows from deleted/
   // renamed records), then repopulate from the full walk. Atomic + fast.
@@ -73,6 +76,7 @@ try {
     // whole rebuild — objects-first guarantees both ends are present.
     const allObjects = [];
     const allRelations = [];
+    const allLinks = []; // untyped [[wikilink]] candidates (0.4.0) — persisted, no longer discarded
     for (const { dir, category } of SOURCES) {
       for (const path of listMd(dir)) {
         files++;
@@ -83,6 +87,7 @@ try {
         allRelations.push(...res.relations);
         if (res.diagnostics) diagnostics.push(...res.diagnostics);
         links += res.links.length;
+        allLinks.push(...res.links);
       }
     }
     for (const o of allObjects) {
@@ -109,9 +114,29 @@ try {
         }
       }
     }
+    // Untyped wikilink candidates (0.4.0). Same transaction as the graph, but a
+    // DIFFERENT lifecycle: candidates are never cleared by clear() (they carry human
+    // verdicts), so they are reconciled by generation instead — bump once, upsert every
+    // sighting, then stamp whatever was not seen this run as stale.
+    candGeneration = store.nextCandidateGeneration();
+    for (const l of allLinks) {
+      store.upsertLinkCandidate(
+        {
+          sourceId: l.sourceId,
+          targetRef: l.targetRef,
+          evidencePath: l.evidence,
+          anchor: l.anchor ?? "",
+          occurrences: l.occurrences ?? 1,
+        },
+        candGeneration,
+      );
+      candSeen++;
+    }
+    candStaled = store.markUnseenCandidatesStale(candGeneration, new Date().toISOString());
+
   });
   console.log(
-    `[rebuild-ontos] files=${files} skipped=${skipped} objects=${objects} relations=${relations} orphan-relations-skipped=${orphanRels} link-candidates=${links} relation-diagnostics=${diagnostics.length}`,
+    `[rebuild-ontos] files=${files} skipped=${skipped} objects=${objects} relations=${relations} orphan-relations-skipped=${orphanRels} link-candidates=${candSeen}(gen ${candGeneration}, stale +${candStaled}) relation-diagnostics=${diagnostics.length}`,
   );
   // Loud, per-entry surfacing so an authoring mistake in a `relations:` field is
   // visible, not silently dropped (rejected entries) or quietly counted (a typed

@@ -59,6 +59,7 @@ import {
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
+import { makeCandId } from "../dist/sqlite/store.js";
 
 let passed = 0;
 let failed = 0;
@@ -2660,6 +2661,84 @@ try {
   } finally {
     ts.close();
     rmSync(ttmp, { recursive: true, force: true });
+  }
+}
+
+// ── link candidates (0.4.0): the lifecycle contract, not just the table ────────
+{
+  console.log("\n[verify-ontos] link candidates");
+  const ctmp = mkdtempSync(join(tmpdir(), "vortex-ontos-cand-"));
+  const cs = new OntosStore(join(ctmp, "ontos.sqlite"));
+  try {
+    const cand = (targetRef, anchor, occurrences = 1) => ({
+      sourceId: "decision:a", targetRef, evidencePath: "data/decision-log/a.md", anchor, occurrences,
+    });
+    check("candidate: first sighting becomes active", () => {
+      const g = cs.nextCandidateGeneration();
+      assert.equal(g, 1);
+      cs.upsertLinkCandidate(cand("b", "7월 결정([[b]])을 이어받아 …"), g);
+      const act = cs.activeLinkCandidates();
+      assert.equal(act.length, 1);
+      assert.equal(act[0].targetRef, "b");
+      assert.equal(act[0].staleAt, null);
+    });
+    check("candidate: unseen next generation goes stale and leaves the active set", () => {
+      const g = cs.nextCandidateGeneration();
+      assert.equal(g, 2);
+      const staled = cs.markUnseenCandidatesStale(g, "2026-08-23T00:00:00Z");
+      assert.equal(staled, 1);
+      assert.equal(cs.activeLinkCandidates().length, 0);
+    });
+    check("candidate: re-appearing clears stale and returns to the active set", () => {
+      const g = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate(cand("b", "7월 결정([[b]])을 이어받아 …"), g);
+      const act = cs.activeLinkCandidates();
+      assert.equal(act.length, 1);
+      assert.equal(act[0].staleAt, null);
+    });
+    check("candidate: whitespace-only anchor churn is NOT a rewrite", () => {
+      const g = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate(cand("b", "7월  결정([[b]])을   이어받아 …  "), g);
+      cs.adjudicateLinkCandidate({ candId: makeCandId("decision:a", "b"), verdict: "dismissed", decidedAt: "2026-08-23T01:00:00Z", decidedBy: "human" });
+      const g2 = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate(cand("b", "7월 결정([[b]])을 이어받아 …"), g2); // 공백만 다름
+      assert.equal(cs.activeLinkCandidates().length, 0, "공백 차이로 물림이 풀려서는 안 된다");
+    });
+    check("candidate: a rewritten anchor re-surfaces a dismissed candidate", () => {
+      const g = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate(cand("b", "그 결정([[b]])이 원인은 아니었다 — 전면 재작성"), g);
+      const act = cs.activeLinkCandidates();
+      assert.equal(act.length, 1, "문장이 바뀌면 다시 검토 대상이 되어야 한다");
+      assert.equal(act[0].state, "open");
+    });
+    check("candidate: reverting the anchor restores the old dismissal", () => {
+      const g = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate(cand("b", "7월 결정([[b]])을 이어받아 …"), g);
+      assert.equal(cs.activeLinkCandidates().length, 0, "판정은 삭제되지 않고 앵커별로 남아 있어야 한다");
+    });
+    check("candidate: a standing '*' verdict survives any rewrite", () => {
+      const g = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate(cand("c", "참고로 [[c]] 도 있다"), g);
+      cs.adjudicateLinkCandidate({ candId: makeCandId("decision:a", "c"), verdict: "dismissed", decidedAt: "2026-08-23T02:00:00Z", decidedBy: "human", anchorHashOverride: "*" });
+      const g2 = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate(cand("c", "완전히 다른 문장에서 [[c]] 를 언급"), g2);
+      const active = cs.activeLinkCandidates().map((r) => r.targetRef);
+      assert.ok(!active.includes("c"), "표준 물림은 문장이 바뀌어도 유지되어야 한다");
+    });
+    check("candidate: clear() (a graph rebuild) does NOT delete candidates or verdicts", () => {
+      const before = cs.linkCandidateStats();
+      cs.clear();
+      const after = cs.linkCandidateStats();
+      assert.deepEqual(after, before);
+      assert.ok(after.adjudicated >= 2);
+    });
+    check("candidate: adjudicating an unknown id is a no-op, not a throw", () => {
+      cs.adjudicateLinkCandidate({ candId: "deadbeefdeadbeef", verdict: "typed", rel: "builds-on", decidedAt: "2026-08-23T03:00:00Z" });
+      assert.ok(true);
+    });
+  } finally {
+    cs.close();
+    rmSync(ctmp, { recursive: true, force: true });
   }
 }
 

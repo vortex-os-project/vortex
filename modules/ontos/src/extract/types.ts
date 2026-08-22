@@ -21,6 +21,16 @@ export interface LinkCandidate {
   /** The wikilink target text (a slug/title), `[[target|alias]]` reduced to `target`. */
   readonly targetRef: string;
   readonly evidence: string;
+  /**
+   * The trimmed LINE the link occurred on (first occurrence, capped at 400 chars).
+   * Two consumers need it: the agent that types the relation reads the sentence to
+   * decide WHICH relation it is, and the store scopes a human dismissal to this
+   * anchor's hash — so a typo fix elsewhere in a long record does not un-dismiss a
+   * candidate, while a rewritten sentence re-surfaces it.
+   */
+  readonly anchor: string;
+  /** How many times this (source, target) pair occurs in the record — a ranking hint. */
+  readonly occurrences: number;
 }
 
 /**
