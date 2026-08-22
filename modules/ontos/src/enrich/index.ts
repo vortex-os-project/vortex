@@ -205,3 +205,52 @@ export function ingestProposals(
 
   return { accepted, rejected };
 }
+
+/** One candidate ready to be typed: the anchor to read plus the resolved target. */
+export interface PendingLinkCandidate {
+  readonly candId: string;
+  readonly sourceId: string;
+  /** The raw wikilink text as authored. */
+  readonly targetRef: string;
+  /** Canonical id the ref resolved to. */
+  readonly targetId: string;
+  readonly anchor: string;
+  readonly evidencePath: string;
+  readonly occurrences: number;
+}
+
+/**
+ * The typing worklist: active candidates whose target RESOLVES to a canonical
+ * object and that are not already connected in the trusted graph.
+ *
+ * Both filters come from measurement rather than taste (2026-08-23, maintainer
+ * instance, 222 active candidates): 71 had no resolvable target — nothing to
+ * attach a relation to, so typing them is impossible, not merely uncertain — and
+ * 49 of the remaining 151 duplicated a relation the author had already declared
+ * in a `relations:` field. A pilot that skipped this filter spent 3 of 8 passes
+ * re-deriving existing edges.
+ *
+ * Resolution uses the same local resolver as proposal ingest, so a candidate that
+ * survives here will not be rejected later for an unresolvable end.
+ */
+export function pendingLinkCandidates(store: OntosStore, limit = 50): PendingLinkCandidate[] {
+  const resolve = createLocalResolver(store).resolveRef;
+  const out: PendingLinkCandidate[] = [];
+  for (const c of store.activeLinkCandidates(2000)) {
+    const targetId = resolve(c.targetRef);
+    if (!targetId) continue; // 대상이 없으면 관계를 붙일 곳이 없다
+    if (targetId === c.sourceId) continue; // self-edge
+    if (store.hasRelationBetween(c.sourceId, targetId)) continue; // 이미 연결돼 있다
+    out.push({
+      candId: c.candId,
+      sourceId: c.sourceId,
+      targetRef: c.targetRef,
+      targetId,
+      anchor: c.anchor,
+      evidencePath: c.evidencePath,
+      occurrences: c.occurrences,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}

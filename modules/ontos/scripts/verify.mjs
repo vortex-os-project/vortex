@@ -60,6 +60,7 @@ import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 import { makeCandId } from "../dist/sqlite/store.js";
+import { pendingLinkCandidates } from "../dist/enrich/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -2731,6 +2732,19 @@ try {
       const after = cs.linkCandidateStats();
       assert.deepEqual(after, before);
       assert.ok(after.adjudicated >= 2);
+    });
+    check("worklist: skips candidates whose target has no object, or is already linked", () => {
+      // 대상 오브젝트 둘, 그 사이에 관계 하나
+      cs.upsertObject({ id: "decision:w1", type: "decision", label: "w1" });
+      cs.upsertObject({ id: "rule:w2", type: "rule", label: "w2" });
+      cs.upsertRelation({ relId: "wl-existing", rel: "applies", sourceId: "decision:w1", targetId: "rule:w2", provenance: "deterministic", confidence: 1 });
+      const g = cs.nextCandidateGeneration();
+      cs.upsertLinkCandidate({ sourceId: "decision:w1", targetRef: "w2", evidencePath: "p", anchor: "이미 연결된 [[w2]] 언급" }, g);
+      cs.upsertLinkCandidate({ sourceId: "decision:w1", targetRef: "없는문서", evidencePath: "p", anchor: "대상이 없는 [[없는문서]] 언급" }, g);
+      assert.equal(cs.hasRelationBetween("decision:w1", "rule:w2"), true);
+      assert.equal(cs.hasRelationBetween("rule:w2", "decision:w1"), true, "방향 무관하게 잡아야 한다");
+      const pending = pendingLinkCandidates(cs, 100).filter((c) => c.sourceId === "decision:w1");
+      assert.equal(pending.length, 0, "이미 연결된 것과 대상 없는 것은 작업 목록에서 빠져야 한다");
     });
     check("candidate: adjudicating an unknown id is a no-op, not a throw", () => {
       cs.adjudicateLinkCandidate({ candId: "deadbeefdeadbeef", verdict: "typed", rel: "builds-on", decidedAt: "2026-08-23T03:00:00Z" });

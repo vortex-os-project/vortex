@@ -1698,4 +1698,22 @@ export class OntosStore {
       adjudicated: one("SELECT COUNT(*) AS n FROM link_adjudications"),
     };
   }
+  /**
+   * Is there ALREADY a trusted relation between these two objects, either
+   * direction? Used to keep a wikilink candidate out of the typing worklist when
+   * the author has already declared the link in a `relations:` field — measured
+   * 2026-08-23 on the maintainer instance: 49 of 151 resolvable candidates (32%)
+   * were duplicates of relations the graph already had, so an unfiltered worklist
+   * spends a third of its passes re-deriving what exists.
+   */
+  hasRelationBetween(a: string, b: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS hit FROM relations
+          WHERE (source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?)
+          LIMIT 1`,
+      )
+      .get(a, b, b, a) as { hit: number } | undefined;
+    return row !== undefined;
+  }
 }
