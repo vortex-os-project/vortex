@@ -7,6 +7,14 @@ export type RecordCategory = "failure" | "decision" | "memory" | "runbook" | "wo
 export interface RecordInput {
   readonly path: string;
   readonly category: RecordCategory;
+  /**
+   * Identity slug for this record, computed by the COLLECTOR (which alone knows the
+   * source root). Omit it and the basename is used, which is what the flat legacy
+   * categories produce — so a root-relative slug keeps every existing id byte-identical
+   * for files that sit directly in a source root, while nested files get a path-shaped
+   * slug instead of colliding on their basename (12 real collisions measured 2026-08-23).
+   */
+  readonly slug?: string;
   readonly frontmatter: Readonly<Record<string, unknown>>;
   readonly body: string;
 }

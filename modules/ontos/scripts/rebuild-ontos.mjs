@@ -35,23 +35,69 @@ const SOURCES = [
   { dir: join(dataDir, "ontos"), category: "ontos" },
 ];
 
-// FLAT listing (non-recursive): the extracted categories (_failures, decision-log,
-// _memory) are flat dirs, so file basenames are unique within each — which keeps
-// occurrence ids unique AND portable across machines (a full-path id would differ
-// by OS path separator). Subdirectories are intentionally not descended.
-function listMd(dir) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return []; // dir absent — skip
+// SORTED RECURSIVE listing. It used to be a flat readdir, which meant a nested source
+// (Projects/, worklog/) contributed NOTHING: measured 2026-08-23, Projects had 0 files at
+// its top level and 223 below it. Two properties make the recursion safe:
+//   * SYMLINKS ARE NEVER FOLLOWED — withFileTypes uses lstat semantics, so a symlinked
+//     file is not isFile() and a symlinked directory is not isDirectory(). Nothing outside
+//     the root can be reached, and a self- or parent-pointing link cannot loop, WITHOUT a
+//     realpath containment check (the check would only re-prove what we never do).
+//   * IDS STAY STABLE for what already exists — the slug is the path RELATIVE to the source
+//     root, so a file sitting directly in the root has a slug equal to its basename, which
+//     is byte-identical to the legacy basename id. Only nested files get a path-shaped slug,
+//     which is exactly what stops the 12 measured basename collisions from merging records.
+// Sorted at every level so a rebuild is deterministic (same input -> same order -> same log).
+function listRecords(root) {
+  const out = [];
+  const walk = (dir, relParts) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // dir absent / unreadable — skip, same as the old flat behaviour
+    }
+    for (const e of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      const abs = join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(abs, [...relParts, e.name]);
+      } else if (e.isFile() && e.name.endsWith(".md") && e.name !== "_INDEX.md") {
+        const slug = [...relParts, e.name.slice(0, -3)].join("/");
+        out.push({ path: abs, slug });
+      }
+    }
+  };
+  walk(root, []);
+  return out;
+}
+// GLOBAL PREFLIGHT — before opening the store, never mid-insert. Two different records
+// resolving to one id would MERGE them silently (one object, the other's relations grafted
+// on), and the merge is invisible afterwards. Path-relative slugs make a collision within a
+// source root impossible by construction, so this exists to catch the case the walker can
+// still produce: the SAME file reachable twice, or a category listed twice in SOURCES.
+// Refuse loudly instead of writing a merged graph (cross-review demanded a preflight).
+function preflight(sources) {
+  const seen = new Map(); // `${category}:${slug}` -> first path
+  const clashes = [];
+  for (const { dir, category } of sources) {
+    for (const { path, slug } of listRecords(dir)) {
+      const key = `${category}:${slug}`;
+      const first = seen.get(key);
+      if (first !== undefined) clashes.push({ key, first, second: path });
+      else seen.set(key, path);
+    }
   }
-  // isFile() is false for symlinks, so a symlinked *.md is not followed out of data/.
-  return entries
-    .filter((e) => e.isFile() && e.name.endsWith(".md") && e.name !== "_INDEX.md")
-    .map((e) => join(dir, e.name));
+  return { total: seen.size, clashes };
 }
 
+const pf = preflight(SOURCES);
+if (pf.clashes.length > 0) {
+  console.error(`[rebuild-ontos] ABORTED — ${pf.clashes.length} id collision(s); nothing was written.`);
+  for (const c of pf.clashes.slice(0, 10)) console.error(`  ${c.key}
+    ${c.first}
+    ${c.second}`);
+  process.exit(1);
+}
 const store = new OntosStore(dbPath);
 let files = 0;
 let skipped = 0;
@@ -78,10 +124,10 @@ try {
     const allRelations = [];
     const allLinks = []; // untyped [[wikilink]] candidates (0.4.0) — persisted, no longer discarded
     for (const { dir, category } of SOURCES) {
-      for (const path of listMd(dir)) {
+      for (const { path, slug } of listRecords(dir)) {
         files++;
         const { frontmatter, body } = parseFrontmatter(readFileSync(path, "utf8"));
-        const res = extractDeterministic({ path, category, frontmatter, body });
+        const res = extractDeterministic({ path, slug, category, frontmatter, body });
         if (res.objects.length === 0 && res.relations.length === 0) skipped++; // nothing recognizable
         allObjects.push(...res.objects);
         allRelations.push(...res.relations);

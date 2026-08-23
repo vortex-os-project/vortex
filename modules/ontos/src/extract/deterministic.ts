@@ -6,6 +6,12 @@ import type { ExtractResult, LinkCandidate, RecordInput, RelationDiagnostic } fr
 const ANCHOR_MAX = 400; // 앵커 창 크기 — 링크를 가운데 두고 앞뒤로 자른다
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
 
+/** Collector-supplied slug when present; otherwise the basename (legacy flat behaviour). */
+function recordSlug(record: { readonly path: string; readonly slug?: string }): string {
+  const s = (record.slug ?? "").trim();
+  return s || basenameSlug(record.path);
+}
+
 function basenameSlug(path: string): string {
   const base = path.replace(/\\/g, "/").split("/").pop() ?? path;
   return base.replace(/\.md$/i, "");
@@ -196,7 +202,7 @@ function fromFailure(record: RecordInput): ExtractResult {
   // decision-log, _memory) are FLAT directories, so basenames are unique there;
   // nested categories (worklog) are not extracted. If a category ever nests,
   // switch this to a full-relative-path discriminator.
-  const occId = `${classId}@${basenameSlug(record.path)}`;
+  const occId = `${classId}@${recordSlug(record)}`;
   // Display label = the record's H1 (the human, usually-Korean "what"), falling back to the
   // English recurrence_key. The id stays the key — labels are display-only, so this just makes
   // the failure nodes readable in the graph / why output without changing identity or relations.
@@ -220,7 +226,7 @@ function fromFailure(record: RecordInput): ExtractResult {
  * surface as wikilink candidates for human typing (§4).
  */
 function fromDecision(record: RecordInput): ExtractResult {
-  const slug = basenameSlug(record.path);
+  const slug = recordSlug(record);
   const id = `decision:${slug}`;
   const title = (record.body.match(/^#\s+(.+)$/m)?.[1] ?? slug).trim();
   return withRelationsField(
@@ -241,7 +247,7 @@ function fromDecision(record: RecordInput): ExtractResult {
  * Body wikilinks are candidates for human typing.
  */
 function fromRunbook(record: RecordInput): ExtractResult {
-  const slug = basenameSlug(record.path);
+  const slug = recordSlug(record);
   if (slug === "_INDEX" || slug.startsWith("_")) return empty();
   const id = `action:${slug}`;
   const title = (record.body.match(/^#\s+(.+)$/m)?.[1] ?? slug).trim();
@@ -258,7 +264,7 @@ function fromRunbook(record: RecordInput): ExtractResult {
 
 /** Memory -> a `rule:<slug>` object (label = frontmatter `name`); body wikilinks as candidates. */
 function fromMemory(record: RecordInput): ExtractResult {
-  const slug = basenameSlug(record.path);
+  const slug = recordSlug(record);
   if (slug === "_INDEX" || slug === "MEMORY") return empty();
   const id = `rule:${slug}`;
   const label = str(record.frontmatter["name"]) ?? slug;
