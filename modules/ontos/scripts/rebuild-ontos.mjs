@@ -29,6 +29,14 @@ const SOURCES = [
   { dir: join(dataDir, "decision-log"), category: "decision" },
   { dir: join(dataDir, "_memory"), category: "memory" },
   { dir: join(dataDir, "runbooks"), category: "runbook" },
+  // The user's OWN documents (0.4.0). These are NESTED trees — the walker recurses and ids are
+  // root-relative, which is what makes them collectable at all (a flat scan found 0 of 223 in
+  // Projects). Each category must also carry a privacy default in privacy.ts; personal records
+  // and worklogs default to private, so nothing from them can reach a second vendor.
+  { dir: join(dataDir, "Projects"), category: "project" },
+  { dir: join(dataDir, "Reference"), category: "reference" },
+  { dir: join(dataDir, "Reports"), category: "report" },
+  { dir: join(dataDir, "Personal-Records"), category: "personal-record" },
   // LAST: the ontos-owned record of CONFIRMED conversation knowledge (Phase-2
   // durability). Read last so every deterministic object a confirmed relation might
   // reference already exists before its FK relation is upserted.

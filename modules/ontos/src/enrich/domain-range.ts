@@ -15,6 +15,7 @@ export const OBJECT_TYPES: readonly ObjectType[] = [
   "rule",
   "action",
   "person",
+  "doc",
 ];
 
 export const RELATION_TYPES: readonly RelationType[] = [
@@ -31,6 +32,7 @@ export const RELATION_TYPES: readonly RelationType[] = [
   "relates-to",
   "sibling-of",
   "enforced-by",
+  "documented-in",
 ];
 
 /**
@@ -59,6 +61,9 @@ export const DOMAIN_RANGE: Readonly<Record<RelationType, DomainRange>> = {
   "relates-to": { domain: [], range: [] },
   "sibling-of": { domain: ["rule"], range: ["rule"], symmetric: true },
   "enforced-by": { domain: ["rule", "decision"], range: ["action"] },
+  // Range is narrowed to `doc` so this cannot become a second catch-all; the domain is open
+  // because anything (a decision, a rule, a failure, a runbook) can cite a document.
+  "documented-in": { domain: [], range: ["doc"] },
 };
 
 /**

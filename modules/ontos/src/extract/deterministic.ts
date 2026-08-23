@@ -247,6 +247,39 @@ function fromDecision(record: RecordInput): ExtractResult {
  * TARGET that LLM enrichment (or a future structured field) can link a failure to.
  * Body wikilinks are candidates for human typing.
  */
+/**
+ * The user's OWN documents (project / reference / report / personal-record roots) -> a
+ * `doc:<slug>` object, where slug is the collector's root-relative path so two files named
+ * README.md in different folders stay two objects (12 such collisions measured).
+ *
+ * The SUBTYPE comes only from a dedicated `ontos-doc-type` field, never from the existing
+ * `type:` frontmatter: measured 2026-08-23, `type:` holds 20+ values on different axes
+ * (reference / project / index / skill / mail / 증빙-계획서 …) and the same value means
+ * different things in different folders, so mapping it centrally would encode a wrong
+ * meaning AND require a release per new value. `type:` stays a diagnostic hint.
+ *
+ * Index/template files are skipped — they are navigation, not knowledge, and they were
+ * observed entering the graph as objects (decision-log README / _TEMPLATE).
+ */
+function fromDoc(record: RecordInput): ExtractResult {
+  const slug = recordSlug(record);
+  const base = slug.split("/").pop() ?? slug;
+  if (base === "_INDEX" || base === "README" || base.startsWith("_TEMPLATE") || base.startsWith("_placeholder")) return empty();
+  const fmType = str(record.frontmatter.type);
+  if (fmType === "index" || fmType === "template") return empty();
+  const id = `doc:${slug}`;
+  const title = (str(record.frontmatter.title) ?? record.body.match(/^#s+(.+)$/m)?.[1] ?? base).trim();
+  const subtype = str(record.frontmatter["ontos-doc-type"]);
+  return withRelationsField(
+    {
+      objects: [{ id, type: "doc", subtype: subtype as OntObject["subtype"], label: title, source: record.path }],
+      relations: [],
+      links: wikilinks(id, record.body, record.path),
+    },
+    record,
+    "doc",
+  );
+}
 function fromRunbook(record: RecordInput): ExtractResult {
   const slug = recordSlug(record);
   if (slug === "_INDEX" || slug.startsWith("_")) return empty();
@@ -386,6 +419,11 @@ export function extractDeterministic(record: RecordInput): ExtractResult {
         return fromMemory(record);
       case "runbook":
         return fromRunbook(record);
+      case "project":
+      case "reference":
+      case "report":
+      case "personal-record":
+        return fromDoc(record);
       case "ontos":
         return fromOntosRecord(record);
       default:

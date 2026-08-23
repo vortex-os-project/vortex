@@ -1,7 +1,13 @@
 import type { OntObject, OntRelation } from "../types.js";
 
 /** Which record family a file came from (the rebuild walk knows this from the dir). */
-export type RecordCategory = "failure" | "decision" | "memory" | "runbook" | "worklog" | "handoff" | "ontos" | "other";
+/**
+ * Extraction categories. The `doc`-producing ones (0.4.0) are the user's own document roots;
+ * each must also appear in CATEGORY_PRIVACY_DEFAULT, so adding a root forces a privacy choice.
+ */
+export type RecordCategory =
+  | "failure" | "decision" | "memory" | "runbook" | "worklog" | "handoff" | "ontos" | "other"
+  | "project" | "reference" | "report" | "personal-record";
 
 /** A parsed VortEX markdown record, the input to extraction. */
 export interface RecordInput {

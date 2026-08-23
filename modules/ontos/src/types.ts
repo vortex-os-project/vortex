@@ -11,7 +11,13 @@ export type ComponentKind = "host" | "service" | "module" | "repo";
 export type ProblemKind = "incident" | "failure";
 
 /** §1 — the six object types. `action` includes executable/checkable Guards. */
-export type ObjectType = "component" | "problem" | "decision" | "rule" | "action" | "person";
+/**
+ * §1 — object types. `action` includes executable/checkable Guards. `doc` (0.4.0) is the
+ * user's OWN documents (projects, reference, reports, personal records): it exists because
+ * 74 of the wikilinks the author had already written pointed at documents the ontology could
+ * not represent at all, so the link had nothing to attach to (measured 2026-08-23).
+ */
+export type ObjectType = "component" | "problem" | "decision" | "rule" | "action" | "person" | "doc";
 
 export interface OntObject {
   /** Canonical id, e.g. "component:vortex-os/base" or "problem:failure:dist-trap". */
@@ -60,6 +66,9 @@ export type RelationType =
   | "sibling-of" // rule↔rule, SYMMETRIC: same family, or a boundary drawn between two rules
   //             ("이 규칙과 같은 계열" / "그쪽은 A 한정, 이쪽은 B 한정"). Answers "which rules
   //             do I read together, and which one do I keep confusing this with?"
+  | "documented-in" // X → doc: the detail or evidence for this record lives in that document.
+  //             Added with `doc` itself: every one of the 74 blocked wikilinks was a record
+  //             pointing at a document for detail, and only the banned catch-all could hold it.
   | "enforced-by"; // rule|decision → action: the guard/runbook that carries it out. Answers
   //             "what actually stops this from recurring?" — the failure-ladder question,
   //             and the neighbour of `resolved-by` (problem → action).
