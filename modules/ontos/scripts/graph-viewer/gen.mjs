@@ -8,16 +8,58 @@ import Database from "better-sqlite3";
 import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+// 노드 라벨용 한국어 유형명(브라우저측 TYPE_KO 와 같은 값).
+const TYPE_KO_SRC = { problem: "문제", decision: "결정", rule: "규칙", action: "조치",
+  component: "구성요소", person: "인물", doc: "문서", project: "프로젝트" };
 const dataDir = process.argv[2] || "data";
 // 기본 출력 = 현재 폴더. (대시보드는 항상 out 인자를 명시해 호출한다.)
 const out = process.argv[3] || "ontos-graph.html";
+// 온톨로지 모드: 같은 뷰어에 규칙표와 간선 관계명을 더한 화면(대시보드 /ontology).
+// 환경변수로 켠다 — 인자 순서를 건드리지 않아 기존 호출이 그대로 동작한다.
+const ONTOLOGY_MODE = process.env.ONTOS_VIEW === "ontology" || process.env.ONTOS_VIEW === "schema";
+// 스키마 모드: 인스턴스가 아니라 규칙표 자체를 그린다(유형 = 노드, 허용 관계 = 간선).
+const SCHEMA_MODE = process.env.ONTOS_VIEW === "schema";
+let DOMAIN_RANGE = null;
+if (ONTOLOGY_MODE) {
+  try {
+    const dr = await import(new URL("../../dist/enrich/domain-range.js", import.meta.url).href);
+    DOMAIN_RANGE = dr.DOMAIN_RANGE ?? null;
+  } catch {
+    DOMAIN_RANGE = null; // 규칙표를 못 읽으면 그 절만 빠진다
+  }
+}
 
 const db = new Database(join(dataDir, "_indexes", "ontos.sqlite"), { readonly: true });
-const objects = db.prepare("SELECT id, type, COALESCE(subtype,'') AS subtype, label FROM objects").all();
-const relations = db
+let objects = db.prepare("SELECT id, type, COALESCE(subtype,'') AS subtype, label FROM objects").all();
+let relations = db
   .prepare("SELECT rel, source_id AS source, target_id AS target, COALESCE(confidence,0) AS confidence FROM relations")
   .all();
 db.close();
+
+// ── 스키마 모드: 유형과 허용 관계로 그래프를 다시 만든다 ─────────────────────
+// 개수는 실제 색인에서 온다. 규칙표만 보여주면 "그래서 지금 뭐가 얼마나 있나"에 답하지 못하고,
+// 그게 이 화면을 보는 이유의 절반이다.
+let SCHEMA_RULES = [];
+let SCHEMA_SELF = {};
+if (SCHEMA_MODE) {
+  // 유형·허용관계 합성은 공용 모듈이 담당한다 — 2D/3D 생성기가 같은 결과를 쓰도록.
+  const { synthesizeSchemaBipartite } = await import(new URL("./schema-graph.mjs", import.meta.url).href);
+  let TYPES = ["component", "problem", "decision", "rule", "action", "person", "doc"];
+  try {
+    const dr = await import(new URL("../../dist/enrich/domain-range.js", import.meta.url).href);
+    if (Array.isArray(dr.OBJECT_TYPES) && dr.OBJECT_TYPES.length) TYPES = dr.OBJECT_TYPES.slice();
+  } catch { /* 목록을 못 읽으면 기본값 */ }
+  const syn = synthesizeSchemaBipartite({
+    objects, relations,
+    domainRange: DOMAIN_RANGE || {},
+    typeKo: TYPE_KO_SRC,
+    typeOrder: TYPES,
+  });
+  objects = syn.nodes;
+  relations = syn.edges;
+  SCHEMA_SELF = {};            // 관계가 노드가 되어 고리 도형이 필요 없다
+  SCHEMA_RULES = syn.ruleRows;
+}
 
 // Memory-derived rule objects carry the English file slug as their label (e.g.
 // "feedback_no_unverified_mechanism_as_fact"). Map those to the file's Korean `description`
@@ -120,7 +162,7 @@ function failureFileMeta(dir) {
 const memKo = memorySlugToKorean(dataDir);
 const failKo = failureKeyToKorean(dataDir, memKo);
 const failMeta = failureFileMeta(dataDir);
-for (const o of objects) {
+for (const o of (SCHEMA_MODE ? [] : objects)) {
   if (o.id && o.id.indexOf("problem:failure:") === 0 && o.id.indexOf("@") > 0) {
     const meta = failMeta[o.id.split("@")[1]];
     if (meta) { o.signal = meta.signal; o.date = meta.date; }
@@ -142,14 +184,16 @@ const data = JSON.stringify({ objects, relations, stamp })
   .replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 
 // renderer JS: NO backticks / no ${} inside (so it survives the outer template literal).
+// 파고들기 로직은 2D·3D 공용 파일에서 온다 — 한쪽만 고치는 실수를 구조적으로 막는다.
+const DRILL = readFileSync(new URL("./drilldown.js", import.meta.url), "utf8");
 const RENDER = String.raw`
 (function () {
   var D = window.__ONTOS__;
-  var TYPE_COLOR = { problem:"#ef4444", decision:"#4f46e5", rule:"#0d9488", action:"#fbbf24", component:"#9333ea", person:"#64748b" };
+  var TYPE_COLOR = { problem:"#ef4444", decision:"#4f46e5", rule:"#0d9488", action:"#fbbf24", component:"#9333ea", person:"#64748b", doc:"#94a3b8", relation:"#c084fc" };
   var color = function (t) { return TYPE_COLOR[t] || "#64748b"; };
   // Korean labels for the fixed type/relation vocabulary (the node labels themselves come from the records).
-  var TYPE_KO = { problem:"문제", decision:"결정", rule:"규칙", action:"조치", component:"구성요소", person:"인물" };
-  var REL_KO = { "recurs-as":"재발", "covered-by":"방어", "causes":"유발", "supersedes":"대체", "affects":"영향", "depends-on":"의존", "resolved-by":"해결", "contradicts":"상충", "applies":"적용", "builds-on":"기반", "relates-to":"관련" };
+  var TYPE_KO = { problem:"문제", decision:"결정", rule:"규칙", action:"조치", component:"구성요소", person:"인물", doc:"문서", relation:"관계" };
+  var REL_KO = { "recurs-as":"재발", "covered-by":"방어", "causes":"유발", "supersedes":"대체", "affects":"영향", "depends-on":"의존", "resolved-by":"해결", "contradicts":"상충", "applies":"적용", "builds-on":"기반", "relates-to":"관련", "sibling-of":"형제", "enforced-by":"집행", "documented-in":"문서화" };
   // Edge colour per relation type — so the kind of a link is readable at a glance, not just "connected".
   // recurs-as is the densest + least interesting, kept near-invisible; the decision-cross-refs get distinct hues.
   var REL_COLOR = { "builds-on":"#818cf8", "applies":"#2dd4bf", "supersedes":"#f59e0b", "contradicts":"#ef4444", "relates-to":"#94a3b8", "covered-by":"#22c55e", "resolved-by":"#22c55e", "causes":"#fb923c", "affects":"#a78bfa", "depends-on":"#a78bfa", "recurs-as":"#3f3f46" };
@@ -180,8 +224,13 @@ const RENDER = String.raw`
     if (!a || !b) return;
     a.deg++; b.deg++; edges.push({ s:a, t:b, rel:r.rel });
   });
-  var connected = order.map(function (id){return nodes[id];}).filter(function (n){return n.deg>0;});
-  var isolated  = order.map(function (id){return nodes[id];}).filter(function (n){return n.deg===0;});
+  // 스키마 모드에서는 관계가 없는 유형도 그린다 — "정의됐지만 아직 안 쓰인 유형"이 정보이고,
+  // 머리글의 개수와 캔버스의 개수가 어긋나지 않아야 한다.
+  var SCHEMA_ALL = (typeof SCHEMA !== "undefined") && SCHEMA;
+  var connected = order.map(function (id){return nodes[id];}).filter(function (n){return SCHEMA_ALL || n.deg>0;});
+  // 실제로 캔버스에 그려지는 노드에만 표식을 둔다 — 좌표가 계산되는 것도 이들뿐이다.
+  connected.forEach(function(n){ n.drawn = true; });
+  var isolated  = SCHEMA_ALL ? [] : order.map(function (id){return nodes[id];}).filter(function (n){return n.deg===0;});
 
   // Initial node positions are set by startIntro() (defined below) at boot, so the same code can REPLAY
   // the opening in any preset style from the toolbar.
@@ -194,6 +243,8 @@ const RENDER = String.raw`
   var view = { x:0, y:0, k:1 };   // pan/zoom (world center at 0,0)
   var hover = null, dragNode = null, panning = false, last = null, selected = null, downAt = null;
   var typeOn = {}; Object.keys(TYPE_COLOR).forEach(function(t){typeOn[t]=true;});
+  // 유형 필터 사전 설정은 공용 함수가 처리한다 (2D·3D 동일).
+  if (window.OntosDrill) OntosDrill.applyTypeFilter(typeOn);
   var query = "", matchIds = {}, matchList = [];
 
   function visible(n){ return typeOn[n.type] !== false; }
@@ -202,8 +253,12 @@ const RENDER = String.raw`
   var alpha = 1;
   // intro reveal state (a dramatic "gather" on open); introGrav boosts the pull-to-center early on,
   // introSwirl adds a tangential force for the vortex preset. introMode selects the opening style.
-  var intro = true, introStart = null, introMs = 2200, introP = 0, introGrav = 1, introMode = "implode", introSwirl = 0;
-  var morph = false, morphT0 = 0, morphMs = 950; // post-vortex: tween nodes from the spiral to the settled targets
+  var intro = true, introStart = null, introMs = 900, introP = 0, introGrav = 1, introMode = "implode", introSwirl = 0;
+  var morph = false, morphT0 = 0, morphMs = 420; // post-vortex: tween nodes from the spiral to the settled targets
+  // ?focus= 로 들어왔으면 도입 애니메이션을 사실상 건너뛴다 — 위치 계산 기구는 그대로 돌리고
+  // 시간만 1ms 로 줄여 첫 프레임에 완료되게 한다(내부 상태를 건드리지 않아 안전하다).
+  var SKIP_INTRO = !!(window.OntosDrill && OntosDrill.hasFocus());
+  if (SKIP_INTRO) { introMs = 1; morphMs = 1; }
   function easeOutBack(x){ var c1=1.70158, c3=c1+1; return 1 + c3*Math.pow(x-1,3) + c1*Math.pow(x-1,2); }
   function step() {
     if (alpha > 0.02) alpha *= 0.985;
@@ -265,6 +320,9 @@ const RENDER = String.raw`
         mnode.x=mnode.mx0+(mnode.tx-mnode.mx0)*me; mnode.y=mnode.my0+(mnode.ty-mnode.my0)*me; mnode.vx=mnode.vy=0;
       }
       if (mp>=1){
+        // 인트로는 vortex(나선) 경로로 끝난다 — 여기가 실제로 타는 완료 지점이다.
+        // 다른 화면에서 ?focus= 로 지목해 열었으면 그 노드를 고른다 (공용 함수, 중복 호출 안전).
+        if (window.OntosDrill) OntosDrill.applyFocus(nodes, function(t){ selected=t; renderDetail(t); if(!t.drawn) OntosDrill.noteNotDrawn(); });
         // very end: don't dead-stop. Nudge slightly apart, then let the strong (matched) gravity gather it
         // back in a soft "몽글몽글" settle that rests on its own — a gentle organic finish, just a touch.
         morph=false;
@@ -276,7 +334,9 @@ const RENDER = String.raw`
     } else {
       if (intro){ introGrav = 1 + (1-introP)*(1-introP)*2.6; introSwirl = 0; if (alpha<0.45) alpha=0.45; } // force-based modes (implode/cascade/…)
       step();
-      if (intro && introP>=1){ intro=false; introGrav=1; introSwirl=0; tweenView(computeFit(), 850); }
+      if (intro && introP>=1){ intro=false; introGrav=1; introSwirl=0; tweenView(computeFit(), 420);
+        // 다른 화면에서 ?focus= 로 지목해 열었으면 그 노드를 고른다 (공용 함수).
+        if (window.OntosDrill) OntosDrill.applyFocus(nodes, function(t){ selected=t; renderDetail(t); if(!t.drawn) OntosDrill.noteNotDrawn(); }); }
     }
     ctx.clearRect(0,0,W,H);
     var focus = selected || hover;            // clicked node pins focus; else hover
@@ -306,6 +366,18 @@ const RENDER = String.raw`
       else if (e.rel==="recurs-as") { ctx.strokeStyle="rgba(255,255,255,.05)"; ctx.lineWidth=1; }
       else { ctx.strokeStyle=hexA(REL_COLOR[e.rel]||"#94a3b8", .42); ctx.lineWidth=1.2; }
       ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(q.x,q.y); ctx.stroke();
+      /* ONTOLOGY_EDGE_LABEL */
+      // ONT 조건을 뺀다 — 대시보드는 스키마/일반 두 모드만 쓰므로 ONT 게이트는
+      // 어느 화면에서도 켜지지 않는 죽은 조건이었다. 초점 노드 한정이라 어수선해지지 않는다.
+      if (hot || (typeof SCHEMA !== "undefined" && SCHEMA)) {
+        var mx=(p.x+q.x)/2, my=(p.y+q.y)/2, ang=Math.atan2(q.y-p.y,q.x-p.x);
+        if (ang>Math.PI/2||ang<-Math.PI/2) ang+=Math.PI;
+        ctx.save(); ctx.translate(mx,my); ctx.rotate(ang);
+        ctx.font='11px "Segoe UI","Malgun Gothic",sans-serif'; ctx.textAlign="center";
+        ctx.fillStyle="#dbeeff";
+        ctx.fillText(e.rel + (REL_KO[e.rel] ? " · " + REL_KO[e.rel] : ""), 0, -4);
+        ctx.restore();
+      }
     });
     ctx.globalAlpha = 1;
     // nodes
@@ -330,7 +402,8 @@ const RENDER = String.raw`
       else if(n.isOcc && n.signal){ ctx.lineWidth=2; ctx.strokeStyle = (n.signal.indexOf("guard")===0) ? "#6ad19a" : "#facc15"; ctx.stroke(); } // 🟢 방어됨(guard) / 🟡 실제 발생
       ctx.globalAlpha = 1;
       // labels: focus + neighbors, high-degree, search match, or the selected node (held back until the intro settles)
-      if ((!intro || introP>0.82) && (n===selected || (focus && nbr[n.id]) || (!focus && !searching && n.deg>=6) || match)){
+      // 스키마는 노드가 7개뿐이라 차수 기준(deg>=6)으로는 라벨이 거의 안 나온다 — 늘 그린다.
+      if ((!intro || introP>0.82) && (n===selected || (focus && nbr[n.id]) || (typeof SCHEMA !== "undefined" && SCHEMA) || (!focus && !searching && n.deg>=6) || match)){
         ctx.globalAlpha = dim;
         ctx.fillStyle="#e6e9ef"; ctx.font=(n===selected?"bold ":"")+"12.5px Segoe UI, Malgun Gothic, sans-serif";
         var t=n.disp.length>34? n.disp.slice(0,33)+"…": n.disp;
@@ -340,11 +413,21 @@ const RENDER = String.raw`
     });
     requestAnimationFrame(draw);
   }
-  function focusNode(n){ if(!n) return; view.k=Math.max(view.k,1.5); view.x=-n.x*view.k; view.y=-n.y*view.k; }
-  // Frame ALL visible connected nodes into the viewport — the "recenter / fit" action, so a layout
-  // dragged off-screen (or just opening) snaps back to a readable whole-graph view in one click.
-  // Compute (don't apply) the framing view: centre on the centroid and frame a ROBUST radius
-  // (mean + 2sigma of distance-from-centroid), so a few far-flung stragglers don't force a zoom-out.
+  // 선택한 노드를 화면 중앙으로. 즉시 대입하면 화면이 툭 튀므로 tween 으로 움직인다.
+  // (tweenView 는 아래에서 정의되지만 함수 선언 호이스팅으로 호출 시점엔 준비돼 있다.)
+  // 확대 배율은 "전체 보기 대비" 로 잡는다. 절대 하한(1.5)만 쓰면 노드가 적어 전체 보기
+  // 배율이 이미 1.5 를 넘는 그래프에서는 확대가 전혀 일어나지 않는다(스키마 화면의 증상).
+  // 1.5 하한은 노드가 많아 전체 보기 배율이 낮은 그래프를 위해 남겨 둔다.
+  var FOCUS_ZOOM = 1.9;
+  function focusNode(n){
+    // 그려지지 않는 노드(관계 0건)는 좌표가 없어 확대하면 빈 곳으로 간다 — 화면을 그대로 둔다.
+    if(!n || !n.drawn) return;
+    var fk = Math.min(5, Math.max(computeFit().k * FOCUS_ZOOM, 1.5));
+    tweenView({x:-n.x*fk, y:-n.y*fk, k:fk}, 340);
+  }
+  // 선택을 풀 때: 전체가 보이는 배치로 되돌아간다. 3D 뷰어와 같은 동작이며, 이것이 없으면
+  // 확대된 채로 남아 어디를 보고 있는지 잃는다(운영자 관측 2026-08-24).
+  function unfocusView(){ tweenView(computeFit(), 380); }
   function computeFit(ax, ay){
     ax = ax || function(n){return n.x;}; ay = ay || function(n){return n.y;};   // optional accessors → fit on targets
     var vis = connected.filter(visible);
@@ -370,7 +453,7 @@ const RENDER = String.raw`
   // All presets share the glow pop-in + edges-after-nodes + ease-into-frame; they differ in how nodes start.
   function startIntro(mode){
     introMode = mode || "implode";
-    introMs = (introMode==="vortex") ? 2800 : 2200;   // swirl runs a touch longer than the others, but not too long
+    introMs = SKIP_INTRO ? 1 : ((introMode==="vortex") ? 2800 : 2200);   // swirl runs a touch longer than the others, but not too long
     var N = connected.length, maxDeg = 1;
     connected.forEach(function(n){ if(n.deg>maxDeg) maxDeg=n.deg; });
     connected.forEach(function(n,i){
@@ -439,7 +522,7 @@ const RENDER = String.raw`
   window.addEventListener("mouseup", function(){
     if(downAt && !downAt.moved){ // a click, not a drag/pan
       if(downAt.node){ selected=downAt.node; renderDetail(selected); }
-      else { selected=null; renderDetail(null); }
+      else { selected=null; renderDetail(null); unfocusView(); }
     }
     dragNode=null; panning=false; last=null; downAt=null;
   });
@@ -480,11 +563,18 @@ const RENDER = String.raw`
     if(outs.length) h+="<div class=dsec>나가는 관계 ("+outs.length+")</div><ul class=dlist>"+outs.map(function(r){return row(r,"→");}).join("")+"</ul>";
     if(ins.length) h+="<div class=dsec>들어오는 관계 ("+ins.length+")</div><ul class=dlist>"+ins.map(function(r){return row(r,"←");}).join("")+"</ul>";
     if(!outs.length&&!ins.length) h+="<div class=dmeta>연결된 관계 없음</div>";
+    // 스키마 노드는 유형/관계를 대표하는 합성 노드다. 그 자체로는 개별 사실이 없으므로
+    // 실제 인스턴스를 서버에서 받아 붙인다 — 규칙표에서 개별 건으로 내려가는 통로.
+    var drill = OntosDrill.key(n, (typeof SCHEMA !== "undefined" && SCHEMA));
+    if (drill) h += OntosDrill.sectionHtml(drill, esc);
     box.innerHTML=h; box.style.display="block";
+    if (drill) OntosDrill.load(drill, function(){ return selected===n; }, {esc:esc, color:color});
     focusNode(n);
   }
+
   document.getElementById("detail").addEventListener("click", function(e){
-    if(e.target && e.target.id==="dclose"){ selected=null; renderDetail(null); return; }
+    if(e.target && e.target.id==="dclose"){ selected=null; renderDetail(null); unfocusView(); return; }
+    if(OntosDrill.handleClick(e)) return;
     var li=e.target.closest? e.target.closest("li[data-id]"):null;
     if(li){ var n=nodes[li.getAttribute("data-id")]; if(n){ selected=n; renderDetail(n); } }
   });
@@ -492,6 +582,30 @@ const RENDER = String.raw`
   // legend — relation-edge colours, failure-ring meaning, controls (built from the live vocab so it stays in sync)
   function buildLegend(){
     var body=document.getElementById("legendBody"); if(!body) return;
+    /* ONTOLOGY_RULES_BLOCK — 규칙표는 이 화면이 "그래프"가 아니라 "온톨로지"인 근거다. */
+    var ontRules = "";
+    if (ONT && DR) {
+      var RN = {};
+      if (typeof RULES !== "undefined" && RULES) RULES.forEach(function(x){ RN[x.rel] = x.n; });
+      var rows = Object.keys(DR).map(function(rel){
+        var v = DR[rel] || {};
+        var dom = (v.domain||[]).map(typeKo).join(", ") || "모두";
+        var rng = (v.range||[]).map(typeKo).join(", ") || "모두";
+        // 건수 0 = 규칙으로는 허용되지만 아직 한 번도 쓰이지 않은 관계. 그것도 정보다.
+        var n = RN[rel];
+        var cnt = (n === undefined) ? "" : (n === 0
+          ? "<span style='color:#565f6e'>0</span>"
+          : "<span style='color:#cbd5e1'>" + n + "</span>");
+        return "<tr><td style='color:#cbd5e1'>" + rel + (v.symmetric?" ⇄":"") +
+          (REL_KO[rel] ? "<br><span style='color:#7c8694'>"+REL_KO[rel]+"</span>" : "") +
+          "</td><td>" + dom + "</td><td>" + rng + "</td><td align='right'>" + cnt + "</td></tr>";
+      }).join("");
+      ontRules = "<hr><div class='ttl'>허용 관계 (규칙표)</div>" +
+        "<table style='width:100%;border-collapse:collapse;font-size:10.5px'>" +
+        "<tr style='color:#7c8694'><th align='left'>관계</th><th align='left'>출발</th><th align='left'>도착</th><th align='right'>건수</th></tr>" +
+        rows + "</table>" +
+        "<div style='color:#7c8694;margin-top:5px'>이 표를 어기는 관계는 추출·제안·승격 세 지점에서 거부되므로 이 그림에 존재할 수 없습니다. 제안층(미확인 관계)은 그리지 않습니다.</div>";
+    }
     var relOrder=["builds-on","applies","supersedes","contradicts","relates-to","covered-by","causes"];
     var h="<div class=ttl>관계(선)</div>";
     relOrder.forEach(function(r){ h+="<div class=lg><span class=sw style='border-color:"+REL_COLOR[r]+"'></span>"+relKo(r)+"</div>"; });
@@ -500,7 +614,7 @@ const RENDER = String.raw`
     h+="<div class=lg><span class=ring style='border-color:#6ad19a'></span>방어됨(가드 차단)</div>";
     h+="<div class=lg><span class=ring style='border-color:#facc15'></span>실제 발생</div>";
     h+="<hr><div class=ttl>조작</div><div>클릭=자세히 · 드래그=이동 · 휠=확대/축소 · 빈 곳=선택 해제</div>";
-    body.innerHTML=h;
+    body.innerHTML=h + ontRules;
   }
 
   // isolated list
@@ -526,6 +640,8 @@ const RENDER = String.raw`
   // isolated-nodes drawer: a fixed bottom bar that slides its panel UP over the graph on click
   // (so expanding never grows the page / adds a scroll — it overlays, then collapses back down).
   var isoBar=document.getElementById("isoBar"), isoWrap=document.getElementById("isoWrap");
+  // 스키마 모드는 외딴 노드가 없으므로 빈 막대를 띄우지 않는다.
+  if (SCHEMA_ALL && isoWrap) isoWrap.style.display = "none";
   if(isoBar&&isoWrap) isoBar.addEventListener("click", function(){ isoWrap.classList.toggle("open"); });
 
   resize(); renderIso(); buildLegend();
@@ -555,7 +671,7 @@ const RENDER = String.raw`
 
 const html =
   '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">' +
-  '<meta name="viewport" content="width=device-width, initial-scale=1"><title>ontos 그래프</title>' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1"><title>' + (SCHEMA_MODE ? '온톨로지 스키마' : ONTOLOGY_MODE ? '온톨로지 그래프' : 'ontos 지식 그래프') + '</title>' +
   "<style>" +
   "*{box-sizing:border-box}body{margin:0;font-family:'Segoe UI','Malgun Gothic','Apple SD Gothic Neo',system-ui,sans-serif;color:#e6e9ef;background:#0f1115;font-size:15px}" +
   // padding-left 64px: clear the dashboard wrapper's fixed hamburger button (see gen-edgeflow-webgpu).
@@ -581,10 +697,11 @@ const html =
   "#detail .rel{color:#9aa3b2;font-size:12px;background:#1e222b;padding:0 5px;border-radius:4px}#detail .lbl{flex:1;min-width:0}" +
   "#fit{padding:6px 11px;border:1px solid #2a2f3a;border-radius:6px;background:#1e222b;color:#e6e9ef;font:inherit;cursor:pointer}#fit:hover{background:#283041}" +
   "#viewMode{margin-left:auto;display:inline-flex;align-items:center;gap:6px;color:#9aa3b2;white-space:nowrap}#viewMode select{padding:6px 9px;border:1px solid #2a2f3a;border-radius:6px;background:#1e222b;color:#e6e9ef;font:inherit;cursor:pointer}#viewMode select:hover{border-color:#7aa2f7}" +
-  "#legend{position:absolute;right:10px;bottom:10px;background:rgba(23,26,33,.95);border:1px solid #2a2f3a;border-radius:8px;font-size:12px;max-width:280px;box-shadow:0 2px 10px rgba(0,0,0,.4)}" +
+  "#legend{position:absolute;right:10px;bottom:10px;background:rgba(23,26,33,.95);border:1px solid #2a2f3a;border-radius:8px;font-size:12px;max-width:300px;box-shadow:0 2px 10px rgba(0,0,0,.4);max-height:calc(100vh - 150px);overflow:auto;overscroll-behavior:contain}" +
   "#legend>summary{cursor:pointer;padding:7px 11px;color:#cbd5e1;font-weight:600;list-style:none}#legend>summary::-webkit-details-marker{display:none}" +
   "#legendBody{padding:0 11px 10px;color:#9aa3b2;line-height:1.7}#legendBody .lg{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:1px 0}" +
   "#legendBody .sw{width:16px;border-top:3px solid;display:inline-block}#legendBody .ring{width:10px;height:10px;border-radius:50%;border:2px solid;display:inline-block;box-sizing:border-box}" +
+  "#detail .dgo{color:#93c5fd;text-decoration:none;font-weight:600}#detail .dgo:hover{text-decoration:underline}" +
   "#legendBody hr{border:none;border-top:1px solid #2a2f3a;margin:7px 0}#legendBody .ttl{color:#cbd5e1;font-weight:600;margin:2px 0}" +
   "#isoWrap{position:fixed;left:0;right:0;bottom:0;z-index:30;font-size:14px}" +
   "#isoBar{background:#171a21;border-top:1px solid #2a2f3a;padding:11px 18px;cursor:pointer;color:#cbd5e1;font-weight:600;font-size:15px;display:flex;justify-content:space-between;align-items:center}#isoBar:hover{background:#1c2029}" +
@@ -593,7 +710,10 @@ const html =
   "#iso{max-width:1000px;font-size:14px}#iso details{margin:4px 0}#iso summary{cursor:pointer;display:flex;align-items:center;gap:6px}" +
   "#iso ul{margin:6px 0 10px 18px;padding:0;columns:2;font-size:14px}#iso li{margin:2px 0;break-inside:avoid;list-style:disc}" +
   "</style></head><body>" +
-  "<header><h1>ontos 지식 그래프</h1><div class=meta id=counts></div></header>" +
+  "<header><h1>" + (SCHEMA_MODE ? "온톨로지 스키마 — 유형과 허용 관계" : ONTOLOGY_MODE ? "온톨로지 그래프" : "ontos 지식 그래프") + "</h1><div class=meta id=counts></div></header>" +
+  '<script>var ONT=' + (ONTOLOGY_MODE ? "true" : "false") +
+    ',DR=' + (DOMAIN_RANGE ? JSON.stringify(DOMAIN_RANGE) : "null") + ',SCHEMA=' + (SCHEMA_MODE ? "true" : "false") +
+    ',SELF=' + JSON.stringify(SCHEMA_SELF) + ',RULES=' + JSON.stringify(SCHEMA_RULES) + ';</scr'+'ipt>' +
   '<div id="bar"><div id="types"></div><input id="q" placeholder="라벨 검색 — 일치 강조 · Enter=첫 일치로 이동"> <span id="qcount"></span><button id="fit" title="전체를 화면에 맞춤">⊙ 중앙 정렬</button><label id="viewMode">보기 <select><option value="3d">3D · WebGPU</option><option value="2d" selected>2D · Canvas</option></select></label></div>' +
   '<div id="wrap"><canvas id="g"></canvas><div id="info"></div><div id="detail"></div>' +
   '<details id="legend" open><summary>범례 · 조작</summary><div id="legendBody"></div></details></div>' +
@@ -601,8 +721,11 @@ const html =
   "<script>window.__ONTOS__=" +
   data +
   ";document.getElementById('counts').textContent=" +
-  '"객체 "+window.__ONTOS__.objects.length+"개 · 관계 "+window.__ONTOS__.relations.length+"개 · 색인 "+window.__ONTOS__.stamp+" (오프라인 단독 실행)";' +
-  "if(new URLSearchParams(location.search).get('embed')==='1'){var _vml=document.getElementById('viewMode');if(_vml)_vml.style.display='none';}var _vm=document.querySelector('#viewMode select');if(_vm)_vm.addEventListener('change',function(e){location.href='/graph?v='+e.target.value;});" +
+  '"객체 "+window.__ONTOS__.objects.length+"개 · 관계 "+window.__ONTOS__.relations.length+"개 · 색인 "+window.__ONTOS__.stamp+(SCHEMA?" · 노드=대상 유형, 선=허용 관계, 숫자=실제 개수":ONT?" · 규칙을 통과한 관계만(제안층 제외)":" (오프라인 단독 실행)");' +
+  "/* SCHEMA_HIDE_VIEWMODE: 스키마는 2D 하나뿐이라 표현 선택이 의미가 없다 */" +
+  "if(SCHEMA||new URLSearchParams(location.search).get('embed')==='1'){var _vml=document.getElementById('viewMode');if(_vml)_vml.style.display='none';}var _vm=document.querySelector('#viewMode select');if(_vm)_vm.addEventListener('change',function(e){location.href=(typeof ONT!=='undefined'&&ONT?'/ontology':'/graph')+'?v='+e.target.value;});" +
+  "</script><script>" +
+  DRILL +
   "</script><script>" +
   RENDER +
   "</script></body></html>";

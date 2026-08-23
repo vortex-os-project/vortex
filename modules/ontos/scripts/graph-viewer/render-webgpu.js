@@ -13,7 +13,7 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
   var TYPE_COLOR = { problem:"#ef4444", decision:"#4f46e5", rule:"#0d9488", action:"#fbbf24", component:"#9333ea", person:"#64748b" };
   var color = function (t) { return TYPE_COLOR[t] || "#64748b"; };
   var TYPE_KO = { problem:"문제", decision:"결정", rule:"규칙", action:"조치", component:"구성요소", person:"인물" };
-  var REL_KO = { "recurs-as":"재발", "covered-by":"방어", "causes":"유발", "supersedes":"대체", "affects":"영향", "depends-on":"의존", "resolved-by":"해결", "contradicts":"상충", "applies":"적용", "builds-on":"기반", "relates-to":"관련" };
+  var REL_KO = { "recurs-as":"재발", "covered-by":"방어", "causes":"유발", "supersedes":"대체", "affects":"영향", "depends-on":"의존", "resolved-by":"해결", "contradicts":"상충", "applies":"적용", "builds-on":"기반", "relates-to":"관련", "sibling-of":"형제", "enforced-by":"집행", "documented-in":"문서화" };
   var REL_COLOR = { "builds-on":"#818cf8", "applies":"#2dd4bf", "supersedes":"#f59e0b", "contradicts":"#ef4444", "relates-to":"#94a3b8", "covered-by":"#22c55e", "resolved-by":"#22c55e", "causes":"#fb923c", "affects":"#a78bfa", "depends-on":"#a78bfa", "recurs-as":"#3f3f46" };
   var typeKo = function (t) { return TYPE_KO[t] || t; };
   var relKo = function (r) { return REL_KO[r] || r; };
@@ -64,10 +64,16 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
     if (!a || !b) return;
     a.deg++; b.deg++; edges.push({ s:a, t:b, rel:r.rel });
   });
-  var connected = order.map(function (id){return nodes[id];}).filter(function (n){return n.deg>0;});
-  var isolated  = order.map(function (id){return nodes[id];}).filter(function (n){return n.deg===0;});
+  var connected = order.map(function (id){return nodes[id];}).filter(function (n){return (typeof SCHEMA !== "undefined" && SCHEMA) || n.deg>0;});
+  // 실제로 그려지는(스프라이트가 만들어지는) 노드에만 표식을 둔다.
+  connected.forEach(function(n){ n.drawn = true; });
+  // 스키마 모드에서는 관계 없는 유형도 캔버스에 그린다 — 2D 뷰어와 같은 규칙.
+  var SCHEMA_ALL = (typeof SCHEMA !== "undefined") && !!SCHEMA;
+  var isolated  = SCHEMA_ALL ? [] : order.map(function (id){return nodes[id];}).filter(function (n){return n.deg===0;});
   function radius(n){ return 4 + Math.min(10, n.deg*1.3); }
   var typeOn = {}; Object.keys(TYPE_COLOR).forEach(function(t){typeOn[t]=true;});
+  // ?types= 로 넘어온 유형만 켠다 (2D 와 같은 공용 함수).
+  if (window.OntosDrill) OntosDrill.applyTypeFilter(typeOn);
   var query = "", matchIds = {}, matchList = [];
   function visibleType(n){ return typeOn[n.type] !== false; }
   function connectedCount(t){ return connected.filter(function(n){return n.type===t;}).length; }
@@ -108,9 +114,15 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
     LR=maxR;
   })();
 
+  // 레이아웃이 작을수록 노드도 작게 — 개요에서의 화면 점유율을 그래프 크기와 무관하게 맞춘다.
+  var LAYOUT_REF = 1100;                               // 실측 기준(지식 그래프 LR ≈ 1151)
+  var LAYOUT_K = Math.min(1, LR / LAYOUT_REF);
+
   // ---- opening VORTEX (like the 2D viewer): store each node's settled spot as its target, then lay
   // the nodes out on a near-flat 2-arm spiral. animate() winds the spiral in, then morphs to the 3D cloud. ----
-  var introActive = true, introT0 = null, introPhase = "spiral", INTRO_MS = 2600, MORPH_MS = 1100;
+  var introActive = true, introT0 = null, introPhase = "spiral", INTRO_MS = 1000, MORPH_MS = 480;
+  // ?focus= 로 들어왔으면 도입 애니메이션을 건너뛴다 (2D 와 같은 방식).
+  if (window.OntosDrill && OntosDrill.hasFocus()) { INTRO_MS = 1; MORPH_MS = 1; }
   (function setupVortex(){
     var N=connected.length, ARMS=2;
     connected.forEach(function(n,i){
@@ -195,7 +207,10 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
     var mat = glowMaterial(color(n.type));
     var sp = new THREE.Sprite(mat);
     sp.position.set(n.x, n.y, n.z);
-    n.baseScale = (radius(n)*2.4 + 9) * (1 + (n.rf||0)*0.3) * (n.fresh24 ? 1.08 : 1);   // fresh-24h nodes are visible, not huge
+    // 레이아웃 계수: 노드 크기는 절대 월드 단위인데 카메라 거리는 LR 에 비례하므로,
+    // 작은 그래프에서는 노드가 화면을 과하게 덮는다(측정 5.1배). LR >= LAYOUT_REF 면 1.0 이라
+    // 큰 그래프는 그대로 유지된다.
+    n.baseScale = (radius(n)*2.4 + 9) * (1 + (n.rf||0)*0.3) * (n.fresh24 ? 1.08 : 1) * LAYOUT_K;   // fresh-24h nodes are visible, not huge
     sp.scale.set(n.baseScale, n.baseScale, 1);
     sp.userData.node = n; n.sprite = sp;
     scene.add(sp); sprites.push(sp);
@@ -301,6 +316,10 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
   wrap.appendChild(lock);
   function updateLock(){
     if(!selected){ lock.style.display="none"; return; }
+    // 스프라이트는 연결선이 있는 노드에만 만든다. ?focus= 로 고립 노드를 지목해 열면
+    // selected.sprite 가 없어 여기서 예외가 나고, 애니메이트 루프가 죽어 화면이 얼어붙는다
+    // (2026-08-24 실측). 상세 패널은 정상이므로 조준 표시만 생략한다.
+    if(!selected.sprite){ lock.style.display="none"; return; }
     var v=new THREE.Vector3(selected.x,selected.y,selected.z).project(camera);
     if(v.z>1){ lock.style.display="none"; return; }
     var sx=(v.x*0.5+0.5)*W, sy=(-v.y*0.5+0.5)*H;
@@ -315,12 +334,52 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
     var obj = new CSS2DObject(div); obj.visible = false;
     n.sprite.add(obj); n.labelObj = obj;
   });
+  // ── 간선 관계명 (초점 노드의 간선만) ─────────────────────────────────────
+  // 스키마 모드는 관계가 노드라 라벨이 이미 있으므로 켜지 않는다.
+  // 스키마 모드만 제외한다 — 거기서는 관계가 노드라 라벨이 이미 있다.
+  // 지식 그래프(ONT=false)에서야말로 관계가 색으로만 구분되므로 이 라벨이 필요하다.
+  // 2D 뷰어와 일치시킨다: 스키마에서는 모든 간선, 그 밖에는 초점 노드의 간선.
+  // (스키마에서 껐더니 2D 는 보이고 3D 는 안 보여 같은 데이터의 두 화면이 어긋났다.)
+  var EDGE_LABELS_ALL = (typeof SCHEMA !== "undefined") && !!SCHEMA;
+  var edgeLabelPool = [];
+  {
+    for (var ep = 0; ep < 40; ep++) {
+      var ed = document.createElement("div");
+      ed.style.cssText = "color:#dbeeff;font:11px 'Segoe UI','Malgun Gothic',sans-serif;" +
+        "text-shadow:0 1px 3px #000,0 0 5px #000;white-space:nowrap;pointer-events:none;" +
+        "transform:translate(-50%,-50%)";
+      var eh = new THREE.Object3D();
+      var eo = new CSS2DObject(ed);
+      eo.visible = false;
+      eh.add(eo); scene.add(eh);
+      edgeLabelPool.push({ holder: eh, obj: eo, div: ed });
+    }
+  }
+  function updateEdgeLabels(){
+    if (!edgeLabelPool.length) return;
+    var f = selected || hover;
+    var used = 0;
+    if ((EDGE_LABELS_ALL || f) && !introActive) {
+      for (var i = 0; i < edges.length && used < edgeLabelPool.length; i++) {
+        var e = edges[i];
+        if (!EDGE_LABELS_ALL && e.s !== f && e.t !== f) continue;
+        if (!e.s.sprite.visible || !e.t.sprite.visible) continue;
+        var sl = edgeLabelPool[used++];
+        sl.holder.position.set((e.s.x + e.t.x) / 2, (e.s.y + e.t.y) / 2, (e.s.z + e.t.z) / 2);
+        sl.div.textContent = e.rel + (REL_KO[e.rel] ? " \u00b7 " + REL_KO[e.rel] : "");
+        sl.div.style.color = REL_COLOR[e.rel] || "#dbeeff";
+        sl.obj.visible = true;
+      }
+    }
+    for (var j = used; j < edgeLabelPool.length; j++) edgeLabelPool[j].obj.visible = false;
+  }
   function updateLabels(){
     if(introActive){ for(var z=0;z<connected.length;z++){ if(connected[z].labelObj) connected[z].labelObj.visible=false; } return; }  // labels hidden during the vortex
     var searching = query.length>0, f = selected || hover;
     connected.forEach(function(n){
       if(!n.labelObj) return;
-      var show = (n===f) || (f && isNbr(n)) || (!f && !searching && (n.deg>=6 || n.fresh24)) || (searching && !!matchIds[n.id]);
+      // 스키마는 노드가 7개뿐이라 차수 기준(deg>=6)으로는 라벨이 하나도 뜨지 않는다 — 늘 그린다.
+      var show = (n===f) || (f && isNbr(n)) || SCHEMA_ALL || (!f && !searching && (n.deg>=6 || n.fresh24)) || (searching && !!matchIds[n.id]);
       n.labelObj.visible = !!show && n.sprite.visible;
     });
   }
@@ -562,14 +621,20 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
       if(introT0==null) introT0=nowMs();
       var el=nowMs()-introT0;
       if(introPhase==="spiral"){
-        var ip=Math.min(1, el/INTRO_MS), spin=ip*1.4*Math.PI*2, shrink=1-0.12*ip;   // wind the spiral in
+        var ip=Math.min(1, el/INTRO_MS), spin=ip*0.8*Math.PI*2, shrink=1-0.12*ip;   // wind the spiral in
         for(var ii=0; ii<connected.length; ii++){ var n=connected[ii]; var aa=n.armA+spin, rr=n.armR*shrink; n.x=Math.cos(aa)*rr; n.y=Math.sin(aa)*rr; }
         if(ip>=1){ introPhase="morph"; introT0=nowMs(); for(var k=0;k<connected.length;k++){ var m=connected[k]; m.mx0=m.x; m.my0=m.y; m.mz0=m.z; }
           controls.autoRotate=true; controls.autoRotateSpeed=ROT_TARGET*rotDir; }   // hand the spin straight to autorotate — no stop-then-ramp
       } else {                                                                       // morph spiral → settled 3D
         var mp=Math.min(1, el/MORPH_MS), me=1-Math.pow(1-mp,3);
         for(var jj=0; jj<connected.length; jj++){ var c=connected[jj]; c.x=c.mx0+(c.tx-c.mx0)*me; c.y=c.my0+(c.ty-c.my0)*me; c.z=c.mz0+(c.tz-c.mz0)*me; }
-        if(mp>=1){ introActive=false; rebuildEdges(); lines.visible=true; updateLabels(); }   // rebuild lines at the SETTLED spots (they were built at the spiral); autorotate already running
+        if(mp>=1){ introActive=false; rebuildEdges(); lines.visible=true; updateLabels();
+          // 다른 화면에서 ?focus= 로 지목해 열었으면 그 노드를 고른다 (2D 와 같은 공용 함수).
+          if (window.OntosDrill) OntosDrill.applyFocus(nodes, function(t){
+            if (t.drawn) { selectNode(t); }
+            else { selected = t; renderDetail(t); OntosDrill.noteNotDrawn(); }   // 그려지지 않는 대상은 확대하지 않는다
+          });
+        }   // rebuild lines at the SETTLED spots (they were built at the spiral); autorotate already running
       }
       for(var si=0; si<sprites.length; si++){ var s=sprites[si], sn=s.userData.node; s.position.set(sn.x,sn.y,sn.z); }
     }
@@ -585,6 +650,7 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
     sizeNodes();
     if(!introActive) updateSignals((((window.performance&&performance.now)?performance.now():Date.now()))/1000);   // electrons + lightning (hidden during the vortex)
     updateLock();
+    updateEdgeLabels();
     if(labelRenderer) labelRenderer.render(scene, camera);
     if(post) post.renderAsync(); else renderer.renderAsync(scene, camera);
   }
@@ -633,9 +699,14 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
     if(outs.length) h+="<div class=dsec>나가는 관계 ("+outs.length+")</div><ul class=dlist>"+outs.map(function(r){return row(r,"→");}).join("")+"</ul>";
     if(ins.length) h+="<div class=dsec>들어오는 관계 ("+ins.length+")</div><ul class=dlist>"+ins.map(function(r){return row(r,"←");}).join("")+"</ul>";
     if(!outs.length&&!ins.length) h+="<div class=dmeta>연결된 관계 없음</div>";
+    // 스키마 → 인스턴스 파고들기 (2D 와 같은 공용 로직)
+    var drill = window.OntosDrill ? OntosDrill.key(n, (typeof SCHEMA !== "undefined" && SCHEMA)) : null;
+    if (drill) h += OntosDrill.sectionHtml(drill, esc);
     box.innerHTML=h; box.style.display="block";
+    if (drill) OntosDrill.load(drill, function(){ return selected===n; }, {esc:esc, color:color});
   }
   document.getElementById("detail").addEventListener("click", function(e){
+    if(window.OntosDrill && OntosDrill.handleClick(e)) return;
     if(e.target && e.target.id==="dclose"){ selectNode(null); return; }
     var li=e.target.closest? e.target.closest("li[data-id]"):null;
     if(li){ var n=nodes[li.getAttribute("data-id")]; if(n){ selectNode(n); } }
@@ -674,6 +745,8 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
   var fitBtn=document.getElementById("fit");
   if(fitBtn) fitBtn.addEventListener("click", function(){ selectNode(null); });
   var isoBar=document.getElementById("isoBar"), isoWrap=document.getElementById("isoWrap");
+  // 스키마 모드는 외딴 노드가 없으므로 빈 막대를 띄우지 않는다.
+  if (SCHEMA_ALL && isoWrap) isoWrap.style.display = "none";
   if(isoBar&&isoWrap) isoBar.addEventListener("click", function(){ isoWrap.classList.toggle("open"); });
 
   buildLegend(); renderIso(); updateLabels();

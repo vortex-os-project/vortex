@@ -171,6 +171,50 @@ async function getDatabase() {
 // mixed guesses into the ontology would be exactly the "raw graph" the view exists to
 // contrast with. Capped so a large instance cannot hang the page.
 const ONTOLOGY_EDGE_CAP = 2500;
+// 스키마 화면의 파고들기: 유형 하나 또는 관계 하나의 실제 인스턴스를 돌려준다.
+// 스키마(유형·규칙)와 지식 그래프(개별 사실) 사이를 잇는 유일한 통로이므로 신뢰 계층만 읽는다.
+async function readOntologyInstances(kind, key, limit) {
+  const out = { kind, key, total: 0, rows: [] };
+  if (!DATA_DIR) return out;
+  const dbPath = join(DATA_DIR, "_indexes", "ontos.sqlite");
+  if (!existsSync(dbPath)) return out;
+  const D = await getDatabase();
+  if (!D) return out;
+  const cap = Math.max(1, Math.min(200, Number(limit) || 50));
+  let conn;
+  try {
+    conn = new D(dbPath, { readonly: true, fileMustExist: true });
+    if (kind === "type") {
+      out.total = conn.prepare("SELECT COUNT(*) AS n FROM objects WHERE type = ?").get(key)?.n ?? 0;
+      // id 역순 — 실패 원장처럼 id 에 날짜가 박힌 것은 최근 것이 먼저 온다.
+      // deg(관계 수)를 함께 준다 — 목록에서 "그래프에 그려지지 않는 대상"을 미리 알려주려면
+      // 클릭 전에 알아야 한다(운영자 요청 2026-08-24). 60행 규모라 상관 서브쿼리로 충분하다.
+      out.rows = conn
+        .prepare(
+          "SELECT o.id, o.type, COALESCE(o.subtype,'') AS subtype, o.label," +
+            " (SELECT COUNT(*) FROM relations r WHERE r.source_id = o.id OR r.target_id = o.id) AS deg" +
+            " FROM objects o WHERE o.type = ? ORDER BY o.id DESC LIMIT ?",
+        )
+        .all(key, cap);
+    } else if (kind === "rel") {
+      out.total = conn.prepare("SELECT COUNT(*) AS n FROM relations WHERE rel = ?").get(key)?.n ?? 0;
+      out.rows = conn
+        .prepare(
+          "SELECT r.source_id AS sid, r.target_id AS tid, so.label AS slabel, so.type AS stype," +
+            " ta.label AS tlabel, ta.type AS ttype FROM relations r" +
+            " JOIN objects so ON so.id = r.source_id JOIN objects ta ON ta.id = r.target_id" +
+            " WHERE r.rel = ? ORDER BY r.source_id DESC LIMIT ?",
+        )
+        .all(key, cap);
+    }
+  } catch {
+    /* 색인이 잠겼거나 스키마가 다르면 빈 결과 */
+  } finally {
+    try { conn?.close(); } catch { /* ignore */ }
+  }
+  return out;
+}
+
 async function readOntologyGraph() {
   const out = { nodes: [], edges: [], vocabulary: null, capped: false,
     counts: { objects: 0, relations: 0, isolated: 0, proposals: 0, byType: {}, byRel: {} } };
@@ -2339,12 +2383,76 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, readFileSync(pkgAbs, "utf8"), "text/html; charset=utf-8");
     }
     if (url === "/ontology") {
-      // Ontology view (static page + /api/ontology/graph). Read fresh per request like the
-      // other static pages so an edit needs no restart.
-      const og = join(SCRIPT_DIR, "ontology.html");
-      return existsSync(og)
-        ? send(res, 200, readFileSync(og, "utf8"), "text/html; charset=utf-8")
-        : send(res, 404, "ontology.html missing", "text/plain");
+      // The ONTOLOGY view is the knowledge-graph viewer in ontology mode — the same renderer, so
+      // node shapes, sizes, intro and controls cannot drift apart from /graph (they did, three
+      // times, while this was a separate hand-written page). Ontology mode adds the domain/range
+      // rule table and draws the relation name on the focused node's edges; everything else is
+      // identical by construction. Generated fresh per request, like /graph.
+      if (!DATA_DIR) return send(res, 500, "<p>data dir not found</p>", "text/html");
+      // 표현 선택은 /graph 와 같은 "기억하는 래퍼 + iframe" 으로 처리한다. 뷰어를 직접
+      // 서빙하면 선택을 담아 둘 곳이 없어 방문마다 2D 로 되돌아간다(운영자 관측 2026-08-23).
+      // 저장 키는 /graph 와 분리한다 — 두 화면의 선택이 서로 간섭하면 안 된다.
+      let ov = "";
+      try { ov = new URL(req.url, "http://localhost").searchParams.get("v") || ""; } catch { /* bad url */ }
+      if (ov !== "2d" && ov !== "3d") {
+        const w =
+          '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>온톨로지 스키마</title>' +
+          '<style>html,body{margin:0;height:100%;background:#0b0d12;font-family:"Segoe UI","Malgun Gothic",sans-serif}' +
+          '#sel{position:fixed;top:10px;right:14px;z-index:10;background:rgba(23,26,33,.92);border:1px solid #2a2f3a;border-radius:8px;padding:6px 9px;color:#e6e9ef;font-size:14px;box-shadow:0 2px 10px rgba(0,0,0,.5)}' +
+          '#sel select{background:#1e222b;color:#e6e9ef;border:1px solid #2a2f3a;border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer;margin-left:4px}' +
+          '#gf{position:absolute;inset:0;width:100%;height:100%;border:0}</style></head><body>' +
+          '<div id="sel">표현 <select id="v"><option value="2d">2D · Canvas</option><option value="3d">3D · WebGPU</option></select></div>' +
+          '<iframe id="gf" allow="fullscreen"></iframe>' +
+          '<script>(function(){var K="ontosOntologyVariant",x=localStorage.getItem(K);' +
+          'if(x!=="2d"&&x!=="3d")x="2d";' +
+          'function src(v){return "/ontology?v="+v+"&embed=1"}' +
+          'document.getElementById("v").value=x;document.getElementById("gf").src=src(x);' +
+          'document.getElementById("v").addEventListener("change",function(e){var v=e.target.value;' +
+          'localStorage.setItem(K,v);document.getElementById("gf").src=src(v);});})();</scr' + 'ipt></body></html>';
+        return send(res, 200, w, "text/html; charset=utf-8");
+      }
+      // 3D 생성기도 같은 합성 모듈(schema-graph.mjs)을 쓰므로 표현을 바꿔도 같은 스키마가 나온다.
+      // 다만 자기관계 고리는 선 기반 3D 렌더러로 그릴 수 없어 2D 에서만 보인다.
+      const genFile = ov === "3d" ? "gen-edgeflow-webgpu.mjs" : "gen.mjs";
+      const genPath = INSTANCE_ROOT
+        ? join(INSTANCE_ROOT, "node_modules", "@vortex-os", "ontos", "scripts", "graph-viewer", genFile)
+        : null;
+      if (!genPath || !existsSync(genPath)) {
+        return send(res, 200, addonNoticeHtml("온톨로지 그래프",
+          "온톨로지 그래프는 <code>@vortex-os/ontos</code> 애드온(그래프 생성기 포함)이 필요합니다.<br>" +
+          "인스턴스 폴더에서 <code>npm i @vortex-os/ontos@latest</code> 를 실행한 뒤 새로고침해 주세요."),
+          "text/html; charset=utf-8");
+      }
+      if (!existsSync(join(DATA_DIR, "_indexes", "ontos.sqlite"))) {
+        return send(res, 200, addonNoticeHtml("온톨로지 그래프",
+          "ontos 색인이 아직 없습니다.<br>인스턴스 폴더에서 <code>npx rebuild-ontos</code> 를 실행해 주세요."),
+          "text/html; charset=utf-8");
+      }
+      const outFile = join(tmpdir(), "vortex-ontology-" + process.pid + ".html");
+      try {
+        await new Promise((ok, bad) => {
+          execFile(process.execPath, [genPath, DATA_DIR, outFile],
+            // windowsHide: 없으면 자식 프로세스가 콘솔 창을 번쩍 띄운다(이 서버는 detached 로 도는
+            // 백그라운드 프로세스라 더 눈에 띈다). 이 파일의 다른 execFile 호출은 전부 붙어 있었고
+            // 내가 추가한 이 호출만 빠져 있었다 — 운영자 관측 2026-08-23.
+            { timeout: 60000, windowsHide: true, env: { ...process.env, ONTOS_VIEW: "schema" } },
+            (err) => (err ? bad(err) : ok(undefined)));
+        });
+        return send(res, 200, readFileSync(outFile, "utf8"), "text/html; charset=utf-8");
+      } catch (e) {
+        return send(res, 500, "<p>온톨로지 그래프 생성 실패: " + String(e && e.message).slice(0, 200) + "</p>",
+          "text/html; charset=utf-8");
+      }
+    }
+    if (url.startsWith("/api/ontology/instances")) {
+      // 스키마 노드를 클릭하면 그 유형/관계의 실제 인스턴스를 돌려준다.
+      let q;
+      try { q = new URL(req.url, "http://localhost").searchParams; } catch { q = null; }
+      const t = q?.get("type") || "";
+      const r = q?.get("rel") || "";
+      if (!t && !r) return send(res, 400, JSON.stringify({ error: "type or rel required" }));
+      const data = await readOntologyInstances(t ? "type" : "rel", t || r, q?.get("limit"));
+      return send(res, 200, JSON.stringify(data));
     }
     if (url === "/api/ontology/graph") {
       return send(res, 200, JSON.stringify(await readOntologyGraph()));
@@ -2416,7 +2524,10 @@ const server = http.createServer(async (req, res) => {
           '<div id="sel">표현 <select id="v"><option value="3d">3D · WebGPU (입자·번개)</option><option value="2d">2D · Canvas</option></select></div>' +
           '<iframe id="gf" allow="fullscreen"></iframe>' +
           '<script>(function(){var K="ontosGraphVariant",x=localStorage.getItem(K);if(x!=="2d"&&x!=="3d")x="3d";' +
-          'function src(v){return "/graph?v="+v+"&embed=1"}document.getElementById("v").value=x;document.getElementById("gf").src=src(x);' +
+          'var qp=new URLSearchParams(location.search),fq=qp.get("focus"),tq=qp.get("types"),vq=qp.get("v");' +
+          // 다른 화면에서 v 를 지정해 넘어오면(파고들기: 2D 에서 눌렀으면 2D 로) 그것을 따르고 기억한다.
+          'if(vq==="2d"||vq==="3d"){x=vq;localStorage.setItem(K,x);}' +
+          'function src(v){return "/graph?v="+v+"&embed=1"+(fq?"&focus="+encodeURIComponent(fq):"")+(tq?"&types="+encodeURIComponent(tq):"")}document.getElementById("v").value=x;document.getElementById("gf").src=src(x);' +
           'document.getElementById("v").addEventListener("change",function(e){var nv=e.target.value;localStorage.setItem(K,nv);document.getElementById("gf").src=src(nv);});})();</script>' +
           "</body></html>";
         return send(res, 200, wrapper, "text/html; charset=utf-8");
@@ -2994,9 +3105,9 @@ function countAgentSessions() {
         });
     } else {
       // Linux/mac: claude + codex by process name; pgrep exit 1 = no match = 0, any other error = unknown.
-      execFile("pgrep", ["-x", "claude"], { timeout: 4000 }, (e1, o1) => {
+      execFile("pgrep", ["-x", "claude"], { timeout: 4000, windowsHide: true }, (e1, o1) => {
         const c = e1 ? (e1.code === 1 ? 0 : null) : String(o1).split(/\r?\n/).filter(Boolean).length;
-        execFile("pgrep", ["-x", "codex"], { timeout: 4000 }, (e2, o2) => {
+        execFile("pgrep", ["-x", "codex"], { timeout: 4000, windowsHide: true }, (e2, o2) => {
           const x = e2 ? (e2.code === 1 ? 0 : null) : String(o2).split(/\r?\n/).filter(Boolean).length;
           const known = (c || 0) + (x || 0);
           if (known > 0) return resolve(known);               // at least one host CONFIRMED alive → keep running

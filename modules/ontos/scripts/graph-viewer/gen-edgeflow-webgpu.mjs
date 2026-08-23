@@ -11,13 +11,43 @@ import { join } from "node:path";
 const dataDir = process.argv[2] || "data";
 // 기본 출력 = 현재 폴더. (대시보드는 항상 out 인자를 명시해 호출한다.)
 const out = process.argv[3] || "ontos-graph-webgpu.html";
+const ONTOLOGY_MODE = process.env.ONTOS_VIEW === "ontology" || process.env.ONTOS_VIEW === "schema";
+// 스키마 모드: 인스턴스가 아니라 규칙표 자체(유형 = 노드, 관측된 유형쌍 = 간선)를 그린다.
+const SCHEMA_MODE = process.env.ONTOS_VIEW === "schema";
+const TYPE_KO_SRC = { problem: "문제", decision: "결정", rule: "규칙", action: "조치",
+  component: "구성요소", person: "인물", doc: "문서", project: "프로젝트" };
 
 const db = new Database(join(dataDir, "_indexes", "ontos.sqlite"), { readonly: true });
-const objects = db.prepare("SELECT id, type, COALESCE(subtype,'') AS subtype, label FROM objects").all();
-const relations = db
+let objects = db.prepare("SELECT id, type, COALESCE(subtype,'') AS subtype, label FROM objects").all();
+let relations = db
   .prepare("SELECT rel, source_id AS source, target_id AS target, COALESCE(confidence,0) AS confidence FROM relations")
   .all();
 db.close();
+
+// ── 스키마 모드: 2D 생성기와 똑같은 합성 결과를 쓴다 ─────────────────────────
+// 자기관계(문제 ↻ recurs-as 등)는 3D 선 렌더러로 그릴 수 없어 노드 라벨의 ↻ 표시와
+// 부제 안내로만 남긴다. 고리가 필요하면 2D 로 보면 된다.
+let SCHEMA_SELF_COUNT = 0;
+if (SCHEMA_MODE) {
+  const { synthesizeSchemaBipartite } = await import(new URL("./schema-graph.mjs", import.meta.url).href);
+  // 이 생성기는 규칙표를 따로 읽지 않으므로 여기서 유형 목록과 함께 한 번에 가져온다.
+  let TYPES = ["component", "problem", "decision", "rule", "action", "person", "doc"];
+  let RULES_DR = {};
+  try {
+    const dr = await import(new URL("../../dist/enrich/domain-range.js", import.meta.url).href);
+    if (Array.isArray(dr.OBJECT_TYPES) && dr.OBJECT_TYPES.length) TYPES = dr.OBJECT_TYPES.slice();
+    RULES_DR = dr.DOMAIN_RANGE ?? {};
+  } catch { /* 못 읽으면 기본 유형 목록만으로 진행 */ }
+  const syn = synthesizeSchemaBipartite({
+    objects, relations,
+    domainRange: RULES_DR,
+    typeKo: TYPE_KO_SRC,
+    typeOrder: TYPES,
+  });
+  objects = syn.nodes;
+  relations = syn.edges;
+  SCHEMA_SELF_COUNT = 0;       // 관계가 노드가 되어 2D/3D 차이가 없어졌다
+}
 
 // Memory-derived rule objects carry the English file slug as their label (e.g.
 // "feedback_no_unverified_mechanism_as_fact"). Map those to the file's Korean `description`
@@ -143,6 +173,8 @@ const data = JSON.stringify({ objects, relations, stamp })
 
 // renderer JS: NO backticks / no ${} inside (so it survives the outer template literal).
 const RENDER = readFileSync(new URL('./render-webgpu.js', import.meta.url), 'utf8');
+// 파고들기 로직은 2D 와 공용 (drilldown.js) — 한쪽만 고치는 실수를 구조적으로 막는다.
+const DRILL = readFileSync(new URL('./drilldown.js', import.meta.url), 'utf8');
 
 // ── structural smoke-check (defense for failure `shipped-without-end-to-end-activation-check`,
 // 2026-06-24) ── WebGPU output can't be verified from Node, so a render edit that PARSES can still
@@ -167,7 +199,7 @@ const RENDER = readFileSync(new URL('./render-webgpu.js', import.meta.url), 'utf
 
 const html =
   '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">' +
-  '<meta name="viewport" content="width=device-width, initial-scale=1"><title>ontos 그래프 — WebGPU 엣지 흐름</title>' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1"><title>' + (SCHEMA_MODE ? '온톨로지 스키마 — WebGPU' : ONTOLOGY_MODE ? '온톨로지 그래프 — WebGPU' : 'ontos 그래프 — WebGPU 엣지 흐름') + '</title>' +
   "<style>" +
   "*{box-sizing:border-box}body{margin:0;font-family:'Segoe UI','Malgun Gothic','Apple SD Gothic Neo',system-ui,sans-serif;color:#e6e9ef;background:#0f1115;font-size:15px}" +
   // padding-left 64px: the dashboard's fixed hamburger button (outer wrapper page) floats over
@@ -207,16 +239,20 @@ const html =
   "#iso{max-width:1000px;font-size:14px}#iso details{margin:4px 0}#iso summary{cursor:pointer;display:flex;align-items:center;gap:6px}" +
   "#iso ul{margin:6px 0 10px 18px;padding:0;columns:2;font-size:14px}#iso li{margin:2px 0;break-inside:avoid;list-style:disc}" +
   "</style><script type=\"importmap\">{\"imports\":{\"three\":\"https://unpkg.com/three@0.184.0/build/three.webgpu.js\",\"three/webgpu\":\"https://unpkg.com/three@0.184.0/build/three.webgpu.js\",\"three/tsl\":\"https://unpkg.com/three@0.184.0/build/three.tsl.js\",\"three/addons/\":\"https://unpkg.com/three@0.184.0/examples/jsm/\"}}</script></head><body>" +
-  "<header><h1>ontos 지식 그래프 — WebGPU 엣지 흐름 (시제품)</h1><div class=meta id=counts></div></header>" +
-  '<div id="bar"><div id="types"></div><input id="q" placeholder="라벨 검색 — 일치 강조 · Enter=첫 일치로 이동"> <span id="qcount"></span><button id="fit" title="전체를 화면에 맞춤">⊙ 중앙 정렬</button><label id="viewMode">보기 <select><option value="3d" selected>3D · WebGPU</option><option value="2d">2D · Canvas</option></select></label></div>' +
+  "<header><h1>" + (SCHEMA_MODE ? "온톨로지 스키마 — 유형과 허용 관계 (3D)" : ONTOLOGY_MODE ? "온톨로지 그래프 — WebGPU (규칙을 통과한 관계만)" : "ontos 지식 그래프 — WebGPU 엣지 흐름 (시제품)") + "</h1><div class=meta id=counts></div></header>" +
+  '<script>var ONT=' + (ONTOLOGY_MODE?'true':'false') + ',SCHEMA=' + (SCHEMA_MODE?'true':'false') +
+    ',SELFN=' + SCHEMA_SELF_COUNT + ';</scr'+'ipt><div id="bar"><div id="types"></div><input id="q" placeholder="라벨 검색 — 일치 강조 · Enter=첫 일치로 이동"> <span id="qcount"></span><button id="fit" title="전체를 화면에 맞춤">⊙ 중앙 정렬</button><label id="viewMode">보기 <select><option value="3d" selected>3D · WebGPU</option><option value="2d">2D · Canvas</option></select></label></div>' +
   '<div id="wrap"><canvas id="g"></canvas><div id="info"></div><div id="detail"></div>' +
   '<details id="legend" open><summary>범례 · 조작</summary><div id="legendBody"></div></details></div>' +
   '<div id="isoWrap"><div id="isoPanel"><div id="iso"></div></div><div id="isoBar"><span id="isoSum">외딴 노드 (연결선 없음)</span><span id="isoCaret">▲</span></div></div>' +
   "<script>window.__ONTOS__=" +
   data +
   ";document.getElementById('counts').textContent=" +
-  '"객체 "+window.__ONTOS__.objects.length+"개 · 관계 "+window.__ONTOS__.relations.length+"개 · 색인 "+window.__ONTOS__.stamp+" (오프라인 단독 실행)";' +
-  "if(new URLSearchParams(location.search).get('embed')==='1'){var _vml=document.getElementById('viewMode');if(_vml)_vml.style.display='none';}var _vm=document.querySelector('#viewMode select');if(_vm)_vm.addEventListener('change',function(e){location.href='/graph?v='+e.target.value;});" +
+  '"객체 "+window.__ONTOS__.objects.length+"개 · 관계 "+window.__ONTOS__.relations.length+"개 · 색인 "+window.__ONTOS__.stamp' +
+  '+((typeof SCHEMA!=="undefined"&&SCHEMA)?" · 읽는 법: 유형 → 관계 → 유형":" (오프라인 단독 실행)");' +
+  "if(new URLSearchParams(location.search).get('embed')==='1'){var _vml=document.getElementById('viewMode');if(_vml)_vml.style.display='none';}var _vm=document.querySelector('#viewMode select');if(_vm)_vm.addEventListener('change',function(e){location.href=(ONT?'/ontology':'/graph')+'?v='+e.target.value;});" +
+  "</script><script>" +
+  DRILL +
   "</script><script type=\"module\">" +
   RENDER +
   "</script></body></html>";
