@@ -1,0 +1,313 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>온톨로지 그래프 — VortEX</title>
+<!--
+  /ontology — the ONTOLOGY view, deliberately different from /graph (지식 그래프).
+
+  /graph draws everything the instance knows. This page draws only what CONFORMS to the
+  ontology: canonical typed ids from the trusted `relations` table, every edge labelled with
+  its relation type, shown BESIDE the rule table (domain/range) that decides which pairs are
+  legal at all. That contrast is the point — a graph of raw facts is not an ontology; the
+  vocabulary and the rules are what make it one, so they sit next to the picture instead of
+  being invisible.
+-->
+<style>
+  :root { --bg:#0c0f14; --panel:#141a22; --line:#1f2833; --fg:#e6edf3; --dim:#8b98a5; --accent:#4aa3ff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:13px/1.5 "Malgun Gothic", -apple-system, "Segoe UI", sans-serif; }
+  #wrap { display:flex; height:100%; }
+  #stage { position:relative; flex:1; min-width:0; }
+  canvas { display:block; width:100%; height:100%; cursor:grab; }
+  canvas.drag { cursor:grabbing; }
+  #legend { position:absolute; top:12px; left:12px; background:rgba(20,26,34,.92);
+    border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  #legend b { display:block; margin-bottom:6px; font-weight:600; color:var(--dim); font-size:11px; }
+  .lg { display:flex; align-items:center; gap:7px; margin:3px 0; }
+  .dot { width:11px; height:11px; border-radius:50%; }
+  #hint { position:absolute; bottom:10px; left:12px; color:var(--dim); font-size:11px; }
+  #tip { position:absolute; pointer-events:none; background:#0a0d12; border:1px solid var(--accent);
+    border-radius:8px; padding:7px 9px; max-width:340px; display:none; font-size:12px; }
+  aside { width:340px; flex:none; border-left:1px solid var(--line); background:var(--panel);
+    overflow:auto; padding:14px; }
+  h1 { font-size:15px; margin:0 0 2px; }
+  .sub { color:var(--dim); font-size:11px; margin-bottom:12px; }
+  h2 { font-size:12px; color:var(--dim); margin:16px 0 6px; }
+  table { width:100%; border-collapse:collapse; font-size:11px; }
+  td, th { border-bottom:1px solid var(--line); padding:3px 4px; text-align:left; vertical-align:top; }
+  th { color:var(--dim); font-weight:500; }
+  code { background:#0a0d12; padding:1px 4px; border-radius:4px; font-size:11px; }
+  label { display:flex; align-items:center; gap:6px; margin:2px 0; font-size:12px; cursor:pointer; }
+  .stat { display:flex; justify-content:space-between; padding:2px 0; }
+  .stat span:last-child { color:var(--accent); font-variant-numeric:tabular-nums; }
+  .note { color:var(--dim); font-size:11px; margin-top:8px; }
+  button { background:#1b2430; color:var(--fg); border:1px solid var(--line); border-radius:7px;
+    padding:5px 9px; font-size:12px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+</style>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="c"></canvas>
+    <div id="legend"><b>대상 유형</b><div id="lg"></div></div>
+    <div id="hint">드래그로 이동 · 휠로 확대 · 노드에 올리면 상세</div>
+    <div id="tip"></div>
+  </div>
+  <aside>
+    <h1>온톨로지 그래프</h1>
+    <div class="sub">규칙을 통과한 관계만 그립니다 — 지식 그래프(<code>/graph</code>)와 다릅니다</div>
+    <div id="stats"></div>
+    <h2>표시</h2>
+    <label><input type="checkbox" id="iso" /> 고립 대상도 표시</label>
+    <label><input type="checkbox" id="lbl" checked /> 관계 이름 표시</label>
+    <button id="re">다시 배치</button>
+    <h2>대상 유형</h2><div id="ftypes"></div>
+    <h2>관계 유형</h2><div id="frels"></div>
+    <h2>허용 관계 (규칙표)</h2>
+    <table id="dr"><thead><tr><th>관계</th><th>출발</th><th>도착</th></tr></thead><tbody></tbody></table>
+    <div class="note" id="drnote"></div>
+  </aside>
+</div>
+<script>
+const COLORS = { problem:"#ff6b6b", decision:"#4aa3ff", rule:"#9d7bff", action:"#ffb14a",
+  component:"#3ddc97", person:"#ff8ad8", doc:"#69d2e7", project:"#f7d154" };
+const KO = { problem:"문제", decision:"결정", rule:"규칙", action:"행동·절차",
+  component:"구성요소", person:"사람", doc:"문서", project:"프로젝트" };
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let G = { nodes:[], edges:[], vocabulary:null, counts:{} };
+let N = [], E = [];
+let view = { x:0, y:0, k:1 };
+const hidden = { type:new Set(), rel:new Set() };
+let showIso = false, showLbl = true, hover = null, drag = null;
+
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const row = (k, v) => '<div class="stat"><span>' + k + "</span><span>" + v + "</span></div>";
+
+function fit() {
+  const r = cv.getBoundingClientRect();
+  cv.width = Math.max(1, Math.round(r.width * devicePixelRatio));
+  cv.height = Math.max(1, Math.round(r.height * devicePixelRatio));
+  draw();
+}
+addEventListener("resize", fit);
+
+function build() {
+  const byId = new Map(G.nodes.map((n) => [n.id, n]));
+  const deg = new Map();
+  for (const e of G.edges) {
+    deg.set(e.source, (deg.get(e.source) || 0) + 1);
+    deg.set(e.target, (deg.get(e.target) || 0) + 1);
+  }
+  const okType = (t) => !hidden.type.has(t);
+  let edges = G.edges.filter((e) => !hidden.rel.has(e.rel));
+  edges = edges.filter((e) => {
+    const a = byId.get(e.source), b = byId.get(e.target);
+    return a && b && okType(a.type) && okType(b.type);
+  });
+  const linked = new Set();
+  for (const e of edges) { linked.add(e.source); linked.add(e.target); }
+  N = G.nodes.filter((n) => okType(n.type) && (linked.has(n.id) || (showIso && !deg.get(n.id))));
+  const side = Math.min(cv.width, cv.height) / devicePixelRatio;
+  const R = Math.max(160, side * 0.40);
+  N.forEach((n, i) => {
+    const a = (i / Math.max(1, N.length)) * Math.PI * 2;
+    n.x = Math.cos(a) * R * (0.55 + 0.45 * ((i * 37) % 11) / 11);
+    n.y = Math.sin(a) * R * (0.55 + 0.45 * ((i * 53) % 13) / 13);
+    n.d = deg.get(n.id) || 0;
+  });
+  const idx = new Map(N.map((n) => [n.id, n]));
+  E = edges.filter((e) => idx.has(e.source) && idx.has(e.target))
+    .map((e) => ({ rel:e.rel, a:idx.get(e.source), b:idx.get(e.target) }));
+  relax(N.length > 260 ? 140 : 300);
+  document.getElementById("stats").innerHTML =
+    row("표시된 대상", N.length + " / " + (G.counts.objects || 0)) +
+    row("표시된 관계", E.length + " / " + (G.counts.relations || 0)) +
+    row("고립 대상", G.counts.isolated || 0) +
+    row("제안층 (여기 없음)", G.counts.proposals || 0);
+  draw();
+}
+
+// A very small force layout. No external library on purpose (the dashboard is offline and
+// local): repulsion is computed against neighbouring grid cells only, so a few hundred
+// nodes settle instantly instead of running an O(n^2) pass.
+function relax(steps) {
+  const K = 118, CELL = 150;
+  for (let s = 0; s < steps; s++) {
+    const grid = new Map();
+    for (const n of N) {
+      const key = Math.round(n.x / CELL) + ":" + Math.round(n.y / CELL);
+      let cell = grid.get(key);
+      if (!cell) { cell = []; grid.set(key, cell); }
+      cell.push(n);
+    }
+    for (const n of N) {
+      let fx = -n.x * 0.0026, fy = -n.y * 0.0026;
+      const gx = Math.round(n.x / CELL), gy = Math.round(n.y / CELL);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const cell = grid.get((gx + dx) + ":" + (gy + dy));
+          if (!cell) continue;
+          for (const m of cell) {
+            if (m === n) continue;
+            let ddx = n.x - m.x, ddy = n.y - m.y, d2 = ddx * ddx + ddy * ddy;
+            if (d2 < 1) { ddx = Math.random() - 0.5; ddy = Math.random() - 0.5; d2 = 1; }
+            if (d2 > CELL * CELL) continue;
+            const d = Math.sqrt(d2), f = (K * K) / d2 * 0.05;
+            fx += ddx / d * f; fy += ddy / d * f;
+          }
+        }
+      }
+      n.fx = fx; n.fy = fy;
+    }
+    for (const e of E) {
+      const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.hypot(dx, dy) || 1;
+      const f = (d - K) * 0.011;
+      e.a.fx += dx / d * f; e.a.fy += dy / d * f;
+      e.b.fx -= dx / d * f; e.b.fy -= dy / d * f;
+    }
+    for (const n of N) {
+      n.x += Math.max(-9, Math.min(9, n.fx));
+      n.y += Math.max(-9, Math.min(9, n.fy));
+    }
+  }
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#0c0f14";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  const k = devicePixelRatio * view.k;
+  ctx.setTransform(k, 0, 0, k, cv.width / 2 + view.x * devicePixelRatio, cv.height / 2 + view.y * devicePixelRatio);
+  ctx.lineWidth = 1 / view.k;
+  for (const e of E) {
+    const on = hover && (e.a === hover || e.b === hover);
+    ctx.strokeStyle = on ? "#4aa3ff" : "#2b3644";
+    ctx.beginPath();
+    ctx.moveTo(e.a.x, e.a.y);
+    ctx.lineTo(e.b.x, e.b.y);
+    ctx.stroke();
+    if (showLbl && (view.k > 0.8 || on)) {
+      const mx = (e.a.x + e.b.x) / 2, my = (e.a.y + e.b.y) / 2;
+      let ang = Math.atan2(e.b.y - e.a.y, e.b.x - e.a.x);
+      if (ang > Math.PI / 2 || ang < -Math.PI / 2) ang += Math.PI;
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.rotate(ang);
+      ctx.font = (9 / view.k) + "px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = on ? "#cfe6ff" : "#6d7c8c";
+      ctx.fillText(e.rel, 0, -3 / view.k);
+      ctx.restore();
+    }
+  }
+  for (const n of N) {
+    const r = 7 + Math.min(9, n.d * 1.1);
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS[n.type] || "#8b98a5";
+    ctx.fill();
+    if (n === hover) {
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 2 / view.k;
+      ctx.stroke();
+      ctx.lineWidth = 1 / view.k;
+    }
+    if (view.k > 1.05 || n === hover) {
+      ctx.font = (10 / view.k) + "px sans-serif";
+      ctx.fillStyle = "#cbd5e1";
+      ctx.textAlign = "center";
+      ctx.fillText(n.label.slice(0, 26), n.x, n.y + r + 11 / view.k);
+    }
+  }
+}
+
+cv.addEventListener("mousedown", (ev) => {
+  drag = { x:ev.clientX, y:ev.clientY, vx:view.x, vy:view.y };
+  cv.classList.add("drag");
+});
+addEventListener("mouseup", () => { drag = null; cv.classList.remove("drag"); });
+cv.addEventListener("mousemove", (ev) => {
+  const r = cv.getBoundingClientRect();
+  if (drag) {
+    view.x = drag.vx + (ev.clientX - drag.x) / view.k;
+    view.y = drag.vy + (ev.clientY - drag.y) / view.k;
+    draw();
+    return;
+  }
+  const mx = (ev.clientX - r.left - r.width / 2) / view.k - view.x;
+  const my = (ev.clientY - r.top - r.height / 2) / view.k - view.y;
+  let best = null, bd = 20 / view.k;
+  for (const n of N) {
+    const d = Math.hypot(n.x - mx, n.y - my);
+    if (d < bd) { bd = d; best = n; }
+  }
+  if (best !== hover) { hover = best; draw(); }
+  const tip = document.getElementById("tip");
+  if (best) {
+    const links = E.filter((e) => e.a === best || e.b === best).map((e) => e.a === best
+      ? "→ " + e.rel + " → " + e.b.label.slice(0, 22)
+      : "← " + e.rel + " ← " + e.a.label.slice(0, 22));
+    tip.style.display = "block";
+    tip.style.left = (ev.clientX - r.left + 14) + "px";
+    tip.style.top = (ev.clientY - r.top + 12) + "px";
+    tip.innerHTML = "<b>" + esc(best.label.slice(0, 60)) + "</b><br><span style=\"color:#8b98a5\">" +
+      esc(KO[best.type] || best.type) + " · <code>" + esc(best.id.slice(0, 52)) + "</code></span>" +
+      (links.length ? "<br>" + links.slice(0, 8).map(esc).join("<br>") : "");
+  } else {
+    tip.style.display = "none";
+  }
+});
+cv.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  view.k = Math.max(0.25, Math.min(4, view.k * (ev.deltaY < 0 ? 1.12 : 0.89)));
+  draw();
+}, { passive:false });
+
+function chips(el, items, set) {
+  el.innerHTML = "";
+  for (const pair of items) {
+    const key = pair[0], n = pair[1];
+    const l = document.createElement("label");
+    l.innerHTML = "<input type=\"checkbox\" checked> <span>" + esc(KO[key] || key) +
+      "</span> <span style=\"color:#8b98a5\">" + n + "</span>";
+    el.appendChild(l);
+    l.querySelector("input").addEventListener("change", (ev) => {
+      if (ev.target.checked) set.delete(key); else set.add(key);
+      build();
+    });
+  }
+}
+
+fetch("/api/ontology/graph").then((r) => r.json()).then((g) => {
+  G = g;
+  const byType = Object.entries(g.counts.byType || {});
+  document.getElementById("lg").innerHTML = byType.map((p) =>
+    "<div class=\"lg\"><span class=\"dot\" style=\"background:" + (COLORS[p[0]] || "#8b98a5") +
+    "\"></span>" + esc(KO[p[0]] || p[0]) + " <span style=\"color:#8b98a5\">" + p[1] + "</span></div>").join("");
+  chips(document.getElementById("ftypes"), byType, hidden.type);
+  chips(document.getElementById("frels"), Object.entries(g.counts.byRel || {}), hidden.rel);
+  const tb = document.querySelector("#dr tbody");
+  const dr = g.vocabulary && g.vocabulary.domainRange;
+  if (dr) {
+    tb.innerHTML = Object.entries(dr).map((p) => {
+      const rel = p[0], v = p[1] || {};
+      const dom = (v.domain || []).map((x) => KO[x] || x).join(", ") || "모두";
+      const rng = (v.range || []).map((x) => KO[x] || x).join(", ") || "모두";
+      return "<tr><td><code>" + esc(rel) + "</code>" + (v.symmetric ? " ⇄" : "") +
+        "</td><td>" + esc(dom) + "</td><td>" + esc(rng) + "</td></tr>";
+    }).join("");
+    document.getElementById("drnote").textContent =
+      "이 표를 어기는 관계는 추출·제안·승격 세 지점에서 모두 거부되므로 위 그림에 존재할 수 없습니다. ⇄ 는 방향이 없는 관계입니다.";
+  } else {
+    tb.innerHTML = "<tr><td colspan=\"3\">규칙표를 읽을 수 없습니다 (ontos 애드온 필요)</td></tr>";
+  }
+  fit();
+  build();
+}).catch((err) => {
+  document.getElementById("stats").innerHTML =
+    "<div class=\"note\">그래프를 불러오지 못했습니다: " + esc(err.message) + "</div>";
+});
+
+document.getElementById("iso").addEventListener("change", (ev) => { showIso = ev.target.checked; build(); });
+document.getElementById("lbl").addEventListener("change", (ev) => { showLbl = ev.target.checked; draw(); });
+document.getElementById("re").addEventListener("click", () => build());
+</script>

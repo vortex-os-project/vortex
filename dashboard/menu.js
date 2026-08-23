@@ -20,6 +20,7 @@
   const ITEMS = [
     ["🌀", "대시보드", "/"],
     ["🕸", "지식 그래프", "/graph"],
+    ["🔷", "온톨로지 그래프", "/ontology"],
     ["🧩", "코드맵", "/code-map"],
     ["📖", "개념 가이드", "/concepts"],
     ...pages.filter((p) => !p.dev).map(pageItem),

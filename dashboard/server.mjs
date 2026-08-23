@@ -163,6 +163,58 @@ async function getDatabase() {
   }
   return Database;
 }
+
+// ── ontology graph (trusted layer only) ─────────────────────────────────────
+// Feeds /ontology. Deliberately reads ONLY `objects` + `relations`: those are written by
+// deterministic extraction or a human-confirmed promotion, so everything returned here has
+// passed the domain/range rules. Proposals are counted but never drawn — a picture that
+// mixed guesses into the ontology would be exactly the "raw graph" the view exists to
+// contrast with. Capped so a large instance cannot hang the page.
+const ONTOLOGY_EDGE_CAP = 2500;
+async function readOntologyGraph() {
+  const out = { nodes: [], edges: [], vocabulary: null, capped: false,
+    counts: { objects: 0, relations: 0, isolated: 0, proposals: 0, byType: {}, byRel: {} } };
+  if (!DATA_DIR) return out;
+  const db = join(DATA_DIR, "_indexes", "ontos.sqlite");
+  if (!existsSync(db)) return out;
+  const D = await getDatabase();
+  if (!D) return out;
+  let conn;
+  try {
+    conn = new D(db, { readonly: true, fileMustExist: true });
+    const all = (sql) => { try { return conn.prepare(sql).all(); } catch { return []; } };
+    const one = (sql) => { try { return conn.prepare(sql).get()?.n ?? 0; } catch { return 0; } };
+    out.nodes = all("SELECT id, type, subtype, label FROM objects ORDER BY id");
+    const edges = all("SELECT source_id AS source, target_id AS target, rel FROM relations ORDER BY rel, source_id");
+    out.capped = edges.length > ONTOLOGY_EDGE_CAP;
+    out.edges = out.capped ? edges.slice(0, ONTOLOGY_EDGE_CAP) : edges;
+    out.counts.objects = out.nodes.length;
+    out.counts.relations = edges.length;
+    out.counts.isolated = one(
+      "SELECT COUNT(*) n FROM objects o WHERE NOT EXISTS (SELECT 1 FROM relations r WHERE r.source_id = o.id OR r.target_id = o.id)");
+    out.counts.proposals = one("SELECT COUNT(*) n FROM relation_proposals");
+    for (const r of all("SELECT type k, COUNT(*) n FROM objects GROUP BY type ORDER BY n DESC")) out.counts.byType[r.k ?? "?"] = r.n;
+    for (const r of all("SELECT rel k, COUNT(*) n FROM relations GROUP BY rel ORDER BY n DESC")) out.counts.byRel[r.k ?? "?"] = r.n;
+  } catch {
+    /* fail-open: an empty graph renders as "nothing to show", never a 500 */
+  } finally {
+    try { conn?.close(); } catch { /* ignore */ }
+  }
+  // The RULE TABLE is the half that makes this an ontology view rather than a graph view,
+  // so it is read from the installed addon (single source of truth, never re-typed here).
+  try {
+    const root = DATA_DIR ? resolve(DATA_DIR, "..") : null;
+    const drPath = root ? join(root, "node_modules", "@vortex-os", "ontos", "dist", "enrich", "domain-range.js") : null;
+    if (drPath && existsSync(drPath)) {
+      const dr = await import(pathToFileURL(drPath).href);
+      out.vocabulary = { objectTypes: dr.OBJECT_TYPES ?? [], relationTypes: dr.RELATION_TYPES ?? [], domainRange: dr.DOMAIN_RANGE ?? null };
+    }
+  } catch {
+    /* older addon without the module — the page shows "규칙표를 읽을 수 없습니다" */
+  }
+  return out;
+}
+
 // ── @vortex-os/ontos module (tiered-extraction status helpers, 2026-07-06) ──
 // Lazy dynamic import from the INSTANCE's node_modules; an older ontos without the
 // helpers (or a missing add-on) resolves to null and every tiered feature degrades
@@ -2285,6 +2337,17 @@ const server = http.createServer(async (req, res) => {
       const pkgAbs = join(PACKAGED_PAGES_DIR, page.file);
       if (!existsSync(pkgAbs)) return send(res, 404, "page file missing", "text/plain");
       return send(res, 200, readFileSync(pkgAbs, "utf8"), "text/html; charset=utf-8");
+    }
+    if (url === "/ontology") {
+      // Ontology view (static page + /api/ontology/graph). Read fresh per request like the
+      // other static pages so an edit needs no restart.
+      const og = join(SCRIPT_DIR, "ontology.html");
+      return existsSync(og)
+        ? send(res, 200, readFileSync(og, "utf8"), "text/html; charset=utf-8")
+        : send(res, 404, "ontology.html missing", "text/plain");
+    }
+    if (url === "/api/ontology/graph") {
+      return send(res, 200, JSON.stringify(await readOntologyGraph()));
     }
     if (url === "/concepts") {
       // Concept guide (static, read fresh per request like index.html so edits need no restart).
