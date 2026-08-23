@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.3.15 -->
+<!-- docs-version: 0.4.0 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -131,6 +131,51 @@ proposal**, kept separate from the trusted graph.
 **Still a follow-up:** sensitive-transcript handling (local model / redaction) is not done
 — pilot on **non-sensitive** transcripts only. Verified by 119 tests + a real-conversation
 dogfood (cross-model verification + the privacy gate, end-to-end on real data).
+
+## Automatic lookup — the graph reads itself into the conversation
+
+A graph nobody opens is worth nothing, and "remember to check the graph" is an instruction that
+loses against whatever the agent is busy with. So the lookup is wired to the prompt instead of to
+the agent's discipline: `scripts/prompt-context.mjs` is a `UserPromptSubmit` hook that takes the
+terms out of what the user just wrote, looks them up, and injects the FACTS — matched objects with
+their typed relations, a failure class's recurrence count and the rules covering it, and proposals
+labelled as proposals so they are hedged rather than asserted. When the recall add-on is installed
+it also reaches memory bodies and past-conversation chunks, because the graph knows typed relations
+while recall knows what was actually said.
+
+```json
+{ "hooks": { "UserPromptSubmit": [ { "hooks": [
+  { "type": "command", "command": "node \"node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || exit 0", "timeout": 10 }
+] } ] } }
+```
+
+It is quiet when nothing matches, capped (2 objects · 3 relations · 2 proposals), ranked by how many
+distinct prompt terms pointed at the same object, and silent on every failure path — a lookup helper
+must never block a turn.
+
+## Documents, and the privacy line that lets them in
+
+`doc` objects come from the instance's own document roots (projects, reference, reports, personal
+records). They exist because references the author had already written — `[[작성필요-문서-리스트]]`,
+"see the tax summary" — had nothing to point at. Collection is a sorted recursive walk that never
+follows symlinks, and an object's id is its path relative to the source root, so a file at a root's
+top level keeps the id it always had while nested files stop colliding on their basename.
+
+Letting personal documents into the graph requires the egress line to be real rather than assumed.
+Every object carries the privacy class of the record it came from; the cross-vendor gate resolves a
+triple back to those classes and keeps a cross-model verdict off anything private, before the content
+scan runs. An unrecognised `privacy:` value is treated as private (fail closed); an ABSENT field falls
+back to the source root's declared default, because failing closed there would mute the entire
+failure ledger, which carries no privacy field at all. Worklogs and personal records default to
+private.
+
+## Wikilink candidates — the pile the extractor used to throw away
+
+Prose wikilinks are found, stored with the sentence they sit on, and offered as a typing worklist
+(`pendingLinkCandidates`), instead of being counted and dropped. A human verdict on a candidate is
+keyed to that sentence: editing elsewhere in the file keeps the verdict, rewriting the sentence brings
+the candidate back for another look. The worklist hides candidates whose target does not resolve and
+those already connected in the trusted graph.
 
 ## Dashboard integration
 
