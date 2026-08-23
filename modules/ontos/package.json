@@ -28,6 +28,7 @@
     "dist",
     "scripts/instance-root.mjs",
     "scripts/rebuild-ontos.mjs",
+    "scripts/prompt-context.mjs",
     "scripts/enrich-ontos.mjs",
     "scripts/enrich-conversation.mjs",
     "scripts/resolve-economy-model.mjs",
