@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.35 -->
+<!-- docs-version: 0.18.36 -->
 
 ```
  __   __       _   _____  __
@@ -183,6 +183,17 @@ from inside the instance and overrides the shipped copies per file. The
 knowledge-graph pages (`/graph`, per-item mining on `/extraction`) light up when
 the `@vortex-os/ontos` add-on is installed — without it they show a plain install
 notice instead of an error.
+
+Two of those pages answer different questions and are deliberately separate.
+`/graph` draws the instance's own facts — every object and typed relation it knows.
+`/ontology` draws the SCHEMA instead: the object types with their live counts, the
+relations as nodes between them, and the domain/range rule table with each rule's
+actual usage, so a relation that is allowed but has never been used shows up as an
+unconnected node rather than a zero buried in a table. Because a schema holds no
+individual facts, clicking a type or a relation lists its real instances and jumps
+straight into `/graph` focused on the one you pick — the two layers stay separate
+but never disconnected. Items with no relations are marked in that list before you
+click, since the graph only draws what is connected.
 
 ## Claude Code status bar (on by default)
 
