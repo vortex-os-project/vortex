@@ -90,7 +90,17 @@ export function createLocalResolver(store: OntosStore): LocalResolver {
     // The id's slug part is stored 60-char-truncated; indexing it verbatim is
     // fine because CANDIDATE slugs are never truncated — a >60-char source can
     // only merge via its (untruncated) label, never via a truncation collision.
-    const slugs = new Set([normSlug(obj.id.slice(colon + 1)), normSlug(obj.label)]);
+    // Path-shaped ids (0.4.0 doc objects: `doc:Work/…/작성필요-문서-리스트`) must ALSO be
+    // findable by their last segment, because that is how a human writes the reference —
+    // `[[작성필요-문서-리스트]]`. Without this the path id indexes only under the whole path and
+    // every by-name wikilink to a document silently fails to resolve (measured 2026-08-23:
+    // the 5 path-style `relations:` entries in the decision log, and by extension every
+    // document reference written by name). Ambiguity is already handled downstream: two docs
+    // sharing a basename put two candidates under that key and `unique()` refuses to guess,
+    // which is exactly right for the 12 measured README/SKILL collisions.
+    const idSlug = obj.id.slice(colon + 1);
+    const lastSegment = idSlug.includes("/") ? idSlug.slice(idSlug.lastIndexOf("/") + 1) : "";
+    const slugs = new Set([normSlug(idSlug), normSlug(obj.label), normSlug(lastSegment)]);
     for (const slug of slugs) {
       if (!slug) continue;
       put(typed, `${type}:${slug}`, obj.id);
@@ -102,8 +112,16 @@ export function createLocalResolver(store: OntosStore): LocalResolver {
     if (slug) put(bare, slug, canonicalId);
   }
 
-  const resolveRef: Resolver = (ref) => {
-    if (!ref || typeof ref !== "string") return null;
+  // A reference written as a PATH usually carries the extension — the decision log holds
+  // `relations: - "Projects/…/방향검토.md"` — and an id never does, so the extension has to come
+  // off before matching or the reference silently fails (measured 2026-08-23: 1 of 19 rejected
+  // entries was only this). Stripped on the REF side only; an object genuinely labelled "x.md"
+  // still indexes under its own name.
+  const stripMd = (r: string): string => (/[.]mdx?$/i.test(r) ? r.replace(/[.]mdx?$/i, "") : r);
+
+  const resolveRef: Resolver = (rawRef) => {
+    if (!rawRef || typeof rawRef !== "string") return null;
+    const ref = stripMd(rawRef);
     // Exact id/alias equality is trusted VERBATIM — aliases are human- or
     // deterministically seeded, so even a punctuation-only alias resolves
     // here by design; the content-free guard below applies to SLUG matching
