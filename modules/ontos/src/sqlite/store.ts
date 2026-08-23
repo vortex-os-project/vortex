@@ -1737,4 +1737,52 @@ export class OntosStore {
     }
     return false;
   }
+  // ── lookup for the automatic prompt context (0.4.0) ────────────────────────
+  // Substring search, not FTS: the corpus is ~1k objects, the terms come from a prompt (so
+  // precision matters more than recall), and adding an FTS table would be a second index to
+  // keep in step with a regenerable one. Degree rides along so the caller can rank a hub
+  // above a leaf without a second query.
+
+  /** Objects whose label or id contains `term` (case-insensitive), busiest first. */
+  searchObjects(term: string, limit = 4): { id: string; type: string; label: string; degree: number }[] {
+    const t = String(term ?? "").trim().toLowerCase();
+    if (t.length < 2) return [];
+    const like = "%" + t.replace(/[%_]/g, "") + "%";
+    return this.db
+      .prepare(
+        `SELECT o.id, o.type, o.label,
+                (SELECT COUNT(*) FROM relations r WHERE r.source_id = o.id OR r.target_id = o.id) AS degree
+           FROM objects o
+          WHERE lower(o.label) LIKE ? OR lower(o.id) LIKE ?
+          ORDER BY degree DESC, length(o.id)
+          LIMIT ?`,
+      )
+      .all(like, like, limit) as { id: string; type: string; label: string; degree: number }[];
+  }
+
+  /** Trusted relations touching `id`, with the OTHER end's label resolved for display. */
+  relationsFor(
+    id: string,
+    limit = 6,
+  ): { rel: string; direction: "in" | "out"; otherId: string; otherLabel: string }[] {
+    return this.db
+      .prepare(
+        `SELECT r.rel,
+                CASE WHEN r.source_id = ? THEN 'out' ELSE 'in' END AS direction,
+                CASE WHEN r.source_id = ? THEN r.target_id ELSE r.source_id END AS otherId,
+                COALESCE(o.label, CASE WHEN r.source_id = ? THEN r.target_id ELSE r.source_id END) AS otherLabel
+           FROM relations r
+           LEFT JOIN objects o
+             ON o.id = CASE WHEN r.source_id = ? THEN r.target_id ELSE r.source_id END
+          WHERE r.source_id = ? OR r.target_id = ?
+          ORDER BY r.rel
+          LIMIT ?`,
+      )
+      .all(id, id, id, id, id, id, limit) as {
+      rel: string;
+      direction: "in" | "out";
+      otherId: string;
+      otherLabel: string;
+    }[];
+  }
 }
