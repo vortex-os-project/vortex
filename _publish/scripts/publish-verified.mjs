@@ -7,7 +7,8 @@
 //
 // Publishing a .tgz runs NO lifecycle scripts, so this wrapper runs the same
 // gates the prepublishOnly chain would, explicitly, in order:
-//   require-changelog → require-docs-current → require-release-verification
+//   require-changelog → require-docs-current → require-dashboard-docs-current
+//   → require-release-verification
 //   → scan-leaks → (stamp + tarball byte check) → npm publish <tgz>
 
 import { existsSync, readFileSync } from "node:fs";
@@ -29,7 +30,7 @@ const abort = (why) => {
 
 // 1) The same gates a folder publish would run — explicit, because a tarball
 //    publish triggers no lifecycle scripts.
-for (const gate of ["require-changelog.mjs", "require-docs-current.mjs", "require-release-verification.mjs", "scan-leaks.mjs"]) {
+for (const gate of ["require-changelog.mjs", "require-docs-current.mjs", "require-dashboard-docs-current.mjs", "require-release-verification.mjs", "scan-leaks.mjs"]) {
   const r = spawnSync(process.execPath, [join(scriptsDir, gate)], { cwd: publishRoot, stdio: "inherit" });
   if (r.status !== 0) abort(`gate ${gate} refused (exit ${r.status})`);
 }
