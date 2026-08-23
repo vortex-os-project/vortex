@@ -12,7 +12,10 @@ CREATE TABLE IF NOT EXISTS objects (
   type TEXT NOT NULL,
   subtype TEXT,
   label TEXT NOT NULL,
-  source TEXT
+  source TEXT,
+  -- Privacy class of the source record (0.4.0): public | internal | private. The egress
+  -- gate sees only a triple, so the verdict has to live with the object.
+  privacy TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_objects_type ON objects(type);
 

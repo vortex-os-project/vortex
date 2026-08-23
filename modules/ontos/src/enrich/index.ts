@@ -182,7 +182,15 @@ export function ingestProposals(
     }
     // Egress gate (ontos-wide): a cross-model verdict is honored only with egress on +
     // affirmed non-sensitive + clean deterministic floor; else it tiers as self/LOW.
-    const verifier = gatedVerifier(raw.verifier, raw.sensitive, opts.crossVendorEgress === true, {
+    // PRIVACY LAYER (0.4.0), before the content scan. The content scan can only judge the
+    // text it is handed; it cannot know that "project:채무조정" came out of a personal record.
+    // Resolving the triple's endpoints back to their stored privacy class closes that gap, and
+    // an endpoint with no object at all resolves to "unknown" ⇒ blocked (fail-closed).
+    const privateEnds = store.egressBlockedFor([
+      resolve(raw.sourceRef) ?? "",
+      resolve(raw.targetRef) ?? "",
+    ]);
+    const verifier = gatedVerifier(raw.verifier, raw.sensitive, opts.crossVendorEgress === true && !privateEnds, {
       quote: raw.evidenceSpan,
       sourceRef: raw.sourceRef,
       rel: raw.rel,

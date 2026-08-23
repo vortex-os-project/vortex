@@ -267,6 +267,7 @@ export class OntosStore {
         this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
       }
     };
+    ensure("objects", "privacy", "TEXT"); // 0.4.0 privacy class on the object
     ensure("relation_proposals", "rejected_at", "TEXT");
     ensure("relation_proposals", "asked_at", "TEXT");
     // Chunk-params signature on the extraction watermark (2026-07-13), additive.
@@ -327,14 +328,16 @@ export class OntosStore {
   upsertObject(obj: OntObject): void {
     this.db
       .prepare(
-        `INSERT INTO objects (id, type, subtype, label, source)
-         VALUES (@id, @type, @subtype, @label, @source)
+        `INSERT INTO objects (id, type, subtype, label, source, privacy)
+         VALUES (@id, @type, @subtype, @label, @source, @privacy)
          ON CONFLICT(id) DO UPDATE SET
            type = excluded.type, subtype = excluded.subtype,
-           label = excluded.label, source = excluded.source`,
+           label = excluded.label, source = excluded.source,
+           privacy = excluded.privacy`,
       )
       .run({
         id: obj.id,
+        privacy: obj.privacy ?? null,
         type: obj.type,
         subtype: obj.subtype ?? null,
         label: obj.label,
@@ -1715,5 +1718,23 @@ export class OntosStore {
       )
       .get(a, b, b, a) as { hit: number } | undefined;
     return row !== undefined;
+  }
+  /**
+   * Would sending these object ids to a SECOND vendor cross the privacy line? True when any
+   * id is private OR UNKNOWN — an unresolved endpoint (a raw label the extractor could not
+   * canonicalise) has no privacy to check, so it fails closed. This is the enforcement point
+   * the design promised: the gate sees only a triple, and this resolves that triple.
+   */
+  egressBlockedFor(ids: readonly string[]): boolean {
+    for (const id of ids) {
+      if (!id) return true;
+      const row = this.db.prepare("SELECT privacy FROM objects WHERE id = ?").get(id) as
+        | { privacy: string | null }
+        | undefined;
+      if (!row) return true; // 해소되지 않은 끝점 = 알 수 없음 = 차단
+      const cls = row.privacy;
+      if (cls !== "public" && cls !== "internal") return true;
+    }
+    return false;
   }
 }

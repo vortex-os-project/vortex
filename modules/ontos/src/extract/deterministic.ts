@@ -2,6 +2,7 @@ import { makeRelId } from "../sqlite/store.js";
 import { DOMAIN_RANGE, RELATION_TYPES, domainRangeViolated, typeFromId } from "../enrich/domain-range.js";
 import type { ObjectType, OntObject, OntRelation, RelationType } from "../types.js";
 import type { ExtractResult, LinkCandidate, RecordInput, RelationDiagnostic } from "./types.js";
+import { privacyForRecord } from "../privacy.js";
 
 const ANCHOR_MAX = 400; // 앵커 창 크기 — 링크를 가운데 두고 앞뒤로 자른다
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
@@ -375,6 +376,7 @@ function fromOntosBlock(record: RecordInput): OntRelation[] {
 
 export function extractDeterministic(record: RecordInput): ExtractResult {
   const base = ((): ExtractResult => {
+    // 0.4.0: 소스 기록의 privacy 를 모든 오브젝트에 새긴다(교차벤더 전송 판정의 근거).
     switch (record.category) {
       case "failure":
         return fromFailure(record);
@@ -394,7 +396,17 @@ export function extractDeterministic(record: RecordInput): ExtractResult {
   // them (this is what lets a confirmed record-sourced relation survive a rebuild). Dedup by
   // relId — the block is authoritative for its own entries.
   const block = fromOntosBlock(record);
-  if (block.length === 0) return base;
-  const seen = new Set(block.map((r) => r.relId));
-  return { ...base, relations: [...base.relations.filter((r) => !seen.has(r.relId)), ...block] };
+  const merged = block.length === 0
+    ? base
+    : { ...base, relations: [...base.relations.filter((r) => !seen(block).has(r.relId)), ...block] };
+  // Stamp the source record's privacy class on EVERY object, in one place. Doing it per
+  // category would let a new category silently ship objects with no privacy, which the egress
+  // gate reads as "unknown" and blocks — a silent capability loss rather than a leak, but a
+  // regression either way. One place, always.
+  const cls = privacyForRecord(record.frontmatter, record.category);
+  return { ...merged, objects: merged.objects.map((o) => ({ ...o, privacy: cls })) };
+}
+
+function seen(block: readonly { readonly relId: string }[]): Set<string> {
+  return new Set(block.map((r) => r.relId));
 }

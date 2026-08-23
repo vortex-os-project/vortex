@@ -23,6 +23,12 @@ export interface OntObject {
   readonly label: string;
   /** Record path this object was extracted from (provenance). */
   readonly source?: string | null;
+  /**
+   * Privacy class of the SOURCE record, carried on the object so the cross-vendor egress
+   * gate can resolve any triple back to a verdict (it never sees frontmatter). See
+   * `privacy.ts` for how an absent field differs from an unrecognised one.
+   */
+  readonly privacy?: string | null;
 }
 
 /**

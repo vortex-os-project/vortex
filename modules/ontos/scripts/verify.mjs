@@ -60,6 +60,7 @@ import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 import { makeCandId } from "../dist/sqlite/store.js";
+import { classifyPrivacyValue, privacyForRecord } from "../dist/privacy.js";
 import { domainRangeViolated, DOMAIN_RANGE, RELATION_TYPES } from "../dist/enrich/domain-range.js";
 import { pendingLinkCandidates } from "../dist/enrich/index.js";
 
@@ -478,6 +479,13 @@ try {
     check("ingest: cross-model agreement -> MEDIUM; self -> LOW; deterministic dup -> HIGH", () => {
       // A deterministic supersedes edge already in the trusted graph.
       const detRel = makeRelId("decision:2026-06-17-x", "supersedes", "decision:2026-06-10-y");
+      // 0.4.0 privacy 계층: 끝점 오브젝트의 privacy 가 전송 허용이어야 cross-model 등급이
+      // 유지된다(오브젝트가 없으면 알 수 없음 → 차단). 실제 재구축이 새기는 값과 동일.
+      es.upsertObject({ id: "decision:2026-06-17-x", type: "decision", label: "x", privacy: "internal" });
+      es.upsertObject({ id: "decision:2026-06-10-y", type: "decision", label: "y", privacy: "internal" });
+      es.upsertObject({ id: "component:vortex-os/base", type: "component", label: "base", privacy: "internal" });
+      es.upsertObject({ id: "problem:failure:dist-trap", type: "problem", label: "dist trap", privacy: "internal" });
+      es.upsertObject({ id: "rule:feedback_build_first", type: "rule", label: "build first", privacy: "internal" });
       es.upsertRelation({ relId: detRel, rel: "supersedes", sourceId: "decision:2026-06-17-x", targetId: "decision:2026-06-10-y", provenance: "deterministic", confidence: 1 });
       const report = ingestProposals(es, [
         raw({ sourceRef: "component:vortex-os/base", rel: "affects", targetRef: "component:vortex-os/base", verifier: "cross-model", agreed: true, sensitive: false, evidenceSpan: "base affects base" }),
@@ -2075,6 +2083,10 @@ try {
     try {
       const rid = makeRelId("component:ra", "depends-on", "component:rb");
       // egress OFF -> cross-model record verdict downgraded to self/LOW
+      // 0.4.0 privacy 계층: 끝점 오브젝트의 privacy 가 전송 허용이어야 cross-model 등급이
+      // 유지된다(오브젝트가 없으면 알 수 없음 → 차단). 실제 재구축이 새기는 값과 동일.
+      gs.upsertObject({ id: "component:ra", type: "component", label: "ra", privacy: "internal" });
+      gs.upsertObject({ id: "component:rb", type: "component", label: "rb", privacy: "internal" });
       ingestProposals(gs, [{ sourceRef: "component:ra", rel: "depends-on", targetRef: "component:rb", evidencePath: "/r.md", evidenceSpan: "ra depends on rb", confidence: 0.8, verifier: "cross-model", agreed: true, sensitive: false }], { resolve: (x) => gs.resolveAlias(x) ?? x });
       assert.equal(gs.getProposal(rid).trust, "low");
       // egress ON + affirmed -> MEDIUM
@@ -2781,6 +2793,75 @@ try {
   } finally {
     cs.close();
     rmSync(ctmp, { recursive: true, force: true });
+  }
+}
+
+// ── privacy layer (0.4.0): the egress line, with its own tests ─────────────────
+{
+  console.log("\n[verify-ontos] privacy / egress");
+  const ptmp = mkdtempSync(join(tmpdir(), "vortex-ontos-priv-"));
+  const ps = new OntosStore(join(ptmp, "ontos.sqlite"));
+  try {
+    check("privacy: known values map, unrecognised value fails CLOSED, absent is null", () => {
+      assert.equal(classifyPrivacyValue("public"), "public");
+      assert.equal(classifyPrivacyValue("internal"), "internal");
+      assert.equal(classifyPrivacyValue("work"), "internal");
+      assert.equal(classifyPrivacyValue("personal"), "private");
+      assert.equal(classifyPrivacyValue("home"), "private");
+      assert.equal(classifyPrivacyValue("confidential"), "private", "모르는 값은 사적으로 취급");
+      assert.equal(classifyPrivacyValue("private"), "private");
+      assert.equal(classifyPrivacyValue(undefined), null);
+      assert.equal(classifyPrivacyValue("   "), null);
+    });
+    check("privacy: an ABSENT field falls back to the source root's declared default", () => {
+      // 실패장부 227건은 privacy 필드가 없다 — 여기서 차단하면 교차검증이 통째로 죽는다.
+      assert.equal(privacyForRecord({}, "failure"), "internal");
+      assert.equal(privacyForRecord({}, "worklog"), "private");
+      assert.equal(privacyForRecord({}, "personal-record"), "private");
+      assert.equal(privacyForRecord({}, "무슨카테고리"), "private", "모르는 카테고리도 닫는다");
+      assert.equal(privacyForRecord({ privacy: "personal" }, "failure"), "private", "명시 값이 기본값을 이긴다");
+    });
+    check("egress: private endpoint, unknown endpoint, and empty id all block; internal passes", () => {
+      ps.upsertObject({ id: "decision:pub", type: "decision", label: "pub", privacy: "public" });
+      ps.upsertObject({ id: "decision:int", type: "decision", label: "int", privacy: "internal" });
+      ps.upsertObject({ id: "decision:priv", type: "decision", label: "priv", privacy: "private" });
+      ps.upsertObject({ id: "decision:nul", type: "decision", label: "nul" });
+      assert.equal(ps.egressBlockedFor(["decision:pub", "decision:int"]), false);
+      assert.equal(ps.egressBlockedFor(["decision:int", "decision:priv"]), true);
+      assert.equal(ps.egressBlockedFor(["decision:int", "decision:missing"]), true, "없는 대상 = 알 수 없음 = 차단");
+      assert.equal(ps.egressBlockedFor(["decision:int", ""]), true, "미해소 끝점 = 차단");
+      assert.equal(ps.egressBlockedFor(["decision:nul"]), true, "privacy 미기재 = 차단(재구축이 채운다)");
+    });
+    check("egress: a private endpoint keeps a cross-model proposal at self/LOW even with egress ON", () => {
+      const rep = ingestProposals(ps, [{
+        sourceRef: "decision:priv", rel: "builds-on", targetRef: "decision:int",
+        evidencePath: "/p.md", evidenceSpan: "개인 기록에서 나온 관계", confidence: 0.9,
+        verifier: "cross-model", agreed: true, sensitive: false,
+      }], { resolve: (x) => x, crossVendorEgress: true });
+      assert.equal(rep.accepted, 1);
+      const got = ps.getProposal(makeRelId("decision:priv", "builds-on", "decision:int"));
+      assert.equal(got.trust, "low", "사적 끝점이면 교차모델 판정을 인정하지 않는다");
+      assert.equal(got.verified_by ?? got.verifiedBy, "self");
+    });
+    check("egress: the same proposal between two internal objects DOES reach cross-model", () => {
+      const rep = ingestProposals(ps, [{
+        sourceRef: "decision:int", rel: "builds-on", targetRef: "decision:pub",
+        evidencePath: "/p.md", evidenceSpan: "내부 문서 사이의 관계", confidence: 0.9,
+        verifier: "cross-model", agreed: true, sensitive: false,
+      }], { resolve: (x) => x, crossVendorEgress: true });
+      assert.equal(rep.accepted, 1);
+      const got = ps.getProposal(makeRelId("decision:int", "builds-on", "decision:pub"));
+      assert.equal(got.trust, "medium", "전송 허용 끝점이면 기존 등급이 유지되어야 한다");
+    });
+    check("privacy: the extractor stamps the class on every object it emits", () => {
+      const r = extractDeterministic({ path: "data/decision-log/x.md", category: "decision",
+        frontmatter: { type: "decision-log", privacy: "personal" }, body: "# t\n" });
+      assert.ok(r.objects.length > 0);
+      assert.ok(r.objects.every((o) => o.privacy === "private"), "모든 오브젝트에 새겨져야 한다");
+    });
+  } finally {
+    ps.close();
+    rmSync(ptmp, { recursive: true, force: true });
   }
 }
 
