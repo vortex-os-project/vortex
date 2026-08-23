@@ -61,7 +61,14 @@ export async function ensureWorklogEntry(
   }
 
   const path = store.pathFor(date, keyword, time);
-  const title = opts?.title ?? `${date} worklog`;
+  // Default TITLE, not just the filename. A bare heading of just the date tells a
+  // reader nothing, and the common caller (`vortex log <section>`) passes only a
+  // keyword — so the day's file opened with a topic-less heading while its FILENAME
+  // carried the topic (owner report 2026-08-23: the guard above had fixed only half
+  // of this). Reuse the source that named the file, keeping the RAW text so the
+  // heading reads naturally, capped so a long section title cannot run away.
+  const topic = explicit && explicit.toLowerCase() !== "worklog" ? explicit.slice(0, 120).trim() : "";
+  const title = opts?.title ?? (topic ? `${date} worklog — ${topic}` : `${date} worklog`);
   await mkdir(dirname(path), { recursive: true });
   // EXCLUSIVE create (`wx`) — the get()/write above is check-then-act, so two concurrent
   // sessions (supported) writing the same date+keyword+minute would otherwise silently

@@ -1368,6 +1368,19 @@ try {
         }
       }
 
+      // A keyword names the FILE and now also the HEADING: `vortex log <section>` passes
+      // only a keyword, and a bare date heading told the reader nothing (owner report
+      // 2026-08-23 — the filename guard had fixed only half of it).
+      const kwCtx = makeContext(await mkdtemp(join(tmpdir(), "vortex-worklog-title-")));
+      const rk = await ensureWorklogEntry(kwCtx, { now, keyword: "온톨로지 후보 정리" });
+      const rawk = existsSync(rk.path) ? await readFile(rk.path, "utf8") : "";
+      if (!rawk.includes("# 2026-05-30 worklog — 온톨로지 후보 정리")) {
+        fail("ensureWorklogEntry keyword title — expected a descriptive heading, got: " + rawk.slice(0, 160).replace(/s+/g, " "));
+      } else if (!rk.path.includes("온톨로지-후보-정리")) {
+        fail(`ensureWorklogEntry keyword title — filename lost the topic: ${rk.path}`);
+      } else {
+        log(`ensureWorklogEntry keyword drives BOTH filename and heading OK`);
+      }
       // Idempotent — second call must not overwrite, same path, created=false.
       const r2 = await ensureWorklogEntry(wlCtx, { now, body: "SHOULD NOT APPEAR" });
       const raw2 = existsSync(r2.path) ? await readFile(r2.path, "utf8") : "";
