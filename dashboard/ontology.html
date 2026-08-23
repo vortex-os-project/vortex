@@ -125,6 +125,10 @@ const FOV = 950;
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const row = (k, v) => '<div class="stat"><span>' + k + "</span><span>" + v + "</span></div>";
 const W = () => cv.clientWidth, H = () => cv.clientHeight;
+// Labels grow with zoom, but sub-linearly and clamped: a fixed screen-space size stayed
+// unreadable however far you zoomed in (owner report), while scaling 1:1 with the camera
+// turns two relation names into a wall of text as soon as you lean in.
+const labelPx = (base) => Math.max(base * 0.85, Math.min(26, base * Math.pow(view.k, 0.62)));
 
 // Projection — the ONE place that knows about 2D vs 3D. It writes screen coords onto the
 // node (sx/sy/sc) so hit-testing, labels and depth cues all read the same numbers instead of
@@ -323,17 +327,17 @@ function draw() {
     ctx.moveTo(e.a.sx, e.a.sy);
     ctx.lineTo(e.b.sx, e.b.sy);
     ctx.stroke();
-    if (showLbl && (on || (!focus && view.k > 0.85))) {
+    if (showLbl && (on || (focus && near) || (!focus && view.k > 0.8))) {
       const mx = (e.a.sx + e.b.sx) / 2, my = (e.a.sy + e.b.sy) / 2;
       let ang = Math.atan2(e.b.sy - e.a.sy, e.b.sx - e.a.sx);
       if (ang > Math.PI / 2 || ang < -Math.PI / 2) ang += Math.PI;
       ctx.save();
       ctx.translate(mx, my);
       ctx.rotate(ang);
-      ctx.font = (on ? "bold " : "") + "10px sans-serif";
+      ctx.font = (on ? "bold " : "") + labelPx(10.5) + "px sans-serif";
       ctx.textAlign = "center";
       ctx.fillStyle = on ? "#dbeeff" : "#6d7c8c";
-      ctx.fillText(relLabel(e.rel), 0, -4);
+      ctx.fillText(relLabel(e.rel), 0, -Math.max(4, labelPx(10.5) * 0.45));
       ctx.restore();
     }
   }
@@ -351,10 +355,10 @@ function draw() {
     if (n === selected) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3; ctx.stroke(); }
     else if (isFocus) { ctx.strokeStyle = "#cfe6ff"; ctx.lineWidth = 1.8; ctx.stroke(); }
     if (isFocus || (focus && near) || (!focus && (view.k > 1.05 || n.d >= 7)) || (matches.size && matched)) {
-      ctx.font = (isFocus ? "bold " : "") + "11px sans-serif";
+      ctx.font = (isFocus ? "bold " : "") + labelPx(11.5) + "px sans-serif";
       ctx.fillStyle = "#cbd5e1";
       ctx.textAlign = "center";
-      ctx.fillText(n.label.slice(0, 28), n.sx, n.sy + Math.max(2.2, r) + 12);
+      ctx.fillText(n.label.slice(0, 28), n.sx, n.sy + Math.max(2.2, r) + labelPx(11.5) + 2);
     }
   }
   ctx.globalAlpha = 1;
@@ -392,9 +396,11 @@ cv.addEventListener("mousemove", (ev) => {
     const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
     if (drag.node && mode === "2d") {
-      drag.node.x += dx / view.k - (drag.node.__lx || 0);
-      drag.node.y += dy / view.k - (drag.node.__ly || 0);
-      drag.node.__lx = dx / view.k; drag.node.__ly = dy / view.k;
+      // Follow the cursor directly (delta-accumulation drifts), and keep relaxing so the
+      // neighbours trail along — that live give is what makes the existing viewer feel easy.
+      drag.node.x = (p[0] - W() / 2 - view.x) / view.k;
+      drag.node.y = (p[1] - H() / 2 - view.y) / view.k;
+      relax(4);
     } else if (mode === "3d" && !drag.node) {
       view.ry = drag.ry + dx * 0.006;
       view.rx = Math.max(-1.4, Math.min(1.4, drag.rx + dy * 0.006));
@@ -422,7 +428,6 @@ cv.addEventListener("mousemove", (ev) => {
     tip.style.display = "none";
   }
 });
-addEventListener("mouseup", () => { for (const n of N) { delete n.__lx; delete n.__ly; } });
 cv.addEventListener("wheel", (ev) => {
   ev.preventDefault();
   const p = at(ev);
