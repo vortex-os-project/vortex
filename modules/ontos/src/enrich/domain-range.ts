@@ -29,6 +29,8 @@ export const RELATION_TYPES: readonly RelationType[] = [
   "applies",
   "builds-on",
   "relates-to",
+  "sibling-of",
+  "enforced-by",
 ];
 
 /**
@@ -55,7 +57,23 @@ export const DOMAIN_RANGE: Readonly<Record<RelationType, DomainRange>> = {
   applies: { domain: ["decision", "action", "rule"], range: ["rule"] },
   "builds-on": { domain: ["decision", "rule"], range: ["decision", "rule"] },
   "relates-to": { domain: [], range: [] },
+  "sibling-of": { domain: ["rule"], range: ["rule"], symmetric: true },
+  "enforced-by": { domain: ["rule", "decision"], range: ["action"] },
 };
+
+/**
+ * Compile-time exhaustiveness for the RUNTIME lists. The `Record<RelationType, …>` above
+ * already forces DOMAIN_RANGE to cover every relation, but `RELATION_TYPES` /
+ * `OBJECT_TYPES` are plain arrays: forgetting one there would make the vocabulary check
+ * reject a legal relation while everything still compiled (cross-review finding,
+ * 2026-08-23). These two lines fail the build instead.
+ */
+type _RelationsListed = Exclude<RelationType, (typeof RELATION_TYPES)[number]> extends never ? true : never;
+type _ObjectsListed = Exclude<ObjectType, (typeof OBJECT_TYPES)[number]> extends never ? true : never;
+const _relationsExhaustive: _RelationsListed = true;
+const _objectsExhaustive: _ObjectsListed = true;
+void _relationsExhaustive;
+void _objectsExhaustive;
 
 /** Read an object type from a canonical id prefix (`type:rest`). null = untyped/unresolved. */
 export function typeFromId(id: string): ObjectType | null {

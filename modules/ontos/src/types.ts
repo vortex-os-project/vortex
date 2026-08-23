@@ -45,7 +45,18 @@ export type RelationType =
   // decision/rule cross-references (authored in a record's `relations:` field):
   | "applies" // a decision/action/rule APPLIES a rule (구현/적용); range = rule
   | "builds-on" // a decision/rule EXTENDS a prior one (선례/연장선/확장); directional: source is the newer
-  | "relates-to"; // generic association (관련/연결) when nothing more specific fits
+  | "relates-to" // generic association (관련/연결) when nothing more specific fits
+  // 0.4.0 — added from MEASUREMENT, not taste: of 92 wikilink candidates judged by hand
+  // (2026-08-23), 42 could not be expressed at all. The two shapes below were 36 and 6 of
+  // them. Both are deliberately NARROW in domain/range so neither can drift into a second
+  // `relates-to`: the existing checks (deterministic extract / proposal validate / promote)
+  // then reject a wrong-typed pair with no new machinery.
+  | "sibling-of" // rule↔rule, SYMMETRIC: same family, or a boundary drawn between two rules
+  //             ("이 규칙과 같은 계열" / "그쪽은 A 한정, 이쪽은 B 한정"). Answers "which rules
+  //             do I read together, and which one do I keep confusing this with?"
+  | "enforced-by"; // rule|decision → action: the guard/runbook that carries it out. Answers
+  //             "what actually stops this from recurring?" — the failure-ladder question,
+  //             and the neighbour of `resolved-by` (problem → action).
 
 /** Where a relation came from (§4 / §5-bis provenance). */
 export type RelationProvenance = "deterministic" | "llm" | "wikilink-promoted";

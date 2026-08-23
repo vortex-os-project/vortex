@@ -32,10 +32,13 @@ verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
   migration, and `confirmProposal` / `rejectProposal` / `proposalsFor`.
 - **`extract/`** — the deterministic extractor (§4): failure ledger →
   recurring-failure subgraph (`recurs-as` occurrence→class, `covered-by` →rule);
-  decision-log → `decision:` objects (+ wikilink candidates); memory → `rule:`
+  decision-log → `decision:` objects (+ wikilink candidates, now STORED as a typing
+  worklist with their anchor sentence rather than counted and dropped); memory → `rule:`
   objects; runbooks → `action:` objects (`resolved-by` targets). A record's
   `relations:` frontmatter field is read into TYPED, durable relations
-  (`applies` →rule, `builds-on` lineage, `relates-to` generic) — validated for
+  (`applies` →rule, `builds-on` lineage, `sibling-of` rule↔rule family/boundary,
+  `enforced-by` →the guard or runbook that carries a rule or decision out,
+  `relates-to` generic) — validated for
   domain/range at extraction, with rejected entries and orphaned targets surfaced
   by the rebuild — so the decision graph carries the cross-references records
   actually make, not just wikilink candidates.

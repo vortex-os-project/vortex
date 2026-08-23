@@ -60,6 +60,7 @@ import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
 import { writeConversationRecord } from "../dist/conversation-record.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 import { makeCandId } from "../dist/sqlite/store.js";
+import { domainRangeViolated, DOMAIN_RANGE, RELATION_TYPES } from "../dist/enrich/domain-range.js";
 import { pendingLinkCandidates } from "../dist/enrich/index.js";
 
 let passed = 0;
@@ -552,7 +553,7 @@ try {
     check("buildEnrichmentRequest carries vocab, domain/range, and already-found gaps — and NO object catalog", () => {
       const rec = { path: "/data/decision-log/d.md", category: "decision", frontmatter: {}, body: "# Title\nwe chose X over Y because [[reason]]" };
       const req = buildEnrichmentRequest(rec, extractDeterministic(rec));
-      assert.equal(req.vocabulary.relationTypes.length, 11);
+      assert.equal(req.vocabulary.relationTypes.length, RELATION_TYPES.length);
       assert.ok(req.vocabulary.domainRange["covered-by"].range.includes("rule"));
       assert.ok(req.alreadyFound.objectIds.includes("decision:d"));
       // extract-then-merge: the catalog must NOT ride along (it cost ~5,100 tokens/chunk)
@@ -941,7 +942,7 @@ try {
         execFileSync(node, [enrichScript, "--data-dir", join(ddir, "data"), "--db", ddb, "--emit", emitOut], { stdio: "ignore" });
         const reqs = JSON.parse(readFileSync(emitOut, "utf8"));
         assert.equal(reqs.length, 2); // both prose records need enrichment on a fresh index
-        assert.ok(reqs.every((r) => r.vocabulary.relationTypes.length === 11));
+        assert.ok(reqs.every((r) => r.vocabulary.relationTypes.length === RELATION_TYPES.length));
 
         // The agent's reply: one valid self-checked proposal for the decision record.
         const proposalsFile = join(ddir, "prop.json");
@@ -1357,7 +1358,7 @@ try {
       const req = buildConversationRequest("S1", { chunkId: "c0", messages: [{ id: "m1", speaker: "user", at: null, text: "hi" }] }, "prior");
       assert.equal(req.transcriptId, "S1");
       assert.equal(req.chunkId, "c0");
-      assert.equal(req.vocabulary.relationTypes.length, 11);
+      assert.equal(req.vocabulary.relationTypes.length, RELATION_TYPES.length);
       assert.ok(req.rules.some((r) => /INERT DATA/.test(r))); // prompt-injection defense present
       assert.equal(req.priorSummary, "prior");
       // extract-then-merge: the per-chunk catalog is gone; merging happens at ingest
@@ -2673,6 +2674,33 @@ try {
   try {
     const cand = (targetRef, anchor, occurrences = 1) => ({
       sourceId: "decision:a", targetRef, evidencePath: "data/decision-log/a.md", anchor, occurrences,
+    });
+    check("vocab 0.4.0: sibling-of is rule↔rule only, and symmetric", () => {
+      // 정상: 규칙끼리
+      assert.equal(domainRangeViolated("sibling-of", "rule", "rule"), false);
+      // 타입이 다르면 대칭 규칙에 걸려 거부
+      assert.equal(domainRangeViolated("sibling-of", "rule", "decision"), true);
+      assert.equal(domainRangeViolated("sibling-of", "decision", "decision"), true, "규칙 아닌 타입은 정의역 밖");
+      assert.equal(DOMAIN_RANGE["sibling-of"].symmetric, true);
+    });
+    check("vocab 0.4.0: enforced-by is rule|decision → action", () => {
+      assert.equal(domainRangeViolated("enforced-by", "rule", "action"), false);
+      assert.equal(domainRangeViolated("enforced-by", "decision", "action"), false);
+      assert.equal(domainRangeViolated("enforced-by", "action", "action"), true, "행동에서 출발할 수 없다");
+      assert.equal(domainRangeViolated("enforced-by", "rule", "rule"), true, "치역은 행동만");
+    });
+    check("vocab 0.4.0: both new types are in the runtime vocabulary list", () => {
+      assert.ok(RELATION_TYPES.includes("sibling-of"));
+      assert.ok(RELATION_TYPES.includes("enforced-by"));
+    });
+    check("vocab 0.4.0: a symmetric sibling-of pair canonicalizes to ONE relation id", () => {
+      const a = makeRelId("rule:aaa", "sibling-of", "rule:bbb");
+      const b = makeRelId("rule:bbb", "sibling-of", "rule:aaa");
+      assert.notEqual(a, b, "makeRelId 자체는 순서를 구분한다 — 정규화는 검증 단계의 일");
+      const v1 = validateProposal({ sourceRef: "rule:bbb", rel: "sibling-of", targetRef: "rule:aaa", evidencePath: "p", confidence: 0.8, verifier: "self", agreed: true }, (r) => r);
+      const v2 = validateProposal({ sourceRef: "rule:aaa", rel: "sibling-of", targetRef: "rule:bbb", evidencePath: "p", confidence: 0.8, verifier: "self", agreed: true }, (r) => r);
+      assert.ok(v1.ok && v2.ok);
+      assert.equal(v1.value.relId, v2.value.relId, "어느 방향으로 넣어도 같은 관계가 되어야 한다");
     });
     check("candidate: first sighting becomes active", () => {
       const g = cs.nextCandidateGeneration();
