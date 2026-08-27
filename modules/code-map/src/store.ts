@@ -470,6 +470,91 @@ export class IndexLock {
 
 // Small helper shared by scan/indexer: normalized comparison key for paths
 // (lowercase + forward slashes) — Windows case-insensitivity (round-2 note).
+/** Counts of what a project currently occupies in the index — read before a
+ *  delete so the caller can say exactly what is about to disappear (and, after,
+ *  what did). */
+export interface ProjectFootprint {
+  id: number;
+  solution: string;
+  root: string;
+  files: number;
+  symbols: number;
+  edges: number;
+}
+
+/** Look up one project's footprint by solution name. Returns null when absent —
+ *  "never analyzed" and "analyzed but empty" are different answers and the
+ *  caller must be able to tell them apart. */
+export function projectFootprint(store: CodeMapStore, solution: string): ProjectFootprint | null {
+  const db = store.db;
+  const p = db.prepare(`SELECT id, solution, root FROM projects WHERE solution = ?`).get(solution) as
+    | { id: number; solution: string; root: string }
+    | undefined;
+  if (!p) return null;
+  const n = (sql: string): number =>
+    ((db.prepare(sql).get(p.id) as { n?: number } | undefined)?.n ?? 0);
+  return {
+    id: p.id,
+    solution: p.solution,
+    root: p.root,
+    files: n(`SELECT COUNT(*) n FROM files WHERE project_id = ?`),
+    symbols: n(`SELECT COUNT(*) n FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = ?`),
+    edges: n(`SELECT COUNT(*) n FROM edges WHERE project_id = ?`),
+  };
+}
+
+/** Delete every row belonging to a project.
+ *
+ *  One statement is enough: files/symbols/imports/edges/effective_exports all
+ *  declare ON DELETE CASCADE against projects (or files), and `openRaw` sets
+ *  `PRAGMA foreign_keys = ON`, so the cascade actually fires. Deleting the rows
+ *  by hand in the wrong order would be both slower and easier to get wrong.
+ *
+ *  Freed pages are NOT returned to the file system by the delete itself — SQLite
+ *  keeps them on the free list. `vacuum` reclaims them, at the cost of rewriting
+ *  the whole file; the caller decides, and either way we report the real size so
+ *  nobody is told "cleaned up" while the file is unchanged. */
+export function deleteProjectRows(
+  store: CodeMapStore,
+  solution: string,
+  opts?: { vacuum?: boolean },
+): {
+  deleted: ProjectFootprint | null;
+  bytesBefore: number;
+  bytesAfter: number;
+  vacuumed: boolean;
+  vacuumError?: string;
+} {
+  const before = projectFootprint(store, solution);
+  const sizeOf = (): number => {
+    try {
+      return statSync(store.dbPath).size;
+    } catch {
+      return 0;
+    }
+  };
+  const bytesBefore = sizeOf();
+  if (!before) return { deleted: null, bytesBefore, bytesAfter: bytesBefore, vacuumed: false };
+  store.db.prepare(`DELETE FROM projects WHERE id = ?`).run(before.id);
+  let vacuumed = false;
+  let vacuumError: string | undefined;
+  if (opts?.vacuum) {
+    // VACUUM cannot run inside a transaction and rewrites the file; on WAL it
+    // needs the checkpoint first or the reclaim is partial. It can also lose the
+    // race against another reader (SQLITE_BUSY) — and by then the DELETE has
+    // already committed, so a throw here would report "delete failed" for a
+    // delete that succeeded. Reclaiming disk is best-effort; the delete is not.
+    try {
+      store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      store.db.exec("VACUUM");
+      vacuumed = true;
+    } catch (e) {
+      vacuumError = String((e as Error)?.message ?? e);
+    }
+  }
+  return { deleted: before, bytesBefore, bytesAfter: sizeOf(), vacuumed, vacuumError };
+}
+
 export function pathKey(relPath: string): string {
   return relPath.replace(/\\/g, "/").toLowerCase();
 }

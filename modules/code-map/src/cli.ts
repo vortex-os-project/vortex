@@ -6,11 +6,18 @@
 // run inside one read transaction (consistent snapshot under WAL).
 
 import { writeFileSync, statSync, readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openStore, CODE_MAP_VERSION, type CodeMapStore } from "./store.js";
+import {
+  openStore,
+  CODE_MAP_VERSION,
+  deleteProjectRows,
+  projectFootprint,
+  type CodeMapStore,
+  type ProjectFootprint,
+} from "./store.js";
 import { runIndex } from "./indexer.js";
-import { addTarget, gitHead } from "./scan.js";
+import { addTarget, removeTarget, loadTargets, targetRootAbs, gitHead } from "./scan.js";
 
 type Out = (line: string) => void;
 
@@ -611,6 +618,66 @@ async function cmdAddTarget(instanceRoot: string, root: string, solutionArg: str
   }
 }
 
+/** Remove an analysis: unregister the target and/or drop its rows from the index.
+ *
+ *  Destructive, so it is a two-step by default — without `--yes` it only reports
+ *  what WOULD go. The registry entry and the indexed rows are separate things and
+ *  either can be missing (a target registered but never indexed; an old analysis
+ *  whose target was already dropped), so both are looked up and reported
+ *  independently rather than assumed to travel together. */
+async function cmdRemoveTarget(
+  instanceRoot: string,
+  selector: string,
+  opts: { yes: boolean; keepIndex: boolean; vacuum: boolean },
+  out: Out,
+): Promise<number> {
+  const targets = loadTargets(instanceRoot);
+  const looksLikePath = /[\\/]/.test(selector) || /^[A-Za-z]:/.test(selector) || selector === ".";
+  const registered = targets.find(
+    (t) => t.solution === selector || (looksLikePath && targetRootAbs(instanceRoot, t) === resolve(instanceRoot, selector)),
+  );
+  const solution = registered?.solution ?? selector;
+
+  const store = await openStore(instanceRoot);
+  let footprint: ProjectFootprint | null = null;
+  try {
+    footprint = projectFootprint(store, solution);
+    if (!registered && !footprint) {
+      out(`nothing named '${selector}' is registered or indexed — no change`);
+      store.close();
+      return 1;
+    }
+    out(`target '${solution}'${registered ? ` -> ${registered.root}` : " (not in the target list)"}`);
+    out(
+      footprint
+        ? `  indexed: files ${footprint.files} · symbols ${footprint.symbols} · edges ${footprint.edges}`
+        : `  indexed: nothing (never analyzed, or already removed)`,
+    );
+    if (!opts.yes) {
+      out(`\nnothing was deleted. re-run with --yes to remove${opts.keepIndex ? " the registration" : " the registration and the analysis"}.`);
+      store.close();
+      return 0;
+    }
+    if (!opts.keepIndex && footprint) {
+      const r = deleteProjectRows(store, solution, { vacuum: opts.vacuum });
+      const mb = (b: number): string => `${(b / 1024 / 1024).toFixed(1)}MB`;
+      out(`deleted analysis: files ${r.deleted?.files} · symbols ${r.deleted?.symbols} · edges ${r.deleted?.edges}`);
+      if (r.vacuumed) out(`  db ${mb(r.bytesBefore)} -> ${mb(r.bytesAfter)} (vacuumed)`);
+      else if (r.vacuumError) out(`  db ${mb(r.bytesAfter)} — DELETE succeeded; vacuum could not run (${r.vacuumError})`);
+      else out(`  db ${mb(r.bytesAfter)} — freed pages are reused by the next index, not returned to disk (use --vacuum to shrink the file)`);
+    } else if (opts.keepIndex) {
+      out(`kept the indexed rows (--keep-index)`);
+    }
+  } finally {
+    store.close();
+  }
+  if (registered) {
+    const { removed } = removeTarget(instanceRoot, selector);
+    out(removed ? `unregistered target '${removed.solution}'` : `target was already gone from the list`);
+  }
+  return 0;
+}
+
 async function cmdExport(store: CodeMapStore, file: string, out: Out): Promise<void> {
   // DB reads inside the short transaction; git verification and the file write
   // happen AFTER commit (Codex round-1 #1 — no process spawns / IO in the txn).
@@ -648,6 +715,8 @@ const USAGE = `code-map — multi-language code graph (files · symbols · impor
   code-map impact <file|symbol>                 change-impact candidates (2 hops)
   code-map status [--json]                      index health + VERIFIED freshness + unresolved ratios
   code-map add-target <root> [--solution <s>]   register + index a repo
+  code-map remove-target <solution|root>        drop an analysis — DRY RUN unless --yes
+                       [--yes] [--keep-index] [--vacuum]
   code-map export --json <file>                 data-contract summary JSON
 
 Grades: resolved = pinned to a definition · inferred = single global candidate ·
@@ -710,6 +779,18 @@ export async function runCodeMapCli(argv: string[], instanceRoot: string, out: O
         }
         await cmdAddTarget(instanceRoot, rest[0], flag("--solution"), out);
         return 0;
+      }
+      case "remove-target": {
+        if (!rest[0]) {
+          err("usage: code-map remove-target <solution|root> [--yes] [--keep-index] [--vacuum]");
+          return 1;
+        }
+        return await cmdRemoveTarget(
+          instanceRoot,
+          rest[0],
+          { yes: rest.includes("--yes"), keepIndex: rest.includes("--keep-index"), vacuum: rest.includes("--vacuum") },
+          out,
+        );
       }
       case "export": {
         const file = flag("--json");

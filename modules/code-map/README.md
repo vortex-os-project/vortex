@@ -56,6 +56,9 @@ instead of guessing.
 
 ```
 npx code-map add-target <repo-root>      # register + first index
+npx code-map remove-target <name|root>   # drop an analysis — DRY RUN unless --yes
+                                         #   --keep-index  unregister but keep the rows
+                                         #   --vacuum      return the freed pages to disk
 npx code-map index [--full]              # incremental / full rebuild
 npx code-map find <name>                 # definitions
 npx code-map callers <name|file:line>    # who calls this

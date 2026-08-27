@@ -129,6 +129,33 @@ export function targetRootAbs(instanceRoot: string, target: CodeMapTarget): stri
   return resolve(instanceRoot, target.root);
 }
 
+/** Unregister a target from the machine-local list.
+ *
+ *  The selector is matched against the solution NAME first; it is only treated
+ *  as a path when it actually looks like one (separator or drive letter). A bare
+ *  name must never be path-resolved against the instance root, or "memory-bank"
+ *  would silently match a target rooted at `<instance>/memory-bank`.
+ *
+ *  This removes the registry entry only — the indexed rows live in the SQLite
+ *  generation and are removed separately (see `deleteProjectRows`), so the two
+ *  can be done independently (unregister but keep the analysis, or vice versa). */
+export function removeTarget(
+  instanceRoot: string,
+  selector: string,
+): { removed: CodeMapTarget | null; targets: CodeMapTarget[] } {
+  const targets = loadTargets(instanceRoot);
+  const looksLikePath = /[\\/]/.test(selector) || /^[A-Za-z]:/.test(selector) || selector === ".";
+  const wantedAbs = looksLikePath ? resolve(instanceRoot, selector) : null;
+  const idx = targets.findIndex(
+    (t) => t.solution === selector || (wantedAbs !== null && targetRootAbs(instanceRoot, t) === wantedAbs),
+  );
+  if (idx < 0) return { removed: null, targets };
+  const removed = targets[idx];
+  const next = targets.filter((_, i) => i !== idx);
+  saveTargets(instanceRoot, next);
+  return { removed, targets: next };
+}
+
 function excludedByDefault(relPath: string): boolean {
   const parts = relPath.split("/");
   for (const part of parts.slice(0, -1)) {

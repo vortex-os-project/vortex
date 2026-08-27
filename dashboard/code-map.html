@@ -77,6 +77,14 @@
   #fbHead { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); }
   #fbHead .fbquick { display:flex; gap:6px; margin-left:auto; align-items:center; flex-wrap:wrap; }
   button.mini { padding:3px 9px; font-size:12px; border-radius:5px; }
+  /* 삭제는 되돌릴 수 없으므로 한 번에 실행하지 않는다 — 누르면 확인 버튼으로 바뀐다.
+     브라우저 confirm() 대신 인라인 2단계: 모달은 페이지 전체를 막는다. */
+  button.danger { color:var(--red); border-color:#5a2b34; }
+  button.danger:hover:not(:disabled) { background:#2a161b; border-color:var(--red); color:var(--red); }
+  table.targets td.del { text-align:right; white-space:nowrap; }
+  table.targets td.del .warn { color:var(--red); font-size:11.5px; margin-right:6px; }
+  table.targets .orphan { color:var(--amber); font-size:11px; border:1px solid #4a3a1e;
+    border-radius:4px; padding:0 5px; margin-left:5px; }
   #fbPath { padding:8px 14px; font:12px/1.5 Consolas,monospace; color:var(--accent2);
     border-bottom:1px solid var(--line); word-break:break-all; background:#0a0c10; }
   #fbList { overflow-y:auto; flex:1; min-height:220px; padding:6px 0; }
@@ -189,15 +197,51 @@
     const box = $("#tgtbox");
     if (!ST) { box.innerHTML = '<div class="empty">서버 응답이 없습니다</div>'; return; }
     if (!ST.installed) { box.innerHTML = '<div class="empty">code-map 부속이 설치되어 있지 않습니다 (인스턴스에 @vortex-os/code-map 필요)</div>'; return; }
-    if (!ST.targets.length) { box.innerHTML = '<div class="empty">등록된 대상이 없습니다 — 아래에 저장소 경로를 넣고 등록하세요</div>'; return; }
-    const bySol = new Map((ST.projects||[]).map(p => [p.solution, p]));
-    box.innerHTML = '<table class="targets"><tr><th>이름</th><th>경로</th><th>마지막 분석</th><th>기준 커밋</th></tr>' +
-      ST.targets.map(t => {
-        const p = bySol.get(t.solution);
-        const when = p && p.indexedAt ? new Date(p.indexedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
-        const head = p && p.head ? p.head + (p.dirty ? " (수정중)" : "") : "—";
-        return `<tr><td><b>${H(t.solution)}</b></td><td class="path">${H(t.root)}</td><td>${H(when)}</td><td>${H(head)}</td></tr>`;
-      }).join("") + "</table>";
+    const projects = ST.projects || [];
+    if (!ST.targets.length && !projects.length) { box.innerHTML = '<div class="empty">등록된 대상이 없습니다 — 아래에 저장소 경로를 넣고 등록하세요</div>'; return; }
+    const bySol = new Map(projects.map(p => [p.solution, p]));
+    const when = (iso) => iso ? new Date(iso).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
+    const delCell = (sol, p) =>
+      `<td class="del" data-sol="${H(sol)}" data-size="${H(p ? (p.files||0).toLocaleString() + "개 파일" : "미분석")}">` +
+      '<button class="mini danger" data-act="ask">삭제</button></td>';
+    const seen = new Set();
+    let rows = ST.targets.map(t => {
+      seen.add(t.solution);
+      const p = bySol.get(t.solution);
+      const head = p && p.head ? p.head + (p.dirty ? " (수정중)" : "") : "—";
+      return `<tr><td><b>${H(t.solution)}</b></td><td class="path">${H(t.root)}</td>` +
+        `<td>${H(when(p && p.indexedAt))}</td><td>${H(head)}</td>${delCell(t.solution, p)}</tr>`;
+    });
+    // 등록은 사라졌는데 색인에는 남아 있는 분석도 지울 수 있어야 "말끔히"가 성립한다 —
+    // 대상 목록만 그리면 이런 잔여물은 화면에 영영 안 나타나고 용량만 차지한다.
+    rows = rows.concat(projects.filter(p => !seen.has(p.solution)).map(p =>
+      `<tr><td><b>${H(p.solution)}</b><span class="orphan">등록 없음</span></td>` +
+      `<td class="path">${H(p.root || "—")}</td><td>${H(when(p.indexedAt))}</td><td>—</td>${delCell(p.solution, p)}</tr>`));
+    box.innerHTML = '<table class="targets"><tr><th>이름</th><th>경로</th><th>마지막 분석</th><th>기준 커밋</th><th></th></tr>' +
+      rows.join("") + "</table>";
+    box.querySelectorAll("td.del").forEach(bindDelCell);
+  }
+
+  // ── 분석 삭제 (2단계 확인) ──────────────────────────────────────────────
+  function bindDelCell(cell) {
+    const sol = cell.dataset.sol, size = cell.dataset.size || "";
+    const reset = () => { cell.innerHTML = '<button class="mini danger" data-act="ask">삭제</button>'; bindDelCell(cell); };
+    cell.querySelectorAll("button").forEach(b => b.addEventListener("click", async () => {
+      if (b.dataset.act === "ask") {
+        // 무엇이 얼마나 사라지는지 확인 단계에서 보여준다 — 목록만으로는 규모를 모른다.
+        cell.innerHTML = `<span class="warn">${H(sol)} · ${H(size)} 삭제?</span>` +
+          '<button class="mini danger" data-act="go">예, 삭제</button> <button class="mini" data-act="no">취소</button>';
+        bindDelCell(cell);
+        clearTimeout(cell._t); cell._t = setTimeout(reset, 8000); // 방치되면 안전한 쪽으로 되돌린다
+        return;
+      }
+      if (b.dataset.act === "no") { clearTimeout(cell._t); reset(); return; }
+      clearTimeout(cell._t);
+      cell.innerHTML = '<span class="warn">삭제 중…</span>';
+      const r = await POST("/api/code-map/remove-target", { solution: sol }).catch(e => ({ error: String(e) }));
+      if (r.error) { alert(r.error); reset(); return; }
+      watchJob(); // 작업 로그에 삭제 내역(파일·심볼·간선 수, 용량 변화)이 그대로 찍힌다
+    }));
   }
 
   // ── 폴더 선택 모달 ──────────────────────────────────────────────────────

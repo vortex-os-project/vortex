@@ -3030,6 +3030,42 @@ const server = http.createServer(async (req, res) => {
       const r2 = cmSpawn(args2, `등록+분석: ${solution || basename(abs)}`);
       return send(res, r2.error ? 500 : 202, JSON.stringify(r2.error ? r2 : { started: true, job: cmJobPublic() }));
     }
+    if (url === "/api/code-map/remove-target") {
+      // Destructive route — drops a project's rows from the index and unregisters the
+      // target. Same protections as the other mutating routes (POST + dashboard header
+      // + same-host origin). The CLI owns the actual deletion so store-schema knowledge
+      // stays in one place; the dashboard never deletes rows itself.
+      if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
+      if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
+      const orig3 = req.headers.origin;
+      if (orig3 && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(orig3)) return send(res, 403, JSON.stringify({ error: "foreign origin" }));
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      if (cmJob.running) return send(res, 409, JSON.stringify({ error: "분석이 진행 중입니다 — 끝난 뒤에 삭제하세요", job: cmJobPublic() }));
+      let solution = "", keepIndex = false, vacuum = true;
+      try {
+        const body = JSON.parse((await readRequestBody(req, 64 * 1024)) || "{}");
+        solution = typeof body.solution === "string" ? body.solution.trim() : "";
+        keepIndex = body.keepIndex === true;
+        vacuum = body.vacuum !== false;
+      } catch {
+        return send(res, 400, JSON.stringify({ error: "bad JSON body" }));
+      }
+      // A NAME only — never a path. `remove-target` also accepts a path selector, so
+      // letting an arbitrary string through would widen what this route can address.
+      if (!solution || !/^[\w.-]{1,64}$/.test(solution)) {
+        return send(res, 400, JSON.stringify({ error: "solution: 영문/숫자/._- 만 (1~64자)" }));
+      }
+      // Must match something that actually exists — a registered target OR an indexed
+      // project (an analysis can outlive its registration). A typo then deletes nothing.
+      const known = codeMapTargets().some((t) => t.solution === solution)
+        || ((await codeMapStatus()).projects || []).some((p) => p.solution === solution);
+      if (!known) return send(res, 404, JSON.stringify({ error: `그런 이름의 대상·분석이 없습니다: ${solution}` }));
+      const args3 = ["remove-target", solution, "--yes"];
+      if (keepIndex) args3.push("--keep-index");
+      else if (vacuum) args3.push("--vacuum");
+      const r3 = cmSpawn(args3, keepIndex ? `등록 해제: ${solution}` : `분석 삭제: ${solution}`);
+      return send(res, r3.error ? 500 : 202, JSON.stringify(r3.error ? r3 : { started: true, job: cmJobPublic() }));
+    }
     if (url === "/api/status") return send(res, 200, JSON.stringify(await buildStatus()));
     // Cheap launcher probe — identity only, none of buildStatus's file-system sweep.
     if (url === "/api/server") return send(res, 200, JSON.stringify({ server: serverIdentity() }));
