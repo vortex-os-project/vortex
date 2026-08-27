@@ -817,7 +817,8 @@ const USAGE = `code-map — multi-language code graph (files · symbols · impor
   code-map callers <name|file:line>             who calls this symbol
   code-map callees <name|file:line>             what this symbol calls
   code-map refs <name|file:line>                every graded reference
-  code-map impact <file|symbol>                 change-impact candidates (2 hops)
+  code-map impact <symbol|file:line>            where it is used + what could NOT be seen
+  code-map impact <file>                        file-level candidates (2 hops, over-approximate)
   code-map status [--json]                      index health + VERIFIED freshness + unresolved ratios
   code-map add-target <root> [--solution <s>]   register + index a repo
   code-map remove-target <solution|root>        drop an analysis — DRY RUN unless --yes
