@@ -64,7 +64,8 @@ npx code-map find <name>                 # definitions
 npx code-map callers <name|file:line>    # who calls this
 npx code-map callees <name|file:line>    # what this calls
 npx code-map refs <name|file:line>       # every graded reference
-npx code-map impact <file|symbol>        # change-impact candidates (2 hops)
+npx code-map impact <symbol|file:line>   # where it is used + what could NOT be seen
+npx code-map impact <file>               # file-level candidates (2 hops, over-approximate)
 npx code-map status [--json]             # health + VERIFIED freshness + unresolved ratios
 npx code-map export --json <file>        # data-contract summary (canonical JSON)
 ```

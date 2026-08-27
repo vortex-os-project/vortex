@@ -355,6 +355,99 @@ async function cmdRefs(store: CodeMapStore, arg: string, out: Out): Promise<void
   for (const c of ctxs) emitFreshnessNote(c, out, "  ", ctxs.length > 1);
 }
 
+/** Where a symbol is actually used, and how much of that the index could NOT see.
+ *
+ *  Split out of cmdImpact because the two answers have different shapes: this one
+ *  is site-level and precise (file:line you can jump to); the file-level hop
+ *  expansion below it is a deliberately wider net. Printing them as one flat list
+ *  is what made the old output read as "43 files, all equally suspicious".
+ */
+function reportSymbolUsage(store: CodeMapStore, sym: SymbolRow, out: Out): void {
+  const db = store.db;
+  const SITE_CAP = 400;
+  const sites = db
+    .prepare(
+      // The declaration itself is recorded as a reference to itself; that is not a
+      // USE and listing it makes the definition file look like a caller. Excluded by
+      // exact position, so a recursive call elsewhere in the body still counts.
+      `SELECT f.id AS file_id, f.path, e.src_line, e.kind, e.resolution
+       FROM edges e JOIN files f ON f.id = e.src_file_id
+       WHERE e.dst_symbol_id = ? AND e.resolution IN ('resolved','inferred')
+         AND NOT (e.src_file_id = ? AND e.src_line = ?)
+       ORDER BY f.path, e.src_line LIMIT ${SITE_CAP + 1}`,
+    )
+    .all(sym.id, sym.file_id, sym.line) as Array<{ file_id: number; path: string; src_line: number; kind: string; resolution: string }>;
+  const truncated = sites.length > SITE_CAP;
+  if (truncated) sites.length = SITE_CAP;
+
+  const byFile = new Map<string, typeof sites>();
+  for (const s of sites) {
+    const key = String(s.path).replace(/\\/g, "/");
+    if (!byFile.has(key)) byFile.set(key, []);
+    byFile.get(key)!.push(s);
+  }
+  const ranked = [...byFile.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+
+  out(`  confirmed use: ${sites.length} site(s) in ${byFile.size} file(s)${truncated ? ` (capped at ${SITE_CAP})` : ""}`);
+  const SHOW = 12;
+  for (const [path, ss] of ranked.slice(0, SHOW)) {
+    const lines = ss.map((s) => s.src_line);
+    const shown = lines.slice(0, 5).join(",") + (lines.length > 5 ? `,+${lines.length - 5}` : "");
+    const kinds = [...new Set(ss.map((s) => s.kind))].join("/");
+    const grades = [...new Set(ss.map((s) => s.resolution))].join("/");
+    out(`    ${path}:${shown}  (${ss.length} ${kinds}, ${grades})`);
+  }
+  if (ranked.length > SHOW) out(`    …and ${ranked.length - SHOW} more file(s)`);
+
+  // "areas touched" — first two path segments. Coarse on purpose: it answers
+  // "which parts of the tree does this change reach" without pretending the
+  // directory layout is the architecture.
+  const areas = [...new Set([...byFile.keys()].map((p) => p.split("/").slice(0, 2).join("/")))].sort();
+  if (areas.length) out(`  areas touched: ${areas.join(" · ")}`);
+
+  // ── what the index could NOT see ────────────────────────────────────────────
+  const projectId = (db.prepare(`SELECT project_id AS p FROM files WHERE id = ?`).get(sym.file_id) as { p: number }).p;
+  const twins = db
+    .prepare(
+      `SELECT f.path, s.line FROM symbols s JOIN files f ON f.id = s.file_id
+       WHERE s.name = ? AND f.project_id = ? AND s.id <> ? ORDER BY f.path LIMIT 10`,
+    )
+    .all(sym.name, projectId, sym.id) as Array<{ path: string; line: number }>;
+  const byName = db
+    .prepare(
+      `SELECT e.resolution_reason AS reason, COUNT(*) AS n, COUNT(DISTINCT e.src_file_id) AS files
+       FROM edges e WHERE e.project_id = ? AND e.dst_name = ? AND e.resolution = 'unresolved'
+       GROUP BY e.resolution_reason ORDER BY n DESC`,
+    )
+    .all(projectId, sym.name) as Array<{ reason: string; n: number; files: number }>;
+  const reexports = (db.prepare(`SELECT COUNT(*) AS n FROM effective_exports WHERE symbol_id = ?`).get(sym.id) as { n: number }).n;
+  const unknown = byName.reduce((a, r) => a + r.n, 0);
+
+  out(`  blind spots:`);
+  if (twins.length) {
+    out(`    ${twins.length} other definition(s) named '${sym.name}' in this project — some unresolved sites below may belong to them:`);
+    for (const t of twins) out(`      ${String(t.path).replace(/\\/g, "/")}:${t.line}`);
+  }
+  if (unknown) {
+    out(`    ${unknown} call/reference site(s) named '${sym.name}' the index could not pin to any definition (${byName.reduce((a, r) => a + r.files, 0)} file(s)):`);
+    for (const r of byName) out(`      ${r.reason}: ${r.n}`);
+  }
+  if (reexports > 1) out(`    re-exported through ${reexports - 1} other file(s) — importers may reach it under a different path`);
+  if (!twins.length && !unknown && reexports <= 1) out(`    none detected for this symbol`);
+
+  // The line that decides how the whole answer is read. An empty or short list
+  // must never be taken for "nothing else is affected".
+  if (unknown > 0 || truncated) {
+    out(`  verdict: ${sites.length} confirmed / ${unknown} unknown — TREAT THIS AS A LOWER BOUND. Read the unknown sites before concluding.`);
+  } else if (reexports > 1) {
+    // Not a lower bound for THIS symbol's sites, but a caller reaching it through a
+    // re-export barrel is easy to miss when grepping for the defining path.
+    out(`  verdict: ${sites.length} confirmed / 0 unknown — complete for CALL and REFERENCE edges, but it is re-exported: importers may name it via the barrel, not this file.`);
+  } else {
+    out(`  verdict: ${sites.length} confirmed / 0 unknown — this list is likely complete for CALL and REFERENCE edges.`);
+  }
+}
+
 async function cmdImpact(store: CodeMapStore, arg: string, out: Out): Promise<void> {
   const freshCtx = readTxn(store, (): ProjectVcs | null => {
     const db = store.db;
@@ -367,12 +460,22 @@ async function cmdImpact(store: CodeMapStore, arg: string, out: Out): Promise<vo
     let seedOriginFileId: number;
     const m = /^(.+):(\d+)$/.exec(arg);
     const asSymbol = findSymbols(store, arg);
-    if (asSymbol.length === 1 || m) {
+    const fileHit = db
+      .prepare(`SELECT id, path FROM files WHERE path_key LIKE ? LIMIT 2`)
+      .all(`%${arg.replace(/\\/g, "/").toLowerCase()}`) as Array<{ id: number; path: string }>;
+    // An AMBIGUOUS symbol name must not fall through to the file branch. It used to:
+    // `impact parseFrontmatter` (3 definitions) printed "no file matching
+    // 'parseFrontmatter'", which reads as "not indexed" when the real answer is
+    // "say which one". Route it to requireOneSymbol, whose message lists the choices.
+    const asSymbolQuery = asSymbol.length === 1 || !!m || (asSymbol.length > 1 && fileHit.length !== 1);
+    if (asSymbolQuery) {
       const sym = requireOneSymbol(store, arg, out);
       if (!sym) return null;
       seedSym = sym;
       seedOriginFileId = sym.file_id;
-      out(`impact candidates for symbol ${fmtSym(sym)}`);
+      out(`impact of ${fmtSym(sym)}`);
+      // Precise, actionable part first; the file-level hops below are the wider net.
+      reportSymbolUsage(store, sym, out);
       const direct = db
         .prepare(
           `SELECT DISTINCT e.src_file_id AS id, f.path FROM edges e JOIN files f ON f.id = e.src_file_id
@@ -380,20 +483,22 @@ async function cmdImpact(store: CodeMapStore, arg: string, out: Out): Promise<vo
         )
         .all(sym.id) as Array<{ id: number; path: string }>;
       for (const d of direct) seedFiles.set(d.id, d.path);
-      out(`  direct referrers (graded): ${direct.length} file(s)`);
-      for (const d of direct) out(`    ${d.path}`);
       seedFiles.set(sym.file_id, sym.path);
+      out(`  wider net — files reachable in 2 file-level hops (over-approximate):`);
     } else {
-      const fileRow = db
-        .prepare(`SELECT id, path FROM files WHERE path_key LIKE ? LIMIT 2`)
-        .all(`%${arg.replace(/\\/g, "/").toLowerCase()}`) as Array<{ id: number; path: string }>;
-      if (fileRow.length !== 1) {
-        out(fileRow.length ? `ambiguous file '${arg}' — be more specific` : `no file matching '${arg}' in the index`);
+      if (fileHit.length !== 1) {
+        out(
+          fileHit.length
+            ? `ambiguous file '${arg}' — be more specific`
+            : `no symbol or file matching '${arg}' in the index — try \`code-map find <name>\``,
+        );
+        const empty = emptyIndexHint(store);
+        if (empty) out(empty);
         return null;
       }
-      out(`impact candidates for file ${fileRow[0].path}`);
-      seedFiles.set(fileRow[0].id, fileRow[0].path);
-      seedOriginFileId = fileRow[0].id;
+      out(`impact candidates for file ${fileHit[0].path}`);
+      seedFiles.set(fileHit[0].id, fileHit[0].path);
+      seedOriginFileId = fileHit[0].id;
     }
 
     // fixed 2-hop reverse expansion over BOTH adjacency sources (round-2 note):
