@@ -497,7 +497,25 @@
     view.k = k2;
   }, { passive: false });
   $("#gHops").addEventListener("change", () => { if (seedId) loadGraph(seedId); });
-  $("#gProject").addEventListener("change", () => { if (MODE === "files") loadOverview(); loadHubs(); });
+  // 프로젝트를 바꾸면 화면에 있던 그래프·이동 이력·검색어는 전부 다른 저장소의 것이
+  // 되므로 통째로 버린다. 예전에는 files 모드만 다시 그리고 calls 모드는 목록만 갱신해서,
+  // 호출 지도에서는 이전 저장소의 그래프가 그대로 남아 "바꿔도 안 바뀐다"로 보였다
+  // (소유자 보고 2026-08-28). 캔버스는 직접 지워야 한다 — step()은 G가 없으면 루프를
+  // 멈출 뿐 마지막 프레임을 지우지 않는다.
+  $("#gProject").addEventListener("change", async () => {
+    G = null; seedId = 0;
+    view = { x: 0, y: 0, k: 1 };
+    ctx.clearRect(0, 0, vw(), vh());
+    HIST.length = 0;
+    $("#backBtn").style.display = "none";
+    $("#symq").value = "";
+    $("#suggest").classList.remove("on");
+    await loadHubs();
+    if (MODE === "files") { loadOverview(); return; }
+    // 부팅 때와 같은 규칙 — 가장 많이 호출되는 함수로 자동 시작해 빈 화면을 피한다.
+    if (HUBS.length) { $("#symq").value = HUBS[0].name; loadGraph(HUBS[0].id); }
+    else $("#ginfo").innerHTML = '이 저장소에는 해석된 호출 관계가 없습니다 — 위 검색창에 함수 이름을 넣어 보세요';
+  });
 
   // ── 하단 주요 함수 패널 ──────────────────────────────────────────────────
   let HUBS = [];
