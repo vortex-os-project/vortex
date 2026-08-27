@@ -201,8 +201,10 @@
     if (!ST.targets.length && !projects.length) { box.innerHTML = '<div class="empty">등록된 대상이 없습니다 — 아래에 저장소 경로를 넣고 등록하세요</div>'; return; }
     const bySol = new Map(projects.map(p => [p.solution, p]));
     const when = (iso) => iso ? new Date(iso).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
+    // 규모는 "색인 N개 파일분"으로 적는다. "N개 파일"이라고만 쓰면 저장소의 원본 파일을
+    // 그만큼 지운다는 뜻으로 읽힌다 — 실제로는 색인 DB의 기록만 지운다(소유자 지적 2026-08-28).
     const delCell = (sol, p) =>
-      `<td class="del" data-sol="${H(sol)}" data-size="${H(p ? (p.files||0).toLocaleString() + "개 파일" : "미분석")}">` +
+      `<td class="del" data-sol="${H(sol)}" data-size="${H(p ? "색인 " + (p.files||0).toLocaleString() + "개 파일분" : "아직 분석 안 함")}">` +
       '<button class="mini danger" data-act="ask">삭제</button></td>';
     const seen = new Set();
     let rows = ST.targets.map(t => {
