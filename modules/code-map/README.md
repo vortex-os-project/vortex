@@ -1,4 +1,4 @@
-<!-- docs-version: 0.1.2 -->
+<!-- docs-version: 0.2.0 -->
 
 # @vortex-os/code-map
 

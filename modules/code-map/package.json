@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/code-map",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Add-on — a multi-language code graph for analyzing large service codebases, layered on @vortex-os/base. Indexes files, symbols, imports/exports, call sites and references into a local SQLite database (web-tree-sitter WASM parsing, no native builds), with honest resolution grades (resolved/inferred/unresolved + reason) so the agent never over-claims. Query with find/callers/callees/refs/impact/status.",
   "license": "MIT",
   "author": "vortex-os-project",
