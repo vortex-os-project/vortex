@@ -77,7 +77,7 @@ export async function ensureWorklogEntry(
   try {
     const fh = await open(path, "wx");
     try {
-      await fh.writeFile(renderWorklogFile(date, title, opts?.body ?? ""), "utf8");
+      await fh.writeFile(renderWorklogFile(date, title, formatClock(time), opts?.body ?? ""), "utf8");
     } finally {
       await fh.close();
     }
@@ -92,13 +92,20 @@ export async function ensureWorklogEntry(
   return { path, date, keyword, created: true };
 }
 
-function renderWorklogFile(date: string, title: string, body: string): string {
+function renderWorklogFile(date: string, title: string, time: string, body: string): string {
   const trimmed = body.trimEnd();
   return (
     `---\n` +
     `type: worklog\n` +
     `created: ${date}\n` +
     `updated: ${date}\n` +
+    // Quoted deliberately: unquoted `12:34` is a sexagesimal INTEGER (754) under a
+    // YAML 1.1 loader such as PyYAML, while `06:45` stays a string — so an unquoted
+    // clock gives consumers parser-dependent types for the same field. The empty
+    // quoted string is likewise explicit ("open"), where a bare `finished:` is null
+    // in 1.2 and can be an empty string in 1.1 (cross-model review, 2026-08-29).
+    `started: "${time}"\n` +
+    `finished: ""\n` +
     `tags: [worklog]\n` +
     `---\n\n` +
     `# ${title}\n` +
@@ -149,4 +156,13 @@ function isoTime(d: Date): string {
   const h = String(d.getHours()).padStart(2, "0");
   const m = String(d.getMinutes()).padStart(2, "0");
   return `${h}${m}`;
+}
+
+/**
+ * `HHMM` (the filename form) → `HH:MM` (the frontmatter form). The filename keeps
+ * the compact form so it stays sortable and path-safe; the `started:` field is
+ * read by humans and summed for utilization, so it gets the readable form.
+ */
+function formatClock(hhmm: string): string {
+  return /^\d{4}$/.test(hhmm) ? `${hhmm.slice(0, 2)}:${hhmm.slice(2)}` : hhmm;
 }
