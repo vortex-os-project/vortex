@@ -35,8 +35,21 @@ Operating principle: **auto-maintain the operational memory; propose changes to 
   - **Correct `started:`** whenever the file was created later than the work began — wind-down writes, backfills, a session that ran an hour before anything was written down. Don't reconstruct what you can still read: the session-start report's 🕐 line and the per-turn current-time stamps are real clocks — take the start from those at the moment a work unit begins, rather than inferring it afterwards.
   - **Fill `finished:` when the unit ends.** Leave it `""` while the work is still open rather than inventing a value.
   - **A span that crosses midnight is date-qualified, and the entry stays filed under the START day**: `finished: "2026-08-30 00:10"`. Never write a bare `HH:MM` finish that is earlier than the start, and never a relative word like "익일" — both make the span unparseable or wrong by a day.
-  - **Open the body with one human-readable line** — `⏱️ 06:26 → 06:39 (13분)` — so the span is legible without parsing frontmatter.
-  - **Concurrent sessions overlap in real time.** Two sessions each recording 10:00–11:00 is one hour of the user's day, not two — so a utilization total must **union** overlapping spans, never sum them. Say so wherever you present such a total.
+  - **One worklog often holds several work units — then each unit gets its own measured span.** `started`/`finished` is only the outer envelope, and an envelope counts the *gaps between* units as worked time, which inflates the very number this exists to produce. So when the file holds more than one unit, fill `spans:` — one block per unit, in this shape:
+
+    ```yaml
+    spans:
+      - start: "06:26"
+        finish: "06:39"
+        what: "q4·q8 품질 비교"
+    ```
+
+    `start` / `finish` are `"HH:MM"`, or `"YYYY-MM-DD HH:MM"` when that endpoint falls on a different date than the entry (a unit running past midnight **must** date-qualify its finish — a bare finish earlier than its start is unreadable, not clever). `what` is double-quoted, so escape any `"` inside it as `\"`. An endpoint you did not observe is `""`.
+
+    **Totals are computed from `spans` only when it has entries** — an empty `spans: []` (the scaffolded default, and the normal state of a single-unit file) means "fall back to the envelope", never "zero minutes". A span with an empty endpoint is excluded from the total; say how many you excluded when you report one.
+  - **Every span endpoint must be OBSERVED, never estimated — which means you have to take the clock AT the boundary.** The current-time stamp injected on each user turn only marks *turns*; if you finish unit A and start unit B inside one turn, no clock was recorded at that transition, and reaching backward for the turn stamp or forward for the next one manufactures a plausible number. So **run a real time command at the moment a unit begins and again when it ends** (the turn stamp or the session-start 🕐 line counts only when the boundary genuinely coincides with it). Then write down what you measured, immediately — not at wind-down from memory. A plausible fabricated span is worse than a missing one, because nothing later can spot it. **If an endpoint was not observed** — you forgot to stamp it, compaction dropped it, or you are backfilling another day — leave that endpoint `""` rather than filling it in; a half-measured span still tells the truth about the half you measured. Round to the minute; do not invent seconds.
+  - **Open the body with one human-readable line** — `⏱️ 06:26 → 06:39 (13분)` — so the span is legible without parsing frontmatter. In a multi-unit file, put that line under each unit's own heading as well.
+  - **Concurrent sessions overlap in real time.** Two sessions each recording 10:00–11:00 is one hour of the user's day, not two — so a utilization total must **union** overlapping spans, never sum them (this applies across files *and* across `spans` entries). Say so wherever you present such a total.
   - **On a backfill, don't manufacture a lower bound.** A commit at 12:00 bounds the *finish*, not the start — three hours of work behind one commit is invisible. When the start is not supportable by evidence, leave `started: ""` and say in the reconstruction note that the span is unavailable; a span you mark unavailable is honestly excluded from the total, while a plausible-looking guess silently corrupts it. Where evidence does bound both ends, record it and mark it inferred.
 
   This applies to **every** worklog including short ones — for a utilization total a skipped short entry is an error, not a tidy omission. The handed-off-task rule below adds a *reported-to-the-user* elapsed time on top of this for unattended runs; it does not replace it.
@@ -130,7 +143,7 @@ Your content lives under `data/`. Each category answers a different question:
 
 | Category | Question it answers |
 |---|---|
-| `worklog/` | "What happened today?" — chronological; one **or more** entries per day, one per topic/session is fine and encouraged (`YYYY/MM/YYYY-MM-DD_HHMM-keyword.md` — the `_HHMM` creation time keeps same-day entries in work order in a file browser; the older `YYYY-MM-DD-keyword.md` form still works). Each entry's frontmatter carries `started:` / `finished:` (`HH:MM`) so work time can be summed across the week — see "Default behaviors" → Worklog timing. |
+| `worklog/` | "What happened today?" — chronological; one **or more** entries per day, one per topic/session is fine and encouraged (`YYYY/MM/YYYY-MM-DD_HHMM-keyword.md` — the `_HHMM` creation time keeps same-day entries in work order in a file browser; the older `YYYY-MM-DD-keyword.md` form still works). Each entry carries `started:` / `finished:` (`HH:MM`) plus a `spans:` list when the file holds several work units, so work time can be summed across the week from OBSERVED clocks — see "Default behaviors" → Worklog timing. |
 | `decision-log/` | "Why did we choose X over Y?" — per-decision record with context + alternatives. |
 | `_memory/` | "What rule or fact must survive every session?" — curated; loads in two tiers (below). |
 | `runbooks/` | "What is the procedure when X breaks?" — repeatable steps with `last_tested` aging. |

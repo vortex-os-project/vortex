@@ -106,6 +106,12 @@ function renderWorklogFile(date: string, title: string, time: string, body: stri
     // in 1.2 and can be an empty string in 1.1 (cross-model review, 2026-08-29).
     `started: "${time}"\n` +
     `finished: ""\n` +
+    // Scaffolded empty on purpose: a field that only appears when someone remembers
+    // it is a field that silently never gets used. One `{start, finish, what}` block
+    // per work unit once the file holds more than one — the envelope above spans the
+    // gaps between units, these do not. NOTE for consumers: an empty list means "use
+    // the envelope", NOT "zero minutes worked" — key out, entries in.
+    `spans: []\n` +
     `tags: [worklog]\n` +
     `---\n\n` +
     `# ${title}\n` +

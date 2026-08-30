@@ -273,7 +273,7 @@ Each internal workspace is exposed as a top-level namespace on the package:
 | `aiCodingPitfalls` | `@vortex-os/ai-coding-pitfalls` | Typed catalog of AI coding pitfall patterns |
 | `toolRules` | `@vortex-os/tool-rules` | Typed catalog of tool usage rules |
 | `reportGenerator` | `@vortex-os/report-generator` | HTML reports with privacy-marker section filtering |
-| `worklog` | `@vortex-os/worklog` | Daily work-log store with year/month layout. Entries carry `started:` / `finished:` (`HH:MM`) frontmatter so work time can be summed across days |
+| `worklog` | `@vortex-os/worklog` | Daily work-log store with year/month layout. Entries carry `started:` / `finished:` (`HH:MM`) plus a `spans:` list for multi-unit days, so work time can be summed from observed clocks |
 | `decisionLog` | `@vortex-os/decision-log` | Decision-log store with template-driven entry creation |
 | `indexGenerator` | `@vortex-os/index-generator` | `_INDEX.md` rendering (flat + nested modes) |
 | `runbooks` | `@vortex-os/runbooks` | Runbook store with `last_tested`-based stale detection |
