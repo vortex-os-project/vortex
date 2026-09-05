@@ -115,6 +115,16 @@ export function takeLead(text, maxSent, maxChars, strict = false) {
   return (out.join(' ') || String(text || '')).slice(0, maxChars).trim();
 }
 
+// Join a section title to its sentence for speech. The title often already ends in terminal punctuation
+// (a bold-only line like "**첫 번째 — 네, 맞습니다.**"), and appending another "." produced a doubled stop the
+// TTS reads as an extra pause (owner report 2026-09-05).
+function joinSpoken(title, sentence) {
+  const t = String(title || '').replace(/[.!?。！？…]+\s*$/u, '').trim();
+  if (!t) return String(sentence || '').trim();
+  if (!sentence) return t;
+  return `${t}. ${sentence}`;
+}
+
 function takeTail(text, maxSent, maxChars) {
   const ss = sentences(text);
   const out = [];
@@ -180,7 +190,23 @@ export function composeSpokenReply(md, budget) {
   }
   const bodyBudget = Math.max(80, budget - (question ? question.length + 1 : 0));
 
-  const conclusion = takeLead(first, 3, Math.max(80, Math.min(Math.floor(budget * 0.55), bodyBudget)));
+  // A reply that OPENS with a section title (a bold-only line counts as a heading) has that title's body as
+  // paras[0] — the exact paragraph the conclusion is built from. Emitting that heading again in the outline
+  // below spoke the opening TWICE (owner report 2026-09-05: "초반부를 두 번 반복"; reproduced from the live
+  // reply). So the opening title is folded INTO the conclusion — it reads as the conclusion's own headline —
+  // and its heading is skipped when the outline is built. The SKIP is unconditional (that is what removes the
+  // duplication); folding the title in is the optional part, taken only when it fits — a long title on a small
+  // budget is dropped rather than pushed past the cap, so the conclusion still honours conclusionCap exactly as
+  // it did before this change.
+  const firstParaIdx = blocks.findIndex((x) => x.type === 'para');
+  const leadTitleIdx = firstParaIdx > 0 && blocks[firstParaIdx - 1].type === 'heading' ? firstParaIdx - 1 : -1;
+  const leadTitle = leadTitleIdx >= 0 ? scrubInline(blocks[leadTitleIdx].text) : '';
+
+  const conclusionCap = Math.max(80, Math.min(Math.floor(budget * 0.55), bodyBudget));
+  const titleRoom = leadTitle ? leadTitle.length + 2 : 0;   // +2 for the ". " separator
+  const useTitle = Boolean(leadTitle) && titleRoom + 40 <= conclusionCap;
+  const leadSent = takeLead(first, 3, conclusionCap - (useTitle ? titleRoom : 0));
+  const conclusion = useTitle ? joinSpoken(leadTitle, leadSent) : leadSent;
   const parts = [conclusion];
   let remaining = bodyBudget - conclusion.length;
 
@@ -190,12 +216,13 @@ export function composeSpokenReply(md, budget) {
   // segment instead of a dangling header.
   const outline = [];
   for (let i = 0; i < blocks.length; i++) {
+    if (i === leadTitleIdx) continue;   // already spoken as the conclusion's headline
     if (blocks[i].type !== 'heading') continue;
     const title = scrubInline(blocks[i].text);
     if (!title) continue;
     let firstSent = '';
     if (i + 1 < blocks.length && blocks[i + 1].type === 'para') firstSent = takeLead(scrubInline(blocks[i + 1].text), 1, 150, true);
-    if (firstSent) outline.push(`${title}. ${firstSent}`);
+    if (firstSent) outline.push(joinSpoken(title, firstSent));
   }
   for (const item of outline) {
     if (item.length + 1 > remaining) break;

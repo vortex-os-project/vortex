@@ -109,6 +109,47 @@ console.log('=== composeSpokenReply ===');
   check('headed reply with dropped outline does not read untitled body fragments', !out.includes('쉼표로 계속 이어'));
 }
 
+{
+  // Regression (owner report 2026-09-05, reproduced from the live reply): a reply whose FIRST line is a
+  // bold-only heading has that heading's body as paras[0] — the conclusion's own source. The outline used to
+  // re-emit that heading with the same paragraph, so the opening was spoken twice.
+  const LEAD_TITLE = [
+    '**첫 번째 — 네, 슬랙에서 만드는 것이 맞습니다.**',
+    '',
+    '대표님 문장 자체가 그렇습니다. 방향은 하나입니다.',
+    '',
+    '**두 번째 — 스페이스 구조는 바꾸지 마십시오.**',
+    '',
+    '양식에 항목을 넣는 것 자체는 됩니다.',
+  ].join('\n');
+  const out = composeSpokenReply(LEAD_TITLE, 400);
+  const firstBody = '대표님 문장 자체가 그렇습니다.';
+  const hits = out.split(firstBody).length - 1;
+  check('opening paragraph is spoken exactly once', hits === 1, `hits=${hits} out=${out}`);
+  check('opening title is kept, as the conclusion headline', out.startsWith('첫 번째 — 네, 슬랙에서 만드는 것이 맞습니다.'), `out=${out.slice(0, 60)}…`);
+  check('later section titles still read', out.includes('두 번째 — 스페이스 구조는 바꾸지 마십시오'));
+  check('no doubled stop after a title that already ends in a period', !/\.\s*\.\s/.test(out), `out=${out}`);
+}
+{
+  // A long opening title on a small budget must be DROPPED, not pushed past the cap — but the duplication it
+  // caused must stay fixed either way (the outline skip is unconditional).
+  const LONG_TITLE = [
+    '**' + '아주 긴 제목을 일부러 늘여 써서 작은 예산에는 도저히 들어가지 못하게 만든 소제목입니다' + '**',
+    '',
+    '본문 첫 문장입니다. 본문 둘째 문장입니다.',
+  ].join('\n');
+  const out = composeSpokenReply(LONG_TITLE, 120);
+  check('over-long opening title is dropped, not squeezed in', !out.includes('아주 긴 제목을'), `out=${out}`);
+  check('body after a dropped opening title is still spoken once', (out.split('본문 첫 문장입니다.').length - 1) === 1, `out=${out}`);
+  check('small-budget conclusion stays within cap (+rounding)', out.length <= 180, `len=${out.length}`);
+}
+{
+  // A heading whose title carries no terminal punctuation still gets its separator.
+  const PLAIN = ['## 요약', '', '첫 문장입니다. 둘째 문장입니다.', '', '## 다음', '', '다음 절의 첫 문장.'].join('\n');
+  const out = composeSpokenReply(PLAIN, 400);
+  check('title without punctuation is joined with a period', out.startsWith('요약. 첫 문장입니다.'), `out=${out.slice(0, 40)}…`);
+}
+
 console.log('=== pronunciation lexicon ===');
 {
   const lex = mergeLexicon(null);
