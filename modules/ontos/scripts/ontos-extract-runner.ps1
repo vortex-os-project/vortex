@@ -194,6 +194,19 @@ function Build-RecordResult($raw, $req) {
         $t = $line.Trim()
         if (-not $t) { continue }
         if ($t -eq 'NONE') { $sawLine = $true; continue }
+        # Economy models sometimes drop the leading "REL|||" but keep the other five
+        # fields (measured 2026-09-28, gpt-6-luna: 1 of 2 runs). Treat such a line as a
+        # REL — but only when the fields look like a real fact: typed refs ("type:slug"), a
+        # kebab-case relation and a numeric 0..1 confidence. Anything else stays junk, since
+        # ingest accepts unresolved labels and a null evidence span (Codex R1).
+        if ($t -notmatch '^REL\|\|\|') {
+            $g = $t -split '\|\|\|', 5
+            $gc = 0.0
+            if ($g.Count -eq 5 -and $g[0].Trim() -match '^[a-z][a-z0-9_-]*:\S+$' -and $g[1].Trim() -match '^[a-z][a-z0-9_-]*$' -and
+                $g[2].Trim() -match '^[a-z][a-z0-9_-]*:\S+$' -and [double]::TryParse($g[3].Trim(), [ref]$gc) -and $gc -ge 0 -and $gc -le 1) {
+                $t = "REL|||$t"
+            }
+        }
         if ($t -match '^REL\|\|\|') {
             $sawLine = $true
             $f = $t -split '\|\|\|', 6
@@ -263,6 +276,9 @@ function Invoke-Worker([string]$backend, [string]$requestFile, [string]$prompt, 
     $job = Start-Job -ScriptBlock {
         param($backend, $requestFile, $prompt, $model, $effort, $claudeExe, $codexExe, $tmpDir, $outFile)
         Set-Location $tmpDir
+        # Worker CLIs print UTF-8; a console-less job would decode it as the ANSI code page
+        # (CP949 on Korean Windows) and garble non-ASCII text (see ontos-model-resolver.psm1).
+        try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
         if ($backend -eq "codex") {
             $stdin = $prompt + "`n`nREQUEST_JSON:`n" + (Get-Content -Raw $requestFile)
             # -C anchors on the TEMP dir, not the instance repo: the request JSON already carries

@@ -74,7 +74,16 @@ function Select-CodexEconomyModel {
 function Get-CodexModelCatalog {
     param([Parameter(Mandatory)][string]$CodexExe)
 
-    $raw = (& $CodexExe debug models 2>$null | Out-String)
+    # Codex prints UTF-8. Without a console (dashboard-spawned runner) PowerShell decodes
+    # native stdout with the system ANSI code page (CP949 on Korean Windows), which garbles
+    # "…" etc. and breaks the JSON (reproduced 2026-09-28). Force UTF-8 for this call only.
+    $prevEnc = $null
+    try { $prevEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
+    try {
+        $raw = (& $CodexExe debug models 2>$null | Out-String)
+    } finally {
+        if ($null -ne $prevEnc) { try { [Console]::OutputEncoding = $prevEnc } catch {} }
+    }
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($raw)) {
         throw "Codex model catalog command failed"
     }
