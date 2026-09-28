@@ -1205,6 +1205,23 @@ function readRequestBody(req, maxBytes) {
 }
 
 // ── extraction detail items (the /extraction page's data) ───────────────────
+// Local-time YYYY-MM-DD (worklog file dates are local wall-clock days, not UTC).
+function localIsoDate(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+// Quiet period after the last edit before a past-day worklog counts as finished.
+// `.agent/vortex.json` → dashboard.worklogWritingWindowMinutes (default 60).
+function worklogWritingWindowMs() {
+  let minutes = 60;
+  try {
+    const cfg = JSON.parse(readFileSync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"));
+    const v = Number(cfg?.dashboard?.worklogWritingWindowMinutes);
+    if (Number.isFinite(v) && v >= 0) minutes = v;
+  } catch { /* no config → default */ }
+  return minutes * 60 * 1000;
+}
+
 // Per-item extracted/pending status for BOTH minable kinds. Worklog rows are
 // hash-aware when the installed ontos ships the helpers (same math as the session
 // report); conversation rows are id-level (extracted_at stamp), matching the
@@ -1240,9 +1257,12 @@ async function extractionItems() {
       try {
         const parse = om.__frontmatter?.parseFrontmatter;
         const stamped = new Set(st.allEnrichmentPaths().map((p) => resolve(p)));
+        const today = localIsoDate(new Date());
+        const windowMs = worklogWritingWindowMs();
         for (const { path } of om.enrich.listEnrichableRecords(DATA_DIR, ["worklog"])) {
           let extracted = false;
           let date = null;
+          let writing = false;
           try {
             if (parse && typeof om.enrich.needsEnrichment === "function") {
               const { frontmatter, body } = parse(readFileSync(path, "utf8"));
@@ -1255,7 +1275,17 @@ async function extractionItems() {
           } catch {
             /* unreadable file — keep as pending */
           }
-          out.worklog.push({ rel: relative(DATA_DIR, path).replace(/\\/g, "/"), date, extracted });
+          // "작성 중" = a pending worklog that is probably still growing: today's entry (every
+          // session's `vortex log` appends to it all day), or one modified within the window
+          // (a midnight-crossing session keeps writing to YESTERDAY's file). Any append changes
+          // the content hash and sends an extracted record back to pending, so mining it now
+          // is usually wasted. Manual per-row extraction still works.
+          if (!extracted) {
+            let ageMs = Infinity;
+            try { ageMs = Date.now() - statSync(path).mtimeMs; } catch { /* keep Infinity */ }
+            writing = date === today || (ageMs >= 0 && ageMs < windowMs);
+          }
+          out.worklog.push({ rel: relative(DATA_DIR, path).replace(/\\/g, "/"), date, extracted, writing });
         }
       } finally {
         st.close();
@@ -1356,6 +1386,7 @@ function extractionPageHtml() {
   .pill.done{background:rgba(57,217,138,.13);color:var(--ok)}
   .pill.pend{background:rgba(232,182,90,.13);color:var(--warn)}
   .pill.busy{background:rgba(122,162,247,.15);color:var(--acc)}
+  .pill.live{background:rgba(154,163,178,.14);color:var(--mut)}
   td .go{background:#232b3d;border:1px solid #33405c;color:var(--acc);font:inherit;font-size:12px;border-radius:6px;padding:3px 11px;cursor:pointer}
   td .go:disabled{opacity:.3;cursor:default}
   .muted{color:var(--mut)}
@@ -1388,6 +1419,7 @@ function extractionPageHtml() {
   var data = null;               // last /api/extraction/items payload
   var launched = {};             // rel -> true for rows THIS page sent to the runner
   var worklogBackend = localStorage.getItem("vortex.extraction.worklogBackend") === "claude" ? "claude" : "codex";
+  var prevLive = { worklog: {}, conversation: {} };  // rel -> last seen 작성 중 state (transition detection)
   var sel = { worklog: {}, conversation: {} };  // per-tab rel -> true — selection SURVIVES re-renders
                                  // (the poll rebuilds the rows every 4-15s, which used to wipe every
                                  // checkbox mid-scroll) and never leaks across tabs
@@ -1432,26 +1464,33 @@ function extractionPageHtml() {
       rb.style.display = "block";
     } else { rb.style.display = "none"; if (Object.keys(launched).length && data) launched = {}; }
     var html = "";
-    var pendCount = 0, doneCount = 0;
+    var pendCount = 0, doneCount = 0, liveCount = 0;
     for (var i = 0; i < list.length; i++) {
       var it = list[i];
-      if (it.extracted) doneCount++; else pendCount++;
+      if (it.extracted) doneCount++; else if (it.writing) liveCount++; else pendCount++;
       if (it.extracted && sel[kind][it.rel]) delete sel[kind][it.rel];   // done → drop from selection
+      // pending → 작성 중 while selected (another session appended) → drop it, so a stale pick
+      // is not submitted; a MANUAL re-check afterwards sticks (prev is then already true).
+      if (it.writing && prevLive[kind][it.rel] === false) delete sel[kind][it.rel];
+      prevLive[kind][it.rel] = !!it.writing;
       var st = it.extracted ? '<span class="pill done">추출됨</span>'
              : (busy && launched[it.rel]) ? '<span class="pill busy">추출중..</span>'
+             : it.writing ? '<span class="pill live" title="아직 내용이 늘어나는 중인 기록입니다(오늘 날짜이거나 최근에 수정됨). 지금 추출해도 내용이 바뀌면 다시 미추출로 돌아갑니다.">작성 중</span>'
              : '<span class="pill pend">미추출</span>';
       var meta = kind === "worklog" ? (it.date || "") : (it.host || "");
-      html += '<tr><td class="ck">' + (it.extracted ? "" : '<input type="checkbox" class="pick" data-rel="' + esc(it.rel) + '"' + (sel[kind][it.rel] ? " checked" : "") + (busy ? " disabled" : "") + '>') + '</td>'
+      // "작성 중" rows keep their checkbox/button (manual extraction still allowed) but are
+      // excluded from 미추출 전체선택 via the extra "live" class.
+      html += '<tr><td class="ck">' + (it.extracted ? "" : '<input type="checkbox" class="pick' + (it.writing ? " live" : "") + '" data-rel="' + esc(it.rel) + '"' + (sel[kind][it.rel] ? " checked" : "") + (busy ? " disabled" : "") + '>') + '</td>'
             + '<td class="path">' + esc(it.rel) + (meta ? ' <span class="muted">· ' + esc(meta) + '</span>' : "") + '</td>'
             + '<td class="st">' + st + '</td>'
             + '<td class="act">' + (it.extracted ? "" : '<button class="go" data-rel="' + esc(it.rel) + '"' + (busy ? " disabled" : "") + '>추출</button>') + '</td></tr>';
     }
     document.getElementById("rows").innerHTML = html || '<tr><td class="muted">항목 없음</td></tr>';
-    document.getElementById("cnt").textContent = "미추출 " + pendCount + " · 추출됨 " + doneCount;
+    document.getElementById("cnt").textContent = "미추출 " + pendCount + (liveCount ? " · 작성 중 " + liveCount : "") + " · 추출됨 " + doneCount;
     document.getElementById("costwarn").style.display = (kind === "conversation" && !noAddon) ? "block" : "none";
     document.getElementById("sum").textContent = noAddon ? "ontos 애드온 필요" : (data && data.indexMissing ? "색인 없음" : "");
     document.getElementById("note").textContent = kind === "worklog"
-      ? "워크로그 마이닝: 요약 기록만 LLM으로 분석 — 대화 마이닝의 약 1/20 비용. 결과는 후보(candidate) 지식으로 쌓이고 확인을 거쳐 확정됩니다. 순차 처리라 한 건당 1분 안팎 걸립니다."
+      ? "워크로그 마이닝: 요약 기록만 LLM으로 분석 — 대화 마이닝의 약 1/20 비용. 결과는 후보(candidate) 지식으로 쌓이고 확인을 거쳐 확정됩니다. 순차 처리라 한 건당 1분 안팎 걸립니다. '작성 중'은 오늘 날짜이거나 최근 수정된 기록으로, 내용이 더 붙으면 다시 미추출로 돌아가므로 전체선택에서 뺍니다(개별 추출은 가능)."
       : "대화 마이닝: 대화 원문을 청크로 나눠 LLM 분석 — 고비용. 버튼 클릭이 곧 명시적 1회 옵트인입니다(6/29 상시 마이닝 중단 결정은 유지). 결과는 후보 지식으로 쌓입니다.";
     wire();
   }
@@ -1471,8 +1510,10 @@ function extractionPageHtml() {
       refresh();
     };
     document.getElementById("selAll").onchange = function(e){
-      // operate on the CURRENT tab's pending rows (all rows are rendered — no pagination)
+      // operate on the CURRENT tab's pending rows (all rows are rendered — no pagination);
+      // "작성 중" rows are skipped — they would just flip back to pending on the next append
       for (var i = 0; i < picks.length; i++) {
+        if (e.target.checked && picks[i].classList.contains("live")) continue;   // un-check clears everything
         var rel = picks[i].getAttribute("data-rel");
         picks[i].checked = e.target.checked;
         if (e.target.checked) sel[kind][rel] = true; else delete sel[kind][rel];
