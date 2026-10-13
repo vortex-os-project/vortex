@@ -58,7 +58,7 @@
   <div class="head">
     <div class="dt">개인정보 업무흐름도 형식 · 연결선 도식</div>
     <h1>대화기록(Transcript) 흐름도 — 연결선</h1>
-    <div class="en">발생원 → 수집 → 처리 → 집적(DB) → 이용·제공 · 패키지 소속 구분 · 생애주기·보존 · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신</div>
+    <div class="en">발생원 → 수집 → 처리 → 집적(DB) → 이용·제공 · 패키지 소속 구분 · 생애주기·보존 · base 0.18.42 · ontos 0.4.2 기준 · 2026-10-14 갱신</div>
   </div>
   <div style="margin:12px 0 0">
     <a href="vortex-session-lifecycle.html" style="display:inline-block;font-size:12.5px;color:#1b3a6b;text-decoration:none;background:#fff;border:1px solid #c7d2de;border-radius:7px;padding:7px 12px">⏱ 세션 생애주기 — 시작 · 종료 · 주기 작업 보기 (시간 축) →</a>
@@ -346,6 +346,7 @@
       <p style="margin:4px 0"><b>게이트와 흔적:</b> 옵트인 게이트는 scan/emit만 막고, <code>--ingest</code>·신뢰 조작은 게이트 밖. 게이트가 건너뛴 대화는 <code>extraction_scan_status</code>에 가시 흔적(<code>curated-skip</code>/<code>mined</code>)으로 남아 세션 시작 🧠 줄에 표시. 대화 단위 완료 도장(<code>extracted_at</code>)은 <b><code>--scan</code>만</b> 찍고, <code>--ingest</code>는 청크 상태만 기록.</p>
       <p style="margin:4px 0"><b>extract-then-merge:</b> 추출 요청에 기존 객체 카탈로그를 싣지 않아 청크당 ~5,100토큰 절감; 병합은 ingest의 로컬 해석 사다리(정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 — 애매하면 비병합). 증거 행에는 <b>message_at 날짜 앵커</b>(인용된 메시지의 실제 발화 시각 — LLM 출력이 아닌 파싱값).</p>
       <p style="margin:4px 0"><b>실행 표식:</b> <code>_indexes/ontos-extract-run.json</code> — 권고적 단일 실행 게이트, fail-open(심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급).</p>
+      <p style="margin:4px 0"><b>PC 간 동기화(옵트인, ontos 0.4.2 · base 0.18.42):</b> 동기화 OFF(기본)면 대화 추출 워터마크(어느 대화를 이미 추출했나)와 후보·판정은 <b>이 PC의 <code>ontos.sqlite</code>에만</b> 있다. <code>ontos.sync.enabled: true</code>면 청크 하나를 추출할 때마다 결과 파일 1개가 <code>data/ontos/sync/</code>에 쓰여 git으로 다른 PC에 가고(그 PC는 같은 대화 판을 다시 추출하지 않음), 확정·거절도 판정 파일로 공유된다. 민감 판정 후보와 세션 헤더가 없는 대화는 <code>data/ontos/local/</code>(git 제외)에만 남는다. <code>ontos.sqlite</code>는 이 파일들을 재생해 만드는 투영이 되고, 재구성(reconcile)은 세션 시작마다 돈다. 자세한 흐름: <a href="vortex-ontos-extraction-flow.html#sync">추출 구조도의 동기화 절</a>.</p>
     </div>
   </div>
 
@@ -407,7 +408,7 @@
   </div>
 
   <div class="foot">
-    근거(코드 추적): 인제스트 <code>memory-extended/sessionArchive/ingest.js:15,76-134</code>(게이트+writeSession) ← 감싸기 <code>session-rituals/catch-up.js catchUpSessions()</code>(끝나면 <code>reindexFromNormalized()</code>) · <code>adapters/claude-code.js:61,114-122,152-164</code> · 수집·보존 <code>store.js:62-67,187,209,237,249</code> · recall <code>base/index.js:4315 recallCommand</code> → <code>memory-extended/recall/engine.js recall()</code>(읽기전용 조회) · 재색인·임베딩 컷 <code>vector/session.js:230,304</code> · raw 30일 파기 <code>base/index.js:9043-9071 sweepRawArchive</code> + <code>.gitignore:16-28</code> · <code>ontos/enrich-conversation.mjs:98,121,175</code> · 락 <code>base/index.js:10513-10591</code> · 워커 temp 격리 <code>ontos-autopilot.ps1:214</code>. 내부 운영 설명용 · 살아있는 추적 문서 · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신.
+    근거(코드 추적): 인제스트 <code>memory-extended/sessionArchive/ingest.js:15,76-134</code>(게이트+writeSession) ← 감싸기 <code>session-rituals/catch-up.js catchUpSessions()</code>(끝나면 <code>reindexFromNormalized()</code>) · <code>adapters/claude-code.js:61,114-122,152-164</code> · 수집·보존 <code>store.js:62-67,187,209,237,249</code> · recall <code>base/index.js:4315 recallCommand</code> → <code>memory-extended/recall/engine.js recall()</code>(읽기전용 조회) · 재색인·임베딩 컷 <code>vector/session.js:230,304</code> · raw 30일 파기 <code>base/index.js:9043-9071 sweepRawArchive</code> + <code>.gitignore:16-28</code> · <code>ontos/enrich-conversation.mjs:98,121,175</code> · 락 <code>base/index.js:10513-10591</code> · 워커 temp 격리 <code>ontos-autopilot.ps1:214</code>. 내부 운영 설명용 · 살아있는 추적 문서 · base 0.18.42 · ontos 0.4.2 기준 · 2026-10-14 갱신.
   </div>
 </div>
 </body>

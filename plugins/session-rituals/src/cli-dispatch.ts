@@ -55,6 +55,8 @@ import { createRitualRegistry } from "./registry.js";
 import {
   runArchiveSync,
   archiveRelPath,
+  ontosSyncRelPath,
+  isAutoSyncPath,
   gitOut,
   gitNet,
   detectInterruptedGitOp,
@@ -1683,9 +1685,10 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // files are bookkeeping, not work the user left behind).
   const bookkeepingPrefix = frameworkBookkeepingPrefix(ctx);
   const archivePrefix = archiveRelPath(ctx) + "/";
+  const ontosSyncPrefix = ontosSyncRelPath(ctx) + "/"; // auto-committed by the archive sync too
   let carryover = collectCarryover(
     repoRoot,
-    (p) => p.startsWith(bookkeepingPrefix) || p.startsWith(archivePrefix),
+    (p) => p.startsWith(bookkeepingPrefix) || p.startsWith(archivePrefix) || p.startsWith(ontosSyncPrefix),
   );
 
   // Auto-reindex the on-demand memory index when stale (mechanical, idempotent;
@@ -2458,15 +2461,13 @@ export function humanCommitDates(repoRoot: string, sinceArg: string, archiveRel:
     "--name-only",
     "--pretty=format:@@COMMIT@@ %cd",
   ]);
-  const rawPrefix = `${archiveRel}/raw/`;
-  const normPrefix = `${archiveRel}/normalized/`;
   const dates: string[] = [];
   let cur: string | null = null;
   let paths: string[] = [];
   const flush = (): void => {
     if (cur === null) return;
     const archiveOnly =
-      paths.length > 0 && paths.every((p) => p.startsWith(rawPrefix) || p.startsWith(normPrefix));
+      paths.length > 0 && paths.every((p) => isAutoSyncPath(p, archiveRel));
     if (!archiveOnly) dates.push(cur);
   };
   for (const line of raw.split(/\r?\n/)) {

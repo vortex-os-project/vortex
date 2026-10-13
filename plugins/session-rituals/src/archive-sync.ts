@@ -8,7 +8,10 @@
 //      kept for debugging; recall/reindex/cross-machine sync use only the
 //      normalized files, which are kept forever);
 //   3. pathspec auto-commit (`autoRecord.archiveCommit`) — commit EXACTLY the
-//      archive's `raw/` + `normalized/` subtrees and nothing else, so archived
+//      archive's `raw/` + `normalized/` subtrees and the ontos extraction-sync
+//      files (`data/ontos/sync/`, minus in-flight dot-temp files) and nothing
+//      else. The sync files are machine-written and write-once like the archive;
+//      left uncommitted they would never reach the other machine. So archived
 //      conversations never linger as "N uncommitted change(s)" noise in the
 //      next session-start report. Deliberately NOT the whole
 //      `_session-archive/` dir: the derived `metadata.sqlite` (+ sidecars) and
@@ -43,7 +46,7 @@ import {
 import { execFileSync } from "node:child_process";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { ModuleContext, VortexConfig } from "@vortex-os/core";
-import { commitFrameworkPaths } from "./git-commit.js";
+import { commitFrameworkPathList } from "./git-commit.js";
 import type { CatchUpOptions, CatchUpResult } from "./catch-up.js";
 
 /**
@@ -329,6 +332,74 @@ export function archiveRelPath(ctx: ModuleContext): string {
   return relative(ctx.repoRoot, join(ctx.dataDir, "_session-archive")).split(sep).join("/");
 }
 
+/** Repo-relative POSIX path of `data/ontos/sync` — the ontos extraction-sync files. */
+export function ontosSyncRelPath(ctx: ModuleContext): string {
+  return relative(ctx.repoRoot, join(ctx.dataDir, "ontos", "sync")).split(sep).join("/");
+}
+
+/**
+ * The repo-relative path prefixes the framework auto-commits on its own: the archive's
+ * `raw/` + `normalized/` subtrees and `<data>/ontos/sync/`. Derived from `archiveRel`
+ * (`<data>/_session-archive`) so every caller that only knows the archive path classifies
+ * the same way. `data/ontos/local/` and everything else under `data/ontos/` is NOT included.
+ */
+export function autoSyncPrefixes(archiveRel: string): string[] {
+  const out = [`${archiveRel}/raw/`, `${archiveRel}/normalized/`];
+  const tail = "_session-archive";
+  if (archiveRel === tail) out.push("ontos/sync/");
+  else if (archiveRel.endsWith("/" + tail)) out.push(`${archiveRel.slice(0, -tail.length)}ontos/sync/`);
+  return out;
+}
+
+/**
+ * The changed ontos sync files under `<syncRel>/` (new, modified or deleted), as an explicit
+ * list of repo-relative paths — never a directory pathspec. Only the exact shapes the ontos
+ * writers produce qualify (see isOntosSyncFileShape), so an in-flight dot-temp or a user's own
+ * file in that folder is never staged. Asked of git even when the folder is gone, so tracked
+ * deletions are seen. Empty when nothing qualifies or git is unreadable.
+ */
+export function changedOntosSyncFiles(repoRoot: string, syncRel: string): string[] {
+  let raw: string;
+  try {
+    raw = gitOut(repoRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", syncRel]);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  const parts = raw.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const e = parts[i];
+    if (e.length < 4) continue;
+    const xy = e.slice(0, 2);
+    const p = e.slice(3);
+    if (xy[0] === "R" || xy[0] === "C") i++; // the next field is the rename/copy source
+    if (!p.startsWith(syncRel + "/")) continue;
+    if (!isOntosSyncFileShape(p.slice(syncRel.length + 1))) continue; // temp, user file, wrong depth
+    out.push(p);
+  }
+  return out.sort();
+}
+
+// The exact file shapes the ontos sync writers produce (mirrors modules/ontos/src/sync:
+// io.ts monthDir + validate.ts artifactIdFor / eventIdFor, MACHINE_ID, CHUNK_ID, utcCompact):
+//   extract/<YYYY>/<MM>/<sha12>-<bodyHash12>-<rec|chunkId>-<sha16>.json
+//   verdict/<YYYY>/<MM>/<YYYYMMDDTHHMMSS[mmm]Z>-<machineId>-<sha16>.json
+// Anything else under ontos/sync/ is NOT machine-written by ontos and is never auto-committed.
+const ONTOS_EXTRACT_FILE = /^extract\/\d{4}\/(?:0[1-9]|1[0-2])\/[0-9a-f]{12}-[0-9a-f]{12}-(?:rec|[A-Za-z0-9_]{1,64})-[0-9a-f]{16}\.json$/;
+const ONTOS_VERDICT_FILE = /^verdict\/\d{4}\/(?:0[1-9]|1[0-2])\/\d{8}T\d{6}(?:\d{3})?Z-[A-Za-z0-9_-]{1,64}-[0-9a-f]{16}\.json$/;
+
+/** Is `rel` (relative to `<data>/ontos/sync/`) a file shape the ontos sync writers produce? */
+export function isOntosSyncFileShape(rel: string): boolean {
+  return ONTOS_EXTRACT_FILE.test(rel) || ONTOS_VERDICT_FILE.test(rel);
+}
+
+/** Is this repo path one the framework auto-commits (archive subtrees or an ontos sync file)? */
+export function isAutoSyncPath(path: string, archiveRel: string): boolean {
+  const [raw, norm, ontos] = autoSyncPrefixes(archiveRel);
+  if (path.startsWith(raw) || path.startsWith(norm)) return true;
+  return ontos !== undefined && path.startsWith(ontos) && isOntosSyncFileShape(path.slice(ontos.length));
+}
+
 /**
  * Delete raw transcript copies older than `retentionDays` from
  * `<dataDir>/_session-archive/raw/`. Files only — directories stay, and the
@@ -510,8 +581,9 @@ function pushCurrentBranch(repoRoot: string): { pushed: boolean; skip?: ArchiveP
 }
 
 /**
- * Classify one commit: does it touch ONLY the archive subtrees
- * (`<archiveRel>/raw/`, `<archiveRel>/normalized/`)? This is the ground-truth
+ * Classify one commit: does it touch ONLY the auto-committed paths — the archive subtrees
+ * (`<archiveRel>/raw/`, `<archiveRel>/normalized/`) and/or the ontos sync files
+ * (`<data>/ontos/sync/`)? This is the ground-truth
  * separator between the framework's own auto-sync commits and human-intended
  * work — judged by PATHS, never by commit-message convention (messages are
  * spoofable and drift). Conservative on anything unusual: a merge commit
@@ -530,9 +602,7 @@ export function isArchiveOnlyCommit(repoRoot: string, sha: string, archiveRel: s
       .map((s) => s.trim())
       .filter(Boolean);
     if (paths.length === 0) return false; // empty commit — conservative
-    const rawPrefix = `${archiveRel}/raw/`;
-    const normPrefix = `${archiveRel}/normalized/`;
-    return paths.every((p) => p.startsWith(rawPrefix) || p.startsWith(normPrefix));
+    return paths.every((p) => isAutoSyncPath(p, archiveRel));
   } catch {
     return false; // unreadable commit — conservative
   }
@@ -789,11 +859,18 @@ export async function runArchiveSync(
           return false;
         }
       });
+      // ontos extraction-sync files ride the same commit (write-once, machine-written).
+      // In-flight writes are dot-temp files next to their target — excluded, so a
+      // half-written temp can never be staged. Independent of whether ontos sync is
+      // enabled: an absent or unchanged folder simply adds nothing.
+      const syncPaths = changedOntosSyncFiles(ctx.repoRoot, ontosSyncRelPath(ctx));
+      const syncFiles = syncPaths.length;
+      paths.push(...syncPaths);
       const ingested = catchUp?.ingestedLocal ?? 0;
-      const result = commitFrameworkPaths(
+      const result = commitFrameworkPathList(
         ctx.repoRoot,
         paths,
-        `chore(vortex): session archive sync (${ingested} ingested, ${rawPruned} raw pruned)`,
+        `chore(vortex): session archive sync (${ingested} ingested, ${rawPruned} raw pruned${syncFiles > 0 ? ` + ${syncFiles} ontos sync file(s)` : ""})`,
       );
       committed = result.committed;
       if (!result.committed) {

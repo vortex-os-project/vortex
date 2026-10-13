@@ -71,7 +71,7 @@
 <body>
 <div class="lane">
   <h1>VortEX 전체 흐름 — 하루의 생애주기</h1>
-  <div class="sub">base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신
+  <div class="sub">base 0.18.42 · ontos 0.4.2 기준 · 2026-10-14 갱신
     <div class="legend">
       <span class="lg-h">훅(자동 실행 코드)</span><span class="lg-auto">자동 기록(에이전트가 수행·보고)</span>
       <span class="lg-hu">사용자 결정이 필요한 지점</span><span class="lg-q">조용한 배경 동작</span>
@@ -91,7 +91,7 @@
     <div class="step"><div class="stepnum v">1</div>
       <div class="node hook"><b>git pull</b> — 원격(다른 기계)의 새 기록을 당겨옴. 충돌이면 보고만, 자동 해결 절대 금지.</div></div>
     <div class="step"><div class="stepnum v">2</div>
-      <div class="node hook"><b>환경 감지 + 색인 갱신</b> — 집/회사 라벨 식별, 메모리 색인이 낡았으면 자동 재색인. 결정·실패·메모리·runbook 기록이 바뀌었으면 지식그래프도 자동 재구축(0.18.27).</div></div>
+      <div class="node hook"><b>환경 감지 + 색인 갱신</b> — 집/회사 라벨 식별, 메모리 색인이 낡았으면 자동 재색인. 결정·실패·메모리·runbook 기록이 바뀌었으면 지식그래프도 자동 재구축(0.18.27). 지식그래프 동기화(<code>ontos.sync.enabled</code>, 옵트인)가 켜져 있으면 대신 <b>매 시작 전체 재구성</b> — 다른 PC에서 받아온 추출 결과·판정까지 반영(첫 시작 1회는 백업 후 기존 상태 내보내기, 0.18.42).</div></div>
     <div class="step"><div class="stepnum v">3</div>
       <div class="node hook"><b>지난 대화 거둬들이기(catch-up)</b> — 끝났지만 아직 보관 안 된 대화들을 <code>_session-archive/</code>로 접어 넣고 그 경로만 자동 커밋. 검색 색인 반영은 배경 워커가 조용히 처리(시작을 막지 않음).</div></div>
     <div class="step"><div class="stepnum v">4</div>
@@ -147,16 +147,20 @@
     <tr><td><code>_handoff/</code></td><td>다음 세션이 어디서 이어받나</td><td>자동 (마무리 시)</td></tr>
     <tr><td><code>_failures/</code></td><td>에이전트의 어떤 실수가 반복되나</td><td>자동 (사다리 구동)</td></tr>
     <tr><td><code>_session-archive/</code></td><td>대화 원문 (recall의 검색 대상)</td><td>자동 (훅·틱)</td></tr>
-    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code>)</td><td>자동 (배경 워커)</td></tr>
+    <tr><td><code>ontos/sync/</code></td><td>지식그래프 동기화(옵트인) — 추출 결과·판정 파일. 한 번 쓰면 안 고치는 파일이라 git 충돌 없이 다른 PC와 공유</td><td>자동 (ontos 명령 · 손으로 고치지 않음)</td></tr>
+    <tr><td><code>ontos/local/</code></td><td>이 PC에만 남는 것 — 민감 후보·그 판정·이전 상태(<code>legacy.json</code>). 자체 <code>.gitignore</code>로 git 제외</td><td>자동 (ontos 명령)</td></tr>
+    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개)</td><td>자동 (배경 워커)</td></tr>
     <tr><td><code>.vortex/</code></td><td>기계 장부 (소유 명세·상태바·코치 상태)</td><td>자동 (기계 전용)</td></tr>
   </table>
 
   <h2>5. 동기화 — 무엇이 저절로 커밋·push 되나</h2>
   <div class="branches">
     <div class="branch"><div class="tag">자동 커밋 (경로 한정)</div>
-      <div class="node auto">대화 보관 · 프레임워크 업데이트가 만진 파일(템플릿+훅 설정+패키지 핀, @vortex-os 범위 증명 시) · 코치 상태. <b>전부 자기 경로만</b> — 사용자 변경은 절대 쓸려가지 않음.</div></div>
+      <div class="node auto">대화 보관 · 지식그래프 동기화 파일(<code>data/ontos/sync/</code>) · 프레임워크 업데이트가 만진 파일(템플릿+훅 설정+패키지 핀, @vortex-os 범위 증명 시) · 코치 상태. <b>전부 자기 경로만</b> — 사용자 변경은 절대 쓸려가지 않음.</div></div>
     <div class="branch"><div class="tag">자동 push (옵트인)</div>
       <div class="node quiet"><code>sync.autoPush</code> 켠 경우 세션 경계에서 push. 15분 틱은 더 엄격 — 미push 커밋이 전부 보관 커밋일 때만.</div></div>
+    <div class="branch"><div class="tag">지식그래프 동기화 파일 (옵트인)</div>
+      <div class="node quiet"><code>data/ontos/sync/</code>도 대화 보관과 <b>같은 자동 커밋</b>에 실린다 — 한 번 쓰면 안 고치는 기계 기록이므로. 쓰는 중인 임시 파일은 제외. 동기화 파일만 든 커밋은 "보관 커밋"으로 쳐서 15분 틱의 엄격 push도 통과 → 다른 PC가 받아 다시 추출하지 않음. <code>data/ontos/local/</code>은 git 제외라 어디에도 안 감.</div></div>
     <div class="branch"><div class="tag">사람의 push</div>
       <div class="node human">사람이 만든 커밋은 사람 지시(또는 세션 경계 옵트인)로만 원격에 감. 자동 병합·자동 rebase는 전면 금지(안전선).</div></div>
   </div>

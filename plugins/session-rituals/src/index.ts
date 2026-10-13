@@ -64,7 +64,7 @@ export { catchUpSessions } from "./catch-up.js";
 export type { CatchUpResult, CatchUpOptions } from "./catch-up.js";
 export { parseHookStdin, readHookStream, waitForTranscriptStability, liveSkipForFinalize } from "./finalize.js";
 export type { HookStdinPayload, HookInputStream, StabilityOptions } from "./finalize.js";
-export { runArchiveSync, sweepRawArchive, sweepOrphanTempFiles, archiveRelPath, gitOut, isArchiveOnlyCommit } from "./archive-sync.js";
+export { runArchiveSync, sweepRawArchive, sweepOrphanTempFiles, archiveRelPath, ontosSyncRelPath, autoSyncPrefixes, isAutoSyncPath, isOntosSyncFileShape, gitOut, isArchiveOnlyCommit } from "./archive-sync.js";
 export type { ArchiveSyncResult, ArchiveCommitSkip, ArchivePushSkip } from "./archive-sync.js";
 export {
   ensureVortexHooks,

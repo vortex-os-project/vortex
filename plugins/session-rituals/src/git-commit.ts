@@ -80,6 +80,45 @@ export function readHeadFileText(repoRoot: string, relPath: string): string | nu
   }
 }
 
+/** Above this many argv characters the path list goes through stdin (`--pathspec-from-file`),
+ *  so a large batch never hits the OS command-line limit (Windows ≈ 32K chars). Below it the
+ *  plain argv form is used, which also works on git older than 2.26. */
+const PATHSPEC_ARGV_BUDGET = 8000;
+
+/**
+ * Commit an explicit list of LITERAL paths (files or directories), every one of which the
+ * caller has already seen changed. Same guarantees as {@link commitFrameworkPaths} (literal
+ * pathspecs; partial commit of exactly these paths, other staged changes untouched); a long
+ * list is passed NUL-separated on stdin instead of argv.
+ */
+export function commitFrameworkPathList(repoRoot: string, paths: readonly string[], message: string): CommitResult {
+  if (paths.length === 0) return { committed: false, reason: "no-paths" };
+  const argvChars = paths.reduce((n, p) => n + p.length + 1, 0);
+  if (argvChars <= PATHSPEC_ARGV_BUDGET) return commitFrameworkPaths(repoRoot, paths, message);
+  try {
+    git(repoRoot, ["rev-parse", "--git-dir"]);
+  } catch {
+    return { committed: false, reason: "not-a-git-repo" };
+  }
+  const input = paths.join("\0") + "\0";
+  const viaStdin = (args: readonly string[]): void => {
+    execFileSync("git", [...args, "--pathspec-from-file=-", "--pathspec-file-nul"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" },
+      input,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+  };
+  try {
+    viaStdin(["add"]);
+    viaStdin(["commit", "-m", message]);
+    return { committed: true };
+  } catch (e) {
+    return { committed: false, reason: "git-error", error: (e as Error)?.message ?? String(e) };
+  }
+}
+
 export function commitFrameworkPaths(
   repoRoot: string,
   paths: readonly string[],

@@ -137,6 +137,8 @@ import {
   sweepRawArchive,
   sweepOrphanTempFiles,
   archiveRelPath,
+  isAutoSyncPath,
+  isOntosSyncFileShape,
   parseHookStdin,
   readHookStream,
   waitForTranscriptStability,
@@ -4214,6 +4216,139 @@ try {
     log("mid-session tick OK (throttle, Stop wiring tri-state, archive-only classifier incl. merge, strict hold + no remote movement, boundary contract intact, deferred sweeps, end lock wait)");
   } finally {
     await rm(tmpTick, { recursive: true, force: true });
+  }
+}
+
+// ---------- ontos sync files ride the archive auto-commit (0.18.43) ----------
+{
+  const tmpOs = await mkdtemp(join(tmpdir(), "vortex-ontossync-"));
+  try {
+    const bare = join(tmpOs, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    const work = join(tmpOs, "work");
+    await mkdir(work, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", work]);
+    execFileSync("git", ["config", "user.email", "verify@example.com"], { cwd: work });
+    execFileSync("git", ["config", "user.name", "verify"], { cwd: work });
+    execFileSync("git", ["remote", "add", "origin", bare], { cwd: work });
+    await writeFile(join(work, "notes.md"), "base\n", "utf8");
+    // derived archive files are gitignored in a real instance; mirror that here
+    await writeFile(join(work, ".gitignore"), "data/_session-archive/metadata.sqlite*\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: work });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: work });
+    execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: work });
+
+    const ctx = makeContext(work);
+    const base = loadVortexConfig(ctx);
+    const config = { ...base, sync: { ...base.sync, autoPush: true } };
+    const sandbox = { catchUp: { env: { home: join(tmpOs, "fake-home") } } };
+    const rel = archiveRelPath(ctx);
+    const tracked = () => execFileSync("git", ["ls-files"], { cwd: work, encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
+    const hex16 = (i) => i.toString(16).padStart(16, "0");
+    const EX = (i) => `86342f0e9732-49991d4210d5-rec-${hex16(i)}.json`; // the ontos artifact-id shape
+    const VD = (i) => `20261002T030405678Z-m-abc-${hex16(i)}.json`; // the ontos event-id shape
+
+    // (0) mirror: what the REAL ontos writers produce is exactly the accepted shape
+    {
+      const md = join(tmpOs, "mirror", "data");
+      await mkdir(join(md, "worklog"), { recursive: true });
+      const body = "# W\nhello\n";
+      await writeFile(join(md, "worklog", "w.md"), body, "utf8");
+      const a = ontosSync.writeExtractionArtifact(md, {
+        schema: "ontos-extraction/2", completedAt: "2026-10-01T12:00:00.000Z", machineId: "m-abc",
+        source: { kind: "record", category: "worklog", key: "worklog/w.md", bodyHash: ontosSync.bodyHash(body), inputHash: ontosSync.recordInputHashFor({ path: join(md, "worklog", "w.md"), category: "worklog", frontmatter: {}, body }) },
+        chunk: null, extractionProfile: "f".repeat(64), requestHash: "a".repeat(64),
+        extractor: { extractorVersion: "x", promptVersion: "p", model: "" }, outcome: "reviewed-empty", withheld: 0, candidates: [],
+      });
+      const v = ontosSync.writeVerdictEvent(md, { schema: "ontos-verdict/2", kind: "acquiesce", target: { kind: "relation", id: "abc" }, at: "2026-10-02T03:04:05Z", machineId: "m_x-1", strong: false });
+      for (const w of [a.path, v.path]) {
+        const relSync = w.slice(join(md, "ontos", "sync").length + 1).split("\\").join("/");
+        if (!isOntosSyncFileShape(relSync)) fail(`a real ontos sync file must match the accepted shape: ${relSync}`);
+      }
+    }
+
+    // (a) empty / absent ontos/sync → fine, nothing to commit
+    const e0 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (e0.committed) fail("nothing changed: the archive sync must not commit");
+    await mkdir(join(work, "data", "ontos", "sync"), { recursive: true });
+    const e1 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (e1.committed || (e1.commitSkipped && e1.commitSkipped !== "nothing-to-commit")) {
+      fail(`an empty ontos/sync dir must be harmless, got ${JSON.stringify({ committed: e1.committed, skip: e1.commitSkipped })}`);
+    }
+
+    // (b) new sync files are committed by the tick; a user edit, ontos/local and an
+    //     in-flight dot-temp are NOT; the commit is archive-only ⇒ the strict tick push goes out
+    const sx = join(work, "data", "ontos", "sync", "extract", "2026", "10");
+    await mkdir(sx, { recursive: true });
+    await writeFile(join(sx, EX(1)), '{"a":1}\n', "utf8");
+    // not ontos-written shapes: a user's note, a wrong extension, a wrong depth — never committed
+    await writeFile(join(work, "data", "ontos", "sync", "notes.txt"), "mine\n", "utf8");
+    await writeFile(join(sx, "x.txt"), "x\n", "utf8");
+    await mkdir(join(work, "data", "ontos", "sync", "extract"), { recursive: true });
+    await writeFile(join(work, "data", "ontos", "sync", "extract", EX(9)), "{}\n", "utf8");
+    await writeFile(join(sx, ".bbbb.json.123.ff.tmp"), "half", "utf8");
+    const lo = join(work, "data", "ontos", "local");
+    await mkdir(lo, { recursive: true });
+    await writeFile(join(lo, "legacy.json"), "{}\n", "utf8");
+    await writeFile(join(work, "data", "ontos", "conversation-confirmed.md"), "user-visible record\n", "utf8");
+    await writeFile(join(work, "notes.md"), "user edit\n", "utf8");
+    const t1 = await runArchiveSync(ctx, config, "tick", sandbox);
+    if (!t1.committed) fail(`ontos sync files must be committed by the archive sync (skip=${t1.commitSkipped})`);
+    const files = tracked();
+    if (!files.includes(`data/ontos/sync/extract/2026/10/${EX(1)}`)) fail(`sync file not committed: ${files.join(", ")}`);
+    for (const bad of ["data/ontos/sync/notes.txt", "data/ontos/sync/extract/2026/10/x.txt", `data/ontos/sync/extract/${EX(9)}`]) {
+      if (files.includes(bad)) fail(`a non-ontos shape must never be auto-committed: ${bad}`);
+    }
+    if (files.some((f) => f.includes(".tmp"))) fail("an in-flight dot-temp must never be committed");
+    if (files.some((f) => f.startsWith("data/ontos/local/"))) fail("data/ontos/local must never be committed");
+    if (files.includes("data/ontos/conversation-confirmed.md")) fail("only data/ontos/sync — not other data/ontos files");
+    const st = execFileSync("git", ["status", "--porcelain"], { cwd: work, encoding: "utf8" });
+    if (!/^ M notes\.md/m.test(st)) fail(`the user's edit must stay uncommitted, got: ${st}`);
+    const msg = execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: work, encoding: "utf8" }).trim();
+    if (!/\+ 1 ontos sync file\(s\)/.test(msg)) fail(`commit message should mention the sync files: ${msg}`);
+    const sha1 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work, encoding: "utf8" }).trim();
+    if (!isArchiveOnlyCommit(work, sha1, rel)) fail("a commit touching only ontos/sync must classify archive-only");
+    if (!t1.pushed) fail(`the strict tick push must go out for a sync-only commit, got ${JSON.stringify({ skip: t1.pushSkipped })}`);
+    if (humanCommitDates(work, "30 days ago", rel).length !== 1) fail("a sync-only commit is not human activity");
+
+    // (c) a commit with ontos/sync + a user path is NOT archive-only
+    await writeFile(join(sx, EX(3)), '{"c":1}\n', "utf8");
+    execFileSync("git", ["add", "--", "notes.md", `data/ontos/sync/extract/2026/10/${EX(3)}`], { cwd: work });
+    execFileSync("git", ["commit", "-q", "-m", "mixed"], { cwd: work });
+    const mixed = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work, encoding: "utf8" }).trim();
+    if (isArchiveOnlyCommit(work, mixed, rel)) fail("a commit with an extra user path must NOT classify archive-only");
+    // and ontos/local or other data/ontos paths never count as auto-sync paths
+    if (isAutoSyncPath("data/ontos/local/legacy.json", rel)) fail("ontos/local is not an auto-sync path");
+    if (isAutoSyncPath("data/ontos/conversation-confirmed.md", rel)) fail("other data/ontos files are not auto-sync paths");
+    if (!isAutoSyncPath(`data/ontos/sync/verdict/2026/10/${VD(1)}`, rel)) fail("an ontos sync file is an auto-sync path");
+    if (isAutoSyncPath("data/ontos/sync/verdict/2026/10/x.json", rel)) fail("a non-ontos name under ontos/sync is not an auto-sync path");
+    // a commit holding only a user's file under ontos/sync is NOT archive-only
+    execFileSync("git", ["add", "--", "data/ontos/sync/notes.txt"], { cwd: work });
+    execFileSync("git", ["commit", "-q", "-m", "user note"], { cwd: work });
+    const noteSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work, encoding: "utf8" }).trim();
+    if (isArchiveOnlyCommit(work, noteSha, rel)) fail("a commit with only a user file under ontos/sync must NOT classify archive-only");
+    // (d) a large batch (argv would exceed the budget) goes through --pathspec-from-file
+    const big = join(work, "data", "ontos", "sync", "verdict", "2026", "10");
+    await mkdir(big, { recursive: true });
+    for (let i = 0; i < 160; i++) await writeFile(join(big, VD(i)), `{"i":${i}}\n`, "utf8");
+    const b1 = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (!b1.committed) fail(`a large sync batch must commit (skip=${b1.commitSkipped})`);
+    const bigTracked = tracked().filter((f) => f.startsWith("data/ontos/sync/verdict/"));
+    if (bigTracked.length !== 160) fail(`all 160 sync files must be committed, got ${bigTracked.length}`);
+    const bigMsg = execFileSync("git", ["log", "-1", "--name-only", "--pretty=%s"], { cwd: work, encoding: "utf8" });
+    if (bigMsg.split(/\r?\n/).some((l) => l && !l.startsWith("chore(vortex)") && !l.startsWith("data/ontos/sync/"))) fail(`large batch commit touched other paths: ${bigMsg.slice(0, 300)}`);
+    // (e) the whole folder deleted: tracked ontos deletions are committed (and count as archive-only);
+    //     the deletion of the user's own tracked notes.txt is NOT swept in
+    await rm(join(work, "data", "ontos", "sync"), { recursive: true, force: true });
+    const del = await runArchiveSync(ctx, config, "manual", sandbox);
+    if (!del.committed) fail(`deleting data/ontos/sync must commit the tracked deletions (skip=${del.commitSkipped})`);
+    const left = tracked().filter((f) => f.startsWith("data/ontos/sync/"));
+    if (left.join(",") !== "data/ontos/sync/notes.txt") fail(`only the user's note may remain tracked, got: ${left.join(", ")}`);
+    const delSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work, encoding: "utf8" }).trim();
+    if (!isArchiveOnlyCommit(work, delSha, rel)) fail("a commit deleting only ontos sync files is archive-only");
+    log("ontos sync auto-commit OK (real writer shapes mirrored, empty dir harmless, only ontos-shaped files committed — user file/wrong ext/wrong depth/temp/local untouched, sync-only = archive-only + tick push, mixed + user-file-only commits refused, large batch via stdin, folder deletion committed)");
+  } finally {
+    await rm(tmpOs, { recursive: true, force: true });
   }
 }
 
