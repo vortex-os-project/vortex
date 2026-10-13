@@ -217,3 +217,12 @@ R13 closed every remaining BLOCKER. These SHOULD-FIX items are binding for the i
 
 - Conflicting verdicts across machines: surfaced once in the session-start report (safer than silent).
 - Rollout: `ontos.sync.enabled` defaults to **false** for the first release (opt-in, with `vortex ontos sync-status` to preview migration effects); default-on is a later decision after real two-machine use.
+
+## 17. Clarifications from the implementation review (2026-10-14)
+
+- **Path rule scope.** "No absolute paths in shared files" applies to **path-typed fields** (`source.key`, evidence keys/paths, `raw.evidencePath`, `transcriptPath`, snapshot `evidenceKey`, and any field whose name ends in `Path`/`path`/`Key`). Those are normalized to data-relative keys or dropped, and the validator rejects an absolute value there. **Free text** (`quote`, `label`, message text, rule text) is a verbatim excerpt of a source that is already in the repo and must stay byte-exact for anchor validation; it is NOT path-scrubbed (Codex impl-review #2 resolved by scoping, not by scrubbing quotes).
+- **Data keys** additionally reject `:`, control characters (incl. NUL), Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, `CONIN$`, `CONOUT$`) as any segment, `.git` as any segment, and length > 1024 — so a key resolves the same way on every OS.
+- **Symlinks/junctions.** Writers refuse to write if any component from `dataDir` down to the target directory is a symlink/junction (lstat walk). Readers never follow a symlinked directory entry. A source key is resolved only if its `realpath` stays inside `realpath(dataDir)`; otherwise the source is treated as absent.
+- **Sensitive candidates** are refused by the shared writer and by the shared-file validator (`raw.sensitive === true` or the sensitivity filter flags it); they can only be written via the local writer.
+- **Duplicate files.** Files with the same id (e.g. a copy in another `YYYY/MM` directory) are de-duplicated by id after validation (identical payloads by construction); a file whose directory does not match the date derived from its own timestamp is rejected.
+- **Record anchors** fail closed: a record candidate must carry anchor text (`raw.quote` or a text `raw.evidenceSpan`) that occurs in the current record body, else it is skipped.
