@@ -31,6 +31,7 @@
     "scripts/prompt-context.mjs",
     "scripts/enrich-ontos.mjs",
     "scripts/enrich-conversation.mjs",
+    "scripts/sync-mode.mjs",
     "scripts/resolve-economy-model.mjs",
     "scripts/ontos-extract-runner.ps1",
     "scripts/ontos-model-resolver.psm1",

@@ -10,9 +10,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OntosStore } from "../sqlite/store.js";
+import Database from "better-sqlite3";
+import { BUSY_TIMEOUT_MS, type OntosStore, type SourceHashRow } from "../sqlite/store.js";
 import { makeRelId } from "../sqlite/store.js";
 import type { ObjectType, RelationType } from "../types.js";
 import { parseFrontmatter } from "../internal/frontmatter.js";
@@ -32,14 +33,18 @@ import { candidateSensitivity } from "../enrich/sensitivity.js";
 import { evidenceKindFromVerifiedBy, initialScore } from "../enrich/trust-policy.js";
 import { listEnrichableRecords } from "../enrich/status.js";
 import type { ObjectProposal, RelationProposal } from "../enrich/types.js";
-import { bodyHash, parseStrictUtc, toDataKey } from "./canonical.js";
+import { bodyHash, parseStrictUtc, toDataKey, utcCompact } from "./canonical.js";
 import { chunkSigOf, recordInputHashFor } from "./hashes.js";
+import { exportLocalForSync, type ExportResult } from "./migrate.js";
+import { machineIdFor } from "./policy.js";
 import {
   hasSymlinkInChain,
+  ensureLocalRoot,
   InputLedger,
   localRoot,
   readSyncInputs,
   resolveSourcePath,
+  statSignature,
   type LoadedArtifact,
   type LoadedVerdict,
 } from "./io.js";
@@ -69,6 +74,19 @@ export interface ReconcileOptions {
   readonly nowISO?: string;
   /** Test hook: runs inside the transaction right before the input re-verification. */
   readonly beforeCommit?: (attempt: number) => void;
+  /** This machine's id, used by the automatic first-sync migration (default: machineIdFor(dataDir)). */
+  readonly machineId?: string;
+  /** Where the pre-sync index backup goes (default data/_indexes). */
+  readonly backupDir?: string;
+  /** The first-migration lock file (default data/_indexes/ontos-migrate.lock.sqlite). */
+  readonly migrationLockPath?: string;
+  /** Test hook: runs right after the migration lock is acquired. */
+  readonly onMigrationLock?: () => void;
+  /** Ignore the source-hash cache and re-hash every source (rebuild-ontos --full, §17). */
+  readonly fullVerify?: boolean;
+  /** Test seam: runs before a source's state is resolved ("before") and after its cache/hash
+   *  decision ("after") — i.e. BEFORE any lazy body/transcript read. */
+  readonly onSourceState?: (kind: "record" | "conversation", key: string, phase: "before" | "after", attempt: number) => void;
 }
 
 export interface CandidateSkip {
@@ -97,10 +115,21 @@ export interface ReconcileResult {
   /** §7 step 7 — the done-set the watermarks are rewritten from. */
   readonly watermarks: {
     readonly records: readonly { key: string; inputHash: string; via: "artifact" | "legacy" }[];
-    readonly transcripts: readonly { transcriptId: string; key: string; bodyHash: string; chunks: number; via: "artifact" | "legacy" }[];
+    /** `chunks` is null when not computed (no artifacts — the chunk listing was never needed). */
+    readonly transcripts: readonly { transcriptId: string; key: string; bodyHash: string; chunks: number | null; via: "artifact" | "legacy" }[];
   };
+  /** `<sourceKey>\n<chunkId>` of every chunk an ACTIVE artifact covers (emit skips them). */
+  readonly activeChunks: readonly string[];
   readonly legacyRetired: boolean;
+  /** This reconcile ignored the source-hash cache and re-hashed every source (§17). */
+  readonly fullVerify?: boolean;
   readonly rebuild: Omit<RebuildResult, "orphanList" | "diagnostics"> | null;
+  /** The automatic §11 export that ran before this FIRST sync reconcile (null when none was due). */
+  readonly migration?: ExportResult | null;
+  /** Set when that export failed: the reconcile was ABORTED before any reset (legacy state intact). */
+  readonly migrationError?: string | null;
+  /** The pre-sync copy of the index written before the first reset (null when none was due). */
+  readonly backupPath?: string | null;
 }
 
 class InputsChanged extends Error {
@@ -125,6 +154,8 @@ interface TranscriptState {
   readonly bodyHash: string;
   readonly rawSha256: string; // legacy watermark definition (raw .jsonl bytes)
   readonly transcriptId: string | null; // header id only (§3)
+  /** header id, else the machine-local id of a header-less transcript (local artifacts only). */
+  readonly localId: string;
   readonly chunkIds: ReadonlySet<string>;
   readonly messagesById: ReadonlyMap<string, TranscriptMessage>;
 }
@@ -188,6 +219,45 @@ function occOrder(a: Occurrence, b: Occurrence): number {
   return a.index - b.index;
 }
 
+/** Machine-local transcript id of a header-less transcript (never in a shared file, §3/§10). */
+export function headerlessTranscriptId(key: string): string {
+  return `local:${key}`;
+}
+
+/** A full source verification is due when the last one is older than this (§17). */
+export const FULL_VERIFY_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** A lastFullVerifyAt more than this far in the FUTURE is treated as due (clock correction). */
+export const FULL_VERIFY_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+/** A known source that does not exist right now (lstat fails) — tracked as absent in the ledger.
+ *  A path that exists but is refused (symlink/junction, outside the root) is NOT: it would never
+ *  "reappear" and only force pointless retries. */
+function absentSourcePath(dataDir: string, key: string): string | null {
+  if (!isDataKey(key)) return null;
+  const p = join(dataDir, ...key.split("/"));
+  try {
+    lstatSync(p);
+    return null;
+  } catch {
+    return p;
+  }
+}
+
+/** The session-header id of a transcript (same rule as parseTranscript: the LAST header wins). */
+function sessionHeaderId(text: string): string | null {
+  let id: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.includes("session_header")) continue;
+    try {
+      const rec = JSON.parse(line) as Record<string, unknown>;
+      if (rec.kind === "session_header" && typeof rec.sessionId === "string") id = rec.sessionId;
+    } catch {
+      /* not a JSON line */
+    }
+  }
+  return id || null;
+}
+
 const NUMERIC_SPAN = /^\s*\d+\s*[-–:]\s*\d+\s*$/;
 
 /**
@@ -199,8 +269,144 @@ const NUMERIC_SPAN = /^\s*\d+\s*[-–:]\s*\d+\s*$/;
  * savepoint that rolls back on a mid-run input change. Called inside an open transaction
  * (the verdict outbox), the loop is itself a savepoint of the caller's locked transaction.
  */
+/** Keep at most the 3 newest ontos.pre-sync-*.sqlite backups — newest by FILE mtime (tie → name),
+ *  never by the timestamp in the name (a skewed clock could otherwise keep a stale one forever). */
+export const MAX_PRE_SYNC_BACKUPS = 3;
+function pruneBackups(dir: string, keep: string): void {
+  let files: { name: string; mtime: bigint }[] = [];
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!/^ontos\.pre-sync-.*\.sqlite$/.test(name)) continue;
+      try {
+        files.push({ name, mtime: statSync(join(dir, name), { bigint: true }).mtimeNs });
+      } catch {
+        /* vanished meanwhile */
+      }
+    }
+  } catch {
+    return;
+  }
+  files = files.sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const excess = files.slice(0, Math.max(0, files.length - MAX_PRE_SYNC_BACKUPS)).map((f) => f.name);
+  for (const n of excess) {
+    const pth = join(dir, n);
+    if (pth === keep) continue;
+    try {
+      unlinkSync(pth);
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+/**
+ * The MIGRATION LOCK: a dedicated SQLite file held with BEGIN IMMEDIATE (waits up to the busy
+ * timeout; the OS releases it if the holder dies). EVERY legacy-export entry point — the explicit
+ * `--sync-export-local` and the automatic first-sync path — runs under it and RE-CHECKS the index
+ * state after acquiring it. Returns the release function; throws "migration lock unavailable: …".
+ */
+export function acquireMigrationLock(dataDir: string, lockPath?: string): () => void {
+  let lock: Database.Database;
+  try {
+    mkdirSync(join(dataDir, "_indexes"), { recursive: true });
+    lock = new Database(lockPath ?? join(dataDir, "_indexes", "ontos-migrate.lock.sqlite"), { timeout: BUSY_TIMEOUT_MS });
+    lock.exec("CREATE TABLE IF NOT EXISTS holder (id INTEGER PRIMARY KEY, at TEXT)");
+    lock.exec("BEGIN IMMEDIATE");
+    lock.prepare("INSERT OR REPLACE INTO holder (id, at) VALUES (1, ?)").run(new Date().toISOString());
+  } catch (e) {
+    throw new Error(`migration lock unavailable: ${(e as Error)?.message ?? String(e)}`);
+  }
+  return () => {
+    try {
+      lock.exec("ROLLBACK");
+    } catch {
+      /* already released */
+    }
+    lock.close();
+  };
+}
+
+/**
+ * The EXPLICIT export (`--sync-export-local`) under the migration lock: if the index is already a
+ * sync projection once the lock is held, it writes NOTHING ("already migrated") — it can never
+ * export another process's projected rows as legacy (Codex D/E r4 #1).
+ */
+export function exportLocalForSyncLocked(
+  store: OntosStore,
+  dataDir: string,
+  policy: { readonly activeProfile: string },
+  machineId: string,
+  opts: { readonly migrationLockPath?: string; readonly onMigrationLock?: () => void } = {},
+): ExportResult {
+  const release = acquireMigrationLock(dataDir, opts.migrationLockPath);
+  try {
+    opts.onMigrationLock?.();
+    return exportLocalForSync(store, dataDir, policy, machineId);
+  } finally {
+    release();
+  }
+}
+
 export function reconcileSynced(store: OntosStore, dataDir: string, opts: ReconcileOptions): ReconcileResult {
-  return store.writeTransaction(() => reconcileLocked(store, dataDir, opts));
+  // FIRST sync reconcile on a LEGACY index (never projected, holds pre-sync rows): the reset would
+  // discard this machine's legacy state. The whole first-migration sequence —
+  //   1. a full copy of the index → data/_indexes/ontos.pre-sync-<UTC>.sqlite (abort if it fails);
+  //   2. the §11 export of the legacy state to sync/local files (any write failure throws);
+  //   3. the first reconcile (the reset + replay)
+  // runs under the MIGRATION LOCK (a dedicated SQLite file held with BEGIN IMMEDIATE; the OS
+  // releases it if the holder dies). After acquiring it the state is RE-CHECKED: a concurrent
+  // process that already migrated and projected makes this one skip the export entirely — it can
+  // never export another process's projected rows as "legacy" (Codex D/E r3 #1).
+  // Steps 1–2 failing ⇒ NOTHING is reset (committed:false + migrationError). Verdict events the
+  // export wrote before failing stay on disk: they are content-addressed and harmless on retry.
+  if (store.getSyncProjectedAt() === null && store.hasLegacyState()) {
+    if (store.inTransaction) {
+      return {
+        ...notCommitted([]),
+        migrationError: "the first sync reconcile of a legacy index must run on its own (rebuild-ontos / session start), not inside another transaction",
+      };
+    }
+    let release: () => void;
+    try {
+      release = acquireMigrationLock(dataDir, opts.migrationLockPath);
+    } catch (e) {
+      return { ...notCommitted([]), migrationError: (e as Error)?.message ?? String(e) };
+    }
+    try {
+      opts.onMigrationLock?.();
+      // RE-CHECK under the lock: another process may have finished the migration meanwhile.
+      if (store.getSyncProjectedAt() === null && store.hasLegacyState()) {
+        let backupPath: string | null = null;
+        try {
+          const dir = opts.backupDir ?? join(dataDir, "_indexes");
+          backupPath = join(dir, `ontos.pre-sync-${utcCompact(new Date().toISOString())}.sqlite`);
+          mkdirSync(dir, { recursive: true });
+          store.backupTo(backupPath);
+          pruneBackups(dir, backupPath); // only AFTER the new backup succeeded
+        } catch (e) {
+          return { ...notCommitted([]), migrationError: `pre-sync backup failed: ${(e as Error)?.message ?? String(e)}`, backupPath: null };
+        }
+        let migration: ExportResult;
+        try {
+          migration = exportLocalForSync(store, dataDir, { activeProfile: opts.activeProfile }, opts.machineId ?? machineIdFor(dataDir));
+        } catch (e) {
+          return { ...notCommitted([]), migrationError: (e as Error)?.message ?? String(e), backupPath };
+        }
+        const first = store.writeTransaction((): ReconcileResult => reconcileLocked(store, dataDir, opts));
+        return { ...first, migration, backupPath };
+      }
+    } finally {
+      release();
+    }
+  }
+  const result = store.writeTransaction((): ReconcileResult => {
+    // under the write lock: legacy state that appeared without its export must never be reset
+    if (store.getSyncProjectedAt() === null && store.hasLegacyState()) {
+      return { ...notCommitted([]), migrationError: "legacy state present but not exported — re-run" };
+    }
+    return reconcileLocked(store, dataDir, opts);
+  });
+  return { ...result, migration: null, backupPath: null };
 }
 
 function reconcileLocked(store: OntosStore, dataDir: string, opts: ReconcileOptions): ReconcileResult {
@@ -222,10 +428,14 @@ function reconcileLocked(store: OntosStore, dataDir: string, opts: ReconcileOpti
     return result as unknown as ReconcileResult;
   }
   const rel = (p: string): string => toDataKey(dataDir, p) ?? p;
+  return { ...notCommitted(lastChanged.map(rel)), attempts: maxAttempts };
+}
+
+function notCommitted(changedInputs: string[]): ReconcileResult {
   return {
     committed: false,
-    attempts: maxAttempts,
-    changedInputs: lastChanged.map(rel),
+    attempts: 0,
+    changedInputs,
     diagnostics: [],
     skipped: [],
     conflicts: [],
@@ -233,13 +443,27 @@ function reconcileLocked(store: OntosStore, dataDir: string, opts: ReconcileOpti
     orphans: [],
     ignoredLocalVerdicts: [],
     watermarks: { records: [], transcripts: [] },
+    activeChunks: [],
     legacyRetired: false,
     rebuild: null,
   };
 }
 
 function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOptions, attempt: number): ReconcileResult {
-  const ledger = new InputLedger();
+  // §17 source-hash cache (revises §7 "rehash every source, no cache"): a source's hashes are
+  // reused while its size + mtime + ctime (ns) are unchanged, and the §15.4 commit check compares
+  // stats. A FULL verification — every source re-read and re-hashed, content-hash commit check —
+  // runs on the first sync reconcile, every 24 h, and on request (rebuild-ontos --full).
+  const lastFull = store.getSyncLastFullVerifyAt();
+  const lastFullMs = lastFull ? Date.parse(lastFull) : NaN;
+  const nowMs = Date.now();
+  const full =
+    opts.fullVerify === true ||
+    !Number.isFinite(lastFullMs) ||
+    nowMs - lastFullMs > FULL_VERIFY_INTERVAL_MS ||
+    lastFullMs > nowMs + FULL_VERIFY_FUTURE_SKEW_MS; // a stamp from the future (clock corrected) is due
+  const ledger = new InputLedger({ statOnly: !full });
+  const seenSources = new Set<string>();
   const compatible = new Set(opts.compatibleProfiles ?? [opts.activeProfile]);
   const chunkPolicy = opts.chunk ?? { maxChars: 6000, overlap: 1 };
   const transcriptsDir = opts.transcriptsDir ?? join(dataDir, "_session-archive", "normalized");
@@ -257,66 +481,137 @@ function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOption
   // §7.1 reset — the previous projection is discarded, never undone in place.
   store.resetSyncProjection();
 
-  // Step 2 — rehash every known source (no cache across reconciles).
+  // Step 2 — the hash of every known source (cache-aware, §17). Content (record body, transcript
+  // messages/chunks) is read and parsed LAZILY — only when an active occurrence's anchor or a
+  // transcript-with-artifacts' chunk listing actually needs it.
   const sources = new Map<string, SourceState>();
+  const sigParts = (sig: string): { size: string; mtimeNs: string; ctimeNs: string } => {
+    const [size, mtimeNs, ctimeNs] = sig.split(":");
+    return { size, mtimeNs, ctimeNs };
+  };
+  const cachedFor = (kind: "record" | "conversation", key: string, sig: string | null): SourceHashRow | null => {
+    if (full || !sig) return null;
+    const c = store.getSourceHash(kind, key);
+    return c && `${c.size}:${c.mtimeNs}:${c.ctimeNs}` === sig ? c : null;
+  };
   const recordState = (key: string, categoryHint: string): RecordState => {
     const ck = `record\n${key}`;
     const hit = sources.get(ck);
     if (hit) return hit as RecordState;
+    opts.onSourceState?.("record", key, "before", attempt);
     const path = keyToPath(dataDir, key);
     // §17: resolved only when no component is a symlink/junction and realpath stays inside.
     const safe = resolveSourcePath(dataDir, key);
-    const text = safe === null ? null : ledger.readText(safe);
-    let st: RecordState;
-    if (text === null) {
-      st = { kind: "record", exists: false, body: "", bodyHash: "", inputHash: "", rawBodyHash16: "" };
-    } else {
-      const { frontmatter, body } = parseFrontmatter(text);
-      const category = (categoryForKey(key) ?? categoryHint) as never;
-      st = {
-        kind: "record",
-        exists: true,
-        body,
-        bodyHash: bodyHash(body),
-        inputHash: recordInputHashFor({ path, category, frontmatter, body }),
-        rawBodyHash16: createHash("sha256").update(body).digest("hex").slice(0, 16),
-      };
+    const absent: RecordState = { kind: "record", exists: false, body: "", bodyHash: "", inputHash: "", rawBodyHash16: "" };
+    let st: RecordState = absent;
+    if (safe !== null) {
+      const sig = statSignature(safe);
+      const c = cachedFor("record", key, sig);
+      if (c && c.inputHash && c.raw16) {
+        ledger.track(safe, sig);
+        let body: string | null = null;
+        st = {
+          kind: "record",
+          exists: true,
+          get body(): string {
+            if (body === null) body = parseFrontmatter(ledger.readText(safe) ?? "").body;
+            return body;
+          },
+          bodyHash: c.bodyHash,
+          inputHash: c.inputHash,
+          rawBodyHash16: c.raw16,
+        };
+      } else {
+        const text = ledger.readText(safe);
+        if (text !== null) {
+          const { frontmatter, body } = parseFrontmatter(text);
+          const category = (categoryForKey(key) ?? categoryHint) as never;
+          st = {
+            kind: "record",
+            exists: true,
+            body,
+            bodyHash: bodyHash(body),
+            inputHash: recordInputHashFor({ path, category, frontmatter, body }),
+            rawBodyHash16: createHash("sha256").update(body).digest("hex").slice(0, 16),
+          };
+          if (sig) store.putSourceHash({ kind: "record", sourceKey: key, ...sigParts(sig), bodyHash: st.bodyHash, inputHash: st.inputHash, raw16: st.rawBodyHash16 });
+        }
+      }
+      if (st.exists) seenSources.add(ck);
+    }
+    if (!st.exists) {
+      const gone = absentSourcePath(dataDir, key);
+      if (gone !== null) ledger.track(gone, null);
     }
     sources.set(ck, st);
+    opts.onSourceState?.("record", key, "after", attempt);
     return st;
   };
   const transcriptState = (key: string): TranscriptState => {
     const ck = `conversation\n${key}`;
     const hit = sources.get(ck);
     if (hit) return hit as TranscriptState;
+    opts.onSourceState?.("conversation", key, "before", attempt);
     const safe = resolveSourcePath(dataDir, key);
-    const buf = safe === null ? null : ledger.read(safe);
-    let st: TranscriptState;
-    if (buf === null) {
-      st = {
-        kind: "conversation",
-        exists: false,
-        bodyHash: "",
-        rawSha256: "",
-        transcriptId: null,
-        chunkIds: new Set(),
-        messagesById: new Map(),
+    let st: TranscriptState = {
+      kind: "conversation",
+      exists: false,
+      bodyHash: "",
+      rawSha256: "",
+      transcriptId: null,
+      localId: headerlessTranscriptId(key),
+      chunkIds: new Set(),
+      messagesById: new Map(),
+    };
+    if (safe !== null) {
+      // the expensive part — full parse + chunking — happens on first use only
+      let parsed: { chunkIds: Set<string>; messagesById: Map<string, TranscriptMessage> } | null = null;
+      const lazy = (): { chunkIds: Set<string>; messagesById: Map<string, TranscriptMessage> } => {
+        if (!parsed) {
+          const text = ledger.readText(safe) ?? "";
+          const p = parseTranscript(text.split(/\r?\n/), "");
+          parsed = {
+            chunkIds: new Set(chunkMessages(p.messages, chunkPolicy).map((c) => c.chunkId)),
+            messagesById: new Map(p.messages.map((m) => [m.id, m])),
+          };
+        }
+        return parsed;
       };
-    } else {
-      const text = buf.toString("utf8");
-      const parsed = parseTranscript(text.split(/\r?\n/), "");
-      const chunks = chunkMessages(parsed.messages, chunkPolicy);
-      st = {
+      const make = (bh: string, raw: string, header: string | null): TranscriptState => ({
         kind: "conversation",
         exists: true,
-        bodyHash: bodyHash(text),
-        rawSha256: createHash("sha256").update(buf).digest("hex"),
-        transcriptId: parsed.transcriptId || null,
-        chunkIds: new Set(chunks.map((c) => c.chunkId)),
-        messagesById: new Map(parsed.messages.map((m) => [m.id, m])),
-      };
+        bodyHash: bh,
+        rawSha256: raw,
+        transcriptId: header,
+        localId: header || headerlessTranscriptId(key),
+        get chunkIds(): ReadonlySet<string> {
+          return lazy().chunkIds;
+        },
+        get messagesById(): ReadonlyMap<string, TranscriptMessage> {
+          return lazy().messagesById;
+        },
+      });
+      const sig = statSignature(safe);
+      const c = cachedFor("conversation", key, sig);
+      if (c && c.rawSha256) {
+        ledger.track(safe, sig);
+        st = make(c.bodyHash, c.rawSha256, c.headerId ?? null);
+      } else {
+        const buf = ledger.read(safe);
+        if (buf !== null) {
+          const text = buf.toString("utf8");
+          st = make(bodyHash(text), createHash("sha256").update(buf).digest("hex"), sessionHeaderId(text));
+          if (sig) store.putSourceHash({ kind: "conversation", sourceKey: key, ...sigParts(sig), bodyHash: st.bodyHash, rawSha256: st.rawSha256, headerId: st.transcriptId });
+        }
+      }
+      if (st.exists) seenSources.add(ck);
+    }
+    if (!st.exists) {
+      const gone = absentSourcePath(dataDir, key);
+      if (gone !== null) ledger.track(gone, null);
     }
     sources.set(ck, st);
+    opts.onSourceState?.("conversation", key, "after", attempt);
     return st;
   };
   const knownRecords = ledger
@@ -376,8 +671,9 @@ function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOption
         profileOk &&
         ts.exists &&
         ts.bodyHash === a.source.bodyHash &&
-        ts.transcriptId !== null &&
-        ts.transcriptId === a.source.transcriptId &&
+        // shared artifacts need the session-header id (§3); a LOCAL artifact may cite a
+        // header-less transcript by its machine-local id (§10: header-less stays local-only).
+        (la.local ? ts.localId === a.source.transcriptId : ts.transcriptId !== null && ts.transcriptId === a.source.transcriptId) &&
         a.chunk !== null &&
         ts.chunkIds.has(a.chunk.id);
     }
@@ -644,8 +940,9 @@ function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOption
 
   // Step 7 — watermarks: active shared artifacts ∪ legacy local watermarks.
   const doneRecords: { key: string; inputHash: string; via: "artifact" | "legacy" }[] = [];
-  const doneTranscripts: { transcriptId: string; key: string; bodyHash: string; chunks: number; via: "artifact" | "legacy" }[] = [];
+  const doneTranscripts: { transcriptId: string; key: string; bodyHash: string; chunks: number | null; via: "artifact" | "legacy" }[] = [];
   const activeShared = inputs.artifacts.filter((la) => !la.local && artifactActive.get(la.artifact.artifactId));
+  const activeLocal = inputs.artifacts.filter((la) => la.local && artifactActive.get(la.artifact.artifactId));
   for (const r of knownRecords) {
     const st = recordState(r.key, r.category);
     if (!st.exists) continue;
@@ -657,19 +954,31 @@ function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOption
   }
   for (const k of knownTranscripts) {
     const st = transcriptState(k);
-    if (!st.exists || st.transcriptId === null) continue; // header-less: never eligible for sync
+    if (!st.exists) continue;
+    // header-less transcripts are never eligible for sync — they are done from LOCAL artifacts
+    const pool = st.transcriptId === null ? activeLocal : activeShared;
     const doneChunks = new Set(
-      activeShared
+      pool
         .filter((la) => la.artifact.source.kind === "conversation" && la.artifact.source.key === k && la.artifact.chunk)
         .map((la) => la.artifact.chunk!.id),
     );
-    const all = [...st.chunkIds];
-    if (all.length > 0 && all.every((c) => doneChunks.has(c))) {
-      doneTranscripts.push({ transcriptId: st.transcriptId, key: k, bodyHash: st.bodyHash, chunks: all.length, via: "artifact" });
-    } else if (legacyLive && legacy!.transcripts.some((l) => l.key === k && l.contentHash === st.rawSha256)) {
-      doneTranscripts.push({ transcriptId: st.transcriptId, key: k, bodyHash: st.bodyHash, chunks: all.length, via: "legacy" });
+    // chunk listing (a full parse) only for a transcript that HAS active artifacts (§17 lazy parsing)
+    const all = doneChunks.size > 0 ? [...st.chunkIds] : null;
+    if (all && all.length > 0 && all.every((c) => doneChunks.has(c))) {
+      doneTranscripts.push({ transcriptId: st.localId, key: k, bodyHash: st.bodyHash, chunks: all.length, via: "artifact" });
+    } else if (st.transcriptId !== null && legacyLive && legacy!.transcripts.some((l) => l.key === k && l.contentHash === st.rawSha256)) {
+      doneTranscripts.push({ transcriptId: st.transcriptId, key: k, bodyHash: st.bodyHash, chunks: all ? all.length : null, via: "legacy" });
     }
   }
+
+  // Chunks already covered by an ACTIVE artifact (emitters skip them; resume across machines).
+  const activeChunks = [...activeShared, ...activeLocal]
+    .filter((la) => la.artifact.source.kind === "conversation" && la.artifact.chunk)
+    .filter((la) => {
+      const st = transcriptState(la.artifact.source.key);
+      return la.local ? st.transcriptId === null : true; // header transcripts: shared artifacts only
+    })
+    .map((la) => `${la.artifact.source.key}\n${la.artifact.chunk!.id}`);
 
   // Persist the done-set into the local watermark tables, in THIS transaction (§7 step 7):
   // the tables are rewritten from scratch, so a stale row can never outlive its source.
@@ -688,14 +997,17 @@ function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOption
   for (const w of doneTranscripts) {
     const st = transcriptState(w.key);
     const byKey = (la: LoadedArtifact): boolean => la.artifact.source.kind === "conversation" && la.artifact.source.key === w.key;
+    const pool = st.transcriptId === null ? activeLocal : activeShared;
     const legacyEntry = legacy?.transcripts.find((l) => l.key === w.key);
     store.markTranscriptExtracted({
       transcriptId: w.transcriptId,
       contentHash: w.via === "artifact" ? w.bodyHash : st.rawSha256,
-      proposalCount: activeShared.filter((la) => byKey(la) && la.artifact.outcome === "proposals").length,
+      proposalCount: pool.filter((la) => byKey(la) && la.artifact.outcome === "proposals").length,
       extractorVersion: null,
       extractedAt:
-        w.via === "artifact" ? latestCompleted(byKey) : (legacyEntry?.extractedAt ?? "1970-01-01T00:00:00.000Z"),
+        w.via === "artifact"
+          ? pool.filter(byKey).reduce<string | null>((m, la) => (m === null || la.artifact.completedAt > m ? la.artifact.completedAt : m), null)
+          : (legacyEntry?.extractedAt ?? "1970-01-01T00:00:00.000Z"),
       chunkSig: chunkSigOf(chunkPolicy),
     });
   }
@@ -703,9 +1015,16 @@ function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOption
   // §15.5: retire legacy watermarks BEFORE commit (retiring early is the safe direction —
   // a rolled-back attempt that already retired them only costs a re-extraction).
   if (legacyRetired && legacy && !retiredMarker) {
-    mkdirSync(localRoot(dataDir), { recursive: true });
+    ensureLocalRoot(dataDir);
     writeFileSync(markerPath, `${opts.activeProfile}\n`);
   }
+
+  // Last projection: its time and its conflicts (read by status / session start / dashboard).
+  store.replaceSyncConflicts(conflicts);
+  store.setSyncProjectedAt(new Date().toISOString());
+  // §17 cache bookkeeping: forget vanished sources; stamp a completed FULL verification.
+  store.pruneSourceHashes(seenSources);
+  if (full) store.setSyncLastFullVerifyAt(new Date().toISOString());
 
   // §15.4 — every input this attempt read must be unchanged at commit time.
   opts.beforeCommit?.(attempt);
@@ -726,7 +1045,9 @@ function reconcileOnce(store: OntosStore, dataDir: string, opts: ReconcileOption
     orphans,
     ignoredLocalVerdicts: ignoredLocal,
     watermarks: { records: doneRecords, transcripts: doneTranscripts },
+    activeChunks: [...new Set(activeChunks)].sort(),
     legacyRetired,
+    fullVerify: full,
     rebuild: rebuildSummary,
   };
 }

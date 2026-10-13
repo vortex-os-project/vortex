@@ -15,12 +15,14 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  statSync,
   realpathSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { canonicalJson, isDataKey, normalizeSharedPaths, toDataKey } from "./canonical.js";
+import { canonicalJson, isAbsolutePathValue, isDataKey, normalizeSharedPaths, toDataKey } from "./canonical.js";
 import { artifactIdFor, eventIdFor, validateArtifact, validateVerdict } from "./validate.js";
 import type { ExtractionArtifact, SyncDiagnostic, VerdictEvent } from "./types.js";
 
@@ -31,6 +33,23 @@ export function syncRoot(dataDir: string): string {
 /** `data/ontos/local` — durable, machine-local, never synced (gitignored by the instance). */
 export function localRoot(dataDir: string): string {
   return join(dataDir, "ontos", "local");
+}
+
+/**
+ * Create `data/ontos/local/` (symlink-safe) and make it SELF-IGNORING: a `.gitignore` holding
+ * `*` inside it keeps every machine-local file out of git in any instance, without depending on
+ * the instance's own top-level `.gitignore` (base ships no managed template for it). Idempotent.
+ */
+export function ensureLocalRoot(dataDir: string): string {
+  const root = localRoot(dataDir);
+  ensureDirNoSymlink(dataDir, root);
+  const gi = join(root, ".gitignore");
+  try {
+    writeFileSync(gi, "# machine-local ontos sync state — never synced (design §10)\n*\n", { flag: "wx" });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  return root;
 }
 
 function monthDir(root: string, kind: "extract" | "verdict", at: string): string {
@@ -275,6 +294,7 @@ export function writeExtractionArtifact(
   const artifact = { ...withKeys, artifactId: artifactIdFor(withKeys) } as ExtractionArtifact;
   const root = shared ? syncRoot(dataDir) : localRoot(dataDir);
   const dir = monthDir(root, "extract", artifact.completedAt);
+  if (!shared) ensureLocalRoot(dataDir);
   ensureDirNoSymlink(dataDir, dir);
   const path = join(dir, `${artifact.artifactId}.json`);
   const { created } = writeExclusive(path, canonicalJson(artifact));
@@ -299,6 +319,7 @@ export function writeVerdictEvent(
   const shared = !opts.local;
   const root = shared ? syncRoot(dataDir) : localRoot(dataDir);
   const dir = monthDir(root, "verdict", event.at);
+  if (!shared) ensureLocalRoot(dataDir);
   ensureDirNoSymlink(dataDir, dir);
   const path = join(dir, `${event.eventId}.json`);
   const { created } = writeExclusive(path, canonicalJson(event));
@@ -313,11 +334,29 @@ export function writeVerdictEvent(
  * input moved mid-run and the attempt must not commit.
  */
 export class InputLedger {
+  /** The FIRST observation per path in this attempt (stat signature or content hash; null = absent). */
   private readonly seen = new Map<string, string | null>();
+  /** Paths observed with a value that differs from their first observation (round 7 BLOCKER 1). */
+  private readonly dirty = new Set<string>();
   private readonly cache = new Map<string, Buffer | null>();
+
+  /** Record an observation: the first one is kept for the whole attempt; a differing later one
+   *  marks the input changed — it is never REPLACED (a later read must not launder an edit). */
+  private observe(path: string, value: string | null): void {
+    if (!this.seen.has(path)) this.seen.set(path, value);
+    else if (this.seen.get(path) !== value) this.dirty.add(path);
+  }
+
+  /**
+   * `statOnly` (the source-hash-cache mode, design §17): an input is fingerprinted by its stat
+   * (size + mtime + ctime in ns, taken BEFORE the read) instead of a content hash, and `changed()`
+   * re-stats instead of re-reading. A full verification uses content hashes (the default).
+   */
+  constructor(private readonly opts: { readonly statOnly?: boolean } = {}) {}
 
   read(path: string): Buffer | null {
     if (this.cache.has(path)) return this.cache.get(path)!;
+    const sig = this.opts.statOnly ? statSignature(path) : null;
     let buf: Buffer | null;
     try {
       buf = readFileSync(path);
@@ -325,8 +364,18 @@ export class InputLedger {
       buf = null;
     }
     this.cache.set(path, buf);
-    this.seen.set(path, buf === null ? null : createHash("sha256").update(buf).digest("hex"));
+    this.observe(path, this.opts.statOnly ? sig : buf === null ? null : createHash("sha256").update(buf).digest("hex"));
     return buf;
+  }
+
+  /**
+   * Track an input that was NOT read: by its stat signature (its hashes came from the cache), or
+   * as `null` = absent (a known source missing now must still be missing at commit). In full mode
+   * the ledger compares content hashes, so a non-null signature is not recorded there.
+   */
+  track(path: string, sig: string | null): void {
+    if (sig !== null && !this.opts.statOnly) return;
+    this.observe(path, sig);
   }
 
   readText(path: string): string | null {
@@ -353,12 +402,18 @@ export class InputLedger {
   changed(): string[] {
     const out: string[] = [];
     for (const [id, l] of this.listings) if (JSON.stringify(l.fn()) !== l.names) out.push(id);
+    for (const path of this.dirty) out.push(path);
     for (const [path, hash] of this.seen) {
+      if (this.dirty.has(path)) continue;
       let now: string | null;
-      try {
-        now = createHash("sha256").update(readFileSync(path)).digest("hex");
-      } catch {
-        now = null;
+      if (this.opts.statOnly) {
+        now = statSignature(path);
+      } else {
+        try {
+          now = createHash("sha256").update(readFileSync(path)).digest("hex");
+        } catch {
+          now = null;
+        }
       }
       if (now !== hash) out.push(path);
     }
@@ -367,6 +422,16 @@ export class InputLedger {
 
   get size(): number {
     return this.seen.size;
+  }
+}
+
+/** size:mtimeNs:ctimeNs of a file (bigint stat), or null when absent. */
+export function statSignature(path: string): string | null {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return null;
   }
 }
 
@@ -459,4 +524,42 @@ export function readSyncInputs(dataDir: string, ledger: InputLedger = new InputL
     }
   }
   return { artifacts, verdicts, diagnostics };
+}
+
+/**
+ * A LEGACY row's stored path → this instance's data key, or null. Legacy rows hold absolute
+ * paths of the machine/root they were written on, a relative `data/<key>` form, or pseudo-paths
+ * (`data/(위키링크 앵커)`). Accepted, in order: an absolute path under `dataDir`; a relative
+ * `data/<key>`; a FOREIGN absolute path re-rooted at one of its `data` segments (an instance
+ * that was moved, copied or synced from another machine). The latter two only when the key names
+ * a real file here — a pseudo-path never becomes a key.
+ */
+export function legacyPathToKey(dataDir: string, p: string | null | undefined): string | null {
+  return legacyPathResolution(dataDir, p).key;
+}
+
+/**
+ * {@link legacyPathToKey} with the reason a path did NOT map: `ambiguous` when a foreign absolute
+ * path has several `data` segments whose suffixes all name existing files here (never guess).
+ */
+export function legacyPathResolution(dataDir: string, p: string | null | undefined): { key: string | null; ambiguous: boolean } {
+  if (!p) return { key: null, ambiguous: false };
+  const direct = toDataKey(dataDir, p);
+  if (direct) return { key: direct, ambiguous: false };
+  const exists = (key: string): boolean => isDataKey(key) && resolveSourcePath(dataDir, key) !== null;
+  if (!isAbsolutePathValue(p)) {
+    // relative: ONLY the exact `data/<key>` form (not `docs/data/...`)
+    const m = /^data[\\/](.+)$/.exec(p);
+    const key = m ? m[1].replace(/\\/g, "/") : null;
+    return { key: key && exists(key) ? key : null, ambiguous: false };
+  }
+  const parts = p.split(/[\\/]+/);
+  const found = new Set<string>();
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] !== "data") continue;
+    const key = parts.slice(i + 1).join("/");
+    if (exists(key)) found.add(key);
+  }
+  if (found.size === 1) return { key: [...found][0], ambiguous: false };
+  return { key: null, ambiguous: found.size > 1 };
 }

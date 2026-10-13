@@ -141,6 +141,77 @@ function ontosRecordsFingerprint(dataDir: string): string {
 }
 
 /**
+ * Extraction sync: a cheap fingerprint over everything a sync reconcile reads besides the
+ * rebuild's records — transcripts, enrichable records and the sync/local input files (names,
+ * sizes, mtimes; no hashing). Used only by the failedFp guard (retry a failing reconcile only
+ * when its inputs change). Bookkeeping files the reconcile itself writes are excluded.
+ */
+function ontosSyncInputsFingerprint(dataDir: string): string {
+  const h = createHash("sha256");
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of [...entries].sort((x, y) => (x.name < y.name ? -1 : 1))) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) {
+        try {
+          const st = statSync(p);
+          h.update(`${p}\n${st.size}\n${Math.floor(st.mtimeMs)}\n`);
+        } catch {
+          /* vanished */
+        }
+      }
+    }
+  };
+  for (const d of ["ontos/sync", "ontos/local/extract", "ontos/local/verdict", "worklog", "_session-archive/normalized"]) walk(join(dataDir, d));
+  try {
+    const st = statSync(join(dataDir, "ontos", "local", "legacy.json"));
+    h.update(`legacy\n${st.size}\n${Math.floor(st.mtimeMs)}`);
+  } catch {
+    /* none */
+  }
+  return h.digest("hex").slice(0, 32);
+}
+
+/** A sync reconcile failure caused by waiting on a lock / busy database / a timeout (retry it). */
+export function isTransientReconcileFailure(text: string): boolean {
+  return /SQLITE_BUSY|database is locked|migration lock unavailable|ETIMEDOUT|timed out/i.test(text);
+}
+
+/**
+ * Should the session start (re-)run the sync reconcile? Always unless the LAST attempt failed on
+ * the same inputs; even then retry when that failure was transient (lock/busy/timeout) or is older
+ * than an hour — a passing problem must not suppress the reconcile until the inputs change.
+ */
+export function syncReconcileRetryDue(
+  marker: { failedFp: string; failedAt: string | null; transient: boolean },
+  fp: string,
+  nowMs: number,
+): boolean {
+  if (fp !== marker.failedFp) return true;
+  if (marker.transient) return true;
+  const at = marker.failedAt ? Date.parse(marker.failedAt) : NaN;
+  return !Number.isFinite(at) || nowMs - at > 60 * 60 * 1000;
+}
+
+/** Does the instance carry any shared sync file (a fresh machine must reconcile, not bootstrap empty)? */
+function ontosSyncFilesExist(dataDir: string): boolean {
+  for (const k of ["extract", "verdict"]) {
+    try {
+      if (readdirSync(join(dataDir, "ontos", "sync", k)).length > 0) return true;
+    } catch {
+      /* absent */
+    }
+  }
+  return false;
+}
+
+/**
  * Resolve the installed ontos rebuild script. Package-resolution first (hoisted /
  * pnpm / unusual layouts — Codex review), with the conventional instance-local
  * node_modules path as the fallback; null when the add-on (or an older version
@@ -1804,6 +1875,15 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     lastScan?: { mode: string; op: string; at: string } | null;
     worklogMining?: { total: number; mined: number; pending: number; pendingRecent: number; pendingOlder: number };
     extractionRun?: { kind: string; done?: number; total?: number; startedAt?: string } | null;
+    sync?: {
+      sharedProposals: number;
+      localProposals: number;
+      legacyLocalVerdicts: number;
+      newConflicts: { targetKind: string; targetId: string; winner: string; losers: string[] }[];
+      lastError: string | null;
+      rejectedFiles: number;
+      projected: boolean;
+    };
   } | null = null;
   let ontosNeedsBootstrap = false;
   let ontosAutoRebuilt = false;
@@ -1818,6 +1898,105 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     // it so the report tells the agent to bootstrap the index (the missing activation
     // signal — a fresh install otherwise does nothing).
     const ontos = await import("@vortex-os/ontos");
+    // Extraction sync (opt-in `ontos.sync.enabled === true`, ontos ≥ the sync release): the
+    // session start runs the FULL reconcile (rebuild-ontos does it in sync mode) on EVERY start —
+    // pulled artifacts/verdicts, not only record edits, change the projection — and the 🧠 line
+    // gains the sync counts. Guarded so base keeps working with any ontos version.
+    let ontosSyncOn = false;
+    try {
+      const f = (ontos as unknown as Record<string, unknown>)["syncEnabledFromConfig"];
+      ontosSyncOn = typeof f === "function" && (f as (d: string) => unknown)(ctx.dataDir) === true;
+    } catch {
+      ontosSyncOn = false;
+    }
+    // The rebuild step (sync mode: the FULL reconcile, which also performs the one-time legacy
+    // export before the first reset). Shared by the fresh-machine bootstrap below and the normal path.
+    let ontosRebuildTried = false;
+    const runOntosRebuild = (): void => {
+      ontosRebuildTried = true;
+      try {
+        const script = resolveOntosRebuildScript(ctx.repoRoot);
+        const marker = join(ctx.dataDir, "_indexes", ".ontos-rebuild.json");
+        const liveRun = (() => {
+          try {
+            const f = (ontos as { enrich?: Record<string, unknown> }).enrich?.["readExtractionRun"];
+            return typeof f === "function" ? (f as (d: string) => unknown)(ctx.dataDir) : null;
+          } catch {
+            return null;
+          }
+        })();
+        // Sync mode: the reconcile's inputs are records + transcripts + sync/local files, so the
+        // fingerprint covers them all; it is used ONLY for the failedFp guard (a failing 90 s
+        // reconcile is not re-run on every start — only when its inputs change).
+        const fpNow = (): string =>
+          ontosSyncOn
+            ? `${ontosRecordsFingerprint(ctx.dataDir)}|${ontosSyncInputsFingerprint(ctx.dataDir)}`
+            : ontosRecordsFingerprint(ctx.dataDir);
+        const fp = fpNow();
+        let lastFp = "";
+        let failedFp = "";
+        let failedAt: string | null = null;
+        let failedTransient = false;
+        try {
+          const j = JSON.parse(readFileSync(marker, "utf8")) as { fp?: unknown; failedFp?: unknown; failedAt?: unknown; transient?: unknown };
+          if (typeof j.fp === "string") lastFp = j.fp;
+          if (typeof j.failedFp === "string") failedFp = j.failedFp;
+          if (typeof j.failedAt === "string") failedAt = j.failedAt;
+          failedTransient = j.transient === true;
+        } catch {
+          /* no/torn marker — treat as never rebuilt (a rebuild is idempotent) */
+        }
+        // failedFp: a persistently-failing rebuild must not stall EVERY session start
+        // for the full timeout — retry only when the records changed again.
+        if (
+          !liveRun &&
+          script &&
+          (ontosSyncOn
+            ? syncReconcileRetryDue({ failedFp, failedAt, transient: failedTransient }, fp, Date.now())
+            : fp !== lastFp && fp !== failedFp)
+        ) {
+          mkdirSync(join(ctx.dataDir, "_indexes"), { recursive: true });
+          try {
+            execFileSync(process.execPath, [script, "--data-dir", ctx.dataDir], {
+              // sync mode keeps stderr to classify a failure (lock/busy ⇒ transient, retried)
+              stdio: ontosSyncOn ? ["ignore", "ignore", "pipe"] : "ignore",
+              timeout: ontosSyncOn ? 90_000 : 30_000,
+              windowsHide: true,
+            });
+            // Stamp AFTER a successful rebuild (pre-scan fingerprint: an edit landing
+            // mid-rebuild changes the fingerprint → re-runs next session).
+            writeFileSync(marker, JSON.stringify({ fp, at: new Date().toISOString() }), "utf8");
+            ontosAutoRebuilt = true;
+          } catch (err) {
+            try {
+              // sync: fingerprint AFTER the failed attempt (it may itself have written sync files,
+              // e.g. a partial legacy export) — so an unchanged failure is not re-run next start;
+              // a lock/busy/timeout failure is TRANSIENT and is retried at the next start anyway.
+              const e = err as { stderr?: unknown; message?: unknown; code?: unknown };
+              const text = `${String(e?.stderr ?? "")}\n${String(e?.message ?? "")}\n${String(e?.code ?? "")}`;
+              writeFileSync(
+                marker,
+                JSON.stringify(
+                  ontosSyncOn
+                    ? { fp: lastFp, failedFp: fpNow(), failedAt: new Date().toISOString(), transient: isTransientReconcileFailure(text), at: new Date().toISOString() }
+                    : { fp: lastFp, failedFp: fp, at: new Date().toISOString() },
+                ),
+                "utf8",
+              );
+            } catch {
+              /* marker unwritable — worst case the next start retries */
+            }
+          }
+        }
+      } catch {
+        /* best-effort — a rebuild failure must never block the session report */
+      }
+    };
+    // Fresh machine in sync mode: no index yet, but sync files arrived via git → build it by
+    // reconciling (never an empty bootstrap that would ignore them).
+    if (ontosSyncOn && config.autoRecord.ontosRebuild && !existsSync(ontosDb) && ontosSyncFilesExist(ctx.dataDir)) {
+      runOntosRebuild();
+    }
     if (existsSync(ontosDb)) {
       // Auto-rebuild the TRUSTED graph when the records changed since the last rebuild
       // (2026-07-08 ask: records written during the day never reached the graph until
@@ -1830,53 +2009,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       // rebuild — the script's clear+upsert is ONE sqlite transaction, so writers
       // serialize; the loser at worst throws SQLITE_BUSY into the catch (no marker,
       // retried next session). No corruption path → no extra lock machinery.
-      if (config.autoRecord.ontosRebuild) {
-        try {
-          const script = resolveOntosRebuildScript(ctx.repoRoot);
-          const marker = join(ctx.dataDir, "_indexes", ".ontos-rebuild.json");
-          const liveRun = (() => {
-            try {
-              const f = (ontos as { enrich?: Record<string, unknown> }).enrich?.["readExtractionRun"];
-              return typeof f === "function" ? (f as (d: string) => unknown)(ctx.dataDir) : null;
-            } catch {
-              return null;
-            }
-          })();
-          const fp = ontosRecordsFingerprint(ctx.dataDir);
-          let lastFp = "";
-          let failedFp = "";
-          try {
-            const j = JSON.parse(readFileSync(marker, "utf8")) as { fp?: unknown; failedFp?: unknown };
-            if (typeof j.fp === "string") lastFp = j.fp;
-            if (typeof j.failedFp === "string") failedFp = j.failedFp;
-          } catch {
-            /* no/torn marker — treat as never rebuilt (a rebuild is idempotent) */
-          }
-          // failedFp: a persistently-failing rebuild must not stall EVERY session start
-          // for the full timeout — retry only when the records changed again.
-          if (!liveRun && script && fp !== lastFp && fp !== failedFp) {
-            try {
-              execFileSync(process.execPath, [script, "--data-dir", ctx.dataDir], {
-                stdio: "ignore",
-                timeout: 30_000,
-                windowsHide: true,
-              });
-              // Stamp AFTER a successful rebuild (pre-scan fingerprint: an edit landing
-              // mid-rebuild changes the fingerprint → re-runs next session).
-              writeFileSync(marker, JSON.stringify({ fp, at: new Date().toISOString() }), "utf8");
-              ontosAutoRebuilt = true;
-            } catch {
-              try {
-                writeFileSync(marker, JSON.stringify({ fp: lastFp, failedFp: fp, at: new Date().toISOString() }), "utf8");
-              } catch {
-                /* marker unwritable — worst case the next start retries */
-              }
-            }
-          }
-        } catch {
-          /* best-effort — a rebuild failure must never block the session report */
-        }
-      }
+      if (config.autoRecord.ontosRebuild && !ontosRebuildTried) runOntosRebuild();
       const store = new ontos.sqlite.OntosStore(ontosDb);
       try {
         ontosStatus = store.counts();
@@ -1924,6 +2057,36 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
             }
           } catch {
             /* backlog probe failed — the report simply omits the mining line */
+          }
+        }
+        // Sync summary + conflicts not shown on this machine before (marked shown here — §16 once).
+        if (ontosStatus && ontosSyncOn) {
+          try {
+            const sy = (ontos as unknown as { sync?: Record<string, unknown> }).sync;
+            const statusFn = sy?.["syncStatusOf"];
+            const takeFn = sy?.["takeNewConflicts"];
+            const lastFn = sy?.["readLastReconcile"];
+            const last = (typeof lastFn === "function" ? lastFn(ctx.dataDir) : null) as { committed?: unknown; error?: unknown; rejectedFiles?: unknown } | null;
+            if (typeof statusFn === "function") {
+              const st = statusFn(store, ctx.dataDir) as { sharedProposals?: unknown; localProposals?: unknown; legacyLocalVerdicts?: unknown; projectedAt?: unknown };
+              const fresh = (typeof takeFn === "function" ? takeFn(store, ctx.dataDir, { markShown: true }) : []) as {
+                targetKind: string;
+                targetId: string;
+                winner: string;
+                losers: string[];
+              }[];
+              ontosStatus.sync = {
+                sharedProposals: typeof st.sharedProposals === "number" ? st.sharedProposals : 0,
+                localProposals: typeof st.localProposals === "number" ? st.localProposals : 0,
+                legacyLocalVerdicts: typeof st.legacyLocalVerdicts === "number" ? st.legacyLocalVerdicts : 0,
+                newConflicts: Array.isArray(fresh) ? fresh : [],
+                lastError: last && last.committed === false && typeof last.error === "string" ? last.error : null,
+                rejectedFiles: last && typeof last.rejectedFiles === "number" ? last.rejectedFiles : 0,
+                projected: typeof st.projectedAt === "string",
+              };
+            }
+          } catch {
+            /* sync status unreadable — the line simply omits it */
           }
         }
       } finally {

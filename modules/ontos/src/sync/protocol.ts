@@ -30,6 +30,7 @@ export function recordIssuedRequest(store: OntosStore, row: IssuedRequestRow): v
  * reads the CURRENT source named by the issued request (`source_key`, resolved with the §17
  * symlink/containment rules), hands its text to the caller's `buildRequest` (which must
  * rebuild the whole request exactly as emit did — record body + deterministic output, or the
+ * (the builder ALSO returns the current source hash in the issued definition)
  * transcript chunk under the policy — with paths as data keys), hashes the result and
  * compares it with the hash recorded at emit. A caller therefore cannot pass a stale request
  * or hash by mistake. On failure the caller writes NOTHING (index lost ⇒ unknown id ⇒ safe
@@ -39,10 +40,10 @@ export function checkReply(
   store: OntosStore,
   dataDir: string,
   requestId: string,
-  buildRequest: (currentSourceText: string, issued: IssuedRequestRow) => unknown,
+  buildRequest: (currentSourceText: string, issued: IssuedRequestRow) => { readonly request: unknown; readonly bodyHash: string },
 ):
   | { ok: true; request: IssuedRequestRow }
-  | { ok: false; reason: "unknown-request" | "source-missing" | "request-changed" } {
+  | { ok: false; reason: "unknown-request" | "source-missing" | "source-changed" | "request-changed" } {
   const issued = store.getIssuedRequest(requestId);
   if (!issued) return { ok: false, reason: "unknown-request" };
   const path = resolveSourcePath(dataDir, issued.sourceKey);
@@ -53,7 +54,12 @@ export function checkReply(
   } catch {
     return { ok: false, reason: "source-missing" };
   }
-  if (requestHash(buildRequest(text, issued)) !== issued.requestHash) return { ok: false, reason: "request-changed" };
+  const built = buildRequest(text, issued);
+  // The SOURCE revision must still be the one the request was issued for (records: the
+  // recordInputHash; transcripts: the LF bodyHash) — a stale reply must never be stamped as a
+  // newer revision's result (Codex D/E review #1).
+  if (built.bodyHash !== issued.bodyHash) return { ok: false, reason: "source-changed" };
+  if (requestHash(built.request) !== issued.requestHash) return { ok: false, reason: "request-changed" };
   return { ok: true, request: issued };
 }
 

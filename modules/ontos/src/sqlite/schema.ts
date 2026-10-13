@@ -313,6 +313,39 @@ CREATE TABLE IF NOT EXISTS issued_requests (
   issued_at TEXT NOT NULL
 );
 
+-- The last projection (single row): when it was computed — read-only views show it (§15.6).
+CREATE TABLE IF NOT EXISTS sync_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  projected_at TEXT NOT NULL
+);
+
+-- Source-hash cache (design §17, revises §7 "no cache"): a source's hashes are reused only while
+-- its size + mtime + ctime (nanoseconds) are unchanged; a FULL verification ignores it (first sync
+-- reconcile, every 24 h, rebuild-ontos --full). Machine-local, never part of the projection.
+CREATE TABLE IF NOT EXISTS source_hash_cache (
+  kind TEXT NOT NULL,                          -- record | conversation
+  source_key TEXT NOT NULL,
+  size TEXT NOT NULL,
+  mtime_ns TEXT NOT NULL,
+  ctime_ns TEXT NOT NULL,
+  body_hash TEXT NOT NULL,
+  input_hash TEXT,                             -- records: recordInputHash
+  raw16 TEXT,                                  -- records: legacy extractionHash
+  raw_sha256 TEXT,                             -- transcripts: legacy watermark hash
+  header_id TEXT,                              -- transcripts: session-header id (null = none)
+  PRIMARY KEY (kind, source_key)
+);
+
+-- Verdict conflicts of the last projection (§6: a later opposite verdict — kept, ignored,
+-- surfaced). Rewritten by every reconcile; "shown once" lives in data/ontos/local/.
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  winner TEXT NOT NULL,
+  losers TEXT NOT NULL,                        -- JSON array of event ids
+  PRIMARY KEY (target_kind, target_id)
+);
+
 -- Deterministic relations the last sync-mode rebuild skipped because an endpoint object
 -- did not exist (its orphan list), retried after confirmed objects are promoted (§7 step
 -- 5b). Rewritten by every sync-mode rebuild, so it never goes stale. Machine-local.

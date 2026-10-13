@@ -6,5 +6,6 @@ export * as actions from "./actions/index.js";
 export { ontologyPromptContext, promptTerms } from "./actions/prompt-context.js";
 export { crossVendorEgressFromConfig, crossVendorEgressFromConfigObject } from "./config.js";
 export { conversationExtractionFromConfig, conversationExtractionFromConfigObject } from "./config.js";
+export { syncEnabledFromConfig, syncEnabledFromConfigObject } from "./config.js";
 export type * from "./types.js";
 export * as sync from "./sync/index.js";

@@ -64,7 +64,8 @@ import { classifyPrivacyValue, privacyForRecord } from "../dist/privacy.js";
 import { domainRangeViolated, DOMAIN_RANGE, RELATION_TYPES } from "../dist/enrich/domain-range.js";
 import { pendingLinkCandidates } from "../dist/enrich/index.js";
 import * as sync from "../dist/sync/index.js";
-import { cpSync, symlinkSync, readdirSync, rmdirSync, writeSync } from "node:fs";
+import { verdictWrittenMessage } from "./sync-mode.mjs";
+import { cpSync, statSync, symlinkSync, readdirSync, rmdirSync, writeSync, utimesSync, renameSync } from "node:fs";
 import { relative, sep } from "node:path";
 
 let passed = 0;
@@ -3579,16 +3580,25 @@ console.log("\n[extraction sync]");
     check("sync fix#7a (r4): checkReply re-derives the request from the CURRENT source; a stale request in hand is useless", () => {
       const A = machine("A");
       try {
-        const build = (text, issued) => ({ path: issued.sourceKey, prose: parseFrontmatter(text).body, rules: ["r"] });
+        // The builder rebuilds the request from the CURRENT text and reports the current source hash.
+        // Here the request carries only the first line, so a later edit leaves the REQUEST unchanged
+        // while the SOURCE changed — the r5 case (a stale reply must not pass as a new revision).
+        const req = (text, issued) => ({ path: issued.sourceKey, head: text.split("\n")[0], rules: ["r"] });
+        const build = (text, issued) => ({ request: req(text, issued), bodyHash: sync.bodyHash(text) });
         const wPath = join(A.d, ...WKEY.split("/"));
-        const Q = build(readFileSync(wPath, "utf8"), { sourceKey: WKEY });
-        sync.recordIssuedRequest(A.store, { requestId: "r1", requestHash: sync.requestHash(Q), sourceKey: WKEY, bodyHash: "b", issuedAt: "2026-10-01T00:00:00.000Z" });
+        const text0 = readFileSync(wPath, "utf8");
+        const Q = req(text0, { sourceKey: WKEY });
+        sync.recordIssuedRequest(A.store, { requestId: "r1", requestHash: sync.requestHash(Q), sourceKey: WKEY, bodyHash: sync.bodyHash(text0), issuedAt: "2026-10-01T00:00:00.000Z" });
         assert.deepEqual(sync.checkReply(A.store, A.d, "r2", build), { ok: false, reason: "unknown-request" });
         assert.equal(sync.checkReply(A.store, A.d, "r1", build).ok, true);
-        writeFileSync(wPath, readFileSync(wPath, "utf8") + "an edit after emit\n");
-        assert.deepEqual(sync.checkReply(A.store, A.d, "r1", build), { ok: false, reason: "request-changed" });
+        writeFileSync(wPath, text0 + "an edit after emit\n");
+        assert.deepEqual(sync.checkReply(A.store, A.d, "r1", build), { ok: false, reason: "source-changed" }, "same request, newer source revision ⇒ refused");
+        assert.deepEqual(
+          sync.checkReply(A.store, A.d, "r1", (text, issued) => ({ request: { ...req(text, issued), head: "changed" }, bodyHash: issued.bodyHash })),
+          { ok: false, reason: "request-changed" },
+        );
         let sawText = null;
-        sync.checkReply(A.store, A.d, "r1", (text) => { sawText = text; return Q; });
+        sync.checkReply(A.store, A.d, "r1", (text) => { sawText = text; return { request: Q, bodyHash: "x" }; });
         assert.match(sawText, /an edit after emit/, "the builder is handed the CURRENT source text");
         rmSync(wPath);
         assert.deepEqual(sync.checkReply(A.store, A.d, "r1", build), { ok: false, reason: "source-missing" });
@@ -3926,6 +3936,1281 @@ console.log("\n[extraction sync]");
     });
   } finally {
     rmSync(sroot, { recursive: true, force: true });
+  }
+}
+
+// ── Extraction sync — END-TO-END through the real CLIs (spawned), two machines ──────────
+// Each "machine" = an instance root (.agent/vortex.json + data/) and its own ontos.sqlite.
+// "git sync" = copying data/ontos/sync (and edited sources) between the roots, except §13.12,
+// which uses real git. The agent's extraction step is simulated by writing the reply file.
+console.log("\n[extraction sync — CLI end-to-end]");
+{
+  const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
+  const eroot = mkdtempSync(join(tmpdir(), "vortex-ontos-e2e-"));
+  let n = 0;
+  const WK = "worklog/2026/10/2026-10-01_0900-w.md";
+  const TK = "_session-archive/normalized/2026/10/claude-code/sess-T.jsonl";
+  const tline = (id, text, who = "user", i = 0) =>
+    JSON.stringify({ kind: who === "agent" ? "assistant_message" : "user_message", text, at: `2026-10-01T10:0${i}:00.000Z`, hostRaw: { uuid: id } });
+  const T_TEXT = [
+    JSON.stringify({ kind: "session_header", sessionId: "sess-T" }),
+    tline("m1", "The billing service depends on the auth gateway for tokens.", "user", 0),
+    tline("m2", "Noted: the e-svc component relates to the alpha decision.", "agent", 1),
+  ].join("\n") + "\n";
+  const putIn = (d, key, text) => {
+    const p = join(d, ...key.split("/"));
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, text);
+    return p;
+  };
+  const inst = (name, cfg = { sync: true }) => {
+    const root = join(eroot, `${name}-${++n}`);
+    const d = join(root, "data");
+    mkdirSync(join(root, ".agent"), { recursive: true });
+    const ontos = { conversationExtraction: true };
+    if (cfg.sync !== undefined) ontos.sync = { enabled: cfg.sync };
+    writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ ontos }));
+    putIn(d, "decision-log/d-alpha.md", "# Alpha\nWe chose alpha because the cache was flaky under load.\n");
+    putIn(d, "decision-log/d-beta.md", "# Beta\nBeta keeps the old queue for compatibility reasons.\n");
+    putIn(d, WK, "# W\nToday the billing service started depending on the auth gateway.\nBeta relates to alpha in the plan.\n");
+    putIn(d, TK, T_TEXT);
+    return { root, d, db: join(d, "_indexes", "ontos.sqlite") };
+  };
+  const setSync = (m, on) => writeFileSync(join(m.root, ".agent", "vortex.json"), JSON.stringify({ ontos: { conversationExtraction: true, sync: { enabled: on } } }));
+  const cli = (script, m, ...args) => {
+    const r = spawnSync(process.execPath, [join(SCRIPTS_DIR, script), "--data-dir", m.d, ...args], { encoding: "utf8", timeout: 120000 });
+    if (r.error) throw r.error;
+    return r;
+  };
+  const okCli = (script, m, ...args) => {
+    const r = cli(script, m, ...args);
+    assert.equal(r.status, 0, `${script} ${args.join(" ")} failed:\n${r.stderr}`);
+    return r;
+  };
+  const tmpFile = (m, name) => join(m.root, `${name}-${++n}.json`);
+  const emitRecords = (m, ...extra) => {
+    const f = tmpFile(m, "req");
+    okCli("enrich-ontos.mjs", m, "--emit", f, ...extra);
+    return JSON.parse(readFileSync(f, "utf8"));
+  };
+  const ingestRecords = (m, items) => {
+    const f = tmpFile(m, "ing");
+    writeFileSync(f, JSON.stringify(items));
+    return okCli("enrich-ontos.mjs", m, "--ingest", f);
+  };
+  const scanChunks = (m, ...extra) => {
+    const f = tmpFile(m, "creq");
+    okCli("enrich-conversation.mjs", m, "--scan", f, ...extra);
+    return JSON.parse(readFileSync(f, "utf8"));
+  };
+  const ingestChunks = (m, items) => {
+    const f = tmpFile(m, "cing");
+    writeFileSync(f, JSON.stringify(items));
+    return okCli("enrich-conversation.mjs", m, "--ingest", f);
+  };
+  const recRel = (src, rel, tgt, span, extra = {}) => ({ sourceRef: src, rel, targetRef: tgt, evidencePath: "x", evidenceSpan: span, confidence: 0.8, verifier: "self", agreed: true, ...extra });
+  const convRel = (src, rel, tgt, messageId, quote, extra = {}) => ({ sourceRef: src, rel, targetRef: tgt, messageId, quote, confidence: 0.8, verifier: "self", agreed: true, ...extra });
+  const reqFor = (reqs, suffix) => reqs.find((q) => q.path.replace(/\\/g, "/").endsWith(suffix));
+  const pullSync = (from, to) => {
+    const src = join(from.d, "ontos", "sync");
+    if (existsSync(src)) cpSync(src, join(to.d, "ontos", "sync"), { recursive: true });
+  };
+  const copySrc = (from, to, key) => cpSync(join(from.d, ...key.split("/")), join(to.d, ...key.split("/")));
+  const dumpOf = (m) => {
+    const st = new OntosStore(m.db);
+    try {
+      return sync.sharedProjectionDump(st, m.d);
+    } finally {
+      st.close();
+    }
+  };
+  const withStore = (m, fn) => {
+    const st = new OntosStore(m.db);
+    try {
+      return fn(st);
+    } finally {
+      st.close();
+    }
+  };
+  const listAll = (dir) => (existsSync(dir) ? sync.listJsonFiles(dir) : []);
+  const R_BA = makeRelId("component:billing", "depends-on", "component:auth");
+  const R_BETA = makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+  const extractW = (m) => {
+    const q = reqFor(emitRecords(m, "--record", join(m.d, ...WK.split("/"))), "2026-10-01_0900-w.md");
+    ingestRecords(m, [{ recordPath: q.path, request_id: q.request_id, proposals: [
+      recRel("component:billing", "depends-on", "component:auth", "billing service started depending on the auth gateway"),
+      recRel("decision:d-beta", "relates-to", "decision:d-alpha", "Beta relates to alpha in the plan"),
+    ] }]);
+  };
+
+  try {
+    check("sync e2e §13.1: extract W on A, sync, B: W done on B, same proposals, no second LLM request", () => {
+      const A = inst("A"), B = inst("B");
+      extractW(A);
+      pullSync(A, B);
+      const reqsB = emitRecords(B);
+      assert.ok(!reqsB.some((q) => q.path.replace(/\\/g, "/").endsWith("2026-10-01_0900-w.md")), "W must not be re-requested on B");
+      assert.ok(reqsB.every((q) => typeof q.request_id === "string"), "every emitted request carries its request_id");
+      okCli("rebuild-ontos.mjs", A);
+      assert.equal(dumpOf(A), dumpOf(B));
+      withStore(B, (st) => assert.ok(st.getProposal(R_BA), "W's proposal present on B"));
+    });
+
+    check("sync e2e §13.2: edit W, sync WITHOUT extracting: W pending on both, W-only unsettled gone, settled stays", () => {
+      const A = inst("A"), B = inst("B");
+      extractW(A);
+      okCli("enrich-conversation.mjs", A, "--confirm", R_BETA);
+      pullSync(A, B);
+      putIn(A.d, WK, readFileSync(join(A.d, ...WK.split("/")), "utf8") + "An edit on machine A.\n");
+      copySrc(A, B, WK);
+      for (const m of [A, B]) {
+        const reqs = emitRecords(m);
+        assert.ok(reqs.some((q) => q.path.replace(/\\/g, "/").endsWith("2026-10-01_0900-w.md")), "W is pending again");
+        withStore(m, (st) => {
+          assert.equal(st.getProposal(R_BA), null, "W-only unsettled proposal purged");
+          assert.ok(st.getProposal(R_BETA)?.confirmed, "settled stays");
+          assert.equal(st.relationProvenance(R_BETA), "llm");
+        });
+      }
+      assert.equal(dumpOf(A), dumpOf(B));
+    });
+
+    check("sync e2e §13.6: a refused precheck writes no file; an event written before a crash is applied by the next reconcile", () => {
+      const A = inst("A");
+      extractW(A);
+      const vdir = join(A.d, "ontos", "sync", "verdict");
+      const refused = okCli("enrich-conversation.mjs", A, "--confirm", R_BA); // endpoints are not objects
+      assert.match(refused.stderr, /no-op \(endpoint-missing\)/);
+      assert.deepEqual(listAll(vdir), [], "refused ⇒ no file");
+      assert.equal(cli("enrich-conversation.mjs", A, "--confirm", "nope").status, 2, "unknown id ⇒ exit 2");
+      // "crash" between the event write and its reconcile: write the event only.
+      withStore(A, (st) => {
+        sync.writeVerdictEvent(A.d, { schema: "ontos-verdict/2", kind: "confirm", target: { kind: "relation", id: R_BETA }, at: "2026-10-05T00:00:00.000Z",
+          machineId: "A", snapshot: sync.buildSettlementSnapshot(st, "relation", R_BETA, A.d) });
+        assert.equal(st.getProposal(R_BETA).confirmed, null, "not yet applied");
+      });
+      okCli("rebuild-ontos.mjs", A);
+      withStore(A, (st) => {
+        assert.equal(st.getProposal(R_BETA).confirmed, "2026-10-05");
+        assert.equal(st.relationProvenance(R_BETA), "llm");
+      });
+    });
+
+    check("sync e2e §13.7: fresh index ⇒ every settled confirm is back, incl. a confirmed object whose transcript is gone", () => {
+      const A = inst("A");
+      extractW(A);
+      const q = scanChunks(A)[0];
+      ingestChunks(A, [{ transcriptPath: q.transcriptPath, chunkId: q.chunkId, request_id: q.request_id, objects: [
+        { type: "component", label: "e-svc", proposedId: "component:e-svc", confidence: 0.7, verifier: "self", agreed: true, messageId: "m2", quote: "the e-svc component relates to the alpha decision" },
+      ], proposals: [] }]);
+      okCli("enrich-conversation.mjs", A, "--confirm", "component:e-svc");
+      okCli("enrich-conversation.mjs", A, "--confirm", R_BETA);
+      rmSync(join(A.d, ...TK.split("/")));
+      for (const f of ["ontos.sqlite", "ontos.sqlite-wal", "ontos.sqlite-shm"]) rmSync(join(A.d, "_indexes", f), { force: true });
+      okCli("rebuild-ontos.mjs", A);
+      withStore(A, (st) => {
+        assert.equal(st.objectOrigin("component:e-svc")?.origin, "projection");
+        assert.equal(st.relationProvenance(R_BETA), "llm");
+      });
+    });
+
+    check("sync e2e §13.8: a reply after the source changed (or for an unknown request) writes nothing", () => {
+      const A = inst("A");
+      const q = reqFor(emitRecords(A, "--record", join(A.d, ...WK.split("/"))), "2026-10-01_0900-w.md");
+      putIn(A.d, WK, readFileSync(join(A.d, ...WK.split("/")), "utf8") + "Edited after emit.\n");
+      const before = listAll(join(A.d, "ontos"));
+      const r = ingestRecords(A, [
+        { recordPath: q.path, request_id: q.request_id, proposals: [recRel("component:billing", "depends-on", "component:auth", "billing service started depending on the auth gateway")] },
+        { recordPath: q.path, request_id: "deadbeef0000-000000000000", proposals: [] },
+        { recordPath: q.path, proposals: [] },
+      ]);
+      assert.match(r.stderr, /source-changed/, "a stale reply is refused (the source revision moved on)");
+      assert.match(r.stderr, /unknown-request/);
+      assert.match(r.stderr, /missing request_id/);
+      assert.deepEqual(listAll(join(A.d, "ontos")), before, "no artifact written");
+      withStore(A, (st) => assert.equal(st.getProposal(R_BA), null));
+    });
+
+    check("sync e2e §13.9: a sensitive candidate is local-only on A, in no shared file, and vanishes when its source changes", () => {
+      const A = inst("A"), B = inst("B");
+      const q = scanChunks(A)[0];
+      ingestChunks(A, [{ transcriptPath: q.transcriptPath, chunkId: q.chunkId, request_id: q.request_id, objects: [], proposals: [
+        convRel("component:billing", "depends-on", "component:auth", "m1", "billing service depends on the auth gateway", { sensitive: true }),
+      ] }]);
+      const shared = listAll(join(A.d, "ontos", "sync"));
+      assert.ok(shared.length >= 1, "a shared withheld-only artifact marks the chunk done");
+      for (const f of shared) assert.ok(!readFileSync(f, "utf8").includes("billing service depends"), "quote never in a shared file");
+      assert.ok(shared.some((f) => /"outcome":"withheld-only"/.test(readFileSync(f, "utf8"))));
+      assert.equal(listAll(join(A.d, "ontos", "local", "extract")).length, 1);
+      withStore(A, (st) => {
+        const row = st.syncProjectionRows().relationProposals.find((x) => x.rel_id === R_BA);
+        assert.equal(row.local_only, 1);
+        assert.equal(row.sensitive_local, 1);
+      });
+      pullSync(A, B);
+      okCli("rebuild-ontos.mjs", B);
+      withStore(B, (st) => assert.equal(st.getProposal(R_BA), null, "never on B"));
+      assert.deepEqual(scanChunks(B), [], "done on B too (withheld-only), no second LLM call");
+      putIn(A.d, TK, T_TEXT + tline("m9", "a later line", "user", 9) + "\n");
+      okCli("rebuild-ontos.mjs", A);
+      withStore(A, (st) => assert.equal(st.getProposal(R_BA), null, "gone with its source revision"));
+    });
+
+    check("sync e2e §13.10: 2 of 3 chunks, then completion across a restart: three chunk artifacts; done on both", () => {
+      const A = inst("A"), B = inst("B");
+      const LK = "_session-archive/normalized/2026/10/claude-code/sess-L.jsonl";
+      const msg = (k) => tline(`L${k}`, `Fact ${k}: the service-${k} depends on gateway-${k}. ` + "x".repeat(4900), "user", k);
+      const L = [JSON.stringify({ kind: "session_header", sessionId: "sess-L" }), msg(1), msg(2), msg(3)].join("\n") + "\n";
+      for (const m of [A, B]) putIn(m.d, LK, L);
+      const reqs = scanChunks(A, "--transcript", join(A.d, ...LK.split("/")));
+      assert.deepEqual(reqs.map((q) => q.chunkId), ["c0", "c1", "c2"]);
+      const reply = (q) => {
+        const k = Number(q.chunkId.slice(1)) + 1;
+        return { transcriptPath: q.transcriptPath, chunkId: q.chunkId, request_id: q.request_id, objects: [], proposals: [
+          convRel(`component:s${k}`, "depends-on", `component:g${k}`, `L${k}`, `the service-${k} depends on gateway-${k}`),
+        ] };
+      };
+      ingestChunks(A, reqs.slice(0, 2).map(reply)); // the run stops after 2 chunks
+      const again = scanChunks(A, "--transcript", join(A.d, ...LK.split("/"))); // a NEW process (restart)
+      assert.deepEqual(again.map((q) => q.chunkId), ["c2"], "only the missing chunk is requested");
+      ingestChunks(A, again.map(reply));
+      const arts = listAll(join(A.d, "ontos", "sync", "extract")).filter((f) => readFileSync(f, "utf8").includes("sess-L"));
+      assert.equal(arts.length, 3);
+      pullSync(A, B);
+      for (const m of [A, B]) {
+        assert.deepEqual(scanChunks(m, "--transcript", join(m.d, ...LK.split("/"))), [], "done");
+        withStore(m, (st) => assert.ok(st.getTranscriptExtraction("sess-L")?.extractedAt, "watermarked done"));
+      }
+    });
+
+    check("sync e2e §13.11: migration on both machines — identical settlements, legacy unsettled stay local, watermarks honoured, idempotent", () => {
+      const A = inst("A", {}), B = inst("B", {}); // sync key ABSENT: legacy behaviour
+      // legacy state on A: record proposals (one confirmed → writeback into W's frontmatter), one unsettled
+      okCli("rebuild-ontos.mjs", A); // the legacy index (endpoint objects for the confirm)
+      const lreq = JSON.parse(spawnSync(process.execPath, [join(SCRIPTS_DIR, "enrich-ontos.mjs"), "--data-dir", A.d, "--emit"], { encoding: "utf8" }).stdout);
+      const wq = reqFor(lreq, "2026-10-01_0900-w.md");
+      const lf = tmpFile(A, "ling");
+      writeFileSync(lf, JSON.stringify([{ recordPath: wq.path, proposals: [
+        recRel("component:billing", "depends-on", "component:auth", "billing service started depending on the auth gateway"),
+        recRel("decision:d-beta", "relates-to", "decision:d-alpha", "Beta relates to alpha in the plan"),
+      ] }]));
+      okCli("enrich-ontos.mjs", A, "--ingest", lf);
+      const cr = okCli("enrich-conversation.mjs", A, "--confirm", R_BETA); // legacy: writes the ontos: block into W (its evidence record)
+      assert.match(readFileSync(join(A.d, ...WK.split("/")), "utf8"), /ontos:/, "fixture: legacy writeback happened: " + cr.stderr);
+      copySrc(A, B, WK); // B gets the record (with its ontos: block) via git, nothing else
+      const status = okCli("enrich-ontos.mjs", A, "--sync-status");
+      assert.match(status.stdout, /sync: disabled/);
+      assert.match(status.stdout, /re-extraction estimate for another machine: 1 source/);
+      okCli("enrich-ontos.mjs", A, "--sync-export-local");
+      const filesAfter1 = listAll(join(A.d, "ontos"));
+      const legacy1 = readFileSync(join(A.d, "ontos", "local", "legacy.json"), "utf8");
+      const second = okCli("enrich-ontos.mjs", A, "--sync-export-local");
+      assert.match(second.stderr, /0 shared \+ 0 local verdict event\(s\) written \(\d+ already present\)/);
+      assert.match(second.stderr, /\(unchanged\)/);
+      assert.deepEqual(listAll(join(A.d, "ontos")), filesAfter1, "idempotent: no new files");
+      assert.equal(readFileSync(join(A.d, "ontos", "local", "legacy.json"), "utf8"), legacy1);
+      okCli("enrich-ontos.mjs", B, "--sync-export-local"); // B: only the legacy file entry
+      pullSync(A, B);
+      pullSync(B, A);
+      setSync(A, true);
+      setSync(B, true);
+      okCli("rebuild-ontos.mjs", A);
+      okCli("rebuild-ontos.mjs", B);
+      assert.equal(dumpOf(A), dumpOf(B), "identical shared projection / settlements");
+      for (const m of [A, B]) withStore(m, (st) => assert.equal(st.relationProvenance(R_BETA), "llm"));
+      withStore(A, (st) => {
+        const row = st.syncProjectionRows().relationProposals.find((x) => x.rel_id === R_BA);
+        assert.equal(row?.local_only, 1, "legacy unsettled stays local on A");
+      });
+      withStore(B, (st) => assert.equal(st.getProposal(R_BA), null, "and never reaches B"));
+      // legacy watermark honoured on A (W not re-emitted), B must extract W once
+      assert.ok(!emitRecords(A).some((q) => q.path.replace(/\\/g, "/").endsWith("2026-10-01_0900-w.md")));
+      assert.ok(emitRecords(B).some((q) => q.path.replace(/\\/g, "/").endsWith("2026-10-01_0900-w.md")));
+      // legacy unsettled obeys source edits
+      putIn(A.d, WK, readFileSync(join(A.d, ...WK.split("/")), "utf8") + "edit\n");
+      okCli("rebuild-ontos.mjs", A);
+      withStore(A, (st) => assert.equal(st.getProposal(R_BA), null));
+      assert.match(okCli("enrich-ontos.mjs", A, "--sync-export-local").stderr, /already a sync projection/, "re-run after enabling changes nothing");
+    });
+
+    check("sync e2e §13.12: concurrent confirms on A and B + real git sync: no conflict", () => {
+      const git = (cwd, ...a) => {
+        const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...a], { cwd, encoding: "utf8" });
+        assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+        return r.stdout;
+      };
+      const bare = join(eroot, `bare-${++n}.git`);
+      git(eroot, "init", "--bare", "-b", "main", bare);
+      const A = inst("A");
+      extractW(A);
+      writeFileSync(join(A.root, ".gitignore"), "data/_indexes/\n");
+      git(A.root, "init", "-b", "main");
+      git(A.root, "add", "-A");
+      git(A.root, "commit", "-m", "seed");
+      git(A.root, "remote", "add", "origin", bare);
+      git(A.root, "push", "-u", "origin", "main");
+      const broot = join(eroot, `B-${++n}`);
+      git(eroot, "clone", bare, broot);
+      const B = { root: broot, d: join(broot, "data"), db: join(broot, "data", "_indexes", "ontos.sqlite") };
+      okCli("rebuild-ontos.mjs", B);
+      okCli("enrich-conversation.mjs", A, "--confirm", R_BETA);
+      okCli("enrich-conversation.mjs", B, "--acquiesce", R_BA, "--strong");
+      okCli("enrich-conversation.mjs", B, "--reject", R_BETA);
+      git(A.root, "add", "-A");
+      git(A.root, "commit", "-m", "A verdicts");
+      git(A.root, "push");
+      git(B.root, "add", "-A");
+      git(B.root, "commit", "-m", "B verdicts");
+      git(B.root, "pull", "--no-rebase", "--no-edit");
+      assert.equal(git(B.root, "status", "--porcelain").trim(), "", "merged cleanly");
+      for (const root of [A.root, B.root]) {
+        assert.ok(!git(root, "ls-files").split(/\r?\n/).some((f) => f.startsWith("data/ontos/local/")), "machine-local files are never tracked (self-ignoring dir)");
+      }
+      assert.equal(readFileSync(join(A.d, "ontos", "local", ".gitignore"), "utf8").trim().split(/\r?\n/).pop(), "*");
+      git(B.root, "push");
+      git(A.root, "pull", "--no-rebase", "--no-edit");
+      okCli("rebuild-ontos.mjs", A);
+      const rB = okCli("rebuild-ontos.mjs", B);
+      assert.equal(dumpOf(A), dumpOf(B));
+      assert.match(rB.stdout, /conflicts=1/, "the opposite verdict is surfaced as a conflict, not a git conflict");
+    });
+
+    check("sync e2e: header-less transcripts stay LOCAL; conversation candidates need an anchor; --write-record / --gc disabled", () => {
+      const A = inst("A");
+      const HK = "_session-archive/normalized/2026/10/claude-code/no-header.jsonl";
+      putIn(A.d, HK, tline("h1", "The ledger service depends on the queue worker.", "user", 0) + "\n");
+      const reqs = scanChunks(A);
+      const h = reqs.find((q) => q.transcriptId.startsWith("local:"));
+      assert.ok(h, "header-less transcript emitted with a machine-local id");
+      const t = reqs.find((q) => q.transcriptId === "sess-T");
+      ingestChunks(A, [
+        { transcriptPath: h.transcriptPath, chunkId: h.chunkId, request_id: h.request_id, objects: [], proposals: [convRel("component:ledger", "depends-on", "component:queue", "h1", "ledger service depends on the queue worker")] },
+        { transcriptPath: t.transcriptPath, chunkId: t.chunkId, request_id: t.request_id, objects: [], proposals: [convRel("component:billing", "depends-on", "component:auth", "m1", "this quote is not in the message")] },
+      ]);
+      for (const f of listAll(join(A.d, "ontos", "sync"))) assert.ok(!readFileSync(f, "utf8").includes("ledger"), "header-less never shared");
+      withStore(A, (st) => {
+        assert.equal(st.syncProjectionRows().relationProposals.find((x) => x.rel_id === makeRelId("component:ledger", "depends-on", "component:queue"))?.local_only, 1);
+        assert.equal(st.getProposal(R_BA), null, "a candidate without a valid anchor is rejected");
+      });
+      assert.ok(!scanChunks(A).some((q) => q.transcriptId.startsWith("local:")), "the header-less transcript is done locally");
+      assert.match(okCli("enrich-conversation.mjs", A, "--write-record").stderr, /disabled in sync mode/);
+      assert.match(okCli("enrich-ontos.mjs", A, "--gc").stderr, /disabled in sync mode/);
+      assert.ok(!existsSync(join(A.d, "ontos", "conversation-confirmed.md")));
+    });
+
+    check("sync e2e: the extraction runner echoes request_id into ingest items (sync) and adds nothing in legacy mode", () => {
+      const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "1"], { encoding: "utf8" });
+      if (pwsh.status !== 0) return; // pwsh unavailable — the runner is Windows/pwsh-only
+      const runner = join(SCRIPTS_DIR, "ontos-extract-runner.ps1").replace(/'/g, "''");
+      const ps = [
+        "$ast = [System.Management.Automation.Language.Parser]::ParseFile('" + runner + "', [ref]$null, [ref]$null)",
+        "foreach ($n in 'Build-ChunkResult','Resolve-MsgId','_AnchorQuote') { $f = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true); if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } }",
+        "$item = [pscustomobject]@{ transcriptPath='t'; chunkId='c0'; request_id='RID-1'; messages=@([pscustomobject]@{ id='m1'; text='The billing service depends on the auth gateway.' }) }",
+        "$legacy = [pscustomobject]@{ transcriptPath='t'; chunkId='c0'; messages=@([pscustomobject]@{ id='m1'; text='x' }) }",
+        "$a = Build-ChunkResult 'NONE' $item; $b = Build-ChunkResult 'NONE' $legacy",
+        "\"$($a.request_id)|$([bool]$b.PSObject.Properties['request_id'])\"",
+      ].join("; ");
+      const r = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8" });
+      assert.equal(r.stdout.trim(), "RID-1|False", r.stderr);
+    });
+
+    check("sync e2e: dashboard /api/extraction/items shows the projection time and projection-based status in sync mode", () => {
+      const server = join(SCRIPTS_DIR, "..", "..", "..", "dashboard", "server.mjs");
+      if (!existsSync(server)) return; // packaged ontos without the monorepo dashboard
+      const A = inst("A");
+      extractW(A);
+      mkdirSync(join(A.root, "node_modules", "@vortex-os"), { recursive: true });
+      symlinkSync(join(SCRIPTS_DIR, ".."), join(A.root, "node_modules", "@vortex-os", "ontos"), "junction");
+      const port = String(20000 + (process.pid % 20000));
+      const proc = spawn(process.execPath, [server, "--data-dir", A.d, "--port", port], { stdio: "ignore" });
+      const cell = new Int32Array(new SharedArrayBuffer(4));
+      const get = () => {
+        const r = spawnSync(process.execPath, ["-e", `fetch("http://127.0.0.1:${port}/api/extraction/items").then(r=>r.text()).then(t=>process.stdout.write(t)).catch(()=>process.exit(1))`], { encoding: "utf8" });
+        return r.status === 0 ? JSON.parse(r.stdout) : null;
+      };
+      try {
+        let j = null;
+        for (let i = 0; i < 100 && !j; i++) {
+          j = get();
+          if (!j) Atomics.wait(cell, 0, 0, 100);
+        }
+        assert.ok(j, "dashboard answered");
+        assert.equal(j.sync?.enabled, true);
+        assert.ok(sync.isStrictUtc(j.sync.projectedAt), "the projection time is shown");
+        assert.equal(j.sync.reconcileTriggered, true, "first poll triggers a background reconcile");
+        const w = j.worklog.find((x) => x.rel.endsWith("2026-10-01_0900-w.md"));
+        assert.equal(w?.extracted, true, "status read from the sync projection (recordInputHash watermark)");
+        assert.equal(get().sync.reconcileTriggered, false, "at most once per minute");
+      } finally {
+        proc.kill();
+      }
+    });
+
+    check("sync e2e §13.13: flag absent/false ⇒ every touched CLI is byte-identical to the pre-sync scripts (output + sqlite)", () => {
+      const oldDir = join(SCRIPTS_DIR, "..", `.flagoff-${process.pid}`);
+      mkdirSync(oldDir, { recursive: true });
+      try {
+        for (const s of ["enrich-ontos.mjs", "enrich-conversation.mjs", "rebuild-ontos.mjs", "instance-root.mjs"]) {
+          const r = spawnSync("git", ["show", `3c022d2:modules/ontos/scripts/${s}`], { cwd: SCRIPTS_DIR, encoding: "utf8", maxBuffer: 1 << 26 });
+          assert.equal(r.status, 0, r.stderr);
+          writeFileSync(join(oldDir, s), r.stdout);
+        }
+        const scenario = (scriptsDir, m) => {
+          const out = [];
+          const run = (script, ...args) => {
+            const r = spawnSync(process.execPath, [join(scriptsDir, script), "--data-dir", m.d, ...args], { encoding: "utf8" });
+            out.push(`$ ${script} ${args.join(" ")} → ${r.status}\n${r.stdout}${r.stderr}`);
+            return r;
+          };
+          run("rebuild-ontos.mjs");
+          const reqFile = join(m.root, "req.json");
+          run("enrich-ontos.mjs", "--emit", reqFile);
+          const wq = reqFor(JSON.parse(readFileSync(reqFile, "utf8")), "2026-10-01_0900-w.md");
+          writeFileSync(join(m.root, "ing.json"), JSON.stringify([{ recordPath: wq.path, proposals: [
+            recRel("component:billing", "depends-on", "component:auth", "billing service started depending on the auth gateway"),
+            recRel("decision:d-beta", "relates-to", "decision:d-alpha", "Beta relates to alpha in the plan"),
+          ] }]));
+          run("enrich-ontos.mjs", "--ingest", join(m.root, "ing.json"));
+          run("enrich-ontos.mjs", "--gc");
+          run("enrich-conversation.mjs", "--scan", join(m.root, "creq.json"));
+          const cq = JSON.parse(readFileSync(join(m.root, "creq.json"), "utf8"))[0];
+          writeFileSync(join(m.root, "cing.json"), JSON.stringify([{ transcriptPath: cq.transcriptPath, chunkId: cq.chunkId, objects: [], proposals: [
+            convRel("component:billing", "depends-on", "component:auth", "m1", "billing service depends on the auth gateway"),
+          ] }]));
+          run("enrich-conversation.mjs", "--ingest", join(m.root, "cing.json"));
+          run("enrich-conversation.mjs", "--review");
+          run("enrich-conversation.mjs", "--acquiesce", R_BA, "--strong");
+          run("enrich-conversation.mjs", "--correct", R_BA);
+          run("enrich-conversation.mjs", "--confirm", R_BETA);
+          run("enrich-conversation.mjs", "--reject", "nope");
+          run("enrich-conversation.mjs", "--write-record");
+          run("rebuild-ontos.mjs");
+          const db = new Database(m.db, { readonly: true });
+          try {
+            for (const t of ["objects", "relations", "relation_proposals", "object_proposals", "proposal_evidence", "enrichment_state",
+              "conversation_extraction_state", "conversation_chunk_state", "link_candidates"]) {
+              const cols = db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name)
+                .filter((c) => !["origin", "local_only", "sensitive_local"].includes(c)); // columns only the new schema has
+              out.push(`# ${t}\n` + JSON.stringify(db.prepare(`SELECT ${cols.join(", ")} FROM ${t} ORDER BY 1, 2`).all()));
+            }
+          } finally {
+            db.close();
+          }
+          const files = [];
+          const walk = (dir) => {
+            for (const e of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+              const p = join(dir, e.name);
+              if (e.isDirectory()) walk(p);
+              else if (!p.includes("_indexes")) files.push(`${relative(m.d, p)}\n${readFileSync(p, "utf8")}`);
+            }
+          };
+          walk(m.d);
+          out.push(files.sort().join("\n---\n"));
+          return out.join("\n")
+            .split(m.root).join("<ROOT>")
+            .split(m.root.replace(/\\/g, "\\\\")).join("<ROOT>")
+            .replace(/conv-\d{4}-\d{2}-\d{2}T[\d-]+Z/g, "<RUN>")
+            .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, "<TS>");
+        };
+        for (const cfg of [{}, { sync: false }]) {
+          const NEW = inst("new", cfg), OLD = inst("old", cfg);
+          const a = scenario(SCRIPTS_DIR, NEW);
+          const b = scenario(oldDir, OLD);
+          assert.ok(a.includes("enrich-conversation.mjs --confirm") && a.includes("durable record current"), "scenario exercised the legacy paths");
+          assert.equal(a, b, `flag ${JSON.stringify(cfg)}: outputs/dumps differ`);
+        }
+      } finally {
+        rmSync(oldDir, { recursive: true, force: true });
+      }
+    });
+
+    // ── D/E fix round: first-sync migration, read-only status, stale/incomplete replies ──
+    const MID = "m-aaaaaaaaaaaa";
+    const R_NOHASH = makeRelId("decision:d-alpha", "relates-to", "component:x");
+    /** A LEGACY instance (sync key absent): records proposals, a legacy confirm, a no-hash row. */
+    const legacyInst = (name) => {
+      const L = inst(name, {});
+      putIn(L.d, "ontos/local/machine-id", `${MID}\n`);
+      okCli("rebuild-ontos.mjs", L);
+      const lreq = JSON.parse(spawnSync(process.execPath, [join(SCRIPTS_DIR, "enrich-ontos.mjs"), "--data-dir", L.d, "--emit"], { encoding: "utf8" }).stdout);
+      const wq = reqFor(lreq, "2026-10-01_0900-w.md");
+      const lf = tmpFile(L, "ling");
+      writeFileSync(lf, JSON.stringify([{ recordPath: wq.path, proposals: [
+        recRel("component:billing", "depends-on", "component:auth", "billing service started depending on the auth gateway"),
+        recRel("decision:d-beta", "relates-to", "decision:d-alpha", "Beta relates to alpha in the plan"),
+      ] }]));
+      okCli("enrich-ontos.mjs", L, "--ingest", lf);
+      okCli("enrich-conversation.mjs", L, "--confirm", R_BETA);
+      withStore(L, (st) => st.upsertProposal({
+        relId: R_NOHASH, rel: "relates-to", sourceId: "decision:d-alpha", targetId: "component:x", sourceResolved: true, targetResolved: false,
+        trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5, evidencePath: join(L.d, ...WK.split("/")), evidenceSpan: null,
+        sourceRecordHash: null, proposedAt: "2026-06-01", sourceKind: "record",
+      }));
+      return L;
+    };
+    const cloneInst = (L, name) => {
+      const root = join(eroot, `${name}-${++n}`);
+      cpSync(L.root, root, { recursive: true });
+      return { root, d: join(root, "data"), db: join(root, "data", "_indexes", "ontos.sqlite") };
+    };
+    const tableCounts = (m) => {
+      if (!existsSync(m.db)) return null;
+      const db = new Database(m.db, { readonly: true });
+      try {
+        return ["relation_proposals", "object_proposals", "enrichment_state", "conversation_extraction_state", "relations", "objects"]
+          .map((t) => `${t}=${db.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n}`).join(" ");
+      } finally {
+        db.close();
+      }
+    };
+    const fileState = (m) => {
+      const out = [];
+      const walk = (dir) => {
+        for (const e of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+          const p = join(dir, e.name);
+          if (e.isDirectory()) walk(p);
+          else out.push(`${relative(m.root, p)}:${statSync(p).size}`);
+        }
+      };
+      walk(m.root);
+      return out.sort().join("\n");
+    };
+    /** sync/ files + legacy.json, by content (what an export produces). */
+    const exported = (m) => {
+      const out = {};
+      for (const f of listAll(join(m.d, "ontos", "sync"))) out[relative(m.d, f)] = readFileSync(f, "utf8");
+      const lj = join(m.d, "ontos", "local", "legacy.json");
+      out.legacy = existsSync(lj) ? readFileSync(lj, "utf8") : null;
+      for (const f of listAll(join(m.d, "ontos", "local", "verdict"))) out[relative(m.d, f)] = readFileSync(f, "utf8");
+      return out;
+    };
+
+    check("sync D/E fix: the FIRST sync reconcile exports legacy state first (= explicit export); --sync-status is read-only", () => {
+      const L = legacyInst("L");
+      // Reference: an EXPLICIT export (flag off) on this same root, then restore the pre-export state.
+      const snap = join(L.root, "pre-export");
+      cpSync(L.d, snap, { recursive: true });
+      okCli("enrich-ontos.mjs", L, "--sync-export-local");
+      const explicit = exported(L);
+      rmSync(L.d, { recursive: true, force: true });
+      cpSync(snap, L.d, { recursive: true });
+      rmSync(snap, { recursive: true, force: true });
+      assert.equal(existsSync(join(L.d, "ontos", "sync")), false, "fixture restored to the pre-export state");
+      setSync(L, true);
+      // --sync-status is STRICTLY read-only, flag on or off
+      const counts0 = tableCounts(L);
+      const files0 = fileState(L);
+      okCli("enrich-ontos.mjs", L, "--sync-status");
+      assert.equal(tableCounts(L), counts0, "no table touched");
+      assert.equal(fileState(L), files0, "no file created/changed (no reconcile, no machine id)");
+      const E = inst("E");
+      okCli("enrich-ontos.mjs", E, "--sync-status");
+      assert.equal(existsSync(E.db), false, "status never creates an index");
+      assert.equal(existsSync(join(E.d, "ontos", "local", "machine-id")), false, "nor a machine id");
+      // explicit export (flag off) vs the automatic one inside the first sync reconcile
+      const auto = okCli("rebuild-ontos.mjs", L);
+      assert.match(auto.stderr, /first sync reconcile: exported this machine's legacy state first/);
+      assert.ok(Object.keys(explicit).length >= 2 && explicit.legacy, "the reference export is non-trivial (a verdict event + legacy.json)");
+      assert.deepEqual(exported(L), explicit, "same verdicts / occurrences / watermarks as an explicit export");
+      withStore(L, (st) => {
+        assert.equal(st.relationProvenance(R_BETA), "llm", "the legacy confirm survives the first reset");
+        assert.equal(st.syncProjectionRows().relationProposals.find((x) => x.rel_id === R_BA)?.local_only, 1, "legacy unsettled kept (local)");
+        assert.ok(st.getExtractionHash(join(L.d, ...WK.split("/"))), "legacy watermark kept");
+      });
+    });
+
+    check("sync D/E fix: a failing first-sync export ABORTS the reconcile without resetting; commands write nothing", () => {
+      const L = legacyInst("F");
+      mkdirSync(join(L.d, "ontos", "local", "legacy.json"), { recursive: true }); // the export cannot write legacy.json
+      setSync(L, true);
+      const counts0 = tableCounts(L);
+      const r = cli("rebuild-ontos.mjs", L);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /reconcile ABORTED, nothing was reset/);
+      assert.equal(tableCounts(L), counts0, "legacy rows intact");
+      assert.equal(sync.readLastReconcile(L.d)?.committed, false, "outcome recorded for the session-start warning");
+      const f = tmpFile(L, "req");
+      const e = cli("enrich-ontos.mjs", L, "--emit", f);
+      assert.equal(e.status, 1);
+      assert.match(e.stderr, /ERROR: the first sync reconcile could not export/);
+      assert.equal(existsSync(f), false, "no request payload written");
+      assert.equal(tableCounts(L), counts0);
+    });
+
+    check("sync D/E fix: a legacy record row with NO stored hash is kept, keyed to the record's CURRENT extractionHash", () => {
+      const L = legacyInst("N");
+      okCli("enrich-ontos.mjs", L, "--sync-export-local");
+      const lj = JSON.parse(readFileSync(join(L.d, "ontos", "local", "legacy.json"), "utf8"));
+      const occ = lj.occurrences.find((o) => o.target.id === R_NOHASH);
+      assert.ok(occ, "not dropped");
+      const body = parseFrontmatter(readFileSync(join(L.d, ...WK.split("/")), "utf8")).body;
+      assert.equal(occ.legacyHash, sync.sha256Hex(body).slice(0, 16));
+      assert.equal(occ.sourceKey, WK);
+    });
+
+    check("sync D/E fix: a settled legacy row whose source kind is NULL/unknown becomes a LOCAL verdict", () => {
+      const L = inst("K", {});
+      const tmpl = new OntosStore(join(L.root, "tmpl.sqlite"));
+      tmpl.close();
+      const t = new Database(join(L.root, "tmpl.sqlite"), { readonly: true });
+      const ddl = t.prepare(`SELECT sql FROM sqlite_master WHERE name = 'relation_proposals'`).get().sql;
+      t.close();
+      mkdirSync(dirname(L.db), { recursive: true });
+      const raw = new Database(L.db);
+      raw.exec(ddl.replace("source_kind TEXT NOT NULL DEFAULT 'record'", "source_kind TEXT"));
+      raw.prepare(`INSERT INTO relation_proposals (rel_id, rel, source_id, target_id, trust, trust_rank, verified_by, confidence, confirmed, source_kind)
+                   VALUES (?, 'relates-to', 'decision:d-beta', 'decision:d-alpha', 'low', 1, 'self', 0.5, '2026-06-01', NULL)`).run(R_BETA);
+      raw.close();
+      withStore(L, (st) => {
+        const r = sync.exportLocalForSync(st, L.d, sync.loadSyncPolicy(), MID);
+        assert.equal(r.sharedEvents, 0, "never shared on an unknown source kind");
+        assert.equal(r.localEvents, 1);
+      });
+    });
+
+    check("sync D/E fix: a stale chunk reply (same request, newer transcript) and an incomplete reply write nothing", () => {
+      const A = inst("A");
+      const LK = "_session-archive/normalized/2026/10/claude-code/sess-L.jsonl";
+      const msg = (k) => tline(`L${k}`, `Fact ${k}: the service-${k} depends on gateway-${k}. ` + "x".repeat(4900), "user", k);
+      const head = [JSON.stringify({ kind: "session_header", sessionId: "sess-L" }), msg(1), msg(2), msg(3)].join("\n") + "\n";
+      putIn(A.d, LK, head);
+      const reqs = scanChunks(A, "--transcript", join(A.d, ...LK.split("/")));
+      const reply = (q) => ({ transcriptPath: q.transcriptPath, chunkId: q.chunkId, request_id: q.request_id, objects: [], proposals: [
+        convRel("component:s1", "depends-on", "component:g1", "L1", "the service-1 depends on gateway-1"),
+      ] });
+      const before = listAll(join(A.d, "ontos"));
+      // incomplete: proposals only, no objects array
+      const inc = ingestChunks(A, [{ ...reply(reqs[0]), objects: undefined }]);
+      assert.match(inc.stderr, /incomplete reply/);
+      assert.deepEqual(listAll(join(A.d, "ontos")), before);
+      // stale: a message appended AFTER emit leaves chunk c0's request identical but the transcript moved on
+      putIn(A.d, LK, head + msg(4) + "\n");
+      const st = ingestChunks(A, [reply(reqs[0])]);
+      assert.match(st.stderr, /source-changed/);
+      assert.deepEqual(listAll(join(A.d, "ontos")), before, "nothing stamped as the newer revision");
+    });
+
+    check("sync D/E fix: policy file absent/unreadable/malformed fails loudly; path via fileURLToPath", () => {
+      const P = join(eroot, `pol-${++n}.json`);
+      writeFileSync(P, "{ not json");
+      assert.throws(() => sync.loadSyncPolicy(P), /unreadable/);
+      writeFileSync(P, JSON.stringify({ sync: { chunk: { maxChars: 10, overlap: 1 } } }));
+      assert.throws(() => sync.loadSyncPolicy(P), /malformed/);
+      writeFileSync(P, JSON.stringify({ sync: { compatibleProfiles: [], chunk: { maxChars: 6000, overlap: 1 }, chunkSig: "5000/1" } }));
+      assert.throws(() => sync.loadSyncPolicy(P), /chunkSig/);
+      assert.throws(() => sync.loadSyncPolicy(join(eroot, "absent.json")), /missing/, "absent is an error too (the package always ships it)");
+      writeFileSync(P, JSON.stringify({ version: 1 }));
+      assert.throws(() => sync.loadSyncPolicy(P), /no sync block/);
+      writeFileSync(P, JSON.stringify({ sync: { chunk: { maxChars: 6000, overlap: 1 }, chunkSig: "6000/1" } }));
+      assert.throws(() => sync.loadSyncPolicy(P), /compatibleProfiles missing/);
+      assert.ok(existsSync(sync.defaultModelPolicyPath()), "default policy path resolves on disk");
+    });
+
+    check("sync D/E fix: machine id accepts only m-<12 hex>; anything else (incl. 'legacy') is regenerated", () => {
+      const M = inst("M");
+      for (const bad of ["legacy", "user-7adb30", "M-AAAAAAAAAAAA"]) {
+        putIn(M.d, "ontos/local/machine-id", `${bad}\n`);
+        const id = sync.machineIdFor(M.d);
+        assert.match(id, /^m-[0-9a-f]{12}$/, bad);
+        assert.equal(readFileSync(join(M.d, "ontos", "local", "machine-id"), "utf8").trim(), id);
+      }
+      putIn(M.d, "ontos/local/machine-id", "m-0123456789ab\n");
+      assert.equal(sync.machineIdFor(M.d), "m-0123456789ab");
+    });
+
+    check("sync D/E fix: the re-extraction estimate counts a source as covered only for its CURRENT revision", () => {
+      const M = inst("S");
+      const wPath = join(M.d, ...WK.split("/"));
+      const parsedW = parseFrontmatter(readFileSync(wPath, "utf8"));
+      putIn(M.d, "ontos/local/legacy.json", JSON.stringify({ legacyProfile: "x", records: [{ key: WK, extractionHash: "0".repeat(16) }], transcripts: [], occurrences: [] }));
+      const rec = { path: wPath, category: "worklog", frontmatter: parsedW.frontmatter, body: parsedW.body };
+      sync.writeExtractionArtifact(M.d, { schema: "ontos-extraction/2", completedAt: "2026-10-01T00:00:00.000Z", machineId: MID,
+        source: { kind: "record", category: "worklog", key: WK, bodyHash: sync.bodyHash(parsedW.body), inputHash: sync.recordInputHashFor(rec) },
+        chunk: null, extractionProfile: sync.loadSyncPolicy().recordProfile, requestHash: "a".repeat(64),
+        extractor: { extractorVersion: "x", promptVersion: "p", model: "" }, outcome: "reviewed-empty", withheld: 0, candidates: [] });
+      assert.equal(sync.syncStatusOf(null, M.d).reextractEstimate, 0, "covered at the current revision");
+      putIn(M.d, WK, readFileSync(wPath, "utf8") + "edit\n");
+      assert.equal(sync.syncStatusOf(null, M.d).reextractEstimate, 1, "an artifact for an OLD revision does not cover it");
+    });
+
+    // ── D/E fix round 3 ───────────────────────────────────────────────────────
+    const projectedAtOf = (m) => withStoreRO(m, (st) => st.getSyncProjectedAt());
+    function withStoreRO(m, fn) {
+      const st = OntosStore.openReadonly(m.db);
+      try {
+        return fn(st);
+      } finally {
+        st.close();
+      }
+    }
+
+    check("sync D/E r3: a WRITE failure during the first-sync export aborts — nothing reset, index never projected", () => {
+      const L = legacyInst("WF");
+      putIn(L.d, "ontos/sync", "not a directory"); // every verdict write must fail
+      setSync(L, true);
+      const counts0 = tableCounts(L);
+      const r = cli("rebuild-ontos.mjs", L);
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, /reconcile ABORTED, nothing was reset/);
+      assert.match(r.stderr, /content-addressed and harmless on retry/);
+      assert.equal(tableCounts(L), counts0, "legacy rows intact");
+      assert.equal(projectedAtOf(L), null, "never stamped as projected ⇒ the next run exports again");
+      rmSync(join(L.d, "ontos", "sync"));
+      okCli("rebuild-ontos.mjs", L);
+      withStore(L, (st) => assert.equal(st.relationProvenance(R_BETA), "llm", "after the fix the legacy confirm survives"));
+    });
+
+    check("sync D/E r3: the first sync reset is preceded by a full index backup; a failed backup aborts", () => {
+      const L = legacyInst("BK");
+      setSync(L, true);
+      const counts0 = tableCounts(L);
+      const r = okCli("rebuild-ontos.mjs", L);
+      const m = /legacy index backed up to (.+\.sqlite)/.exec(r.stderr);
+      assert.ok(m && existsSync(m[1]), "backup path printed and present");
+      assert.equal(tableCounts({ db: m[1] }), counts0, "the backup holds the pre-sync rows");
+      const L2 = legacyInst("BK2");
+      writeFileSync(join(L2.root, "blocker"), "x");
+      const before = tableCounts(L2);
+      withStore(L2, (st) => {
+        const res = sync.reconcileSynced(st, L2.d, { ...sync.reconcileOptionsFor(sync.loadSyncPolicy()), backupDir: join(L2.root, "blocker", "sub") });
+        assert.equal(res.committed, false);
+        assert.match(res.migrationError, /pre-sync backup failed/);
+      });
+      assert.equal(tableCounts(L2), before, "nothing reset");
+      assert.equal(existsSync(join(L2.d, "ontos", "sync")), false, "nothing exported either");
+    });
+
+    check("sync D/E r3: a fact in a shared legacy file is shared ONLY as its canonical file snapshot (no DB field leaks; identical on both machines)", () => {
+      const RX = makeRelId("decision:d-alpha", "relates-to", "decision:d-beta");
+      const legacyFile = `---\nontos_relations:\n  - relId: ${RX}\n    rel: relates-to\n    source: decision:d-alpha\n    target: decision:d-beta\n    confirmed: "2026-05-01"\n---\n`;
+      const A = inst("SA", {}), B = inst("SB", {});
+      for (const m of [A, B]) {
+        putIn(m.d, "ontos/conversation-confirmed.md", legacyFile);
+        okCli("rebuild-ontos.mjs", m);
+      }
+      withStore(A, (st) => {
+        st.upsertProposal({ relId: RX, rel: "relates-to", sourceId: "decision:d-alpha", targetId: "decision:d-beta", sourceResolved: true, targetResolved: true,
+          trust: "medium", trustRank: 2, verifiedBy: "cross-model", confidence: 0.9, evidencePath: join(A.d, ...TK.split("/")),
+          evidenceSpan: "my private note about alpha", sourceKind: "conversation", sourceFamily: "sess-T", proposedAt: "2026-04-30" });
+        st.confirmProposal(RX, "2026-05-02");
+      });
+      for (const m of [A, B]) okCli("enrich-ontos.mjs", m, "--sync-export-local");
+      const evs = (m) => listAll(join(m.d, "ontos", "sync", "verdict")).filter((f) => readFileSync(f, "utf8").includes(RX));
+      const a = evs(A), b = evs(B);
+      assert.equal(a.length, 1, "exactly one shared event for the file-listed fact on A");
+      assert.deepEqual(a.map((f) => relative(A.d, f)), b.map((f) => relative(B.d, f)), "same id on both machines");
+      assert.equal(readFileSync(a[0], "utf8"), readFileSync(b[0], "utf8"), "byte-identical");
+      assert.ok(!readFileSync(a[0], "utf8").includes("my private note"), "no DB-only field in the shared event");
+      assert.match(readFileSync(a[0], "utf8"), /"machineId":"legacy"/);
+    });
+
+    check("sync D/E r3: an UNSETTLED row with a NULL source kind is treated as conversation (never a record occurrence)", () => {
+      const L = inst("UN", {});
+      const tmpl = new OntosStore(join(L.root, "tmpl.sqlite"));
+      tmpl.close();
+      const t = new Database(join(L.root, "tmpl.sqlite"), { readonly: true });
+      const ddl = t.prepare(`SELECT sql FROM sqlite_master WHERE name = 'relation_proposals'`).get().sql;
+      t.close();
+      mkdirSync(dirname(L.db), { recursive: true });
+      const raw = new Database(L.db);
+      raw.exec(ddl.replace("source_kind TEXT NOT NULL DEFAULT 'record'", "source_kind TEXT"));
+      const body = parseFrontmatter(readFileSync(join(L.d, "decision-log", "d-beta.md"), "utf8")).body;
+      raw.prepare(`INSERT INTO relation_proposals (rel_id, rel, source_id, target_id, trust, trust_rank, verified_by, confidence, evidence_path, source_record_hash, source_kind)
+                   VALUES (?, 'relates-to', 'decision:d-beta', 'decision:d-alpha', 'low', 1, 'self', 0.5, ?, ?, NULL)`)
+        .run(R_BETA, join(L.d, "decision-log", "d-beta.md"), sync.sha256Hex(body).slice(0, 16));
+      raw.close();
+      withStore(L, (st) => {
+        const r = sync.exportLocalForSync(st, L.d, sync.loadSyncPolicy(), MID);
+        assert.equal(r.legacyOccurrences, 0, "no record occurrence from an unknown source kind");
+        assert.equal(r.skippedByReason["transcript not found / no session id"], 1);
+      });
+    });
+
+    check("sync D/E r3: a written verdict whose trailing reconcile did not commit is reported 'NOT yet applied'", () => {
+      const A = inst("VN");
+      extractW(A);
+      let calls = 0;
+      withStore(A, (st) => {
+        const opts = {
+          ...sync.reconcileOptionsFor(sync.loadSyncPolicy()),
+          beforeCommit: () => {
+            calls++; // the outbox's FIRST reconcile commits; every later attempt sees an input change
+            if (calls > 1) putIn(A.d, "decision-log/d-alpha.md", readFileSync(join(A.d, "decision-log", "d-alpha.md"), "utf8") + "x\n");
+          },
+        };
+        const res = sync.writeVerdictChecked(st, A.d, { kind: "confirm", target: { kind: "relation", id: R_BETA }, at: "2026-10-05T00:00:00.000Z", machineId: MID }, opts);
+        assert.equal(res.written, true, "the event IS durable");
+        assert.equal(res.reconcile.committed, false);
+        const msg = verdictWrittenMessage("confirm", "relation", R_BETA, res);
+        assert.match(msg, /recorded \(durable\); NOT yet applied — will apply on the next reconcile/);
+        assert.ok(!/recorded and applied/.test(msg));
+        assert.match(verdictWrittenMessage("confirm", "relation", R_BETA, { ...res, reconcile: { committed: true } }), /recorded and applied/);
+      });
+    });
+
+    check("sync D/E r3: transcript coverage in the re-extraction estimate is chunk-COMPLETE", () => {
+      const M = inst("CC");
+      const LK = "_session-archive/normalized/2026/10/claude-code/sess-L.jsonl";
+      const msg = (k) => tline(`L${k}`, `Fact ${k}: ` + "x".repeat(4900), "user", k);
+      const text = [JSON.stringify({ kind: "session_header", sessionId: "sess-L" }), msg(1), msg(2), msg(3)].join("\n") + "\n";
+      putIn(M.d, LK, text);
+      putIn(M.d, "ontos/local/legacy.json", JSON.stringify({ legacyProfile: "x", records: [], transcripts: [{ key: LK, contentHash: "y" }], occurrences: [] }));
+      const pol = sync.loadSyncPolicy();
+      const chunkArt = (id) => sync.writeExtractionArtifact(M.d, { schema: "ontos-extraction/2", completedAt: "2026-10-01T00:00:00.000Z", machineId: MID,
+        source: { kind: "conversation", category: "conversation", key: LK, bodyHash: sync.bodyHash(text), transcriptId: "sess-L" }, chunk: { id },
+        extractionProfile: pol.conversationProfile, requestHash: "a".repeat(64), extractor: { extractorVersion: "x", promptVersion: "p", model: "" },
+        outcome: "reviewed-empty", withheld: 0, candidates: [] });
+      chunkArt("c0");
+      chunkArt("c1");
+      assert.equal(sync.syncStatusOf(null, M.d, pol.chunk).reextractEstimate, 1, "2 of 3 chunks ⇒ not covered");
+      chunkArt("c2");
+      assert.equal(sync.syncStatusOf(null, M.d, pol.chunk).reextractEstimate, 0, "all chunks ⇒ covered");
+    });
+
+    /** A legacy instance with typed-wikilink proposals shaped like the REAL ones. */
+    const wikiInst = (name) => {
+      const L = inst(name, {});
+      putIn(L.d, "decision-log/d-gamma.md", "# Gamma\nGamma notes.\n");
+      putIn(L.d, "_memory/r-a.md", "---\nname: r-a\n---\nRule a.\n");
+      putIn(L.d, "_memory/r-b.md", "---\nname: r-b\n---\nRule b.\n");
+      okCli("rebuild-ontos.mjs", L);
+      const real = (relId, rel, sourceId, targetId) => ({
+        // copied from the real instance's typed-wikilink rows (column pattern, read-only inspection)
+        relId, rel, sourceId, targetId, sourceResolved: true, targetResolved: true,
+        trust: "high", trustRank: 3, verifiedBy: "deterministic", confidence: 0.9, evidencePath: "data/(위키링크 앵커)",
+        evidenceSpan: "'첫 적용: [[규칙]]' — 결정이 그 규칙을 적용", sourceRecordHash: null, proposedAt: null, sourceKind: "record",
+        sourceFamily: null, extractionRunId: null, evidenceKind: "deterministic",
+      });
+      withStore(L, (st) => {
+        const gen = st.nextCandidateGeneration();
+        const link = (sourceId, targetRef, key, rel) => {
+          st.upsertLinkCandidate({ sourceId, targetRef, evidencePath: join(L.d, ...key.split("/")), anchor: `see [[${targetRef}]]` }, gen);
+          st.adjudicateLinkCandidate({ candId: makeCandId(sourceId, targetRef), verdict: "typed", rel, decidedAt: "2026-08-23", decidedBy: "agent" });
+        };
+        // (a) the link sits in the WORKLOG, not in the record that defines decision:d-alpha
+        link("decision:d-alpha", "decision:d-beta", WK, "builds-on");
+        st.upsertProposal(real(makeRelId("decision:d-alpha", "builds-on", "decision:d-beta"), "builds-on", "decision:d-alpha", "decision:d-beta"));
+        // (b) symmetric sibling-of, stored with SORTED endpoints (rule:r-a < rule:r-b), link held by r-b
+        link("rule:r-b", "rule:r-a", "_memory/r-b.md", "sibling-of");
+        st.upsertProposal(real(makeRelId("rule:r-a", "sibling-of", "rule:r-b"), "sibling-of", "rule:r-a", "rule:r-b"));
+        // (c) ambiguous: the same typed link written in TWO records
+        link("decision:d-gamma", "decision:d-alpha", "decision-log/d-gamma.md", "relates-to");
+        st.upsertLinkCandidate({ sourceId: "decision:d-gamma", targetRef: "decision:d-alpha", evidencePath: join(L.d, "decision-log", "d-beta.md"), anchor: "x" }, gen); // re-sighting moves it
+        st.upsertProposal(real(makeRelId("decision:d-gamma", "relates-to", "decision:d-alpha"), "relates-to", "decision:d-gamma", "decision:d-alpha"));
+        // (d) no typed link at all
+        st.upsertProposal(real(makeRelId("decision:d-beta", "relates-to", "decision:d-gamma"), "relates-to", "decision:d-beta", "decision:d-gamma"));
+      });
+      // the links really are in their containers (a migration accepts only links still present)
+      const addLine = (key, line) => putIn(L.d, key, readFileSync(join(L.d, ...key.split("/")), "utf8") + line + "\n");
+      addLine(WK, "Builds on [[decision:d-beta]].");
+      addLine("_memory/r-b.md", "Sibling of [[rule:r-a|rule a]].");
+      addLine("decision-log/d-beta.md", "Relates to [[decision:d-alpha]].");
+      return L;
+    };
+
+    check("sync D/E r5: the EXPLICIT export takes the migration lock and re-checks — a migration finished meanwhile ⇒ 'already migrated', nothing written", () => {
+      const L = legacyInst("EX");
+      const pol = sync.loadSyncPolicy();
+      withStore(L, (st) => {
+        const r = sync.exportLocalForSyncLocked(st, L.d, pol, MID, {
+          onMigrationLock: () => {
+            // another process completed the migration AND the first projection while we waited
+            const other = new OntosStore(L.db);
+            try {
+              other.setSyncProjectedAt(new Date().toISOString());
+            } finally {
+              other.close();
+            }
+          },
+        });
+        assert.match(r.refused ?? "", /already a sync projection/);
+      });
+      assert.equal(existsSync(join(L.d, "ontos", "local", "legacy.json")), false, "nothing written");
+      assert.equal(existsSync(join(L.d, "ontos", "sync")), false);
+    });
+
+    check("sync D/E r5: the explicit-export CLI WAITS for the migration lock (writes nothing while another process holds it)", () => {
+      const L = legacyInst("LK");
+      const holding = join(L.root, "holding");
+      const holder = join(L.root, "holder.mjs");
+      const regUrl = pathToFileURL(join(SCRIPTS_DIR, "..", "dist", "sync", "reconcile.js")).href;
+      writeFileSync(holder, [
+        `import { acquireMigrationLock } from ${JSON.stringify(regUrl)};`,
+        `import { writeFileSync } from "node:fs";`,
+        `const [dataDir, holding] = process.argv.slice(2);`,
+        `acquireMigrationLock(dataDir);`,
+        `writeFileSync(holding, "1");`,
+        `const cell = new Int32Array(new SharedArrayBuffer(4));`,
+        `for (;;) Atomics.wait(cell, 0, 0, 1000);`,
+      ].join("\n"));
+      const h = spawn(process.execPath, [holder, L.d, holding], { stdio: "ignore" });
+      const cell = new Int32Array(new SharedArrayBuffer(4));
+      const until = (pred, ms) => { const end = Date.now() + ms; while (!pred() && Date.now() < end) Atomics.wait(cell, 0, 0, 50); return pred(); };
+      let exp = null;
+      try {
+        assert.ok(until(() => existsSync(holding), 20000), "holder took the lock");
+        exp = spawn(process.execPath, [join(SCRIPTS_DIR, "enrich-ontos.mjs"), "--data-dir", L.d, "--sync-export-local"], { stdio: "ignore" });
+        Atomics.wait(cell, 0, 0, 2500);
+        assert.equal(existsSync(join(L.d, "ontos", "local", "legacy.json")), false, "no export while the lock is held");
+        assert.equal(existsSync(join(L.d, "ontos", "sync")), false);
+        h.kill("SIGKILL"); // the OS releases the lock
+        assert.ok(until(() => existsSync(join(L.d, "ontos", "local", "legacy.json")), 30000), "the export proceeds once the lock is free");
+      } finally {
+        try { h.kill("SIGKILL"); } catch { /* gone */ }
+        if (exp) Atomics.wait(cell, 0, 0, 500);
+      }
+    });
+
+    check("sync D/E r5: an explicit export and a first reconcile started together (two processes) = the single-process result", () => {
+      const L = legacyInst("EXR");
+      const snap = join(L.root, "pre");
+      cpSync(L.d, snap, { recursive: true });
+      setSync(L, true);
+      okCli("rebuild-ontos.mjs", L);
+      const single = exported(L);
+      rmSync(L.d, { recursive: true, force: true });
+      cpSync(snap, L.d, { recursive: true });
+      rmSync(snap, { recursive: true, force: true });
+      const parent = join(L.root, "parent2.mjs");
+      writeFileSync(parent, [
+        `import { spawn } from "node:child_process";`,
+        `const [dir, dataDir] = process.argv.slice(2);`,
+        `const run = (script, ...a) => new Promise((res) => spawn(process.execPath, [dir + "/" + script, "--data-dir", dataDir, ...a], { stdio: "ignore" }).on("exit", res));`,
+        `const codes = await Promise.all([run("enrich-ontos.mjs", "--sync-export-local"), run("rebuild-ontos.mjs")]);`,
+        `process.exit(codes.every((c) => c === 0) ? 0 : 1);`,
+      ].join("\n"));
+      const res = spawnSync(process.execPath, [parent, SCRIPTS_DIR, L.d], { encoding: "utf8", timeout: 180000 });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(exported(L), single, "no projected row exported as legacy; same files as one process");
+      assert.equal(readdirSync(join(L.d, "_indexes")).filter((f) => /^ontos\.pre-sync-/.test(f)).length, 1);
+    });
+
+    check("sync D/E r5: a typed link REMOVED (or stale) since the legacy index was built is never resurrected", () => {
+      const L = wikiInst("RM");
+      putIn(L.d, WK, readFileSync(join(L.d, ...WK.split("/")), "utf8").replace("Builds on [[decision:d-beta]].", "No link any more."));
+      // ONLY the symmetric pair's candidate went stale at the last rebuild (its link line still exists)
+      const raw = new Database(L.db);
+      raw.prepare(`UPDATE link_candidates SET stale_at = '2026-09-01T00:00:00.000Z' WHERE source_id = 'rule:r-b'`).run();
+      raw.close();
+      okCli("enrich-ontos.mjs", L, "--sync-export-local");
+      const lj = JSON.parse(readFileSync(join(L.d, "ontos", "local", "legacy.json"), "utf8"));
+      assert.equal(lj.occurrences.find((o) => o.target.id === makeRelId("decision:d-alpha", "builds-on", "decision:d-beta")), undefined, "removed link ⇒ not exported");
+      assert.equal(lj.occurrences.find((o) => o.target.id === makeRelId("rule:r-a", "sibling-of", "rule:r-b")), undefined, "stale candidate ⇒ not exported");
+      const skipped = JSON.parse(readFileSync(join(L.d, "ontos", "local", "migration-skipped.json"), "utf8"));
+      assert.ok(skipped.byReason["wikilink no longer present"] >= 2, JSON.stringify(skipped.byReason));
+    });
+
+    check("sync D/E r4: typed-wikilink rows are anchored to the record CONTAINING the link (not the source object's record) — also on a moved instance", () => {
+      const L = wikiInst("WL");
+      const moved = cloneInst(L, "WL-moved");
+      for (const m of [L, moved]) {
+        okCli("enrich-ontos.mjs", m, "--sync-export-local");
+        const lj = JSON.parse(readFileSync(join(m.d, "ontos", "local", "legacy.json"), "utf8"));
+        const occ = (id) => lj.occurrences.find((o) => o.target.id === id);
+        const a = occ(makeRelId("decision:d-alpha", "builds-on", "decision:d-beta"));
+        assert.equal(a?.sourceKey, WK, "the worklog that holds the link, not decision-log/d-alpha.md");
+        const wBody = parseFrontmatter(readFileSync(join(m.d, ...WK.split("/")), "utf8")).body;
+        assert.equal(a.legacyHash, sync.sha256Hex(wBody).slice(0, 16), "at the container's CURRENT revision");
+        assert.equal(a.row.evidenceKey, null, "the pseudo-path never becomes a key");
+        assert.equal(occ(makeRelId("rule:r-a", "sibling-of", "rule:r-b"))?.sourceKey, "_memory/r-b.md", "symmetric rows match either direction");
+        const skipped = JSON.parse(readFileSync(join(m.d, "ontos", "local", "migration-skipped.json"), "utf8"));
+        assert.equal(skipped.byReason["wikilink container unknown"], 1, "no typed link ⇒ skipped, never guessed");
+      }
+    });
+
+    check("sync D/E r4: a typed link held by more than one record is ambiguous ⇒ skipped", () => {
+      const L = inst("AMB", {});
+      okCli("rebuild-ontos.mjs", L);
+      const id = makeRelId("decision:d-alpha", "relates-to", "decision:d-beta");
+      withStore(L, (st) => {
+        const gen = st.nextCandidateGeneration();
+        // two DIFFERENT candidates (distinct target refs that resolve to the same object)
+        for (const [ref, key] of [["decision:d-beta", "decision-log/d-alpha.md"], ["d-beta", WK]]) {
+          putIn(L.d, key, readFileSync(join(L.d, ...key.split("/")), "utf8") + `See [[${ref}]].\n`);
+          st.upsertLinkCandidate({ sourceId: "decision:d-alpha", targetRef: ref, evidencePath: join(L.d, ...key.split("/")), anchor: "x" }, gen);
+          st.adjudicateLinkCandidate({ candId: makeCandId("decision:d-alpha", ref), verdict: "typed", rel: "relates-to", decidedAt: "2026-08-23", decidedBy: "agent" });
+        }
+        st.upsertProposal({ relId: id, rel: "relates-to", sourceId: "decision:d-alpha", targetId: "decision:d-beta", sourceResolved: true, targetResolved: true,
+          trust: "high", trustRank: 3, verifiedBy: "deterministic", confidence: 0.9, evidencePath: "data/(위키링크 앵커)", evidenceSpan: null,
+          sourceRecordHash: null, proposedAt: null, sourceKind: "record" });
+        const r = sync.exportLocalForSync(st, L.d, sync.loadSyncPolicy(), MID);
+        assert.equal(r.legacyOccurrences, 0);
+        assert.equal(r.skippedByReason["wikilink container unknown"], 1);
+      });
+    });
+
+    check("sync D/E r4: legacyPathToKey — an ambiguous foreign path is rejected; a relative path only as exactly data/<key>", () => {
+      const M = inst("LP");
+      putIn(M.d, "x/data/note.md", "# n\n");
+      putIn(M.d, "note.md", "# n\n");
+      assert.deepEqual(sync.legacyPathResolution(M.d, "C:\\old\\data\\x\\data\\note.md"), { key: null, ambiguous: true }, "both data/ suffixes exist here");
+      assert.equal(sync.legacyPathToKey(M.d, "C:\\old\\data\\decision-log\\d-alpha.md"), "decision-log/d-alpha.md", "one suffix ⇒ re-rooted");
+      assert.equal(sync.legacyPathToKey(M.d, "data/decision-log/d-alpha.md"), "decision-log/d-alpha.md");
+      assert.equal(sync.legacyPathToKey(M.d, "docs/data/note.md"), null, "a relative path not starting with data/ is never re-rooted");
+      assert.equal(sync.legacyPathToKey(M.d, "data/(위키링크 앵커)"), null);
+    });
+
+    check("sync D/E r4: two processes starting the FIRST sync reconcile together migrate exactly once (= a single-process run)", () => {
+      const L = legacyInst("CM");
+      // reference: a single-process first reconcile on the same pre-state
+      const snap = join(L.root, "pre");
+      cpSync(L.d, snap, { recursive: true });
+      setSync(L, true);
+      okCli("rebuild-ontos.mjs", L);
+      const single = exported(L);
+      rmSync(L.d, { recursive: true, force: true });
+      cpSync(snap, L.d, { recursive: true });
+      rmSync(snap, { recursive: true, force: true });
+      const parent = join(L.root, "parent.mjs");
+      writeFileSync(parent, [
+        `import { spawn } from "node:child_process";`,
+        `const [script, dataDir] = process.argv.slice(2);`,
+        `const run = () => new Promise((res) => spawn(process.execPath, [script, "--data-dir", dataDir], { stdio: "ignore" }).on("exit", res));`,
+        `const codes = await Promise.all([run(), run()]);`,
+        `process.exit(codes.every((c) => c === 0) ? 0 : 1);`,
+      ].join("\n"));
+      const res = spawnSync(process.execPath, [parent, join(SCRIPTS_DIR, "rebuild-ontos.mjs"), L.d], { encoding: "utf8", timeout: 180000 });
+      assert.equal(res.status, 0, res.stderr);
+      const backups = readdirSync(join(L.d, "_indexes")).filter((f) => /^ontos\.pre-sync-.*\.sqlite$/.test(f));
+      assert.equal(backups.length, 1, "exactly one backup (one migration)");
+      assert.deepEqual(exported(L), single, "legacy.json / events equal a single-process run (no projected rows exported as legacy)");
+    });
+
+    check("sync D/E r4: the migration lock re-checks state after acquiring — a migration finished meanwhile is not redone", () => {
+      const L = legacyInst("RC");
+      const L2 = { ...L };
+      const pol = sync.loadSyncPolicy();
+      withStore(L, (st) => {
+        let ran = false;
+        const res = sync.reconcileSynced(st, L.d, {
+          ...sync.reconcileOptionsFor(pol),
+          onMigrationLock: () => {
+            if (ran) return;
+            ran = true;
+            // another process finishes the whole migration + first projection while we wait
+            const other = new OntosStore(L2.db);
+            try {
+              sync.exportLocalForSync(other, L.d, pol, MID);
+              other.setSyncProjectedAt(new Date().toISOString());
+            } finally {
+              other.close();
+            }
+          },
+        });
+        assert.equal(res.migration, null, "no second export");
+        assert.equal(res.backupPath, null, "no second backup");
+      });
+    });
+
+    check("sync D/E r4: the re-extraction estimate ignores artifacts of an INCOMPATIBLE profile", () => {
+      const M = inst("PF");
+      const wPath = join(M.d, ...WK.split("/"));
+      const parsedW = parseFrontmatter(readFileSync(wPath, "utf8"));
+      putIn(M.d, "ontos/local/legacy.json", JSON.stringify({ legacyProfile: "x", records: [{ key: WK, extractionHash: "0".repeat(16) }], transcripts: [], occurrences: [] }));
+      const rec = { path: wPath, category: "worklog", frontmatter: parsedW.frontmatter, body: parsedW.body };
+      sync.writeExtractionArtifact(M.d, { schema: "ontos-extraction/2", completedAt: "2026-10-01T00:00:00.000Z", machineId: MID,
+        source: { kind: "record", category: "worklog", key: WK, bodyHash: sync.bodyHash(parsedW.body), inputHash: sync.recordInputHashFor(rec) },
+        chunk: null, extractionProfile: "f".repeat(64), requestHash: "a".repeat(64),
+        extractor: { extractorVersion: "x", promptVersion: "p", model: "" }, outcome: "reviewed-empty", withheld: 0, candidates: [] });
+      const pol = sync.loadSyncPolicy();
+      assert.equal(sync.syncStatusOf(null, M.d, pol.chunk, pol.compatibleProfiles).reextractEstimate, 1, "an inactive (incompatible) artifact covers nothing");
+    });
+
+    check("sync: model-policy.json lists the CURRENT profiles as compatible (bump it when rules/vocabulary/chunking change)", () => {
+      const p = sync.loadSyncPolicy(join(SCRIPTS_DIR, "..", "model-policy.json"));
+      const pol = JSON.parse(readFileSync(join(SCRIPTS_DIR, "..", "model-policy.json"), "utf8"));
+      assert.ok(pol.sync.compatibleProfiles.includes(p.recordProfile));
+      assert.ok(pol.sync.compatibleProfiles.includes(p.conversationProfile));
+      assert.equal(pol.sync.chunkSig, p.chunkSig);
+    });
+
+    // ── round 6 (§17): source-hash cache, lazy transcript parsing, backup cap ──
+    const FULL_MARK = "(full source verify)";
+    const rebuildRun = (m, ...a) => okCli("rebuild-ontos.mjs", m, ...a).stdout;
+    const rawDb = (m, fn) => {
+      const raw = new Database(m.db);
+      try {
+        return fn(raw);
+      } finally {
+        raw.close();
+      }
+    };
+    const setLastFull = (m, iso) => rawDb(m, (raw) => raw.prepare("UPDATE sync_state SET last_full_verify_at = ?").run(iso));
+    /** A synced instance with a record AND a transcript artifact; first reconcile done (full), cache warm. */
+    const cacheInst = (name) => {
+      const A = inst(name);
+      extractW(A);
+      const q = scanChunks(A)[0];
+      ingestChunks(A, [{ transcriptPath: q.transcriptPath, chunkId: q.chunkId, request_id: q.request_id, objects: [
+        { type: "component", label: "e-svc", proposedId: "component:e-svc", confidence: 0.7, verifier: "self", agreed: true, messageId: "m2", quote: "the e-svc component relates to the alpha decision" },
+      ], proposals: [] }]);
+      setLastFull(A, null); // the next reconcile is a FIRST one: full
+      assert.ok(rebuildRun(A).includes(FULL_MARK), "the first sync reconcile is a full verification");
+      return A;
+    };
+    // a same-size edit that removes R_BA's evidence span ("started" → "stopped")
+    const sameSizeEdit = (m, from = "billing service started depending", to = "billing service stopped depending") => {
+      const p = join(m.d, ...WK.split("/"));
+      const before = readFileSync(p, "utf8");
+      const after = before.replace(from, to);
+      assert.notEqual(after, before);
+      assert.equal(Buffer.byteLength(after), Buffer.byteLength(before));
+      const st0 = statSync(p);
+      writeFileSync(p, after);
+      return { p, st0 };
+    };
+
+    check("sync r6 (a): a cache-hit reconcile projects exactly what a full verification does (dump compare)", () => {
+      const A = cacheInst("C6A");
+      const n = rawDb(A, (raw) => raw.prepare("SELECT COUNT(*) AS n FROM source_hash_cache").get().n);
+      assert.ok(n >= 2, "record + transcript hashes are cached");
+      const warm = rebuildRun(A);
+      assert.ok(!warm.includes(FULL_MARK), "within 24 h the cache is used");
+      const dWarm = dumpOf(A);
+      assert.ok(rebuildRun(A, "--full").includes(FULL_MARK));
+      assert.equal(dumpOf(A), dWarm, "cache-hit projection === full-verify projection");
+      withStore(A, (st) => {
+        assert.ok(st.getProposal(R_BA), "record proposal present");
+        assert.ok(st.syncProjectionRows().objectProposals.some((o) => o.obj_id === "component:e-svc"), "transcript artifact applied (lazy parse)");
+      });
+    });
+
+    check("sync r6 (b): a same-size edit with a new mtime is detected without a full verification", () => {
+      const A = cacheInst("C6B");
+      const { p, st0 } = sameSizeEdit(A);
+      utimesSync(p, st0.atime, new Date(st0.mtimeMs + 5000));
+      assert.ok(!rebuildRun(A).includes(FULL_MARK));
+      withStore(A, (st) => assert.equal(st.getProposal(R_BA), null, "the edit was seen: R_BA's evidence is gone"));
+      const d = dumpOf(A);
+      rebuildRun(A, "--full");
+      assert.equal(dumpOf(A), d);
+      // mtime forcibly RESTORED: ctime still moves (utimes is a metadata change), so it is still seen
+      const B = cacheInst("C6B2");
+      const e = sameSizeEdit(B);
+      utimesSync(e.p, e.st0.atime, e.st0.mtime);
+      assert.ok(!rebuildRun(B).includes(FULL_MARK));
+      withStore(B, (st) => assert.equal(st.getProposal(R_BA), null, "mtime restored, ctime moved ⇒ detected"));
+    });
+
+    check("sync r6 (c): an edit hidden from stat (size+mtime+ctime unchanged) is missed until the 24 h full verification", () => {
+      const A = cacheInst("C6C");
+      // the edit touches the TITLE only (R_BA's evidence stays): only the hash can reveal it
+      const { p, st0 } = sameSizeEdit(A, "# W\n", "# X\n");
+      utimesSync(p, st0.atime, st0.mtime);
+      // a ctime that cannot be restored from userland: make the cached stat match the new one (a stat collision)
+      const now = statSync(p, { bigint: true });
+      rawDb(A, (raw) => raw.prepare("UPDATE source_hash_cache SET size = ?, mtime_ns = ?, ctime_ns = ? WHERE kind = 'record' AND source_key = ?")
+        .run(String(now.size), String(now.mtimeNs), String(now.ctimeNs), WK));
+      assert.ok(!rebuildRun(A).includes(FULL_MARK));
+      withStore(A, (st) => assert.ok(st.getProposal(R_BA), "stat unchanged ⇒ the cached hash is trusted (not detected yet)"));
+      setLastFull(A, new Date(Date.now() - 25 * 3600 * 1000).toISOString());
+      assert.ok(rebuildRun(A).includes(FULL_MARK), "older than 24 h ⇒ the next reconcile is a full verification");
+      withStore(A, (st) => assert.equal(st.getProposal(R_BA), null, "the full verification detects the edit (W's artifact no longer matches)"));
+      assert.ok(!rebuildRun(A).includes(FULL_MARK), "and the stamp is renewed");
+    });
+
+    check("sync r6 (d): at most the 3 newest pre-sync backups are kept — older ones deleted only after a new backup succeeded", () => {
+      const L = legacyInst("C6D");
+      setSync(L, true);
+      const idx = join(L.d, "_indexes");
+      const olds = ["20200101T000000000Z", "20210101T000000000Z", "20220101T000000000Z", "20230101T000000000Z"].map((t) => `ontos.pre-sync-${t}.sqlite`);
+      for (const f of olds) writeFileSync(join(idx, f), "old");
+      const listB = () => readdirSync(idx).filter((f) => /^ontos\.pre-sync-.*\.sqlite$/.test(f)).sort();
+      // a FAILED backup deletes nothing
+      withStore(L, (st) => {
+        st.backupTo = () => { throw new Error("disk full"); };
+        const res = sync.reconcileSynced(st, L.d, sync.reconcileOptionsFor(sync.loadSyncPolicy()));
+        assert.match(res.migrationError ?? "", /pre-sync backup failed/);
+      });
+      assert.deepEqual(listB(), olds, "nothing pruned after a failed backup");
+      rebuildRun(L);
+      const after = listB();
+      assert.equal(after.length, 3);
+      assert.deepEqual(after.slice(0, 2), olds.slice(2), "the 2 newest old backups + the new one");
+      assert.ok(!olds.includes(after[2]), "the new backup is kept");
+    });
+
+    // ── round 7: ledger keeps the FIRST observation; absent sources tracked; future stamp; backup order ──
+    const reconcileWith = (m, hooks) => withStore(m, (st) => sync.reconcileSynced(st, m.d, { ...sync.reconcileOptionsFor(sync.loadSyncPolicy()), ...hooks }));
+    const hasESvc = (m) => withStore(m, (st) => st.syncProjectionRows().objectProposals.some((o) => o.obj_id === "component:e-svc"));
+
+    check("sync r7 BLOCKER: an edit between the cache decision and the lazy transcript read forces a retry (no mixed projection)", () => {
+      const A = cacheInst("C7A");
+      assert.ok(hasESvc(A));
+      const tp = join(A.d, ...TK.split("/"));
+      const res = reconcileWith(A, {
+        onSourceState: (kind, key, phase, attempt) => {
+          if (kind !== "conversation" || key !== TK || phase !== "after" || attempt !== 1) return;
+          // revision B: the anchor quote stays, the transcript changes (new message, new mtime)
+          writeFileSync(tp, T_TEXT + tline("m3", "A later message.", "user", 2) + "\n");
+          utimesSync(tp, new Date(), new Date(Date.now() + 5000));
+        },
+      });
+      assert.equal(res.committed, true);
+      assert.equal(res.attempts, 2, "attempt 1 (activity decided on the cached revision A) must not commit");
+      assert.equal(hasESvc(A), false, "the final projection reflects revision B (T's artifact no longer matches)");
+      // a record edited at the same point: also retried
+      const B = cacheInst("C7A2");
+      const wp = join(B.d, ...WK.split("/"));
+      const resB = reconcileWith(B, {
+        onSourceState: (kind, key, phase, attempt) => {
+          if (kind !== "record" || key !== WK || phase !== "after" || attempt !== 1) return;
+          writeFileSync(wp, readFileSync(wp, "utf8") + "A later line.\n");
+          utimesSync(wp, new Date(), new Date(Date.now() + 5000));
+        },
+      });
+      assert.equal(resB.attempts, 2);
+      withStore(B, (st) => assert.equal(st.getProposal(R_BA), null, "W revision B ⇒ W's artifact inactive"));
+    });
+
+    check("sync r7: a known source absent at resolve time and recreated before commit forces a retry", () => {
+      const A = cacheInst("C7B");
+      const tp = join(A.d, ...TK.split("/"));
+      const away = tp + ".away";
+      const res = reconcileWith(A, {
+        onSourceState: (kind, key, phase, attempt) => {
+          if (kind === "conversation" && key === TK && phase === "before" && attempt === 1) renameSync(tp, away);
+        },
+        beforeCommit: (attempt) => {
+          if (attempt === 1) renameSync(away, tp);
+        },
+      });
+      assert.equal(res.committed, true);
+      assert.equal(res.attempts, 2, "the reappeared transcript invalidates attempt 1");
+      assert.ok(hasESvc(A), "final projection: T present ⇒ its artifact applies");
+    });
+
+    check("sync r7: a lastFullVerifyAt in the FUTURE (> now + 5 min, clock corrected) makes the full verification due", () => {
+      const A = cacheInst("C7C");
+      setLastFull(A, new Date(Date.now() + 60 * 1000).toISOString());
+      assert.ok(!rebuildRun(A).includes(FULL_MARK), "within the 5 min skew: not due");
+      setLastFull(A, new Date(Date.now() + 3600 * 1000).toISOString());
+      assert.ok(rebuildRun(A).includes(FULL_MARK), "an hour in the future: due");
+      assert.ok(!rebuildRun(A).includes(FULL_MARK), "re-stamped with the real time");
+    });
+
+    check("sync r7: backups are pruned by FILE mtime, not the name's timestamp (a future-dated name is not kept forever)", () => {
+      const L = legacyInst("C7D");
+      setSync(L, true);
+      const idx = join(L.d, "_indexes");
+      const mk = (stamp, year) => {
+        const f = `ontos.pre-sync-${stamp}.sqlite`;
+        writeFileSync(join(idx, f), "old");
+        const t = new Date(`${year}-01-01T00:00:00Z`);
+        utimesSync(join(idx, f), t, t);
+        return f;
+      };
+      const future = mk("29990101T000000000Z", 2019); // name says 2999, file is the OLDEST
+      const o20 = mk("20200101T000000000Z", 2020), o21 = mk("20210101T000000000Z", 2021), o22 = mk("20220101T000000000Z", 2022);
+      rebuildRun(L);
+      const left = readdirSync(idx).filter((f) => /^ontos\.pre-sync-.*\.sqlite$/.test(f));
+      assert.equal(left.length, 3);
+      assert.ok(!left.includes(future), "the future-dated name (oldest file) is pruned");
+      assert.ok(!left.includes(o20));
+      assert.ok(left.includes(o21) && left.includes(o22));
+    });
+  } finally {
+    rmSync(eroot, { recursive: true, force: true });
   }
 }
 

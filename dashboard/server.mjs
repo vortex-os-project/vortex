@@ -1222,6 +1222,27 @@ function worklogWritingWindowMs() {
   return minutes * 60 * 1000;
 }
 
+// Extraction sync (ontos.sync.enabled === true): this read-only view shows the LAST projection and
+// its time (design §15.6); it triggers a background reconcile (rebuild-ontos runs the full
+// reconcile in sync mode) at most once per minute while the page polls. Actions keep going through
+// the CLIs (the runner → enrich-* --emit/--ingest), which reconcile + recheck on their own.
+const SYNC_RECONCILE_MIN_INTERVAL_MS = 60_000;
+let syncReconcileAt = 0;
+let syncReconcileRunning = false;
+function maybeBackgroundSyncReconcile() {
+  const now = Date.now();
+  if (syncReconcileRunning || now - syncReconcileAt < SYNC_RECONCILE_MIN_INTERVAL_MS) return false;
+  const root = DATA_DIR ? resolve(DATA_DIR, "..") : null;
+  const script = root ? join(root, "node_modules", "@vortex-os", "ontos", "scripts", "rebuild-ontos.mjs") : null;
+  if (!script || !existsSync(script)) return false;
+  syncReconcileAt = now;
+  syncReconcileRunning = true;
+  execFile(process.execPath, [script, "--data-dir", DATA_DIR], { timeout: 120000, windowsHide: true }, () => {
+    syncReconcileRunning = false;
+  });
+  return true;
+}
+
 // Per-item extracted/pending status for BOTH minable kinds. Worklog rows are
 // hash-aware when the installed ontos ships the helpers (same math as the session
 // report); conversation rows are id-level (extracted_at stamp), matching the
@@ -1250,6 +1271,26 @@ async function extractionItems() {
     out.indexMissing = true; // add-on installed but no index yet — softer notice than "no add-on"
     return out;
   }
+  // Extraction sync: read the last projection, show its time, refresh it in the background.
+  let syncOn = false;
+  try {
+    syncOn = typeof om.syncEnabledFromConfig === "function" && om.syncEnabledFromConfig(DATA_DIR) === true;
+  } catch {
+    syncOn = false;
+  }
+  if (syncOn) {
+    out.sync = { enabled: true, projectedAt: null, reconcileTriggered: maybeBackgroundSyncReconcile() };
+    try {
+      const st0 = new om.sqlite.OntosStore(dbp);
+      try {
+        out.sync.projectedAt = typeof st0.getSyncProjectedAt === "function" ? st0.getSyncProjectedAt() : null;
+      } finally {
+        st0.close();
+      }
+    } catch {
+      /* projection time unreadable — shown as unknown */
+    }
+  }
   // worklog rows
   try {
     if (om.enrich && typeof om.enrich.listEnrichableRecords === "function") {
@@ -1264,7 +1305,15 @@ async function extractionItems() {
           let date = null;
           let writing = false;
           try {
-            if (parse && typeof om.enrich.needsEnrichment === "function") {
+            if (syncOn && parse && typeof om.sync?.recordInputHashFor === "function") {
+              // Sync mode: done = the projection's watermark for THIS input (recordInputHash),
+              // or a still-valid legacy 16-hex watermark (§7 step 7).
+              const { frontmatter, body } = parse(readFileSync(path, "utf8"));
+              const stamp = st.getExtractionHash(path);
+              const rec = { path, category: "worklog", frontmatter, body };
+              extracted = stamp != null && (stamp === om.sync.recordInputHashFor(rec) || stamp === om.enrich.extractionHash(rec));
+              date = typeof om.enrich.recordDate === "function" ? om.enrich.recordDate(path, frontmatter) : null;
+            } else if (parse && typeof om.enrich.needsEnrichment === "function") {
               const { frontmatter, body } = parse(readFileSync(path, "utf8"));
               extracted = !om.enrich.needsEnrichment(st, { path, category: "worklog", frontmatter, body });
               date = typeof om.enrich.recordDate === "function" ? om.enrich.recordDate(path, frontmatter) : null;
@@ -1488,7 +1537,8 @@ function extractionPageHtml() {
     document.getElementById("rows").innerHTML = html || '<tr><td class="muted">항목 없음</td></tr>';
     document.getElementById("cnt").textContent = "미추출 " + pendCount + (liveCount ? " · 작성 중 " + liveCount : "") + " · 추출됨 " + doneCount;
     document.getElementById("costwarn").style.display = (kind === "conversation" && !noAddon) ? "block" : "none";
-    document.getElementById("sum").textContent = noAddon ? "ontos 애드온 필요" : (data && data.indexMissing ? "색인 없음" : "");
+    document.getElementById("sum").textContent = noAddon ? "ontos 애드온 필요" : (data && data.indexMissing ? "색인 없음"
+      : (data && data.sync ? "동기화 투영 기준 " + (data.sync.projectedAt ? String(data.sync.projectedAt).replace("T", " ").slice(0, 16) + " UTC" : "(아직 없음)") : ""));
     document.getElementById("note").textContent = kind === "worklog"
       ? "워크로그 마이닝: 요약 기록만 LLM으로 분석 — 대화 마이닝의 약 1/20 비용. 결과는 후보(candidate) 지식으로 쌓이고 확인을 거쳐 확정됩니다. 순차 처리라 한 건당 1분 안팎 걸립니다. '작성 중'은 오늘 날짜이거나 최근 수정된 기록으로, 내용이 더 붙으면 다시 미추출로 돌아가므로 전체선택에서 뺍니다(개별 추출은 가능)."
       : "대화 마이닝: 대화 원문을 청크로 나눠 LLM 분석 — 고비용. 버튼 클릭이 곧 명시적 1회 옵트인입니다(6/29 상시 마이닝 중단 결정은 유지). 결과는 후보 지식으로 쌓입니다.";

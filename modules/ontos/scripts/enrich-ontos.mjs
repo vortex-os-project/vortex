@@ -19,6 +19,9 @@
 //   --limit N   cap emitted requests, NEWEST first (the "mine the recent week" proposal shape)
 //   --record    restrict to specific record path(s) (repeatable) — the dashboard's per-item button
 //   --force     bypass the live-extraction-run soft gate on --emit
+//   --sync-export-local  migrate this machine's legacy state to sync files (design §11; idempotent)
+//   --sync-status        sync counts, migration preview, pending conflicts
+// With `.agent/vortex.json → ontos.sync.enabled: true` every mode runs through scripts/sync-mode.mjs.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
@@ -36,6 +39,7 @@ import {
 } from "../dist/enrich/index.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 import { resolveInstanceDataDir } from "./instance-root.mjs";
+import { syncEnabledFromConfig } from "../dist/config.js";
 
 const VALID_CATEGORIES = new Set(["worklog", "decision", "memory"]);
 const args = process.argv.slice(2);
@@ -86,6 +90,10 @@ for (let i = 0; i < args.length; i++) {
     ioFile = resolve(args[++i]);
   } else if (a === "--gc") {
     mode = "gc";
+  } else if (a === "--sync-export-local") {
+    mode = "sync-export-local";
+  } else if (a === "--sync-status") {
+    mode = "sync-status";
   }
 }
 // Set-once opt-in via config (fail-closed); the flag still forces it. See enrich-conversation.
@@ -114,6 +122,17 @@ if (mode === "emit" && !force) {
     );
     process.exit(3);
   }
+}
+
+// EXTRACTION SYNC (opt-in: ontos.sync.enabled === true) — delegate every mode to the sync command
+// layer; the migration/status modes run either way. With sync off this block is skipped entirely
+// and the legacy path below runs unchanged.
+const syncEnabled = syncEnabledFromConfig(dataDir);
+if (syncEnabled || mode === "sync-export-local" || mode === "sync-status") {
+  const { runEnrichOntosSync } = await import("./sync-mode.mjs");
+  process.exit(
+    runEnrichOntosSync({ mode, dataDir, dbPath, ioFile, crossVendorEgress, categories, days, limit, targetRecords, enabled: syncEnabled }),
+  );
 }
 
 // Sources: the canonical enrichable-record walk lives in dist/enrich (status.ts) so the

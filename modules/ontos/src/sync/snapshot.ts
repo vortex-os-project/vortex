@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { OntosStore, ProjectedObjectProposalRow, ProjectedProposalRow } from "../sqlite/store.js";
 import type { RelationType } from "../types.js";
 import { canonicalJson, toDataKey, toStrictUtcOrNull, utcDate } from "./canonical.js";
+import { legacyPathToKey } from "./io.js";
 import type { ObjectSnapshot, RelationSnapshot, SnapshotTrustFields, TargetKind, VerdictEvent } from "./types.js";
 
 /** Map a data-relative key back to this machine's absolute path (`/` keys → OS separators). */
@@ -49,6 +50,11 @@ export function buildSettlementSnapshot(
     label: o.label,
     ...trustFields({ ...o, sourceRecordHash: null }, dataDir),
   };
+}
+
+/** Data key of a row's evidence path (legacy-tolerant; pseudo-paths stay null). */
+function evidenceKeyOf(dataDir: string, p: string | null | undefined): string | null {
+  return legacyPathToKey(dataDir, p);
 }
 
 function trustFields(
@@ -96,7 +102,7 @@ function trustFields(
     proposedAt: toStrictUtcOrNull(p.proposedAt),
     sourceFamily: p.sourceFamily ?? null,
     sourceRecordHash: p.sourceRecordHash ?? null,
-    evidenceKey: p.evidencePath ? toDataKey(dataDir, p.evidencePath) : null,
+    evidenceKey: evidenceKeyOf(dataDir, p.evidencePath),
     evidenceSpan: p.evidenceSpan ?? null,
     extractionRunId: p.extractionRunId ?? null,
   };

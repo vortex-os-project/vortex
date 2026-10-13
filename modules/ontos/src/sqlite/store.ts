@@ -40,6 +40,20 @@ export interface ProjectedObjectProposalRow extends ObjectProposal {
   readonly sensitiveLocal: boolean;
 }
 
+/** A cached source hash (`source_hash_cache`, design §17 source-hash cache). */
+export interface SourceHashRow {
+  readonly kind: "record" | "conversation";
+  readonly sourceKey: string;
+  readonly size: string;
+  readonly mtimeNs: string;
+  readonly ctimeNs: string;
+  readonly bodyHash: string;
+  readonly inputHash?: string | null;
+  readonly raw16?: string | null;
+  readonly rawSha256?: string | null;
+  readonly headerId?: string | null;
+}
+
 /** An emitted extraction request (`issued_requests`, design §3). */
 export interface IssuedRequestRow {
   readonly requestId: string;
@@ -315,6 +329,7 @@ export class OntosStore {
     ensure("objects", "privacy", "TEXT"); // 0.4.0 privacy class on the object
     // Extraction sync (0.5): object ownership + local-only proposal flags, additive.
     ensure("objects", "origin", "TEXT NOT NULL DEFAULT 'deterministic'");
+    ensure("sync_state", "last_full_verify_at", "TEXT");
     for (const table of ["relation_proposals", "object_proposals"] as const) {
       ensure(table, "local_only", "INTEGER NOT NULL DEFAULT 0");
       ensure(table, "sensitive_local", "INTEGER NOT NULL DEFAULT 0");
@@ -1878,11 +1893,7 @@ export class OntosStore {
     this.transaction(() => {
       // Cooldowns set on the rows themselves (legacy markAsked, pre-sync rows) are copied
       // into proposal_asked FIRST so no reset ever loses one (§11.4). Idempotent.
-      this.db.exec(`
-        INSERT OR IGNORE INTO proposal_asked (target_kind, target_id, asked_at)
-          SELECT 'relation', rel_id, asked_at FROM relation_proposals WHERE asked_at IS NOT NULL;
-        INSERT OR IGNORE INTO proposal_asked (target_kind, target_id, asked_at)
-          SELECT 'object', obj_id, asked_at FROM object_proposals WHERE asked_at IS NOT NULL;`);
+      this.preserveAskedCooldowns();
       this.db.exec(`
         DELETE FROM relation_proposals;
         DELETE FROM object_proposals;
@@ -2147,6 +2158,177 @@ export class OntosStore {
       )
       .get(requestId) as IssuedRequestRow | undefined;
     return r ?? null;
+  }
+
+  /** §11.4: copy every non-null row `asked_at` into `proposal_asked` (insert-or-ignore, idempotent). */
+  preserveAskedCooldowns(): void {
+    this.db.exec(`
+      INSERT OR IGNORE INTO proposal_asked (target_kind, target_id, asked_at)
+        SELECT 'relation', rel_id, asked_at FROM relation_proposals WHERE asked_at IS NOT NULL;
+      INSERT OR IGNORE INTO proposal_asked (target_kind, target_id, asked_at)
+        SELECT 'object', obj_id, asked_at FROM object_proposals WHERE asked_at IS NOT NULL;`);
+  }
+
+  /**
+   * Typed wikilink candidates: the relation a link was typed as, its link-holding object, the
+   * raw link target, and the record CONTAINING the link (migration anchoring, §11).
+   */
+  typedLinkCandidates(): { rel: string; sourceId: string; targetRef: string; evidencePath: string; staleAt: string | null }[] {
+    return this.db
+      .prepare(
+        `SELECT a.rel AS rel, c.source_id AS sourceId, c.target_ref AS targetRef, c.evidence_path AS evidencePath, c.stale_at AS staleAt
+           FROM link_adjudications a JOIN link_candidates c ON c.cand_id = a.cand_id
+          WHERE a.verdict = 'typed' AND a.rel IS NOT NULL
+          ORDER BY c.cand_id, a.anchor_hash`,
+      )
+      .all() as { rel: string; sourceId: string; targetRef: string; evidencePath: string; staleAt: string | null }[];
+  }
+
+  /**
+   * Consistent full copy of this index to `path` (WAL checkpoint, then `VACUUM INTO`, which
+   * includes every committed page). Must run OUTSIDE a transaction. Throws on any failure.
+   */
+  backupTo(path: string): void {
+    if (this.db.inTransaction) throw new Error("backupTo must run outside a transaction");
+    this.db.pragma("wal_checkpoint(TRUNCATE)");
+    this.db.prepare(`VACUUM INTO ?`).run(path);
+  }
+
+  /**
+   * Does this index hold LEGACY (pre-sync) state the first sync reset would destroy: proposal
+   * rows, record/transcript watermarks, or question cooldowns? (Only meaningful while the index
+   * was never projected — afterwards these rows are the projection itself.)
+   */
+  hasLegacyState(): boolean {
+    const any = (sql: string): boolean => !!this.db.prepare(sql).get();
+    return (
+      any(`SELECT 1 FROM relation_proposals LIMIT 1`) ||
+      any(`SELECT 1 FROM object_proposals LIMIT 1`) ||
+      any(`SELECT 1 FROM enrichment_state LIMIT 1`) ||
+      any(`SELECT 1 FROM conversation_extraction_state LIMIT 1`)
+    );
+  }
+
+  /** The RAW stored source_kind of a proposal row (no defaulting), or null (migration scope, §11.1). */
+  rawSourceKind(kind: "relation" | "object", id: string): string | null {
+    const r = this.db
+      .prepare(kind === "relation" ? `SELECT source_kind FROM relation_proposals WHERE rel_id = ?` : `SELECT source_kind FROM object_proposals WHERE obj_id = ?`)
+      .get(id) as { source_kind: string | null } | undefined;
+    return r?.source_kind ?? null;
+  }
+
+  /** Every object-proposal row, settled or not (migration export). */
+  allObjectProposals(): ObjectProposal[] {
+    return (this.db.prepare(`SELECT * FROM object_proposals ORDER BY obj_id`).all() as Record<string, unknown>[]).map(dbToObjectProposal);
+  }
+
+  /** The legacy local watermark rows (migration export, §11.3). */
+  legacyWatermarkRows(): {
+    records: { path: string; hash: string }[];
+    transcripts: { transcriptId: string; contentHash: string; extractedAt: string | null }[];
+  } {
+    return {
+      records: (this.db.prepare(`SELECT record_path, extraction_hash FROM enrichment_state ORDER BY record_path`).all() as {
+        record_path: string;
+        extraction_hash: string;
+      }[]).map((r) => ({ path: r.record_path, hash: r.extraction_hash })),
+      transcripts: (
+        this.db
+          .prepare(
+            `SELECT transcript_id, content_hash, extracted_at FROM conversation_extraction_state
+              WHERE extracted_at IS NOT NULL ORDER BY transcript_id`,
+          )
+          .all() as { transcript_id: string; content_hash: string; extracted_at: string | null }[]
+      ).map((r) => ({ transcriptId: r.transcript_id, contentHash: r.content_hash, extractedAt: r.extracted_at })),
+    };
+  }
+
+  /** A reply was ingested: the request id is spent (a replayed reply then reads as unknown). */
+  deleteIssuedRequest(requestId: string): void {
+    this.db.prepare(`DELETE FROM issued_requests WHERE request_id = ?`).run(requestId);
+  }
+
+  /** Stamp the time of the last committed projection. */
+  setSyncProjectedAt(at: string): void {
+    this.db
+      .prepare(`INSERT INTO sync_state (id, projected_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET projected_at = excluded.projected_at`)
+      .run(at);
+  }
+
+  /** Stamp the last FULL source verification (every hash recomputed, cache ignored). */
+  setSyncLastFullVerifyAt(at: string): void {
+    this.db.prepare(`UPDATE sync_state SET last_full_verify_at = ? WHERE id = 1`).run(at);
+  }
+
+  /** Time of the last full source verification, or null (never). */
+  getSyncLastFullVerifyAt(): string | null {
+    const r = this.db.prepare(`SELECT last_full_verify_at FROM sync_state WHERE id = 1`).get() as { last_full_verify_at: string | null } | undefined;
+    return r?.last_full_verify_at ?? null;
+  }
+
+  /** A cached source hash row, or null. */
+  getSourceHash(kind: "record" | "conversation", key: string): SourceHashRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT kind, source_key AS sourceKey, size, mtime_ns AS mtimeNs, ctime_ns AS ctimeNs, body_hash AS bodyHash,
+                input_hash AS inputHash, raw16, raw_sha256 AS rawSha256, header_id AS headerId
+           FROM source_hash_cache WHERE kind = ? AND source_key = ?`,
+      )
+      .get(kind, key) as SourceHashRow | undefined;
+    return r ?? null;
+  }
+
+  putSourceHash(row: SourceHashRow): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO source_hash_cache
+           (kind, source_key, size, mtime_ns, ctime_ns, body_hash, input_hash, raw16, raw_sha256, header_id)
+         VALUES (@kind, @sourceKey, @size, @mtimeNs, @ctimeNs, @bodyHash, @inputHash, @raw16, @rawSha256, @headerId)`,
+      )
+      .run({ ...row, inputHash: row.inputHash ?? null, raw16: row.raw16 ?? null, rawSha256: row.rawSha256 ?? null, headerId: row.headerId ?? null });
+  }
+
+  /** Drop cache rows for sources not seen by this reconcile (deleted/renamed). */
+  pruneSourceHashes(seen: ReadonlySet<string>): void {
+    const rows = this.db.prepare(`SELECT kind, source_key FROM source_hash_cache`).all() as { kind: string; source_key: string }[];
+    const del = this.db.prepare(`DELETE FROM source_hash_cache WHERE kind = ? AND source_key = ?`);
+    for (const r of rows) if (!seen.has(`${r.kind}\n${r.source_key}`)) del.run(r.kind, r.source_key);
+  }
+
+  /** Time of the last committed projection, or null when none ran on this index. */
+  getSyncProjectedAt(): string | null {
+    const r = this.db.prepare(`SELECT projected_at FROM sync_state WHERE id = 1`).get() as { projected_at: string } | undefined;
+    return r?.projected_at ?? null;
+  }
+
+  /** Replace the conflict list with the last projection's. */
+  replaceSyncConflicts(list: readonly { targetKind: string; targetId: string; winner: string; losers: readonly string[] }[]): void {
+    this.db.exec(`DELETE FROM sync_conflicts`);
+    const ins = this.db.prepare(`INSERT OR REPLACE INTO sync_conflicts (target_kind, target_id, winner, losers) VALUES (?, ?, ?, ?)`);
+    for (const c of list) ins.run(c.targetKind, c.targetId, c.winner, JSON.stringify([...c.losers]));
+  }
+
+  /** Conflicts of the last projection. */
+  syncConflicts(): { targetKind: string; targetId: string; winner: string; losers: string[] }[] {
+    return (
+      this.db.prepare(`SELECT target_kind, target_id, winner, losers FROM sync_conflicts ORDER BY target_kind, target_id`).all() as {
+        target_kind: string;
+        target_id: string;
+        winner: string;
+        losers: string;
+      }[]
+    ).map((r) => ({ targetKind: r.target_kind, targetId: r.target_id, winner: r.winner, losers: JSON.parse(r.losers) as string[] }));
+  }
+
+  /** PENDING (unsettled) proposal counts of the shared vs machine-local projection (status lines). */
+  syncProposalCounts(): { shared: number; local: number } {
+    const n = (sql: string): number => (this.db.prepare(sql).get() as { n: number }).n;
+    return {
+      shared:
+        n(`SELECT COUNT(*) n FROM relation_proposals WHERE local_only = 0 AND confirmed IS NULL AND rejected_at IS NULL`) + n(`SELECT COUNT(*) n FROM object_proposals WHERE local_only = 0 AND confirmed IS NULL AND rejected_at IS NULL`),
+      local:
+        n(`SELECT COUNT(*) n FROM relation_proposals WHERE local_only = 1 AND confirmed IS NULL AND rejected_at IS NULL`) + n(`SELECT COUNT(*) n FROM object_proposals WHERE local_only = 1 AND confirmed IS NULL AND rejected_at IS NULL`),
+    };
   }
 
   /** Raw rows of the projection tables, ordered by key (for the shared-projection dump). */

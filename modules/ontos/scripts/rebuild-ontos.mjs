@@ -9,20 +9,24 @@
 // extraction-sync reconcile can run the same rebuild inside its own transaction; this
 // script is the CLI wrapper and keeps its output unchanged.
 //
-// Usage:  rebuild-ontos [--data-dir <dir>] [--db <path>]
+// Usage:  rebuild-ontos [--data-dir <dir>] [--db <path>] [--full]
+//   --full (sync mode): ignore the source-hash cache and re-hash every source (design §17).
 import { join, resolve } from "node:path";
 import { OntosStore } from "../dist/sqlite/index.js";
 import { rebuildDeterministic, rebuildPreflight, rebuildSources } from "../dist/rebuild.js";
 import { resolveInstanceDataDir } from "./instance-root.mjs";
+import { syncEnabledFromConfig } from "../dist/config.js";
 
 const args = process.argv.slice(2);
 // Default: the enclosing instance, not the cwd (see instance-root.mjs).
 // An explicit --data-dir below still overrides it.
 let dataDir = resolveInstanceDataDir(resolve(process.cwd(), "data"));
 let dbPath = null;
+let fullVerify = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--data-dir" && args[i + 1]) dataDir = resolve(args[++i]);
   else if (args[i] === "--db" && args[i + 1]) dbPath = resolve(args[++i]);
+  else if (args[i] === "--full") fullVerify = true;
 }
 if (!dbPath) dbPath = join(dataDir, "_indexes", "ontos.sqlite");
 
@@ -35,6 +39,12 @@ if (pf.clashes.length > 0) {
     ${c.first}
     ${c.second}`);
   process.exit(1);
+}
+// EXTRACTION SYNC (opt-in: ontos.sync.enabled === true): the FULL reconcile — deterministic rebuild
+// + projection reset + replay of every artifact/verdict file, in one transaction (design §7).
+if (syncEnabledFromConfig(dataDir)) {
+  const { runRebuildSync } = await import("./sync-mode.mjs");
+  process.exit(runRebuildSync({ dataDir, dbPath, fullVerify }));
 }
 const store = new OntosStore(dbPath);
 try {

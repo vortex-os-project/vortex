@@ -59,3 +59,27 @@ export function conversationExtractionFromConfig(dataDir: string): boolean {
     return false; // fail closed = extraction OFF (cheap default; opt-in)
   }
 }
+
+/**
+ * Pure: is extraction SYNC across machines enabled (design docs/ontos-extraction-sync-design.md)?
+ * Only the literal boolean `true` at `ontos.sync.enabled` turns it on (§16: opt-in for the first
+ * release). Absent/false/anything else ⇒ every CLI behaves exactly as before.
+ */
+export function syncEnabledFromConfigObject(cfg: unknown): boolean {
+  if (typeof cfg !== "object" || cfg === null) return false;
+  const ontos = (cfg as Record<string, unknown>).ontos;
+  if (typeof ontos !== "object" || ontos === null) return false;
+  const sync = (ontos as Record<string, unknown>).sync;
+  if (typeof sync !== "object" || sync === null) return false;
+  return (sync as Record<string, unknown>).enabled === true; // strictly true
+}
+
+/** Read the sync opt-in from `<dataDir>/../.agent/vortex.json`. Any I/O or parse error ⇒ false (off). */
+export function syncEnabledFromConfig(dataDir: string): boolean {
+  try {
+    const cfgPath = join(dataDir, "..", ".agent", "vortex.json");
+    return syncEnabledFromConfigObject(JSON.parse(readFileSync(cfgPath, "utf8")));
+  } catch {
+    return false;
+  }
+}

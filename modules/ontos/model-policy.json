@@ -20,5 +20,16 @@
     ],
     "selection": "first-signal-then-catalog-priority",
     "fallback": null
+  },
+  "sync": {
+    "compatibleProfiles": [
+      "db22131e915b9e7ae7ba2a117f341bd6ad1b3e6da319394730b28373413ba579",
+      "ce83439a8e086ef52e038ff2bf7ad7117c0dc81ea0497e1d337a7a71c22a1343"
+    ],
+    "chunk": {
+      "maxChars": 6000,
+      "overlap": 1
+    },
+    "chunkSig": "6000/1"
   }
 }

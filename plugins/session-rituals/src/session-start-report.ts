@@ -645,6 +645,24 @@ export function renderSessionStartReport(
         readonly total?: number;
         readonly startedAt?: string;
       } | null;
+      /**
+       * Extraction sync across machines (`ontos.sync.enabled === true` only; absent otherwise
+       * so the line is unchanged). Counts come from the projection the session start just
+       * reconciled; `newConflicts` are verdict conflicts not shown on this machine before
+       * (surfaced ONCE — the add-on records what was shown under data/ontos/local/).
+       */
+      readonly sync?: {
+        readonly sharedProposals: number;
+        readonly localProposals: number;
+        readonly legacyLocalVerdicts: number;
+        readonly newConflicts: readonly { readonly targetKind: string; readonly targetId: string; readonly winner: string; readonly losers: readonly string[] }[];
+        /** The last reconcile did NOT commit (e.g. the one-time legacy export failed) — its reason. */
+        readonly lastError?: string | null;
+        /** false while this index was never sync-projected (e.g. the first reconcile aborted). */
+        readonly projected?: boolean;
+        /** Sync files the last reconcile rejected (tampered / misplaced / sensitive in sync/). */
+        readonly rejectedFiles?: number;
+      };
     };
     /**
      * True when the session-start ritual auto-rebuilt the trusted knowledge graph
@@ -996,13 +1014,46 @@ export function renderSessionStartReport(
           : ` · last ${scan.op} ${scan.at.slice(0, 10)}: mined`
         : "";
     const rebuiltNote = extras?.ontosAutoRebuilt
-      ? " · auto-rebuilt from records just now (counts are fresh; nothing needed)"
+      ? ontos.sync
+        ? " · sync-reconciled just now (counts are fresh; nothing needed)"
+        : " · auto-rebuilt from records just now (counts are fresh; nothing needed)"
+      : "";
+    // Extraction sync (opt-in): shared vs machine-local projection + legacy local verdicts.
+    const sy = ontos.sync;
+    const syncNote = sy
+      ? sy.projected === false
+        ? " · sync: not projected yet"
+        : ` · sync: ${sy.sharedProposals} shared / ${sy.localProposals} local-only pending` +
+        (sy.legacyLocalVerdicts > 0 ? ` · ${sy.legacyLocalVerdicts} legacy local verdict${sy.legacyLocalVerdicts === 1 ? "" : "s"} (re-decide to share)` : "")
       : "";
     lines.push(
-      `- 🧠 ontos: ${ontos.objects} object${ontos.objects === 1 ? "" : "s"} · ${ontos.relations} relation${ontos.relations === 1 ? "" : "s"} · ` +
-        `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"}${scanNote}${rebuiltNote} (knowledge graph active — fold any new closed ` +
+      `- 🧠 ontos: ${sy?.projected === false ? "legacy index (not yet projected): " : ""}${ontos.objects} object${ontos.objects === 1 ? "" : "s"} · ${ontos.relations} relation${ontos.relations === 1 ? "" : "s"} · ` +
+        `${ontos.proposals} pending proposal${ontos.proposals === 1 ? "" : "s"}${scanNote}${rebuiltNote}${syncNote} (knowledge graph active — fold any new closed ` +
         `sessions in with \`enrich-conversation --scan --host <your-host> --limit N\`; answer "why this?" from the decision chain)`,
     );
+    // A reconcile that did not commit (the one-time legacy export failed, inputs kept changing):
+    // nothing was reset — say so plainly; the graph shown is the previous projection.
+    if (sy?.lastError) {
+      lines.push(
+        `- ⚠️ ontos sync: the last reconcile did NOT run to completion (${sy.lastError}) — nothing was reset or lost; ` +
+          "tell the user and run `npx rebuild-ontos` to see the details.",
+      );
+    }
+    if (sy && (sy.rejectedFiles ?? 0) > 0) {
+      lines.push(
+        `- ⚠️ ontos sync: ${sy.rejectedFiles} sync file${sy.rejectedFiles === 1 ? " was" : "s were"} rejected by the last reconcile ` +
+          "(tampered, misplaced or not allowed in a shared file) and ignored — `npx rebuild-ontos` lists them.",
+      );
+    }
+    // §16: a verdict conflict between machines is surfaced ONCE (the add-on recorded it as shown).
+    if (sy && sy.newConflicts.length > 0) {
+      const shown = sy.newConflicts.slice(0, 5).map((c) => `${c.targetKind} \`${c.targetId}\``).join(", ");
+      lines.push(
+        `- ⚠️ ontos sync: ${sy.newConflicts.length} verdict conflict${sy.newConflicts.length === 1 ? "" : "s"} between machines (${shown}` +
+          `${sy.newConflicts.length > 5 ? ", …" : ""}) — the EARLIEST verdict stands, later opposite ones were ignored. Tell the user ` +
+          "plainly and ask whether to keep it; shown once (`npx enrich-ontos --sync-status` lists all).",
+      );
+    }
     // Tiered extraction (2026-07-06 decision): curated extraction is the free always-on
     // default; worklog mining (the ~1/20-cost middle tier) is PROPOSED, never auto-run.
     // A live batch shows progress instead — and blocks further proposals (single-process).

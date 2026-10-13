@@ -14,10 +14,13 @@ import { existsSync, rmSync, symlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
 import { runSlash, runSlashArgv } from "@vortex-os/slash-commands";
-import { sqlite as ontosSqlite } from "@vortex-os/ontos";
+import { sqlite as ontosSqlite, sync as ontosSync } from "@vortex-os/ontos";
+/** The monorepo root (this file lives at plugins/session-rituals/scripts/). */
+const repoRootForVerify = () => join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 import {
   createRitualRegistry,
   collectSessionStartReport,
@@ -146,6 +149,7 @@ import {
 } from "@vortex-os/session-rituals";
 import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
+import { isTransientReconcileFailure, syncReconcileRetryDue } from "../dist/cli-dispatch.js";
 import { loadSourceMapConfig, runSourceMapIndex, runSourceMapFind, runSourceMapAddTarget, runSourceMapNote, staleSolutions, shouldSpawnRefresh } from "../dist/source-map.js";
 
 let failed = false;
@@ -792,6 +796,252 @@ try {
         fail("session-start render — rebuilt suffix must not render without an ontos line");
       } else {
         log("session-start ontos auto-rebuild note OK (suffix with flag; absent without; needs ontos line)");
+      }
+
+      // Extraction sync (opt-in): shared/local counts + legacy local verdicts on the 🧠 line and a
+      // once-only conflict line; WITHOUT the sync extra the line is byte-identical to before.
+      const syBase = { objects: 5, relations: 2, proposals: 1 };
+      const syMd = renderSessionStartReport(r, {
+        ontos: { ...syBase, sync: { sharedProposals: 9, localProposals: 2, legacyLocalVerdicts: 3, newConflicts: [{ targetKind: "relation", targetId: "abc123", winner: "e1", losers: ["e2"] }] } },
+        ontosAutoRebuilt: true,
+      });
+      const syQuiet = renderSessionStartReport(r, { ontos: { ...syBase, sync: { sharedProposals: 9, localProposals: 0, legacyLocalVerdicts: 0, newConflicts: [] } } });
+      const syLine = syMd.split("\n").find((l) => l.includes("ontos:")) ?? "";
+      if (!syLine.includes("sync: 9 shared / 2 local-only pending") || !syLine.includes("3 legacy local verdicts") || !syLine.includes("sync-reconciled just now")) {
+        fail(`session-start render — sync segment missing/malformed: ${JSON.stringify(syLine)}`);
+      } else if (!syMd.includes("⚠️ ontos sync: 1 verdict conflict") || !syMd.includes("`abc123`")) {
+        fail("session-start render — a new sync conflict must render its once-only line");
+      } else if (syQuiet.includes("⚠️ ontos sync") || syQuiet.includes("legacy local verdict")) {
+        fail("session-start render — no conflict line / legacy note when there is nothing new");
+      } else if (noRbMd.includes("sync:") || renderSessionStartReport(r, { ontos: syBase }) !== noRbMd) {
+        fail("session-start render — without the sync extra the 🧠 line must be unchanged");
+      } else {
+        log("session-start ontos sync segment OK (counts + once-only conflicts; unchanged when sync is off)");
+      }
+
+      // Extraction sync — the REAL session start (spawned CLI) on a sync-enabled instance: it runs the
+      // full reconcile, adds the sync counts, surfaces a cross-machine verdict conflict exactly once;
+      // with the flag absent the same instance gets no sync segment.
+      {
+        const syRoot = await mkdtemp(join(tmpdir(), "vortex-ss-sync-"));
+        try {
+          const d = join(syRoot, "data");
+          const put = async (k, t) => {
+            const p = join(d, ...k.split("/"));
+            await mkdir(join(p, ".."), { recursive: true });
+            await writeFile(p, t, "utf8");
+          };
+          const cfg = async (on) => {
+            const ontos = on === undefined ? {} : { sync: { enabled: on } };
+            await writeFile(join(syRoot, ".agent", "vortex.json"), JSON.stringify({ updates: { check: "off" }, ontos }), "utf8");
+          };
+          await mkdir(join(syRoot, ".agent"), { recursive: true });
+          await mkdir(join(syRoot, "node_modules", "@vortex-os"), { recursive: true });
+          const ontosPkg = join(repoRootForVerify(), "modules", "ontos");
+          symlinkSync(ontosPkg, join(syRoot, "node_modules", "@vortex-os", "ontos"), "junction");
+          await put("_memory/m1.md", "---\nname: m1\n---\nbody\n");
+          await put("decision-log/d-alpha.md", "# Alpha\nWe chose alpha.\n");
+          await put("decision-log/d-beta.md", "# Beta\nBeta keeps the old queue for compatibility reasons.\n");
+          const st = new ontosSqlite.OntosStore(join(d, "_indexes", "ontos.sqlite"));
+          try {
+            const pol = ontosSync.loadSyncPolicy();
+            const opts = ontosSync.reconcileOptionsFor(pol);
+            ontosSync.reconcileSynced(st, d, opts);
+            const rel = ontosSqlite.makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+            const body = "# Beta\nBeta keeps the old queue for compatibility reasons.\n";
+            const rec = { path: join(d, "decision-log", "d-beta.md"), category: "decision", frontmatter: {}, body };
+            ontosSync.writeExtractionArtifact(d, {
+              schema: "ontos-extraction/2", completedAt: "2026-10-01T00:00:00.000Z", machineId: "A",
+              source: { kind: "record", category: "decision", key: "decision-log/d-beta.md", bodyHash: ontosSync.bodyHash(body), inputHash: ontosSync.recordInputHashFor(rec) },
+              chunk: null, extractionProfile: pol.recordProfile, requestHash: "a".repeat(64), extractor: { extractorVersion: "x", promptVersion: "p", model: "" },
+              outcome: "proposals", withheld: 0,
+              candidates: [{ kind: "relation", raw: { sourceRef: "decision:d-beta", rel: "relates-to", targetRef: "decision:d-alpha", confidence: 0.8, verifier: "self", agreed: true, evidenceSpan: "keeps the old queue" },
+                resolved: { relId: rel, sourceId: "decision:d-beta", targetId: "decision:d-alpha", sourceResolved: true, targetResolved: true }, gate: { verifier: "self", egressOptIn: false } }],
+            });
+            ontosSync.reconcileSynced(st, d, opts);
+            const snap = ontosSync.buildSettlementSnapshot(st, "relation", rel, d);
+            ontosSync.writeVerdictEvent(d, { schema: "ontos-verdict/2", kind: "confirm", target: { kind: "relation", id: rel }, at: "2026-10-05T00:00:00.000Z", machineId: "A", snapshot: snap });
+            ontosSync.writeVerdictEvent(d, { schema: "ontos-verdict/2", kind: "reject", target: { kind: "relation", id: rel }, at: "2026-10-04T00:00:00.000Z", machineId: "B", snapshot: snap });
+          } finally {
+            st.close();
+          }
+          const runStart = () =>
+            spawnSync(process.execPath, [join(repoRootForVerify(), "plugins", "session-rituals", "scripts", "vortex-cli.mjs"), "session-start"], {
+              encoding: "utf8",
+              env: { ...process.env, VORTEX_REPO_ROOT: syRoot },
+              timeout: 120000,
+            }).stdout ?? "";
+          await cfg(true);
+          const first = runStart();
+          const second = runStart();
+          await cfg(undefined);
+          const off = runStart();
+          const line = (md) => md.split("\n").find((l) => l.includes("🧠 ontos:")) ?? "";
+          if (!line(first).includes("sync: 0 shared / 0 local-only pending") || !line(first).includes("sync-reconciled just now")) {
+            fail(`session-start (sync) — 🧠 line lacks the sync segment: ${JSON.stringify(line(first))}`);
+          } else if (!first.includes("⚠️ ontos sync: 1 verdict conflict")) {
+            fail("session-start (sync) — a cross-machine verdict conflict must be surfaced");
+          } else if (second.includes("⚠️ ontos sync")) {
+            fail("session-start (sync) — the same conflict must be surfaced only ONCE");
+          } else if (!line(off) || line(off).includes("sync:")) {
+            fail(`session-start (sync off) — the 🧠 line must have no sync segment: ${JSON.stringify(line(off))}`);
+          } else {
+            log("session-start ontos sync (real CLI) OK (reconciled, counts, conflict surfaced once, nothing when off)");
+          }
+        } finally {
+          await rm(syRoot, { recursive: true, force: true });
+        }
+      }
+
+      // Extraction sync — the FIRST sync session start on a LEGACY index exports the legacy state before
+      // any reset; a failing export aborts with a one-line warning (nothing reset, not re-run until the
+      // inputs change); a FRESH machine with only sync files reconciles instead of bootstrapping empty.
+      {
+        const lgRoot = await mkdtemp(join(tmpdir(), "vortex-ss-legacy-"));
+        try {
+          const mk = async (name, { syncOn, legacy }) => {
+            const root = join(lgRoot, name);
+            const d = join(root, "data");
+            await mkdir(join(root, ".agent"), { recursive: true });
+            await writeFile(join(root, ".agent", "vortex.json"), JSON.stringify({ updates: { check: "off" }, ontos: syncOn ? { sync: { enabled: true } } : {} }), "utf8");
+            await mkdir(join(root, "node_modules", "@vortex-os"), { recursive: true });
+            symlinkSync(join(repoRootForVerify(), "modules", "ontos"), join(root, "node_modules", "@vortex-os", "ontos"), "junction");
+            await mkdir(join(d, "_memory"), { recursive: true });
+            await writeFile(join(d, "_memory", "m1.md"), "---\nname: m1\n---\nbody\n", "utf8");
+            await mkdir(join(d, "decision-log"), { recursive: true });
+            await writeFile(join(d, "decision-log", "d-alpha.md"), "# Alpha\nWe chose alpha.\n", "utf8");
+            await writeFile(join(d, "decision-log", "d-beta.md"), "# Beta\nBeta keeps the old queue.\n", "utf8");
+            if (legacy) {
+              // a LEGACY index (pre-sync): objects, one confirmed LLM relation, one unsettled, a watermark
+              const betaHash = createHash("sha256").update(["# Beta", "Beta keeps the old queue.", ""].join(String.fromCharCode(10))).digest("hex").slice(0, 16); // legacy extractionHash of the body
+              const st = new ontosSqlite.OntosStore(join(d, "_indexes", "ontos.sqlite"));
+              try {
+                st.upsertObject({ id: "decision:d-alpha", type: "decision", label: "Alpha", source: join(d, "decision-log", "d-alpha.md") });
+                st.upsertObject({ id: "decision:d-beta", type: "decision", label: "Beta", source: join(d, "decision-log", "d-beta.md") });
+                const base = { sourceResolved: true, targetResolved: true, trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.6,
+                  evidencePath: join(d, "decision-log", "d-beta.md"), evidenceSpan: "keeps the old queue", sourceRecordHash: betaHash, proposedAt: "2026-06-01", sourceKind: "record" };
+                st.upsertProposal({ ...base, relId: ontosSqlite.makeRelId("decision:d-beta", "relates-to", "decision:d-alpha"), rel: "relates-to", sourceId: "decision:d-beta", targetId: "decision:d-alpha" });
+                st.confirmProposal(ontosSqlite.makeRelId("decision:d-beta", "relates-to", "decision:d-alpha"), "2026-06-02");
+                st.upsertProposal({ ...base, relId: ontosSqlite.makeRelId("decision:d-beta", "builds-on", "decision:d-alpha"), rel: "builds-on", sourceId: "decision:d-beta", targetId: "decision:d-alpha" });
+                st.setExtractionState(join(d, "decision-log", "d-beta.md"), betaHash, "2026-06-01");
+              } finally {
+                st.close();
+              }
+            }
+            return { root, d, db: join(d, "_indexes", "ontos.sqlite") };
+          };
+          const start = (m) =>
+            spawnSync(process.execPath, [join(repoRootForVerify(), "plugins", "session-rituals", "scripts", "vortex-cli.mjs"), "session-start"], {
+              encoding: "utf8",
+              env: { ...process.env, VORTEX_REPO_ROOT: m.root },
+              timeout: 120000,
+            }).stdout ?? "";
+          const relCount = (m) => {
+            const st = ontosSqlite.OntosStore.openReadonly(m.db);
+            try {
+              return st.listProposals(0).length;
+            } finally {
+              st.close();
+            }
+          };
+          const confirmedId = ontosSqlite.makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+          // (1) legacy index, flag on → first session start exports BEFORE the reset
+          const L = await mk("L", { syncOn: true, legacy: true });
+          const out1 = start(L);
+          const st1 = ontosSqlite.OntosStore.openReadonly(L.db);
+          let ok1 = false;
+          try {
+            ok1 = st1.relationProvenance(confirmedId) === "llm" && st1.getProposal(ontosSqlite.makeRelId("decision:d-beta", "builds-on", "decision:d-alpha")) !== null;
+          } finally {
+            st1.close();
+          }
+          // (2) the export cannot complete → reconcile aborted, legacy rows intact, one-line warning, not re-run
+          const F = await mk("F", { syncOn: true, legacy: true });
+          await mkdir(join(F.d, "ontos", "local", "legacy.json"), { recursive: true });
+          const rowsBefore = relCount(F);
+          const outF = start(F);
+          const lastF1 = await readFile(join(F.d, "ontos", "local", "last-reconcile.json"), "utf8");
+          start(F); // inputs unchanged → the failing reconcile is NOT re-run
+          const lastF2 = await readFile(join(F.d, "ontos", "local", "last-reconcile.json"), "utf8");
+          // retry branches: a failure older than an hour, and a TRANSIENT (lock/busy) failure, re-run
+          const markerPath = join(F.d, "_indexes", ".ontos-rebuild.json");
+          const ageMarker = async (patch) => {
+            const m = JSON.parse(await readFile(markerPath, "utf8"));
+            await writeFile(markerPath, JSON.stringify({ ...m, ...patch }), "utf8");
+          };
+          await ageMarker({ failedAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(), transient: false });
+          start(F);
+          const lastF3 = await readFile(join(F.d, "ontos", "local", "last-reconcile.json"), "utf8");
+          await ageMarker({ failedAt: new Date().toISOString(), transient: true });
+          start(F);
+          const lastF4 = await readFile(join(F.d, "ontos", "local", "last-reconcile.json"), "utf8");
+          const retryOk = lastF3 !== lastF2 && lastF4 !== lastF3;
+          // (3) a fresh machine: no index, sync files only → reconciles (index built from the files)
+          const N = await mk("N", { syncOn: true, legacy: false });
+          await mkdir(join(N.d, "ontos", "sync", "verdict", "2026", "06"), { recursive: true });
+          ontosSync.writeVerdictEvent(N.d, {
+            schema: "ontos-verdict/2", kind: "confirm", target: { kind: "object", id: "component:fresh" }, at: "2026-06-03T00:00:00.000Z", machineId: "m-bbbbbbbbbbbb",
+            snapshot: { id: "component:fresh", type: "component", subtype: null, label: "fresh", trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5,
+              evidenceKind: "self", score: 1, contested: false, conversationUse: "low", guardEligible: false, sourceKind: "conversation", conversationTouched: true,
+              factType: null, derivedFrom: null, acquiescenceCount: 0, lastAcquiescedAt: null, proposedAt: null, sourceFamily: null, sourceRecordHash: null,
+              evidenceKey: null, evidenceSpan: null, extractionRunId: null },
+          });
+          const outN = start(N);
+          let freshOk = false;
+          if (existsSync(N.db)) {
+            const stN = ontosSqlite.OntosStore.openReadonly(N.db);
+            try {
+              freshOk = stN.getObject("component:fresh") !== null;
+            } finally {
+              stN.close();
+            }
+          }
+          if (!ok1 || !existsSync(join(L.d, "ontos", "local", "legacy.json")) || !out1.includes("sync: 0 shared / 1 local-only pending")) {
+            fail(`session-start (first sync on a legacy index) — legacy state must be exported, not reset: ${JSON.stringify(out1.split("\n").filter((l) => l.includes("ontos")))}`);
+          } else if (relCount(F) !== rowsBefore || !outF.includes("the last reconcile did NOT run to completion") || !outF.includes("sync: not projected yet")) {
+            fail(`session-start (failing export) — rows must stay and a warning must show: ${JSON.stringify(outF.split("\n").filter((l) => l.includes("ontos")))}`);
+          } else if (lastF1 !== lastF2) {
+            fail("session-start (failing export) — a failing reconcile must not re-run while its inputs are unchanged (failedFp)");
+          } else if (!retryOk) {
+            fail("session-start (failing export) — a failure older than 1 h, or a transient (lock/busy) one, must be retried");
+          } else if (
+            !isTransientReconcileFailure("migration lock unavailable: database is locked") || !isTransientReconcileFailure("spawnSync node ETIMEDOUT") ||
+            isTransientReconcileFailure("legacy export failed: EISDIR") ||
+            syncReconcileRetryDue({ failedFp: "a", failedAt: new Date().toISOString(), transient: false }, "a", Date.now()) ||
+            !syncReconcileRetryDue({ failedFp: "a", failedAt: new Date(Date.now() - 3601e3).toISOString(), transient: false }, "a", Date.now()) ||
+            !syncReconcileRetryDue({ failedFp: "a", failedAt: new Date().toISOString(), transient: true }, "a", Date.now()) ||
+            !syncReconcileRetryDue({ failedFp: "a", failedAt: new Date().toISOString(), transient: false }, "b", Date.now())
+          ) {
+            fail("session-start — retry policy helpers misclassify (transient / 1 h / same-inputs suppression)");
+          } else if (!freshOk || !outN.includes("🧠 ontos:")) {
+            fail(`session-start (fresh sync machine) — must reconcile from the sync files: ${JSON.stringify(outN.split("\n").filter((l) => l.includes("ontos")))}`);
+          } else {
+            log("session-start ontos first-sync OK (legacy exported before reset · failing export aborts + warns + not re-run · fresh machine reconciles)");
+          }
+        } finally {
+          await rm(lgRoot, { recursive: true, force: true });
+        }
+      }
+      {
+        const w = renderSessionStartReport(r, {
+          ontos: { objects: 1, relations: 0, proposals: 0, sync: { sharedProposals: 0, localProposals: 0, legacyLocalVerdicts: 0, newConflicts: [], lastError: "legacy export failed: EISDIR", rejectedFiles: 2 } },
+        });
+        const quiet = renderSessionStartReport(r, {
+          ontos: { objects: 1, relations: 0, proposals: 0, sync: { sharedProposals: 0, localProposals: 0, legacyLocalVerdicts: 0, newConflicts: [], lastError: null, rejectedFiles: 0 } },
+        });
+        const np = renderSessionStartReport(r, {
+          ontos: { objects: 1, relations: 0, proposals: 3648, sync: { sharedProposals: 3648, localProposals: 0, legacyLocalVerdicts: 0, newConflicts: [], projected: false } },
+        });
+        if (!np.includes("sync: not projected yet") || np.includes("3648 shared") || !np.includes("🧠 ontos: legacy index (not yet projected): 1 object")) {
+          fail("session-start render — a never-projected index must show 'sync: not projected yet', not legacy counts as shared");
+        }
+        if (!w.includes("did NOT run to completion (legacy export failed: EISDIR)") || !w.includes("2 sync files were rejected")) {
+          fail("session-start render — sync failure / rejected-files warnings missing");
+        } else if (quiet.includes("⚠️ ontos sync")) {
+          fail("session-start render — no sync warning when the last reconcile was clean");
+        } else {
+          log("session-start ontos sync warnings OK (failed reconcile + rejected files, one line each; silent when clean)");
+        }
       }
 
       // Bootstrap cue: installed-but-unbuilt MUST surface a "build it" line (the

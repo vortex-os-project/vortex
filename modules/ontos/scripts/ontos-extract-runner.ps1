@@ -178,7 +178,11 @@ function Build-ChunkResult($raw, $item) {
         }
     }
     if (-not $sawLine) { return $null }
-    return [pscustomobject]@{ transcriptPath = $item.transcriptPath; chunkId = $item.chunkId; objects = @($objs); proposals = @($props) }
+    $result = [pscustomobject]@{ transcriptPath = $item.transcriptPath; chunkId = $item.chunkId; objects = @($objs); proposals = @($props) }
+    # Extraction sync (ontos.sync.enabled): echo the request id so ingest can verify the reply
+    # against the CURRENT source (design §3). Absent in legacy mode → item unchanged.
+    if ($item.PSObject.Properties['request_id']) { $result | Add-Member -NotePropertyName request_id -NotePropertyValue $item.request_id }
+    return $result
 }
 
 # Record-worker output → RawProposal[] for enrich-ontos --ingest. Records have no
@@ -372,7 +376,10 @@ try {
                     if ($null -eq $props) { Write-Log ("no parseable output for {0}" -f $req.path); continue }
                     # reviewedEmpty = a well-formed NONE (worker reviewed, zero facts): tells
                     # ingest to stamp the record as reviewed-but-empty so it stops re-emitting.
-                    @([pscustomobject]@{ recordPath = $req.path; proposals = @($props); reviewedEmpty = (@($props).Count -eq 0) }) |
+                    $recItem = [pscustomobject]@{ recordPath = $req.path; proposals = @($props); reviewedEmpty = (@($props).Count -eq 0) }
+                    # Extraction sync: echo the request id (design §3); absent in legacy mode → item unchanged.
+                    if ($req.PSObject.Properties['request_id']) { $recItem | Add-Member -NotePropertyName request_id -NotePropertyValue $req.request_id }
+                    @($recItem) |
                         ConvertTo-Json -Depth 20 -AsArray | Set-Content -Path $ingFile -Encoding utf8
                     $null = (& node $enrichOntosJs --data-dir $DataDir --ingest $ingFile 2>&1 | Out-String)
                     if ($LASTEXITCODE -ne 0) { Write-Log ("ingest failed for {0}" -f $req.path) }

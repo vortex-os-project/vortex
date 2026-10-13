@@ -31,6 +31,7 @@ import {
 import { writeConversationRecord } from "../dist/conversation-record.js";
 import { resolveInstanceDataDir } from "./instance-root.mjs";
 import { confirmAndWriteback } from "../dist/writeback.js";
+import { syncEnabledFromConfig } from "../dist/config.js";
 
 // Versions stamped on chunk state — a bump triggers reprocessing (Codex #16).
 const EXTRACTOR_VERSION = "p2-0.1";
@@ -276,6 +277,19 @@ function transcriptLifecycle(store, transcriptId, path, chunks, today) {
     chunkSig,
   });
   return { status: complete ? "finalized" : "pending", done };
+}
+
+// EXTRACTION SYNC (opt-in: ontos.sync.enabled === true) — every mode goes through the sync command
+// layer (artifacts + verdict events, never the legacy writeback). Sync off ⇒ skipped entirely.
+if (syncEnabledFromConfig(dataDir)) {
+  const { runEnrichConversationSync } = await import("./sync-mode.mjs");
+  process.exit(
+    runEnrichConversationSync({
+      mode, dataDir, dbPath, ioFile, id: ioFile, strong, crossVendorEgress, maxChars, overlap, limit,
+      files: mode === "emit" || mode === "scan" ? listTranscripts(archiveDir) : [],
+      isWorker: isWorkerTranscript,
+    }),
+  );
 }
 
 const store = new OntosStore(dbPath);
