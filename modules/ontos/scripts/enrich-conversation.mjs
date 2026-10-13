@@ -452,9 +452,21 @@ try {
       console.error(`[enrich-conversation] ${mode}: id not found: ${id}`);
       process.exit(2);
     }
-    // Keep the durable ontos record current after any conversation confirm/reject.
-    if (did) writeConversationRecord(store, recPath);
-    console.error(`[enrich-conversation] ${mode} ${kind} ${id}: ${did ? "ok (durable record updated)" : "no-op (already decided / guard refused)"}`);
+    // Keep the durable ontos record current after any conversation confirm/reject — and ALSO on
+    // a no-op. The index commit (above) and the record write are two steps: if the write failed
+    // last time, the row is already confirmed, so a retry is a no-op that would otherwise never
+    // reach the record. The write is an idempotent union, so repeating it is harmless.
+    let recordErr = null;
+    try {
+      writeConversationRecord(store, recPath);
+    } catch (e) {
+      recordErr = e instanceof Error ? e.message : String(e);
+    }
+    console.error(`[enrich-conversation] ${mode} ${kind} ${id}: ${did ? "ok" : "no-op (already decided / guard refused)"}${recordErr ? "" : " · durable record current"}`);
+    if (recordErr) {
+      console.error(`[enrich-conversation] durable record NOT written: ${recordErr} — the index has the verdict; fix the file, then re-run this command (or --write-record)`);
+      process.exit(3);
+    }
   } else if (mode === "acquiesce" || mode === "correct") {
     // Trust/usage policy (2026-06): the user acquiesced to a derived fact (it earns
     // confidence over sessions) or corrected it (strong negative + contested). These

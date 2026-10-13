@@ -57,7 +57,7 @@ import {
   resolveEconomyModel,
 } from "../dist/enrich/index.js";
 import { writebackRelation, confirmAndWriteback } from "../dist/writeback.js";
-import { writeConversationRecord } from "../dist/conversation-record.js";
+import { writeConversationRecord, serializeConversationRecord, readConversationRecord } from "../dist/conversation-record.js";
 import { parseFrontmatter } from "../dist/internal/frontmatter.js";
 import { makeCandId } from "../dist/sqlite/store.js";
 import { classifyPrivacyValue, privacyForRecord } from "../dist/privacy.js";
@@ -841,6 +841,30 @@ try {
         rmSync(t2, { recursive: true, force: true });
       }
     });
+    check("REBUILD (real script): a confirmed writeback inside a WORKLOG survives rebuild-ontos, worklogs add no objects", () => {
+      const t3 = mkdtempSync(join(tmpdir(), "vortex-ontos-wl-"));
+      try {
+        const dd = join(t3, "data");
+        mkdirSync(join(dd, "decision-log"), { recursive: true });
+        mkdirSync(join(dd, "worklog", "2026", "10"), { recursive: true });
+        writeFileSync(join(dd, "decision-log", "a.md"), "---\ntitle: A\n---\n# A\n");
+        writeFileSync(join(dd, "decision-log", "b.md"), "---\ntitle: B\n---\n# B\n");
+        const relId = makeRelId("decision:a", "supersedes", "decision:b");
+        const wl = writebackRelation("---\ntype: worklog\n---\n# 2026-10-14 worklog\nA replaced B\n", {
+          relId, rel: "supersedes", source: "decision:a", target: "decision:b", provenance: "llm", confidence: 0.8, confirmed: "2026-10-14",
+        }).text;
+        writeFileSync(join(dd, "worklog", "2026", "10", "2026-10-14_0100-x.md"), wl);
+        const db = join(t3, "ontos.sqlite");
+        execFileSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "rebuild-ontos.mjs"), "--data-dir", dd, "--db", db], { stdio: "pipe" });
+        const s = new OntosStore(db);
+        try {
+          assert.ok(why(s, "decision:a").some((n) => n.nodeId === "decision:b"), "worklog-borne confirmed relation must survive rebuild");
+          assert.equal(s.counts().objects, 2, "worklogs must not contribute objects of their own");
+        } finally { s.close(); }
+      } finally {
+        rmSync(t3, { recursive: true, force: true });
+      }
+    });
     check("writebackRelation: no frontmatter → creates a fence; body kept", () => {
       const r = writebackRelation("# just a body\ntext\n", { rel: "causes", target: "x", relId: "r", source: "llm", confidence: 1, confirmed: "2026-06-19" });
       assert.equal(r.status, "created-frontmatter");
@@ -1318,6 +1342,39 @@ try {
         assert.ok(s.getProposal("r3"));                           // confirmed → survives
         assert.equal(s.listProposalEvidence("r3").length, 1);     // confirmed proposal's evidence NOT deleted
         assert.ok(s.getProposal("r4"));                           // record-sourced never swept (no proposal_evidence)
+      } finally { s.close(); }
+    });
+    check("deleteUnconfirmedConversationProposals: a REJECTED verdict survives a transcript change; a contested (still pending) candidate is purged", () => {
+      const s = new OntosStore(join(tmp, "p2-purge-verdicts.sqlite"));
+      try {
+        const mkProp = (relId) =>
+          s.upsertProposal({
+            relId, rel: "relates-to", sourceId: "a:x", targetId: `b:${relId}`,
+            sourceResolved: false, targetResolved: false,
+            trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5,
+            sourceKind: "conversation", sourceFamily: "T1",
+          });
+        const ev = (relId) => s.addProposalEvidence({ relId, transcriptId: "T1", messageId: "m1", quoteHash: `h-${relId}` });
+        mkProp("rRej"); ev("rRej"); assert.ok(s.rejectProposal("rRej", "2026-10-14"));
+        mkProp("rCon"); ev("rCon"); assert.ok(s.recordCorrection("rCon", "2026-10-14T00:00:00Z"));
+        mkProp("rPend"); ev("rPend");
+        const mkObj = (objId) =>
+          s.upsertObjectProposal({
+            objId, type: "component", label: objId,
+            trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5,
+            sourceKind: "conversation", sourceFamily: "T1",
+          });
+        mkObj("component:rej"); assert.ok(s.rejectObjectProposal("component:rej", "2026-10-14"));
+        mkObj("component:pend");
+
+        s.deleteUnconfirmedConversationProposals("T1");
+
+        assert.ok(s.getProposal("rRej"));                         // rejected verdict is sticky — not deleted
+        assert.equal(s.listProposalEvidence("rRej").length, 1);   // and its evidence stays
+        assert.equal(s.getProposal("rCon"), null);               // contested = still pending → purged with its stale anchors
+        assert.equal(s.getProposal("rPend"), null);               // verdict-free pending candidate still purged
+        assert.ok(s.getObjectProposal("component:rej"));          // rejected object survives
+        assert.equal(s.getObjectProposal("component:pend"), null);
       } finally { s.close(); }
     });
 
@@ -1888,6 +1945,49 @@ try {
         assert.equal(s.getObject("component:auth-module") !== null, true);
         assert.equal(s.relationProvenance(rid), "llm");
         assert.equal(res.relations[0].confirmed, "2026-06-19");
+      } finally {
+        s.close();
+        rmSync(ddir, { recursive: true, force: true });
+      }
+    });
+    check("Phase-2 durability (two machines): writing the record keeps rows confirmed ELSEWHERE; an unreadable record is never overwritten", () => {
+      const ddir = mkdtempSync(join(tmpdir(), "ontos-durable-2m-"));
+      const recPath = join(ddir, "data", "ontos", "conversation-confirmed.md");
+      const s = new OntosStore(join(ddir, "idx-b.sqlite")); // machine B: its index never saw machine A's confirmation
+      try {
+        mkdirSync(dirname(recPath), { recursive: true });
+        // The git-synced file as machine A left it: one confirmed object + relation.
+        writeFileSync(recPath, serializeConversationRecord(
+          [{ id: "component:from-a", type: "component", label: "From A" }],
+          [{ relId: "rel-a", rel: "depends-on", source: "component:from-a", target: "component:x", confirmed: "2026-10-13", evidence: null }],
+        ));
+        const w = writeConversationRecord(s, recPath); // B rewrites the record (e.g. after its own confirm)
+        assert.equal(w.objects, 1, "machine A's confirmed object must survive B's rewrite (regression: was dropped)");
+        assert.equal(w.relations, 1);
+        const back = readConversationRecord(readFileSync(recPath, "utf8"));
+        assert.equal(back.relations[0].relId, "rel-a");
+        assert.equal(back.relations[0].confirmed, "2026-10-13");
+        // A file that is not a readable record is refused, byte-for-byte untouched.
+        writeFileSync(recPath, "not a record\n");
+        assert.throws(() => writeConversationRecord(s, recPath), /refusing to overwrite/);
+        assert.equal(readFileSync(recPath, "utf8"), "not a record\n");
+        // STRICT: valid YAML with ONE malformed entry is refused too (skipping it would drop it).
+        const bad = serializeConversationRecord([], [
+          { relId: "rel-x", rel: "depends-on", source: "a:x", target: "b:y", confirmed: "2026-10-13", evidence: null },
+        ]).replace("confirmed: 2026-10-13", 'confirmed: ""');
+        assert.ok(bad.includes('confirmed: ""'));
+        assert.equal(readConversationRecord(bad), null);
+        writeFileSync(recPath, bad);
+        assert.throws(() => writeConversationRecord(s, recPath), /refusing to overwrite/);
+        assert.equal(readFileSync(recPath, "utf8"), bad);
+        // Unrelated fenced YAML is not an empty record; a null / missing list is damage, not "empty".
+        assert.equal(readConversationRecord("---\ntitle: x\n---\nbody\n"), null);
+        assert.equal(readConversationRecord("---\nkind: ontos-confirmed\nontos_objects: null\nontos_relations: []\n---\n"), null);
+        assert.equal(readConversationRecord("---\nkind: ontos-confirmed\nontos_relations: []\n---\n"), null);
+        // Round-trip fidelity: empty lists and an empty label survive unchanged.
+        const rt = readConversationRecord(serializeConversationRecord([{ id: "component:e", type: "component", label: "" }], []));
+        assert.equal(rt.objects[0].label, "");
+        assert.deepEqual(readConversationRecord(serializeConversationRecord([], [])), { objects: [], relations: [] });
       } finally {
         s.close();
         rmSync(ddir, { recursive: true, force: true });

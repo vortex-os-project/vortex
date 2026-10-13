@@ -37,6 +37,12 @@ const SOURCES = [
   { dir: join(dataDir, "Reference"), category: "reference" },
   { dir: join(dataDir, "Reports"), category: "report" },
   { dir: join(dataDir, "Personal-Records"), category: "personal-record" },
+  // Worklogs yield NO deterministic objects (extractDeterministic's default branch) — they are
+  // walked ONLY so the `ontos:` writeback block survives a rebuild. Worklog enrichment proposals
+  // carry the worklog as evidence_path, so confirming one writes the block INTO the worklog;
+  // without this root that confirmed relation vanished on the next rebuild (Codex review
+  // 2026-10-14).
+  { dir: join(dataDir, "worklog"), category: "worklog" },
   // LAST: the ontos-owned record of CONFIRMED conversation knowledge (Phase-2
   // durability). Read last so every deterministic object a confirmed relation might
   // reference already exists before its FK relation is upserted.

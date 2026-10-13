@@ -1082,12 +1082,15 @@ export class OntosStore {
    * Drop a transcript's UNCONFIRMED conversation proposals (relations + objects) and
    * their evidence. Used when the transcript's content changed: the old anchors no
    * longer hold, so stale candidates must not linger in the review/confirm queue.
-   * CONFIRMED proposals are left untouched — they were already promoted (the durable
-   * record under `data/ontos/` owns that knowledge); only pending candidates are purged.
+   * Proposals carrying a HUMAN VERDICT are left untouched: CONFIRMED (already promoted —
+   * the durable record under `data/ontos/` owns that knowledge) and REJECTED (sticky: a
+   * re-extraction must not resurface it). A CONTESTED (corrected) candidate is still pending,
+   * so it is purged with its stale anchors — keeping it would leave a claim the new transcript
+   * may no longer make sitting confirmable in the review queue (Codex review 2026-10-14).
    */
   deleteUnconfirmedConversationProposals(transcriptId: string): void {
     // Purge ONLY this transcript's own UNCONFIRMED, CONVERSATION-sourced candidates.
-    // Never touches: confirmed proposals or their evidence; record-sourced proposals
+    // Never touches: confirmed / rejected proposals or their evidence; record-sourced proposals
     // (source_kind='record', which use evidence_path, not the proposal_evidence table);
     // or candidates corroborated by another, unchanged transcript. Atomic so a
     // concurrent confirm cannot interleave between the steps.
@@ -1100,7 +1103,8 @@ export class OntosStore {
           `SELECT DISTINCT e.rel_id AS rel_id
              FROM proposal_evidence e
              JOIN relation_proposals p ON p.rel_id = e.rel_id
-            WHERE e.transcript_id = ? AND p.confirmed IS NULL AND p.source_kind = 'conversation'`,
+            WHERE e.transcript_id = ? AND p.confirmed IS NULL AND p.rejected_at IS NULL
+              AND p.source_kind = 'conversation'`,
         )
         .all(t) as { rel_id: string }[];
       // 1. Drop this transcript's evidence, but ONLY for those unconfirmed conversation
@@ -1110,7 +1114,8 @@ export class OntosStore {
           `DELETE FROM proposal_evidence
             WHERE transcript_id = ?
               AND rel_id IN (SELECT rel_id FROM relation_proposals
-                              WHERE confirmed IS NULL AND source_kind = 'conversation')`,
+                              WHERE confirmed IS NULL AND rejected_at IS NULL
+                                AND source_kind = 'conversation')`,
         )
         .run(t);
       // 2. Of those affected proposals, delete the ones now left with NO evidence at all
@@ -1126,7 +1131,8 @@ export class OntosStore {
       this.db
         .prepare(
           `DELETE FROM object_proposals
-            WHERE source_family = ? AND confirmed IS NULL AND source_kind = 'conversation'`,
+            WHERE source_family = ? AND confirmed IS NULL AND rejected_at IS NULL
+              AND source_kind = 'conversation'`,
         )
         .run(t);
     });

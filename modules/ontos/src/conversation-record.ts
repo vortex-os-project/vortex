@@ -9,9 +9,9 @@
  * fully — it is regenerated, never hand-edited.
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { stringify } from "yaml";
+import { parse, stringify } from "yaml";
 import type { OntosStore } from "./sqlite/store.js";
 
 export interface ConfirmedObjectRow {
@@ -56,17 +56,92 @@ export function serializeConversationRecord(
   );
 }
 
+const FENCE = /^﻿?---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+
 /**
- * Regenerate the ontos-owned record from the store's confirmed conversation items
- * and write it. Call after any conversation confirm/reject. Returns the counts written.
+ * Read the confirmed rows already in the record file. The file is git-synced, so it can hold
+ * rows confirmed on ANOTHER machine that this machine's (gitignored) index has never seen.
+ * Returns null when the text is not a readable record — the caller must then refuse to
+ * overwrite it rather than silently replace it with a local-only view.
+ */
+export function readConversationRecord(
+  text: string,
+): { objects: ConfirmedObjectRow[]; relations: ConfirmedRelationRow[] } | null {
+  const m = FENCE.exec(text);
+  if (!m) return null;
+  let fm: unknown;
+  try {
+    fm = parse(m[1]!);
+  } catch {
+    return null;
+  }
+  if (!fm || typeof fm !== "object") return null;
+  const rec = fm as Record<string, unknown>;
+  // Must be OUR record — unrelated fenced YAML is not an empty record.
+  if (rec["kind"] !== "ontos-confirmed") return null;
+  const s = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
+  // STRICT: one malformed entry makes the whole file unreadable. Skipping it would let the next
+  // write silently drop a row another machine (or a person) put there.
+  // The serializer always writes both keys as arrays, so anything else (missing, null) is damage.
+  const list = (v: unknown): Record<string, unknown>[] | null => (Array.isArray(v) ? (v as Record<string, unknown>[]) : null);
+  const rawObjs = list(rec["ontos_objects"]);
+  const rawRels = list(rec["ontos_relations"]);
+  if (!rawObjs || !rawRels) return null;
+  const objects: ConfirmedObjectRow[] = [];
+  for (const o of rawObjs) {
+    const id = s(o?.id);
+    const type = s(o?.type);
+    if (!id || !type) return null;
+    objects.push({ id, type, label: typeof o?.label === "string" ? o.label : id }); // "" round-trips as ""
+  }
+  const relations: ConfirmedRelationRow[] = [];
+  for (const r of rawRels) {
+    const relId = s(r?.relId);
+    const rel = s(r?.rel);
+    const source = s(r?.source);
+    const target = s(r?.target);
+    const confirmed = s(r?.confirmed);
+    if (!relId || !rel || !source || !target || !confirmed) return null;
+    relations.push({ relId, rel, source, target, confirmed, evidence: s(r?.evidence) });
+  }
+  return { objects, relations };
+}
+
+/**
+ * Write the ontos-owned record as the UNION of what the file already holds and this machine's
+ * confirmed conversation items. Regenerating it from the local index alone (the old behaviour)
+ * dropped every row confirmed on another machine the next time this one confirmed anything —
+ * the index is machine-local, the file is shared via git (Codex review 2026-10-14).
+ * Confirmation is terminal (confirm and reject both refuse a settled row), so a union never
+ * resurrects a retracted fact. On the same id the LOCAL row wins; file-only rows keep their
+ * order after the local ones. Throws, writing nothing, if the existing file is not a readable
+ * record — overwriting it could destroy the other machine's confirmations.
+ * Call after any conversation confirm/reject. Returns the counts written.
  */
 export function writeConversationRecord(
   store: OntosStore,
   recordPath: string,
 ): { objects: number; relations: number } {
-  const objects = store.confirmedConversationObjects();
-  const relations = store.confirmedConversationRelations();
+  const localObjects = store.confirmedConversationObjects();
+  const localRelations = store.confirmedConversationRelations();
+  let existing: { objects: ConfirmedObjectRow[]; relations: ConfirmedRelationRow[] } = { objects: [], relations: [] };
+  if (existsSync(recordPath)) {
+    const read = readConversationRecord(readFileSync(recordPath, "utf8"));
+    if (!read) throw new Error(`refusing to overwrite ${recordPath}: not a readable ontos record (fix or remove it first)`);
+    existing = read;
+  }
+  const localObjIds = new Set(localObjects.map((o) => o.id));
+  const localRelIds = new Set(localRelations.map((r) => r.relId));
+  const objects = [...localObjects, ...existing.objects.filter((o) => !localObjIds.has(o.id))];
+  const relations = [...localRelations, ...existing.relations.filter((r) => !localRelIds.has(r.relId))];
   mkdirSync(dirname(recordPath), { recursive: true });
-  writeFileSync(recordPath, serializeConversationRecord(objects, relations), "utf8");
+  // Atomic replace: a concurrent reader (rebuild, git) never sees a half-written record.
+  const tmp = `${recordPath}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, serializeConversationRecord(objects, relations), "utf8");
+    renameSync(tmp, recordPath);
+  } finally {
+    rmSync(tmp, { force: true }); // gone after a successful rename; cleans up a failed one
+  }
   return { objects: objects.length, relations: relations.length };
 }
