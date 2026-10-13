@@ -46,7 +46,7 @@
   <div class="head">
     <div class="dt">처리 구조 도식 · 대화기록 흐름도의 짝 (ontos 편)</div>
     <h1>ontos 지식그래프 추출 구조 — 큐레이션 우선</h1>
-    <div class="en">개편 2026-06-29 · 대화 원문(normalized) 상시 마이닝 → 큐레이션 기록 추출 + 온디맨드 상세 (토큰 단도리) · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신</div>
+    <div class="en">개편 2026-06-29 · 대화 원문(normalized) 상시 마이닝 → 큐레이션 기록 추출 + 온디맨드 상세 (토큰 단도리) · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신 · 2026-10-14: 머신 간 추출 동기화(옵트인, ontos 0.4.2 · base 0.18.42) 절 추가</div>
   </div>
   <div class="nav">
     <a href="vortex-transcript-flow.html">← 대화기록 흐름도 (데이터가 어디로 가나)</a>
@@ -191,8 +191,41 @@
     </div>
   </div>
 
+  <h2 id="sync">머신 간 추출 동기화 — 옵트인 (ontos 0.4.2 · base 0.18.42, 2026-10-14 추가)</h2>
+  <div class="finds">
+    <div class="find warn">
+      <div class="ct">왜 필요한가 — 한 사람, 두 대의 PC, git으로 동기화되는 하나의 <code>data/</code> <span class="gr x">동기화 OFF일 때</span></div>
+      <p>추출 상태(어떤 기록·대화를 이미 추출했는지, 후보, 확정/거절 판정)는 각 PC의 <code>data/_indexes/ontos.sqlite</code>에만 있고 이 파일은 git에서 제외된다. 그래서 두 PC가 같은 기록을 <b>각자 LLM으로 다시 추출</b>(토큰 이중 지출)하고, 한쪽에서 내린 확정·거절을 다른 쪽은 모른다.</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">켜는 법 — <code>.agent/vortex.json → ontos.sync.enabled: true</code> <span class="gr o">기본 OFF</span></div>
+      <p>기본은 꺼져 있고, 꺼져 있으면 동작은 이전과 똑같다. 두 대 이상의 PC에서 같은 인스턴스를 쓸 때만 의미가 있다.</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">공유되는 것 vs 이 PC에만 남는 것</div>
+      <p><b>공유(<code>data/ontos/sync/</code>, git으로 이동)</b>: 추출이 끝날 때마다(기록 1건, 또는 대화 청크 1개) 결과 파일 1개, 확정·거절·묵인·정정마다 판정 파일 1개. 한 번 쓰면 고치지 않는 <b>내용 주소 파일</b>이라 git 충돌이 나지 않고, 다른 PC는 같은 원본 판(revision)을 <b>다시 추출하지 않는다</b>. 이 폴더의 파일은 손으로 고치지 않는다.<br>
+      <b>로컬(<code>data/ontos/local/</code>, 자체 <code>.gitignore</code>로 git 제외)</b>: 민감 판정으로 보류된 후보와 그에 대한 판정, 세션 헤더가 없는 대화, 민감하지 않음을 증명할 수 없는 이전 상태. 로컬 입력은 이 PC에만 보이는 후보를 <b>더할 뿐</b>, 공유 그래프를 바꾸지 않는다.</p>
+    </div>
+    <div class="find rec">
+      <div class="ct">재구성(reconcile) — sqlite는 원본이 아니라 "투영" <span class="gr r">핵심</span></div>
+      <p>동기화를 켜면 <code>rebuild-ontos</code>가 <b>전체 재구성</b>을 한다: 결정적 재구축 → 이전 투영 비움 → 모든 공유·로컬 파일 재생. 같은 공유 파일이면 <b>모든 PC에서 같은 공유 그래프</b>가 나온다. 두 PC가 같은 항목을 다르게 판정하면 <b>먼저 내린 판정</b>이 이기고, 충돌은 세션 시작 보고에 <b>한 번만</b> 알린다(전체 목록은 <code>enrich-ontos --sync-status</code>). 동기화 모드에서는 판정 파일이 확정 지식의 유일한 영구 기록이므로 <code>conversation-confirmed.md</code>와 <code>ontos:</code> 프런트매터 블록은 읽지도 쓰지도 않는다(<code>--write-record</code> 비활성).</p>
+    </div>
+    <div class="find rec">
+      <div class="ct">첫 전환(이전) — 자동, 백업 후에만</div>
+      <p>동기화를 켠 뒤 첫 재구성은 ① 색인을 <code>data/_indexes/ontos.pre-sync-&lt;UTC&gt;.sqlite</code>로 백업(최신 3개만 유지) ② 이 PC의 기존 상태를 내보냄(확정·거절 → 판정 파일, 미확정 후보 → <code>data/ontos/local/legacy.json</code>) ③ 그다음에야 재구축한다. 내보내기가 실패하면 <b>아무것도 비우지 않고</b> 중단한다. 동시에 시작한 세션들은 잠금으로 줄을 세워 이전은 한 번만 일어난다. 미리보기: <code>enrich-ontos --sync-status</code>(읽기 전용, 1회성 재추출 예상치 포함) · 수동 실행: <code>enrich-ontos --sync-export-local</code>.</p>
+    </div>
+    <div class="find warn">
+      <div class="ct">속도와 그 한계 — 해시 캐시 + 24시간 전체 검증</div>
+      <p>세션 시작을 빠르게 하려고, 파일 크기·수정 시각(mtime)·변경 시각(ctime)이 그대로면 이전 해시를 재사용한다. 첫 재구성 때, 마지막 전체 검증이 24시간을 넘었을 때, <code>rebuild-ontos --full</code> 때는 <b>모든 원본을 다시 읽어</b> 검증한다. 따라서 세 값이 모두 그대로인 수정은 늦어도 다음 전체 검증 때 반영된다.</p>
+    </div>
+    <div class="find ok">
+      <div class="ct">세션 시작 · 대시보드에서 보이는 것</div>
+      <p>세션 시작은 동기화 모드에서 <b>매번</b> 재구성한다(기록 수정뿐 아니라 git으로 받은 파일도 그래프를 바꾸므로). 🧠 줄에 공유/로컬 전용 개수가 붙고, 재구성 실패·거부된 동기화 파일·새 충돌은 ⚠️ 줄로 나온다. 대시보드 <code>/extraction</code>은 "동기화 투영 기준 (시각)"을 보여 주고, 화면을 보는 동안 백그라운드 재구성을 <b>분당 최대 1회</b> 돌린다.</p>
+    </div>
+  </div>
+
   <div class="foot">
-    근거(코드): 게이트 <code>ontos/scripts/enrich-conversation.mjs</code>(--scan/--emit) + <code>ontos/src/config.ts conversationExtractionFromConfig</code>(fail-closed, literal true) · 기록 추출 <code>ontos/scripts/rebuild-ontos.mjs</code> · 워크로그 지침·옵트인 안내 <code>AI-RULES.md</code>(Worklog / 자동추출 항목) · 상세 출처 <code>_session-archive/metadata.sqlite</code> events_fts(141k 이벤트) / recall. 배포: base 0.18.27 · ontos 0.3.12 · memory-extended 0.7.5 기준 · 2026-07-13 갱신 (npm 라이브). 내부 운영 설명용 · 살아있는 추적 문서.
+    근거(코드): 게이트 <code>ontos/scripts/enrich-conversation.mjs</code>(--scan/--emit) + <code>ontos/src/config.ts conversationExtractionFromConfig</code>(fail-closed, literal true) · 기록 추출 <code>ontos/scripts/rebuild-ontos.mjs</code> · 동기화 <code>ontos/src/sync/</code>(reconcile·migrate) + <code>ontos/scripts/sync-mode.mjs</code>, 설계 <code>docs/ontos-extraction-sync-design.md</code> · 워크로그 지침·옵트인 안내 <code>AI-RULES.md</code>(Worklog / 자동추출 항목) · 상세 출처 <code>_session-archive/metadata.sqlite</code> events_fts(141k 이벤트) / recall. 배포: base 0.18.27 · ontos 0.3.12 · memory-extended 0.7.5 기준 · 2026-07-13 갱신 (npm 라이브). 내부 운영 설명용 · 살아있는 추적 문서.
   </div>
 </div>
 </body>

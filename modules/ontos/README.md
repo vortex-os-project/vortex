@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.4.1 -->
+<!-- docs-version: 0.4.2 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -55,7 +55,9 @@ verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
   (idempotent; malformed/colliding/ambiguous frontmatter untouched), so confirmed
   knowledge syncs across machines via git. The entry is self-contained (source+target
   node ids), so a deterministic `rebuild-ontos` re-derives it — confirmed
-  record-sourced relations survive a rebuild.
+  record-sourced relations survive a rebuild. This is the durable path with extraction
+  sync **off**; with sync on, verdict files take its place (see *Extraction sync across
+  machines* below).
 - **`actions/`** — `recurringFailureGuard` (the §5A fast-proof; a hit carries the
   remedy too — `coveredBy` rules / `resolvedBy` actions joined from the trusted
   graph), `why` (§5B decision archaeology, evidence-first ≤ 3 hops), and
@@ -95,15 +97,18 @@ proposal**, kept separate from the trusted graph.
 - **Anchored.** Each candidate cites a verbatim quote from a named message, validated
   against the transcript (forged/paraphrased quotes are dropped). Corroboration =
   `COUNT(DISTINCT transcript)` over append-only evidence.
-- **Durable.** Confirmed conversation knowledge is written to an ontos-owned record
-  under `data/ontos/` that the rebuild reads back, so it survives a rebuild + syncs via git.
+- **Durable.** With extraction sync off, confirmed conversation knowledge is written to an
+  ontos-owned record (`data/ontos/conversation-confirmed.md`) that the rebuild reads back, so
+  it survives a rebuild and syncs via git. With sync on, the shared verdict files are the
+  durable record instead and `--write-record` is disabled.
 - **CLI** (`enrich-conversation`): `--scan` (auto pass: emit only transcripts not yet
   extracted; `--limit` caps transcripts/run) · `--emit` (→ agent) · `--ingest` (agent →) ·
   `--review` · `--confirm <id>` · `--reject <id>` · `--write-record`. Extraction is
   agent-mediated (ontos has no LLM of its own); the transcript is treated as inert data.
-- **No re-extraction.** A transcript-level **extraction watermark** (machine-local, keyed
-  by the transcript's content hash) records which closed sessions are already mined, so
-  `--scan` skips them. It survives re-chunking (hash, not the positional chunk id); an
+- **No re-extraction.** A transcript-level **extraction watermark** (keyed by the
+  transcript's content hash) records which closed sessions are already mined, so
+  `--scan` skips them. It is machine-local with sync off; with sync on it is derived from the
+  shared result files, so a session mined on one machine is skipped on the other too. It survives re-chunking (hash, not the positional chunk id); an
   edited transcript re-extracts, and its stale *unconfirmed conversation* candidates are
   purged (confirmed knowledge and record-sourced proposals are never touched).
 - **Visible skip + date anchors.** With mining opt-in OFF (the default), `--scan/--emit`
@@ -131,6 +136,55 @@ proposal**, kept separate from the trusted graph.
 **Still a follow-up:** sensitive-transcript handling (local model / redaction) is not done
 — pilot on **non-sensitive** transcripts only. Verified by 119 tests + a real-conversation
 dogfood (cross-model verification + the privacy gate, end-to-end on real data).
+
+## Extraction sync across machines (opt-in)
+
+One person, two machines, one git-synced `data/`. Without sync, extraction state — which
+records and transcripts are already mined, the candidate proposals, and the confirm / reject
+verdicts — lives only in each machine's git-ignored `data/_indexes/ontos.sqlite`. Each
+machine pays for the same LLM extraction again, and a verdict given on one machine is unknown
+on the other.
+
+Turn it on with `.agent/vortex.json → ontos.sync.enabled: true`. It is off by default, and
+with it off nothing changes.
+
+- **What is shared.** Every completed extraction (one record, or one transcript chunk) writes a
+  write-once, content-addressed result file under `data/ontos/sync/`; every confirm / reject /
+  acquiesce / correct writes a verdict file there too. Git carries them. Files are never edited
+  in place, so they never conflict, and a machine that receives the result for a source
+  revision it holds does not extract that revision again. Never edit these files by hand.
+- **What stays local.** Candidates the privacy filter withholds as sensitive, verdicts on
+  them, transcripts without a session header, and pre-sync state whose sensitivity cannot be
+  proven live in `data/ontos/local/`. That folder carries its own `.gitignore` and never leaves
+  the machine. Local inputs only ever add local-only proposals; they never change the shared
+  graph.
+- **One projection.** The index becomes a projection of those files: `rebuild-ontos` runs a
+  full reconcile — the deterministic rebuild, then a replay of every shared and local file — so
+  identical shared files give an identical shared graph on every machine. When two machines
+  decide the same item differently, the earlier decision wins and the conflict is reported once
+  at session start. In sync mode `conversation-confirmed.md` and `ontos:` frontmatter blocks
+  are neither read nor written; the verdict files replace them.
+- **Automatic, guarded migration.** The first reconcile with sync on backs the index up to
+  `data/_indexes/ontos.pre-sync-<UTC>.sqlite` (the three newest backups are kept), exports this
+  machine's existing state (settled verdicts become verdict files; unsettled proposals go to
+  `data/ontos/local/legacy.json`), and only then rebuilds. If the export fails, nothing is
+  reset. Concurrent starts are serialized by a lock, so the migration runs once.
+- **Commands.** `enrich-ontos --sync-status` is read-only: shared and local-only counts, the
+  migration preview with its one-time re-extraction estimate, and every conflict.
+  `enrich-ontos --sync-export-local` runs the migration export explicitly.
+  `rebuild-ontos --full` re-hashes every source, ignoring the cache below.
+- **Speed, and its limit.** To keep session start fast, a source's hash is reused while its
+  size, mtime and ctime are unchanged. A full re-check of every source runs on the first
+  reconcile, whenever the last one is more than 24 hours old, and on `--full`. An edit that
+  leaves all three unchanged is therefore noticed at the next full check at the latest.
+- **Session start and dashboard.** With sync on, session start runs the reconcile on every
+  start, because pulled files change the graph, not only local edits; the `🧠 ontos:` line adds
+  shared and local-only counts, and a failed reconcile, rejected sync files or new conflicts
+  appear as warnings. The dashboard's extraction page shows when the projection was last built
+  and refreshes it in the background at most once a minute.
+
+The full design, including the threat model and the reconcile algorithm, is in
+`docs/ontos-extraction-sync-design.md` in the source repository.
 
 ## Automatic lookup — the graph reads itself into the conversation
 

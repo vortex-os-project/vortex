@@ -4608,7 +4608,7 @@ console.log("\n[extraction sync — CLI end-to-end]");
 
     check("sync D/E fix: machine id accepts only m-<12 hex>; anything else (incl. 'legacy') is regenerated", () => {
       const M = inst("M");
-      for (const bad of ["legacy", "user-7adb30", "M-AAAAAAAAAAAA"]) {
+      for (const bad of ["legacy", "somehost-7adb30", "M-AAAAAAAAAAAA"]) {
         putIn(M.d, "ontos/local/machine-id", `${bad}\n`);
         const id = sync.machineIdFor(M.d);
         assert.match(id, /^m-[0-9a-f]{12}$/, bad);

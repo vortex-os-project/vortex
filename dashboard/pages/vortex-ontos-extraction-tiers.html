@@ -64,7 +64,7 @@
   <div class="head">
     <div class="dt">처리 구조 도식 · 추출 구조도(6/29 개편판)의 후속 — 3단계 다이얼</div>
     <h1>ontos 온톨로지 추출 — 3단계 강도 구조 (기본 큐레이션 + LLM 택일)</h1>
-    <div class="en">확정 2026-07-06 · 배포 2026-07-09 (npm) · 큐레이션 추출은 항상(무료) · LLM 마이닝은 원료 하나만 택일 · 기본은 큐레이션만, 워크로그 마이닝은 세션 보고 ⛏️ 1회 제안 · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신</div>
+    <div class="en">확정 2026-07-06 · 배포 2026-07-09 (npm) · 큐레이션 추출은 항상(무료) · LLM 마이닝은 원료 하나만 택일 · 기본은 큐레이션만, 워크로그 마이닝은 세션 보고 ⛏️ 1회 제안 · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신 · 2026-10-14: 머신 간 추출 동기화(옵트인) 반영</div>
   </div>
   <div class="nav">
     <a href="vortex-ontos-extraction-flow.html">← 추출 구조도 (2026-06-29 큐레이션 우선 개편)</a>
@@ -277,6 +277,10 @@
     <div class="find ok">
       <div class="ct">구현됨 — 대시보드 (base 0.18.31부터 내장 — 2026-08-11 승격)</div>
       추출 카드 3분리(대화/워크로그/큐레이션 + 추출중 배지) · 상세 페이지 <code>/extraction</code>(탭·항목별 추출 버튼·체크박스 다건·단일 프로세스 가드·폴링) · 러너 <code>@vortex-os/ontos</code> 동봉 <code>scripts/ontos-extract-runner.ps1</code>(하이쿠 워커, 항목당 순차, 마커 하트비트 — 2026-08-13부터 애드온에 포함 배포).
+    </div>
+    <div class="find ok">
+      <div class="ct">추가 — 머신 간 추출 동기화 (옵트인, ontos 0.4.2 · base 0.18.42)</div>
+      세 단계 구조는 그대로이고, <code>ontos.sync.enabled: true</code>를 켜면 워크로그 마이닝·대화 마이닝의 <b>결과와 판정이 PC 사이에 공유</b>된다: 한 PC에서 추출한 원본 판은 다른 PC가 다시 추출하지 않으며(LLM 비용 1회), 확정·거절도 양쪽에 같이 반영된다. 민감 후보는 이 PC에만 남는다. 자세한 흐름은 <a href="vortex-ontos-extraction-flow.html#sync">추출 구조도의 동기화 절</a>.
     </div>
     <div class="find warn">
       <div class="ct">남은 것</div>

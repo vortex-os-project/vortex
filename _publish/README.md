@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.41 -->
+<!-- docs-version: 0.18.42 -->
 
 ```
  __   __       _   _____  __
@@ -182,7 +182,14 @@ every install; an optional `dashboard.pagesDir` serves your own docs/diagram pag
 from inside the instance and overrides the shipped copies per file. The
 knowledge-graph pages (`/graph`, per-item mining on `/extraction`) light up when
 the `@vortex-os/ontos` add-on is installed — without it they show a plain install
-notice instead of an error.
+notice instead of an error. On `/extraction`, a worklog that is probably still being
+written (dated today, or modified within `dashboard.worklogWritingWindowMinutes`,
+default 60) is marked 작성 중 ("being written") and left out of select-all, because every
+append would send an extracted entry back to pending. When the add-on's opt-in
+extraction sync is on (`ontos.sync.enabled`, which shares extraction results and verdicts
+between machines through git), the page shows when the shared projection was last built
+and refreshes it in the background at most once a minute, and session start rebuilds the
+graph from the shared files on every start; the ontos README describes the feature.
 
 Two of those pages answer different questions and are deliberately separate.
 `/graph` draws the instance's own facts — every object and typed relation it knows.
