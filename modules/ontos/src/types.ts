@@ -74,7 +74,7 @@ export type RelationType =
   //             and the neighbour of `resolved-by` (problem → action).
 
 /** Where a relation came from (§4 / §5-bis provenance). */
-export type RelationProvenance = "deterministic" | "llm" | "wikilink-promoted";
+export type RelationProvenance = "deterministic" | "llm" | "wikilink-promoted" | "llm-local";
 
 export interface OntRelation {
   /** §5-bis: relId = hash(sourceId | rel | targetId) — the idempotent upsert key. */

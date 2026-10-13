@@ -22,7 +22,47 @@ import {
 } from "../enrich/trust-policy.js";
 
 /** The persisted enrichment-proposal shape (0.2.0). Same fields as RelationProposal. */
+/** Extraction sync: how long a writer waits for another process's write lock (ms). */
+export const BUSY_TIMEOUT_MS = 30_000;
+
 export type ProposalRow = RelationProposal;
+
+/** A projected relation-proposal row (extraction sync): every column, plus the local flags. */
+export interface ProjectedProposalRow extends RelationProposal {
+  readonly localOnly: boolean;
+  readonly sensitiveLocal: boolean;
+}
+
+/** A projected object-proposal row (extraction sync). */
+export interface ProjectedObjectProposalRow extends ObjectProposal {
+  readonly conversationTouched?: boolean;
+  readonly localOnly: boolean;
+  readonly sensitiveLocal: boolean;
+}
+
+/** An emitted extraction request (`issued_requests`, design §3). */
+export interface IssuedRequestRow {
+  readonly requestId: string;
+  readonly requestHash: string;
+  readonly sourceKey: string;
+  readonly bodyHash: string;
+  readonly chunkId?: string | null;
+  readonly chunkSig?: string | null;
+  readonly issuedAt: string;
+}
+
+/** One candidate occurrence in an artifact (`proposal_occurrence`). */
+export interface ProposalOccurrenceRow {
+  readonly occurrenceId: string;
+  readonly artifactId: string;
+  readonly targetKind: "relation" | "object";
+  readonly targetId: string;
+  readonly sourceKey: string;
+  readonly bodyHash: string;
+  readonly chunkId: string | null;
+  readonly active: boolean;
+  readonly localOnly: boolean;
+}
 
 interface ProposalDbRow {
   rel_id: string;
@@ -113,6 +153,7 @@ function dbToObjectProposal(r: Record<string, unknown>): ObjectProposal {
     evidenceKind: (r.evidence_kind as EvidenceKind | null) ?? undefined,
     conversationUse: (r.conversation_use as ConversationUse | null) ?? undefined,
     guardEligible: r.guard_eligible == null ? undefined : r.guard_eligible === 1,
+    conversationTouched: r.conversation_touched == null ? undefined : r.conversation_touched === 1,
     contested: r.contested == null ? undefined : r.contested === 1,
     score: (r.score as number | null) ?? undefined,
     acquiescenceCount: (r.acquiescence_count as number | null) ?? undefined,
@@ -236,6 +277,10 @@ export class OntosStore {
     }
     mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
+    // A second process WAITS for the write lock instead of failing (extraction sync: the
+    // database write lock is the cross-process reconcile/verdict lock, design §7). The OS
+    // releases it when a holder dies, so there is no stale-lock state to reclaim.
+    this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.db.exec(SCHEMA);
@@ -268,6 +313,12 @@ export class OntosStore {
       }
     };
     ensure("objects", "privacy", "TEXT"); // 0.4.0 privacy class on the object
+    // Extraction sync (0.5): object ownership + local-only proposal flags, additive.
+    ensure("objects", "origin", "TEXT NOT NULL DEFAULT 'deterministic'");
+    for (const table of ["relation_proposals", "object_proposals"] as const) {
+      ensure(table, "local_only", "INTEGER NOT NULL DEFAULT 0");
+      ensure(table, "sensitive_local", "INTEGER NOT NULL DEFAULT 0");
+    }
     ensure("relation_proposals", "rejected_at", "TEXT");
     ensure("relation_proposals", "asked_at", "TEXT");
     // Chunk-params signature on the extraction watermark (2026-07-13), additive.
@@ -316,6 +367,23 @@ export class OntosStore {
   }
 
   /**
+   * Run `fn` holding the database WRITE lock from the start (`BEGIN IMMEDIATE`), waiting up
+   * to the busy timeout for another process to finish. Inside an already-open transaction
+   * it runs as a nested savepoint (the outer transaction already holds the lock). This is
+   * the extraction-sync serialisation primitive: two reconciles / verdict sequences on one
+   * index never interleave, and a crashed holder's lock is released by the OS.
+   */
+  writeTransaction<T>(fn: () => T): T {
+    const tx = this.db.transaction(fn);
+    return this.db.inTransaction ? tx() : tx.immediate();
+  }
+
+  /** True while a transaction is open on this connection. */
+  get inTransaction(): boolean {
+    return this.db.inTransaction;
+  }
+
+  /**
    * Empty all tables so a walk-and-upsert becomes a TRUE rebuild: stale objects
    * and relations from deleted/renamed records, or from a changed recurrence_key
    * / removed rule, do not linger (which would skew recurrenceCount). Call before
@@ -328,12 +396,15 @@ export class OntosStore {
   upsertObject(obj: OntObject): void {
     this.db
       .prepare(
-        `INSERT INTO objects (id, type, subtype, label, source, privacy)
-         VALUES (@id, @type, @subtype, @label, @source, @privacy)
+        // origin is ALWAYS 'deterministic' here — including ON CONFLICT: when a record starts
+        // defining an id a confirm had promoted, ownership transfers to the record, so a
+        // projection reset can never delete it (extraction-sync design §7.1, R6).
+        `INSERT INTO objects (id, type, subtype, label, source, privacy, origin)
+         VALUES (@id, @type, @subtype, @label, @source, @privacy, 'deterministic')
          ON CONFLICT(id) DO UPDATE SET
            type = excluded.type, subtype = excluded.subtype,
            label = excluded.label, source = excluded.source,
-           privacy = excluded.privacy`,
+           privacy = excluded.privacy, origin = 'deterministic'`,
       )
       .run({
         id: obj.id,
@@ -1791,4 +1862,311 @@ export class OntosStore {
       otherLabel: string;
     }[];
   }
+
+  // ── Extraction sync projection (0.5, docs/ontos-extraction-sync-design.md) ──────
+  // Used ONLY by sync/reconcile.ts. These write columns directly (no monotonic upsert
+  // logic): the projection is recomputed from files after a reset, never merged.
+
+  /**
+   * §7.1 reset: in one transaction delete every projection-owned row — all proposal rows,
+   * occurrences, proposal_evidence, `llm`/`llm-local` relations, and objects whose origin is
+   * 'projection' or 'local'. Deterministic rows are never touched. NOTE: relations FK-cascade
+   * with their endpoint objects, so a deterministic relation whose endpoint was a projection
+   * object goes with it — reconcile re-inserts it from the orphan list (§7 step 5b).
+   */
+  resetSyncProjection(): void {
+    this.transaction(() => {
+      // Cooldowns set on the rows themselves (legacy markAsked, pre-sync rows) are copied
+      // into proposal_asked FIRST so no reset ever loses one (§11.4). Idempotent.
+      this.db.exec(`
+        INSERT OR IGNORE INTO proposal_asked (target_kind, target_id, asked_at)
+          SELECT 'relation', rel_id, asked_at FROM relation_proposals WHERE asked_at IS NOT NULL;
+        INSERT OR IGNORE INTO proposal_asked (target_kind, target_id, asked_at)
+          SELECT 'object', obj_id, asked_at FROM object_proposals WHERE asked_at IS NOT NULL;`);
+      this.db.exec(`
+        DELETE FROM relation_proposals;
+        DELETE FROM object_proposals;
+        DELETE FROM proposal_occurrence;
+        DELETE FROM proposal_evidence;
+        DELETE FROM relations WHERE provenance IN ('llm', 'llm-local');
+        DELETE FROM objects WHERE origin IN ('projection', 'local');`);
+    });
+  }
+
+  /** Write one projected relation-proposal row, every column as given (table is empty after reset). */
+  insertProjectedProposal(row: ProjectedProposalRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO relation_proposals
+           (rel_id, rel, source_id, target_id, source_resolved, target_resolved, trust, trust_rank,
+            verified_by, confidence, evidence_path, evidence_span, source_record_hash, proposed_at,
+            confirmed, rejected_at, asked_at, source_kind, source_family, extraction_run_id,
+            evidence_kind, conversation_use, guard_eligible, conversation_touched, contested, score,
+            acquiescence_count, last_acquiesced_at, fact_type, derived_from, local_only, sensitive_local)
+         VALUES
+           (@relId, @rel, @sourceId, @targetId, @sourceResolved, @targetResolved, @trust, @trustRank,
+            @verifiedBy, @confidence, @evidencePath, @evidenceSpan, @sourceRecordHash, @proposedAt,
+            @confirmed, @rejectedAt, NULL, @sourceKind, @sourceFamily, @extractionRunId,
+            @evidenceKind, @conversationUse, @guardEligible, @conversationTouched, @contested, @score,
+            @acquiescenceCount, @lastAcquiescedAt, @factType, @derivedFrom, @localOnly, @sensitiveLocal)`,
+      )
+      .run({
+        relId: row.relId,
+        rel: row.rel,
+        sourceId: row.sourceId,
+        targetId: row.targetId,
+        sourceResolved: row.sourceResolved ? 1 : 0,
+        targetResolved: row.targetResolved ? 1 : 0,
+        trust: row.trust,
+        trustRank: row.trustRank,
+        verifiedBy: row.verifiedBy,
+        confidence: row.confidence,
+        evidencePath: row.evidencePath || null,
+        evidenceSpan: row.evidenceSpan ?? null,
+        sourceRecordHash: row.sourceRecordHash ?? null,
+        proposedAt: row.proposedAt ?? null,
+        confirmed: row.confirmed ?? null,
+        rejectedAt: row.rejectedAt ?? null,
+        sourceKind: row.sourceKind ?? "record",
+        sourceFamily: row.sourceFamily ?? null,
+        extractionRunId: row.extractionRunId ?? null,
+        evidenceKind: row.evidenceKind ?? evidenceKindFromVerifiedBy(row.verifiedBy),
+        conversationUse: row.conversationUse ?? "low",
+        guardEligible: row.guardEligible ? 1 : 0,
+        conversationTouched: row.conversationTouched ? 1 : 0,
+        contested: row.contested ? 1 : 0,
+        score: row.score ?? 0,
+        acquiescenceCount: row.acquiescenceCount ?? 0,
+        lastAcquiescedAt: row.lastAcquiescedAt ?? null,
+        factType: row.factType ?? null,
+        derivedFrom: row.derivedFrom ?? null,
+        localOnly: row.localOnly ? 1 : 0,
+        sensitiveLocal: row.sensitiveLocal ? 1 : 0,
+      });
+  }
+
+  /** Object equivalent of {@link insertProjectedProposal}. */
+  insertProjectedObjectProposal(row: ProjectedObjectProposalRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO object_proposals
+           (obj_id, type, label, trust, trust_rank, verified_by, confidence, source_kind, source_family,
+            evidence_path, evidence_span, extraction_run_id, proposed_at, confirmed, rejected_at, asked_at,
+            evidence_kind, conversation_use, guard_eligible, conversation_touched, contested, score,
+            acquiescence_count, last_acquiesced_at, fact_type, derived_from, local_only, sensitive_local)
+         VALUES
+           (@objId, @type, @label, @trust, @trustRank, @verifiedBy, @confidence, @sourceKind, @sourceFamily,
+            @evidencePath, @evidenceSpan, @extractionRunId, @proposedAt, @confirmed, @rejectedAt, NULL,
+            @evidenceKind, @conversationUse, @guardEligible, @conversationTouched, @contested, @score,
+            @acquiescenceCount, @lastAcquiescedAt, @factType, @derivedFrom, @localOnly, @sensitiveLocal)`,
+      )
+      .run({
+        objId: row.objId,
+        type: row.type,
+        label: row.label,
+        trust: row.trust,
+        trustRank: row.trustRank,
+        verifiedBy: row.verifiedBy,
+        confidence: row.confidence,
+        sourceKind: row.sourceKind ?? "conversation",
+        sourceFamily: row.sourceFamily ?? null,
+        evidencePath: row.evidencePath ?? null,
+        evidenceSpan: row.evidenceSpan ?? null,
+        extractionRunId: row.extractionRunId ?? null,
+        proposedAt: row.proposedAt ?? null,
+        confirmed: row.confirmed ?? null,
+        rejectedAt: row.rejectedAt ?? null,
+        evidenceKind: row.evidenceKind ?? evidenceKindFromVerifiedBy(row.verifiedBy),
+        conversationUse: row.conversationUse ?? "low",
+        guardEligible: row.guardEligible ? 1 : 0,
+        conversationTouched: row.conversationTouched ? 1 : 0,
+        contested: row.contested ? 1 : 0,
+        score: row.score ?? 0,
+        acquiescenceCount: row.acquiescenceCount ?? 0,
+        lastAcquiescedAt: row.lastAcquiescedAt ?? null,
+        factType: row.factType ?? null,
+        derivedFrom: row.derivedFrom ?? null,
+        localOnly: row.localOnly ? 1 : 0,
+        sensitiveLocal: row.sensitiveLocal ? 1 : 0,
+      });
+  }
+
+  /** Re-derive conversation_use / guard_eligible for a projected aggregate row (today's rules). */
+  recomputeProposalDerived(kind: "relation" | "object", id: string): void {
+    if (kind === "relation") this.recomputeDerived("relation_proposals", "rel_id", id);
+    else this.recomputeDerived("object_proposals", "obj_id", id);
+  }
+
+  /** Projection-side evidence insert (no taint side effect — the projector computed the taint). */
+  insertProjectedEvidence(ev: ConversationEvidence): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO proposal_evidence
+           (rel_id, transcript_id, message_id, span_start, span_end, quote_hash, speaker, run_id, message_at)
+         VALUES (@relId, @transcriptId, @messageId, @spanStart, @spanEnd, @quoteHash, @speaker, @runId, @messageAt)`,
+      )
+      .run({
+        relId: ev.relId,
+        transcriptId: ev.transcriptId,
+        messageId: ev.messageId,
+        spanStart: ev.spanStart ?? null,
+        spanEnd: ev.spanEnd ?? null,
+        quoteHash: ev.quoteHash,
+        speaker: ev.speaker ?? null,
+        runId: ev.runId ?? null,
+        messageAt: ev.messageAt ?? null,
+      });
+  }
+
+  insertOccurrence(o: ProposalOccurrenceRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO proposal_occurrence
+           (occurrence_id, artifact_id, target_kind, target_id, source_key, body_hash, chunk_id, active, local_only)
+         VALUES (@occurrenceId, @artifactId, @targetKind, @targetId, @sourceKey, @bodyHash, @chunkId, @active, @localOnly)`,
+      )
+      .run({ ...o, chunkId: o.chunkId ?? null, active: o.active ? 1 : 0, localOnly: o.localOnly ? 1 : 0 });
+  }
+
+  /** Stored type + owner of an object, or null when absent. */
+  objectOrigin(id: string): { type: string; origin: string } | null {
+    const r = this.db.prepare(`SELECT type, origin FROM objects WHERE id = ?`).get(id) as
+      | { type: string; origin: string }
+      | undefined;
+    return r ?? null;
+  }
+
+  /** Promotion insert: only when the id is ABSENT (a deterministic object always wins, §6). */
+  insertProjectedObject(obj: OntObject, origin: "projection" | "local"): boolean {
+    const r = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO objects (id, type, subtype, label, source, privacy, origin)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(obj.id, obj.type, obj.subtype ?? null, obj.label, obj.source ?? null, obj.privacy ?? null, origin);
+    return r.changes > 0;
+  }
+
+  /**
+   * Promotion insert of a CONFIRMED llm relation. Never overwrites an existing row (a
+   * deterministic triple always wins). The caller has already checked endpoints + types.
+   */
+  insertProjectedRelation(rel: OntRelation & { readonly provenance: "llm" | "llm-local" }): boolean {
+    if (!rel.confirmed) throw new Error(`refusing an unconfirmed ${rel.provenance} relation (${rel.relId})`);
+    const r = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO relations (rel_id, rel, source_id, target_id, provenance, confidence, confirmed, evidence)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(rel.relId, rel.rel, rel.sourceId, rel.targetId, rel.provenance, rel.confidence, rel.confirmed, rel.evidence ?? null);
+    return r.changes > 0;
+  }
+
+  /** Replace the persisted deterministic orphan list (one sync-mode rebuild's output). */
+  replaceDeterministicOrphans(list: readonly OntRelation[]): void {
+    this.db.exec(`DELETE FROM deterministic_orphans`);
+    const ins = this.db.prepare(
+      `INSERT OR REPLACE INTO deterministic_orphans
+         (rel_id, rel, source_id, target_id, provenance, confidence, confirmed, evidence, status, reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'orphan', NULL)`,
+    );
+    for (const r of list) {
+      ins.run(r.relId, r.rel, r.sourceId, r.targetId, r.provenance, r.confidence, r.confirmed ?? null, r.evidence ?? null);
+    }
+  }
+
+  deterministicOrphans(): (OntRelation & { status: string; reason: string | null })[] {
+    return (
+      this.db.prepare(`SELECT * FROM deterministic_orphans ORDER BY rel_id`).all() as (RelationRow & {
+        status: string;
+        reason: string | null;
+      })[]
+    ).map((r) => ({ ...rowToRelation(r), status: r.status, reason: r.reason }));
+  }
+
+  setOrphanStatus(relId: string, status: string, reason: string | null): void {
+    this.db.prepare(`UPDATE deterministic_orphans SET status = ?, reason = ? WHERE rel_id = ?`).run(status, reason, relId);
+  }
+
+  /**
+   * Sync-mode question cooldown: stored in proposal_asked (never reset) AND mirrored onto the
+   * live row so today's readers keep working.
+   */
+  recordAsked(kind: "relation" | "object", id: string, date: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO proposal_asked (target_kind, target_id, asked_at) VALUES (?, ?, ?)
+         ON CONFLICT(target_kind, target_id) DO UPDATE SET asked_at = excluded.asked_at`,
+      )
+      .run(kind, id, date);
+    this.applyAskedCooldowns();
+  }
+
+  /** Copy proposal_asked onto the projected rows' asked_at (after every replay). */
+  applyAskedCooldowns(): void {
+    this.db.exec(`
+      UPDATE relation_proposals SET asked_at = (
+        SELECT asked_at FROM proposal_asked a WHERE a.target_kind = 'relation' AND a.target_id = relation_proposals.rel_id);
+      UPDATE object_proposals SET asked_at = (
+        SELECT asked_at FROM proposal_asked a WHERE a.target_kind = 'object' AND a.target_id = object_proposals.obj_id);`);
+  }
+
+  /** local_only / sensitive_local of a projected proposal row, or null when absent. */
+  proposalSyncFlags(kind: "relation" | "object", id: string): { localOnly: boolean; sensitiveLocal: boolean } | null {
+    const r = this.db
+      .prepare(
+        kind === "relation"
+          ? `SELECT local_only, sensitive_local FROM relation_proposals WHERE rel_id = ?`
+          : `SELECT local_only, sensitive_local FROM object_proposals WHERE obj_id = ?`,
+      )
+      .get(id) as { local_only: number; sensitive_local: number } | undefined;
+    return r ? { localOnly: r.local_only === 1, sensitiveLocal: r.sensitive_local === 1 } : null;
+  }
+
+  /** Sync mode: the watermark tables are rewritten from the reconcile's done-set (§7 step 7). */
+  clearSyncWatermarks(): void {
+    this.db.exec(`DELETE FROM enrichment_state; DELETE FROM conversation_extraction_state;`);
+  }
+
+  /** §3 request identity: persist an emitted request (machine-local). */
+  recordIssuedRequest(r: IssuedRequestRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO issued_requests (request_id, request_hash, source_key, body_hash, chunk_id, chunk_sig, issued_at)
+         VALUES (@requestId, @requestHash, @sourceKey, @bodyHash, @chunkId, @chunkSig, @issuedAt)`,
+      )
+      .run({ ...r, chunkId: r.chunkId ?? null, chunkSig: r.chunkSig ?? null });
+  }
+
+  getIssuedRequest(requestId: string): IssuedRequestRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT request_id AS requestId, request_hash AS requestHash, source_key AS sourceKey, body_hash AS bodyHash,
+                chunk_id AS chunkId, chunk_sig AS chunkSig, issued_at AS issuedAt
+           FROM issued_requests WHERE request_id = ?`,
+      )
+      .get(requestId) as IssuedRequestRow | undefined;
+    return r ?? null;
+  }
+
+  /** Raw rows of the projection tables, ordered by key (for the shared-projection dump). */
+  syncProjectionRows(): {
+    objects: Record<string, unknown>[];
+    relations: Record<string, unknown>[];
+    relationProposals: Record<string, unknown>[];
+    objectProposals: Record<string, unknown>[];
+    evidence: Record<string, unknown>[];
+    occurrences: Record<string, unknown>[];
+  } {
+    const all = (sql: string): Record<string, unknown>[] => this.db.prepare(sql).all() as Record<string, unknown>[];
+    return {
+      objects: all(`SELECT * FROM objects ORDER BY id`),
+      relations: all(`SELECT * FROM relations ORDER BY rel_id`),
+      relationProposals: all(`SELECT * FROM relation_proposals ORDER BY rel_id`),
+      objectProposals: all(`SELECT * FROM object_proposals ORDER BY obj_id`),
+      evidence: all(`SELECT * FROM proposal_evidence ORDER BY rel_id, transcript_id, message_id, quote_hash`),
+      occurrences: all(`SELECT * FROM proposal_occurrence ORDER BY occurrence_id`),
+    };
+  }
+
 }

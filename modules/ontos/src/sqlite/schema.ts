@@ -15,7 +15,12 @@ CREATE TABLE IF NOT EXISTS objects (
   source TEXT,
   -- Privacy class of the source record (0.4.0): public | internal | private. The egress
   -- gate sees only a triple, so the verdict has to live with the object.
-  privacy TEXT
+  privacy TEXT,
+  -- Extraction sync (0.5): who owns the row. 'deterministic' = a record defines it (rebuild);
+  -- 'projection' = promoted by a SHARED confirm event; 'local' = promoted by a LOCAL verdict.
+  -- resetSyncProjection() deletes projection/local rows only; a deterministic upsert always
+  -- re-claims the id (ownership transfer, design §7.1).
+  origin TEXT NOT NULL DEFAULT 'deterministic'
 );
 CREATE INDEX IF NOT EXISTS idx_objects_type ON objects(type);
 
@@ -88,7 +93,11 @@ CREATE TABLE IF NOT EXISTS relation_proposals (
   acquiescence_count INTEGER NOT NULL DEFAULT 0,
   last_acquiesced_at TEXT,
   fact_type TEXT,                           -- objective|preference|habit|project_context|state|plan|relationship|environment
-  derived_from TEXT                         -- parent rel_id (derived <= parent clamp)
+  derived_from TEXT,                        -- parent rel_id (derived <= parent clamp)
+  -- Extraction sync (0.5): local_only = projected from machine-local inputs only (excluded
+  -- from the shared projection); sensitive_local = a feeding occurrence was withheld as sensitive.
+  local_only INTEGER NOT NULL DEFAULT 0,
+  sensitive_local INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_trust ON relation_proposals(trust_rank);
 
@@ -145,7 +154,9 @@ CREATE TABLE IF NOT EXISTS object_proposals (
   acquiescence_count INTEGER NOT NULL DEFAULT 0,
   last_acquiesced_at TEXT,
   fact_type TEXT,
-  derived_from TEXT
+  derived_from TEXT,
+  local_only INTEGER NOT NULL DEFAULT 0,
+  sensitive_local INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_obj_proposals_trust ON object_proposals(trust_rank);
 
@@ -262,5 +273,59 @@ CREATE TABLE IF NOT EXISTS link_adjudications (
   decided_at TEXT NOT NULL,
   decided_by TEXT,                             -- 'human' | 'agent' (agent = typed into a proposal)
   PRIMARY KEY (cand_id, anchor_hash)
+);
+
+-- ── Extraction sync (0.5, docs/ontos-extraction-sync-design.md) ──────────────
+-- Every occurrence of a candidate in an artifact (shared or machine-local): the
+-- per-object evidence the proposal tables lack. Projection-owned: reset clears it (§7.1).
+CREATE TABLE IF NOT EXISTS proposal_occurrence (
+  occurrence_id TEXT PRIMARY KEY,              -- <artifactId>#<candidate index>
+  artifact_id TEXT NOT NULL,
+  target_kind TEXT NOT NULL,                   -- relation | object
+  target_id TEXT NOT NULL,
+  source_key TEXT NOT NULL,                    -- data-relative source path
+  body_hash TEXT NOT NULL,
+  chunk_id TEXT,
+  active INTEGER NOT NULL,
+  local_only INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_occurrence_target ON proposal_occurrence(target_kind, target_id);
+
+-- Question cooldown, moved OUT of the projection-owned proposal rows so a reset never
+-- clears it (§10, R9). Machine-local.
+CREATE TABLE IF NOT EXISTS proposal_asked (
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  asked_at TEXT NOT NULL,
+  PRIMARY KEY (target_kind, target_id)
+);
+
+-- Every extraction request emitted to a worker (§3 request identity). A reply is ingested
+-- only when its request_id is known AND the request re-derived from the CURRENT source
+-- hashes to request_hash (index lost ⇒ unknown id ⇒ safe re-extract). Machine-local.
+CREATE TABLE IF NOT EXISTS issued_requests (
+  request_id TEXT PRIMARY KEY,
+  request_hash TEXT NOT NULL,
+  source_key TEXT NOT NULL,
+  body_hash TEXT NOT NULL,
+  chunk_id TEXT,
+  chunk_sig TEXT,
+  issued_at TEXT NOT NULL
+);
+
+-- Deterministic relations the last sync-mode rebuild skipped because an endpoint object
+-- did not exist (its orphan list), retried after confirmed objects are promoted (§7 step
+-- 5b). Rewritten by every sync-mode rebuild, so it never goes stale. Machine-local.
+CREATE TABLE IF NOT EXISTS deterministic_orphans (
+  rel_id TEXT PRIMARY KEY,
+  rel TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  confirmed TEXT,
+  evidence TEXT,
+  status TEXT NOT NULL DEFAULT 'orphan',       -- orphan | inserted | missing-endpoint | type-mismatch
+  reason TEXT
 );
 `;

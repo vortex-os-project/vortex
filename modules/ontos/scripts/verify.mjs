@@ -6,8 +6,8 @@
 // memory + an extract->upsert->guard end-to-end). Run AFTER `npm run build`.
 import assert from "node:assert";
 import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { execFileSync, spawnSync, spawn } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import Database from "better-sqlite3";
@@ -63,6 +63,9 @@ import { makeCandId } from "../dist/sqlite/store.js";
 import { classifyPrivacyValue, privacyForRecord } from "../dist/privacy.js";
 import { domainRangeViolated, DOMAIN_RANGE, RELATION_TYPES } from "../dist/enrich/domain-range.js";
 import { pendingLinkCandidates } from "../dist/enrich/index.js";
+import * as sync from "../dist/sync/index.js";
+import { cpSync, symlinkSync, readdirSync, rmdirSync, writeSync } from "node:fs";
+import { relative, sep } from "node:path";
 
 let passed = 0;
 let failed = 0;
@@ -2962,6 +2965,967 @@ try {
   } finally {
     ps.close();
     rmSync(ptmp, { recursive: true, force: true });
+  }
+}
+
+// ── Extraction sync across machines (docs/ontos-extraction-sync-design.md) ────────────
+// Machines A and B = two temp data dirs (different roots) + two sqlite files, fed the SAME
+// shared file set. Compared through sharedProjectionDump (paths as data-relative keys).
+console.log("\n[extraction sync]");
+{
+  const sroot = mkdtempSync(join(tmpdir(), "vortex-ontos-sync-"));
+  let seq = 0;
+  const PROFILE = sync.extractionProfile({ extractorVersion: "x1", promptVersion: "p1", rules: ["r"], vocabulary: { v: 1 }, chunkSig: "6000/1" });
+  const PROFILE2 = sync.extractionProfile({ extractorVersion: "x1", promptVersion: "p2", rules: ["r"], vocabulary: { v: 1 }, chunkSig: "6000/1" });
+  const TKEY = "_session-archive/normalized/2026/10/sess-T.jsonl";
+  const WKEY = "worklog/2026/10/2026-10-01_0900-w.md";
+  const put = (d, key, text) => {
+    const p = join(d, ...key.split("/"));
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, text);
+    return p;
+  };
+  const transcript = (id, msgs) =>
+    [JSON.stringify({ kind: "session_header", sessionId: id }),
+      ...msgs.map((m, i) => JSON.stringify({ kind: m.who === "agent" ? "assistant_message" : "user_message", text: m.text, at: `2026-10-01T10:0${i}:00.000Z`, hostRaw: { uuid: m.id } }))].join("\n") + "\n";
+  const T_MSGS = [
+    { id: "m1", text: "The billing service depends on the auth gateway for tokens." },
+    { id: "m2", who: "agent", text: "Noted: the e-svc component relates to the alpha decision." },
+    { id: "m3", text: "We decided alpha builds on the beta decision, final." },
+  ];
+  const seed = (d, o = {}) => {
+    put(d, "decision-log/d-alpha.md", "---\nrelations:\n  - builds-on: decision:d-beta\n---\n# Alpha\nWe chose alpha because the cache was flaky under load.\n");
+    put(d, "decision-log/d-beta.md", (o.betaFm ?? "") + "# Beta\nBeta keeps the old queue for compatibility reasons.\n");
+    put(d, WKEY, "---\nstarted: \"09:00\"\n---\n# W\nToday the billing service started depending on the auth gateway.\n");
+    put(d, TKEY, transcript("sess-T", T_MSGS));
+  };
+  const machine = (name, seedOpts) => {
+    const d = join(sroot, `${name}-${++seq}`, "data");
+    mkdirSync(d, { recursive: true });
+    seed(d, seedOpts);
+    const db = join(sroot, `${name}-${seq}.sqlite`);
+    return { d, db, store: new OntosStore(db) };
+  };
+  const R = (st, d, x = {}) => sync.reconcileSynced(st, d, { activeProfile: PROFILE, ...x });
+  const fresh = (d, x = {}) => {
+    const st = new OntosStore(join(sroot, `fresh-${++seq}.sqlite`));
+    try {
+      const r = R(st, d, x);
+      return { dump: sync.sharedProjectionDump(st, d), r };
+    } finally {
+      st.close();
+    }
+  };
+  const art = (d, o) => {
+    const path = join(d, ...o.key.split("/"));
+    const text = readFileSync(path, "utf8");
+    let source;
+    if (o.kind === "record") {
+      const { frontmatter, body } = parseFrontmatter(text);
+      const category = o.key.startsWith("decision-log/") ? "decision" : o.key.startsWith("_memory/") ? "memory" : "worklog";
+      source = { kind: "record", category, key: o.key, bodyHash: sync.bodyHash(body), inputHash: sync.recordInputHashFor({ path, category, frontmatter, body }) };
+    } else {
+      source = { kind: "conversation", category: "conversation", key: o.key, bodyHash: sync.bodyHash(text), transcriptId: JSON.parse(text.split("\n")[0]).sessionId };
+    }
+    const cands = o.candidates ?? [];
+    return sync.writeExtractionArtifact(d, {
+      schema: "ontos-extraction/2", completedAt: o.at ?? "2026-10-01T12:00:00.000Z", machineId: o.machine ?? "A",
+      source, chunk: o.kind === "record" ? null : { id: o.chunk ?? "c0" }, extractionProfile: o.profile ?? PROFILE,
+      requestHash: "a".repeat(64), extractor: { extractorVersion: "x1", promptVersion: "p1", model: "m" },
+      outcome: o.outcome ?? (cands.length ? "proposals" : "reviewed-empty"), withheld: o.withheld ?? 0, candidates: cands,
+    }, { local: !!o.local });
+  };
+  const relC = (src, rel, tgt, o = {}) => {
+    const raw = { sourceRef: src, rel, targetRef: tgt, confidence: o.conf ?? 0.8, verifier: o.verifier ?? "self", agreed: true, evidencePath: o.evidencePath ?? "placeholder" };
+    if (o.messageId) Object.assign(raw, { messageId: o.messageId, quote: o.quote, speaker: "user" });
+    if (o.span) raw.evidenceSpan = o.span;
+    if (o.sensitive) raw.sensitive = true;
+    return {
+      kind: "relation", raw: { ...raw, ...(o.rawExtra ?? {}) },
+      resolved: { relId: makeRelId(src, rel, tgt), sourceId: src, targetId: tgt, sourceResolved: true, targetResolved: true },
+      gate: { verifier: o.verifier ?? "self", egressOptIn: o.verifier === "cross-model" }, tier: o.tier ?? { trust: "low" },
+    };
+  };
+  const objC = (id, label, o) => ({
+    kind: "object",
+    raw: { type: id.split(":")[0], label, proposedId: id, confidence: 0.7, verifier: "self", agreed: true, messageId: o.messageId, quote: o.quote, speaker: "agent" },
+    resolved: { objId: id }, gate: { verifier: "self", egressOptIn: false },
+  });
+  const vd = (d, kind, tkind, id, at, o = {}) => sync.writeVerdictEvent(d, {
+    schema: "ontos-verdict/2", kind, target: { kind: tkind, id }, at, machineId: o.machine ?? "A",
+    ...(kind === "acquiesce" ? { strong: !!o.strong } : {}), ...(o.snapshot ? { snapshot: o.snapshot } : {}),
+  }, { local: !!o.local });
+  const TRUST0 = { trust: "low", trustRank: 1, verifiedBy: "self", confidence: 0.5, evidenceKind: "self", score: 1, contested: false,
+    conversationUse: "low", guardEligible: false, sourceKind: "conversation", conversationTouched: true, factType: null, derivedFrom: null,
+    acquiescenceCount: 0, lastAcquiescedAt: null, proposedAt: null, sourceFamily: null, sourceRecordHash: null, evidenceKey: null,
+    evidenceSpan: null, extractionRunId: null };
+  const objSnap = (id, type, label) => ({ id, type, subtype: null, label, ...TRUST0 });
+  const relSnap = (s, rel, t) => ({ relId: makeRelId(s, rel, t), rel, sourceId: s, targetId: t, sourceResolved: true, targetResolved: true, evidenceSummary: null, ...TRUST0 });
+  /** Copy A's shared sync dir onto B (a git pull). */
+  const pull = (from, to) => cpSync(join(from, "ontos", "sync"), join(to, "ontos", "sync"), { recursive: true });
+  const relRow = (st, id) => st.syncProjectionRows().relationProposals.find((r) => r.rel_id === id);
+  const objRow = (st, id) => st.syncProjectionRows().objectProposals.find((r) => r.obj_id === id);
+  const R_BA = makeRelId("component:billing", "depends-on", "component:auth");
+
+  try {
+    check("sync: canonical JSON / strict UTC / path normaliser", () => {
+      assert.equal(sync.canonicalJson({ b: 1, a: [{ d: 1, c: "x" }], u: undefined }), '{"a":[{"c":"x","d":1}],"b":1}');
+      assert.ok(sync.isStrictUtc("2026-10-14T01:02:03Z") && sync.isStrictUtc("2026-10-14T01:02:03.123Z"));
+      for (const bad of ["2026-10-14T01:02:03+00:00", "2026-10-14 01:02:03Z", "2026-02-31T00:00:00Z", "2026-10-14T01:02:03.12Z", "2026-10-14"]) {
+        assert.equal(sync.isStrictUtc(bad), false, bad);
+      }
+      const d = join(sroot, "norm", "data");
+      // §17: only PATH-TYPED members are normalised; free text stays byte-exact.
+      const n = sync.normalizeSharedPaths({
+        evidencePath: join(d, "worklog", "x.md"), sourceKey: "C:\\elsewhere\\y.md", transcriptPath: "/home/alice/My Documents/x.md",
+        quote: "/home/alice/My Documents/x.md is where it lives", label: "C:\\notes", refsPath: ["/abs/z", "worklog/k.md"],
+      }, d);
+      assert.deepEqual(n, {
+        evidencePath: "worklog/x.md", sourceKey: null, transcriptPath: null,
+        quote: "/home/alice/My Documents/x.md is where it lives", label: "C:\\notes", refsPath: ["worklog/k.md"],
+      });
+      assert.equal(sync.findBadPathField({ raw: { quote: "/home/alice/My Documents/x.md" } }), null, "free text is never a path");
+      assert.equal(sync.findBadPathField({ raw: { evidencePath: "/home/alice/My Documents/x.md" } }), "raw.evidencePath");
+      assert.match(sync.validateArtifact({ schema: "ontos-extraction/2" }) ?? "", /artifactId/);
+    });
+
+    check("sync: exclusive create never replaces an existing file (§15.3)", () => {
+      const p = join(sroot, "excl", "f.json");
+      assert.equal(sync.writeExclusive(p, "a").created, true);
+      assert.equal(sync.writeExclusive(p, "a").created, false, "identical content = same content-addressed file");
+      assert.throws(() => sync.writeExclusive(p, "b"), /refusing to replace/);
+      assert.equal(readFileSync(p, "utf8"), "a");
+    });
+
+    check("sync §13.4: same file set, two import orders, twice, and fresh → byte-identical shared dumps", () => {
+      const A = machine("A"), B = machine("B");
+      try {
+        const files = [
+          art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] }),
+          art(A.d, { kind: "conversation", key: TKEY, candidates: [
+            relC("component:billing", "depends-on", "component:auth", { messageId: "m1", quote: "billing service depends on the auth gateway" }),
+            objC("component:billing", "billing", { messageId: "m1", quote: "The billing service depends" })] }),
+          vd(A.d, "acquiesce", "relation", R_BA, "2026-10-02T10:00:00.000Z", { strong: true }),
+        ];
+        R(A.store, A.d);
+        R(A.store, A.d);
+        for (const f of [...files].reverse()) {
+          const dest = join(B.d, ...relative(A.d, f.path).split(sep));
+          mkdirSync(dirname(dest), { recursive: true });
+          cpSync(f.path, dest);
+        }
+        R(B.store, B.d);
+        const dA = sync.sharedProjectionDump(A.store, A.d);
+        assert.ok(!dA.includes(A.d.replace(/\\/g, "\\\\")) && !dA.includes(A.d), "dump carries no machine root");
+        assert.equal(sync.sharedProjectionDump(B.store, B.d), dA, "A (twice) vs B (reverse order)");
+        assert.equal(fresh(A.d).dump, dA, "old index vs fresh index");
+        const row = relRow(A.store, R_BA);
+        assert.equal(row.conversation_touched, 1);
+        assert.equal(row.acquiescence_count, 1);
+        assert.equal(A.store.corroborationCount(R_BA), 1);
+        assert.ok(objRow(A.store, "component:billing"));
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync §13.4b: an extra local-only occurrence of a shared id leaves the shared dump identical", () => {
+      const A = machine("A"), B = machine("B");
+      try {
+        art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway", conf: 0.6 })] });
+        pull(A.d, B.d);
+        // A-only: a withheld local occurrence of the SAME id (higher confidence) + a local-only id.
+        art(A.d, { kind: "conversation", key: TKEY, local: true, candidates: [
+          relC("component:billing", "depends-on", "component:auth", { messageId: "m1", quote: "billing service depends on the auth gateway", conf: 0.95, sensitive: true }),
+          relC("component:auth", "relates-to", "component:billing", { messageId: "m1", quote: "billing service depends on the auth gateway", sensitive: true })] });
+        R(A.store, A.d);
+        R(B.store, B.d);
+        assert.equal(sync.sharedProjectionDump(A.store, A.d), sync.sharedProjectionDump(B.store, B.d));
+        const row = relRow(A.store, R_BA);
+        assert.equal(row.confidence, 0.6, "shared id aggregated from shared occurrences only");
+        assert.equal(row.conversation_touched, 0, "local evidence never taints a shared row");
+        const loc = relRow(A.store, makeRelId("component:auth", "relates-to", "component:billing"));
+        assert.equal(loc.local_only, 1);
+        assert.equal(loc.sensitive_local, 1);
+        assert.equal(relRow(B.store, makeRelId("component:auth", "relates-to", "component:billing")), undefined);
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync §13.4c + 5y: tampered / renamed sync files are rejected identically everywhere", () => {
+      const A = machine("A"), B = machine("B");
+      try {
+        const good = art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] });
+        const other = art(A.d, { kind: "record", key: "decision-log/d-beta.md", candidates: [relC("decision:d-beta", "relates-to", "decision:d-alpha", { span: "keeps the old queue" })] });
+        R(A.store, A.d); // A has an OLD index that accepted both files
+        assert.ok(relRow(A.store, R_BA));
+        // Tamper 1 (5y): same name, mutated bytes (still canonical JSON).
+        const mutated = JSON.parse(readFileSync(good.path, "utf8"));
+        mutated.candidates[0].raw.confidence = 0.99;
+        writeFileSync(good.path, sync.canonicalJson(mutated));
+        // Tamper 2 (4c): a valid file copied under a name that is not its content hash.
+        cpSync(other.path, join(dirname(other.path), "0000deadbeef-0000deadbeef-rec-00000000deadbeef.json"));
+        pull(A.d, B.d);
+        const rA = R(A.store, A.d), rB = R(B.store, B.d), rF = fresh(A.d);
+        assert.deepEqual(rA.diagnostics, rB.diagnostics);
+        assert.deepEqual(rA.diagnostics, rF.r.diagnostics);
+        assert.equal(rA.diagnostics.length, 2);
+        assert.ok(rA.diagnostics.some((x) => /payload hash/.test(x.reason)));
+        assert.ok(rA.diagnostics.some((x) => /file name/.test(x.reason)));
+        assert.equal(relRow(A.store, R_BA), undefined, "the mutated artifact contributes nothing, even on the old index");
+        assert.equal(sync.sharedProjectionDump(A.store, A.d), rF.dump);
+        assert.equal(sync.sharedProjectionDump(B.store, B.d), rF.dump);
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync §13.4d: a forged 'explicit/high' conversation candidate is recomputed ≤ MEDIUM and never guard-eligible", () => {
+      const A = machine("A");
+      try {
+        const forged = { trust: "high", trustRank: 3, evidenceKind: "explicit", guardEligible: true, verifiedBy: "deterministic" };
+        art(A.d, { kind: "conversation", key: TKEY, candidates: [relC("decision:d-alpha", "builds-on", "decision:d-beta", {
+          messageId: "m3", quote: "alpha builds on the beta decision", verifier: "cross-model", tier: forged, rawExtra: forged })] });
+        R(A.store, A.d);
+        const id = makeRelId("decision:d-alpha", "builds-on", "decision:d-beta");
+        assert.equal(A.store.relationProvenance(id), "deterministic", "fixture: the triple IS deterministic (worst case)");
+        const p = A.store.getProposal(id);
+        assert.ok(p.trustRank <= 2, `trust ${p.trust}`);
+        assert.notEqual(p.evidenceKind, "explicit");
+        assert.equal(p.guardEligible, false);
+        assert.equal(A.store.effectiveGuardEligible(id), false);
+        assert.ok(["low", "medium"].includes(p.conversationUse));
+      } finally { A.store.close(); }
+    });
+
+    check("sync §13.5: an earlier reject beats a later confirm on both machines (also over a legacy confirm file)", () => {
+      const A = machine("A"), B = machine("B");
+      const id = makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+      try {
+        art(A.d, { kind: "record", key: "decision-log/d-beta.md", candidates: [relC("decision:d-beta", "relates-to", "decision:d-alpha", { span: "keeps the old queue" })] });
+        pull(A.d, B.d);
+        R(A.store, A.d);
+        R(B.store, B.d);
+        vd(A.d, "confirm", "relation", id, "2026-10-10T12:00:00.000Z", { snapshot: sync.buildSettlementSnapshot(A.store, "relation", id, A.d) });
+        R(A.store, A.d);
+        assert.equal(A.store.relationProvenance(id), "llm", "non-vacuous: A alone promotes it");
+        const rej = vd(B.d, "reject", "relation", id, "2026-10-10T09:00:00.000Z", { machine: "B", snapshot: sync.buildSettlementSnapshot(B.store, "relation", id, B.d) });
+        pull(A.d, B.d);
+        pull(B.d, A.d);
+        const rA = R(A.store, A.d), rB = R(B.store, B.d);
+        for (const [st, r] of [[A.store, rA], [B.store, rB]]) {
+          const p = st.getProposal(id);
+          assert.equal(p.rejectedAt, "2026-10-10");
+          assert.equal(p.confirmed, null);
+          assert.equal(st.relationProvenance(id), null, "absent from the trusted graph");
+          assert.equal(r.conflicts.length, 1);
+          assert.equal(r.conflicts[0].winner, rej.value.eventId);
+        }
+        assert.equal(sync.sharedProjectionDump(A.store, A.d), sync.sharedProjectionDump(B.store, B.d));
+        // Legacy confirmed-knowledge inputs (§8): conversation-confirmed.md + an ontos: block.
+        // A rejected OBJECT that the legacy file still lists under ontos_objects (the legacy
+        // reader would upsert it as a DETERMINISTIC object, which no reset removes).
+        vd(A.d, "reject", "object", "component:legacy-obj", "2026-10-10T08:00:00.000Z", { snapshot: objSnap("component:legacy-obj", "component", "legacy") });
+        pull(A.d, B.d);
+        for (const d of [A.d, B.d]) {
+          put(d, "ontos/conversation-confirmed.md", `---\nontos_objects:\n  - id: component:legacy-obj\n    type: component\n    label: legacy\nontos_relations:\n  - relId: ${id}\n    rel: relates-to\n    source: decision:d-beta\n    target: decision:d-alpha\n    confirmed: "2026-10-09"\n---\n`);
+          put(d, "decision-log/d-beta.md", `---\nontos:\n  - relId: ${id}\n    rel: relates-to\n    source: decision:d-beta\n    target: decision:d-alpha\n    provenance: llm\n    confirmed: "2026-10-09"\n---\n# Beta\nBeta keeps the old queue for compatibility reasons.\n`);
+        }
+        R(A.store, A.d);
+        assert.equal(A.store.relationProvenance(id), null, "a legacy confirm file cannot undo the winning reject");
+        assert.equal(A.store.objectOrigin("component:legacy-obj"), null, "nor resurrect a rejected object");
+        assert.equal(A.store.getProposal(id).rejectedAt, "2026-10-10");
+        assert.equal(fresh(A.d).dump, sync.sharedProjectionDump(A.store, A.d));
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync §13.5b: endpoint rejected earlier ⇒ relation settled-deferred; a later-arriving earlier confirm promotes it", () => {
+      const A = machine("A"), B = machine("B");
+      const E = "component:e-svc";
+      const id = makeRelId(E, "relates-to", "decision:d-alpha");
+      try {
+        art(A.d, { kind: "conversation", key: TKEY, candidates: [
+          objC(E, "e-svc", { messageId: "m2", quote: "the e-svc component relates to the alpha decision" }),
+          relC(E, "relates-to", "decision:d-alpha", { messageId: "m2", quote: "the e-svc component relates to the alpha decision" })] });
+        R(A.store, A.d);
+        const sE = sync.buildSettlementSnapshot(A.store, "object", E, A.d);
+        vd(A.d, "reject", "object", E, "2026-10-10T10:00:00.000Z", { snapshot: sE });
+        vd(A.d, "confirm", "relation", id, "2026-10-10T11:00:00.000Z", { snapshot: sync.buildSettlementSnapshot(A.store, "relation", id, A.d) });
+        pull(A.d, B.d);
+        for (const m of [A, B]) {
+          const r = R(m.store, m.d);
+          assert.equal(m.store.getProposal(id).confirmed, "2026-10-10", "relation settled");
+          assert.equal(m.store.relationProvenance(id), null, "no trusted edge yet");
+          assert.equal(m.store.objectOrigin(E), null, "E absent");
+          assert.ok(r.deferred.some((x) => x.relId === id));
+        }
+        vd(B.d, "confirm", "object", E, "2026-10-10T09:00:00.000Z", { machine: "B", snapshot: sE });
+        pull(B.d, A.d);
+        for (const m of [A, B]) {
+          R(m.store, m.d);
+          assert.equal(m.store.objectOrigin(E).origin, "projection");
+          assert.equal(m.store.relationProvenance(id), "llm");
+        }
+        const f = fresh(A.d).dump;
+        assert.equal(sync.sharedProjectionDump(A.store, A.d), f);
+        assert.equal(sync.sharedProjectionDump(B.store, B.d), f);
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync §13.5c: a confirm snapshot for an id a record also defines keeps the deterministic object", () => {
+      const A = machine("A");
+      try {
+        vd(A.d, "confirm", "object", "decision:d-alpha", "2026-10-10T10:00:00.000Z", { snapshot: objSnap("decision:d-alpha", "decision", "WRONG LABEL") });
+        R(A.store, A.d);
+        assert.equal(A.store.getObject("decision:d-alpha").label, "Alpha");
+        assert.equal(A.store.objectOrigin("decision:d-alpha").origin, "deterministic");
+        assert.equal(A.store.getObjectProposal("decision:d-alpha").confirmed, "2026-10-10");
+      } finally { A.store.close(); }
+    });
+
+    check("sync §13.5d: an earlier object confirm with a type that violates R's domain/range ⇒ R settled-deferred", () => {
+      const A = machine("A");
+      const id = makeRelId("decision:d-alpha", "applies", "rule:zz");
+      try {
+        vd(A.d, "confirm", "object", "rule:zz", "2026-10-10T09:00:00.000Z", { snapshot: objSnap("rule:zz", "problem", "zz") });
+        vd(A.d, "confirm", "relation", id, "2026-10-10T10:00:00.000Z", { snapshot: relSnap("decision:d-alpha", "applies", "rule:zz") });
+        const r = R(A.store, A.d);
+        assert.equal(A.store.objectOrigin("rule:zz").type, "problem");
+        assert.equal(A.store.relationProvenance(id), null);
+        assert.ok(r.deferred.some((x) => x.relId === id && /domain\/range/.test(x.reason)), JSON.stringify(r.deferred));
+      } finally { A.store.close(); }
+    });
+
+    check("sync §13.5g: a record taking over a promoted object id keeps it (deterministic) and its relations", () => {
+      const A = machine("A");
+      const E = "decision:d-gamma";
+      const id = makeRelId(E, "relates-to", "decision:d-alpha");
+      try {
+        vd(A.d, "confirm", "object", E, "2026-10-10T09:00:00.000Z", { snapshot: objSnap(E, "decision", "gamma (confirmed)") });
+        vd(A.d, "confirm", "relation", id, "2026-10-10T10:00:00.000Z", { snapshot: relSnap(E, "relates-to", "decision:d-alpha") });
+        R(A.store, A.d);
+        assert.equal(A.store.objectOrigin(E).origin, "projection");
+        put(A.d, "decision-log/d-gamma.md", "# Gamma\nGamma is now a real record.\n");
+        R(A.store, A.d);
+        assert.equal(A.store.objectOrigin(E).origin, "deterministic");
+        assert.equal(A.store.getObject(E).label, "Gamma");
+        assert.equal(A.store.relationProvenance(id), "llm", "its confirmed relation survives");
+        assert.equal(fresh(A.d).dump, sync.sharedProjectionDump(A.store, A.d));
+        // Store-level ownership transfer, without a rebuild: upsertObject re-claims the id.
+        A.store.insertProjectedObject({ id: "component:own", type: "component", label: "own" }, "projection");
+        A.store.upsertObject({ id: "component:own", type: "component", label: "own" });
+        A.store.resetSyncProjection();
+        assert.ok(A.store.getObject("component:own"), "reset never deletes a deterministic-owned object");
+      } finally { A.store.close(); }
+    });
+
+    check("sync §13.5h: a record relation whose target exists only via a confirm is present after a fresh rebuild + reconcile", () => {
+      const A = machine("A", { betaFm: "---\nrelations:\n  - relates-to: component:only-confirmed\n---\n" });
+      const id = makeRelId("decision:d-beta", "relates-to", "component:only-confirmed");
+      try {
+        vd(A.d, "confirm", "object", "component:only-confirmed", "2026-10-10T09:00:00.000Z", { snapshot: objSnap("component:only-confirmed", "component", "only") });
+        const r = R(A.store, A.d);
+        assert.equal(A.store.relationProvenance(id), "deterministic");
+        assert.ok(r.orphans.some((o) => o.relId === id && o.status === "inserted"));
+        // A LOCAL-only confirm must not satisfy a deterministic orphan (§10, R10 #2).
+        const B = machine("B", { betaFm: "---\nrelations:\n  - relates-to: component:only-confirmed\n---\n" });
+        try {
+          vd(B.d, "confirm", "object", "component:only-confirmed", "2026-10-10T09:00:00.000Z", { local: true, snapshot: objSnap("component:only-confirmed", "component", "only") });
+          const rb = R(B.store, B.d);
+          assert.equal(B.store.objectOrigin("component:only-confirmed").origin, "local");
+          assert.equal(B.store.relationProvenance(id), null);
+          assert.ok(rb.orphans.some((o) => o.relId === id && o.status === "missing-endpoint"));
+        } finally { B.store.close(); }
+      } finally { A.store.close(); }
+    });
+
+    check("sync §13.5i: a local-only conversation occurrence never changes a shared record-sourced row", () => {
+      const A = machine("A"), B = machine("B");
+      const id = makeRelId("decision:d-alpha", "builds-on", "decision:d-beta");
+      try {
+        art(A.d, { kind: "record", key: "decision-log/d-alpha.md", candidates: [relC("decision:d-alpha", "builds-on", "decision:d-beta", { span: "We chose alpha because the cache" })] });
+        pull(A.d, B.d);
+        art(A.d, { kind: "conversation", key: TKEY, local: true, candidates: [relC("decision:d-alpha", "builds-on", "decision:d-beta", { messageId: "m3", quote: "alpha builds on the beta decision", sensitive: true })] });
+        R(A.store, A.d);
+        R(B.store, B.d);
+        assert.equal(sync.sharedProjectionDump(A.store, A.d), sync.sharedProjectionDump(B.store, B.d));
+        const row = relRow(A.store, id);
+        assert.equal(row.local_only, 0);
+        assert.equal(row.conversation_touched, 0);
+        assert.equal(row.guard_eligible, 1, "record + deterministic corroboration stays guard-eligible");
+        assert.equal(A.store.effectiveGuardEligible(id), true);
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync §13.5k: a new artifact for W leaves T's unsettled proposal unchanged; equals a fresh index", () => {
+      const A = machine("A");
+      const idT = makeRelId("component:auth", "relates-to", "component:billing");
+      try {
+        art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] });
+        art(A.d, { kind: "conversation", key: TKEY, candidates: [relC("component:auth", "relates-to", "component:billing", { messageId: "m1", quote: "billing service depends on the auth gateway" })] });
+        vd(A.d, "acquiesce", "relation", idT, "2026-10-02T10:00:00.000Z", { strong: false });
+        R(A.store, A.d);
+        const before = relRow(A.store, idT);
+        const wPath = join(A.d, ...WKEY.split("/"));
+        writeFileSync(wPath, readFileSync(wPath, "utf8") + "Later the billing service relates to the alpha decision.\n");
+        art(A.d, { kind: "record", key: WKEY, at: "2026-10-03T12:00:00.000Z", candidates: [relC("component:billing", "relates-to", "decision:d-alpha", { span: "billing service relates to the alpha decision" })] });
+        R(A.store, A.d);
+        assert.deepEqual(relRow(A.store, idT), before);
+        assert.equal(relRow(A.store, R_BA), undefined, "W's old-revision proposal is gone");
+        assert.ok(relRow(A.store, makeRelId("component:billing", "relates-to", "decision:d-alpha")));
+        assert.equal(fresh(A.d).dump, sync.sharedProjectionDump(A.store, A.d));
+      } finally { A.store.close(); }
+    });
+
+    check("sync §13.5n: dropping profile P from compatibleProfiles purges P-only proposals, as on a fresh index", () => {
+      const A = machine("A");
+      const idP = R_BA;
+      const idQ = makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+      try {
+        art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] });
+        art(A.d, { kind: "record", key: "decision-log/d-beta.md", profile: PROFILE2, candidates: [relC("decision:d-beta", "relates-to", "decision:d-alpha", { span: "keeps the old queue" })] });
+        const both = { activeProfile: PROFILE, compatibleProfiles: [PROFILE, PROFILE2] };
+        let r = R(A.store, A.d, both);
+        assert.ok(relRow(A.store, idP) && relRow(A.store, idQ));
+        assert.ok(r.watermarks.records.some((w) => w.key === WKEY));
+        art(A.d, { kind: "record", key: "decision-log/d-alpha.md", profile: PROFILE2, outcome: "reviewed-empty" });
+        const onlyQ = { activeProfile: PROFILE2, compatibleProfiles: [PROFILE2] };
+        r = R(A.store, A.d, onlyQ);
+        assert.equal(relRow(A.store, idP), undefined, "P-only proposal gone");
+        assert.ok(relRow(A.store, idQ));
+        assert.ok(!r.watermarks.records.some((w) => w.key === WKEY), "W back in the backlog");
+        assert.ok(r.watermarks.records.some((w) => w.key === "decision-log/d-alpha.md"), "reviewed-empty marks done");
+        assert.equal(fresh(A.d, onlyQ).dump, sync.sharedProjectionDump(A.store, A.d));
+      } finally { A.store.close(); }
+    });
+
+    check("sync §13.5z: editing transcript T in place drops its proposals, evidence and watermark, as on a fresh index", () => {
+      const A = machine("A");
+      try {
+        art(A.d, { kind: "conversation", key: TKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { messageId: "m1", quote: "billing service depends on the auth gateway" })] });
+        let r = R(A.store, A.d);
+        assert.ok(r.watermarks.transcripts.some((w) => w.transcriptId === "sess-T"));
+        assert.equal(A.store.corroborationCount(R_BA), 1);
+        put(A.d, TKEY, transcript("sess-T", [...T_MSGS, { id: "m4", text: "One more line changes the transcript." }]));
+        art(A.d, { kind: "record", key: "decision-log/d-beta.md", outcome: "reviewed-empty" }); // unrelated write
+        r = R(A.store, A.d);
+        assert.equal(relRow(A.store, R_BA), undefined);
+        assert.equal(A.store.corroborationCount(R_BA), 0);
+        assert.ok(!r.watermarks.transcripts.some((w) => w.transcriptId === "sess-T"));
+        assert.equal(fresh(A.d).dump, sync.sharedProjectionDump(A.store, A.d));
+      } finally { A.store.close(); }
+    });
+
+    check("sync §15.1: a settlement snapshot recreates the row column-for-column on a machine with no occurrence", () => {
+      const A = machine("A"), B = machine("B");
+      try {
+        art(A.d, { kind: "conversation", key: TKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { messageId: "m1", quote: "billing service depends on the auth gateway", conf: 0.66 })] });
+        vd(A.d, "acquiesce", "relation", R_BA, "2026-10-02T10:00:00.000Z", { strong: true });
+        vd(A.d, "acquiesce", "relation", R_BA, "2026-10-02T18:00:00.000Z", { strong: true }); // same UTC day: not counted
+        vd(A.d, "acquiesce", "relation", R_BA, "2026-10-03T10:00:00.000Z", { strong: false });
+        R(A.store, A.d);
+        const before = relRow(A.store, R_BA);
+        assert.equal(before.acquiescence_count, 2, "sameUtcDay replay");
+        assert.equal(before.score, 1 + 1.5 + 0.5);
+        vd(A.d, "confirm", "relation", R_BA, "2026-10-05T00:00:00.000Z", { snapshot: sync.buildSettlementSnapshot(A.store, "relation", R_BA, A.d) });
+        cpSync(join(A.d, "ontos", "sync", "verdict"), join(B.d, "ontos", "sync", "verdict"), { recursive: true }); // events only
+        R(A.store, A.d);
+        R(B.store, B.d);
+        const norm = (row, d) => ({ ...row, evidence_path: sync.toDataKey(d, row.evidence_path) });
+        const a = norm(relRow(A.store, R_BA), A.d), b = norm(relRow(B.store, R_BA), B.d);
+        assert.deepEqual(b, a, "B (snapshot only) == A");
+        assert.deepEqual({ ...a, confirmed: null }, norm(before, A.d), "settled row == the row the reader saw, plus the date");
+        assert.equal(a.confirmed, "2026-10-05");
+        const now = "2026-12-01T00:00:00.000Z";
+        assert.equal(B.store.effectiveConversationUse(R_BA, now), A.store.effectiveConversationUse(R_BA, now));
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync §15.4: inputs changing mid-run are retried, and never committed if they keep changing", () => {
+      const A = machine("A");
+      try {
+        art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] });
+        R(A.store, A.d);
+        const wPath = join(A.d, ...WKEY.split("/"));
+        const before = sync.sharedProjectionDump(A.store, A.d);
+        const r1 = R(A.store, A.d, { beforeCommit: (n) => { if (n === 1) writeFileSync(wPath, readFileSync(wPath, "utf8") + "edit\n"); } });
+        assert.equal(r1.committed, true);
+        assert.equal(r1.attempts, 2);
+        assert.equal(relRow(A.store, R_BA), undefined, "the retry saw the edited W");
+        const mid = sync.sharedProjectionDump(A.store, A.d);
+        const r2 = R(A.store, A.d, { beforeCommit: () => writeFileSync(wPath, readFileSync(wPath, "utf8") + "again\n") });
+        assert.equal(r2.committed, false);
+        assert.equal(r2.attempts, 3);
+        assert.deepEqual(r2.changedInputs, [WKEY]);
+        assert.equal(sync.sharedProjectionDump(A.store, A.d), mid, "nothing committed");
+        assert.notEqual(before, mid);
+      } finally { A.store.close(); }
+    });
+    // ── fix round (implementation review, design §17) ──────────────────────────
+    const fname = (p) => p.split(/[\\/]/).pop();
+    const listed = (dir) => sync.listJsonFiles(dir);
+
+    check("sync fix#1: sensitive candidates are refused by the shared writer AND the shared reader (§17)", () => {
+      const A = machine("A");
+      try {
+        assert.throws(() => art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway", sensitive: true })] }), /sensitive/);
+        assert.throws(() => art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "token sk-proj-abcdefghijklmnopqrstuvwx leaked" })] }), /sensitive/, "filter-flagged");
+        const loc = art(A.d, { kind: "record", key: WKEY, local: true, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway", sensitive: true })] });
+        // A hand-carried copy of that LOCAL file into sync/ (valid name/id/hash) is still refused.
+        const into = join(A.d, "ontos", "sync", "extract", "2026", "10");
+        mkdirSync(into, { recursive: true });
+        cpSync(loc.path, join(into, fname(loc.path)));
+        const r = R(A.store, A.d);
+        assert.ok(r.diagnostics.some((x) => /sensitive/.test(x.reason)), JSON.stringify(r.diagnostics));
+        assert.equal(relRow(A.store, R_BA).local_only, 1, "only the local copy feeds the projection");
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#3: writers refuse a symlinked/junctioned dir; readers and source keys never follow one (§17)", () => {
+      const A = machine("A");
+      const elsewhere = join(sroot, `elsewhere-${++seq}`);
+      try {
+        mkdirSync(elsewhere, { recursive: true });
+        mkdirSync(join(A.d, "ontos", "sync", "extract"), { recursive: true });
+        symlinkSync(elsewhere, join(A.d, "ontos", "sync", "extract", "2026"), "junction");
+        assert.throws(() => art(A.d, { kind: "record", key: WKEY, outcome: "reviewed-empty" }), /symlink/);
+        assert.deepEqual(readdirSync(elsewhere), [], "nothing was written through the junction");
+        rmdirSync(join(A.d, "ontos", "sync", "extract", "2026")); // drop the junction (not its target)
+        // A verdict dir behind a junction is never read.
+        const C = machine("C");
+        try {
+          vd(C.d, "confirm", "object", "component:via-link", "2026-10-10T09:00:00.000Z", { snapshot: objSnap("component:via-link", "component", "x") });
+          mkdirSync(join(A.d, "ontos", "sync"), { recursive: true });
+          symlinkSync(join(C.d, "ontos", "sync", "verdict"), join(A.d, "ontos", "sync", "verdict"), "junction");
+        } finally { C.store.close(); }
+        // A transcript reachable only through a junction INSIDE the data dir: key resolution
+        // and the transcript walk must agree that it is absent.
+        put(A.d, "real-t/sess-J.jsonl", transcript("sess-J", [{ id: "j1", text: "The billing service depends on the auth gateway for tokens." }]));
+        symlinkSync(join(A.d, "real-t"), join(A.d, "_session-archive", "normalized", "2026", "11"), "junction");
+        const JKEY = "_session-archive/normalized/2026/11/sess-J.jsonl";
+        art(A.d, { kind: "conversation", key: JKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { messageId: "j1", quote: "billing service depends on the auth gateway" })] });
+        const r = R(A.store, A.d);
+        assert.equal(A.store.objectOrigin("component:via-link"), null, "junctioned verdict dir ignored");
+        assert.equal(relRow(A.store, R_BA), undefined, "a key through a junction is an absent source");
+        assert.ok(!r.watermarks.transcripts.some((w) => w.transcriptId === "sess-J"));
+        assert.ok(A.store.syncProjectionRows().occurrences.every((o) => o.active === 0));
+        assert.equal(sync.resolveSourcePath(A.d, JKEY), null);
+        assert.ok(sync.resolveSourcePath(A.d, "real-t/sess-J.jsonl"));
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#4: legacy unsettled proposals replay as local-only occurrences under their legacy hash", () => {
+      const A = machine("A"), B = machine("B");
+      const id = makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+      const objId = "component:legacy-conv";
+      try {
+        const betaBody = parseFrontmatter(readFileSync(join(A.d, "decision-log", "d-beta.md"), "utf8")).body;
+        put(A.d, "ontos/local/legacy.json", JSON.stringify({ legacyProfile: PROFILE, records: [], transcripts: [], occurrences: [
+          { target: { kind: "relation", id }, sourceKind: "record", sourceKey: "decision-log/d-beta.md", legacyHash: sync.sha256Hex(betaBody).slice(0, 16), sensitive: false,
+            row: { ...relSnap("decision:d-beta", "relates-to", "decision:d-alpha"), sourceKind: "record", conversationTouched: false, score: 3, acquiescenceCount: 2, lastAcquiescedAt: "2026-09-01T00:00:00.000Z", evidenceKey: "decision-log/d-beta.md" } },
+          { target: { kind: "object", id: objId }, sourceKind: "conversation", sourceKey: TKEY, legacyHash: sync.sha256Hex(readFileSync(join(A.d, ...TKEY.split("/")))), row: objSnap(objId, "component", "legacy conv") },
+          { target: { kind: "object", id: "component:bad" }, sourceKind: "record", sourceKey: "/abs/x.md", legacyHash: "x", row: {} },
+        ] }));
+        vd(A.d, "acquiesce", "relation", id, "2026-10-02T10:00:00.000Z", { strong: false });
+        pull(A.d, B.d);
+        const r = R(A.store, A.d);
+        R(B.store, B.d);
+        const row = relRow(A.store, id);
+        assert.ok(row, "legacy proposal survives the first reconcile");
+        assert.equal(row.local_only, 1);
+        assert.equal(row.score, 3.5, "legacy_trust is the starting trust; new events replay on top");
+        assert.equal(row.acquiescence_count, 3);
+        assert.equal(row.evidence_path, join(A.d, "decision-log", "d-beta.md"));
+        assert.equal(objRow(A.store, objId).sensitive_local, 1, "conversation-sourced legacy defaults to sensitive");
+        assert.ok(r.diagnostics.some((x) => /occurrences\[2\]/.test(x.file)), "a malformed entry is reported");
+        assert.equal(sync.sharedProjectionDump(A.store, A.d), sync.sharedProjectionDump(B.store, B.d));
+        put(A.d, "decision-log/d-beta.md", "# Beta\nBeta changed its mind.\n");
+        R(A.store, A.d);
+        assert.equal(relRow(A.store, id), undefined, "obeys source edits (legacy hash no longer matches)");
+        assert.ok(objRow(A.store, objId));
+      } finally { A.store.close(); B.store.close(); }
+    });
+
+    check("sync fix#5: a PRESENT record anchor must occur in the body; an absent one is allowed as in today's ingest", () => {
+      const A = machine("A");
+      try {
+        art(A.d, { kind: "record", key: WKEY, candidates: [
+          relC("component:a1", "depends-on", "component:b1", {}),
+          relC("component:a2", "depends-on", "component:b2", { span: "10-20" }),
+          relC("component:a3", "depends-on", "component:b3", { span: "this sentence is not in the record" }),
+          relC("component:a4", "depends-on", "component:b4", { rawExtra: { quote: "billing service started depending" } }),
+        ] });
+        const r = R(A.store, A.d);
+        assert.deepEqual(r.skipped.map((x) => x.reason), ["bad-anchor"], "only the fabricated span is refused");
+        assert.ok(relRow(A.store, makeRelId("component:a1", "depends-on", "component:b1")), "no anchor text: allowed, as today's ingest");
+        assert.ok(relRow(A.store, makeRelId("component:a2", "depends-on", "component:b2")), "numeric span = no anchor text: allowed");
+        assert.equal(relRow(A.store, makeRelId("component:a3", "depends-on", "component:b3")), undefined, "a span not in the body is refused");
+        assert.ok(relRow(A.store, makeRelId("component:a4", "depends-on", "component:b4")), "raw.quote is an anchor");
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#6: a copy in another YYYY/MM dir is rejected and a same-id copy is de-duplicated (no rollback loop)", () => {
+      const A = machine("A");
+      try {
+        const f = art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] });
+        mkdirSync(join(A.d, "ontos", "sync", "extract", "2026", "11"), { recursive: true });
+        cpSync(f.path, join(A.d, "ontos", "sync", "extract", "2026", "11", fname(f.path)));
+        mkdirSync(join(A.d, "ontos", "local", "extract", "2026", "10"), { recursive: true });
+        cpSync(f.path, join(A.d, "ontos", "local", "extract", "2026", "10", fname(f.path)));
+        const r = R(A.store, A.d);
+        assert.equal(r.committed, true);
+        assert.ok(r.diagnostics.some((x) => /directory does not match/.test(x.reason)));
+        const occ = A.store.syncProjectionRows().occurrences.filter((o) => o.target_id === R_BA);
+        assert.equal(occ.length, 1);
+        assert.equal(relRow(A.store, R_BA).local_only, 0);
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#7a (r4): checkReply re-derives the request from the CURRENT source; a stale request in hand is useless", () => {
+      const A = machine("A");
+      try {
+        const build = (text, issued) => ({ path: issued.sourceKey, prose: parseFrontmatter(text).body, rules: ["r"] });
+        const wPath = join(A.d, ...WKEY.split("/"));
+        const Q = build(readFileSync(wPath, "utf8"), { sourceKey: WKEY });
+        sync.recordIssuedRequest(A.store, { requestId: "r1", requestHash: sync.requestHash(Q), sourceKey: WKEY, bodyHash: "b", issuedAt: "2026-10-01T00:00:00.000Z" });
+        assert.deepEqual(sync.checkReply(A.store, A.d, "r2", build), { ok: false, reason: "unknown-request" });
+        assert.equal(sync.checkReply(A.store, A.d, "r1", build).ok, true);
+        writeFileSync(wPath, readFileSync(wPath, "utf8") + "an edit after emit\n");
+        assert.deepEqual(sync.checkReply(A.store, A.d, "r1", build), { ok: false, reason: "request-changed" });
+        let sawText = null;
+        sync.checkReply(A.store, A.d, "r1", (text) => { sawText = text; return Q; });
+        assert.match(sawText, /an edit after emit/, "the builder is handed the CURRENT source text");
+        rmSync(wPath);
+        assert.deepEqual(sync.checkReply(A.store, A.d, "r1", build), { ok: false, reason: "source-missing" });
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#7b: precheck + outbox — refused verdicts write nothing; accepted ones are applied; lock and scope hold", () => {
+      const A = machine("A");
+      const id = makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+      const verdictDir = join(A.d, "ontos", "sync", "verdict");
+      const opts = { activeProfile: PROFILE };
+      const req = (kind, tkind, tid, extra = {}) => ({ kind, target: { kind: tkind, id: tid }, at: "2026-10-10T10:00:00.000Z", machineId: "A", ...extra });
+      try {
+        art(A.d, { kind: "record", key: "decision-log/d-beta.md", candidates: [relC("decision:d-beta", "relates-to", "decision:d-alpha", { span: "keeps the old queue" })] });
+        art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] });
+        assert.deepEqual(sync.writeVerdictChecked(A.store, A.d, req("confirm", "relation", "nope"), opts), { written: false, reason: "target-missing" });
+        assert.deepEqual(sync.writeVerdictChecked(A.store, A.d, req("confirm", "relation", R_BA), opts), { written: false, reason: "endpoint-missing" });
+        assert.deepEqual(listed(verdictDir), [], "a refused precheck writes nothing");
+        const ok = sync.writeVerdictChecked(A.store, A.d, req("confirm", "relation", id), opts);
+        assert.equal(ok.written, true);
+        assert.equal(ok.local, false);
+        assert.equal(A.store.relationProvenance(id), "llm", "applied by the trailing reconcile");
+        assert.deepEqual(sync.writeVerdictChecked(A.store, A.d, req("reject", "relation", id), opts), { written: false, reason: "target-settled" });
+        assert.equal(sync.writeVerdictChecked(A.store, A.d, req("acquiesce", "relation", R_BA, { strong: true }), opts).written, true);
+        // A sensitive local-only proposal: the verdict is LOCAL, never under sync/.
+        art(A.d, { kind: "conversation", key: TKEY, local: true, candidates: [relC("component:auth", "relates-to", "component:billing", { messageId: "m1", quote: "billing service depends on the auth gateway", sensitive: true })] });
+        const before = listed(verdictDir).length;
+        const loc = sync.writeVerdictChecked(A.store, A.d, req("reject", "relation", makeRelId("component:auth", "relates-to", "component:billing")), opts);
+        assert.equal(loc.written && loc.local, true);
+        assert.ok(loc.path.startsWith(join(A.d, "ontos", "local")));
+        assert.equal(listed(verdictDir).length, before);
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#7c: the watermark done-set is persisted into enrichment_state / conversation_extraction_state", () => {
+      const A = machine("A");
+      try {
+        const w = art(A.d, { kind: "record", key: WKEY, outcome: "reviewed-empty" });
+        art(A.d, { kind: "conversation", key: TKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { messageId: "m1", quote: "billing service depends on the auth gateway" })] });
+        A.store.setExtractionState(join(A.d, "decision-log", "stale.md"), "deadbeef", null); // stale row
+        R(A.store, A.d);
+        assert.equal(A.store.getExtractionHash(join(A.d, ...WKEY.split("/"))), w.value.source.inputHash);
+        assert.equal(A.store.getExtractionHash(join(A.d, "decision-log", "stale.md")), null, "rewritten from scratch");
+        const t = A.store.getTranscriptExtraction("sess-T");
+        assert.equal(t.contentHash, sync.bodyHash(readFileSync(join(A.d, ...TKEY.split("/")), "utf8")));
+        assert.equal(t.chunkSig, "6000/1");
+        assert.ok(A.store.extractedTranscriptIds().includes("sess-T"));
+        put(A.d, TKEY, transcript("sess-T", [...T_MSGS, { id: "m9", text: "edit" }]));
+        R(A.store, A.d);
+        assert.equal(A.store.getTranscriptExtraction("sess-T"), null);
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#8 (r3): no hard links ⇒ a clear refusal and NOTHING at the final name; different bytes never replace", () => {
+      const A = machine("A");
+      try {
+        const dir = join(A.d, "ontos", "sync", "extract", "2026", "10");
+        const target = join(dir, "x.json");
+        const noLink = () => { throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" }); };
+        assert.throws(() => sync.writeExclusive(target, "{\"a\":1}", { link: noLink }), /hard links/);
+        assert.equal(existsSync(target), false, "no final file");
+        assert.deepEqual(readdirSync(dir), [], "no temp left behind either");
+        assert.equal(sync.writeExclusive(target, "{\"a\":1}").created, true);
+        writeFileSync(join(dir, "partial.json"), "{\"a\"");
+        assert.throws(() => sync.writeExclusive(join(dir, "partial.json"), "{\"a\":1}"), /refusing to replace/, "even a prefix is never replaced");
+        assert.throws(() => sync.writeExclusive(target, "{\"a\":2}"), /refusing to replace/);
+        assert.equal(readFileSync(target, "utf8"), "{\"a\":1}");
+      } finally { A.store.close(); }
+    });
+
+    check("sync r5#1: short writes are completed, a zero-byte write publishes NOTHING (no corrupt write-once file)", () => {
+      const A = machine("A");
+      try {
+        const dir = join(A.d, "ontos", "sync", "extract", "2026", "10");
+        const payload = "{\"a\":\"한글 payload\"}";
+        // 1 byte per call: the loop must still land the complete payload.
+        const oneByte = (fd, buf, off) => writeSync(fd, buf, off, 1);
+        assert.equal(sync.writeExclusive(join(dir, "slow.json"), payload, { write: oneByte }).created, true);
+        assert.equal(readFileSync(join(dir, "slow.json"), "utf8"), payload);
+        // A write that makes no progress must throw and leave no final file and no temp.
+        const stuck = () => 0;
+        assert.throws(() => sync.writeExclusive(join(dir, "stuck.json"), payload, { write: stuck }), /short write/);
+        assert.equal(existsSync(join(dir, "stuck.json")), false, "no final file");
+        assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".tmp")), [], "no temp left behind");
+        assert.equal(sync.writeExclusive(join(dir, "stuck.json"), payload).created, true, "a later full write still succeeds");
+      } finally { A.store.close(); }
+    });
+
+    check("sync r5#2: a malformed legacy.json array entry (null) is skipped, the reconcile still commits", () => {
+      const A = machine("A");
+      try {
+        put(A.d, "ontos/local/legacy.json", JSON.stringify({ legacyProfile: PROFILE, records: [null, 7], transcripts: [null], occurrences: [null] }));
+        const r = R(A.store, A.d);
+        assert.equal(r.committed, true);
+      } finally { A.store.close(); }
+    });
+
+    check("sync r4#1: verdict sequences and reconciles from concurrent PROCESSES never overlap (SQLite write lock)", () => {
+      const M = machine("M");
+      const id = makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+      try {
+        art(M.d, { kind: "record", key: "decision-log/d-beta.md", candidates: [relC("decision:d-beta", "relates-to", "decision:d-alpha", { span: "keeps the old queue" })] });
+        R(M.store, M.d);
+      } finally { M.store.close(); }
+      const L = join(sroot, `lock-${++seq}`);
+      mkdirSync(L, { recursive: true });
+      const distUrl = (rel) => pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "dist", ...rel.split("/"))).href;
+      const counter = join(L, "counter"), log = join(L, "log");
+      writeFileSync(counter, "0");
+      writeFileSync(log, "");
+      const child = join(L, "child.mjs");
+      writeFileSync(child, [
+        `import { OntosStore } from ${JSON.stringify(distUrl("sqlite/index.js"))};`,
+        `import * as sync from ${JSON.stringify(distUrl("sync/index.js"))};`,
+        `import { readFileSync, writeFileSync, appendFileSync } from "node:fs";`,
+        `const [mode, dataDir, db, counter, log, idx, iters, profile, relId] = process.argv.slice(2);`,
+        `const cell = new Int32Array(new SharedArrayBuffer(4));`,
+        `const now = () => performance.timeOrigin + performance.now();`,
+        `const critical = (enter) => { const n = Number(readFileSync(counter, "utf8")); Atomics.wait(cell, 0, 0, 3); writeFileSync(counter, String(n + 1)); appendFileSync(log, enter + " " + now() + " " + mode + idx + "\\n"); };`,
+        `const store = new OntosStore(db);`,
+        `for (let i = 0; i < Number(iters); i++) {`,
+        `  if (mode === "v") {`,
+        `    let calls = 0, enter = 0;`,
+        `    const at = new Date(Date.UTC(2026, 9, 1) + (Number(idx) * 100 + i) * 60000).toISOString();`,
+        `    const r = sync.writeVerdictChecked(store, dataDir, { kind: "acquiesce", target: { kind: "relation", id: relId }, at, machineId: "M" + idx, strong: false },`,
+        `      { activeProfile: profile, beforeCommit: () => { calls++; if (calls === 1) enter = now(); else critical(enter); } });`,
+        `    if (!r.written) { console.error("not written", r); process.exit(2); }`,
+        `  } else {`,
+        `    sync.reconcileSynced(store, dataDir, { activeProfile: profile, beforeCommit: () => critical(now()) });`,
+        `  }`,
+        `}`,
+        `store.close();`,
+      ].join("\n"));
+      const parent = join(L, "parent.mjs");
+      writeFileSync(parent, [
+        `import { spawn } from "node:child_process";`,
+        `const [child, ...rest] = process.argv.slice(2);`,
+        `const jobs = JSON.parse(rest.pop());`,
+        `const codes = await Promise.all(jobs.map((j) => new Promise((res) => {`,
+        `  spawn(process.execPath, [child, ...j], { stdio: "inherit" }).on("exit", (c) => res(c));`,
+        `})));`,
+        `process.exit(codes.every((c) => c === 0) ? 0 : 1);`,
+      ].join("\n"));
+      const ITERS = 4;
+      const jobs = [];
+      for (let k = 0; k < 3; k++) jobs.push(["v", M.d, M.db, counter, log, String(k), String(ITERS), PROFILE, id]);
+      for (let k = 0; k < 3; k++) jobs.push(["r", M.d, M.db, counter, log, String(k), String(ITERS), PROFILE, id]);
+      const res = spawnSync(process.execPath, [parent, child, JSON.stringify(jobs)], { encoding: "utf8", timeout: 180000 });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(Number(readFileSync(counter, "utf8")), jobs.length * ITERS, "no lost update ⇒ one holder at a time");
+      const spans = readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" ")).map(([a, b, w]) => [Number(a), Number(b), w]).sort((x, y) => x[0] - y[0]);
+      assert.equal(spans.length, jobs.length * ITERS);
+      for (let i = 1; i < spans.length; i++) assert.ok(spans[i][0] >= spans[i - 1][1] - 0.5, `overlap: ${spans[i - 1]} / ${spans[i]}`);
+      assert.equal(listed(join(M.d, "ontos", "sync", "verdict")).length, 3 * ITERS, "every verdict sequence wrote its event");
+      const st = new OntosStore(M.db);
+      try {
+        R(st, M.d);
+        assert.equal(sync.listJsonFiles(join(M.d, "ontos", "sync", "verdict")).length, 3 * ITERS);
+      } finally { st.close(); }
+    });
+
+    check("sync r4#1b: a process SIGKILLed inside the write transaction leaves no lock; the next one proceeds", () => {
+      const K = machine("K");
+      K.store.close();
+      const L = join(sroot, `kill-${++seq}`);
+      mkdirSync(L, { recursive: true });
+      const distUrl = (rel) => pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "dist", ...rel.split("/"))).href;
+      const holding = join(L, "holding");
+      const holder = join(L, "holder.mjs");
+      writeFileSync(holder, [
+        `import { OntosStore } from ${JSON.stringify(distUrl("sqlite/index.js"))};`,
+        `import { writeFileSync } from "node:fs";`,
+        `const [db, holding] = process.argv.slice(2);`,
+        `const store = new OntosStore(db);`,
+        `const cell = new Int32Array(new SharedArrayBuffer(4));`,
+        `store.writeTransaction(() => { store.recordAsked("relation", "x", "2026-10-01"); writeFileSync(holding, "1"); for (;;) Atomics.wait(cell, 0, 0, 1000); });`,
+      ].join("\n"));
+      const proc = spawn(process.execPath, [holder, K.db, holding], { stdio: "ignore" });
+      const cell = new Int32Array(new SharedArrayBuffer(4));
+      const until = (pred, ms) => { const end = Date.now() + ms; while (!pred() && Date.now() < end) Atomics.wait(cell, 0, 0, 20); return pred(); };
+      const tryWrite = () => {
+        const db = new Database(K.db, { timeout: 0 });
+        // SQLITE_IOERR* is transient on Windows while the killed process's file handles are
+        // still being torn down (measured: never seen once the child's exit event has fired) —
+        // treat it like BUSY ("not yet"), anything else is a real failure.
+        try { db.prepare("BEGIN IMMEDIATE").run(); db.prepare("ROLLBACK").run(); return true; } catch (e) { if (e.code !== "SQLITE_BUSY" && !String(e.code).startsWith("SQLITE_IOERR")) throw e; return false; } finally { db.close(); }
+      };
+      try {
+        assert.ok(until(() => existsSync(holding), 20000), "holder entered the transaction");
+        assert.equal(tryWrite(), false, "the write lock is really held");
+        proc.kill("SIGKILL");
+        const dead = () => { try { process.kill(proc.pid, 0); return false; } catch { return true; } };
+        assert.ok(until(dead, 10000), "holder died");
+        assert.ok(until(tryWrite, 5000), "the OS released the lock — no stale state");
+        const st = new OntosStore(K.db);
+        try {
+          const t0 = Date.now();
+          const r = R(st, K.d);
+          assert.equal(r.committed, true);
+          assert.ok(Date.now() - t0 < 30000, "proceeds within busy_timeout");
+          assert.equal(st.syncProjectionRows().relationProposals.length, 0);
+        } finally { st.close(); }
+      } finally {
+        try { proc.kill("SIGKILL"); } catch { /* gone */ }
+      }
+    });
+
+    check("sync r4#2: a record or transcript that appears AFTER its listing makes the attempt retry (§15.4)", () => {
+      const A = machine("A");
+      try {
+        let r = R(A.store, A.d, { beforeCommit: (n) => { if (n === 1) put(A.d, "decision-log/d-new.md", "# New\nA brand new decision.\n"); } });
+        assert.equal(r.committed, true);
+        assert.equal(r.attempts, 2, "a new record invalidates attempt 1");
+        assert.ok(A.store.getObject("decision:d-new"), "the committed rebuild includes it");
+        // runbooks/ is walked ONLY by the rebuild (not an enrichable root): its listing must count too.
+        r = R(A.store, A.d, { beforeCommit: (n) => { if (n === 1) put(A.d, "runbooks/fix-it.md", "# Fix it\nSteps.\n"); } });
+        assert.equal(r.attempts, 2, "a new rebuild-only record invalidates attempt 1");
+        assert.ok(A.store.getObject("action:fix-it"));
+        r = R(A.store, A.d, { beforeCommit: (n) => { if (n === 1) put(A.d, "_session-archive/normalized/2026/10/sess-U.jsonl", transcript("sess-U", [{ id: "u1", text: "hello there friend" }])); } });
+        assert.equal(r.attempts, 2, "a new transcript invalidates attempt 1");
+        r = R(A.store, A.d, { beforeCommit: (n) => { if (n === 1) put(A.d, "worklog/2026/10/2026-10-02_0900-x.md", "# X\nnew worklog\n"); } });
+        assert.equal(r.attempts, 2, "a new enrichable worklog invalidates attempt 1");
+      } finally { A.store.close(); }
+    });
+
+    check("sync r3#2: a profile change retires legacy WATERMARKS only — legacy unsettled proposals stay (P → Q → P)", () => {
+      const A = machine("A");
+      const id = makeRelId("decision:d-beta", "relates-to", "decision:d-alpha");
+      try {
+        const betaBody = parseFrontmatter(readFileSync(join(A.d, "decision-log", "d-beta.md"), "utf8")).body;
+        const h16 = sync.sha256Hex(betaBody).slice(0, 16);
+        put(A.d, "ontos/local/legacy.json", JSON.stringify({ legacyProfile: PROFILE, records: [{ key: "decision-log/d-beta.md", extractionHash: h16 }], transcripts: [], occurrences: [
+          { target: { kind: "relation", id }, sourceKind: "record", sourceKey: "decision-log/d-beta.md", legacyHash: h16, sensitive: false,
+            row: { ...relSnap("decision:d-beta", "relates-to", "decision:d-alpha"), sourceKind: "record", conversationTouched: false } },
+        ] }));
+        let r = R(A.store, A.d);
+        assert.ok(relRow(A.store, id));
+        assert.ok(r.watermarks.records.some((w) => w.via === "legacy"));
+        r = R(A.store, A.d, { activeProfile: PROFILE2 });
+        assert.equal(r.legacyRetired, true);
+        assert.ok(!r.watermarks.records.some((w) => w.via === "legacy"), "watermarks retired");
+        assert.ok(relRow(A.store, id), "the legacy proposal is still there after P → Q");
+        r = R(A.store, A.d);
+        assert.ok(relRow(A.store, id), "and after Q → P");
+        assert.ok(!r.watermarks.records.some((w) => w.via === "legacy"), "retirement is permanent");
+      } finally { A.store.close(); }
+    });
+
+    check("sync r3#3: an empty quote is ABSENT and EVERY present anchor (quote and span) must occur in the body", () => {
+      const A = machine("A");
+      try {
+        const good = "billing service started depending";
+        const fake = "this sentence is not in the record";
+        art(A.d, { kind: "record", key: WKEY, candidates: [
+          relC("component:e1", "depends-on", "component:f1", { span: good, rawExtra: { quote: "" } }),
+          relC("component:e2", "depends-on", "component:f2", { span: fake, rawExtra: { quote: "" } }),
+          relC("component:e3", "depends-on", "component:f3", { span: fake, rawExtra: { quote: good } }),
+          relC("component:e4", "depends-on", "component:f4", { span: good, rawExtra: { quote: fake } }),
+          relC("component:e5", "depends-on", "component:f5", { span: "   ", rawExtra: { quote: "" } }),
+        ] });
+        const r = R(A.store, A.d);
+        assert.deepEqual(r.skipped.map((x) => x.index), [1, 2, 3]);
+        assert.ok(relRow(A.store, makeRelId("component:e1", "depends-on", "component:f1")), "empty quote + good span");
+        assert.ok(relRow(A.store, makeRelId("component:e5", "depends-on", "component:f5")), "blank quote + blank span = absent = allowed");
+      } finally { A.store.close(); }
+    });
+
+    check("sync r3#5: a sync file that appears AFTER the listing makes the attempt retry (§15.4)", () => {
+      const A = machine("A");
+      try {
+        const spec = { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] };
+        const r = R(A.store, A.d, { beforeCommit: (n) => { if (n === 1) art(A.d, spec); } });
+        assert.equal(r.committed, true);
+        assert.equal(r.attempts, 2, "the new name invalidated attempt 1");
+        assert.ok(relRow(A.store, R_BA), "the committed projection includes the late file");
+      } finally { A.store.close(); }
+    });
+
+    check("sync r3#6: data keys reject segments ending in '.' or ' ' (Windows aliasing)", () => {
+      for (const bad of ["a./b", "a /b", "worklog/x.md.", "worklog/x.md ", "con .md", "x/..", "./x"]) {
+        assert.equal(sync.isDataKey(bad), false, JSON.stringify(bad));
+      }
+      assert.equal(sync.isDataKey("a.b/c d.md"), true);
+    });
+
+    check("sync fix#9: a cooldown stamped on the row (legacy markAsked) survives the reset", () => {
+      const A = machine("A");
+      try {
+        art(A.d, { kind: "record", key: WKEY, candidates: [relC("component:billing", "depends-on", "component:auth", { span: "billing service started depending on the auth gateway" })] });
+        R(A.store, A.d);
+        A.store.markAsked(R_BA, "2026-10-04");
+        R(A.store, A.d);
+        R(A.store, A.d);
+        assert.equal(relRow(A.store, R_BA).asked_at, "2026-10-04");
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#10: legacy-retired is written BEFORE commit and retirement is permanent", () => {
+      const A = machine("A");
+      const marker = join(A.d, "ontos", "local", "legacy-retired");
+      try {
+        const wBody = parseFrontmatter(readFileSync(join(A.d, ...WKEY.split("/")), "utf8")).body;
+        put(A.d, "ontos/local/legacy.json", JSON.stringify({ legacyProfile: PROFILE, records: [{ key: WKEY, extractionHash: sync.sha256Hex(wBody).slice(0, 16) }], transcripts: [], occurrences: [] }));
+        let r = R(A.store, A.d);
+        assert.ok(r.watermarks.records.some((w) => w.key === WKEY && w.via === "legacy"));
+        let sawMarker = false;
+        r = R(A.store, A.d, { activeProfile: PROFILE2, beforeCommit: () => { sawMarker = existsSync(marker); } });
+        assert.equal(sawMarker, true, "marker present before the commit");
+        assert.equal(r.legacyRetired, true);
+        r = R(A.store, A.d); // profile switched back
+        assert.ok(!r.watermarks.records.some((w) => w.via === "legacy"), "never counts again");
+      } finally { A.store.close(); }
+    });
+
+    check("sync fix#11/#12: data-key rules (§17) and a clean error for an outside key", () => {
+      for (const bad of ["a:b", "x.md:evil", "worklog/CON", "worklog/con.md", "CONIN$/x", "LPT1", ".git/x", "a/.GIT/b", "a/\u0000b", "a/\tb", "a".repeat(1025), "a\\b", "/abs", "C:x", "a//b", "../x"]) {
+        assert.equal(sync.isDataKey(bad), false, JSON.stringify(bad));
+      }
+      assert.equal(sync.isDataKey("worklog/2026/10/x.md"), true);
+      assert.equal(sync.isDataKey("a".repeat(1024)), true);
+      const A = machine("A");
+      try {
+        const err = (() => {
+          try {
+            sync.writeExtractionArtifact(A.d, { schema: "ontos-extraction/2", completedAt: "2026-10-01T12:00:00.000Z", machineId: "A",
+              source: { kind: "record", category: "worklog", key: join(sroot, "outside.md"), bodyHash: "a".repeat(64), inputHash: "a".repeat(64) },
+              chunk: null, extractionProfile: PROFILE, requestHash: "a".repeat(64), extractor: { extractorVersion: "x", promptVersion: "p", model: "m" },
+              outcome: "reviewed-empty", withheld: 0, candidates: [] });
+          } catch (e) { return e; }
+          return null;
+        })();
+        assert.ok(err && !(err instanceof TypeError), String(err));
+        assert.match(err.message, /invalid extraction artifact/);
+      } finally { A.store.close(); }
+    });
+  } finally {
+    rmSync(sroot, { recursive: true, force: true });
   }
 }
 
