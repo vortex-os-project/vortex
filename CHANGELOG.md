@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
-## [@vortex-os/base 0.18.44] — unreleased
+## [@vortex-os/base 0.18.44] — 2026-10-16
 
 Headline: **two machines no longer trip over the same framework update.** Reviewed: Codex (static, 2 rounds) + an empirical pass that ran 30+ edge cases in throwaway repos; session-rituals verify all pass.
 

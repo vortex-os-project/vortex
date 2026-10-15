@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.43 -->
+<!-- docs-version: 0.18.44 -->
 
 ```
  __   __       _   _____  __
@@ -68,6 +68,14 @@ npx vortex failure          # failure ledger: record / list (the self-improvemen
 npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
 npx vortex dashboard        # local read-only status dashboard (see below)
 ```
+
+**Using one instance on several machines (synced through git)?** Session start
+pulls with `--ff-only` and stops on a real divergence rather than guessing. Two
+kinds of local-only commits are reconciled on their own: conversation-archive
+commits, and commits whose content the remote already has identically — the
+usual case when both machines ran `vortex update` to the same version. A
+`backup/vortex-reconcile-<time>` branch is created first, and anything else on
+the local side is left for you to decide.
 
 **Which instance do these record to?** In order: `VORTEX_REPO_ROOT` if set, else the
 current folder when it is itself an instance, else the **nearest enclosing

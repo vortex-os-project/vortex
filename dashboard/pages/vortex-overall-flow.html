@@ -71,7 +71,7 @@
 <body>
 <div class="lane">
   <h1>VortEX 전체 흐름 — 하루의 생애주기</h1>
-  <div class="sub">base 0.18.42 · ontos 0.4.2 기준 · 2026-10-14 갱신
+  <div class="sub">base 0.18.44 · ontos 0.4.2 기준 · 2026-10-16 갱신
     <div class="legend">
       <span class="lg-h">훅(자동 실행 코드)</span><span class="lg-auto">자동 기록(에이전트가 수행·보고)</span>
       <span class="lg-hu">사용자 결정이 필요한 지점</span><span class="lg-q">조용한 배경 동작</span>
@@ -172,7 +172,7 @@
     <div class="step"><div class="stepnum a">2</div>
       <div class="node human">사용자 승인 → <code>npm i @vortex-os/base@최신</code> + <code>vortex update</code>.</div></div>
     <div class="step"><div class="stepnum g">3</div>
-      <div class="node auto"><b>update가 해시 가드로 템플릿 갱신</b> — 사용자가 고친 파일은 절대 덮지 않고 <code>.new</code>로 옆에 둠. 자기가 만진 모든 변경은 커밋 1개로 정리(잔여물 0).</div></div>
+      <div class="node auto"><b>update가 해시 가드로 템플릿 갱신</b> — 사용자가 고친 파일은 절대 덮지 않고 <code>.new</code>로 옆에 둠. 자기가 만진 모든 변경은 커밋 1개로 정리(잔여물 0). 다른 PC가 같은 업데이트를 이미 올려 두었으면 그 커밋은 중복으로 보고 자동 정리(백업 브랜치 먼저, 0.18.44). 충돌로 깨진 <code>ownership.json</code>은 git의 정상본으로 복구한 뒤 진행.</div></div>
   </div>
 
   <h2>7. 프레임워크 배포 — 개발자(운영자) 쪽 루프</h2>
