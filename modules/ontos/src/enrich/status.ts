@@ -25,6 +25,8 @@ import type { OntosStore } from "../sqlite/store.js";
 import type { RecordInput } from "../extract/types.js";
 import { parseFrontmatter } from "../internal/frontmatter.js";
 import { needsEnrichment } from "./index.js";
+import { recordInputHashFor } from "../sync/hashes.js";
+import { syncEnabledFromConfig } from "../config.js";
 
 /** The three prose-heavy source categories the LLM gap-filler covers (mirrors enrich-ontos). */
 export type EnrichableCategory = "worklog" | "decision" | "memory";
@@ -138,13 +140,16 @@ export interface EnrichmentStatus {
 export function enrichmentStatus(
   store: OntosStore,
   dataDir: string,
-  opts: { recentDays?: number; today?: string; categories?: readonly EnrichableCategory[] } = {},
+  opts: { recentDays?: number; today?: string; categories?: readonly EnrichableCategory[]; syncEnabled?: boolean } = {},
 ): EnrichmentStatus {
   const recentDays = opts.recentDays ?? 10;
   const today = opts.today ?? localToday();
   // "last N days" = N calendar dates INCLUDING today (today−(N−1) … today), so a
   // 10-day window covers exactly 10 dates, not 11 (Codex R1 #4).
   const cutoff = isoDaysBefore(today, Math.max(0, recentDays - 1));
+  // Mirror the emitter: with sync on it treats a projection (recordInputHash) stamp as done,
+  // with sync off only the legacy watermark — so the backlog shown is what --emit would pick.
+  const syncOn = opts.syncEnabled ?? syncEnabledFromConfig(dataDir);
   const categories: Partial<Record<EnrichableCategory, CategoryBacklog>> = {};
   for (const { path, category } of listEnrichableRecords(dataDir, opts.categories)) {
     let rec: RecordInput;
@@ -162,7 +167,7 @@ export function enrichmentStatus(
     }
     const bucket = (categories[category] ??= { total: 0, enriched: 0, pending: 0, pendingRecent: 0, pendingOlder: 0 });
     bucket.total++;
-    if (!needsEnrichment(store, rec)) {
+    if (isEnriched(store, rec, syncOn)) {
       bucket.enriched++;
       continue;
     }
@@ -172,6 +177,24 @@ export function enrichmentStatus(
     else bucket.pendingOlder++;
   }
   return { categories, recentDays, asOf: today };
+}
+
+/**
+ * Done = the stamp matches the legacy 16-hex watermark OR, when extraction sync is on,
+ * the projection's recordInputHash for this input — the same test the dashboard's
+ * per-file list uses. Checking only the legacy hash counted every sync-stamped record
+ * as pending. The costlier sync hash is computed only when the legacy one misses.
+ */
+function isEnriched(store: OntosStore, rec: RecordInput, syncOn: boolean): boolean {
+  if (!needsEnrichment(store, rec)) return true;
+  if (!syncOn) return false;
+  const stamp = store.getExtractionHash(rec.path);
+  if (stamp == null) return false;
+  try {
+    return stamp === recordInputHashFor(rec);
+  } catch {
+    return false;
+  }
 }
 
 /** "YYYY-MM-DD" minus N days (UTC arithmetic — day precision is all we need). */

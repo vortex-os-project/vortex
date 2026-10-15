@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/ontos 0.4.3] — unreleased
+
+- **The worklog-mining backlog no longer over-counts when extraction sync is on.** `enrichmentStatus` (behind the session report's ⛏️ line and the dashboard's backlog tile) treated a record as done only when its stamp matched the legacy watermark, but with sync on the stamp is the projection's `recordInputHash` — so every sync-extracted record counted as pending. Measured on the author instance: the report said 109 pending (34 recent) while the dashboard list and `enrich-ontos --emit` agreed on 13. It now mirrors the emitter: with sync on either stamp counts as done; with sync off only the legacy one (a new `syncEnabled` option; defaults to `.agent/vortex.json`). Session-start cost unchanged (~150 ms for 446 worklogs). Reviewed: Codex (static; its one SHOULD-FIX — honour sync-off — applied). ontos verify 255/255.
+
 ## [@vortex-os/base 0.18.44] — 2026-10-16
 
 Headline: **two machines no longer trip over the same framework update.** Reviewed: Codex (static, 2 rounds) + an empirical pass that ran 30+ edge cases in throwaway repos; session-rituals verify all pass.

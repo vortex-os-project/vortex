@@ -1097,6 +1097,20 @@ try {
           assert.equal(recordDate(join("x", "2026-03-02_y.md"), {}), "2026-03-02");
           // basename precedence (Codex R1 #5): a dated PARENT dir must not win over the filename
           assert.equal(recordDate(join("C:", "tmp", "2026-01-01", "2026-07-05_recent.md"), {}), "2026-07-05");
+          // sync-mode watermark (2026-10-16): a record stamped with the projection's
+          // recordInputHash is done — the report used to count it pending (dashboard didn't).
+          const oldParsed = parseFrontmatter(readFileSync(old, "utf8"));
+          s.setExtractionState(old, sync.recordInputHashFor({ path: old, category: "worklog", frontmatter: oldParsed.frontmatter, body: oldParsed.body }), "2026-07-06");
+          const synced = enrichmentStatus(s, join(ddir, "data"), { today: "2026-07-06", recentDays: 10, categories: ["worklog"], syncEnabled: true });
+          assert.equal(synced.categories.worklog.enriched, 1);
+          assert.equal(synced.categories.worklog.pendingOlder, 1); // only 06-26 left
+          // sync OFF: the legacy emitter would re-pick it, so it counts as pending (no config file ⇒ off)
+          const off = enrichmentStatus(s, join(ddir, "data"), { today: "2026-07-06", recentDays: 10, categories: ["worklog"] });
+          assert.equal(off.categories.worklog.enriched, 0);
+          // a stale stamp (neither hash) is still pending
+          s.setExtractionState(old, "deadbeefdeadbeef", "2026-07-06");
+          const stale = enrichmentStatus(s, join(ddir, "data"), { today: "2026-07-06", recentDays: 10, categories: ["worklog"], syncEnabled: true });
+          assert.equal(stale.categories.worklog.enriched, 0);
         } finally {
           s.close();
         }
