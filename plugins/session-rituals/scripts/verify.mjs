@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, rmSync, symlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, open, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1441,6 +1441,77 @@ try {
       else if (head(A) !== h0) fail("auto-seal — pre-existing-op case must leave HEAD untouched");
       else log("auto-seal negative OK (pre-existing interrupted op → null, untouched)");
       await rm(mergeHead, { force: true });
+
+      // POSITIVE 3 — the SAME framework update committed on both machines (only
+      // the legacy per-machine `generatedAt` differs). Our redundant commit must
+      // be DROPPED (backup branch kept), our archive commit replayed on top.
+      const ownRel = "data/.vortex/ownership.json";
+      const manifestText = (stampIso, ver = "1.2.3") =>
+        JSON.stringify({ schema: "vortex-ownership/2", baseVersion: ver, generatedAt: stampIso, files: [] }, null, 2) + "\n";
+      const writeOwn = async (repo, text) => {
+        await mkdir(join(repo, "data", ".vortex"), { recursive: true });
+        await writeFile(join(repo, ownRel), text);
+      };
+      resetA();
+      await writeOwn(B, manifestText("2026-10-14T01:00:00.000Z"));
+      gB(["pull", "-q", "--rebase"]);
+      gB(["add", "-A"]);
+      gB(["commit", "-qm", "chore(vortex): framework update (templates to base 1.2.3)"]);
+      gB(["push", "-q"]);
+      await writeOwn(A, manifestText("2026-10-14T09:00:00.000Z"));
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "chore(vortex): framework update (templates to base 1.2.3)"]);
+      await writeArchive(A, "sess-dup.md", "D");
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "archive D"]);
+      h0 = head(A);
+      if (attemptArchiveOnlyAutoseal(A, arRel)) fail("auto-seal — without the ownership path a redundant update commit must NOT seal");
+      else if (head(A) !== h0) fail("auto-seal — redundant commit without ownership path must leave HEAD untouched");
+      const sealed3 = attemptArchiveOnlyAutoseal(A, arRel, ownRel);
+      const upstream3 = gout(A, ["rev-parse", "@{upstream}"]);
+      if (!sealed3) fail("auto-seal — a redundant framework-update commit should be dropped and sealed (got null)");
+      else if (gout(A, ["rev-parse", "HEAD~1"]) !== upstream3)
+        fail("auto-seal — after dropping, HEAD must be exactly one replayed archive commit on top of the remote tip");
+      else if (!gout(A, ["ls-files", arRel]).includes("sess-dup.md"))
+        fail("auto-seal — the local archive commit must survive the drop");
+      else if (!(await readFile(join(A, ownRel), "utf8")).includes("2026-10-14T01:00:00.000Z"))
+        fail("auto-seal — the ownership manifest must be the remote's copy after the drop");
+      else if (!sealed3.backupBranch || gout(A, ["rev-parse", sealed3.backupBranch]) !== h0)
+        fail("auto-seal — the drop must keep a backup branch pointing at the pre-seal HEAD");
+      else if (gout(A, ["status", "--porcelain", "--untracked-files=no"]))
+        fail("auto-seal — the drop must leave a clean tracked tree");
+      else log("auto-seal OK (redundant update commit dropped, archive replayed, backup branch kept)");
+
+      // NEGATIVE 4 — a local update commit whose manifest REALLY differs from the
+      // remote's (another base version) is not redundant: defer to the user.
+      gA(["push", "-q"]);
+      resetA();
+      await writeOwn(A, manifestText("2026-10-14T09:00:00.000Z", "9.9.9"));
+      gA(["add", "-A"]);
+      gA(["commit", "-qm", "chore(vortex): framework update (templates to base 9.9.9)"]);
+      await remoteArchive("sess-neg4.md");
+      h0 = head(A);
+      if (attemptArchiveOnlyAutoseal(A, arRel, ownRel)) fail("auto-seal — a manifest that really differs must NOT be dropped");
+      else if (head(A) !== h0) fail("auto-seal — non-redundant update commit must leave HEAD untouched");
+      else log("auto-seal negative OK (manifest really differs → null, HEAD untouched)");
+
+      // NEGATIVE 5 — a local commit that only flips a file's MODE has the same
+      // blob as upstream but is NOT redundant (dropping it would lose the bit).
+      resetA();
+      await writeFile(join(B, "run.sh"), "echo hi\n");
+      gB(["pull", "-q", "--rebase"]);
+      gB(["add", "-A"]);
+      gB(["commit", "-qm", "r run.sh"]);
+      gB(["push", "-q"]);
+      gA(["pull", "-q", "--ff-only"]);
+      gA(["update-index", "--chmod=+x", "run.sh"]);
+      gA(["commit", "-qm", "make run.sh executable"]);
+      await remoteArchive("sess-neg5.md");
+      h0 = head(A);
+      if (attemptArchiveOnlyAutoseal(A, arRel, ownRel)) fail("auto-seal — a mode-only change must NOT be treated as redundant");
+      else if (head(A) !== h0) fail("auto-seal — mode-change case must leave HEAD untouched");
+      else log("auto-seal negative OK (mode-only change is not redundant → null)");
+
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -3194,6 +3265,66 @@ try {
       else if (after !== before)
         fail("schema: an unknown-schema manifest must NOT be rewritten");
       else log("unknown-schema degrade OK (future v3 → malformed/no-manifest, file untouched — no silent v2 rewrite)");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
+  // (7) A manifest broken by a cross-machine merge (conflict markers committed)
+  //     is restored from git history by `vortex update` (backup first), instead
+  //     of stopping at "no-manifest" forever. Also: no per-machine `generatedAt`.
+  {
+    const root = await mkdtemp(join(tmpdir(), "vortex-mig-conflict-"));
+    try {
+      const t1 = join(root, "t1"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", V1);
+      await installInto(inst, t1, V1);
+      const ctx = makeContext(inst);
+      await writeOwnershipManifest(ctx, t1);
+      const mp = ownershipManifestPath(ctx);
+      const good = await readFile(mp, "utf8");
+      const g = (args) =>
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], {
+          cwd: inst,
+          stdio: "ignore",
+        });
+      g(["init", "-q"]);
+      g(["add", "-A"]);
+      g(["commit", "-qm", "init"]);
+      const broken = `<<<<<<< HEAD\n${good}=======\n${good.replace("1.0.0", "0.9.0")}>>>>>>> origin/main\n`;
+      await writeFile(mp, broken, "utf8");
+      g(["commit", "-qam", "merge committed with conflict marks"]);
+      const upd = await runTemplatesUpdate(ctx, t1, {});
+      const after = await readFile(mp, "utf8");
+      const backups = existsSync(join(inst, "data", ".vortex", "backups"))
+        ? (await readdir(join(inst, "data", ".vortex", "backups"))).filter((f) => f.startsWith("ownership-unreadable-"))
+        : [];
+      if (good.includes("generatedAt"))
+        fail("ownership: the manifest must no longer carry the per-machine generatedAt stamp");
+      else if (upd.status === "no-manifest")
+        fail(`conflict-recover: update must restore a conflict-marked manifest from git, got no-manifest (${upd.nextActions.join(" | ")})`);
+      else if (after !== good)
+        fail("conflict-recover: the restored manifest should be the last clean committed copy");
+      else if (backups.length !== 1)
+        fail(`conflict-recover: the broken manifest must be backed up once, found ${backups.length}`);
+      else if (!upd.nextActions.some((n) => n.includes("merge-conflict marks")))
+        fail("conflict-recover: the update report must say the manifest was restored");
+      else log("ownership conflict-recover OK (conflict-marked manifest restored from git, backup kept; no generatedAt)");
+
+      // Control: unreadable WITHOUT conflict evidence stays the user's call.
+      await writeFile(mp, "{ not json", "utf8");
+      const upd2 = await runTemplatesUpdate(ctx, t1, {});
+      if (upd2.status !== "no-manifest" || (await readFile(mp, "utf8")) !== "{ not json")
+        fail("conflict-recover control: a plain corrupt manifest (no conflict marks) must be left untouched");
+      else log("ownership conflict-recover control OK (no conflict evidence → untouched, no-manifest)");
+
+      // A merge still IN PROGRESS is the user's: conflict marks + MERGE_HEAD → untouched.
+      await writeFile(mp, broken, "utf8");
+      const mh = join(inst, execFileSync("git", ["rev-parse", "--git-path", "MERGE_HEAD"], { cwd: inst, encoding: "utf8" }).trim());
+      await writeFile(mh, execFileSync("git", ["rev-parse", "HEAD"], { cwd: inst, encoding: "utf8" }));
+      const upd3 = await runTemplatesUpdate(ctx, t1, {});
+      if (upd3.status !== "no-manifest" || (await readFile(mp, "utf8")) !== broken)
+        fail("conflict-recover mid-merge: an in-progress merge must be left untouched");
+      else log("ownership conflict-recover mid-merge OK (merge in progress → untouched)");
+      await rm(mh, { force: true });
     } finally { await rm(root, { recursive: true, force: true }); }
   }
 

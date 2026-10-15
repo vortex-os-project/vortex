@@ -1159,7 +1159,12 @@ export function renderSessionStartReport(
   if (ab && ab.length > 0) {
     const parts = ab.map((s) => {
       const name = s.pkg.replace("@vortex-os/", "");
-      const note = s.pinBlocks === true ? ` (pin "${s.range}" blocks it — widen to "^${s.latest}")` : "";
+      const note =
+        s.pinBlocks === true
+          ? ` (pin "${s.range}" blocks it — widen to "^${s.latest}")`
+          : s.pinBlocks === false
+            ? ` (pin allows it — the lock file holds the old version: \`npm update ${s.pkg}\`)`
+            : "";
       return `${name} ${s.installed ?? "?"} → ${s.latest ?? "?"}${note}`;
     });
     lines.push(

@@ -40,12 +40,15 @@ import {
   inspectOwnership,
   isVortexScopedLockfileDiff,
   isVortexScopedPackageDiff,
+  ownershipManifestRelPath,
   repairOwnershipManifest,
   runTemplatesUpdate,
   writeOwnershipManifest,
   type VortexUpdateResult,
 } from "../update.js";
 import { wireAddonMcpServers } from "../mcp-autowire.js";
+import { attemptArchiveOnlyAutoseal } from "../reconcile.js";
+import { archiveRelPath } from "../archive-sync.js";
 import { changedFrameworkPaths, commitFrameworkPaths, readHeadFileText } from "../git-commit.js";
 
 /**
@@ -1317,13 +1320,20 @@ async function runUpdate(
       : "chore(vortex): framework update bookkeeping";
   const commit = commitFrameworkPaths(input.context.repoRoot, paths, message);
   if (!commit.committed) return result;
-  return {
-    ...result,
-    nextActions: [
-      ...result.nextActions,
-      `Committed the framework changes (${parts.join(", ") || "bookkeeping"}) so nothing is left uncommitted (autoRecord.commitFrameworkChanges; set false to commit these yourself).`,
-    ],
-  };
+  const notes = [
+    `Committed the framework changes (${parts.join(", ") || "bookkeeping"}) so nothing is left uncommitted (autoRecord.commitFrameworkChanges; set false to commit these yourself).`,
+  ];
+  // Another machine may already have pushed this same update. Reconcile NOW
+  // (drop our commit if the remote already has identical content) instead of
+  // leaving a divergence for the next session start to report. Best-effort and
+  // conservative: any doubt (human commits, dirty tree, no remote) is a no-op.
+  const sealed = attemptArchiveOnlyAutoseal(
+    input.context.repoRoot,
+    archiveRelPath(input.context),
+    ownershipManifestRelPath(input.context),
+  );
+  if (sealed) notes.push(`Git: ${sealed.summary}.`);
+  return { ...result, nextActions: [...result.nextActions, ...notes] };
 }
 
 /**
@@ -2400,6 +2410,8 @@ async function runDoctor(
         ? `Adopted this instance: wrote ownership manifest tracking ${r.fileCount} framework file(s). \`vortex update\` is now available.`
         : r.status === "already-present"
           ? `Ownership manifest already present (${r.fileCount} file(s) tracked) — left untouched. Use \`vortex update\` to refresh templates.`
+          : r.status === "recovered"
+            ? `Ownership manifest had merge-conflict marks — restored it from ${r.restoredFrom} (${r.fileCount} file(s) tracked; the broken copy is saved at ${r.backupPath}). \`vortex update\` works again.`
           : r.status === "unreadable"
             ? "Ownership manifest exists but is unreadable/corrupt — NOT overwritten. Restore it from data/.vortex/backups/, or delete it and re-run `--repair-manifest`."
             : "Could not write the ownership manifest — no shipped template index found (reinstall @vortex-os/base).";
@@ -2894,7 +2906,7 @@ async function checkAddonsBehind(ctx: Parameters<typeof checkAddonUpdates>[0]): 
       s.pinBlocks === true
         ? ` — your pin "${s.range}" blocks it; widen it (e.g. "^${s.latest}") then \`npm i\``
         : s.pinBlocks === false
-          ? " — `npm i` can update it"
+          ? ` — your pin allows it; the lock file holds the old version, so run \`npm update ${s.pkg}\``
           : "";
     return `${name}: installed ${s.installed}, latest ${s.latest}${note}`;
   });

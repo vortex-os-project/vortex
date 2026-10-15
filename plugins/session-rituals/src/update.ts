@@ -37,11 +37,13 @@
 // copies from). Package upgrade + re-exec + version awareness are later build-
 // order items; this module is MVP step (1).
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { atomicWriteFile, type ModuleContext } from "@vortex-os/core";
+import { detectInterruptedGitOp } from "./archive-sync.js";
 
 /**
  * Schema tag for the ownership manifest; bump on a breaking shape change.
@@ -75,8 +77,13 @@ export interface OwnershipManifest {
   readonly schema: string;
   /** The `@vortex-os/base` version whose template index this reconciles to. */
   readonly baseVersion: string;
-  /** ISO timestamp the manifest was written. */
-  readonly generatedAt: string;
+  /**
+   * Legacy: ISO timestamp the manifest was written. No longer written — a
+   * per-machine clock value made two machines that applied the SAME update
+   * produce different bytes, so their update commits always conflicted.
+   * Still tolerated on read (older manifests carry it).
+   */
+  readonly generatedAt?: string;
   readonly files: readonly OwnershipEntry[];
 }
 
@@ -149,6 +156,11 @@ const MANIFEST_NAME = "manifest.json";
 /** Absolute path of the instance ownership manifest. */
 export function ownershipManifestPath(ctx: ModuleContext): string {
   return join(ctx.dataDir, ".vortex", "ownership.json");
+}
+
+/** The ownership manifest's repoRoot-relative POSIX path (as git names it). */
+export function ownershipManifestRelPath(ctx: ModuleContext): string {
+  return toPosix(relative(ctx.repoRoot, ownershipManifestPath(ctx)));
 }
 
 /**
@@ -483,7 +495,6 @@ export async function buildOwnershipManifest(
   return {
     schema: OWNERSHIP_SCHEMA,
     baseVersion: index.baseVersion,
-    generatedAt: new Date().toISOString(),
     files,
   };
 }
@@ -582,16 +593,27 @@ export async function inspectOwnership(
 export async function repairOwnershipManifest(
   ctx: ModuleContext,
   templatesDir: string | null,
-): Promise<{ status: "created" | "already-present" | "unreadable" | "no-templates"; path?: string; fileCount?: number }> {
+): Promise<{
+  status: "created" | "already-present" | "recovered" | "unreadable" | "no-templates";
+  path?: string;
+  fileCount?: number;
+  restoredFrom?: string;
+  backupPath?: string;
+}> {
   const mp = ownershipManifestPath(ctx);
   // Only ever CREATE when the manifest is genuinely absent. A file that exists
   // but won't parse is NOT silently rebuilt — rebuilding would reclassify a
   // tracked-but-edited file as foreign and lose its update path. Surface it
   // instead so the user restores from a backup or removes it deliberately.
   if (existsSync(mp)) {
-    const existing = await readOwnershipManifest(ctx);
+    let existing = await readOwnershipManifest(ctx);
+    if (existing) return { status: "already-present", path: mp, fileCount: existing.files.length };
+    // The one unreadable case with clear evidence — merge-conflict marks — is
+    // restored from git (backup first); anything else stays the user's call.
+    const rec = await recoverConflictedOwnershipManifest(ctx, templatesDir).catch(() => null);
+    existing = rec ? await readOwnershipManifest(ctx) : null;
     return existing
-      ? { status: "already-present", path: mp, fileCount: existing.files.length }
+      ? { status: "recovered", path: mp, fileCount: existing.files.length, ...(rec ? { restoredFrom: rec.restoredFrom, backupPath: rec.backupPath } : {}) }
       : { status: "unreadable", path: mp };
   }
   const w = await writeOwnershipManifest(ctx, templatesDir); // null when no template index ships
@@ -602,7 +624,105 @@ async function readOwnershipManifest(ctx: ModuleContext): Promise<OwnershipManif
   const mp = ownershipManifestPath(ctx);
   if (!existsSync(mp)) return null;
   try {
-    const parsed = JSON.parse(await readFile(mp, "utf8")) as OwnershipManifest;
+    return parseOwnershipManifestText(await readFile(mp, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Recover an ownership manifest that a cross-machine git merge broke — the
+ * file carries committed conflict markers, so it no
+ * longer parses and `vortex update` would otherwise stop at "no-manifest"
+ * forever. Acts ONLY on that evidence; any other unreadable manifest is left
+ * for the user (rebuilding it from disk could mark edited files as foreign).
+ *
+ * A merge still in progress is left alone (the user may be mid-resolution).
+ * Candidates come from git, in order: HEAD, then the file's recent history. A
+ * candidate that parses and whose `baseVersion` matches the installed template
+ * index is preferred; otherwise the first one that parses. Any parseable
+ * candidate is safe to restore: the update plan still compares every tracked
+ * file on disk against its recorded hash, so a stale entry can only produce a
+ * `.new` beside an edited file, never overwrite one. The broken file is backed
+ * up under `data/.vortex/backups/` first.
+ */
+export async function recoverConflictedOwnershipManifest(
+  ctx: ModuleContext,
+  templatesDir: string | null,
+): Promise<{ restoredFrom: string; backupPath: string } | null> {
+  const mp = ownershipManifestPath(ctx);
+  if (!existsSync(mp)) return null;
+  let text: string;
+  try {
+    text = await readFile(mp, "utf8");
+  } catch {
+    return null;
+  }
+  if (parseOwnershipManifestText(text)) return null; // healthy — nothing to recover
+  const rel = ownershipManifestRelPath(ctx);
+  const repoGit = (args: string[]): string =>
+    execFileSync("git", args, {
+      cwd: ctx.repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" },
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  if (!/^(<{7}|>{7})( |$)/m.test(text)) return null; // no conflict evidence — the user's call
+  try {
+    // A merge still in progress belongs to the user: picking a side here would
+    // overwrite a partial resolution and leave the index unmerged. Only a
+    // conflict that was already COMMITTED is recovered.
+    if (repoGit(["ls-files", "-u", "--", rel]).trim()) return null;
+    if (detectInterruptedGitOp(ctx.repoRoot)) return null; // merge / rebase / cherry-pick in progress
+  } catch {
+    return null; // not a git repo — no trustworthy source to recover from
+  }
+
+  const revs: string[] = ["HEAD"];
+  try {
+    for (const sha of repoGit(["log", "--format=%H", "-n", "20", "--", rel]).split(/\r?\n/)) {
+      if (sha.trim()) revs.push(sha.trim());
+    }
+  } catch {
+    // no history — the fixed candidates above still apply
+  }
+  const index = templatesDir ? await readTemplateIndex(templatesDir) : null;
+  let chosen: { rev: string; text: string } | null = null;
+  for (const rev of revs) {
+    let candidate: string;
+    try {
+      candidate = repoGit(["show", `${rev}:${rel}`]);
+    } catch {
+      continue;
+    }
+    const parsed = parseOwnershipManifestText(candidate);
+    if (!parsed) continue;
+    if (!chosen) chosen = { rev, text: candidate };
+    if (index && parsed.baseVersion === index.baseVersion) {
+      chosen = { rev, text: candidate };
+      break;
+    }
+  }
+  if (!chosen) return null;
+
+  const backupAbs = join(
+    ctx.dataDir,
+    ".vortex",
+    "backups",
+    `ownership-unreadable-${new Date().toISOString().replace(/[:.]/g, "-")}.json`,
+  );
+  await mkdir(dirname(backupAbs), { recursive: true });
+  await copyFile(mp, backupAbs);
+  await atomicWriteFile(mp, chosen.text);
+  const label =
+    chosen.rev === "HEAD" ? "the last commit"
+    : `commit ${chosen.rev.slice(0, 8)}`;
+  return { restoredFrom: label, backupPath: toPosix(relative(ctx.repoRoot, backupAbs)) };
+}
+
+function parseOwnershipManifestText(text: string): OwnershipManifest | null {
+  try {
+    const parsed = JSON.parse(text) as OwnershipManifest;
     if (!parsed || !Array.isArray(parsed.files)) return null;
     // Only known schemas are understood: v2 (current, EOL-normalized hashes) and
     // v1 (legacy raw-byte hashes, migrated in memory on read). An unknown/newer
@@ -696,7 +816,7 @@ async function migrateOwnershipToV2(
     files.push({ templateId: e.templateId, path: e.path, sourceSha256, installedSha256 });
   }
   files.sort((a, b) => a.path.localeCompare(b.path));
-  return { schema: OWNERSHIP_SCHEMA, baseVersion: own.baseVersion, generatedAt: own.generatedAt, files };
+  return { schema: OWNERSHIP_SCHEMA, baseVersion: own.baseVersion, files };
 }
 
 /** A planned per-file operation (computed before any write so dry-run is free). */
@@ -732,16 +852,38 @@ export async function runTemplatesUpdate(
   };
 
   let own = await readOwnershipManifest(ctx);
+  // A manifest broken by a cross-machine merge (conflict markers) is restored
+  // from git before planning, so the update is not stuck on "no-manifest".
+  const recoveryNotes: string[] = [];
+  if (!own && !dryRun) {
+    try {
+      const rec = await recoverConflictedOwnershipManifest(ctx, templatesDir);
+      if (rec) {
+        own = await readOwnershipManifest(ctx);
+        recoveryNotes.push(
+          `The ownership manifest had merge-conflict marks and could not be read — restored it from ${rec.restoredFrom} (the broken copy is saved at ${rec.backupPath}).`,
+        );
+      }
+    } catch {
+      // best-effort — fall through to the no-manifest report below
+    }
+  }
   if (!own) {
+    const unreadable = existsSync(ownershipManifestPath(ctx));
     return {
       ...base,
       status: "no-manifest",
       actions: [],
       summary: emptySummary(),
-      nextActions: [
-        "This instance has no ownership manifest (data/.vortex/ownership.json).",
-        "Run `/vortex init` to write one (non-destructive — it reconciles against your current files).",
-      ],
+      nextActions: unreadable
+        ? [
+            "The ownership manifest (data/.vortex/ownership.json) exists but cannot be read, and no clean copy could be recovered from git automatically.",
+            "Restore it from a backup or from git history, or delete it and run `vortex doctor --repair-manifest` to rebuild it from your current files.",
+          ]
+        : [
+            "This instance has no ownership manifest (data/.vortex/ownership.json).",
+            "Run `/vortex init` to write one (non-destructive — it reconciles against your current files).",
+          ],
     };
   }
 
@@ -1067,7 +1209,6 @@ export async function runTemplatesUpdate(
     const manifest: OwnershipManifest = {
       schema: OWNERSHIP_SCHEMA,
       baseVersion: newBaseVersion,
-      generatedAt: new Date().toISOString(),
       files: newEntries,
     };
     await mkdir(join(ctx.dataDir, ".vortex"), { recursive: true });
@@ -1091,10 +1232,13 @@ export async function runTemplatesUpdate(
     toVersion,
     actions: appliedActions,
     summary,
-    nextActions: buildNextActions(status, summary, appliedActions, dryRun, fromVersion, toVersion, {
-      adoptRefusedConfig,
-      adoptUnknown: [...adopt].filter((p) => !adoptMatched.has(p)),
-    }),
+    nextActions: [
+      ...recoveryNotes,
+      ...buildNextActions(status, summary, appliedActions, dryRun, fromVersion, toVersion, {
+        adoptRefusedConfig,
+        adoptUnknown: [...adopt].filter((p) => !adoptMatched.has(p)),
+      }),
+    ],
   };
 }
 

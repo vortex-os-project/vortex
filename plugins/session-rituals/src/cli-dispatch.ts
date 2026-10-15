@@ -61,14 +61,15 @@ import {
   gitNet,
   detectInterruptedGitOp,
   reclaimStaleGitIndexLock,
-  isArchiveOnlyCommit,
   type ArchiveSyncResult,
 } from "./archive-sync.js";
 import { parseHookStdin, readHookStream, waitForTranscriptStability, liveSkipForFinalize } from "./finalize.js";
 import { pruneHandoffs } from "./handoff.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
 import { autoReindexMemory } from "./commands/reindex.js";
-import { frameworkBookkeepingPrefix, runTemplatesUpdate } from "./update.js";
+import { frameworkBookkeepingPrefix, ownershipManifestRelPath, runTemplatesUpdate } from "./update.js";
+import { attemptArchiveOnlyAutoseal } from "./reconcile.js";
+export { attemptArchiveOnlyAutoseal };
 import { checkBaseUpdate, readInstalledBaseVersion } from "./update-check.js";
 import { checkAddonUpdates } from "./addon-check.js";
 import {
@@ -1435,136 +1436,6 @@ async function runVectorizeRefresh(
  * (catch-up, when the add-on is present), and render the report to stdout.
  */
 /**
- * Layer-1 invisible-sync auto-seal. When the session-start ff-pull fails because
- * the branch DIVERGED (both machines committed) AND every LOCAL (unpushed)
- * diverged commit is an archive-only commit, the local side is cosmetic churn:
- * archive files carry a unique per-session UUID, so replaying them onto the
- * remote tip touches files no human edits, and in practice never conflicts.
- * Replay the local commits onto the remote with a rebase so the user is never
- * asked to reconcile churn they did not create. Returns the calm summary on a
- * successful seal, or null when not applicable (the caller then reports a
- * conflict).
- *
- * Only the LOCAL side must be archive-only (broadened 2026-06-18). The common
- * cross-machine case is one machine accruing only conversation archives while the
- * OTHER ships real work (docs, a release); the remote then carries human commits,
- * which the original "both sides archive-only" gate refused — leaving a "diverged"
- * report every session. Replaying our archive commits onto that remote is exactly
- * the manual pull the user would otherwise run by hand, so it is safe to automate.
- * A NON-archive commit on OUR side still defers to the user: that is their own
- * work, and only they decide how to reconcile it.
- *
- * The classifier is path-only, so "conflict-free" is a strong-in-practice
- * property, not a proof: a remote commit COULD in principle touch the same
- * archive path our local commit does (UUID filenames make this near-impossible,
- * but it is not structurally prevented). That case is safe by the abort path
- * below, not by the no-conflict claim — a conflicting rebase is caught, aborted
- * (HEAD restored on the clean tree), and we return null, falling back to the same
- * "diverged" report the old gate produced. So the worst case of the broadened
- * gate is a rare wasted rebase attempt that self-heals — never data loss or an
- * auto-resolved conflict (Codex review, 2026-06-18).
- *
- * Conservative by construction — every concern from the 2026-06-17 Codex review
- * is closed here:
- *   - **Pre-existing interrupted op → never touch.** If the repo is already
- *     mid-rebase/-merge/-cherry-pick, return null up front: that state is the
- *     user's (or another tool's) to finish, and our cleanup below must only ever
- *     undo state WE created.
- *   - **Frozen target (no TOCTOU).** Fetch ONCE, resolve `@{upstream}` to a
- *     concrete OID, classify against that OID, and rebase onto that SAME OID —
- *     never `git pull` (which would re-fetch and could splice in newer,
- *     unvalidated, possibly-human commits between the check and the rebase).
- *   - **Clean tree only (no autostash).** Auto-seal only when there are no
- *     uncommitted changes to tracked files (untracked files such as not-yet-
- *     committed transcripts are fine — rebase tolerates them, and at session
- *     start the tracked tree is normally clean). A dirty tree is handed to the
- *     user instead of being autostashed across a rebase — which removes the
- *     "stash fails to re-apply after history was already rewritten" failure mode
- *     entirely.
- *   - **State-aware rollback.** On rebase trouble, abort ONLY if a rebase is
- *     actually in progress (one we just started); with a clean tree that fully
- *     restores the pre-rebase HEAD.
- * A process kill mid-rebase can still leave rebase state — the existing
- * interrupted-op carryover signal surfaces that next session; the mutation
- * window is minimized (clean tree + unique files = a fast, conflict-free rebase).
- */
-export function attemptArchiveOnlyAutoseal(
-  repoRoot: string,
-  archiveRel: string,
-): { summary: string } | null {
-  try {
-    // A pre-existing interrupted op is not ours to clean up.
-    if (detectInterruptedGitOp(repoRoot)) return null;
-
-    // Freeze the target: fetch once, pin the exact upstream OID, and use it for
-    // BOTH the classification and the rebase — no `git pull` re-fetch in between.
-    gitNet(repoRoot, ["fetch"], 30_000);
-    const upstream = gitOut(repoRoot, ["rev-parse", "@{upstream}"]).trim();
-    if (!upstream) return null;
-    // Pin the local side too, so a concurrent op moving HEAD between this
-    // classification and the rebase below cannot make us replay unvalidated
-    // local commits (Codex round 2, 2026-06-17).
-    const headAtCheck = gitOut(repoRoot, ["rev-parse", "HEAD"]).trim();
-
-    const [a, b] = gitOut(repoRoot, ["rev-list", "--left-right", "--count", `HEAD...${upstream}`])
-      .trim()
-      .split(/\s+/);
-    const ahead = Number(a ?? 0) || 0;
-    const behind = Number(b ?? 0) || 0;
-    if (ahead === 0 || behind === 0) return null; // not a true divergence
-
-    // Classify only OUR side. Replaying archive-only commits (unique per-session
-    // files) onto the remote tip is conflict-free in practice whatever the remote
-    // contains, so the only side that must be archive-only is the LOCAL one we
-    // rebase; a rare same-path overlap aborts cleanly below (no data loss). A
-    // non-archive commit on our side still defers to the user.
-    const localDiverged = gitOut(repoRoot, ["rev-list", `${upstream}..HEAD`])
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (localDiverged.length === 0) return null;
-    if (!localDiverged.every((sha) => isArchiveOnlyCommit(repoRoot, sha, archiveRel))) {
-      return null; // human work on our side — the user decides how to reconcile
-    }
-
-    // Clean tree only: refuse if any TRACKED file has uncommitted changes
-    // (`--untracked-files=no` ignores pending transcripts, which rebase tolerates).
-    if (gitOut(repoRoot, ["status", "--porcelain", "--untracked-files=no"]).trim()) {
-      return null;
-    }
-
-    // Final pre-mutation re-check, immediately before the one mutating call: bail
-    // if HEAD moved or any git op appeared since we classified. This shrinks the
-    // concurrency window to near-zero; it does not erase the inherent TOCTOU (a
-    // git-level lock would), but the rest of the session-start git path accepts
-    // the same sub-second race. (Codex round 2, 2026-06-17.)
-    if (gitOut(repoRoot, ["rev-parse", "HEAD"]).trim() !== headAtCheck) return null;
-    if (detectInterruptedGitOp(repoRoot)) return null;
-
-    try {
-      gitNet(repoRoot, ["rebase", upstream], 30_000); // onto the exact validated OID
-      return {
-        summary: `synced across machines — replayed ${ahead} local archive commit(s) onto ${behind} remote commit(s) (clean rebase)`,
-      };
-    } catch {
-      // Roll back ONLY a rebase we actually started; with a clean tree this fully
-      // restores HEAD. If none is in progress (rebase refused to start), there is
-      // nothing to abort — fall through to the conflict report.
-      if (detectInterruptedGitOp(repoRoot)) {
-        try {
-          gitOut(repoRoot, ["rebase", "--abort"]);
-        } catch {
-          // best-effort
-        }
-      }
-      return null;
-    }
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Diagnose WHY a fast-forward pull failed, for the start report. Read-only — it
  * never mutates anything; it only turns the opaque "diverged or dirty tree" into
  * an actionable line. The distinction matters because the two causes need
@@ -1661,7 +1532,11 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
         // the Layer-1 archive-only auto-seal — silent reconcile when the only
         // divergence is conversation-archive churn from another machine. Only
         // when that doesn't apply do we surface a conflict for the user.
-        const sealed = attemptArchiveOnlyAutoseal(repoRoot, archiveRelPath(ctx));
+        const sealed = attemptArchiveOnlyAutoseal(
+          repoRoot,
+          archiveRelPath(ctx),
+          ownershipManifestRelPath(ctx),
+        );
         git = sealed
           ? { ran: true, summary: sealed.summary, conflict: false }
           : {

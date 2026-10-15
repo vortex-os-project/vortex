@@ -597,9 +597,10 @@ export function isArchiveOnlyCommit(repoRoot: string, sha: string, archiveRel: s
       .trim()
       .split(/\s+/);
     if (parents.length !== 2) return false; // root commit (1) or merge (3+) — conservative
-    const paths = gitOut(repoRoot, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha])
-      .split(/\r?\n/)
-      .map((s) => s.trim())
+    // -z: raw path bytes — without it git quotes a non-ASCII or special-char
+    // name, which then fails the prefix match below.
+    const paths = gitOut(repoRoot, ["diff-tree", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", sha])
+      .split("\0")
       .filter(Boolean);
     if (paths.length === 0) return false; // empty commit — conservative
     return paths.every((p) => isAutoSyncPath(p, archiveRel));
