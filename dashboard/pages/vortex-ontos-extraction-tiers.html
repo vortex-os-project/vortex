@@ -280,7 +280,7 @@
     </div>
     <div class="find ok">
       <div class="ct">추가 — 머신 간 추출 동기화 (옵트인, ontos 0.4.2 · base 0.18.42)</div>
-      세 단계 구조는 그대로이고, <code>ontos.sync.enabled: true</code>를 켜면 워크로그 마이닝·대화 마이닝의 <b>결과와 판정이 PC 사이에 공유</b>된다: 한 PC에서 추출한 원본 판은 다른 PC가 다시 추출하지 않으며(LLM 비용 1회), 확정·거절도 양쪽에 같이 반영된다. 민감 후보는 이 PC에만 남는다. 자세한 흐름은 <a href="vortex-ontos-extraction-flow.html#sync">추출 구조도의 동기화 절</a>.
+      세 단계 구조는 그대로이고, <code>ontos.sync.enabled: true</code>를 켜면 워크로그 마이닝·대화 마이닝의 <b>결과와 판정이 PC 사이에 공유</b>된다: 한 PC에서 추출한 원본 판은 다른 PC가 다시 추출하지 않으며(LLM 비용 1회), 확정·거절도 양쪽에 같이 반영된다. 민감 후보는 이 PC에만 남는다. 세션 보고 ⛏️ 줄과 <code>/extraction</code> 목록의 남은 작업 숫자도 다른 PC에서 추출한 기록을 완료로 센다(ontos 0.4.3에서 세션 보고 쪽 계산을 대시보드와 맞춤). 자세한 흐름은 <a href="vortex-ontos-extraction-flow.html#sync">추출 구조도의 동기화 절</a>.
     </div>
     <div class="find warn">
       <div class="ct">남은 것</div>

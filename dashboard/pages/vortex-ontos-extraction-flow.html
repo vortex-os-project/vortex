@@ -214,6 +214,10 @@
       <div class="ct">첫 전환(이전) — 자동, 백업 후에만</div>
       <p>동기화를 켠 뒤 첫 재구성은 ① 색인을 <code>data/_indexes/ontos.pre-sync-&lt;UTC&gt;.sqlite</code>로 백업(최신 3개만 유지) ② 이 PC의 기존 상태를 내보냄(확정·거절 → 판정 파일, 미확정 후보 → <code>data/ontos/local/legacy.json</code>) ③ 그다음에야 재구축한다. 내보내기가 실패하면 <b>아무것도 비우지 않고</b> 중단한다. 동시에 시작한 세션들은 잠금으로 줄을 세워 이전은 한 번만 일어난다. 미리보기: <code>enrich-ontos --sync-status</code>(읽기 전용, 1회성 재추출 예상치 포함) · 수동 실행: <code>enrich-ontos --sync-export-local</code>.</p>
     </div>
+    <div class="find ok">
+      <div class="ct">남은 작업 숫자 — 세션 보고와 대시보드가 같은 기준 <span class="gr o">ontos 0.4.3</span></div>
+      <p>워크로그 마이닝의 "아직 추출 안 한 기록" 숫자(세션 보고 ⛏️ 줄, <code>/extraction</code> 목록)는 기록의 추출 도장이 <b>공유 결과의 입력 해시</b> 또는 <b>예전 로컬 도장</b> 중 하나와 맞으면 추출된 것으로 센다. <code>enrich-ontos --emit</code>이 일감을 고를 때와 같은 기준이라, 다른 PC에서 이미 추출한 기록은 남은 작업으로 잡히지 않는다. 동기화를 끄면 예전 로컬 도장만 본다. (ontos 0.4.2까지는 세션 보고가 예전 도장만 봐서, 동기화를 켠 인스턴스에서 남은 건수를 실제보다 크게 보고했다.)</p>
+    </div>
     <div class="find warn">
       <div class="ct">속도와 그 한계 — 해시 캐시 + 24시간 전체 검증</div>
       <p>세션 시작을 빠르게 하려고, 파일 크기·수정 시각(mtime)·변경 시각(ctime)이 그대로면 이전 해시를 재사용한다. 첫 재구성 때, 마지막 전체 검증이 24시간을 넘었을 때, <code>rebuild-ontos --full</code> 때는 <b>모든 원본을 다시 읽어</b> 검증한다. 따라서 세 값이 모두 그대로인 수정은 늦어도 다음 전체 검증 때 반영된다.</p>

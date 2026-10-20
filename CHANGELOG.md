@@ -17,9 +17,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
-## [@vortex-os/ontos 0.4.3] — unreleased
+## [@vortex-os/base 0.18.45] — 2026-10-21
 
-- **The worklog-mining backlog no longer over-counts when extraction sync is on.** `enrichmentStatus` (behind the session report's ⛏️ line and the dashboard's backlog tile) treated a record as done only when its stamp matched the legacy watermark, but with sync on the stamp is the projection's `recordInputHash` — so every sync-extracted record counted as pending. Measured on the author instance: the report said 109 pending (34 recent) while the dashboard list and `enrich-ontos --emit` agreed on 13. It now mirrors the emitter: with sync on either stamp counts as done; with sync off only the legacy one (a new `syncEnabled` option; defaults to `.agent/vortex.json`). Session-start cost unchanged (~150 ms for 446 worklogs). Reviewed: Codex (static; its one SHOULD-FIX — honour sync-off — applied). ontos verify 255/255.
+Documentation-only release that accompanies `@vortex-os/ontos` 0.4.3; no code changes in base.
+
+- **Dashboard pages describe the corrected worklog-mining count.** The ontos extraction flow page gains a box in its sync section explaining that the session report's ⛏️ line and the `/extraction` list count a record as extracted when its stamp matches either the shared result's input hash or the older local watermark, so a record extracted on the other machine is not shown as pending. The extraction tiers page and the concept guide's "워크로그 마이닝 n/m" row say the same. The count itself (in the session report and on the dashboard's worklog-mining card, both of which call ontos) is corrected by installing ontos 0.4.3.
+
+## [@vortex-os/ontos 0.4.3] — 2026-10-21
+
+- **The worklog-mining backlog no longer over-counts when extraction sync is on.** `enrichmentStatus` (behind the session report's ⛏️ line and the dashboard's backlog tile) treated a record as done only when its stamp matched the legacy watermark, but with sync on the stamp is the projection's `recordInputHash` — so every sync-extracted record counted as pending. Measured on the author instance: the report said 109 pending (34 recent) while the dashboard list and `enrich-ontos --emit` agreed on 13. It now mirrors the emitter: with sync on either stamp counts as done; with sync off only the legacy one (a new `syncEnabled` option; defaults to `.agent/vortex.json`). The dashboard's worklog-mining card uses the same function and is corrected too. Session-start cost unchanged (~150 ms for 446 worklogs). Reviewed: Codex (static; its one SHOULD-FIX — honour sync-off — applied). ontos verify 255/255.
 
 ## [@vortex-os/base 0.18.44] — 2026-10-16
 

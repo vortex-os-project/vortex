@@ -1,6 +1,6 @@
 # @vortex-os/ontos
 
-<!-- docs-version: 0.4.2 -->
+<!-- docs-version: 0.4.3 -->
 
 A lightweight **ontology of your operational world** — objects, typed relations,
 and multi-hop traversal — built from your VortEX records, layered on
@@ -182,6 +182,11 @@ with it off nothing changes.
   shared and local-only counts, and a failed reconcile, rejected sync files or new conflicts
   appear as warnings. The dashboard's extraction page shows when the projection was last built
   and refreshes it in the background at most once a minute.
+- **Backlog counts.** The worklog-mining backlog — the session report's `⛏️` line and the
+  dashboard's per-item list — counts a record as already extracted when its stamp matches
+  either the shared result's input hash or the older local watermark, the same test
+  `enrich-ontos --emit` uses to pick work. A record extracted on the other machine therefore
+  does not show up as pending here. With sync off, only the local watermark counts.
 
 The full design, including the threat model and the reconcile algorithm, is in
 `docs/ontos-extraction-sync-design.md` in the source repository.
