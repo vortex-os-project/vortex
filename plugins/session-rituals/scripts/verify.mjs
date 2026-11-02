@@ -151,7 +151,8 @@ import {
 } from "@vortex-os/session-rituals";
 import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
-import { isTransientReconcileFailure, syncReconcileRetryDue } from "../dist/cli-dispatch.js";
+import { isTransientReconcileFailure, syncReconcileRetryDue, parseStartSource } from "../dist/cli-dispatch.js";
+import { isFreshStartSource } from "../dist/session-start-report.js";
 import { loadSourceMapConfig, runSourceMapIndex, runSourceMapFind, runSourceMapAddTarget, runSourceMapNote, staleSolutions, shouldSpawnRefresh } from "../dist/source-map.js";
 
 let failed = false;
@@ -699,6 +700,39 @@ try {
         fail("session-start render — preamble must tell the agent to keep the sectioned shape when relaying");
       } else {
         log("session-start sectioned layout OK (emoji status labels, blank-line sections, no stacked separators, relay hint)");
+      }
+
+      // Start source (2026-11-03): only a fresh start demands the relay. A
+      // resumed / forked / compacted session gets a background-only preamble so
+      // a re-opened old session never recites the ritual unprompted.
+      {
+        const RELAY = "Your first reply must relay";
+        const BG = "BACKGROUND CONTEXT ONLY";
+        const fresh = ["startup", "clear", null, undefined, "", "Startup"];
+        const cont = ["resume", "fork", "compact", " Resume "];
+        const badFresh = fresh.filter((x) => !isFreshStartSource(x));
+        const badCont = cont.filter((x) => isFreshStartSource(x));
+        const freshMd = renderSessionStartReport(r, { startSource: "startup" });
+        const noSrcMd = renderSessionStartReport(r, {});
+        const resumeMd = renderSessionStartReport(r, { startSource: "resume" });
+        const parsed = [
+          parseStartSource('{"session_id":"x","source":"resume","hook_event_name":"SessionStart"}'),
+          parseStartSource(""),
+          parseStartSource("not json"),
+          parseStartSource('{"source":42}'),
+          parseStartSource('\uFEFF{"source":"compact"}\n'),
+        ];
+        if (badFresh.length || badCont.length) {
+          fail(`start source — classification wrong: fresh-misread=${JSON.stringify(badFresh)} continue-misread=${JSON.stringify(badCont)}`);
+        } else if (!freshMd.includes(RELAY) || !noSrcMd.includes(RELAY) || freshMd.includes(BG)) {
+          fail("start source — a fresh (or unknown) start must keep the relay preamble");
+        } else if (resumeMd.includes(RELAY) || !resumeMd.includes(BG) || !resumeMd.includes("- 🕐 time:")) {
+          fail("start source — a resumed session must get the background-only preamble but keep the report body");
+        } else if (JSON.stringify(parsed) !== JSON.stringify(["resume", null, null, null, "compact"])) {
+          fail(`start source — parseStartSource wrong: ${JSON.stringify(parsed)}`);
+        } else {
+          log("session-start source OK (startup/clear relay; resume/fork/compact background-only; payload parse tolerant)");
+        }
       }
 
       // Update lifecycle signal 1: the template-update notice renders only when

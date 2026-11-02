@@ -48,6 +48,7 @@ export type { SessionStartReport } from "./commands/session-start.js";
 export {
   collectSessionStartReport,
   renderSessionStartReport,
+  isFreshStartSource,
   detectWorklogGaps,
   countUncommitted,
   DEFAULT_GAP_WINDOW_DAYS,

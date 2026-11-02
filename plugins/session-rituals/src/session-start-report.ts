@@ -543,6 +543,23 @@ export function countUncommitted(
   return n;
 }
 
+/** Relay directive for a FRESH session (the hook output is context injection —
+ * the user never sees it, so the agent must surface it in its first reply). */
+const FRESH_START_PREAMBLE =
+  "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time and framework version, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), any 🎯 first-steps/goals line (act on it, don't just mention it), and any ⚠️ warnings. Separate the two kinds clearly when you relay: things that ran automatically and safely (archiving, indexing, committing, any auto-merge) are DONE — relay them as a calm one-line 'taken care of, nothing needed from you'; things that need the user's decision (📦/⬆️ updates, 🌐 offer) need their OK — relay them as 'this needs your go-ahead'. The report below is grouped into emoji-led sections separated by blank lines — mirror that shape when you relay. Don't assume this was displayed.]";
+
+/**
+ * Whether a SessionStart hook `source` is a fresh start that should get the
+ * full relay. `startup` / `clear` are; `resume` / `fork` / `compact`
+ * continue an existing conversation and are not. Unknown or absent (another
+ * host, a manual `vortex session-start`) keeps the original relay behaviour.
+ */
+export function isFreshStartSource(source: string | null | undefined): boolean {
+  if (source === undefined || source === null) return true;
+  const s = source.trim().toLowerCase();
+  return !(s === "resume" || s === "fork" || s === "compact");
+}
+
 /**
  * Render a session-start report as a compact markdown block for a host hook
  * to inject as session context. A pull conflict and any worklog gaps are
@@ -558,6 +575,16 @@ export function renderSessionStartReport(
   report: SessionStartHookReport,
   extras?: {
     readonly git?: GitPullResult | null;
+    /**
+     * How the host opened this session — the hook payload's `source`
+     * (`startup` / `clear` / `resume` / `fork` / `compact`). Only a fresh
+     * start (`startup` / `clear`, or unknown) demands a relay; any other
+     * source gets a background-only preamble, so a resumed or forked old
+     * session does not wake up and recite a full start report nobody asked
+     * for (2026-11-03: a session list re-opened a 3-day-old session and it
+     * ran the whole ritual unprompted).
+     */
+    readonly startSource?: string | null;
     /**
      * Age (ms) of a stale `.git/index.lock` that the start ritual reclaimed
      * before pulling — left by a crashed/killed prior session, it would
@@ -793,8 +820,13 @@ export function renderSessionStartReport(
   // The hook writes this report to stdout as CONTEXT INJECTION — the user does
   // not see it on their screen. Lead with an explicit relay directive so the
   // agent surfaces it in the first reply instead of assuming it was displayed.
+  // A resumed / forked / compacted session is not a new start: the report is
+  // still injected (it re-loads the always-on rules after a compaction) but
+  // only as background, never as a ritual to perform.
   const lines: string[] = [
-    "> [VortEX session report — injected into your context only; the user has NOT seen it. Your first reply must relay the key points in the user's language: the time and framework version, what you were doing (✅ recent) and what's next (⏭️), any update notices (📦/⬆️), any offer (🌐), any carried-over work (↩️), any 🎯 first-steps/goals line (act on it, don't just mention it), and any ⚠️ warnings. Separate the two kinds clearly when you relay: things that ran automatically and safely (archiving, indexing, committing, any auto-merge) are DONE — relay them as a calm one-line 'taken care of, nothing needed from you'; things that need the user's decision (📦/⬆️ updates, 🌐 offer) need their OK — relay them as 'this needs your go-ahead'. The report below is grouped into emoji-led sections separated by blank lines — mirror that shape when you relay. Don't assume this was displayed.]",
+    isFreshStartSource(extras?.startSource)
+      ? FRESH_START_PREAMBLE
+      : `> [VortEX session report (session ${extras?.startSource}) — BACKGROUND CONTEXT ONLY. This is NOT a new session: do NOT relay this report and do NOT run the start ritual. Continue the existing conversation exactly where it left off: if a task the user asked for was in progress, keep doing it; otherwise wait for the user's next message (if none arrived, reply with at most one short line, or nothing). Never start new work just because this report appeared. Use the rules and status below only as reference.]`,
     "",
     BOOT_BANNER,
     "",

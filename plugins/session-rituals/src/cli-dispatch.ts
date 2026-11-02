@@ -1490,10 +1490,41 @@ export function describePullFailure(repoRoot: string): string {
   }
 }
 
+/** The `source` field of a SessionStart hook payload, or null when absent/unparseable. */
+export function parseStartSource(raw: string): string | null {
+  const text = (raw ?? "").replace(/^\uFEFF/, "").trim();
+  if (!text) return null;
+  try {
+    const v: unknown = JSON.parse(text);
+    if (typeof v !== "object" || v === null) return null;
+    const src = (v as Record<string, unknown>)["source"];
+    return typeof src === "string" && src.trim() ? src.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function runSessionStart(repoRoot: string, out: (s: string) => void): Promise<void> {
   const ctx = makeContext(repoRoot);
   const config = loadVortexConfig(ctx);
   if (!config.autoRecord.sessionStart) return; // disabled via vortex.json
+
+  // The host's hook payload says HOW the session opened (`source`:
+  // startup / clear / resume / fork / compact). Read it bounded and only from
+  // a pipe — a manual terminal run has a TTY stdin and no payload. Hosts write
+  // the small JSON and close stdin at once; the bound only covers a pipe left
+  // open with nothing in it. If the `|| npx …` fallback re-runs after this
+  // process consumed stdin, it sees no source and falls back to the fresh-start
+  // relay — the pre-fix behaviour, never worse.
+  let startSource: string | null = null;
+  if (!process.stdin.isTTY) {
+    try {
+      const { readStdinBounded } = await import("./session-end-detach.js");
+      startSource = parseStartSource(await readStdinBounded(300));
+    } catch {
+      // best-effort — an unreadable payload means a fresh-start relay
+    }
+  }
 
   const environment = resolveSessionEnvironment(ctx, config);
 
@@ -2112,6 +2143,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   out(
     renderSessionStartReport(report, {
       git,
+      startSource,
       lockReclaimedMs: lockReclaimedMs ?? undefined,
       baseVersion,
       missingWorklogDays,
