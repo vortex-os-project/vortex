@@ -1,6 +1,6 @@
 // Unit tests for the pure parts of mac-backend.mjs (runs on any OS — no osascript/screencapture needed).
 //   node scripts/test-mac-backend.mjs
-import { bmpSignature, sigDiffPct, checkDenyRect, checkDenyTarget, resolveTarget, clampRect, virtualScreen, canonicalProc, parseVoiceList, chooseVoice, neutralizeSpeechCommands, ci } from './mac-backend.mjs';
+import { dockStrips, bmpSignature, sigDiffPct, checkDenyRect, checkDenyTarget, resolveTarget, clampRect, virtualScreen, canonicalProc, parseVoiceList, chooseVoice, neutralizeSpeechCommands, ci } from './mac-backend.mjs';
 
 let pass = 0, fail = 0;
 const ok = (cond, name, got) => { if (cond) { pass++; console.log(`  PASS  ${name}`); } else { fail++; console.log(`  FAIL  ${name}${got !== undefined ? ` (got ${JSON.stringify(got)})` : ''}`); } };
@@ -82,6 +82,23 @@ ok(/unavailable/.test(checkDenyTarget(null, [], { titles: [], procs: ['zz'] })?.
 ok(checkDenyTarget(fApp, [win({ title: 'x' })], none) === null, 'target: no rules → null');
 ok(ci('ΟΔΟΣ', 'οδος') && ci('Οδός', 'ΟΔΌΣ'), 'case fold works both ways (sigma)');
 ok(ci('Cafe\u0301 menu', 'café') && ci('한글 문서', '한글'), 'NFC: decomposed accents match the composed rule');
+{
+  const scr = [{ x: 0, y: 0, w: 1512, h: 982 }];
+  const strips = dockStrips(scr, { orientation: 'bottom' });
+  ok(strips.length === 1 && strips[0].y === 822 && strips[0].h === 160, 'dock band at the bottom by default', strips);
+  ok(dockStrips(scr, { orientation: 'left' })[0].w === 160 && dockStrips(scr, { orientation: 'left' })[0].x === 0, 'dock band on the left');
+  ok(dockStrips(scr, { minimizeToApp: true }).length === 1, 'band kept even with minimize-into-app-icon (older thumbnails persist)');
+  const off = [{ pid: 7, owner: 'Vault', title: 'Secrets', bundle: 'com.x.vault', exe: '/Applications/Vault.app/Contents/MacOS/Vault' }];
+  const ctx = { offscreen: off, dockStrips: strips };
+  ok(/off-screen/.test(checkDenyRect({ x: 0, y: 900, w: 200, h: 50 }, [], { titles: [], procs: ['vault'] }, undefined, ctx)?.reason || ''), 'minimized denied app blocks a grab over the Dock band');
+  ok(checkDenyRect({ x: 0, y: 100, w: 200, h: 50 }, [], { titles: [], procs: ['vault'] }, undefined, ctx) === null, 'grab away from the Dock band unaffected');
+  ok(/off-screen/.test(checkDenyRect({ x: 0, y: 900, w: 200, h: 50 }, [], { titles: ['secret'], procs: [] }, undefined, ctx)?.reason || ''), 'title rule also covers an off-screen window');
+  ok(checkDenyRect({ x: 0, y: 900, w: 200, h: 50 }, [], { titles: [], procs: ['other'] }, undefined, ctx) === null, 'unrelated off-screen app does not block');
+}
+{
+  const mir = [{ index: 1, x: 0, y: 0, w: 1920, h: 1080, scale: 1 }, { index: 2, x: 0, y: 0, w: 1920, h: 1080, scale: 1 }, { index: 3, x: 1920, y: -200, w: 1920, h: 1080, scale: 1 }];
+  throws(() => clampRect({ x: 1800, y: -100, w: 240, h: 200 }, mir, 4e7), /gap between displays/, 'mirrored displays are not double-counted');
+}
 {
   const mb = { pid: 9, owner: 'Window Server', title: 'Menubar', layer: 24, alpha: 1, x: 0, y: 0, w: 1512, h: 33, bundle: null, exe: '/System/WindowServer' };
   const dlp = { titles: [], procs: ['vault'] };

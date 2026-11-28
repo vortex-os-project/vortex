@@ -131,16 +131,6 @@ if (staged) {
   if (!stable.length) abort("could not read the published versions of @vortex-os/base from registry.npmjs.org — refusing to tag latest blindly");
   const highest = stable.reduce((m, v) => (newer(v, m) ? v : m));
   if (!newer(version, highest)) abort(`${version} is not newer than the highest published stable version ${highest} — refusing to tag it latest`);
-  // A manifest-level tag would override --tag=latest inside npm (codex security r5) — read it from the VERIFIED TARBALL
-  // (what npm will actually send), not from the workspace copy.
-  const tarPkg = spawnSync("tar", ["-xzOf", tgzPath, "package/package.json"], { encoding: "utf8" });
-  let manifest = null;
-  try { manifest = JSON.parse(tarPkg.stdout); } catch {}
-  if (tarPkg.status !== 0 || !manifest) abort("could not read package.json from the verified tarball");
-  if (manifest.version !== version) abort(`the verified tarball says version ${manifest.version}, package.json says ${version}`);
-  if ((manifest.tag && manifest.tag !== "latest") || (manifest.publishConfig && manifest.publishConfig.tag && manifest.publishConfig.tag !== "latest")) {
-    abort("package.json sets a tag other than latest — staged mode tags latest only");
-  }
   // Stage a PRIVATE SNAPSHOT of the verified bytes (re-hashed after the copy), so a process that can write the
   // artifact directory can't swap the archive between our hash and npm's read; and pin the destination registry and
   // tag instead of inheriting them (codex security review).
@@ -148,6 +138,23 @@ if (staged) {
   const snap = join(snapDir, stamp.tgzName);
   copyFileSync(tgzPath, snap);
   if (createHash("sha256").update(readFileSync(snap)).digest("hex") !== stamp.tarballSha256) { rmSync(snapDir, { recursive: true, force: true }); abort("snapshot bytes differ from the verified stamp"); }
+  // Manifest checks on the RE-HASHED SNAPSHOT (exactly what npm will send), not the mutable artifact path (codex final).
+  // A manifest-level tag would override --tag=latest, and publishConfig transport options (proxy, strict-ssl, ca…)
+  // would be applied by npm to the upload — staged releases allow only access/tag/registry, pinned.
+  const tarPkg = spawnSync("tar", ["-xzOf", snap, "package/package.json"], { encoding: "utf8" });
+  let manifest = null;
+  try { manifest = JSON.parse(tarPkg.stdout); } catch {}
+  const bail = (why) => { rmSync(snapDir, { recursive: true, force: true }); abort(why); };
+  if (tarPkg.status !== 0 || !manifest) bail("could not read package.json from the verified tarball");
+  if (manifest.version !== version) bail(`the verified tarball says version ${manifest.version}, package.json says ${version}`);
+  if (manifest.tag !== undefined && manifest.tag !== "latest") bail("the tarball's package.json sets a tag other than latest");
+  const pc = manifest.publishConfig || {};
+  const extra = Object.keys(pc).filter((k) => !["access", "tag", "registry"].includes(k));
+  if (extra.length) bail(`the tarball's publishConfig carries ${extra.length} setting(s) beyond access/tag/registry — refusing (npm would apply them to the upload)`);
+  if (pc.tag !== undefined && pc.tag !== "latest") bail("the tarball's publishConfig.tag is not latest");
+  if (pc.registry !== undefined && !(typeof pc.registry === "string" && /^https:\/\/registry\.npmjs\.org\/?$/.test(pc.registry))) bail("the tarball's publishConfig.registry is not the public registry");
+  if (pc.access !== undefined && pc.access !== "public") bail("the tarball's publishConfig.access is not public");
+  if (manifest.tag !== undefined && typeof manifest.tag !== "string") bail("the tarball's package.json tag is not a string");
   // stdin closed: the stage command must see exactly the config the preflight saw (no config read from stdin, codex r3).
   // --dry-run=false pinned on the upload itself: an npmrc array form (`dry-run[] = false`) reads "false" in
   // `npm config get` but is truthy at publish time (codex security r3).
@@ -159,7 +166,8 @@ if (staged) {
   console.log(`[publish-verified] STAGED ${version} — not public yet. Next:`);
   console.log(`[publish-verified]   npm stage list @vortex-os/base --registry=https://registry.npmjs.org/      (find the stage id)`);
   console.log(`[publish-verified]   npm stage approve <stage-id> --registry=https://registry.npmjs.org/        (2FA prompt; or approve on npmjs.com)`);
-  console.log(`[publish-verified]   then confirm with: npm view @vortex-os/base@latest version --registry=https://registry.npmjs.org/`);
+  console.log(`[publish-verified]   then confirm with (fresh cache, so a failed fetch can't show a stale answer):`);
+  console.log(`[publish-verified]     npm view @vortex-os/base@latest version --registry=https://registry.npmjs.org/ --@vortex-os:registry=https://registry.npmjs.org/ --cache "$(mktemp -d)" --prefer-online`);
   console.log(`[publish-verified]   NOTE: approving moves "latest" — if several versions are staged, approve them in ascending order (or reject the older ones), else latest can roll back.`);
 } else {
   const pub = runNpm(["publish", tgzPath], { cwd: publishRoot, stdio: "inherit", encoding: undefined });

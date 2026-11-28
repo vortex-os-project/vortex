@@ -56,7 +56,12 @@ const JXA_STATE = `
 ObjC.import('AppKit'); ObjC.import('CoreGraphics');
 ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]);
 function run() {
-  const out = { screens: [], windows: [], cursor: null, front: null, screenRecording: null };
+  const out = { screens: [], windows: [], offscreen: [], cursor: null, front: null, screenRecording: null, dock: { orientation: 'bottom', minimizeToApp: false } };
+  try {
+    const d = $.NSUserDefaults.alloc.initWithSuiteName('com.apple.dock');
+    const o = d.objectForKey('orientation'); if (o && !o.isNil()) out.dock.orientation = o.js;
+    out.dock.minimizeToApp = !!d.boolForKey('minimize-to-application');
+  } catch (e) {}
   try { out.screenRecording = !!$.CGPreflightScreenCaptureAccess(); } catch (e) {}
   const ss = $.NSScreen.screens; const n = ss.count;
   for (let i = 0; i < n; i++) {
@@ -91,6 +96,20 @@ function run() {
     out.windows.push({ pid, owner: w.kCGWindowOwnerName || '', title: ('kCGWindowName' in w) ? String(w.kCGWindowName) : null,
       layer: w.kCGWindowLayer, alpha: w.kCGWindowAlpha, x: bb.X, y: bb.Y, w: bb.Width, h: bb.Height, bundle: bundles[pid].b, appExe: bundles[pid].x });
   }
+  // Off-screen normal windows (minimized, hidden, other Space): a minimized one leaves a live thumbnail in the Dock.
+  const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0))) || [];
+  for (const w of all) {
+    if (w.kCGWindowIsOnscreen) continue;   // any layer: an app's floating window can be minimized too
+    const pid = w.kCGWindowOwnerPID;
+    if (!(pid in bundles)) {
+      let b = null, x = null;
+      try { const ra = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid); if (ra && !ra.isNil()) { if (ra.bundleIdentifier && !ra.bundleIdentifier.isNil()) b = ra.bundleIdentifier.js; if (ra.executableURL && !ra.executableURL.isNil()) x = ra.executableURL.path.js; } } catch (e) {}
+      bundles[pid] = { b, x };
+    }
+    // Only apps (NSRunningApplication) have Dock tiles, so only their off-screen windows can leave a Dock thumbnail.
+    if (!bundles[pid].x) continue;
+    out.offscreen.push({ pid, owner: w.kCGWindowOwnerName || '', title: ('kCGWindowName' in w) ? String(w.kCGWindowName) : null, bundle: bundles[pid].b, appExe: bundles[pid].x });
+  }
   return JSON.stringify(out);
 }`;
 
@@ -119,7 +138,7 @@ export async function readState() {
   const mainH = st.screens.length ? st.screens[0].h : 0;
   st.screens = st.screens.map((s) => ({ ...s, y: mainH - (s.y + s.h) }));
   if (st.cursor) st.cursor = { x: Math.round(st.cursor.x), y: Math.round(mainH - st.cursor.y) };
-  const exes = await exePaths([...st.windows.map((w) => w.pid), st.front ? st.front.pid : 0]);
+  const exes = await exePaths([...st.windows.map((w) => w.pid), ...st.offscreen.map((w) => w.pid), st.front ? st.front.pid : 0]);
   // Executable path must be ABSOLUTE to be trusted: NSRunningApplication's URL first, then `ps comm` (which can be a
   // relative argv[0] — codex r2); a relative/missing path is "unresolved" and fails closed under a process rule.
   const absExe = (appExe, pid) => (appExe && appExe.startsWith('/') ? appExe : (exes[pid] && exes[pid].startsWith('/') ? exes[pid] : null));
@@ -129,7 +148,9 @@ export async function readState() {
     // so a title rule must fail closed on it (measured on macOS 27: with permission every on-screen window, desktop
     // elements included, carries the key — so this doesn't over-block in practice).
   }
+  for (const w of st.offscreen) w.exe = absExe(w.appExe, w.pid);
   if (st.front) st.front.exe = absExe(st.front.appExe, st.front.pid);
+  st.dockStrips = dockStrips(st.screens, st.dock);
   return st;
 }
 
@@ -178,13 +199,33 @@ function procDeny(owner, bundle, exe, dl, where) {
   return null;
 }
 
+// The Dock's edge band on every display (it can follow the cursor between displays). 160pt covers the largest tile
+// size plus magnification. Empty when minimized windows go into the app icon (no separate thumbnails).
+const DOCK_BAND = 160;
+export function dockStrips(screens, dock = {}) {
+  // Applied even with "minimize into application icon" on: windows minimized BEFORE the setting changed keep their
+  // separate thumbnails until restored (codex final review).
+  const o = dock.orientation || 'bottom';
+  return screens.map((s) => (o === 'left' ? { x: s.x, y: s.y, w: DOCK_BAND, h: s.h }
+    : o === 'right' ? { x: s.x + s.w - DOCK_BAND, y: s.y, w: DOCK_BAND, h: s.h }
+    : { x: s.x, y: s.y + s.h - DOCK_BAND, w: s.w, h: DOCK_BAND }));
+}
+
 // Rect-based check (pixel captures): every visible on-screen window of ANY layer overlapping the rect. z-order
 // ignored (an occluded denylisted window still blocks — safe side), same as lib.ps1::Test-AxDenylist.
 // `front` (optional): the menu bar is drawn by the Window Server but shows the FRONTMOST app's name and menus, so a
 // rect touching it inherits the frontmost app's denial.
-export function checkDenyRect(rect, windows, dl = getDenylist(), front = undefined) {
+export function checkDenyRect(rect, windows, dl = getDenylist(), front = undefined, ctx = {}) {
   if (!denyActive(dl)) return null;
   if (!Array.isArray(windows)) return { reason: 'denylist cannot be verified (window enumeration failed) -- fail-closed', match: '' };
+  // Minimized windows of a denylisted app leave a live thumbnail in the Dock that the on-screen list attributes to
+  // the Dock — so a rect touching the Dock band is blocked while such an app has any off-screen window.
+  if (Array.isArray(ctx.offscreen) && Array.isArray(ctx.dockStrips) && ctx.dockStrips.some((d) => intersects(rect, d))) {
+    for (const w of ctx.offscreen) {
+      const hit = (dl.titles.length && (w.title === null || dl.titles.some((t) => ci(w.title, t)))) || procDeny(w.owner, w.bundle, w.exe, dl, 'an off-screen window');
+      if (hit) return { reason: 'a denylisted app has an off-screen (possibly minimized) window whose Dock thumbnail may be in the capture region', match: (hit && hit.match) || '' };
+    }
+  }
   if (front !== undefined && windows.some((w) => visible(w) && w.layer >= 24 && w.owner === 'Window Server' && intersects(rect, w))) {
     const fd = front ? checkDenyTarget(front, [], { titles: [], procs: dl.procs }) : { reason: 'menu bar in capture region but the frontmost app is unknown -- fail-closed', match: '' };
     if (fd) return { reason: 'menu bar shows a denylisted frontmost app', match: fd.match };
@@ -345,7 +386,8 @@ export function clampRect(t, screens, maxPixels) {
   const w = Math.round(right - left), h = Math.round(bottom - top);
   if (w < 1 || h < 1) throw new Error(`capture region does not overlap the screen (virtual screen ${fmtRect(vs)}): requested ${fmtRect(t)}`);
   const r = { ...t, x: Math.round(left), y: Math.round(top), w, h };
-  const covered = screens.reduce((sum, s) => sum + interArea(r, s), 0);
+  const uniq = screens.filter((s, i) => screens.findIndex((o) => o.x === s.x && o.y === s.y && o.w === s.w && o.h === s.h) === i);   // mirrored displays share a frame
+  const covered = uniq.reduce((sum, s) => sum + interArea(r, s), 0);
   if (covered < w * h) throw new Error(`capture region ${fmtRect(r)} is not fully on a display (it spans a gap between displays) -- pick a region within the displays`);
   const maxScale = Math.max(1, ...screens.filter((s) => interArea(r, s) > 0).map((s) => s.scale || 1));
   const px = w * h * maxScale * maxScale;   // -R renders the whole rect at the highest backing scale it touches
@@ -438,13 +480,13 @@ async function prepare(o) {
 
 // Bracketed grab: deny-check → grab → fresh deny-check. Returns { deny } or { raw }.
 async function guardedGrab(t, st, work) {
-  const pre = checkDenyRect(t, st.windows, getDenylist(), st.front);
+  const pre = checkDenyRect(t, st.windows, getDenylist(), st.front, st);
   if (pre) return { deny: pre };
   const raw = join(work, 'raw.png');
   await grab(t, raw);
   if (denyActive()) {
     let post;
-    try { const st2 = await readState(); post = checkDenyRect(t, st2.windows, getDenylist(), st2.front); }
+    try { const st2 = await readState(); post = checkDenyRect(t, st2.windows, getDenylist(), st2.front, st2); }
     catch { post = { reason: 'denylist cannot be re-verified after the grab -- fail-closed', match: '' }; }
     if (post) { try { unlinkSync(raw); } catch {} return { deny: post }; }
   }
@@ -555,8 +597,9 @@ export async function beep(o = {}) {
   const p = BEEP[pattern];
   const count = Math.max(1, Math.min(10, o.count > 0 ? Math.floor(o.count) : p.count));
   const file = `/System/Library/Sounds/${p.sound}.aiff`;
-  for (let i = 0; i < count; i++) { await run('afplay', [file], 5000).catch(() => {}); }
-  const r = { ok: true, pattern, count, sound: p.sound };
+  let played = 0;
+  for (let i = 0; i < count; i++) { try { await run('afplay', [file], 5000); played++; } catch {} }
+  const r = { ok: played > 0, pattern, count, played, sound: p.sound };
   if (o.frequency != null || o.durationMs != null) r.ignored = 'frequency/durationMs are not supported on macOS (system alert sounds)';
   return r;
 }

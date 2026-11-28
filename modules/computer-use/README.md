@@ -157,6 +157,8 @@ With a denylist active, `window` targeting answers "not found", "ambiguous" and 
 
 Hardening on macOS: helpers are run by absolute system path (an inherited `PATH` can't substitute them), speech text goes to `say` on stdin rather than in its arguments, `poll_change` admits at most 4 queued calls per `watchId` and captures plus polls at most 16 at once, the menu bar is treated as part of the frontmost app (a denylisted app in front blocks grabs that touch it), temp screenshots are removed on SIGTERM/SIGHUP and swept on the next start after a crash, the speech queue holds at most 4 utterances, and an invalid `VORTEX_CU_DENY_*` env override is ignored (with a warning) instead of erasing the config-file denylist.
 
+While a denylisted app has an off-screen window (minimized, hidden, or on another Space), grabs touching the Dock's edge band (160 pt on the Dock's side of each display) are blocked, because a minimized window's live thumbnail sits in the Dock (skipped when "Minimize windows into application icon" is on).
+
 Known macOS limits (phase 1): the denylist is checked right before and right after each grab, so a protected window that moves into the rect and back out between the two checks (a few hundred milliseconds) is not caught; `classify_activity` reports the *active app*, so a non-activating floating panel of another app that holds keyboard focus is not what it classifies (nothing of that panel is returned). Process rules trust the app's executable URL first and `ps` second; a process that deliberately disguises its `argv[0]` as another absolute path can evade a path rule — the denylist hides your own sensitive apps from captures, it is not a defense against a hostile local program (which could read the screen itself).
 
 The macOS logic has a unit suite in the source repository (`npm run test:mac` in `modules/computer-use`; it is not shipped in the npm package).
@@ -204,7 +206,8 @@ Each perception call appends one metadata line (timestamp, tool, output size, a 
 ## Verify
 
 ```
-npm run verify        # node scripts/verify.mjs — needs a desktop session; captures the real screen
+npm run verify        # node scripts/verify.mjs — Windows harness; needs a desktop session; captures the real screen
+npm run test:mac      # node scripts/test-mac-backend.mjs — macOS backend logic, pure unit tests (any OS)
 npm run test:filter   # node scripts/test-noise-filter.mjs — pure unit tests, no screen needed
 npm run test:speech   # node scripts/test-speech-safety.mjs — pure unit tests (provenance/shaping/budget)
 npm run test:vlm      # node scripts/test-vlm.mjs — pure unit tests (config/trust-tier/protocol)
