@@ -1,10 +1,10 @@
 # @vortex-os/computer-use
 
-<!-- docs-version: 0.9.6 -->
+<!-- docs-version: 0.10.0 -->
 
 Read-only **screen perception** for VortEX agents, exposed as an MCP server. It lets an agent *see* what is on screen — read a window's structure, capture a region as an image, and watch for on-screen changes — without ever moving the mouse or typing. It layers on `@vortex-os/base` but also works standalone.
 
-> **Status: Windows-first, read-only.** Mouse/keyboard **control is intentionally out of scope** — this package only *perceives* (and speaks). macOS/Linux backends are not yet implemented.
+> **Status: Windows-first, read-only; macOS phase 1.** Mouse/keyboard **control is intentionally out of scope** — this package only *perceives* (and speaks). On macOS, `probe`, `classify_activity`, `capture_screen`, `poll_change`, `beep` and `speak` work (see [macOS](#macos)); `read_ui`, `watch_capture`, the background watch (`start_watch` / `get_events`) and OCR are Windows-only for now. Linux is not supported.
 
 ## What it is
 
@@ -132,7 +132,34 @@ Tune it in your instance-root `computer-use.config.json` (`companion` section): 
 - **Not control.** No clicking, typing, or app automation. Perception only.
 - **Not real-time for *judgment*.** Reflex `triggers` deliver a sub-second beep / fixed phrase / OCR readout, but anything the agent has to *think* about (a judged message) is seconds-scale — it makes a cloud call. Good for alerts, translation, and watching-alongside; not for reflex-speed decisions.
 - **Not comprehensive secret protection.** See *Privacy & redaction* below — the denylist is the real control; field-level masking is best-effort and does not catch plaintext secrets sitting in arbitrary windows.
-- **Not cross-platform yet.** Windows only (for now).
+- **Not fully cross-platform yet.** Windows has every tool; macOS has phase 1 (see [macOS](#macos)); Linux is not supported.
+
+## macOS
+
+Phase 1 runs entirely on in-box macOS tools — nothing to install, no native build:
+
+| Tool | macOS backend |
+|---|---|
+| `probe` | `osascript` (JXA): displays, cursor, and whether Screen Recording permission is granted. Grabs no screen content. |
+| `classify_activity` | Frontmost app + its top window title via JXA. Well-known bundle ids map onto the same class tables as Windows (Terminal/VS Code → DEV, Chrome/Safari → BROWSING, IINA/QuickTime → MEDIA, Preview/Pages → PRODUCTIVITY). No accessibility-tree count yet, so an unknown app is `UNKNOWN`, never `GAME`; `notificationState` is not reported. |
+| `capture_screen` | `screencapture -x -R` + `sips` resize. Targets (cursor box / region / window title / monitor) are in global **points**, top-left origin; the size presets scale the point size, so a Retina grab is downsampled the same way a 100%-DPI Windows grab is. |
+| `poll_change` | Same grab + a 32×32 luminance signature (via `sips` → BMP); the previous signature per `watchId` lives in the server process. |
+| `beep` | `afplay` system sounds (`info` Tink, `warn` Pop ×2, `urgent` Sosumi ×3). `frequency` / `durationMs` are ignored. |
+| `speak` | `say` with the first Korean voice (Yuna when present), or `VORTEX_CU_TTS_VOICE` when it names an installed macOS voice. Same safety layer (shaping, budget, provenance) as Windows; within one server utterances are queued (the agent's own words wait, automatic alerts are skipped while speaking) and `say`'s embedded `[[…]]` commands are neutralized. No cross-process lock between hosts yet, so two agents can still talk over each other. |
+
+**Permission.** Captures and window titles need **Screen Recording** permission for the app that runs the agent (Terminal, iTerm, VS Code, …): System Settings → Privacy & Security → Screen & System Audio Recording. `probe` reports `permissions.screenRecording` (`granted` / `missing`). Without it `capture_screen` / `poll_change` fail with a hint and a window-title denylist rule fails closed.
+
+**Redaction** follows the Windows rules and is stricter in three places, because `screencapture` grabs the composited desktop from a separate process:
+- every visible on-screen window of **any layer** overlapping the rect is checked — floating panels, sheets, palettes and the **desktop itself** (so denylisting Finder blocks every grab, because its desktop icons are behind everything) — matching its title, owning app name, bundle id or executable path (from `ps`); a window that publishes no title is treated as unknown, not untitled;
+- while a process rule is active, a window whose app name or executable path can't be read blocks the frame, and without Screen Recording permission a title rule blocks it;
+- the window list is read **before and after** each grab and either denial discards the pixels. Residual gap: a protected window that appears and disappears entirely within the grab (~100 ms) isn't seen.
+With a denylist active, `window` targeting answers "not found", "ambiguous" and "protected" with the same message, so a caller can't probe which private titles are open.
+
+Hardening on macOS: helpers are run by absolute system path (an inherited `PATH` can't substitute them), speech text goes to `say` on stdin rather than in its arguments, `poll_change` admits at most 4 queued calls per `watchId` and captures plus polls at most 16 at once, the menu bar is treated as part of the frontmost app (a denylisted app in front blocks grabs that touch it), temp screenshots are removed on SIGTERM/SIGHUP and swept on the next start after a crash, the speech queue holds at most 4 utterances, and an invalid `VORTEX_CU_DENY_*` env override is ignored (with a warning) instead of erasing the config-file denylist.
+
+Known macOS limits (phase 1): the denylist is checked right before and right after each grab, so a protected window that moves into the rect and back out between the two checks (a few hundred milliseconds) is not caught; `classify_activity` reports the *active app*, so a non-activating floating panel of another app that holds keyboard focus is not what it classifies (nothing of that panel is returned). Process rules trust the app's executable URL first and `ps` second; a process that deliberately disguises its `argv[0]` as another absolute path can evade a path rule — the denylist hides your own sensitive apps from captures, it is not a defense against a hostile local program (which could read the screen itself).
+
+The macOS logic has a unit suite in the source repository (`npm run test:mac` in `modules/computer-use`; it is not shipped in the npm package).
 
 ## Install
 

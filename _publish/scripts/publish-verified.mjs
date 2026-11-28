@@ -3,7 +3,13 @@
 // upload (Codex round-1 must-fix: `npm publish` on a folder re-packs after
 // prepublishOnly, so a folder publish can never fully bind the uploaded bytes).
 //
-// Usage (from _publish/):   npm run release
+// Usage (from _publish/):   npm run release            (direct publish — needs a token that may publish)
+//                           npm run release -- --stage (STAGED publish: uploads the same verified tarball as a
+//                                                       staged version; a maintainer approves it with 2FA via
+//                                                       `npm stage approve <id>` or the npm website)
+// Staged mode exists because npm retires direct publishing with 2FA-bypass tokens in January 2027; a
+// "Read and write (stage only)" token can only run `npm stage publish`. Mode can also come from
+// VORTEX_PUBLISH_MODE=stage (flag wins).
 //
 // Publishing a .tgz runs NO lifecycle scripts, so this wrapper runs the same
 // gates the prepublishOnly chain would, explicitly, in order:
@@ -11,7 +17,8 @@
 //   → require-release-verification
 //   → scan-leaks → (stamp + tarball byte check) → npm publish <tgz>
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, copyFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -22,6 +29,52 @@ const publishRoot = fileURLToPath(new URL("..", import.meta.url));
 const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
 const version = JSON.parse(readFileSync(join(publishRoot, "package.json"), "utf8")).version;
 const stampPath = join(publishRoot, ".tarball-verified");
+const argv = process.argv.slice(2);
+const unknown = argv.filter((a) => a !== "--stage" && a !== "--publish");
+if (unknown.length) {
+  console.error(`[publish-verified] ${unknown.length} unknown argument(s) — only --stage or --publish are accepted (values not echoed)`);
+  process.exit(1);
+}
+const envMode = process.env.VORTEX_PUBLISH_MODE;
+if (envMode !== undefined && envMode !== "" && envMode !== "stage" && envMode !== "publish") {
+  console.error(`[publish-verified] VORTEX_PUBLISH_MODE must be "stage" or "publish" (the given value is not echoed) — refusing rather than guessing`);
+  process.exit(1);
+}
+if (argv.includes("--stage") && argv.includes("--publish")) {
+  console.error("[publish-verified] pass either --stage or --publish, not both");
+  process.exit(1);
+}
+const staged = argv.includes("--stage") || (!argv.includes("--publish") && envMode === "stage");
+
+// Staged mode preflight, BEFORE the gates: `npm stage` needs npm >= 11.15, and an inherited dry-run setting would
+// make npm exit 0 without uploading — then we'd tell the maintainer to approve a stage that doesn't exist.
+if (staged) {
+  const v = runNpm(["--version"], { cwd: publishRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const m = /^(\d+)\.(\d+)/.exec(String(v.stdout || "").trim());
+  if (!m || Number(m[1]) < 11 || (Number(m[1]) === 11 && Number(m[2]) < 15)) {
+    console.error(`[publish-verified] staged publishing needs npm >= 11.15 (found ${String(v.stdout || "?").trim()}) — upgrade npm first`);
+    process.exit(1);
+  }
+  // Any inherited setting that makes npm exit 0 WITHOUT uploading (dry-run, usage/help) or that can break the config
+  // probe (workspaces) is refused outright, and the probe must positively answer "false" (codex r2).
+  const risky = Object.keys(process.env).filter((k) => /^npm_config_(dry_run|dry-run|usage|workspaces?|help|userconfig|globalconfig)$/i.test(k) && /^npm_config_(userconfig|globalconfig)$/i.test(k) ? /^\/dev\//.test(process.env[k]) : (/^npm_config_(dry_run|dry-run|usage|workspaces?|help)$/i.test(k) && !/^(|false|0)$/i.test(process.env[k])));
+  if (risky.length) {
+    console.error(`[publish-verified] refusing staged run: inherited npm setting(s) ${risky.join(", ")} could make npm exit 0 without uploading — unset them first`);
+    process.exit(1);
+  }
+  // A scoped registry for @vortex-os overrides --registry for our packages — it must be unset or the public registry.
+  const sr = runNpm(["config", "get", "@vortex-os:registry"], { cwd: publishRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const srv = String(sr.stdout || "").trim();
+  if (sr.status !== 0 || !(srv === "undefined" || srv === "" || /^https:\/\/registry\.npmjs\.org\/?$/.test(srv))) {
+    console.error("[publish-verified] a non-public registry is configured for @vortex-os — refusing to stage there (check npm config @vortex-os:registry)");
+    process.exit(1);
+  }
+  const dr = runNpm(["config", "get", "dry-run"], { cwd: publishRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (dr.status !== 0 || String(dr.stdout || "").trim() !== "false") {
+    console.error(`[publish-verified] npm dry-run is not definitely off (npm config get dry-run did not answer "false"; exit ${dr.status}; value not echoed) — a staged run might upload nothing; fix the npm config first`);
+    process.exit(1);
+  }
+}
 
 const abort = (why) => {
   console.error(`\n[publish-verified] ABORTED: ${why}`);
@@ -60,6 +113,56 @@ for (const c of stamp.checks ?? []) console.log(`[publish-verified]   ✓ ${c}`)
 //    scan-leaks also ran inside verify-tarball.mjs immediately before packing,
 //    so the byte-checked tgz IS the leak-scanned content; the tree-based run
 //    above is a belt on top of that.
-const pub = runNpm(["publish", tgzPath], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
-if (pub.status !== 0) abort(`npm publish exited ${pub.status}`);
-console.log(`[publish-verified] published ${version} — confirm with: npm view @vortex-os/base version`);
+if (staged) {
+  // `--tag=latest` is explicit, which skips npm's own stale-release guard — so check eligibility ourselves: a stable
+  // x.y.z strictly newer than the current public latest (codex security r3).
+  if (!/^\d+\.\d+\.\d+$/.test(version)) abort(`staged mode tags "latest"; ${version} is not a stable x.y.z version`);
+  // Compare against the HIGHEST published stable version, read straight from the public registry document with the
+  // HTTP cache bypassed — not via `npm view` (whose output a manifest field can shadow, which honours an inherited tag,
+  // and which can fall back to a stale cache) and never from a mirror (codex security r4/r5).
+  let published = [];
+  try {
+    const res = await fetch("https://registry.npmjs.org/@vortex-os%2fbase", { cache: "no-store", headers: { accept: "application/json" }, signal: AbortSignal.timeout(20000) });
+    if (res.ok) { const doc = await res.json(); published = Object.keys((doc && doc.versions) || {}); }
+  } catch {}
+  const stable = published.filter((v) => /^\d+\.\d+\.\d+$/.test(v));
+  const num = (v) => v.split(".").map(Number);
+  const newer = (a, b) => { const [x, y] = [num(a), num(b)]; for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; };
+  if (!stable.length) abort("could not read the published versions of @vortex-os/base from registry.npmjs.org — refusing to tag latest blindly");
+  const highest = stable.reduce((m, v) => (newer(v, m) ? v : m));
+  if (!newer(version, highest)) abort(`${version} is not newer than the highest published stable version ${highest} — refusing to tag it latest`);
+  // A manifest-level tag would override --tag=latest inside npm (codex security r5) — read it from the VERIFIED TARBALL
+  // (what npm will actually send), not from the workspace copy.
+  const tarPkg = spawnSync("tar", ["-xzOf", tgzPath, "package/package.json"], { encoding: "utf8" });
+  let manifest = null;
+  try { manifest = JSON.parse(tarPkg.stdout); } catch {}
+  if (tarPkg.status !== 0 || !manifest) abort("could not read package.json from the verified tarball");
+  if (manifest.version !== version) abort(`the verified tarball says version ${manifest.version}, package.json says ${version}`);
+  if ((manifest.tag && manifest.tag !== "latest") || (manifest.publishConfig && manifest.publishConfig.tag && manifest.publishConfig.tag !== "latest")) {
+    abort("package.json sets a tag other than latest — staged mode tags latest only");
+  }
+  // Stage a PRIVATE SNAPSHOT of the verified bytes (re-hashed after the copy), so a process that can write the
+  // artifact directory can't swap the archive between our hash and npm's read; and pin the destination registry and
+  // tag instead of inheriting them (codex security review).
+  const snapDir = mkdtempSync(join(tmpdir(), "vortex-stage-"));
+  const snap = join(snapDir, stamp.tgzName);
+  copyFileSync(tgzPath, snap);
+  if (createHash("sha256").update(readFileSync(snap)).digest("hex") !== stamp.tarballSha256) { rmSync(snapDir, { recursive: true, force: true }); abort("snapshot bytes differ from the verified stamp"); }
+  // stdin closed: the stage command must see exactly the config the preflight saw (no config read from stdin, codex r3).
+  // --dry-run=false pinned on the upload itself: an npmrc array form (`dry-run[] = false`) reads "false" in
+  // `npm config get` but is truthy at publish time (codex security r3).
+  const pub = runNpm(["stage", "publish", snap, "--registry=https://registry.npmjs.org/", "--@vortex-os:registry=https://registry.npmjs.org/", "--tag=latest", "--dry-run=false"],
+    { cwd: publishRoot, stdio: ["ignore", "inherit", "inherit"], encoding: undefined });
+  rmSync(snapDir, { recursive: true, force: true });
+  if (pub.status !== 0) abort(`npm stage publish exited ${pub.status}`);
+  console.log(`[publish-verified] staged bytes sha256 ${sha.slice(0, 16)}… — approve ONLY the stage whose version is ${version}`);
+  console.log(`[publish-verified] STAGED ${version} — not public yet. Next:`);
+  console.log(`[publish-verified]   npm stage list @vortex-os/base --registry=https://registry.npmjs.org/      (find the stage id)`);
+  console.log(`[publish-verified]   npm stage approve <stage-id> --registry=https://registry.npmjs.org/        (2FA prompt; or approve on npmjs.com)`);
+  console.log(`[publish-verified]   then confirm with: npm view @vortex-os/base@latest version --registry=https://registry.npmjs.org/`);
+  console.log(`[publish-verified]   NOTE: approving moves "latest" — if several versions are staged, approve them in ascending order (or reject the older ones), else latest can roll back.`);
+} else {
+  const pub = runNpm(["publish", tgzPath], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
+  if (pub.status !== 0) abort(`npm publish exited ${pub.status}`);
+  console.log(`[publish-verified] published ${version} — confirm with: npm view @vortex-os/base version`);
+}

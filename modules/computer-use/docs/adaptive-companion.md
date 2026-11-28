@@ -24,6 +24,8 @@ Evaluated top-down, short-circuit when confident. Implemented by the new `classi
 | 4 | **UIA element count** of the fg window | moderate | Rich tree = normal app; near-empty on a screen-filling window = **game/video canvas** |
 | 5 | **Recent change-rate** (poll_change `changePct` over a few samples) | higher | Separates fast-game vs video vs static; drives the too-fast gate |
 
+**macOS (phase 1, 0.10.0):** signals 1, 2 and 5 are available — the frontmost app (bundle id mapped onto the same process-name tables: Terminal/VS Code → DEV, Chrome/Safari → BROWSING, IINA/QuickTime → MEDIA, Preview/Pages → PRODUCTIVITY), its top window title, and `poll_change`. Signals 3 and 4 are not reported yet (no notification-state API, no accessibility-tree count), so an unknown app classifies `UNKNOWN` rather than `GAME`, and `interruptible` stays false.
+
 **Notes / caveats (from research):**
 - Windows 10/11 *Fullscreen Optimizations* make a true fullscreen game often report `QUNS_BUSY` instead of `QUNS_RUNNING_D3D_FULL_SCREEN`. So treat the notification state as a coarse "interrupt OK?" gate, NOT as a game/video discriminator — let process + UIA-emptiness + motion do that.
 - Browsers (Chrome/Edge) expose a **rich** UIA tree via IAccessible2, so distinguish browser-vs-game by **process name first**, not tree emptiness alone.

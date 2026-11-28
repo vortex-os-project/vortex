@@ -9,12 +9,14 @@
 // Known-app tables — lowercase process names, no ".exe". Extend via opts.apps.{dev,media,browser,productivity}.
 const DEV = ['code', 'cursor', 'devenv', 'rider64', 'idea64', 'pycharm64', 'webstorm64', 'clion64', 'goland64',
   'sublime_text', 'notepad++', 'windowsterminal', 'wt', 'powershell', 'pwsh', 'cmd', 'conhost', 'alacritty',
-  'wezterm', 'hx', 'nvim', 'vim', 'emacs'];
+  'wezterm', 'hx', 'nvim', 'vim', 'emacs',
+  // macOS canonical names (mac-backend.mjs maps bundle ids onto these)
+  'terminal', 'iterm2', 'warp', 'ghostty', 'kitty', 'xcode'];
 const MEDIA = ['mpv', 'vlc', 'mpc-hc64', 'mpc-be64', 'potplayermini64', 'potplayer', 'wmplayer', 'smplayer',
-  'kodi', 'plex', 'plexmediaplayer', 'netflix'];
-const BROWSER = ['chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'arc', 'librewolf'];
+  'kodi', 'plex', 'plexmediaplayer', 'netflix', 'iina', 'quicktime', 'tv'];
+const BROWSER = ['chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'arc', 'librewolf', 'safari'];
 const PRODUCTIVITY = ['winword', 'excel', 'powerpnt', 'onenote', 'acrobat', 'acrord32', 'sumatrapdf', 'foxitpdfreader',
-  'notepad', 'obsidian', 'notion', 'hwp', 'soffice'];
+  'notepad', 'obsidian', 'notion', 'hwp', 'soffice', 'preview', 'pages', 'numbers', 'keynote', 'notes', 'textedit'];
 
 // Window-title hints that a browser tab is actually video (so a browser → MEDIA, not BROWSING).
 const VIDEO_TITLE = /youtube|netflix|twitch|vimeo|prime\s*video|disney\+?|wavve|tving|watcha|\bwatch\b/i;

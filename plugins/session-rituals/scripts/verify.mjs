@@ -6930,9 +6930,9 @@ async function verifyStatusline(log, fail) {
   // absent otherwise (the default probes object above carries no account).
   const KEY_GLYPH = String.fromCodePoint(0x1f511); // the key emoji
   if (full.includes(KEY_GLYPH)) fail("statusline must omit the key glyph without a TeamClaude account");
-  const tcFull = strip(renderStatusline(data, { ...probes, teamclaudeAccount: "1425544+dydan77@users.noreply.github.com (Work)" }, "full"));
+  const tcFull = strip(renderStatusline(data, { ...probes, teamclaudeAccount: "user@example.com (Work)" }, "full"));
   const tcL3 = tcFull.split("\n")[2];
-  if (!tcL3.includes("⧉ 2") || !tcL3.includes(`${KEY_GLYPH} 1425544+dydan77@users.noreply.github.com (Work)`)) {
+  if (!tcL3.includes("⧉ 2") || !tcL3.includes(`${KEY_GLYPH} user@example.com (Work)`)) {
     fail(`statusline L3 missing the TeamClaude account: ${tcL3}`);
   }
   const tcLite = strip(renderStatusline(data, { ...probes, teamclaudeAccount: "a@b.c" }, "lite"));

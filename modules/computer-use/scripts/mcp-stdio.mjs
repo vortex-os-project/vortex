@@ -22,6 +22,8 @@ import { procTable, chainFromTable, sameInstance } from './proc-ancestry.mjs';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const plat = process.platform;
+// macOS backend (phase 1: probe, classify_activity, capture_screen, poll_change, beep, speak) — in-process, loaded only on darwin.
+const MAC = plat === 'darwin' ? await import('./mac-backend.mjs') : null;
 
 // Package version (read from the shipped package.json — `dir` is scripts/, so the manifest is one up),
 // reported as the MCP server version so the host sees the real version (was hardcoded + stale before).
@@ -98,8 +100,12 @@ function loadRedactionConfig() {
       if (Array.isArray(r.denyProcesses)) procs = r.denyProcesses;
     }
   } catch {}
-  try { if (process.env.VORTEX_CU_DENY_TITLES) titles = JSON.parse(process.env.VORTEX_CU_DENY_TITLES); } catch {}
-  try { if (process.env.VORTEX_CU_DENY_PROCS) procs = JSON.parse(process.env.VORTEX_CU_DENY_PROCS); } catch {}
+  // An env override replaces the config only when it is a real JSON array — a malformed value (string, null, bad JSON)
+  // must not silently erase working protection (codex security review).
+  // Every entry must be a non-empty string — `[[]]` or `[null]` would coerce to nothing and erase the rules.
+  const envList = (name) => { try { const v = JSON.parse(process.env[name]); if (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length > 0)) return v; } catch {} process.stderr.write(`[computer-use] ignoring invalid ${name} (not a JSON array) -- keeping the config-file denylist\n`); return null; };
+  if (process.env.VORTEX_CU_DENY_TITLES) { const v = envList('VORTEX_CU_DENY_TITLES'); if (v) titles = v; }
+  if (process.env.VORTEX_CU_DENY_PROCS) { const v = envList('VORTEX_CU_DENY_PROCS'); if (v) procs = v; }
   titles = (Array.isArray(titles) ? titles : []).map(String).filter(Boolean);
   procs = (Array.isArray(procs) ? procs : []).map(String).filter(Boolean);
   process.env.VORTEX_CU_DENY_TITLES = JSON.stringify(titles);   // re-export for child inheritance (after normalization)
@@ -198,11 +204,6 @@ const B = {
     read:    [PSH, ['-NoProfile', '-File', join(dir, 'read-ui.ps1')]],
     classify: [PSH, ['-NoProfile', '-File', join(dir, 'classify.ps1')]],
     capture: [PSH, ['-NoProfile', '-File', join(dir, 'point-to-ask.ps1')]],
-  },
-  darwin: {
-    probe:   ['bash', [join(dir, 'mac', 'probe.sh')]],
-    read:    ['osascript', ['-l', 'JavaScript', join(dir, 'mac', 'read-ui.js')]],
-    capture: ['bash', [join(dir, 'mac', 'point-to-ask.sh')]],
   },
 };
 
@@ -532,7 +533,7 @@ function supertonicAvailable() {
   } catch { return false; }
 }
 // 'heami' forces SAPI; 'supertonic'/'auto' use Supertonic when actually available, else fall back (never go mute).
-const TTS_ENGINE = TTS_ENGINE_CFG === 'heami' ? 'heami'
+const TTS_ENGINE = plat === 'darwin' ? 'say' : TTS_ENGINE_CFG === 'heami' ? 'heami'
   : ((TTS_ENGINE_CFG === 'supertonic' || TTS_ENGINE_CFG === 'auto') && supertonicAvailable() ? 'supertonic' : 'heami');
 
 // Resolve the actual neural voice. With 'auto' (default) on Supertonic, claim a DISTINCT pooled voice for THIS
@@ -632,7 +633,13 @@ function reflexSpeak(kind, text) {
   const priority = isAgent ? 'agent' : 'reflex';
   try {
     let child;
-    if (TTS_ENGINE === 'supertonic') {
+    if (TTS_ENGINE === 'say') {
+      // macOS: in-box `say` (first ko_KR voice, or VORTEX_CU_TTS_VOICE when it names an installed voice). Same
+      // lifecycle as below (watchdog + exactly-once budget release). No cross-process speak lock on macOS yet.
+      child = MAC.spawnSay(utt, { priority, maxMs: isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS,
+        toFile: SPEAK_TOWAV_DIR ? join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.aiff`) : '' });
+      if (!child) { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'busy' }; }
+    } else if (TTS_ENGINE === 'supertonic') {
       // Render via the separate-install ONNX neural engine (higher quality). Same spawn lifecycle as Heami below:
       // non-blocking, killed by the MAX_SPEAK_MS watchdog, budget released exactly once on exit.
       const sargs = [SPEAK_SUPERTONIC, '--text', utt, '--voice', TTS_VOICE, '--lang', TTS_LANG, '--model-dir', TTS_MODEL_DIR, '--priority', priority];
@@ -667,8 +674,10 @@ function reflexSpeak(kind, text) {
     // utterance (~0.22s/char + 15s slack, capped at 5min) — still bounds a hung TTS without
     // truncating a real long reply. Reflex/OCR (automatic, screen-derived) keeps the short 30s cap.
     const killMs = isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS;
-    const killer = setTimeout(() => { try { child.kill(); } catch {} done(); }, killMs);
-    if (killer.unref) killer.unref();
+    // macOS `say` handles carry their own playback timer (started when the utterance starts, not while queued),
+    // so the spawn-time watchdog would kill a queued line before it plays (codex r2).
+    const killer = TTS_ENGINE === 'say' ? null : setTimeout(() => { try { child.kill(); } catch {} done(); }, killMs);
+    if (killer && killer.unref) killer.unref();
     child.on('exit', done); child.on('error', done);
     return { ok: true, uttered: utt };
   } catch { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'spawn-failed' }; }
@@ -1094,7 +1103,7 @@ const TOOLS = [
         boxH: { type: 'number', description: 'Cursor-mode box height (default 400).' },
         region: {
           type: 'object',
-          description: 'Capture a fixed region (ignores cursor). Virtual-screen physical coordinates.',
+          description: 'Capture a fixed region (ignores cursor). Windows: virtual-screen physical pixels. macOS: global points, top-left origin (Retina displays capture at 2x pixels).',
           properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } },
           required: ['x', 'y', 'w', 'h'],
           additionalProperties: false,
@@ -1110,7 +1119,7 @@ const TOOLS = [
   },
   {
     name: 'watch_capture',
-    description: 'Capture a fixed target N times at a set interval (within one pwsh process — avoids per-frame re-spawn cost). With changeOnly, save only frames that changed from the previous one. Synchronous/blocking (waits for the response over frames×interval) — Windows-only PoC. Target priority: region > window > monitor > cursor.',
+    description: 'Capture a fixed target N times at a set interval (within one pwsh process — avoids per-frame re-spawn cost). With changeOnly, save only frames that changed from the previous one. Synchronous/blocking (waits for the response over frames×interval) — Windows-only PoC (macOS: use poll_change). Target priority: region > window > monitor > cursor.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1120,7 +1129,7 @@ const TOOLS = [
         changeThreshold: { type: 'number', description: 'Change-detection threshold % (default 2.0).' },
         region: {
           type: 'object',
-          description: 'Fixed region (ignores cursor). Virtual-screen physical coordinates.',
+          description: 'Fixed region (ignores cursor). Windows: virtual-screen physical pixels. macOS: global points, top-left origin.',
           properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } },
           required: ['x', 'y', 'w', 'h'],
           additionalProperties: false,
@@ -1138,13 +1147,13 @@ const TOOLS = [
   },
   {
     name: 'poll_change',
-    description: 'Look at the screen once (async watch primitive) — capture the target once, compare with the previous shot, and immediately return only the change rate. The resident worker remembers the previous state per watchId (continuity). **By default, metadata only (changed, changePct; no image saved = token savings)** — pass includeImage:true to also get the image (path) only when you actually need to see the screen. "Watching alongside" is built by the agent repeatedly calling this tool (polling) every 1-2 seconds — non-blocking, the user can step in at any time. Use reset:true on start / target change. Windows-only.',
+    description: 'Look at the screen once (async watch primitive) — capture the target once, compare with the previous shot, and immediately return only the change rate. The resident worker remembers the previous state per watchId (continuity). **By default, metadata only (changed, changePct; no image saved = token savings)** — pass includeImage:true to also get the image (path) only when you actually need to see the screen. "Watching alongside" is built by the agent repeatedly calling this tool (polling) every 1-2 seconds — non-blocking, the user can step in at any time. Use reset:true on start / target change. Windows and macOS (macOS keeps the state in the server process).',
     inputSchema: {
       type: 'object',
       properties: {
         region: {
           type: 'object',
-          description: 'Fixed region (ignores cursor). Virtual-screen physical coordinates.',
+          description: 'Fixed region (ignores cursor). Windows: virtual-screen physical pixels. macOS: global points, top-left origin.',
           properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } },
           required: ['x', 'y', 'w', 'h'],
           additionalProperties: false,
@@ -1166,7 +1175,7 @@ const TOOLS = [
   },
   {
     name: 'beep',
-    description: 'Sound alert — call this to emit a beep when you have a message to show the user during watching (so they notice while looking at a game / another screen). Recommended to call right before printing the message. Windows-only. (A precursor to future voice TTS.)',
+    description: 'Sound alert — call this to emit a beep when you have a message to show the user during watching (so they notice while looking at a game / another screen). Recommended to call right before printing the message. Windows (tone) and macOS (system alert sound). (A precursor to future voice TTS.)',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1181,7 +1190,7 @@ const TOOLS = [
   {
     name: 'speak',
     description:
-      "Speak ONE short line aloud in the user's language through the local TTS — the AGENT tier of the watch design. This is how you act as a companion while they look at a game / another screen: you SEE the screen (capture_screen / get_events), UNDERSTAND it, and say something useful — strategic advice, a warning about a threat/opportunity they might miss, brief commentary, or an answer to their question. These are YOUR OWN judged words (trusted), so they are spoken WITHOUT a provenance mark. Therefore do NOT pipe RAW screen text through here — summarize/judge it into your own sentence first; for unjudged raw screen text use an `ocr` trigger instead (it is marked as screen-derived). Keep it to one concise sentence. Globally rate-limited and never overlaps reflex speech (one set of ears). Windows-only.",
+      "Speak ONE short line aloud in the user's language through the local TTS — the AGENT tier of the watch design. This is how you act as a companion while they look at a game / another screen: you SEE the screen (capture_screen / get_events), UNDERSTAND it, and say something useful — strategic advice, a warning about a threat/opportunity they might miss, brief commentary, or an answer to their question. These are YOUR OWN judged words (trusted), so they are spoken WITHOUT a provenance mark. Therefore do NOT pipe RAW screen text through here — summarize/judge it into your own sentence first; for unjudged raw screen text use an `ocr` trigger instead (it is marked as screen-derived). Keep it to one concise sentence. Globally rate-limited and never overlaps reflex speech (one set of ears). Windows and macOS (`say`).",
     inputSchema: {
       type: 'object',
       properties: {
@@ -1264,6 +1273,75 @@ const TOOLS = [
   },
 ];
 
+// macOS routing (phase 1). Returns null for tools that fall through to the generic path (speak/start_watch/...).
+// Errors become isError payloads, like a failed backend on Windows.
+const MAC_PHASE2 = new Set(['read_ui', 'watch_capture', 'start_watch', 'get_events']);
+// Shared cap on in-flight macOS tool calls (every tool spawns native helpers) — checked BEFORE any temp dir is made.
+let macInFlight = 0;
+const MAC_MAX_IN_FLIGHT = 16;
+async function macCall(name, a) {
+  if (!['probe', 'classify_activity', 'capture_screen', 'poll_change', 'beep'].includes(name)) return macCallInner(name, a);
+  if (macInFlight >= MAC_MAX_IN_FLIGHT) return { result: { payload: { error: 'too many macOS tool calls in flight -- wait for earlier calls to return', platform: plat }, isError: true } };
+  macInFlight++;
+  try { return await macCallInner(name, a); } finally { macInFlight--; }
+}
+async function macCallInner(name, a) {
+  // Type-check scalar inputs BEFORE anything is allocated, so a malformed value can't throw between a temp-dir
+  // allocation and its cleanup (codex security r3).
+  if (a.watchId != null && typeof a.watchId !== 'string') return { result: { payload: { error: 'watchId must be a string', platform: plat }, isError: true } };
+  for (const k of ['window', 'detail', 'pattern']) if (a[k] != null && typeof a[k] !== 'string') return { result: { payload: { error: `${k} must be a string`, platform: plat }, isError: true } };
+  if (a.monitor != null && typeof a.monitor !== 'string' && typeof a.monitor !== 'number') return { result: { payload: { error: 'monitor must be a string or number', platform: plat }, isError: true } };
+  // Region fields must each be one finite number — a string like "0,0,30" must not smuggle extra values into the split.
+  let region = '';
+  if (a.region) {
+    const v = [a.region.x, a.region.y, a.region.w, a.region.h].map((n) => (typeof n === 'number' ? n : NaN));
+    if (!v.every(Number.isFinite)) return { result: { payload: { error: 'region.x/y/w/h must be finite numbers', platform: plat }, isError: true } };
+    region = v.join(',');
+  }
+  const common = { region, window: a.window ? String(a.window) : '', monitor: a.monitor != null ? String(a.monitor) : '',
+    boxW: a.boxW || 600, boxH: a.boxH || 400, detail: a.detail ? String(a.detail) : 'normal', scale: a.scale, maxSide: a.maxSide };
+  let reqDir = null;
+  const wrap = async (fn) => {
+    try { const p = await fn(); return { payload: p, isError: !!(p && p.error) }; }
+    catch (e) { return { payload: { error: String((e && e.message) || e), platform: plat }, isError: true }; }
+  };
+  if (MAC_PHASE2.has(name)) return { result: { payload: { error: `${name} is not available on macOS yet (planned: phase 2)`, platform: plat }, isError: true } };
+  if (name === 'probe') {
+    const result = await wrap(() => MAC.probe());
+    if (VLM.enabled && result.payload && typeof result.payload === 'object') {
+      try { result.payload.vlm = await probeVlm(); } catch (e) { result.payload.vlm = { available: false, reason: String((e && e.message) || e) }; }
+    }
+    return { result };
+  }
+  if (name === 'classify_activity') {
+    const raw = await wrap(() => MAC.classifyRaw());
+    if (raw.isError) return { result: raw };
+    try {
+      const opts = { profiles: COMPANION_PROFILES };
+      if (process.env.VORTEX_CU_UIA_CANVAS_MAX) opts.uiaCanvasMax = Number(process.env.VORTEX_CU_UIA_CANVAS_MAX);
+      const p = raw.payload || {};
+      const d = classifyActivity(p, opts);
+      return { result: { payload: { ...d, redacted: !!p.redacted, reason: p.reason, procId: p.procId, app: p.app, bundle: p.bundle, titleAvailable: p.titleAvailable,
+        uiaCapped: p.uiaCapped, uiaOk: p.uiaOk, notificationStateCode: p.notificationState, note: 'macOS phase 1: no accessibility-tree count (GAME detection unavailable); notificationState not reported' } } };
+    } catch (e) { return { result: { payload: { error: 'classify failed', detail: String((e && e.message) || e), raw: raw.payload }, isError: true } }; }
+  }
+  if (name === 'capture_screen') {
+    reqDir = MAC.trackDir(mkdtempSync(join(tmpdir(), 'vortex-cu-')));
+    return { result: await wrap(() => MAC.capture({ ...common, outDir: reqDir })), reqDir };
+  }
+  if (name === 'poll_change') {
+    if (a.includeImage) reqDir = MAC.trackDir(mkdtempSync(join(tmpdir(), 'vortex-cu-')));
+    const wid = a.watchId ? String(a.watchId) : 'default';
+    const result = await wrap(() => MAC.pollChange({ ...common, outDir: reqDir || undefined, includeImage: !!a.includeImage, watchId: wid,
+      reset: !!a.reset, changeThreshold: a.changeThreshold }));
+    return { result, reqDir };
+  }
+  if (name === 'beep') {
+    return { result: await wrap(() => MAC.beep({ pattern: a.pattern ? String(a.pattern) : 'info', count: a.count, frequency: a.frequency, durationMs: a.durationMs })) };
+  }
+  return null;   // speak / stop_watch / unknown → generic path
+}
+
 // The CallTool handler — standalone (no SDK types), wired to the server only on the serve path.
 async function handleCallTool(req) {
   const { name, arguments: a = {} } = req.params;
@@ -1274,7 +1352,10 @@ async function handleCallTool(req) {
   if (a.scale != null) { const s = Number(a.scale); a.scale = Number.isFinite(s) ? Math.min(8, Math.max(0.1, s)) : undefined; }
   if (a.maxSide != null) { const m = Number(a.maxSide); a.maxSide = Number.isFinite(m) ? Math.min(4096, Math.max(16, Math.floor(m))) : undefined; }
   try {
-  if (name === 'probe') {
+  const mac = MAC ? await macCall(name, a) : null;
+  if (mac) {
+    result = mac.result; reqDir = mac.reqDir;
+  } else if (name === 'probe') {
     result = useWorker ? await viaWorker('probe', {}) : runBackend('probe');
     // If a local VLM is configured, also report its availability (synthetic-image probe — no real screen sent).
     // This is the only place probe touches the network, and only when the user opted in by setting an endpoint.
@@ -1405,7 +1486,7 @@ async function handleCallTool(req) {
   } else if (name === 'speak') {
     // Agent-authored speech: trusted content -> no provenance mark (treated like a 'say' fixed phrase), but
     // still shaped + globally budgeted + no-overlap with reflex speech (one set of ears). Non-blocking.
-    if (plat !== 'win32') {
+    if (plat !== 'win32' && plat !== 'darwin') {
       result = { payload: { error: 'speak is currently Windows-only', platform: plat }, isError: true };
     } else if (typeof a.text !== 'string' || !a.text.trim()) {
       result = { payload: { ok: false, error: 'empty text' }, isError: true };
@@ -1434,15 +1515,16 @@ async function handleCallTool(req) {
   auditLog(name, result.payload, imageItems);   // metadata/HMAC only — original image and text are not stored (§8)
   return { content: [{ type: 'text', text: JSON.stringify(result.payload, null, 2) }, ...imageItems], isError: result.isError };
   } finally {
-    if (reqDir) { try { rmSync(reqDir, { recursive: true, force: true }); } catch {} }
+    if (reqDir) { try { rmSync(reqDir, { recursive: true, force: true }); } catch {} if (MAC) MAC.untrackDir(reqDir); }
   }
 }
 
 // Clean up the worker + any background watches on server shutdown (stops the loops, frees in-RAM frames,
 // removes the watch temp dirs). The worker also auto-terminates via stdin EOF when the parent dies.
-process.on('exit', () => { try { if (speakingChild) speakingChild.kill(); } catch {} for (const s of watches.values()) { try { s.dispose(); } catch {} } workerMgr.dispose(); });
+process.on('exit', () => { try { if (MAC) MAC.cleanupAll(); } catch {} try { if (speakingChild) speakingChild.kill(); } catch {} for (const s of watches.values()) { try { s.dispose(); } catch {} } workerMgr.dispose(); });
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
+process.on('SIGHUP', () => process.exit(0));   // a closing terminal sends SIGHUP — run the same exit cleanup (temp screenshots)
 
 // ── install mode: self-register into the project .mcp.json (stage 1) ─────────
 // `vortex-mcp-computer-use install [--path <file>]` — merge-safe registration. ALWAYS uses the

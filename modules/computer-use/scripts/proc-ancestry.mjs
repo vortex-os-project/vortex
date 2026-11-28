@@ -21,7 +21,7 @@
 // All best-effort: on failure the chain degrades to [ppid] and created to null — callers must treat missing
 // data as "unknown", never as "not my session".
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const MAX_DEPTH = 32;
@@ -76,7 +76,7 @@ function posixTable() {
   // has no `etimes`, and an empty table here would push every lookup into the degraded unverified mode).
   for (const col of ['etimes=', 'etime=']) {
     try {
-      const r = spawnSync('ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 });
+      const r = spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 });   // absolute path: an inherited PATH must not substitute ps
       for (const line of String(r.stdout || '').split(/\n/)) {
         const [pid, ppid, et] = line.trim().split(/\s+/);
         const p = parseInt(pid, 10);
