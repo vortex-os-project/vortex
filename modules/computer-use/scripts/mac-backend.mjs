@@ -20,20 +20,22 @@
 //   - the window list is read BEFORE and AFTER the grab; a denial on either side discards the pixels (residual gap: a
 //     window that appears and disappears entirely inside the ~100ms grab — documented).
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, readFileSync, statSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { randomInt } from 'node:crypto';
+import { acquireSpeakLock, reapLater } from './mac-audio.mjs';
 
 const pexec = promisify(execFile);
 // Absolute system paths: an inherited PATH (e.g. a writable workspace dir first) must not substitute a helper that
 // would see the server's environment or falsify the window state used for redaction (codex security review).
 const BIN = { osascript: '/usr/bin/osascript', screencapture: '/usr/sbin/screencapture', sips: '/usr/bin/sips', ps: '/bin/ps',
   afplay: '/usr/bin/afplay', say: '/usr/bin/say', sw_vers: '/usr/bin/sw_vers' };
-const run = (cmd, args, timeout = 10000) => pexec(BIN[cmd] || cmd, args, { timeout, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' });
+// SIGKILL on timeout: a suspended helper ignores SIGTERM and would hang the caller (codex r8).
+const run = (cmd, args, timeout = 10000) => pexec(BIN[cmd] || cmd, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' });
 
 // ── temp-dir registry: removed on normal completion AND on process exit (SIGTERM mid-request, codex r1) ──
 const liveWork = new Set();
@@ -45,11 +47,27 @@ export function untrackDir(d) { if (d) liveWork.delete(d); }
 // Startup sweep: request dirs a previous server left behind after SIGKILL/crash (older than 10 minutes — never a live one).
 try {
   const cut = Date.now() - 10 * 60000;
-  for (const n of readdirSync(tmpdir())) if (/^vortex-cu-(mac-)?[A-Za-z0-9]{6}$/.test(n)) {
+  for (const n of readdirSync(tmpdir())) if (/^vortex-cu-(mac-|tts-)?[A-Za-z0-9]{6}$/.test(n)) {
     const p = join(tmpdir(), n); try { if (statSync(p).mtimeMs < cut) rmSync(p, { recursive: true, force: true }); } catch {}
   }
 } catch {}
-export function cleanupAll() { for (const d of [...liveWork]) dropWork(d); for (const c of [...liveSay]) { try { c.kill(); } catch {} } }
+// On server exit: stop `say` children with SIGKILL and WAIT (bounded) until they are really gone before the process
+// exits and the kernel frees our speak port — otherwise another host could take the lock while `say` still sounds
+// (codex r5). A zombie (exited, not yet reaped) is silent, so 'Z' counts as gone.
+export function cleanupAll() {
+  for (const d of [...liveWork]) dropWork(d);
+  const pids = [];
+  for (const c of [...liveSay]) { if (c.pid) pids.push(c.pid); try { c.kill(); } catch {} }
+  const until = Date.now() + 500;
+  for (const pid of pids) {
+    while (Date.now() < until) {
+      const r = spawnSync(BIN.ps, ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 200, killSignal: 'SIGKILL' });
+      if (r.error || r.signal || String(r.stderr || '').trim()) continue;   // ps failed — not proof of exit; keep waiting (bounded)
+      const st = String(r.stdout || '').trim();
+      if (!st || st.startsWith('Z')) break;
+    }
+  }
+}
 
 // ── JXA state read ────────────────────────────────────────────────────────────
 const JXA_STATE = `
@@ -608,7 +626,7 @@ export async function beep(o = {}) {
 // The SAFETY layer (provenance, shaping, budget) stays in mcp-stdio.mjs; this renders one finalized utterance.
 // Voice: VORTEX_CU_TTS_VOICE when it names an installed macOS voice, else the first ko_KR voice (Yuna preferred).
 // One set of ears per server: utterances are serialized here ('agent' waits its turn, anything else is skipped when
-// busy — the Windows lock semantics within one server). No cross-process lock between hosts on macOS yet.
+// busy — the Windows lock semantics within one server). Hosts take turns through the per-user speak lock in mac-audio.mjs (shared with the neural voice).
 export function parseVoiceList(text) {
   const out = [];
   for (const l of String(text).split('\n')) {
@@ -644,24 +662,39 @@ export function spawnSay(text, { toFile = '', priority = 'agent', maxMs = 30000 
   const h = new EventEmitter();
   let child = null, cancelled = false, exited = false;
   const finish = () => { if (exited) return; exited = true; liveSay.delete(h); h.emit('exit'); };
-  h.kill = () => { cancelled = true; if (child) { try { child.kill(); } catch {} } else finish(); };
+  h.kill = () => { cancelled = true; if (child) { try { child.kill('SIGKILL'); } catch {} } else finish(); };
+  Object.defineProperty(h, 'pid', { get: () => (child && child.pid) || 0 });
   liveSay.add(h);
   sayTail = sayTail.then(() => new Promise((resolve) => {
     if (cancelled) { finish(); return resolve(); }
     sayBusy = true;
-    voiceReady().then((v) => {
-      if (cancelled) { sayBusy = false; finish(); return resolve(); }
+    // Cross-host turn-taking: the same per-user speak lock the neural voice uses (agent waits, reflex skips).
+    // Rendering to a file (tests) uses no speakers, so it takes no lock.
+    // Resolve the voice FIRST (bounded), then take the lock — never hold the shared speakers while probing voices.
+    voiceReady().then((v) => Promise.all([v, toFile ? (() => {}) : acquireSpeakLock(priority)])).then(([v, release]) => {
+      if (!release) { sayBusy = false; finish(); return resolve(); }   // another host is speaking — reflex line skipped
+      if (cancelled) { release(); sayBusy = false; finish(); return resolve(); }
       const args = [];
       if (v) args.push('-v', v);
       if (toFile) args.push('-o', toFile);
       args.push('-f', '-');   // text via stdin, not argv — other same-user processes can read a process's arguments
-      child = spawn(BIN.say, args, { stdio: ['pipe', 'ignore', 'ignore'] });
-      child.stdin.on('error', () => {});
-      child.stdin.end(neutralizeSpeechCommands(text));
-      const timer = setTimeout(() => { try { child.kill(); } catch {} }, maxMs);
+      let ended = false, timer = null;   // 'exit' and 'error' can both fire — release the lock exactly once
+      const done = () => { if (ended) return; ended = true; if (timer) clearTimeout(timer); release(); sayBusy = false; finish(); resolve(); };
+      // A spawn can throw synchronously, or (EMFILE) return a child without streams and emit 'error' later — handle
+      // both without crashing the server, and attach the error listener before touching any stream (codex r5).
+      // `say` inherits the lock socket (fd 3): the port stays bound until `say` itself exits, even if this server is
+      // SIGKILLed mid-sentence (codex r6 BLOCKER).
+      const lockFd = typeof release.fd === 'number' ? release.fd : -1;
+      try { child = spawn(BIN.say, args, { stdio: lockFd >= 0 ? ['pipe', 'ignore', 'ignore', lockFd] : ['pipe', 'ignore', 'ignore'] }); } catch { child = null; }
+      if (!child) return done();
+      child.on('error', done); child.on('exit', done);
+      const cancelReaper = reapLater(child.pid, maxMs + 3000);   // survives this server's death (SIGKILL) — a suspended `say` can't keep the lock
+      child.once('exit', () => cancelReaper());
+      if (lockFd >= 0 && child.pid) { try { release(); } catch {} }   // `say` holds the lock now; drop our copy (codex r10)
+      if (child.stdin) { child.stdin.on('error', () => {}); child.stdin.end(neutralizeSpeechCommands(text)); }
+      // Escalate: a stopped/suspended `say` ignores SIGTERM and would keep the inherited lock forever (codex r7).
+      timer = setTimeout(() => { try { child.kill(); } catch {} const k = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 2000); if (k.unref) k.unref(); }, maxMs);
       if (timer.unref) timer.unref();
-      const done = () => { clearTimeout(timer); sayBusy = false; finish(); resolve(); };
-      child.on('exit', done); child.on('error', done);
     });
   }));
   return h;

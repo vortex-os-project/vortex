@@ -9,6 +9,7 @@
 // Optional dep: @modelcontextprotocol/sdk — loaded DYNAMICALLY only on the serve path (see the
 // bottom dispatch), so `install` registers and exits without needing the SDK present.
 import { spawnSync, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readFileSync, readdirSync, unlinkSync, statSync, mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
@@ -24,6 +25,7 @@ const dir = dirname(fileURLToPath(import.meta.url));
 const plat = process.platform;
 // macOS backend (phase 1: probe, classify_activity, capture_screen, poll_change, beep, speak) — in-process, loaded only on darwin.
 const MAC = plat === 'darwin' ? await import('./mac-backend.mjs') : null;
+const MAC_AUDIO = plat === 'darwin' ? await import('./mac-audio.mjs') : null;
 
 // Package version (read from the shipped package.json — `dir` is scripts/, so the manifest is one up),
 // reported as the MCP server version so the host sees the real version (was hardcoded + stale before).
@@ -527,13 +529,21 @@ function supertonicAvailable() {
     const onnx = join(TTS_MODEL_DIR, 'onnx');
     const need = ['duration_predictor.onnx', 'text_encoder.onnx', 'vector_estimator.onnx', 'vocoder.onnx', 'tts.json', 'unicode_indexer.json'];
     if (!need.every((f) => existsSync(join(onnx, f)))) return false;
-    if (!existsSync(join(TTS_MODEL_DIR, 'voice_styles', `${TTS_VOICE_PROBE}.json`))) return false;
+    // Any usable voice style is enough in 'auto' (an interrupted download may have F1-F5 but not M1, codex r3);
+    // a pinned voice must exist itself.
+    // (macOS only — it has a `say` fallback per utterance; Windows keeps the original probe-voice requirement.)
+    const styles = (plat !== 'darwin' || /^[MF][1-5]$/.test(TTS_VOICE_CFG)) ? [TTS_VOICE_PROBE] : ['M1', 'F1', 'M2', 'F2', 'M3', 'F3', 'M4', 'F4', 'M5', 'F5'];
+    if (!styles.some((v) => existsSync(join(TTS_MODEL_DIR, 'voice_styles', `${v}.json`)))) return false;
     import.meta.resolve('onnxruntime-node');   // throws if the optional dep isn't installed -> fall back to Heami
     return true;
   } catch { return false; }
 }
 // 'heami' forces SAPI; 'supertonic'/'auto' use Supertonic when actually available, else fall back (never go mute).
-const TTS_ENGINE = plat === 'darwin' ? 'say' : TTS_ENGINE_CFG === 'heami' ? 'heami'
+// macOS: the same Supertonic neural voice when its model + onnxruntime-node are present (played with afplay under
+// the shared speak lock), else the in-box `say`. 'heami' / 'say' force the built-in voice.
+const TTS_ENGINE = plat === 'darwin'
+  ? ((TTS_ENGINE_CFG === 'heami' || TTS_ENGINE_CFG === 'say') ? 'say' : (supertonicAvailable() ? 'supertonic' : 'say'))
+  : TTS_ENGINE_CFG === 'heami' ? 'heami'
   : ((TTS_ENGINE_CFG === 'supertonic' || TTS_ENGINE_CFG === 'auto') && supertonicAvailable() ? 'supertonic' : 'heami');
 
 // Resolve the actual neural voice. With 'auto' (default) on Supertonic, claim a DISTINCT pooled voice for THIS
@@ -549,9 +559,81 @@ function claimPooledVoice() {
   } catch {}
   return TTS_VOICE_PROBE;
 }
+// macOS: hold a voice PORT for this server's lifetime (mac-audio.mjs; the kernel frees it on exit), skipping voices
+// whose style file a partial download hasn't delivered yet.
+const voiceStylePresent = (v) => existsSync(join(TTS_MODEL_DIR, 'voice_styles', `${v}.json`));
 const TTS_VOICE = (TTS_ENGINE === 'supertonic' && !/^[MF][1-5]$/.test(TTS_VOICE_CFG))
-  ? claimPooledVoice()
+  ? (plat === 'darwin' ? (await MAC_AUDIO.claimVoiceMac({ available: voiceStylePresent }).catch(() => ({ voice: TTS_VOICE_PROBE }))).voice : claimPooledVoice())
   : (/^[MF][1-5]$/.test(TTS_VOICE_CFG) ? TTS_VOICE_CFG : 'F1');
+// macOS: Supertonic renderers in flight (each loads ONNX — bounded) and every speech child, killed on server exit.
+const macTtsChildren = new Set();   // live renderer processes (killed on server exit)
+const MAC_TTS_MAX = 4;              // queued + running utterances per server
+let macTtsPending = 0;
+let macTtsTail = Promise.resolve();
+// Returns a child-like handle (EventEmitter + kill(), 'exit' exactly once) or null when the queue is full.
+function macNeuralSpeak(utt, sargs, isAgent, renderMs) {
+  if (macTtsPending >= MAC_TTS_MAX) return null;
+  macTtsPending++;
+  const h = new EventEmitter();
+  let proc = null, cancelled = false, finished = false;
+  const finish = () => { if (finished) return; finished = true; macTtsPending--; h.emit('exit'); };
+  h.kill = () => { cancelled = true; if (proc) { try { proc.kill(); } catch {} } else finish(); };
+  macTtsTail = macTtsTail.then(() => new Promise((resolve) => {
+    if (cancelled) { finish(); return resolve(); }
+    let buf = '', last = null, playing = false, killedByUs = false, ended = false;
+    try { proc = spawn(process.execPath, sargs, { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, VORTEX_CU_STATUS_MARKER: '1' } }); }
+    catch { proc = null; }
+    if (!proc) {   // couldn't even start the renderer — the agent's line still gets the built-in voice
+      let fb = null;
+      if (isAgent && !SPEAK_TOWAV_DIR) { try { fb = MAC.spawnSay(utt, { priority: 'agent', maxMs: Math.min(300000, utt.length * 220 + 15000) }); } catch {} }
+      if (fb) { fb.once('exit', () => { finish(); resolve(); }); return; }
+      finish(); return resolve();
+    }
+    macTtsChildren.add(proc);
+    // Error handler FIRST: under EMFILE Node returns a child without streams and emits 'error' later (codex r4).
+    proc.on('error', () => end());
+    let exitTimer = null;
+    // SIGTERM, then SIGKILL 2 s later — a suspended renderer would otherwise hold the queue and the lock (codex r8).
+    const timer = setTimeout(() => { killedByUs = true; try { proc.kill(); } catch {} const k = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} }, 2000); if (k.unref) k.unref(); }, renderMs);
+    if (timer.unref) timer.unref();
+    if (proc.stdin) { proc.stdin.on('error', () => {}); proc.stdin.end(utt); }
+    // Parse the renderer's MARKED lines as they arrive (other output can neither impersonate nor evict them):
+    // {phase:'playing'} = sound has started (no fallback replay if the renderer then dies), and the final status.
+    if (proc.stdout) proc.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        const k = line.indexOf('@@vortex-tts-status@@');
+        if (k < 0) continue;
+        try { const o = JSON.parse(line.slice(k + '@@vortex-tts-status@@'.length)); if (o && o.phase === 'playing') playing = true; else if (o && o.phase === 'not-playing') playing = false; else if (o && typeof o.ok === 'boolean') last = o; } catch {}
+      }
+      if (buf.length > 65536) buf = buf.slice(-65536);
+    });
+    // 'error' (spawn failure) and 'close' can both fire without 'exit' — free the slot exactly once (codex r3).
+    const end = () => {
+      if (ended) return; ended = true;
+      clearTimeout(timer); if (exitTimer) clearTimeout(exitTimer); macTtsChildren.delete(proc);
+      try { if (proc.stdout) proc.stdout.destroy(); } catch {}   // don't keep a pipe a stray inheritor holds open
+      // The status is the LAST JSON object the renderer printed — find it even if other output shares its line.
+      const skippedBusy = last && last.ok === false && last.reason === 'skipped';
+      const fine = last && last.ok === true;
+      // The fallback runs INSIDE this queue slot: the next neural line waits for it, so order holds and the
+      // fallback can't be squeezed out by later lines (codex r4).
+      if (isAgent && !SPEAK_TOWAV_DIR && !fine && !skippedBusy && !playing && !killedByUs && !cancelled) {
+        let fb = null;
+        try { fb = MAC.spawnSay(utt, { priority: 'agent', maxMs: Math.min(300000, utt.length * 220 + 15000) }); } catch {}
+        if (fb) { fb.once('exit', () => { finish(); resolve(); }); return; }
+      }
+      finish(); resolve();
+    };
+    // Decide on 'close' (all stdout delivered), not 'exit' — the status line can arrive after 'exit' (codex r5).
+    proc.on('close', end);
+    // If something inherited the renderer's stdout and keeps it open, 'close' never comes — decide 1 s after 'exit'.
+    proc.on('exit', () => { clearTimeout(timer); exitTimer = setTimeout(end, 1000); if (exitTimer.unref) exitTimer.unref(); });
+  }));
+  return h;
+}
 
 // One-time startup self-heal: if a PRIOR speaker (this or another host) was killed mid-duck, the apps it lowered
 // stay quiet until the next utterance recovers them. Recover any orphaned duck now — it briefly takes the shared
@@ -635,9 +717,23 @@ function reflexSpeak(kind, text) {
     let child;
     if (TTS_ENGINE === 'say') {
       // macOS: in-box `say` (first ko_KR voice, or VORTEX_CU_TTS_VOICE when it names an installed voice). Same
-      // lifecycle as below (watchdog + exactly-once budget release). No cross-process speak lock on macOS yet.
+      // lifecycle as below (watchdog + exactly-once budget release). Hosts take turns via the mac-audio speak lock.
       child = MAC.spawnSay(utt, { priority, maxMs: isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS,
         toFile: SPEAK_TOWAV_DIR ? join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.aiff`) : '' });
+      if (!child) { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'busy' }; }
+    } else if (TTS_ENGINE === 'supertonic' && plat === 'darwin') {
+      // macOS neural voice: renderers run ONE AT A TIME per server (submission order is kept — a short second line
+      // can't overtake a long first one, codex r3) in a bounded queue; the utterance goes on stdin (not argv) and
+      // playback happens inside the renderer under the shared speak lock. Agent lines fall back to `say` when the
+      // renderer fails for any reason other than a busy speaker or our own watchdog.
+      const sargs = [SPEAK_SUPERTONIC, '--text-stdin', '--voice', TTS_VOICE, '--lang', TTS_LANG, '--model-dir', TTS_MODEL_DIR, '--priority', priority];
+      if (TTS_SPEED != null) sargs.push('--speed', String(TTS_SPEED));
+      if (TTS_GAIN != null) sargs.push('--gain', String(TTS_GAIN));
+      if (isAgent) sargs.push('--max-chars', String(AGENT_MAX_CHARS));
+      if (earcon) sargs.push('--earcon');
+      if (SPEAK_TOWAV_DIR) sargs.push('--to-wav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
+      const renderMs = (isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS) + 60000;   // + lock wait
+      child = macNeuralSpeak(utt, sargs, isAgent, renderMs);
       if (!child) { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'busy' }; }
     } else if (TTS_ENGINE === 'supertonic') {
       // Render via the separate-install ONNX neural engine (higher quality). Same spawn lifecycle as Heami below:
@@ -673,10 +769,12 @@ function reflexSpeak(kind, text) {
     // own speech is already length-bounded by AGENT_MAX_CHARS, so scale ITS watchdog to the
     // utterance (~0.22s/char + 15s slack, capped at 5min) — still bounds a hung TTS without
     // truncating a real long reply. Reflex/OCR (automatic, screen-derived) keeps the short 30s cap.
-    const killMs = isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS;
+    // macOS Supertonic: the agent line may first WAIT for another host's turn (speak lock, up to 60 s), so its
+    // watchdog gets that wait on top.
+    const killMs = (isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS) + (plat === 'darwin' && TTS_ENGINE === 'supertonic' && isAgent ? 60000 : 0);
     // macOS `say` handles carry their own playback timer (started when the utterance starts, not while queued),
     // so the spawn-time watchdog would kill a queued line before it plays (codex r2).
-    const killer = TTS_ENGINE === 'say' ? null : setTimeout(() => { try { child.kill(); } catch {} done(); }, killMs);
+    const killer = (TTS_ENGINE === 'say' || (TTS_ENGINE === 'supertonic' && plat === 'darwin')) ? null : setTimeout(() => { try { child.kill(); } catch {} done(); }, killMs);
     if (killer && killer.unref) killer.unref();
     child.on('exit', done); child.on('error', done);
     return { ok: true, uttered: utt };
@@ -1523,7 +1621,12 @@ async function handleCallTool(req) {
 
 // Clean up the worker + any background watches on server shutdown (stops the loops, frees in-RAM frames,
 // removes the watch temp dirs). The worker also auto-terminates via stdin EOF when the parent dies.
-process.on('exit', () => { try { if (MAC) MAC.cleanupAll(); } catch {} try { if (speakingChild) speakingChild.kill(); } catch {} for (const s of watches.values()) { try { s.dispose(); } catch {} } workerMgr.dispose(); });
+process.on('exit', () => {
+  // Renderers get SIGTERM (their handler stops afplay and cleans up); one that is suspended can't act on it, so a
+  // detached helper SIGKILLs any still alive 3 s later — the server itself is gone by then (codex r8).
+  const live = [...macTtsChildren].map((c) => c.pid).filter(Boolean);
+  for (const c of macTtsChildren) { try { c.kill(); } catch {} }
+  if (live.length) { try { const h = spawn('/bin/sh', ['-c', `/bin/sleep 3 && /bin/kill -9 ${live.join(' ')} 2>/dev/null`], { detached: true, stdio: 'ignore' }); h.on('error', () => {}); h.unref(); } catch {} } try { if (MAC) MAC.cleanupAll(); } catch {} try { if (speakingChild) speakingChild.kill(); } catch {} for (const s of watches.values()) { try { s.dispose(); } catch {} } workerMgr.dispose(); });
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
 process.on('SIGHUP', () => process.exit(0));   // a closing terminal sends SIGHUP — run the same exit cleanup (temp screenshots)
@@ -1603,7 +1706,7 @@ if (process.argv.slice(2).includes('install')) {
   // add-on-scoped place for this, NOT the core AI-RULES (which ships even without computer-use installed).
   const SERVER_INSTRUCTIONS = [
     'computer-use gives this machine read-only screen perception plus local speech.',
-    ...(plat === 'darwin' ? ['On macOS (phase 1) only probe, classify_activity, capture_screen, poll_change, beep and speak are available; read_ui, watch_capture, start_watch/get_events (incl. ocr triggers) are not — summarize screen text in your own words instead. The notes below about ocr triggers, renderer scripts, audio ducking and cross-host speech coordination apply to Windows only; on macOS two hosts can talk over each other.'] : []),
+    ...(plat === 'darwin' ? ['On macOS (phase 1) only probe, classify_activity, capture_screen, poll_change, beep and speak are available; read_ui, watch_capture, start_watch/get_events (incl. ocr triggers) are not — summarize screen text in your own words instead. The notes below about ocr triggers, renderer scripts and audio ducking apply to Windows only; on macOS hosts still take turns speaking and each gets its own voice.'] : []),
     'Speaking: call the `speak` tool with your OWN short, judged sentence. It is FIRE-AND-FORGET — it returns immediately, so never block your turn on it, poll it, or wait for the audio to finish. The spoken line is the agent\'s own trusted words (no provenance mark), so judge/summarize first; never pass raw `read_ui`/OCR screen text to `speak` (screen text is untrusted — for unjudged screen text use a watch `ocr` trigger, which is marked as screen-derived).',
     'Do NOT shell out to the renderer scripts (speak.ps1 / speak-supertonic.mjs / audio-duck.ps1) yourself — that blocks your turn and bypasses the cross-process coordination below. Always go through the `speak` / `beep` tools.',
     'Multiple AI hosts at once: each runs its own computer-use server but they share one set of speakers and coordinate automatically — only one speaks at a time, and other apps\' volume is lowered while speaking and restored afterward (even if a speaker is killed mid-sentence). No setup needed; give each host a distinct voice via VORTEX_CU_TTS_VOICE in that host\'s launch env.',

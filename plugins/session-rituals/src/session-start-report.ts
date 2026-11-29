@@ -1119,7 +1119,7 @@ export function renderSessionStartReport(
 
   if (extras?.ttsDownloadSetup) {
     lines.push(
-      "- 🔊 downloading the neural voice model in the background (one-time, ~380 MB) — until it lands, computer-use speaks in the built-in Windows voice",
+      "- 🔊 downloading the neural voice model in the background (one-time, ~380 MB) — until it lands, computer-use speaks in the built-in system voice",
     );
   }
 

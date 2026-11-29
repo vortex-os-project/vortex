@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/computer-use",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Add-on — read-only screen perception (structured UIA tree + pixel fallback + noise-filtered background watch with an event buffer + sub-second reflex alerts: beep / fixed-phrase / OCR or optional local-VLM description spoken locally, optional higher-quality Supertonic neural TTS with per-app audio ducking, adaptive companion that classifies the on-screen activity and branches its help) exposed as an MCP server, layered on @vortex-os/base. Windows-first; macOS phase 1 (probe, classify_activity, capture_screen, poll_change, beep, speak). Control (mouse/keyboard) is intentionally out of scope.",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -35,6 +35,7 @@
     "scripts/classify.ps1",
     "scripts/activity.mjs",
     "scripts/mac-backend.mjs",
+    "scripts/mac-audio.mjs",
     "scripts/point-to-ask.ps1",
     "computer-use.config.example.json",
     "README.md"
@@ -59,6 +60,7 @@
     "test:vlm": "node scripts/test-vlm.mjs",
     "test:activity": "node scripts/test-activity.mjs",
     "test:mac": "node scripts/test-mac-backend.mjs",
+    "test:mac-audio": "node scripts/test-mac-audio.mjs",
     "test:coord": "pwsh -NoProfile -File scripts/test-speak-coord.ps1",
     "prepublishOnly": "node scripts/require-changelog.mjs && node scripts/require-docs-current.mjs && node scripts/scan-leaks.mjs",
     "test:reply": "node scripts/test-reply-voice.mjs",

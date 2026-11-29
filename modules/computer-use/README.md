@@ -1,10 +1,10 @@
 # @vortex-os/computer-use
 
-<!-- docs-version: 0.10.0 -->
+<!-- docs-version: 0.10.1 -->
 
 Read-only **screen perception** for VortEX agents, exposed as an MCP server. It lets an agent *see* what is on screen — read a window's structure, capture a region as an image, and watch for on-screen changes — without ever moving the mouse or typing. It layers on `@vortex-os/base` but also works standalone.
 
-> **Status: Windows-first, read-only; macOS phase 1.** Mouse/keyboard **control is intentionally out of scope** — this package only *perceives* (and speaks). On macOS, `probe`, `classify_activity`, `capture_screen`, `poll_change`, `beep` and `speak` work (see [macOS](#macos)); `read_ui`, `watch_capture`, the background watch (`start_watch` / `get_events`) and OCR are Windows-only for now. Linux is not supported.
+> **Status: Windows-first, read-only; macOS phase 1.** Mouse/keyboard **control is intentionally out of scope** — this package only *perceives* (and speaks). On macOS, `probe`, `classify_activity`, `capture_screen`, `poll_change`, `beep` and `speak` (neural voice, per-host voices, turn-taking) work (see [macOS](#macos)); `read_ui`, `watch_capture`, the background watch (`start_watch` / `get_events`), OCR, audio ducking and the reply-voice hook are Windows-only for now. Linux is not supported.
 
 ## What it is
 
@@ -145,7 +145,7 @@ Phase 1 runs entirely on in-box macOS tools — nothing to install, no native bu
 | `capture_screen` | `screencapture -x -R` + `sips` resize. Targets (cursor box / region / window title / monitor) are in global **points**, top-left origin; the size presets scale the point size, so a Retina grab is downsampled the same way a 100%-DPI Windows grab is. |
 | `poll_change` | Same grab + a 32×32 luminance signature (via `sips` → BMP); the previous signature per `watchId` lives in the server process. |
 | `beep` | `afplay` system sounds (`info` Tink, `warn` Pop ×2, `urgent` Sosumi ×3). `frequency` / `durationMs` are ignored. |
-| `speak` | `say` with the first Korean voice (Yuna when present), or `VORTEX_CU_TTS_VOICE` when it names an installed macOS voice. Same safety layer (shaping, budget, provenance) as Windows; within one server utterances are queued (the agent's own words wait, automatic alerts are skipped while speaking) and `say`'s embedded `[[…]]` commands are neutralized. No cross-process lock between hosts yet, so two agents can still talk over each other. |
+| `speak` | The same **Supertonic neural voice** as Windows when its model and `onnxruntime-node` are present (session start downloads the model, ~380 MB, once), played with `afplay`; otherwise the in-box `say` (first Korean voice, Yuna when present, or `VORTEX_CU_TTS_VOICE` naming an installed macOS voice). Each server claims its own pooled neural voice (M1, F1, M2, F2, …) so side-by-side agents sound different, and a per-user speak lock makes hosts take turns — the agent's own words wait, automatic alerts are skipped while another host speaks. Same safety layer (shaping, budget, provenance) as Windows; `say`'s embedded `[[…]]` commands are neutralized. Audio ducking (lowering other apps) is Windows-only. |
 
 **Permission.** Captures and window titles need **Screen Recording** permission for the app that runs the agent (Terminal, iTerm, VS Code, …): System Settings → Privacy & Security → Screen & System Audio Recording. `probe` reports `permissions.screenRecording` (`granted` / `missing`). Without it `capture_screen` / `poll_change` fail with a hint and a window-title denylist rule fails closed.
 
@@ -158,6 +158,8 @@ With a denylist active, `window` targeting answers "not found", "ambiguous" and 
 Hardening on macOS: helpers are run by absolute system path (an inherited `PATH` can't substitute them), speech text goes to `say` on stdin rather than in its arguments, `poll_change` admits at most 4 queued calls per `watchId` and captures plus polls at most 16 at once, the menu bar is treated as part of the frontmost app (a denylisted app in front blocks grabs that touch it), temp screenshots are removed on SIGTERM/SIGHUP and swept on the next start after a crash, the speech queue holds at most 4 utterances, and an invalid `VORTEX_CU_DENY_*` env override is ignored (with a warning) instead of erasing the config-file denylist.
 
 While a denylisted app has an off-screen window (minimized, hidden, or on another Space), grabs touching the Dock's edge band (160 pt on the Dock's side of each display) are blocked, because a minimized window's live thumbnail sits in the Dock (skipped when "Minimize windows into application icon" is on).
+
+Known macOS speech limits: turn-taking uses a loopback port per user; if a host is not allowed to listen on loopback (a strict sandbox) it speaks without waiting for the others rather than staying silent, and an unrelated program occupying those ports makes speech wait or skip. Waiting is polling, so across hosts the first to ask is not guaranteed to speak first. Deliberately suspending (SIGSTOP) these processes is out of scope: in the few-microsecond window between starting a player and arming its detached reaper, a suspend-then-kill combination can hold the speakers until the player is resumed or killed, and "did playback start?" is judged from a 1.5 s cutoff, so a player that fails later than that leaves the line silent and one interrupted early can have its start repeated by the fallback voice.
 
 Known macOS limits (phase 1): the denylist is checked right before and right after each grab, so a protected window that moves into the rect and back out between the two checks (a few hundred milliseconds) is not caught; `classify_activity` reports the *active app*, so a non-activating floating panel of another app that holds keyboard focus is not what it classifies (nothing of that panel is returned). Process rules trust the app's executable URL first and `ps` second; a process that deliberately disguises its `argv[0]` as another absolute path can evade a path rule — the denylist hides your own sensitive apps from captures, it is not a defense against a hostile local program (which could read the screen itself).
 
@@ -208,6 +210,7 @@ Each perception call appends one metadata line (timestamp, tool, output size, a 
 ```
 npm run verify        # node scripts/verify.mjs — Windows harness; needs a desktop session; captures the real screen
 npm run test:mac      # node scripts/test-mac-backend.mjs — macOS backend logic, pure unit tests (any OS)
+npm run test:mac-audio # node scripts/test-mac-audio.mjs — macOS speak lock + voice claim (no audio played)
 npm run test:filter   # node scripts/test-noise-filter.mjs — pure unit tests, no screen needed
 npm run test:speech   # node scripts/test-speech-safety.mjs — pure unit tests (provenance/shaping/budget)
 npm run test:vlm      # node scripts/test-vlm.mjs — pure unit tests (config/trust-tier/protocol)

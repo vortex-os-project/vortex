@@ -17,6 +17,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.46] — unreleased
+
+- **Neural-voice download line is platform-neutral.** The session report said "until it lands, computer-use speaks in the built-in Windows voice"; on macOS that voice is `say`. It now says "built-in system voice". The download itself stays on for every platform, because computer-use 0.10.1 plays the neural voice on macOS too.
+
+## [@vortex-os/computer-use 0.10.1] — 2026-11-29
+
+macOS speech now matches Windows: the neural voice, a distinct voice per agent, and turn-taking between agents.
+
+- **Supertonic neural voice on macOS.** When the model (fetched once at session start, ~380 MB) and `onnxruntime-node` are present, `speak` renders with Supertonic and plays the WAV with `/usr/bin/afplay`; otherwise it falls back to `say`. `VORTEX_CU_TTS_ENGINE=say` (or `heami`) forces the built-in voice. An agent line whose neural render or playback fails falls back to `say` for that line, so a broken or half-downloaded install never silently drops speech. Measured on an M-series MacBook: about 1.2–2.3 s to render one sentence.
+- **Agents take turns.** New `scripts/mac-audio.mjs`: the speak lock is a loopback port (127.0.0.1, uid-derived, not configurable so every host shares it). Exactly one process can hold it and the kernel frees it the moment the holder exits, even on SIGKILL — no lock files, no stale-lock reclaim. The agent's own words wait their turn (up to 60 s); automatic alerts are skipped while another host speaks; a waiter whose server died gives up. The process that actually makes sound (`afplay` or `say`) inherits the lock socket, so the lock lives exactly as long as the audio — even if the server or renderer is SIGKILLed mid-sentence (measured: server SIGKILLed, port still held until the sentence ended, then free). A graceful stop also kills the player and waits for it; every watchdog escalates to SIGKILL, and each player gets a small detached reaper that ends it after its time limit even if everything that started it has died (so a suspended player can't hold the lock forever; the reaper is cancelled when the line finishes normally). Once sound has started, a renderer that dies is not replayed by the fallback voice (the player still finishes the line), and only the renderer's marked status lines are read. If listening is refused for lack of permission (a sandbox), speech goes ahead uncoordinated rather than going mute; any other socket error counts as busy.
+- **One voice per agent.** Each server holds one voice port (M1, F1, M2, F2, …) for its lifetime, skipping voices a partial download hasn't delivered; with all ten taken it picks one by pid without evicting anyone.
+- **Per-server order and bounds.** A server renders one line at a time in submission order (a short line can't overtake a long one), at most four queued; the text reaches the renderer on stdin, not in its arguments; the temp WAV lives in a private `mkdtemp` directory and is removed after playback, on SIGTERM/SIGINT/SIGHUP, or by the next start's sweep.
+- Verified live: two servers 0.3 s apart played one after the other with different voices (M1 then F1); a forced render failure was spoken by `say`; a server SIGKILLed mid-sentence (neural and `say`) kept the lock until the sentence ended; stopping or signalling a renderer left no `afplay`, no temp dir and the lock free.
+- Audio ducking and the turn-end reply-voice hook remain Windows-only.
+- New unit suite `npm run test:mac-audio` (22 checks: exclusive hold, double release, kernel release after a SIGKILLed holder in a separate process, lock held by an inheriting child after the parent lets go, agent wait / reflex skip / timeout / abandon, voice alternation, reuse, partial-download filter, ten distinct voices, no eviction when the pool is full).
+
 ## [@vortex-os/computer-use 0.10.0] — 2026-11-29
 
 macOS support, phase 1. The package was Windows-only (`"os": ["win32"]`), so `npm install` on a Mac failed with `EBADPLATFORM` and the instance had to drop the add-on from its dependencies.

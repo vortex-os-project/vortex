@@ -35,7 +35,10 @@ const DUCK_HOST = process.env.VORTEX_CU_PWSH || (() => {
   return fs.existsSync(ps51) ? ps51 : 'pwsh';
 })();
 
-function emit(o) { process.stdout.write(JSON.stringify(o) + '\n'); }
+// VORTEX_CU_STATUS_MARKER=1 (set by the macOS server) prefixes the status line so other output (a preload, a log)
+// can never be mistaken for it.
+const STATUS_MARK = process.env.VORTEX_CU_STATUS_MARKER === '1' ? '@@vortex-tts-status@@' : '';
+function emit(o) { process.stdout.write(STATUS_MARK + JSON.stringify(o) + '\n'); }
 
 // ── arg parse ──
 function parseArgs(argv) {
@@ -43,6 +46,7 @@ function parseArgs(argv) {
   for (let i = 2; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--text') a.text = argv[++i];
+    else if (k === '--text-stdin') a.textStdin = true;   // read the utterance from stdin (keeps it out of argv)
     else if (k === '--voice') a.voice = argv[++i];
     else if (k === '--lang') a.lang = argv[++i];
     else if (k === '--model-dir') a.modelDir = argv[++i];
@@ -279,8 +283,63 @@ function playWav(wavPath, priority = 'agent') {
   });
 }
 
+async function readStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// macOS playback: the WAV is rendered in memory first, then the shared speak lock is taken (agent waits, reflex
+// skips; a waiter abandons if the parent server died), and only then is the temp WAV written, played with afplay
+// and removed. Signals during the wait or the playback still remove the file and drop the lock (a port lock is
+// released by the kernel on exit anyway).
+async function playMac(wavBuf, priority) {
+  const audio = await import('./mac-audio.mjs');
+  const parent = process.ppid;
+  const release = await audio.acquireSpeakLock(priority, { stillWanted: () => process.ppid === parent && parent > 1 });
+  if (!release) return 'skipped';
+  // A private 0700 dir from mkdtemp + exclusive create: a pre-placed symlink or file at a guessable path can't
+  // redirect the write (codex r3).
+  let dir = null, player = null;
+  const cleanup = () => { if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} } };
+  // Stop the AUDIO first and WAIT until the player has actually exited, then drop the file and the lock — a waiting
+  // host must never get the lock while afplay is still sounding (codex r3/r4). Bounded: give up waiting after 2 s.
+  // Installed with .on (not .once) and idempotent: a second signal while we wait for the player must not fall
+  // through to the default action and kill us before cleanup (codex r5).
+  let stopping = false;
+  const onSig = () => {
+    if (stopping) return; stopping = true;
+    const finishExit = () => { cleanup(); try { release(); } catch {} process.exit(1); };
+    if (!player || player.exitCode !== null || player.signalCode !== null) return finishExit();
+    player.once('exit', finishExit);
+    setTimeout(finishExit, 2000);
+    try { player.kill('SIGKILL'); } catch { finishExit(); }
+  };
+  process.on('SIGTERM', onSig); process.on('SIGINT', onSig); process.on('SIGHUP', onSig);
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-cu-tts-'));
+    const tmp = path.join(dir, 'utt.wav');
+    fs.writeFileSync(tmp, wavBuf, { mode: 0o600, flag: 'wx' });
+    // Re-check the parent right before sound starts: it may have died during the write (codex r4).
+    if (!(process.ppid === parent && parent > 1)) { try { release(); } catch {} return 'skipped'; }
+    // Tell the server sound has STARTED — only once afplay really spawned, written synchronously so the marker is in
+    // the pipe before audio plays: if this renderer is then killed, afplay (holding the lock) still finishes the line
+    // and the server must not replay it (codex r7/r8). Marker mode only (the direct-call contract stays one line).
+    // Marker BEFORE afplay starts (synchronous write, so it is in the pipe first): no window where sound plays but
+    // the server could still decide to replay. If playback then does not happen (spawn error, afplay rejects the
+    // file) a 'not-playing' marker re-enables the fallback (codex r9).
+    const mark = (phase) => { if (STATUS_MARK) { try { fs.writeSync(1, STATUS_MARK + JSON.stringify({ phase }) + '\n'); } catch {} } };
+    mark('playing');
+    const t0 = Date.now();
+    const ok = await audio.playHeldMac(tmp, release, { onSpawn: (p) => { player = p; } });
+    if (!ok && Date.now() - t0 < 1500) mark('not-playing');   // failed straight away: nothing (much) was heard
+    return ok ? 'played' : 'play-failed';
+  } finally { cleanup(); }
+}
+
 async function main() {
   const a = parseArgs(process.argv);
+  if (a.textStdin) { try { a.text = await readStdin(); } catch { a.text = ''; } }
   let text = String(a.text || '');
   if (text.length > a.maxChars) text = text.slice(0, a.maxChars);
   if (!text.trim()) { emit({ ok: false, error: 'empty text' }); process.exit(1); }
@@ -311,6 +370,10 @@ async function main() {
     let played = true;
     if (a.toWav) {
       fs.writeFileSync(a.toWav, wavBuf);
+    } else if (process.platform === 'darwin') {
+      const r = await playMac(wavBuf, a.priority);
+      if (r === 'play-failed') { emit({ ok: false, error: 'playback failed', voice: a.voice }); process.exit(1); }
+      played = r === 'played';
     } else {
       const tmp = path.join(os.tmpdir(), `vortex-cu-tts-${process.pid}-${Date.now()}.wav`);
       fs.writeFileSync(tmp, wavBuf);
