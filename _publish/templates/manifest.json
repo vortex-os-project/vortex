@@ -65,12 +65,12 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "453875a43c02466e02fef9374d59d33dbf62cf4998682c77c8451f399c9560c2"
+      "sha256": "10829773eb1e60fa2f5707f80e25296e46f02d58955f5ae22b1f0c963109222f"
     },
     {
       "templateId": "routers/CLAUDE.md",
       "path": "routers/CLAUDE.md",
-      "sha256": "261c399de669a0261e42ab3c118a4c5371870231fc32f837e2b70da1e4b06f61"
+      "sha256": "ca0a738f9c50ffefc50d8f85f713a00316c350a4e6a2949a875296c228efea02"
     },
     {
       "templateId": "routers/GEMINI.md",
