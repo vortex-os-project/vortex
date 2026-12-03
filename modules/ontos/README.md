@@ -80,8 +80,8 @@ verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
 (Component extraction beyond runbooks), session-start ambient surfacing, and
 Phase 2 (vision / daemon).
 
-Design: the concept and Phase 1 build spec live in the maintainer's VortEX
-instance (Codex-reviewed, 2 rounds).
+Design: the extraction-sync design is in the framework repository
+([`docs/ontos-extraction-sync-design.md`](https://github.com/vortex-os-project/vortex/blob/main/docs/ontos-extraction-sync-design.md)).
 
 ## Phase 2 — conversation extraction + cross-model verification
 

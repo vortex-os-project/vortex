@@ -298,11 +298,12 @@ Each internal workspace is exposed as a top-level namespace on the package:
 
 ## Capability add-ons
 
-Future capability clusters publish as siblings under the `@vortex-os` scope and install alongside the base. The base auto-detects installed add-ons at session-start:
+Capability add-ons publish as siblings under the `@vortex-os` scope and install alongside the base. The base auto-detects installed add-ons at session start; each one is optional and independent:
 
-- **`@vortex-os/memory-extended` — shipped** — six namespaces are live: `sqlite` (structured index + drift detection), `vector` (brute-force cosine backend, local `multilingual-e5-small` embedder), `recall` (two-stage hybrid `/recall` over memories *and* conversation sessions), `sessionArchive` (four first-party host adapters: Claude Code, Codex, Gemini, Claude Desktop), `consolidate` (post-session memory-candidate proposer), and `mcp` (an MCP server, `vortex-mcp-recall`, exposing memory tools over stdio). Peer-depends on this base. See [memory-extended-design.md](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md).
-- `@vortex-os/dev-toolkit` (planned) — vibe coding + self-QA + CI/CD assistance.
-- `@vortex-os/vision` (under consideration) — screen context + visual reasoning.
+- **[`@vortex-os/memory-extended`](https://www.npmjs.com/package/@vortex-os/memory-extended)** — keyword + semantic recall. Namespaces: `sqlite` (structured index + drift detection), `vector` (brute-force cosine, local `multilingual-e5-small` embedder), `recall` (two-stage hybrid `/recall` over memories *and* conversation sessions), `sessionArchive` (host adapters for Claude Code, Codex, Gemini, Claude Desktop), `consolidate` (post-session memory-candidate proposer), and `mcp` (the `vortex-mcp-recall` MCP server). See [memory-extended-design.md](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md).
+- **[`@vortex-os/ontos`](https://www.npmjs.com/package/@vortex-os/ontos)** — a lightweight knowledge graph built from your records (decision log, failure ledger, memories, runbooks): `why` chains, recurring-failure guards, and opt-in conversation extraction kept as proposals separate from the trusted graph.
+- **[`@vortex-os/computer-use`](https://www.npmjs.com/package/@vortex-os/computer-use)** — read-only screen perception and local speech as an MCP server (Windows first; macOS partial). No mouse or keyboard control.
+- **[`@vortex-os/code-map`](https://www.npmjs.com/package/@vortex-os/code-map)** — a multi-language code graph of your own repositories (symbols, callers, references, impact) in a local SQLite database.
 
 Each add-on installs alongside the base and extends what the agent can do without forcing a base upgrade.
 
@@ -310,6 +311,8 @@ Each add-on installs alongside the base and extends what the agent can do withou
 
 - **`vortex init` folder scan.** To suggest content you might want to import, `init` does a read-only scan for common notes-folder names (e.g. an Obsidian vault, a `notes/` directory) under your home directory. It only reads directory listings to count Markdown files and surface a hint — it never copies, modifies, or transmits anything. Import happens only when you explicitly run `vortex import --from <path>`.
 - **One optional update check.** By default base runs a single npm-registry version check once per session at session start (`npm view @vortex-os/base version`) to tell you whether a newer version is published — nothing is installed automatically. Offline → silent skip; disable entirely with `updates: { check: "off" }` in `.agent/vortex.json`. Base makes no other outbound network requests. With the optional `@vortex-os/memory-extended` add-on installed, base sets semantic recall up the first time by downloading an embedding model (~470 MB once, read-only `GET` from `huggingface.co`) — in the **background**, so it never blocks session start. This is on by default (installing the add-on is the opt-in); to keep that download manual on a metered line or in CI, set `autoRecord.vectorizeAutoDownload: false` in `.agent/vortex.json` (or env `VORTEX_VECTORIZE_AUTO_DOWNLOAD=0`) and set it up yourself with `vortex vectorize` / `/recall`. The model is cacheable / offline-able via `HF_HUB_OFFLINE=1`. The add-on also feeds transcript excerpts to whatever LLM adapter you wire into its consolidation step. See that package's README for details.
+
+- **Secrets are not tracked by default.** The instance `.gitignore` excludes `data/secrets/` (and any `secrets/` or `credentials/` folder). If your instance's git remote is a private, self-hosted server you control and you deliberately want secrets versioned with everything else, opt in with `"secrets": { "trackInGit": true }` in `.agent/vortex.json` and re-include `data/secrets/` in your own `.gitignore`. The session-start report warns when tracked secret files and that option disagree, and when tracked secrets sit behind a public git host (github.com, gitlab.com, bitbucket.org, codeberg.org).
 
 ## Packaging notes
 
@@ -320,7 +323,7 @@ Each add-on installs alongside the base and extends what the agent can do withou
 
 ## Related
 
-- [VortEX framework repository](https://github.com/vortex-os-project/vortex) — source, design docs, integration template for instances
+- [VortEX framework repository](https://github.com/vortex-os-project/vortex) — source, design docs, issues, security policy
 - [Capability-cluster packaging design](https://github.com/vortex-os-project/vortex/blob/main/docs/phase-10-split-plan.md) — how the framework splits into installable clusters
 - [Memory-extended design](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md) — memory-extended add-on design reference
 
