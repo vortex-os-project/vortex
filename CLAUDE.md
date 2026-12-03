@@ -23,4 +23,4 @@ Claude Code exposes a reasoning/effort level you cannot read as a value. When `A
 
 ## Status
 
-The framework ships as `@vortex-os/base` (currently **0.5.0**) plus its optional add-ons. For the current milestone and what's next, see `AI-RULES.md` → "Current Phase" and `docs/roadmap.md`.
+The framework ships as `@vortex-os/base` (see `docs/STATUS.md` for the current published versions) plus its optional add-ons. For the current milestone and what's next, see `AI-RULES.md` → "Current Phase" and `docs/roadmap.md`.

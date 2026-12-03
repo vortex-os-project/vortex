@@ -50,12 +50,19 @@ out/
 **/*.key
 **/*.pem
 
-# Exception: data/secrets/ is intentionally tracked.
-# An instance repo is expected to be private and on a trusted, network-restricted
-# machine; operating secrets are kept under version control there by policy
-# rather than in a separate secret-management tool.
-!data/secrets/
-!data/secrets/**
+# data/secrets/ is NOT tracked by default (the rule above covers it).
+# Opt-in, only for an instance whose git remote is a private, self-hosted server
+# you control (for example a home Gitea): set `"secrets": { "trackInGit": true }`
+# in .agent/vortex.json AND uncomment the two lines below in YOUR instance's
+# .gitignore. Never do this on a repository hosted on a public service.
+# The session-start report warns if the two disagree or if tracked secrets sit
+# behind a public host. See "Secrets policy" in README.md.
+# !data/secrets/
+# !data/secrets/**
+
+# Machine-local indexes and generated memory index (rebuilt on demand)
+data/_indexes/
+data/_memory/_INDEX.md
 
 # Phase 7+ private vault data — re-evaluate at that phase
 # data/

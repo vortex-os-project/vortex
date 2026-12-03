@@ -152,7 +152,7 @@ import {
 import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
 import { isTransientReconcileFailure, syncReconcileRetryDue, parseStartSource } from "../dist/cli-dispatch.js";
-import { isFreshStartSource } from "../dist/session-start-report.js";
+import { isFreshStartSource, assessSecretsTracking } from "../dist/session-start-report.js";
 import { loadSourceMapConfig, runSourceMapIndex, runSourceMapFind, runSourceMapAddTarget, runSourceMapNote, staleSolutions, shouldSpawnRefresh } from "../dist/source-map.js";
 
 let failed = false;
@@ -1055,7 +1055,10 @@ try {
             log("session-start ontos first-sync OK (legacy exported before reset · failing export aborts + warns + not re-run · fresh machine reconciles)");
           }
         } finally {
-          await rm(lgRoot, { recursive: true, force: true });
+          // A detached background worker session start launched may still hold
+          // one of these temp instances as its working directory for a moment
+          // (Windows EBUSY) — retry instead of failing the whole suite on cleanup.
+          await rm(lgRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
         }
       }
       {
@@ -1139,6 +1142,42 @@ try {
         fail(`session-start render — interrupted ⚠️ line missing/wrong: ${JSON.stringify(interLine)}`);
       } else {
         log("session-start carryover render OK (interrupted → ⚠️; uncommitted → quiet ↩️ info; clean → neither)");
+      }
+
+      // assessSecretsTracking: default + nothing tracked → null; tracked without
+      // the opt-in → ⚠️; opted in on a private self-hosted remote → null;
+      // tracked behind a public host → ⚠️ (https, ssh://, and scp-like URLs).
+      {
+        const gitea = "origin\thttps://gitea.example.internal/me/inst.git (fetch)\norigin\thttps://gitea.example.internal/me/inst.git (push)\n";
+        const gh = "origin\tgit@github.com:me/inst.git (fetch)\norigin\tgit@github.com:me/inst.git (push)\n";
+        const cases = [
+          ["default, only .gitkeep", assessSecretsTracking({ trackInGit: false, lsFiles: "data/secrets/.gitkeep\n", remotes: gh }), null],
+          ["opted in, private remote", assessSecretsTracking({ trackInGit: true, lsFiles: "data/secrets/a.env\n", remotes: gitea }), null],
+          ["opted in, nothing tracked, public remote", assessSecretsTracking({ trackInGit: true, lsFiles: "", remotes: gh }), null],
+        ];
+        const offTracked = assessSecretsTracking({ trackInGit: false, lsFiles: "data/secrets/a.env\ndata/secrets/.gitkeep\n", remotes: gitea });
+        const pubScp = assessSecretsTracking({ trackInGit: true, lsFiles: "data/secrets/a.env\n", remotes: gh });
+        const pubSsh = assessSecretsTracking({ trackInGit: true, lsFiles: "data/secrets/a.env\n", remotes: "o\tssh://git@gitlab.com/me/x.git (push)\n" });
+        const pubHttps = assessSecretsTracking({ trackInGit: true, lsFiles: "data/secrets/a.env\n", remotes: "o\thttps://user@github.com/me/x.git (push)\n" });
+        const pubBare = assessSecretsTracking({ trackInGit: true, lsFiles: "data/secrets/a.env\n", remotes: "o\tgithub.com:me/x.git (push)\n" });
+        const privBare = assessSecretsTracking({ trackInGit: true, lsFiles: "data/secrets/a.env\n", remotes: "o\tgitea.home.internal:me/x.git (push)\n" });
+        if (pubBare?.publicRemoteHost !== "github.com" || privBare !== null) fail(`assessSecretsTracking — bare host:path remote wrong: ${JSON.stringify([pubBare, privBare])}`);
+        const fqdn = assessSecretsTracking({ trackInGit: true, lsFiles: "data/secrets/a.env\n", remotes: "o\thttps://github.com./me/x.git (push)\no\tgit@gitlab.com.:me/x.git (push)\n" });
+        if (fqdn?.publicRemoteHost !== "github.com") fail(`assessSecretsTracking — trailing-dot FQDN not normalized: ${JSON.stringify(fqdn)}`);
+        const bad = cases.filter(([, got, want]) => got !== want).map(([n]) => n);
+        if (bad.length) fail(`assessSecretsTracking — expected null for: ${bad.join(", ")}`);
+        else if (!offTracked || offTracked.trackedFiles !== 1 || !offTracked.trackedWithoutOptIn || offTracked.publicRemoteHost !== null)
+          fail(`assessSecretsTracking — tracked-without-opt-in wrong: ${JSON.stringify(offTracked)}`);
+        else if (pubScp?.publicRemoteHost !== "github.com" || pubScp.trackedWithoutOptIn || pubSsh?.publicRemoteHost !== "gitlab.com" || pubHttps?.publicRemoteHost !== "github.com")
+          fail(`assessSecretsTracking — public-host detection wrong: ${JSON.stringify([pubScp, pubSsh, pubHttps])}`);
+        else {
+          const md = renderSessionStartReport(r, { secretsTracking: { trackedFiles: 2, trackedWithoutOptIn: true, publicRemoteHost: "github.com" } });
+          const okLines = md.includes("2 file(s) under `data/secrets/` are tracked by git") && md.includes("points at github.com");
+          const clean = renderSessionStartReport(r, {});
+          if (!okLines) fail("session-start render — secrets ⚠️ lines missing");
+          else if (clean.includes("data/secrets")) fail("session-start render — secrets lines must be ABSENT with no finding");
+          else log("assessSecretsTracking + render OK (null when consistent; ⚠️ on tracked-without-opt-in and on a public host)");
+        }
       }
 
       // countUncommitted: one path per non-empty porcelain line.

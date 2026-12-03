@@ -237,10 +237,26 @@ export interface SyncConfig {
   readonly autoPush: boolean;
 }
 
+/**
+ * Secrets policy. `trackInGit` records a DELIBERATE choice to keep operating
+ * secrets (`data/secrets/`) under version control — sensible only when the
+ * instance's git remote is a private, self-hosted server you control (for
+ * example a home Gitea). The shipped `.gitignore` excludes `data/secrets/`; to
+ * opt in you set this flag AND add `!data/secrets/` + `!data/secrets/**` to
+ * your own `.gitignore`. The session-start report warns when tracked secret
+ * files and this flag disagree, and when secrets are tracked while a remote
+ * points at a public hosting service. Off by default; only an explicit `true`
+ * turns it on (fail-closed).
+ */
+export interface SecretsConfig {
+  readonly trackInGit: boolean;
+}
+
 export interface VortexConfig {
   readonly autoRecord: AutoRecordConfig;
   readonly updates: UpdatesConfig;
   readonly sync: SyncConfig;
+  readonly secrets: SecretsConfig;
   readonly environments: readonly EnvironmentRule[];
 }
 
@@ -248,6 +264,7 @@ const DEFAULT_CONFIG: VortexConfig = {
   autoRecord: { sessionStart: true, worklog: true, decision: true, ambientRecall: true, archive: true, archiveCommit: true, archiveAtEnd: true, archiveTickMinutes: 0, archiveRawRetentionDays: 30, vectorize: true, vectorizeAutoDownload: true, ttsAutoDownload: true, commitFrameworkChanges: true, coachMetrics: true, handoff: true, handoffRetentionDays: 7, reindex: true, ontosRebuild: true, backfill: true, failures: true },
   updates: { check: "session" },
   sync: { autoPush: false },
+  secrets: { trackInGit: false },
   environments: [],
 };
 
@@ -395,6 +412,13 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
         ? (raw.sync as unknown as Record<string, unknown>)
         : {};
     const autoPush = rawSync.autoPush === true;
+    // `secrets.trackInGit` fails CLOSED toward NOT tracking secrets: only an
+    // explicit `true` records the opt-in.
+    const rawSecrets =
+      raw.secrets && typeof raw.secrets === "object" && !Array.isArray(raw.secrets)
+        ? (raw.secrets as unknown as Record<string, unknown>)
+        : {};
+    const trackInGit = rawSecrets.trackInGit === true;
     // `handoffRetentionDays`: a positive finite number is honored (floored);
     // anything else falls back to the default, so a typo never disables pruning
     // silently or sets a nonsensical window.
@@ -424,6 +448,7 @@ export function loadVortexConfig(ctx: ModuleContext): VortexConfig {
       },
       updates: { check },
       sync: { autoPush },
+      secrets: { trackInGit },
       environments,
     };
   } catch {

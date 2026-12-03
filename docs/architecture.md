@@ -1,5 +1,8 @@
 # Architecture — Module Discipline
 
+> **Historical design note.** Written before the npm packaging settled. The per-module split and the Claude Code plugin-marketplace distribution described here were not adopted: the framework ships as `@vortex-os/base` plus separately published add-ons (see `README.md` and `docs/STATUS.md`). The module-discipline and dependency rules still apply.
+
+
 > Detailed module structure, dependency rules, and split procedure.
 > Load this document when adding a module or evaluating whether a module is ready to split into its own repository.
 

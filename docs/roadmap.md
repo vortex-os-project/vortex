@@ -1,5 +1,8 @@
 # Roadmap and Design Principles
 
+> **Historical roadmap.** Kept for the design principles and the record of how the project evolved. It is not kept current; for the present state and published versions see `docs/STATUS.md` and `CHANGELOG.md`.
+
+
 > Phase timeline, planned modules, and design principles that guide structural decisions.
 > Load this document when planning the next phase or deciding what to build.
 

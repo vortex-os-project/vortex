@@ -586,6 +586,7 @@ async function seedInstanceConfig(repoRoot: string, templatesDir: string | null)
             },
             updates: { check: "session" },
             sync: { autoPush: false },
+            secrets: { trackInGit: false },
             environments: [],
           },
           null,

@@ -16,10 +16,12 @@ The user accepts or declines; the module writes (or updates) only on accept; the
 - **Not a single-bucket recorder.** There is no `data/work/` or `data/captures/` directory. The proposer decides placement against the user's existing topic tree per proposal.
 - **Not a host-LLM provider.** The module defines an `LLMJudge` interface; each host supplies the raw LLM call. The shared `InjectedLLMJudge` base owns framing + parsing, and four first-party adapters ship over it — `ClaudeCodeLLMJudge` (sub-agent), `CodexLLMJudge` (inline completion), `GeminiLLMJudge` (MCP call), `ClaudeDesktopLLMJudge` (desktop response) — each a thin shell differing only in host id + typed error. `frameForJudge` / `parseJudgeResponse` are exported for third-party hosts.
 
-## Installation (after publish)
+## Installation
+
+Shipped as part of `@vortex-os/base` (not published on its own):
 
 ```sh
-npm install @vortex-os/proactive-curator
+npm install @vortex-os/base
 ```
 
 No peer dependencies — the module is pure logic. Hosts that want the curator surface inject an `LLMJudge` adapter at registration time.

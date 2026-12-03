@@ -77,4 +77,4 @@ Scans `data/_memory`, `data/worklog`, `data/decision-log` (whichever exist), ren
 
 ## Install
 
-Currently bundled inside the VortEX framework monorepo. Will be published as part of the planned `@vortex-os/base` package (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).
+Bundled inside the VortEX framework monorepo and shipped as part of `@vortex-os/base` (not published on its own; install `@vortex-os/base`) (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).

@@ -37,7 +37,7 @@ import {
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { hostname, homedir, setPriority, constants as osConstants } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   makeContext,
   loadVortexConfig,
@@ -83,6 +83,7 @@ import {
   detectWorklogGaps,
   countUncommitted,
   gapWindowSinceArg,
+  assessSecretsTracking,
 } from "./session-start-report.js";
 import {
   runCurateAccept,
@@ -1597,6 +1598,23 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
     (p) => p.startsWith(bookkeepingPrefix) || p.startsWith(archivePrefix) || p.startsWith(ontosSyncPrefix),
   );
 
+  // Secrets policy check (local, git-only): tracked `data/secrets/` files vs
+  // the `secrets.trackInGit` opt-in, and tracked secrets behind a public host.
+  let secretsTracking: ReturnType<typeof assessSecretsTracking> = null;
+  // Ask git which working tree holds `data/` — it can live outside the instance
+  // root in its own repository — and query THAT tree's files and remotes.
+  try {
+    const dataTop = gitOut(ctx.dataDir, ["rev-parse", "--show-toplevel"]).trim();
+    const secretsRel = relative(dataTop, join(ctx.dataDir, "secrets")).split("\\").join("/");
+    secretsTracking = assessSecretsTracking({
+      trackInGit: config.secrets.trackInGit,
+      lsFiles: gitOut(dataTop, ["ls-files", "--", secretsRel]),
+      remotes: gitOut(dataTop, ["remote", "-v"]),
+    });
+  } catch {
+    // data/ is not inside a git working tree (or git is unavailable) — nothing is tracked, nothing to compare
+  }
+
   // Auto-reindex the on-demand memory index when stale (mechanical, idempotent;
   // gated by autoRecord.reindex). Runs AFTER pull (a freshly-pulled memory gets
   // indexed) and BEFORE collecting the report (staleness is computed during
@@ -2171,6 +2189,7 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
       addonsBehind: addonsBehind && addonsBehind.length > 0 ? addonsBehind : undefined,
       globalSetupOffer: globalSetupOffer || undefined,
       carryover: carryover ?? undefined,
+      secretsTracking: secretsTracking ?? undefined,
       handoffPrune: handoffPrune ?? undefined,
       failures: failures ?? undefined,
     }),

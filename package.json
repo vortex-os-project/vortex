@@ -12,7 +12,7 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "test": "npm run verify",
     "verify": "npm run verify --workspaces --if-present",
     "clean": "npm exec --workspaces --if-present -- rimraf dist *.tsbuildinfo"
   },

@@ -109,9 +109,9 @@ Constructs a registry, runs `/session-start` and `/reindex` against a temporary 
 
 ## Install
 
-Currently bundled inside the VortEX framework monorepo, shipped as part of `@vortex-os/base` (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) — capability-cluster shape, not per-module). The framework repo also doubles as a Claude Code plugin marketplace:
+Bundled inside the VortEX framework monorepo and shipped as part of `@vortex-os/base` (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) — capability-cluster shape, not per-module). It is not published on its own; install the base package and initialize an instance:
 
 ```
-/plugin marketplace add https://github.com/vortex-os-project/vortex
-/plugin install @vortex-os/session-rituals
+npm install @vortex-os/base
+npx vortex init
 ```

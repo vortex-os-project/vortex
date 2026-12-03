@@ -272,6 +272,16 @@ const fail = (...a) => {
     await writeFile(cfgPath, JSON.stringify({ sync: [] }), "utf8");
     if (loadVortexConfig(ctx).sync.autoPush !== false) fail("sync as array should FAIL CLOSED to autoPush false");
     log("loadVortexConfig archive-sync options OK (defaults on/30/push-off; fail-closed booleans; retention floor/0/false/junk; autoPush only true)");
+    // secrets.trackInGit: default off; ONLY explicit true opts in.
+    await writeFile(cfgPath, JSON.stringify({}), "utf8");
+    if (loadVortexConfig(ctx).secrets.trackInGit !== false) fail("secrets.trackInGit should default to false");
+    await writeFile(cfgPath, JSON.stringify({ secrets: { trackInGit: true } }), "utf8");
+    if (loadVortexConfig(ctx).secrets.trackInGit !== true) fail("secrets.trackInGit true should opt in");
+    await writeFile(cfgPath, JSON.stringify({ secrets: { trackInGit: "yes" } }), "utf8");
+    if (loadVortexConfig(ctx).secrets.trackInGit !== false) fail("secrets.trackInGit 'yes' (string) should FAIL CLOSED to false");
+    await writeFile(cfgPath, JSON.stringify({ secrets: [] }), "utf8");
+    if (loadVortexConfig(ctx).secrets.trackInGit !== false) fail("secrets as array should FAIL CLOSED to false");
+    log("loadVortexConfig secrets.trackInGit OK (default off; only explicit true)");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

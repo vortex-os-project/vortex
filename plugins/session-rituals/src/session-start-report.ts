@@ -543,6 +543,55 @@ export function countUncommitted(
   return n;
 }
 
+/** Public git hosting services — tracked secrets behind one of these get a warning. */
+export const PUBLIC_GIT_HOSTS: readonly string[] = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
+
+export interface SecretsTrackingAssessment {
+  /** Tracked files under `data/secrets/` (placeholder `.gitkeep` files excluded). */
+  readonly trackedFiles: number;
+  /** Secret files are tracked but `secrets.trackInGit` is off. */
+  readonly trackedWithoutOptIn: boolean;
+  /** Secret files are tracked and a remote points at this public host. */
+  readonly publicRemoteHost: string | null;
+}
+
+/**
+ * Compare the secrets policy with what git actually tracks. Pure: the hook
+ * passes `git ls-files -- data/secrets` and `git remote -v` output. Returns
+ * null when there is nothing to warn about, which is the normal state for both
+ * the default (option off, nothing tracked) and a deliberate opt-in on a
+ * private self-hosted remote.
+ */
+export function assessSecretsTracking(input: {
+  readonly trackInGit: boolean;
+  readonly lsFiles: string;
+  readonly remotes: string;
+}): SecretsTrackingAssessment | null {
+  const trackedFiles = input.lsFiles
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/(^|\/)\.gitkeep$/.test(l)).length;
+  const trackedWithoutOptIn = trackedFiles > 0 && !input.trackInGit;
+  let publicRemoteHost: string | null = null;
+  if (trackedFiles > 0) {
+    for (const line of input.remotes.split(/\r?\n/)) {
+      const url = line.trim().split(/\s+/)[1] ?? "";
+      // https://host/…, ssh://git@host/…, scp-like git@host:owner/repo, or host:owner/repo
+      const m =
+        url.match(/^[a-z+]+:\/\/(?:[^@/]+@)?([^/:]+)/i) ??
+        url.match(/^[^@/\s]+@([^:/\s]+):/) ??
+        url.match(/^([a-z0-9.-]{2,}):(?!\/\/)/i);
+      const host = m?.[1]?.toLowerCase().replace(/\.$/, ""); // "github.com." is still github.com
+      if (host && PUBLIC_GIT_HOSTS.some((h) => host === h || host.endsWith("." + h))) {
+        publicRemoteHost = host;
+        break;
+      }
+    }
+  }
+  if (!trackedWithoutOptIn && !publicRemoteHost) return null;
+  return { trackedFiles, trackedWithoutOptIn, publicRemoteHost };
+}
+
 /** Relay directive for a FRESH session (the hook output is context injection —
  * the user never sees it, so the agent must surface it in its first reply). */
 const FRESH_START_PREAMBLE =
@@ -795,6 +844,11 @@ export function renderSessionStartReport(
       readonly interrupted: string | null;
     };
     /**
+     * Secrets-policy mismatch (local, git-only): see `assessSecretsTracking`.
+     * Present only when there is something to warn about.
+     */
+    readonly secretsTracking?: SecretsTrackingAssessment;
+    /**
      * Failure-ledger recurrence warnings (`data/_failures/`, gated by
      * `autoRecord.failures`): keys with 2+ open occurrences and their
      * escalation-ladder stage — 2nd occurrence = the covering rule's gate is
@@ -977,6 +1031,21 @@ export function renderSessionStartReport(
   if (carry && carry.uncommitted > 0) {
     lines.push(
       `- ↩️ ${carry.uncommitted} uncommitted change(s) carried over from a prior session — likely normal work in progress.`,
+    );
+  }
+  // Secrets policy: tracked secret files and the `secrets.trackInGit` choice
+  // must agree, and tracked secrets must not sit behind a public host.
+  const st = extras?.secretsTracking;
+  if (st?.trackedWithoutOptIn) {
+    lines.push(
+      `- ⚠️ ${st.trackedFiles} file(s) under \`data/secrets/\` are tracked by git, but \`secrets.trackInGit\` is off in .agent/vortex.json — ` +
+        `untrack them (\`git rm --cached -r data/secrets\`, the files stay on disk) or turn the option on deliberately.`,
+    );
+  }
+  if (st?.publicRemoteHost) {
+    lines.push(
+      `- ⚠️ secrets are tracked in git and a remote points at ${st.publicRemoteHost} (a public hosting service) — ` +
+        `keep secrets only on a private, self-hosted remote; check that repository is private and consider moving them.`,
     );
   }
 
