@@ -25,6 +25,14 @@
     "lexicon": {}
   },
   "_replyVoice_lexicon_comment": "Pronunciation for the turn-end reading: Latin-script terms left in prose are otherwise spoken with native-English phonology. Two layers: (1) 'lexicon' — explicit Hangul readings; built-in defaults cover common tech terms (commit, hook, git, MCP, …); add your own as {\"term\": \"한글 읽기\"} (case-insensitive, whole-word), override a default by reusing its key, or set a default's key to \"\" to keep that term's original pronunciation. (2) automatic English→Hangul transliteration for everything else — dictionary words via CMU phonemes, acronyms as Hangul letter names; needs a one-time `node scripts/fetch-cmudict.mjs` (~3.5MB); set 'autoTransliterate': false to turn the automatic layer off. The lexicon wins over the automatic layer, so use it to fix any rule output you dislike.",
+  "_voiceSchedule_comment": "음성 시간표 — 정한 시간에만 소리를 낸다(speak 도구, 답변 자동 읽기 훅, 화면 감시 반사 음성 모두). 켜려면 아래 _voiceSchedule_example 의 이름을 voiceSchedule 로 바꾼다(이 예시 그대로는 꺼져 있음). voiceSchedule 절이 없으면 지금처럼 늘 말한다. 호출마다 다시 읽으므로 재시작 불필요. rules 는 여러 개면 합집합; days 예: mon-fri, sat,sun, weekdays, weekend, daily, 월-금, 토,일, 평일, 주말; from/to 는 HH:MM(둘 다 포함), to<from 이면 자정을 넘김(시작 요일 기준). holidays: 이 설정 파일 폴더 기준 상대 경로(또는 절대 경로) — 형식 {\"2026\": [\"2026-01-01\", ...]}; holidayMode off(공휴일 끔, 기본) | rules(공휴일도 평소 규칙). includeBeep true 면 beep 도 시간표를 따름(기본 false). 설정이 잘못되면 말하지 않고 speak 결과 reason 에 이유를 알린다(공휴일 표를 못 읽는 경우만 speak 결과 warning 으로 알리고 요일·시각대로). 공휴일 표는 패키지에 들어 있지 않으니 직접 관리하는 파일을 가리킨다. 빠른 전환: \"voiceSchedule\": \"off\"(시간표 무시) / \"mute\"(늘 말하지 않음), 또는 환경변수 VORTEX_CU_VOICE_SCHEDULE=off|mute(파일보다 우선 — .mcp.json env 에 두면 답변 읽기 훅에는 안 닿으니 셸이나 .claude/settings.json env 에 둘 것). English: speak only inside the listed windows; delete this section to always speak.",
+  "_voiceSchedule_example": {
+    "tz": "Asia/Seoul",
+    "rules": [ { "days": "mon-fri", "from": "08:00", "to": "17:50" } ],
+    "holidays": "data/holidays-kr.json",
+    "holidayMode": "off",
+    "includeBeep": false
+  },
   "_companion_comment": "Adaptive companion (classify_activity). 'uiaCanvasMax' is the UIA element-count cutoff below which a screen-filling window is treated as a GPU canvas (game/video) — raise it if a game with some on-screen widgets is misread as an app. 'profiles' overrides per-class cadence/proactivity, e.g. make game coaching chattier with GAME.cadenceSec=20. Classes: GAME, DEV, MEDIA, BROWSING, PRODUCTIVITY, UNKNOWN. Env override: VORTEX_CU_UIA_CANVAS_MAX. See docs/adaptive-companion.md. Restart the server after changing.",
   "companion": {
     "uiaCanvasMax": 5,

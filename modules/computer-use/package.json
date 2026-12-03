@@ -13,6 +13,7 @@
   "type": "module",
   "files": [
     "scripts/proc-ancestry.mjs",
+    "scripts/voice-schedule.mjs",
     "scripts/num-hangul.mjs",
     "scripts/mcp-stdio.mjs",
     "scripts/noise-filter.mjs",
@@ -66,7 +67,8 @@
     "test:reply": "node scripts/test-reply-voice.mjs",
     "test:g2p": "node scripts/test-g2p.mjs",
     "test:num": "node scripts/test-num-hangul.mjs",
-    "test:activetts": "node scripts/test-active-tts.mjs"
+    "test:activetts": "node scripts/test-active-tts.mjs",
+    "test:schedule": "node scripts/test-voice-schedule.mjs"
   },
   "peerDependencies": {
     "@vortex-os/base": ">=0.3.0 <1.0.0"

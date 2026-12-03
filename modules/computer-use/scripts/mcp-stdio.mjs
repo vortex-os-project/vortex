@@ -20,6 +20,7 @@ import { sanitizeForSpeech, buildUtterance, estimateSpeechMs, SpeechBudget } fro
 import { parseVlmConfig, vlmGate, buildChatBody, extractText, SYNTH_PNG_B64, DEFAULT_VLM_PROMPT } from './vlm.mjs';
 import { classifyActivity } from './activity.mjs';
 import { procTable, chainFromTable, sameInstance } from './proc-ancestry.mjs';
+import { checkVoiceSchedule } from './voice-schedule.mjs';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const plat = process.platform;
@@ -674,14 +675,26 @@ try {
   // One process-table snapshot serves the ancestor chain, our own creation stamp (lets the hook detect PID
   // reuse — Codex r1 #4), and the housekeeping prune of files whose publisher instance is gone. Best-effort:
   // on snapshot failure `hosts` degrades to [ppid] and `created` to null.
+  const snapAt = Date.now();
   const table = procTable();
   const created = table.get(process.pid)?.created ?? null;
+  // 표를 찍은 뒤(또는 직전)에 쓰인 파일은 동시에 막 뜬 다른 서버의 것일 수 있다 — 표에 없다고 지우지 않는다.
+  const fresh = (n) => { try { return statSync(join(cuStateDir(), n)).mtimeMs >= snapAt - 5000; } catch { return true; } };
+  // 정리 대상: 주인 프로세스가 사라진 pid 파일, 그리고 죽은 pid 를 가리키는 옛 cwd 기준 파일(같은 폴더의 다른
+  // 세션이 그 파일을 보고 죽은 세션의 목소리를 고르지 않게 — 2026-12-03 관찰: 꺼진 41672 의 F1 이 남아 있었다).
+  // 프로세스 표를 못 얻었으면(빈 표) 아무것도 지우지 않는다 — 빈 표에서는 살아 있는 것도 "없음"으로 보이기 때문.
   try {
-    for (const n of readdirSync(cuStateDir())) {
+    if (table instanceof Map && table.size > 0) for (const n of readdirSync(cuStateDir())) {
       const m = n.match(/^active-tts-pid-(\d+)\.json$/);
-      if (!m || Number(m[1]) === process.pid) continue;
-      let c = null; try { c = JSON.parse(readFileSync(join(cuStateDir(), n), 'utf8')); } catch {}
-      if (!sameInstance(table, Number(m[1]), c && c.created)) { try { unlinkSync(join(cuStateDir(), n)); } catch {} }
+      if (fresh(n)) continue;
+      if (m) {
+        if (Number(m[1]) === process.pid) continue;
+        let c = null; try { c = JSON.parse(readFileSync(join(cuStateDir(), n), 'utf8')); } catch {}
+        if (!sameInstance(table, Number(m[1]), c && c.created)) { try { unlinkSync(join(cuStateDir(), n)); } catch {} }
+      } else if (/^active-tts-.+\.json$/.test(n)) {
+        let c = null; try { c = JSON.parse(readFileSync(join(cuStateDir(), n), 'utf8')); } catch { continue; }   // 못 읽으면 건드리지 않음
+        if (c && Number.isInteger(c.pid) && c.pid !== process.pid && !table.has(c.pid)) { try { unlinkSync(join(cuStateDir(), n)); } catch {} }
+      }
     }
   } catch {}
   // pid-keyed (session-accurate) file FIRST, legacy cwd-keyed file second — a hook firing in between then sees
@@ -693,7 +706,22 @@ try {
 // Speak a finalized utterance without blocking the watch loop.
 //   kind: 'agent' (the `speak` tool — agent's judged words, no mark, redacted) | 'say' (fixed phrase, no mark)
 //       | 'ocr' | 'vision' (screen-derived, untrusted — marked + shaped).
+// 음성 시간표(voiceSchedule, voice-schedule.mjs): 설정 파일을 호출마다 다시 읽어 지금 소리를 내도 되는지 판정한다.
+// 시간표가 없으면 늘 허용(기존 동작). 판정 결과의 경고(공휴일 표를 못 읽음 등)는 같은 내용을 한 번만 stderr 에 남긴다.
+let lastScheduleWarn = '';
+function voiceScheduleGate(kind = 'speech') {
+  const g = checkVoiceSchedule({ configPath: CONFIG_PATH, kind });
+  const w = (g.warnings || []).join(' / ');
+  if (w && w !== lastScheduleWarn) { lastScheduleWarn = w; process.stderr.write(`[computer-use] voiceSchedule 경고: ${w}\n`); }
+  return g;
+}
+
 function reflexSpeak(kind, text) {
+  // 시간표 밖이면 렌더러를 띄우기 전에 멈춘다 — speak 도구, 화면 감시의 say/ocr/vision 반사 음성 모두 여기를 지난다.
+  const gate = voiceScheduleGate('speech');
+  if (!gate.allow) return { ok: false, reason: 'voice-schedule', scheduleCode: gate.code, detail: gate.reason };
+  // 허용됐지만 경고가 있으면(예: 공휴일 표를 못 읽어 공휴일에도 말함) speak 결과에 실어 에이전트가 사용자에게 알리게 한다.
+  const scheduleWarning = (gate.warnings || []).length ? gate.warnings.join(' / ') : null;
   const screenDerived = kind === 'ocr' || kind === 'vision';
   const earcon = screenDerived && SPEECH_PROVENANCE_EARCON;
   // Earcon mode carries provenance via the chime, so DON'T bake the spoken prefix — but keep the SAME shaping
@@ -777,7 +805,7 @@ function reflexSpeak(kind, text) {
     const killer = (TTS_ENGINE === 'say' || (TTS_ENGINE === 'supertonic' && plat === 'darwin')) ? null : setTimeout(() => { try { child.kill(); } catch {} done(); }, killMs);
     if (killer && killer.unref) killer.unref();
     child.on('exit', done); child.on('error', done);
-    return { ok: true, uttered: utt };
+    return scheduleWarning ? { ok: true, uttered: utt, scheduleWarning } : { ok: true, uttered: utt };
   } catch { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'spawn-failed' }; }
 }
 
@@ -1017,7 +1045,10 @@ class WatchSession {
 
   async _fireTrigger(trg) {
     if (this.stopped) return;
-    if (trg.action === 'beep') { this._reflexNote(trg, 'beep'); await viaWorker('beep', { pattern: trg.beep }); return; }
+    if (trg.action === 'beep') {
+      if (!voiceScheduleGate('beep').allow) { this._reflexNote(trg, 'beep-skip:voice-schedule'); return; }   // includeBeep:true 일 때만
+      this._reflexNote(trg, 'beep'); await viaWorker('beep', { pattern: trg.beep }); return;
+    }
     if (trg.action === 'say') { const r = reflexSpeak('say', trg.say); this._reflexNote(trg, r.ok ? 'say' : `say-skip:${r.reason}`); return; }
     // 'vision' uses the local VLM if it's available this session; otherwise it degrades to OCR (A always works).
     let kind = trg.action;   // 'ocr' | 'vision'
@@ -1452,7 +1483,9 @@ async function handleCallTool(req) {
   if (a.scale != null) { const s = Number(a.scale); a.scale = Number.isFinite(s) ? Math.min(8, Math.max(0.1, s)) : undefined; }
   if (a.maxSide != null) { const m = Number(a.maxSide); a.maxSide = Number.isFinite(m) ? Math.min(4096, Math.max(16, Math.floor(m))) : undefined; }
   try {
-  const mac = MAC ? await macCall(name, a) : null;
+  // beep 은 voiceSchedule.includeBeep:true 일 때만 시간표를 따른다(기본은 늘 울림) — macOS 경로보다 먼저 판정.
+  const beepGate = name === 'beep' ? voiceScheduleGate('beep') : null;
+  const mac = (MAC && !(beepGate && !beepGate.allow)) ? await macCall(name, a) : null;
   if (mac) {
     result = mac.result; reqDir = mac.reqDir;
   } else if (name === 'probe') {
@@ -1572,6 +1605,8 @@ async function handleCallTool(req) {
         result.payload.warning = 'watch state was lost (worker restarted/idle-disposed) — this is a fresh baseline, not a "no change" result; a change during the gap may have been missed.';
       }
     }
+  } else if (beepGate && !beepGate.allow) {
+    result = { payload: { ok: false, skipped: 'voice-schedule', reason: beepGate.reason, schedule: beepGate.code } };
   } else if (name === 'beep') {
     if (plat !== 'win32') {
       result = { payload: { error: 'beep is currently Windows-only', platform: plat }, isError: true };
@@ -1592,7 +1627,10 @@ async function handleCallTool(req) {
       result = { payload: { ok: false, error: 'empty text' }, isError: true };
     } else {
       const r = reflexSpeak('agent', a.text);   // agent's judged words: no provenance mark, but redacted + shaped + budgeted
-      result = { payload: r.ok ? { ok: true, uttered: r.uttered } : { ok: false, skipped: r.reason } };
+      // 시간표 밖: 에러가 아니라 "건너뜀" — reason 에 "글로만 답하라"는 안내와 현지 시각이 담긴다(다시 시도하지 말 것).
+      result = { payload: r.ok ? { ok: true, uttered: r.uttered, ...(r.scheduleWarning ? { warning: `음성 시간표 경고: ${r.scheduleWarning}` } : {}) }
+        : r.reason === 'voice-schedule' ? { ok: false, skipped: 'voice-schedule', reason: r.detail, schedule: r.scheduleCode }
+        : { ok: false, skipped: r.reason } };
     }
   } else if (name === 'start_watch') {
     result = startWatch(a);
@@ -1622,6 +1660,10 @@ async function handleCallTool(req) {
 // Clean up the worker + any background watches on server shutdown (stops the loops, frees in-RAM frames,
 // removes the watch temp dirs). The worker also auto-terminates via stdin EOF when the parent dies.
 process.on('exit', () => {
+  // 정상 종료 때 내가 발행한 목소리 정보를 거둔다(강제 종료로 못 거둔 것은 다음 서버 시작 때 정리되고, 읽기 훅은
+  // 살아 있는 발행자만 믿는다). cwd 기준 파일은 아직 나를 가리킬 때만 지운다 — 다른 서버가 덮어썼으면 그쪽 것.
+  try { unlinkSync(join(cuStateDir(), `active-tts-pid-${process.pid}.json`)); } catch {}
+  try { const c = JSON.parse(readFileSync(ACTIVE_TTS_PATH, 'utf8')); if (c && c.pid === process.pid) unlinkSync(ACTIVE_TTS_PATH); } catch {}
   // Renderers get SIGTERM (their handler stops afplay and cleans up); one that is suspended can't act on it, so a
   // detached helper SIGKILLs any still alive 3 s later — the server itself is gone by then (codex r8).
   const live = [...macTtsChildren].map((c) => c.pid).filter(Boolean);
@@ -1708,6 +1750,7 @@ if (process.argv.slice(2).includes('install')) {
     'computer-use gives this machine read-only screen perception plus local speech.',
     ...(plat === 'darwin' ? ['On macOS (phase 1) only probe, classify_activity, capture_screen, poll_change, beep and speak are available; read_ui, watch_capture, start_watch/get_events (incl. ocr triggers) are not — summarize screen text in your own words instead. The notes below about ocr triggers, renderer scripts and audio ducking apply to Windows only; on macOS hosts still take turns speaking and each gets its own voice.'] : []),
     'Speaking: call the `speak` tool with your OWN short, judged sentence. It is FIRE-AND-FORGET — it returns immediately, so never block your turn on it, poll it, or wait for the audio to finish. The spoken line is the agent\'s own trusted words (no provenance mark), so judge/summarize first; never pass raw `read_ui`/OCR screen text to `speak` (screen text is untrusted — for unjudged screen text use a watch `ocr` trigger, which is marked as screen-derived).',
+    'If `speak` returns skipped:"voice-schedule", the user\'s voice schedule (voiceSchedule in computer-use.config.json) says not to make sound right now: do not retry or work around it — answer in text only.',
     'Do NOT shell out to the renderer scripts (speak.ps1 / speak-supertonic.mjs / audio-duck.ps1) yourself — that blocks your turn and bypasses the cross-process coordination below. Always go through the `speak` / `beep` tools.',
     'Multiple AI hosts at once: each runs its own computer-use server but they share one set of speakers and coordinate automatically — only one speaks at a time, and other apps\' volume is lowered while speaking and restored afterward (even if a speaker is killed mid-sentence). No setup needed; give each host a distinct voice via VORTEX_CU_TTS_VOICE in that host\'s launch env.',
   ].join(' ');

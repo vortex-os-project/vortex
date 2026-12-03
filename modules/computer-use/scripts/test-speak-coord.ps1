@@ -102,6 +102,55 @@ Clear-CUState 'voice-claims.json'
 $null = Claim-PooledVoice $PID
 $rec = Read-CUState 'voice-claims.json'
 Check "claim records the owner pid" ([int]$rec.map.M1 -eq $PID)
+$myCreated = Get-CUProcCreated (Get-Process -Id $PID)
+Check "claim records the owner creation time" ($null -ne $rec.created -and [long]$rec.created.M1 -eq $myCreated)
+
+Write-Host "=== 목소리 장부: 죽은 주인 / pid 재사용 돌려받기 (2026-12-03) ==="
+# 관찰 재현: 장부 {"M1":live,"M2":live,"F1":dead} — 새 배정은 죽은 F1 을 돌려받아야 한다.
+Clear-CUState 'voice-claims.json'
+$null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $PID; 'F1' = 999999990 }; created = @{ 'M1' = $myCreated } })
+$vf = Claim-PooledVoice $PID
+Check "죽은 주인의 F1 을 돌려받음" ($vf -eq 'F1')
+# pid 는 살아 있지만 생성 시각이 다르다 = Windows 가 pid 를 다른 프로세스에 다시 줌 -> 돌려받아야 한다.
+Clear-CUState 'voice-claims.json'
+$null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $PID }; created = @{ 'M1' = ($myCreated - 3600) } })
+$vr = Claim-PooledVoice $PID
+Check "pid 재사용(생성 시각 불일치)이면 M1 을 돌려받음" ($vr -eq 'M1')
+# 생성 시각이 맞는 살아 있는 주인은 그대로 둔다.
+Clear-CUState 'voice-claims.json'
+$null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $PID }; created = @{ 'M1' = $myCreated } })
+$vk = Claim-PooledVoice $PID
+Check "생성 시각이 맞는 살아 있는 주인은 유지(다음은 F1)" ($vk -eq 'F1')
+# 옛 장부(created 없음): 그 서버의 active-tts-pid 파일 created 로 대신 비교한다.
+Clear-CUState 'voice-claims.json'
+$pubPath = Join-Path (Get-CUStateDir) "active-tts-pid-$PID.json"
+(@{ pid = $PID; voice = 'M1'; created = ($myCreated - 7200) } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $pubPath -Encoding UTF8 -NoNewline
+$null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $PID } })
+$vl = Claim-PooledVoice $PID
+Check "옛 장부 + 발행 파일 created 불일치 -> 돌려받음" ($vl -eq 'M1')
+(@{ pid = $PID; voice = 'M1'; created = $myCreated } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $pubPath -Encoding UTF8 -NoNewline
+Clear-CUState 'voice-claims.json'
+$null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $PID } })
+$vm = Claim-PooledVoice $PID
+Check "옛 장부 + 발행 파일 created 일치 -> 유지" ($vm -eq 'F1')
+Remove-Item -LiteralPath $pubPath -Force
+Clear-CUState 'voice-claims.json'
+$null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $PID } })
+$vn = Claim-PooledVoice $PID
+Check "옛 장부 + 근거 없음 -> pid 존재만으로 유지" ($vn -eq 'F1')
+# 권한 밖 프로세스(StartTime 을 못 읽음)가 pid 를 재사용한 경우도 CIM 생성 시각으로 돌려받는다.
+$prot = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -gt 4 -and $null -eq (Get-CUProcCreated $_) } | Select-Object -First 1
+if ($prot) {
+  Clear-CUState 'voice-claims.json'
+  $null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $prot.Id }; created = @{ 'M1' = 12345 } })
+  $vp = Claim-PooledVoice $PID
+  Check "권한 밖 프로세스 pid 재사용도 CIM 으로 판정해 돌려받음 (pid $($prot.Id))" ($vp -eq 'M1')
+} else { Write-Host "  SKIP  권한 밖 프로세스를 찾지 못함" }
+Clear-CUState 'voice-claims.json'
+$null = Write-CUState 'voice-claims.json' (@{ map = @{ 'M1' = $PID } })
+$null = Claim-PooledVoice $PID
+$rec2 = Read-CUState 'voice-claims.json'
+Check "갱신된 장부는 map(옛 형식)을 그대로 유지" ([int]$rec2.map.M1 -eq $PID -and [int]$rec2.map.F1 -eq $PID)
 
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 Write-Host ""

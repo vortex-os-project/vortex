@@ -45,6 +45,7 @@ import { composeSpokenReply, budgetChars, parseTurn, applyLexicon, mergeLexicon 
 import { transliterateLatin } from './g2p-hangul.mjs';
 import { spokenNumerals } from './num-hangul.mjs';
 import { procTable, chainFromTable, sameInstance, nearestCommonDepth } from './proc-ancestry.mjs';
+import { checkVoiceSchedule } from './voice-schedule.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -112,9 +113,12 @@ export function activeTts(cwd) {   // exported for the integration check in test
       }
     }
   } catch {}
+  // 옛 cwd 기준 파일은 그 파일이 가리키는 서버가 아직 살아 있을 때만 믿는다(2026-12-03 관찰: 꺼진 41672 의 F1 이
+  // 남아 있어, 발행자가 모두 사라진 뒤에는 죽은 세션의 목소리로 읽을 수 있었다). pid 가 없는 아주 옛 파일은 그대로 받는다.
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === 'EPERM'); } };
   for (const k of (s || pidPublishersLive) ? [] : new Set([cwdKey(cwd), cwdKey(INSTANCE_ROOT)])) {
     try { s = JSON.parse(fs.readFileSync(path.join(cuStateDir(), `active-tts-${k}.json`), 'utf8')); } catch { s = null; }
-    if (s && typeof s === 'object') break;
+    if (s && typeof s === 'object' && (!s.pid || alive(s.pid))) break;
     s = null;
   }
   if (!s && !pidPublishersLive) {
@@ -142,6 +146,15 @@ export function activeTts(cwd) {   // exported for the integration check in test
     lang: s.lang || process.env.VORTEX_CU_TTS_LANG || process.env.VORTEX_CU_OCR_LANG || 'ko',
     modelDir: s.modelDir || process.env.VORTEX_CU_TTS_MODEL_DIR || path.join(os.homedir(), '.vortex', 'computer-use', 'supertonic-3'),
   };
+}
+
+// 시간표를 읽을 설정 파일: VORTEX_CU_CONFIG(있을 때) → 세션 cwd → 설치 위치의 인스턴스 루트 → 옛 scripts/ 위치
+// (서버의 resolveConfigPath 와 같은 마지막 대체지). 아무 데도 없으면 null(시간표 없음 = 기존 동작).
+export function hookConfigPath(cwd) {
+  const env = process.env.VORTEX_CU_CONFIG;
+  const cands = [...(env && env.trim() ? [env] : []), ...new Set([cwd || process.cwd(), INSTANCE_ROOT, __dirname].map((r) => path.join(r, 'computer-use.config.json')))];
+  for (const p of cands) { try { if (fs.statSync(p).isFile()) return p; } catch {} }
+  return null;
 }
 
 // Per-turn hot-read config: instance-root computer-use.config.json → replyVoice section; env overrides win.
@@ -301,9 +314,14 @@ function main() {
   if (input.stop_hook_active) return;                 // never loop
   const tp = input.transcript_path;
   if (!tp || !fs.existsSync(tp)) return;
+  // 음성 시간표(voiceSchedule): 시간 밖이면 transcript 를 기다리기 전에 조용히 끝낸다(이유는 진단 파일에만).
+  const gate = checkVoiceSchedule({ configPath: hookConfigPath(input.cwd) });
+  // 이유(설정 오류 내용 포함)와 경고를 진단에 남긴다 — 답변 읽기만 쓰는 사용자가 "왜 조용한지" 알 수 있게.
+  if (!gate.allow) return diag({ ts: new Date().toISOString(), key: cwdKey(input.cwd), skip: 'voice-schedule', schedule: gate.code, local: gate.local, reason: gate.reason, ...(gate.warnings.length ? { scheduleWarnings: gate.warnings } : {}) });
+  const scheduleWarn = gate.warnings && gate.warnings.length ? { scheduleWarnings: gate.warnings } : {};
   const cfg = replyVoiceConfig(input.cwd);
   const res = settleTurn(tp, cfg.settleTimeoutMs);
-  const base = { ts: new Date().toISOString(), key: cwdKey(input.cwd), size: res.size, waitedMs: res.waitedMs, polls: res.polls, settled: res.settled };
+  const base = { ts: new Date().toISOString(), key: cwdKey(input.cwd), size: res.size, waitedMs: res.waitedMs, polls: res.polls, settled: res.settled, ...scheduleWarn };
   if (res.turn.spoke) return diag({ ...base, skip: 'agent-spoke' });          // covered by the agent's own speak
   if (!res.turn.text || !res.settled) return diag({ ...base, skip: 'no-closing-text' }); // silence beats a mid-turn note
   const s = activeTts(input.cwd);

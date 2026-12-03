@@ -84,7 +84,43 @@ Configure in your instance-root `computer-use.config.json` (`tts` section — se
   "replyVoice": { "budgetSeconds": 35, "lockWaitMs": 15000 } }
 ```
 
-`engine` `auto|supertonic|heami` · `voice` `auto` (default) or `F1..F5/M1..M5` (Supertonic only; the built-in Windows voice picks by system language). **`auto` claims a distinct voice per session** — each running agent/session gets the next free voice in alternating male/female order (M1, F1, M2, F2, …), freed when it exits, so several sessions side by side sound different with no setup. Pin a specific voice to override · `speed` rate multiplier (~1.0 = normal, higher = faster; clamped 0.5..2.0, applied to both the neural and built-in voices) · `volume` loudness multiplier for the neural voice (1.0 = default, >1 louder; clamped 0.1..4.0, peaks soft-limited so a boost doesn't clip harshly; Supertonic only — the built-in Windows voice is already at max) · `duckFactor` `0..1` (clamped) (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_TTS_SPEED` / `VORTEX_CU_TTS_GAIN` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
+`engine` `auto|supertonic|heami` · `voice` `auto` (default) or `F1..F5/M1..M5` (Supertonic only; the built-in Windows voice picks by system language). **`auto` claims a distinct voice per session** — each running agent/session gets the next free voice in alternating male/female order (M1, F1, M2, F2, …), freed when it exits, so several sessions side by side sound different with no setup. (The claim ledger checks each recorded owner's process **creation time**, not just its PID, so a voice held by a dead session is reclaimed even after Windows reuses that PID; a session's published voice record is removed when its server exits, and the reply hook ignores a leftover folder-keyed record whose server is gone.) Pin a specific voice to override · `speed` rate multiplier (~1.0 = normal, higher = faster; clamped 0.5..2.0, applied to both the neural and built-in voices) · `volume` loudness multiplier for the neural voice (1.0 = default, >1 louder; clamped 0.1..4.0, peaks soft-limited so a boost doesn't clip harshly; Supertonic only — the built-in Windows voice is already at max) · `duckFactor` `0..1` (clamped) (others drop to this fraction; lower = quieter). Env: `VORTEX_CU_TTS_ENGINE` / `VORTEX_CU_TTS_VOICE` / `VORTEX_CU_TTS_SPEED` / `VORTEX_CU_TTS_GAIN` / `VORTEX_CU_DUCK=off` / `VORTEX_CU_DUCK_FACTOR`. Restart the server after changing.
+
+### Voice schedule — speak only at set hours
+
+Add a `voiceSchedule` section to keep the machine quiet outside the hours you choose (for example: speak on weekdays 08:00–17:50, stay silent at night, on weekends and on public holidays). It covers **every voice path**: the `speak` tool, the turn-end reply hook, and screen-watch reflex speech (`say` / `ocr` / `vision` triggers). Like `replyVoice` it is **re-read on every call** — no restart. Without the section nothing changes (always speaks).
+
+```json
+"voiceSchedule": {
+  "tz": "Asia/Seoul",
+  "rules": [ { "days": "mon-fri", "from": "08:00", "to": "17:50" } ],
+  "holidays": "data/holidays-kr.json",
+  "holidayMode": "off",
+  "includeBeep": false
+}
+```
+
+- `rules` — one or more allowed windows; the voice is on when **any** rule matches. `days`: `mon-fri`, `sat,sun`, `weekdays`, `weekend`, `daily`, a wrapping range like `fri-mon`, a list `["mon","wed"]`, or Korean `월-금` / `토,일` / `평일` / `주말` / `매일` (omitted = every day). `from` / `to` are `HH:MM`, **both inclusive** (`17:50` allows until 17:50:59); omit both for the whole day. `to` earlier than `from` crosses midnight (`22:00`–`02:00`) and belongs to the day it **started** (that day's weekday and holiday status decide).
+- `tz` — IANA time zone (default: this PC's zone).
+- `holidays` — a JSON file path (relative to the folder holding `computer-use.config.json`, or absolute) shaped `{"2026": ["2026-01-01", …], "_note": …}` (or a plain date array), or an inline date array. `holidayMode`: `off` (default — no voice on holidays) or `rules` (holidays follow the normal rules).
+- `includeBeep` — `true` puts `beep` (tool and watch trigger) under the same schedule; default `false` (beeps always sound).
+- Outside the schedule the `speak` tool makes no sound and returns `{ "ok": false, "skipped": "voice-schedule", "reason": "… 글로만 답하세요." }` — the agent is told to answer in text only (and not to retry). The reply hook stays silent and logs `skip: "voice-schedule"` in `reply-voice-diag.jsonl`.
+- **A present-but-broken schedule mutes** (fail-closed) and says why in that `reason` (the reply hook records the same reason in its diagnostics) — writing a schedule means "keep quiet outside these hours", so a typo should not make the machine talk at 2 a.m.; the reason surfaces through the agent instead of a server log nobody reads. Exception: an unreadable **holiday file** keeps judging by weekday and time and attaches a `warning` to the `speak` result (and `scheduleWarnings` to the hook diagnostics) — one moved file should not silence the whole year, but you are told holidays are not being honored. **No holiday file ships with the package** — point `holidays` at a file you maintain (a UTF-8 BOM is fine). A config file that is not valid JSON counts as broken only if it mentions `voiceSchedule`; otherwise it is treated as "no schedule" (unchanged behavior).
+- Quick switches: `"voiceSchedule": "off"` (ignore the schedule, always speak) or `"voiceSchedule": "mute"` (never speak) in the config file; or the env var `VORTEX_CU_VOICE_SCHEDULE=off|mute`, which wins over the file. **Put the env var where both the server and the hook see it** (your shell, or the `env` block of `.claude/settings.json`) — a value in `.mcp.json`'s `env` reaches only the MCP server, so the reply hook would keep speaking; the config-file switch reaches both.
+- The decision is made when a line is queued; a reading queued at 17:50 that waits for busy speakers may still start a few seconds after the window closes.
+
+한국어 예 — 평일 오전 8시~오후 5시 50분만 말하고, 점심(12~13시)은 쉬고, 주말·공휴일은 말하지 않음:
+
+```json
+"voiceSchedule": {
+  "tz": "Asia/Seoul",
+  "rules": [
+    { "days": "월-금", "from": "08:00", "to": "11:59" },
+    { "days": "월-금", "from": "13:00", "to": "17:50" }
+  ],
+  "holidays": "data/holidays-kr.json"
+}
+```
 
 ### Optional: a local vision model (the `vision` trigger)
 

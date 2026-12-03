@@ -80,6 +80,22 @@ write(`active-tts-pid-${process.ppid}.json`, { voice: 'F5', engine: 'supertonic'
 got = activeTts(process.cwd());
 check('same-depth tie → null (ambiguity is never a pick)', got === null, JSON.stringify(got));
 
+console.log('=== 옛 cwd 기준 파일이 죽은 pid 를 가리킬 때 (2026-12-03 관찰: 꺼진 41672 의 F1) ===');
+clean();
+write(`active-tts-${CWD_KEY}.json`, { voice: 'F1', engine: 'supertonic', pid: 999999907 });   // 죽은 서버의 목소리
+got = activeTts(process.cwd());
+check('발행자가 모두 사라졌고 cwd 파일 주인도 죽음 → null(죽은 세션 목소리로 읽지 않음)', got === null, JSON.stringify(got));
+clean();
+write(`active-tts-${CWD_KEY}.json`, { voice: 'F1', engine: 'supertonic', pid: 999999907 });
+write(`active-tts-pid-999999907.json`, { voice: 'F1', engine: 'supertonic', pid: 999999907, created: 1, hosts: myChain });   // 죽은 pid 파일(못 거둔 것)
+write(`active-tts-pid-${process.pid}.json`, { voice: 'M2', engine: 'supertonic', pid: process.pid, created: myCreated, hosts: myChain });
+got = activeTts(process.cwd());
+check('관찰 모양: 살아 있는 내 발행자가 있으면 죽은 F1(cwd·pid 파일)은 무시 → M2', got && got.voice === 'M2', got && got.voice);
+clean();
+write(`active-tts-${CWD_KEY}.json`, { voice: 'M3', engine: 'supertonic' });                    // pid 없는 아주 옛 파일
+got = activeTts(process.cwd());
+check('pid 가 없는 옛 cwd 파일은 그대로 받음(옛 서버 호환)', got && got.voice === 'M3', got && got.voice);
+
 try { clean(); fs.rmdirSync(tmp); } catch {}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

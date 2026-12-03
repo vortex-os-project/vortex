@@ -190,6 +190,39 @@ function Test-AndRecord-SpeechRate([string]$Priority = 'agent') {
 # startup claim never blocks on an in-progress utterance. If >10 sessions run at once it cycles the pool.
 function Get-CUVoiceLockPath { Join-Path (Get-CUStateDir) 'voice-claim.lock' }
 
+# 프로세스 생성 시각(초). proc-ancestry.mjs 의 created 와 **같은 식**으로 계산한다 — 그쪽은 epoch 를 Local 로 바꾼
+# [datetime]'1970-01-01 00:00:00Z' 에서 빼므로 진짜 유닉스 초와 표준시 오프셋만큼 다르다(KST 면 -32400). 같은 식을
+# 써야 active-tts-pid-<pid>.json 의 created 와 바로 비교된다. 못 읽으면(권한 등) $null.
+function Get-CUProcCreated($Proc) {
+  try { $e = [datetime]'1970-01-01 00:00:00Z'; return [long][math]::Floor(($Proc.StartTime.ToUniversalTime() - $e).TotalSeconds) } catch { return $null }
+}
+
+# 장부의 주인이 아직 "같은 그 프로세스"인가? pid 가 없으면 죽음. 기록된 생성 시각이 있고 지금 그 pid 의 생성 시각과
+# 5초 넘게 다르면 Windows 가 pid 를 다른 프로세스에 다시 준 것이므로 죽음으로 본다. 기록이 없으면(옛 장부) 그
+# 서버가 발행한 active-tts-pid-<pid>.json 의 created 로 대신 비교하고, 그것도 없으면 pid 존재만 본다.
+function Test-CUVoiceOwnerAlive([int]$OwnerPid, $Created) {
+  if ($OwnerPid -le 0) { return $false }
+  try { $p = Get-Process -Id $OwnerPid -ErrorAction Stop } catch { return $false }
+  $rec = $Created
+  if ($null -eq $rec) {
+    try {
+      $pub = Get-Content -Raw -LiteralPath (Join-Path (Get-CUStateDir) "active-tts-pid-$OwnerPid.json") -ErrorAction Stop | ConvertFrom-Json
+      if ($pub -and [int]$pub.pid -eq $OwnerPid -and $null -ne $pub.created) { $rec = [long]$pub.created }
+    } catch {}
+  }
+  if ($null -eq $rec) { return $true }
+  $now = Get-CUProcCreated $p
+  if ($null -eq $now) {
+    # 권한 밖 프로세스(StartTime 접근 거부)는 CIM 의 CreationDate 로 대신 읽는다 — 같은 식(proc-ancestry 와 동일).
+    try {
+      $ci = Get-CimInstance Win32_Process -Filter "ProcessId=$OwnerPid" -Property CreationDate -ErrorAction Stop
+      if ($ci -and $ci.CreationDate) { $e = [datetime]'1970-01-01 00:00:00Z'; $now = [long][math]::Floor(($ci.CreationDate.ToUniversalTime() - $e).TotalSeconds) }
+    } catch {}
+  }
+  if ($null -eq $now) { return $true }   # 생성 시각을 못 읽음 -> 존재만으로 판정(살아 있다고 봄)
+  return ([math]::Abs([long]$now - [long]$rec) -le 5)
+}
+
 function Claim-PooledVoice([int]$OwnerPid) {
   $pool = @('M1', 'F1', 'M2', 'F2', 'M3', 'F3', 'M4', 'F4', 'M5', 'F5')
   if ($OwnerPid -le 0) { $OwnerPid = $PID }
@@ -199,9 +232,16 @@ function Claim-PooledVoice([int]$OwnerPid) {
   try {
     $st = Read-CUState 'voice-claims.json'
     $live = @{}
+    $created = @{}
     if ($st -and $st.map) {
       foreach ($p in $st.map.PSObject.Properties) {
-        try { Get-Process -Id ([int]$p.Value) -ErrorAction Stop | Out-Null; $live[$p.Name] = [int]$p.Value } catch {}   # keep only live owners
+        $c = $null
+        if ($st.created -and $null -ne $st.created.($p.Name)) { try { $c = [long]$st.created.($p.Name) } catch {} }
+        # 살아 있고 생성 시각까지 맞는 주인만 남긴다 — 죽었거나 pid 가 재사용된 자리는 돌려받는다.
+        if (Test-CUVoiceOwnerAlive ([int]$p.Value) $c) {
+          $live[$p.Name] = [int]$p.Value
+          if ($null -ne $c) { $created[$p.Name] = $c }
+        }
       }
     }
     $pick = $null
@@ -210,7 +250,10 @@ function Claim-PooledVoice([int]$OwnerPid) {
     # the same slot. Spread the unavoidable collision across the pool by the owner's PID instead (deterministic).
     if (-not $pick) { $pick = $pool[[math]::Abs($OwnerPid) % $pool.Count] }
     $live[$pick] = $OwnerPid
-    $null = Write-CUState 'voice-claims.json' (@{ map = $live })
+    $created.Remove($pick)
+    try { $oc = Get-CUProcCreated (Get-Process -Id $OwnerPid -ErrorAction Stop); if ($null -ne $oc) { $created[$pick] = $oc } } catch {}
+    # map(목소리 -> pid)은 옛 형식 그대로 두고(이전 버전과 호환), 생성 시각은 created(목소리 -> 초)에 따로 둔다.
+    $null = Write-CUState 'voice-claims.json' (@{ map = $live; created = $created })
     return $pick
   } finally { Release-SpeakLock $tok $vlock }
 }
