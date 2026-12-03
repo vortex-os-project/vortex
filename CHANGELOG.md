@@ -23,7 +23,7 @@ Entries are in reverse-chronological order (newest first).
 - **Session start relays the report only on a fresh start.** The SessionStart hook runs on startup, clear, resume, fork and compact, and every run told the agent to relay the full start report — so re-opening a days-old session made it recite the whole ritual unprompted. The hook now reads the payload's `source` (bounded 300 ms, after the `autoRecord.sessionStart` check, BOM-tolerant): startup / clear / unknown keep the relay preamble; resume / fork / compact get a background-only preamble that says not to relay or re-run the ritual but to continue any in-progress task. The report body is unchanged, so always-on rules still reload after a compaction. Known limit: if the `|| npx` fallback re-runs after the first process consumed stdin, it sees no source and relays as before. Codex-reviewed (0 blockers; 3 should-fix applied).
 - **Neural-voice download line is platform-neutral.** The session report said "until it lands, computer-use speaks in the built-in Windows voice"; on macOS that voice is `say`. It now says "built-in system voice". The download itself stays on for every platform, because computer-use 0.10.1 plays the neural voice on macOS too.
 
-## [@vortex-os/computer-use 0.11.0] — unreleased
+## [@vortex-os/computer-use 0.11.0] — 2026-12-03
 
 Voice schedule (speak only at set hours) and a fix for the per-session voice ledger.
 
