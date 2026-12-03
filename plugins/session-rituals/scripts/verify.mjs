@@ -153,6 +153,10 @@ import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
 import { isTransientReconcileFailure, syncReconcileRetryDue, parseStartSource } from "../dist/cli-dispatch.js";
 import { isFreshStartSource, assessSecretsTracking } from "../dist/session-start-report.js";
+// Temp-dir cleanup options: detached background workers that a session-start run
+// launches can hold a temp instance as their working directory for a moment
+// (Windows EBUSY), so cleanup retries instead of failing the suite.
+const RM_TMP = { recursive: true, force: true, maxRetries: 20, retryDelay: 250 };
 import { loadSourceMapConfig, runSourceMapIndex, runSourceMapFind, runSourceMapAddTarget, runSourceMapNote, staleSolutions, shouldSpawnRefresh } from "../dist/source-map.js";
 
 let failed = false;
@@ -277,7 +281,7 @@ try {
         }
       }
     } finally {
-      await rm(mtRoot, { recursive: true, force: true });
+      await rm(mtRoot, RM_TMP);
     }
   }
 
@@ -335,7 +339,7 @@ try {
         log("autoReindexMemory churn-guard OK (same listing + older date → not rewritten; mtime refreshed; stale cleared)");
       }
     } finally {
-      await rm(arRoot, { recursive: true, force: true });
+      await rm(arRoot, RM_TMP);
     }
   }
 
@@ -399,7 +403,7 @@ try {
         }
       }
     } finally {
-      await rm(atRoot, { recursive: true, force: true });
+      await rm(atRoot, RM_TMP);
     }
   }
 
@@ -454,7 +458,7 @@ try {
         log("reindex case-insensitive OK (capitalized Tools/ resolved and indexed)");
       }
     } finally {
-      await rm(ciTmp, { recursive: true, force: true });
+      await rm(ciTmp, RM_TMP);
     }
   }
 
@@ -514,7 +518,7 @@ try {
         }
       }
     } finally {
-      await rm(logTmp, { recursive: true, force: true });
+      await rm(logTmp, RM_TMP);
     }
   }
 
@@ -540,7 +544,7 @@ try {
         log("/log --help OK (rejected with usage, no junk worklog entry created)");
       }
     } finally {
-      await rm(logHelpTmp, { recursive: true, force: true });
+      await rm(logHelpTmp, RM_TMP);
     }
   }
 
@@ -611,7 +615,7 @@ try {
         log("/log title-only OK (empty body reported as bodyChars:0 / bodySource:none)");
       }
     } finally {
-      await rm(logBodyTmp, { recursive: true, force: true });
+      await rm(logBodyTmp, RM_TMP);
     }
   }
 
@@ -925,7 +929,7 @@ try {
             log("session-start ontos sync (real CLI) OK (reconciled, counts, conflict surfaced once, nothing when off)");
           }
         } finally {
-          await rm(syRoot, { recursive: true, force: true });
+          await rm(syRoot, RM_TMP);
         }
       }
 
@@ -1058,7 +1062,7 @@ try {
           // A detached background worker session start launched may still hold
           // one of these temp instances as its working directory for a moment
           // (Windows EBUSY) — retry instead of failing the whole suite on cleanup.
-          await rm(lgRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+          await rm(lgRoot, RM_TMP);
         }
       }
       {
@@ -1203,7 +1207,7 @@ try {
             else log("detectInterruptedGitOp OK (clean → null; planted MERGE_HEAD detected via --git-path)");
           }
         } finally {
-          await rm(gitRepo, { recursive: true, force: true });
+          await rm(gitRepo, RM_TMP);
         }
       } catch (e) {
         log(`detectInterruptedGitOp SKIPPED (git unavailable: ${String(e?.message ?? e).slice(0, 60)})`);
@@ -1258,7 +1262,7 @@ try {
             }
           }
         } finally {
-          await rm(repo, { recursive: true, force: true });
+          await rm(repo, RM_TMP);
         }
       } catch (e) {
         log(`reclaimStaleGitIndexLock SKIPPED (git unavailable: ${String(e?.message ?? e).slice(0, 60)})`);
@@ -1301,7 +1305,7 @@ try {
             log("collectCarryover OK (interrupted signal survives a git-status failure from a held index.lock)");
           }
         } finally {
-          await rm(repo, { recursive: true, force: true });
+          await rm(repo, RM_TMP);
         }
       } catch (e) {
         log(`collectCarryover SKIPPED (git unavailable: ${String(e?.message ?? e).slice(0, 60)})`);
@@ -1330,7 +1334,7 @@ try {
             else log("detectInterruptedGitOp worktree-safe OK (.git is a FILE; --git-path resolves the marker)");
           }
         } finally {
-          await rm(wtMain, { recursive: true, force: true });
+          await rm(wtMain, RM_TMP);
         }
       } catch (e) {
         log(`detectInterruptedGitOp worktree SKIPPED (${String(e?.message ?? e).slice(0, 60)})`);
@@ -1357,7 +1361,7 @@ try {
         log(`session-start report empty-instance OK (3 missing dirs, no worklog, no dates, no env)`);
       }
     } finally {
-      await rm(ssTmp, { recursive: true, force: true });
+      await rm(ssTmp, RM_TMP);
     }
   }
 
@@ -1586,7 +1590,7 @@ try {
       else log("auto-seal negative OK (mode-only change is not redundant → null)");
 
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -1639,7 +1643,7 @@ try {
         }
       }
     } finally {
-      await rm(mpTmp, { recursive: true, force: true });
+      await rm(mpTmp, RM_TMP);
     }
   }
 
@@ -1672,7 +1676,7 @@ try {
         log(`session-start defang OK (title + nextUp brackets stripped; no forged delimiter even past an embedded quote)`);
       }
     } finally {
-      await rm(djTmp, { recursive: true, force: true });
+      await rm(djTmp, RM_TMP);
     }
   }
 
@@ -1702,7 +1706,7 @@ try {
         log(`session-start read cap OK (>20 same-day: 20 opened, honest count ${N}, representative shown)`);
       }
     } finally {
-      await rm(capTmp, { recursive: true, force: true });
+      await rm(capTmp, RM_TMP);
     }
   }
 
@@ -1722,7 +1726,7 @@ try {
         log(`session-start loose fallback OK (no consistent file → loose match surfaces it)`);
       }
     } finally {
-      await rm(looseTmp, { recursive: true, force: true });
+      await rm(looseTmp, RM_TMP);
     }
     // (b) guard wins: a consistent 2026-05-10 file beside a misfiled future-dated
     // file (filename 2099-12-31 under 2026/05) — latest must stay 2026-05-10.
@@ -1739,7 +1743,7 @@ try {
         log(`session-start consistency guard OK (misfiled future-dated file does not hijack latest)`);
       }
     } finally {
-      await rm(guardTmp, { recursive: true, force: true });
+      await rm(guardTmp, RM_TMP);
     }
   }
 
@@ -1800,7 +1804,7 @@ try {
         log(`ensureWorklogEntry respects existing same-date entry OK (keyword=foo, not duplicated)`);
       }
     } finally {
-      await rm(wlTmp, { recursive: true, force: true });
+      await rm(wlTmp, RM_TMP);
     }
   }
 
@@ -1867,7 +1871,7 @@ try {
         }
       }
     } finally {
-      await rm(hoTmp, { recursive: true, force: true });
+      await rm(hoTmp, RM_TMP);
     }
   }
 
@@ -1996,7 +2000,7 @@ try {
           f?.release();
           if (ok) log("acquireVectorizeLock OK (acquire / refuse-while-held / release / re-acquire / stale-reclaim / live-owner-respected / dead-owner-reclaimed)");
         } finally {
-          await rm(lkRoot, { recursive: true, force: true });
+          await rm(lkRoot, RM_TMP);
         }
       }
 
@@ -2062,7 +2066,7 @@ try {
       else if (none !== null) fail(`resolveEnvironment no-match — expected null, got ${none}`);
       else log(`resolveEnvironment OK (pathExists / hostname / envVar / first-match / null)`);
     } finally {
-      await rm(cfgTmp, { recursive: true, force: true });
+      await rm(cfgTmp, RM_TMP);
     }
   }
 
@@ -2113,7 +2117,7 @@ try {
         log(`catch-up OK (archived 1 local + indexed 1 pulled, 0 errors)`);
       }
     } finally {
-      await rm(cuRoot, { recursive: true, force: true });
+      await rm(cuRoot, RM_TMP);
     }
   }
 
@@ -2170,8 +2174,8 @@ try {
         log(`catch-up default adapters OK (archived claude+codex+gemini = 3)`);
       }
     } finally {
-      await rm(cuRoot, { recursive: true, force: true });
-      await rm(fakeHome, { recursive: true, force: true });
+      await rm(cuRoot, RM_TMP);
+      await rm(fakeHome, RM_TMP);
     }
   }
 
@@ -2201,8 +2205,8 @@ try {
         log(`catch-up one-host OK (absent codex/gemini skipped cleanly, 1 ingested)`);
       }
     } finally {
-      await rm(cuRoot, { recursive: true, force: true });
-      await rm(fakeHome, { recursive: true, force: true });
+      await rm(cuRoot, RM_TMP);
+      await rm(fakeHome, RM_TMP);
     }
   }
 
@@ -2268,7 +2272,7 @@ try {
         }
       }
     } finally {
-      await rm(vzRoot, { recursive: true, force: true });
+      await rm(vzRoot, RM_TMP);
     }
   }
 
@@ -2328,14 +2332,14 @@ try {
         }
       }
     } finally {
-      await rm(initTmp, { recursive: true, force: true });
+      await rm(initTmp, RM_TMP);
     }
   }
 
   // Curate value-loop CLI surface (deterministic, no LLM).
   await verifyCurateCli(log, fail);
 } finally {
-  await rm(tmp, { recursive: true, force: true });
+  await rm(tmp, RM_TMP);
   log("temp repo cleaned up");
 }
 
@@ -2675,7 +2679,7 @@ try {
         fail(`update idempotence — expected ok / 0 replaced on re-run, got ${again.status} / ${JSON.stringify(again.summary)}`);
       else log("update idempotence OK (second run to same version is a no-op)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2705,7 +2709,7 @@ try {
         fail(`conflict summary — expected 1 conflict, got ${JSON.stringify(res.summary)}`);
       else log("update conflict OK (user-edited AGENTS.md untouched; new template parked at AGENTS.md.new)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2719,7 +2723,7 @@ try {
       if (res.status !== "no-manifest") fail(`no-manifest status — expected no-manifest, got ${res.status}`);
       else log("update no-manifest OK (guides to run init, no crash)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2742,7 +2746,7 @@ try {
         fail(`pristine CLAUDE.md should be managed, got ${JSON.stringify(claude)}`);
       else log("buildOwnershipManifest OK (divergent pre-existing file → unmanaged; pristine copy → managed)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2787,7 +2791,7 @@ try {
         else log("update partial-apply OK (manifest matches disk; re-run sees AGENT unchanged, no phantom conflict)");
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2822,7 +2826,7 @@ try {
         fail("dotnew preserve: backup must hold the user's in-progress merge");
       else log("update .new preserve OK (user-edited AGENTS.md.new backed up before being refreshed to v3)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2862,7 +2866,7 @@ try {
         else log("update conflict-retry OK (failed .new write keeps sourceSha256; retried and parked v2 once unblocked)");
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2888,7 +2892,7 @@ try {
       else if (stillTracked) fail("orphan: the manifest must drop the removed template");
       else log("update orphan OK (removed-upstream: file kept on disk, dropped from manifest)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2918,7 +2922,7 @@ try {
         fail("unmanaged: should not even write a .new for an unmanaged slot");
       else log("update unmanaged OK (foreign AGENTS.md untouched even when its template changed upstream)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2964,7 +2968,7 @@ try {
         else log("update --adopt OK (foreign → template, backed up, re-tracked; re-adoption sticks and re-running --adopt is idempotent)");
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -2996,7 +3000,7 @@ try {
         fail(`retrack: AGENTS.md should now be tracked (installed==hash(v2)), got ${JSON.stringify(agent)}`);
       else log("update auto re-track OK (foreign file made identical to the template is silently re-tracked, no overwrite)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3025,7 +3029,7 @@ try {
       else if (!refused) fail(`adopt-config: expected a refusal note in nextActions, got ${JSON.stringify(res.nextActions)}`);
       else log("update --adopt config OK (refused; user settings untouched; refusal surfaced)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3055,7 +3059,7 @@ try {
       else if ((await readFile(mp, "utf8")) !== before) fail("adopt-dry: rewrote the manifest — must write nothing");
       else log("update --adopt --dry-run OK (plans the adopt, writes nothing)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3075,7 +3079,7 @@ try {
       else if (!noted) fail(`adopt-unknown: expected an unknown-path note, got ${JSON.stringify(res.nextActions)}`);
       else log("update --adopt unknown-path OK (matches no slot → reported, nothing written)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3121,7 +3125,7 @@ try {
         fail("split: must NOT list config as adoptable (would nudge a refused --adopt)");
       else log("update report split OK (adoptable framework file named + --adopt hint; user-owned config kept separate)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3150,7 +3154,7 @@ try {
         else log("inspectOwnership OK (reports stock vs you-edited vs missing)");
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3187,7 +3191,7 @@ try {
       else if (existsSync(join(inst, "AGENTS.md.new")))
         fail("eol: must not write AGENTS.md.new for a pure CRLF/LF difference");
       else log("EOL-insensitive OK (CRLF working-tree copy of an LF template → unchanged, no false locally-modified)");
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { await rm(root, RM_TMP); }
   }
 
   // (2) Migration of a Windows v1 instance (raw CRLF hashes), all files pristine
@@ -3216,7 +3220,7 @@ try {
       else if (anyNew) fail("migrate-pristine: no .new files should be written");
       else if (m.schema !== "vortex-ownership/2") fail(`migrate-pristine: manifest must be persisted as v2, got ${m.schema}`);
       else log("v1→v2 migration OK (Windows CRLF-pristine → no conflict/.new; manifest persisted as v2)");
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { await rm(root, RM_TMP); }
   }
 
   // (3) Migration with a SAME-RELEASE template content change: a pristine file
@@ -3253,7 +3257,7 @@ try {
       else if (existsSync(join(inst, "CLAUDE.md.new")))
         fail("migrate-edit: locally-modified must not write .new (template unchanged)");
       else log("v1→v2 migration edits OK (pristine+changed→replace applies same-release content; genuine edit→locally-modified)");
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { await rm(root, RM_TMP); }
   }
 
   // (4) inspectOwnership (doctor) migrates a v1 manifest IN MEMORY when given the
@@ -3285,7 +3289,7 @@ try {
       else if (without.modified === 0)
         fail("inspect-migrate: control — without templates the raw v1 hashes should over-report (proves migration is the fix)");
       else log("inspectOwnership v1 migration OK (with templates → all-pristine in memory, no persist; read-only)");
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { await rm(root, RM_TMP); }
   }
 
   // (5) matchesLegacyRawHash exact-bytes path: a v1 hash taken over lone-CR (or
@@ -3312,7 +3316,7 @@ try {
       else if (onDisk !== "AGENT v2 CHANGED\n")
         fail("lonecr: AGENTS.md should be refreshed to the v2 template");
       else log("matchesLegacyRawHash exact-bytes OK (lone-CR v1 hash recognized as pristine → replace, no spurious .new)");
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { await rm(root, RM_TMP); }
   }
 
   // (6) An unknown/newer ownership schema (e.g. a future v3) is NOT treated as v2:
@@ -3338,7 +3342,7 @@ try {
       else if (after !== before)
         fail("schema: an unknown-schema manifest must NOT be rewritten");
       else log("unknown-schema degrade OK (future v3 → malformed/no-manifest, file untouched — no silent v2 rewrite)");
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { await rm(root, RM_TMP); }
   }
 
   // (7) A manifest broken by a cross-machine merge (conflict markers committed)
@@ -3398,7 +3402,7 @@ try {
         fail("conflict-recover mid-merge: an in-progress merge must be left untouched");
       else log("ownership conflict-recover mid-merge OK (merge in progress → untouched)");
       await rm(mh, { force: true });
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { await rm(root, RM_TMP); }
   }
 
   // ── doctor --repair-manifest (2): adopts an instance with no manifest, but
@@ -3433,7 +3437,7 @@ try {
         else log("repairOwnershipManifest OK (adopts when missing; conservative no-op when present, no downgrade)");
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3459,7 +3463,7 @@ try {
       else if (after !== before) fail("corrupt: repair must NOT overwrite a corrupt manifest (would downgrade edits)");
       else log("corrupt manifest OK (inspect=malformed, repair=unreadable, file left intact for manual restore)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3483,7 +3487,7 @@ try {
       else if (!repaired.nextActions.some((a) => /manifest/i.test(a))) fail("doctor --repair-manifest should report a manifest outcome in nextActions");
       else log("/vortex doctor --repair-manifest dispatch OK (ownership check present; repair routes and reports)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3507,7 +3511,7 @@ try {
       else if (/attach\.docx/.test(ctrl.detail || "")) fail("doctor: control-bytes must NOT flag a binary .docx attachment");
       else log("doctor control-bytes OK (flags stray NUL in .md, names the file; ignores binary .docx)");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, RM_TMP);
     }
   }
 
@@ -3568,7 +3572,7 @@ try {
       if (readInstalledBaseVersion(td) !== null) fail("readInstalledBaseVersion: corrupt manifest → null (no throw)");
       else log("readInstalledBaseVersion OK (reads valid baseVersion; null on missing/invalid/corrupt — feature goes silent, never crashes)");
     } finally {
-      await rm(td, { recursive: true, force: true });
+      await rm(td, RM_TMP);
     }
   }
 
@@ -3601,7 +3605,7 @@ try {
       for (const [d, want] of checks) { const got = buildInstallCommand(d); if (got !== want) { fail(`buildInstallCommand expected "${want}", got "${got}"`); ok = false; } }
       if (ok) log("buildInstallCommand OK (local: PM by lockfile; global: npm -g regardless of lockfile; chained with vortex update)");
     } finally {
-      for (const d of [npmLocal, pnpmLocal, yarnLocal, npmGlobal, pnpmGlobal, yarnGlobal]) await rm(d, { recursive: true, force: true });
+      for (const d of [npmLocal, pnpmLocal, yarnLocal, npmGlobal, pnpmGlobal, yarnGlobal]) await rm(d, RM_TMP);
     }
   }
 
@@ -3720,7 +3724,7 @@ try {
         }
       }
     } finally {
-      await rm(aTmp, { recursive: true, force: true });
+      await rm(aTmp, RM_TMP);
     }
   }
 
@@ -3763,7 +3767,7 @@ try {
         else log(`agenda rich OK (2 tasks + 1 active decision, archived excluded, last activity)`);
       }
     } finally {
-      await rm(aTmp, { recursive: true, force: true });
+      await rm(aTmp, RM_TMP);
     }
   }
 
@@ -3791,7 +3795,7 @@ try {
         log(`agenda dedup OK (cue-section [ ] under next-up only; standalone open task retained)`);
       }
     } finally {
-      await rm(aTmp, { recursive: true, force: true });
+      await rm(aTmp, RM_TMP);
     }
   }
 
@@ -3819,7 +3823,7 @@ try {
         log(`agenda quiet OK (records but nothing open → you're clear + last activity)`);
       }
     } finally {
-      await rm(aTmp, { recursive: true, force: true });
+      await rm(aTmp, RM_TMP);
     }
   }
 }
@@ -3975,7 +3979,7 @@ try {
 
     log("archive sync OK (sweep 30d/0d, pathspec commit excludes user WIP + derived files, idempotent, foreign-lock skip, git-busy skip, dead-holder index.lock reclaim, commit-off, orphan-temp sweep, gitignored-raw commit)");
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, RM_TMP);
   }
 }
 
@@ -4094,7 +4098,7 @@ try {
 
     log("session-end finalize OK (stream end/cap/timeout/TTY, payload parse tolerant, live-guard clamp 0.5s..30s, stability quiet/busy/absent/cap, override plumbs through sync)");
   } finally {
-    await rm(tmpFin, { recursive: true, force: true });
+    await rm(tmpFin, RM_TMP);
   }
 }
 
@@ -4126,7 +4130,7 @@ try {
     if (mf === null) fail("a future-mtime file should still stabilize by polling");
     if (Date.now() - t1 < 280) fail("a future mtime must not be credited as elapsed quiet time");
   } finally {
-    await rm(tmpCred, { recursive: true, force: true });
+    await rm(tmpCred, RM_TMP);
   }
 
   // (2) End-phase slimming — at phase "end" the raw-retention sweep and the
@@ -4188,7 +4192,7 @@ try {
 
     log("end-phase slimming OK (raw sweep + pulled indexing deferred to next sync, commit still lands; dead-pid lock reclaimed, live-pid respected)");
   } finally {
-    await rm(tmpSlim, { recursive: true, force: true });
+    await rm(tmpSlim, RM_TMP);
   }
 
   // (4) Push-first reconcile — the 0.14.2 field failure: ahead/behind read from
@@ -4276,7 +4280,7 @@ try {
 
     log("push-first reconcile OK (clean push, stale-ref rejection → diverged + no force, post-reconcile push, idle no-commit, known-behind realign)");
   } finally {
-    await rm(tmpPush, { recursive: true, force: true });
+    await rm(tmpPush, RM_TMP);
   }
 }
 
@@ -4294,7 +4298,7 @@ try {
     await utimes(stamp, aged, aged);
     if (!tickIsDue(stamp, 10)) fail("aged stamp → due again");
   } finally {
-    await rm(tmpDue, { recursive: true, force: true });
+    await rm(tmpDue, RM_TMP);
   }
 
   // (2) Stop-hook wiring tri-state: true wires (async), false removes OURS only,
@@ -4419,7 +4423,7 @@ try {
 
     log("mid-session tick OK (throttle, Stop wiring tri-state, archive-only classifier incl. merge, strict hold + no remote movement, boundary contract intact, deferred sweeps, end lock wait)");
   } finally {
-    await rm(tmpTick, { recursive: true, force: true });
+    await rm(tmpTick, RM_TMP);
   }
 }
 
@@ -4552,7 +4556,7 @@ try {
     if (!isArchiveOnlyCommit(work, delSha, rel)) fail("a commit deleting only ontos sync files is archive-only");
     log("ontos sync auto-commit OK (real writer shapes mirrored, empty dir harmless, only ontos-shaped files committed — user file/wrong ext/wrong depth/temp/local untouched, sync-only = archive-only + tick push, mixed + user-file-only commits refused, large batch via stdin, folder deletion committed)");
   } finally {
-    await rm(tmpOs, { recursive: true, force: true });
+    await rm(tmpOs, RM_TMP);
   }
 }
 
@@ -4724,11 +4728,11 @@ try {
       if (changedFrameworkPaths(plain, ["x.txt"]).length !== 0)
         fail("changedFrameworkPaths must be empty outside a git repo");
     } finally {
-      await rm(plain, { recursive: true, force: true });
+      await rm(plain, RM_TMP);
     }
     log("changedFrameworkPaths/readHeadFileText OK (modified+untracked in, clean/absent/non-git out, unborn HEAD null)");
   } finally {
-    await rm(gtmp, { recursive: true, force: true });
+    await rm(gtmp, RM_TMP);
   }
 
   // (4) End to end: a non-dry `/vortex update` in a git instance must leave a
@@ -4888,7 +4892,7 @@ try {
         fail(`the brand-new lockfile must be reported, got: ${JSON.stringify(res.nextActions)}`);
       log("update auto-commit e2e OK (brand-new no-baseline lockfile left + reported; only the vortex pin committed)");
     } finally {
-      await rm(nl, { recursive: true, force: true });
+      await rm(nl, RM_TMP);
     }
   }
 }
@@ -4994,7 +4998,7 @@ try {
     }
     log("first-steps coach OK (guide-presence gate, guides mapping + traversal, kind:goal detection, done/declined states, deferral expiry → dividend, malformed fail-open, 🎯 render)");
   } finally {
-    await rm(fsTmp, { recursive: true, force: true });
+    await rm(fsTmp, RM_TMP);
   }
 }
 
@@ -5133,7 +5137,7 @@ async function verifyVortex(log, fail) {
           log(`/vortex ontos OK (no-index → built → check=2 objects, why-no-target=error, unknown=not-implemented)`);
         }
       }
-      await rm(oRoot, { recursive: true, force: true });
+      await rm(oRoot, RM_TMP);
     }
 
     // 1b) /vortex update is wired through the dispatcher. In this dev tree the
@@ -5206,7 +5210,7 @@ async function verifyVortex(log, fail) {
           log(`/vortex update migrates an outdated ours statusLine in place OK (existing users auto-upgrade)`);
         }
       } finally {
-        await rm(upTmp, { recursive: true, force: true });
+        await rm(upTmp, RM_TMP);
       }
     }
 
@@ -5234,7 +5238,7 @@ async function verifyVortex(log, fail) {
           log(`/vortex update keeps a foreign statusLine OK (user bar untouched, offer recorded)`);
         }
       } finally {
-        await rm(fbTmp, { recursive: true, force: true });
+        await rm(fbTmp, RM_TMP);
       }
     }
 
@@ -5288,7 +5292,7 @@ async function verifyVortex(log, fail) {
         }
       }
     } finally {
-      await rm(noTaskTmp, { recursive: true, force: true });
+      await rm(noTaskTmp, RM_TMP);
     }
 
     // 2c) a whitespace-only required field is rejected, not treated as provided.
@@ -5393,7 +5397,7 @@ async function verifyVortex(log, fail) {
         }
       }
     } finally {
-      await rm(emptyTaskTmp, { recursive: true, force: true });
+      await rm(emptyTaskTmp, RM_TMP);
     }
 
     // 5c) Full CLI path through runVortexCli — proves the boundary bug is closed at
@@ -5432,7 +5436,7 @@ async function verifyVortex(log, fail) {
     } finally {
       if (prevRoot === undefined) delete process.env.VORTEX_REPO_ROOT;
       else process.env.VORTEX_REPO_ROOT = prevRoot;
-      await rm(cliTmp, { recursive: true, force: true });
+      await rm(cliTmp, RM_TMP);
     }
 
     // 5d) global-setup — make the instance reachable from any folder by merging
@@ -5496,7 +5500,7 @@ async function verifyVortex(log, fail) {
             fail(`isInstanceRoot: agent=${isInstanceRoot(i1)} mem=${isInstanceRoot(i2)} none=${isInstanceRoot(i3)}`);
           } else log(`isInstanceRoot OK (.agent/vortex.json or data/_memory/user_profile.md ⇒ true; bare dir ⇒ false)`);
         } finally {
-          for (const d of [i1, i2, i3]) await rm(d, { recursive: true, force: true });
+          for (const d of [i1, i2, i3]) await rm(d, RM_TMP);
         }
       }
 
@@ -5515,8 +5519,8 @@ async function verifyVortex(log, fail) {
             fail(`fresh apply did not wire both hooks`);
           } else log(`applyGlobalSetup fresh-home OK (3 created; CLAUDE.md is just the block; both hooks wired)`);
         } finally {
-          await rm(fHome, { recursive: true, force: true });
-          await rm(fInst, { recursive: true, force: true });
+          await rm(fHome, RM_TMP);
+          await rm(fInst, RM_TMP);
         }
       }
 
@@ -5556,8 +5560,8 @@ async function verifyVortex(log, fail) {
           else log(`applyGlobalSetup OK (merge preserves hook+key+content; classification; pointer; done; idempotent)`);
         }
       } finally {
-        await rm(gHome, { recursive: true, force: true });
-        await rm(gInst, { recursive: true, force: true });
+        await rm(gHome, RM_TMP);
+        await rm(gInst, RM_TMP);
       }
 
       // Malformed/whitespace state tolerated; hook-detection edges; apply recovers.
@@ -5577,8 +5581,8 @@ async function verifyVortex(log, fail) {
           else if (!globalSettingsHasHook(mHome)) fail(`apply did not wire hooks after malformed state`);
           else log(`global state robustness OK (malformed→null; whitespace→null; no-settings→false; apply recovers)`);
         } finally {
-          await rm(mHome, { recursive: true, force: true });
-          await rm(mInst, { recursive: true, force: true });
+          await rm(mHome, RM_TMP);
+          await rm(mInst, RM_TMP);
         }
       }
 
@@ -5597,8 +5601,8 @@ async function verifyVortex(log, fail) {
           if (!threw) fail(`applyGlobalSetup should abort when settings.json is unreadable (a directory), not clobber`);
           else log(`applyGlobalSetup abort-on-read-error OK (non-ENOENT read rethrows; no silent overwrite)`);
         } finally {
-          await rm(xHome, { recursive: true, force: true });
-          await rm(xInst, { recursive: true, force: true });
+          await rm(xHome, RM_TMP);
+          await rm(xInst, RM_TMP);
         }
       }
 
@@ -5626,8 +5630,8 @@ async function verifyVortex(log, fail) {
             log(`global-setup instance-hook migration OK (legacy → self-silencing; matches global → dedup)`);
           }
         } finally {
-          await rm(lHome, { recursive: true, force: true });
-          await rm(lInst, { recursive: true, force: true });
+          await rm(lHome, RM_TMP);
+          await rm(lInst, RM_TMP);
         }
       }
 
@@ -5649,8 +5653,8 @@ async function verifyVortex(log, fail) {
             log(`applyGlobalSetup preflight OK (malformed instance settings → abort, no partial global writes)`);
           }
         } finally {
-          await rm(pHome, { recursive: true, force: true });
-          await rm(pInst, { recursive: true, force: true });
+          await rm(pHome, RM_TMP);
+          await rm(pInst, RM_TMP);
         }
       }
 
@@ -5669,8 +5673,8 @@ async function verifyVortex(log, fail) {
             else log(`decline→setup OK (declined recorded; setup clears it and is done)`);
           }
         } finally {
-          await rm(dHome, { recursive: true, force: true });
-          await rm(dInst, { recursive: true, force: true });
+          await rm(dHome, RM_TMP);
+          await rm(dInst, RM_TMP);
         }
       }
     }
@@ -5707,16 +5711,16 @@ async function verifyVortex(log, fail) {
               fail(`guard: global-setup wrote state for a non-instance folder`);
             } else log(`runVortexCli global-setup OK (wires a real instance; refuses a non-instance target)`);
           } finally {
-            await rm(badHome, { recursive: true, force: true });
+            await rm(badHome, RM_TMP);
           }
         }
       } finally {
         if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
         if (prevUP === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUP;
         if (prevRoot === undefined) delete process.env.VORTEX_REPO_ROOT; else process.env.VORTEX_REPO_ROOT = prevRoot;
-        await rm(cHome, { recursive: true, force: true });
-        await rm(cInst, { recursive: true, force: true });
-        await rm(bad, { recursive: true, force: true });
+        await rm(cHome, RM_TMP);
+        await rm(cInst, RM_TMP);
+        await rm(bad, RM_TMP);
       }
     }
 
@@ -5835,7 +5839,7 @@ async function verifyVortex(log, fail) {
         if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
         if (prevUP === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUP;
         if (prevRoot === undefined) delete process.env.VORTEX_REPO_ROOT; else process.env.VORTEX_REPO_ROOT = prevRoot;
-        for (const d of [pHome, eHome, instA, instB, nonInst]) await rm(d, { recursive: true, force: true });
+        for (const d of [pHome, eHome, instA, instB, nonInst]) await rm(d, RM_TMP);
       }
 
       // Offer render: present when globalSetupOffer true, absent otherwise.
@@ -5852,7 +5856,7 @@ async function verifyVortex(log, fail) {
             fail(`offer should be absent when not offered`);
           } else log(`session-start offer render OK (present with globalSetupOffer; absent without)`);
         } finally {
-          await rm(oTmp, { recursive: true, force: true });
+          await rm(oTmp, RM_TMP);
         }
       }
     }
@@ -5880,7 +5884,7 @@ async function verifyVortex(log, fail) {
         log(`/vortex status (uninit) OK (status=uninitialized, missing flagged user_profile)`);
       }
     } finally {
-      await rm(uninitTmp, { recursive: true, force: true });
+      await rm(uninitTmp, RM_TMP);
     }
 
     // 6b) /vortex status — initialized (current context after init --force ran with Bob/writer).
@@ -6142,8 +6146,8 @@ async function verifyVortex(log, fail) {
         }
       }
     } finally {
-      await rm(importSrc, { recursive: true, force: true });
-      await rm(importDst, { recursive: true, force: true });
+      await rm(importSrc, RM_TMP);
+      await rm(importDst, RM_TMP);
     }
 
     // 12) /vortex init — externalFolders detection (seed a mock obsidian-vault
@@ -6178,8 +6182,8 @@ async function verifyVortex(log, fail) {
         log(`/vortex init (detect) OK (detected obsidian-vault with 2 .md files, import hint present)`);
       }
     } finally {
-      await rm(detectTmp, { recursive: true, force: true });
-      await rm(detectFakeHome, { recursive: true, force: true });
+      await rm(detectTmp, RM_TMP);
+      await rm(detectFakeHome, RM_TMP);
       if (savedHome === undefined) delete process.env.HOME;
       else process.env.HOME = savedHome;
       if (savedUserProfile === undefined) delete process.env.USERPROFILE;
@@ -6214,7 +6218,7 @@ async function verifyVortex(log, fail) {
         }
       }
     } finally {
-      await rm(doctorUninitTmp, { recursive: true, force: true });
+      await rm(doctorUninitTmp, RM_TMP);
     }
 
     // 13b) /vortex doctor — initialized (current context after init --force ran).
@@ -6280,7 +6284,7 @@ async function verifyVortex(log, fail) {
         log(`/vortex doctor (attachment links) OK — [[asset.pdf]] resolves via both checks; only [[ghost]] flagged`);
       }
     } finally {
-      await rm(doctorAttachTmp, { recursive: true, force: true });
+      await rm(doctorAttachTmp, RM_TMP);
     }
 
     // 14a) /vortex sync --dry-run — 4 planned steps, no commands executed.
@@ -6349,8 +6353,8 @@ async function verifyVortex(log, fail) {
       log(`/vortex unknown-xyz OK (unknown stub)`);
     }
   } finally {
-    await rm(vortexTmp, { recursive: true, force: true });
-    await rm(fakeHome, { recursive: true, force: true });
+    await rm(vortexTmp, RM_TMP);
+    await rm(fakeHome, RM_TMP);
     if (origHome === undefined) delete process.env.HOME;
     else process.env.HOME = origHome;
     if (origUserProfile === undefined) delete process.env.USERPROFILE;
@@ -6460,7 +6464,7 @@ async function verifyCurate(log, fail) {
       log(`/curate --insight flag respected OK (insight provider absent so insight also skipped)`);
     }
   } finally {
-    await rm(curateTmp, { recursive: true, force: true });
+    await rm(curateTmp, RM_TMP);
   }
 
   // 3) curate with insightInputProvider supplying enough tokens — InsightProposer runs.
@@ -6497,7 +6501,7 @@ async function verifyCurate(log, fail) {
       log(`/curate --insight runs when insightInputProvider supplied OK`);
     }
   } finally {
-    await rm(provTmp, { recursive: true, force: true });
+    await rm(provTmp, RM_TMP);
   }
 }
 
@@ -6584,7 +6588,7 @@ async function verifyCurateCli(log, fail) {
         else log(`curate-candidates OK (1 doc, case-folded topic+tags, system-meta excluded)`);
       }
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 
@@ -6644,7 +6648,7 @@ async function verifyCurateCli(log, fail) {
       else if (!trav.nextActions.some((a) => a.includes("safe-fs gate"))) fail(`curate-accept traversal — hint should reference the safe-fs gate`);
       else log(`curate-accept path-safety refusal carries path-fix hint (not overwrite advice) OK`);
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 
@@ -6686,7 +6690,7 @@ async function verifyCurateCli(log, fail) {
       else if (existsSync(join(dd, "projects", "missing.md"))) fail(`curate-accept append-section — created a file (should not)`);
       else log(`curate-accept append-section refuses non-existent target (no create) OK`);
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 
@@ -6735,7 +6739,7 @@ async function verifyCurateCli(log, fail) {
       if (other.previouslyDeclined) fail(`curate-preview — different target should NOT be previouslyDeclined`);
       else log(`curate-preview different target not suppressed OK`);
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 
@@ -6769,7 +6773,7 @@ async function verifyCurateCli(log, fail) {
       if (okPreview.status !== "ok") fail(`curate-preview clean path — expected ok, got ${okPreview.status} (${okPreview.errors?.join("; ")})`);
       else log(`curate-preview clean path still previews OK (layer 2 not over-rejecting) OK`);
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 }
@@ -7316,7 +7320,7 @@ async function verifyStatusline(log, fail) {
       if (sniffEffortFromTranscript(join(tmp, "absent.jsonl")) !== null) fail("sniffEffort expected null for a missing file");
       log("statusline transcript sniff OK (last notice, none, missing file)");
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 }
@@ -7507,7 +7511,7 @@ async function verifySourceMap(log, fail) {
       if (preMeta.length !== 1 || preMeta[0] !== "gitapp") fail(`source-map pre-meta db must self-report stale: ${JSON.stringify(preMeta)}`);
       log("source-map OK (git fingerprint fresh/stale, cooldown claims once, pre-meta db self-migrates)");
     } finally {
-      await rm(gitInst, { recursive: true, force: true });
+      await rm(gitInst, RM_TMP);
     }
 
     // malformed config shapes must DEGRADE (fields fall to defaults / bad targets
@@ -7565,7 +7569,7 @@ async function verifySourceMap(log, fail) {
       await rm(inst3, { recursive: true, force: true });
     }
   } finally {
-    await rm(inst, { recursive: true, force: true });
+    await rm(inst, RM_TMP);
   }
 }
 
@@ -7679,10 +7683,10 @@ async function verifyFailureLoop(log, fail) {
       if (!rendered.includes("+1 more")) fail("render missing omitted suffix");
       log("failure report render OK (gate + promote lines, guard-blocked split, omitted suffix)");
     } finally {
-      await rm(inst, { recursive: true, force: true });
+      await rm(inst, RM_TMP);
     }
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, RM_TMP);
   }
 }
 
@@ -8067,7 +8071,7 @@ async function verifyGuard(log, fail) {
       }
       log("guard self-recording OK (ledger entry per incident, retry dedup, count climbs without escalating)");
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 
@@ -8088,14 +8092,14 @@ async function verifyGuard(log, fail) {
       try {
         if (resolveInstanceRoot(plain) !== null) fail("resolveInstanceRoot must be null outside an instance");
       } finally {
-        await rm(plain, { recursive: true, force: true });
+        await rm(plain, RM_TMP);
       }
       process.env.VORTEX_REPO_ROOT = tmp;
       const elsewhere = await mkdtemp(join(tmpdir(), "vortex-guard-else-"));
       try {
         if (resolveInstanceRoot(elsewhere) !== tmp) fail("explicit VORTEX_REPO_ROOT pointing at an instance must win");
       } finally {
-        await rm(elsewhere, { recursive: true, force: true });
+        await rm(elsewhere, RM_TMP);
       }
       log("guard root resolution OK (upward walk, marker required, env override honored)");
     } finally {
@@ -8103,7 +8107,7 @@ async function verifyGuard(log, fail) {
       else process.env.VORTEX_REPO_ROOT = savedRepoRoot;
       if (savedProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
       else process.env.CLAUDE_PROJECT_DIR = savedProjectDir;
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, RM_TMP);
     }
   }
 }

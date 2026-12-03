@@ -21,7 +21,7 @@ VortEX gives your coding agents (Claude Code, Codex CLI, Gemini CLI, Cursor) a s
 ## What you get
 
 - **One rule file, many agents.** `AI-RULES.md` is the single source of truth; each agent auto-loads a thin entry file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`) that points back to it.
-- **Session rituals.** A session-start report (recent work, open hand-offs, warnings, update notices), automatic worklog timing, `/handoff`, `/decision`, `/log`, `/agenda`, `/resume`.
+- **Session rituals.** A session-start report (recent work, open hand-offs, warnings, update notices), automatic worklog timing, session hand-offs, a decision log, and `/agenda` and `/resume` for picking the thread back up.
 - **Two-tier memory.** `scope: always` rules load every session; everything else stays a one-line index entry until it becomes relevant.
 - **Conversation archive.** Finished sessions are normalized into `data/_session-archive/` and can be searched later.
 - **Failure ledger.** The agent records its own mistakes by root cause; recurring ones escalate from a note, to a mandatory check, to a proposed mechanical guard.
@@ -69,23 +69,31 @@ claude                                                   # or codex, gemini, cur
 
 ## Everyday commands
 
-These slash commands are installed by `vortex init` (each runs the `vortex` CLI underneath):
+You rarely need to type any of these: the rules tell the agent to keep the worklog, record decisions and leave hand-offs on its own, and to run the CLI for you when you ask in plain words ("log this", "wrap up for today").
+
+`vortex init` installs five slash commands into `.claude/commands/`:
 
 ```
-/session-start              time, recent work, open hand-offs, warnings
-/log <section-title>        append a section to today's worklog
-/decision <slug> <title>    new decision-log entry
-/handoff                    leave a hand-off for the next session (one file per session)
-/agenda                     what to focus on: open tasks, pending decisions, recent thread
-/resume                     after a crash: reconstruct what the previous session was doing
-/reindex [category]         regenerate _INDEX.md files
-/recall <query>             search memories and past conversations (needs memory-extended)
-/vortex help                init / status / import / doctor / update / global-setup / …
+/agenda             what to focus on: open tasks, pending decisions, recent thread
+/handoff            leave a hand-off for the next session (one file per session)
+/resume             after a crash: reconstruct what the previous session was doing
+/curate             review proactive-curator proposals
+/recall <query>     search memories and past conversations (needs memory-extended)
 ```
 
-To use VortEX from **any** folder, run `/vortex global-setup` once. It merges an instance pointer and the session hooks into your global `~/.claude` (merge-safe and idempotent; `--decline` dismisses the offer).
+Everything else is the `vortex` CLI (`npx vortex --list` shows all of it):
 
-Other CLI entry points: `npx vortex --list`, `npx vortex status`, `npx vortex doctor`, `npx vortex dashboard status`, and `npx vortex source-map index|find|stats` (a queryable symbol index of your own code; Node 22.5+).
+```
+npx vortex session-start            time, recent work, open hand-offs, warnings (the session hook runs it)
+npx vortex log "<section-title>"    append a section to today's worklog
+npx vortex decision <slug> <title>  new decision-log entry
+npx vortex reindex [category]       regenerate _INDEX.md files
+npx vortex status | doctor          instance state / health check
+npx vortex update                   refresh framework templates (hash-guarded)
+npx vortex global-setup             use VortEX from ANY folder (merges a pointer + hooks into ~/.claude)
+npx vortex dashboard status         local read-only status dashboard on 127.0.0.1
+npx vortex source-map index|find    queryable symbol index of your own code (Node 22.5+)
+```
 
 ## Your data
 
