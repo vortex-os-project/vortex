@@ -405,6 +405,51 @@ interface InitArgs {
 const DEFAULT_INIT_TASK = "Setting up my VortEX instance";
 
 /**
+ * `.gitignore` written by `vortex init` when the instance has none. Secrets
+ * stay out of git by default; to sync them on purpose, set
+ * `secrets.trackInGit: true` in `.agent/vortex.json` AND uncomment the
+ * `!data/secrets/` lines below (the session-start report warns if secrets are
+ * tracked without the opt-in, or tracked behind a public host).
+ */
+export const DEFAULT_INSTANCE_GITIGNORE = `# Created by \`vortex init\`. Edit freely; VortEX never rewrites this file.
+
+# dependencies
+node_modules/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+
+# secrets: never committed by default. Opt-in, only when this repository's
+# remote is a private, self-hosted server you control: set
+# "secrets": { "trackInGit": true } in .agent/vortex.json AND uncomment the
+# two lines below. Never do this on a repository hosted on a public service.
+**/secrets/
+**/credentials/
+# !data/secrets/
+# !data/secrets/**
+
+# rebuildable indexes and caches (search index, update-check cache, ...)
+data/_indexes/
+
+# session-archive derived index, raw debug copies and transient files;
+# the normalized transcripts are the synced source of truth
+data/_session-archive/metadata.sqlite
+data/_session-archive/metadata.sqlite-shm
+data/_session-archive/metadata.sqlite-wal
+data/_session-archive/raw/
+data/_session-archive/.tmp/
+data/_session-archive/.sync.lock
+data/_session-archive/.last-tick
+
+# framework-update backups (git history already has the old versions)
+data/.vortex/backups/
+
+# machine-local Claude Code settings
+.claude/settings.local.json
+`;
+
+/**
  * One-shot gate for the DEFAULT statusline wiring (init/update). The settings
  * merge alone cannot honor "delete the statusLine entry to opt out": a deleted
  * entry is indistinguishable from a never-wired one, so a bare re-ensure would
@@ -596,6 +641,22 @@ async function seedInstanceConfig(repoRoot: string, templatesDir: string | null)
       );
     }
     written.push(vortexJson);
+  }
+
+  // default .gitignore (only if none exists): secrets are NOT tracked unless the
+  // user opts in (secrets.trackInGit + re-including data/secrets/ here), and
+  // machine-local derived files never dirty the tree. An existing .gitignore is
+  // the user's own and is never touched.
+  const gitignorePath = join(repoRoot, ".gitignore");
+  if (!existsSync(gitignorePath)) {
+    // "wx": exclusive create. existsSync() is false for a dangling symlink, and a
+    // plain write would follow it and create a file outside the instance.
+    try {
+      await writeFile(gitignorePath, DEFAULT_INSTANCE_GITIGNORE, { encoding: "utf8", flag: "wx" });
+      written.push(gitignorePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
   }
 
   // minimal instance package.json with type:module (only if none exists)

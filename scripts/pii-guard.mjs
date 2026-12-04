@@ -7,6 +7,7 @@
 //
 //   node scripts/pii-guard.mjs --staged        # added lines of the staged diff + author/committer identity
 //   node scripts/pii-guard.mjs --msg <file>    # a commit message (git commit-msg hook)
+//   node scripts/pii-guard.mjs --text <file>   # any text about to be posted publicly (PR title/body, review or issue comment)
 //   node scripts/pii-guard.mjs --range <rev-args…> # messages + identities of commits (pre-push), e.g. A..B
 //   node scripts/pii-guard.mjs --install-hooks # wire pre-commit / commit-msg / pre-push in .git/hooks
 //
@@ -17,6 +18,21 @@
 // FAILS CLOSED. Exit code 1 = findings (the commit/push is refused).
 
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
+
+// Read a text file the way an editor would: honour a UTF-16 BOM (Windows
+// PowerShell's `>` writes UTF-16LE) and drop a UTF-8 BOM. Without this a
+// UTF-16 file reads as UTF-8 with a NUL between every letter and nothing matches.
+function readTextFile(path) {
+  const buf = readFileSync(path);
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const le = Buffer.alloc(buf.length - 2);
+    for (let i = 2; i + 1 < buf.length; i += 2) { le[i - 2] = buf[i + 1]; le[i - 1] = buf[i]; }
+    return le.toString("utf16le");
+  }
+  const s = buf.toString("utf8");
+  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+}
 import { execFileSync } from "node:child_process";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,7 +96,7 @@ function scanLine(line, where) {
 }
 
 function scanText(text, label) {
-  text.split("\n").forEach((line, i) => scanLine(line, `${label}:${i + 1}`));
+  text.split(/\r?\n/).forEach((line, i) => scanLine(line, `${label}:${i + 1}`));
 }
 
 function scanIdentity() {
@@ -113,7 +129,7 @@ function scanMessageFile(path) {
   // Scan EVERY line, "#" lines included: whether git strips them depends on the
   // cleanup mode (`-m` and `--cleanup=verbatim` keep them), so fail toward
   // checking. Git's own comment template carries no personal terms.
-  scanText(readFileSync(path, "utf8"), "commit message");
+  scanText(readTextFile(path), "commit message");
 }
 
 function scanRange(revArgs) {
@@ -162,12 +178,15 @@ function installHooks() {
 
 const [mode, arg, ...rest] = process.argv.slice(2);
 if (mode === "--install-hooks") { installHooks(); process.exit(0); }
-if (["--staged", "--msg", "--range"].includes(mode)) deny = loadDenylist();
+if (["--staged", "--msg", "--range", "--text"].includes(mode)) deny = loadDenylist();
 if (mode === "--staged") scanStaged();
 else if (mode === "--msg" && arg) scanMessageFile(arg);
+// PR titles/bodies and comments on a public repo are as public as the code, but no git hook
+// sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
+else if (mode === "--text" && arg) scanText(readTextFile(arg), arg);
 else if (mode === "--range" && arg) scanRange([arg, ...rest]);
 else {
-  console.error("usage: pii-guard.mjs --staged | --msg <file> | --range <A..B> | --install-hooks");
+  console.error("usage: pii-guard.mjs --staged | --msg <file> | --text <file> | --range <A..B> | --install-hooks");
   process.exit(2);
 }
 

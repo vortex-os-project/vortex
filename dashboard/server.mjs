@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // VortEX status dashboard — ships inside @vortex-os/base (dashboard/), run via `vortex dashboard`.
 //
-// A tiny LIVE local dashboard: a loopback-only (127.0.0.1) HTTP server, READ-ONLY,
-// no framework, no extra installs (Node built-in `http` + the instance's better-sqlite3).
+// A tiny LIVE local dashboard: a loopback-only (127.0.0.1) HTTP server, no framework, no
+// extra installs (Node built-in `http` + the instance's better-sqlite3). Browsing never
+// changes the user's records; only a few explicit POST buttons act (health fixes, extraction
+// runs, code-map register/analyze/remove) — see README "What it can change".
 // The page polls /api/status every few seconds and re-reads the data fresh each time, so
 // counts update without a manual regenerate. Heavy checks (vortex doctor / npm audit) are
 // NOT on the cheap poll — they run on demand via /api/health and are cached.
@@ -215,6 +217,21 @@ async function readOntologyInstances(kind, key, limit) {
   return out;
 }
 
+// Proposals still awaiting review — the same rule as ontos store.ts and the
+// extraction view (confirmed and rejected rows stay in the table as records).
+// An older index without rejected_at falls back to "not confirmed"; a missing
+// table counts as 0.
+function pendingProposalCount(conn, table) {
+  for (const where of ["confirmed IS NULL AND rejected_at IS NULL", "confirmed IS NULL"]) {
+    try {
+      return conn.prepare(`SELECT COUNT(*) n FROM ${table} WHERE ${where}`).get()?.n ?? 0;
+    } catch {
+      /* column or table missing: try the next, looser rule */
+    }
+  }
+  return 0;
+}
+
 async function readOntologyGraph() {
   const out = { nodes: [], edges: [], vocabulary: null, capped: false,
     counts: { objects: 0, relations: 0, isolated: 0, proposals: 0, byType: {}, byRel: {} } };
@@ -236,7 +253,7 @@ async function readOntologyGraph() {
     out.counts.relations = edges.length;
     out.counts.isolated = one(
       "SELECT COUNT(*) n FROM objects o WHERE NOT EXISTS (SELECT 1 FROM relations r WHERE r.source_id = o.id OR r.target_id = o.id)");
-    out.counts.proposals = one("SELECT COUNT(*) n FROM relation_proposals");
+    out.counts.proposals = pendingProposalCount(conn, "relation_proposals");
     for (const r of all("SELECT type k, COUNT(*) n FROM objects GROUP BY type ORDER BY n DESC")) out.counts.byType[r.k ?? "?"] = r.n;
     for (const r of all("SELECT rel k, COUNT(*) n FROM relations GROUP BY rel ORDER BY n DESC")) out.counts.byRel[r.k ?? "?"] = r.n;
   } catch {
@@ -316,8 +333,7 @@ async function readOntos() {
     };
     out.objects = count("SELECT COUNT(*) n FROM objects");
     out.relations = count("SELECT COUNT(*) n FROM relations");
-    out.proposals =
-      count("SELECT COUNT(*) n FROM relation_proposals") + count("SELECT COUNT(*) n FROM object_proposals");
+    out.proposals = pendingProposalCount(conn, "relation_proposals") + pendingProposalCount(conn, "object_proposals");
     out.objectsByType = group("SELECT type k, COUNT(*) n FROM objects GROUP BY type ORDER BY n DESC");
     out.relationsByType = group("SELECT rel k, COUNT(*) n FROM relations GROUP BY rel ORDER BY n DESC");
     out.available = true;
@@ -400,13 +416,266 @@ function readSessions() {
   return res;
 }
 
+// ── worklog timing (started / finished / spans) ─────────────────────────────
+// Worklogs carry `started: "HH:MM"`, `finished: ""|"HH:MM"|"YYYY-MM-DD HH:MM"` and an optional
+// `spans:` list of {start, finish, what} blocks (one per work unit). Parsed conservatively with
+// no YAML dependency: anything unexpected just yields "no timing" — a worklog without the fields
+// (older entries, hand-written notes) shows nothing rather than a guessed number.
+function unquoteYaml(v) {
+  const s = String(v == null ? "" : v).trim();
+  const m = s.match(/^"((?:[^"\\]|\\.)*)"$/) || s.match(/^'((?:[^']|'')*)'$/);
+  return m ? m[1].replace(/\\"/g, '"').replace(/''/g, "'") : s;
+}
+// Walk a YAML scalar/flow string with quote state: calls visit(ch, i) only for characters OUTSIDE
+// '…' / "…" (double quotes honor backslash escapes, single quotes '' doubling). visit returning
+// true stops the walk. Quoted text can therefore never be mistaken for keys, commas or comments.
+// A quote opens a quoted scalar only at a scalar boundary (start, or after `:` `,` `[` `{` plus
+// optional spaces) — an apostrophe inside a plain scalar (`what: don't`) is just text.
+function scanUnquoted(s, visit) {
+  let q = null;
+  let prev = null; // last non-space char seen outside quotes (null = start of string)
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q === '"') {
+      if (c === "\\") i++;
+      else if (c === '"') q = null;
+    } else if (q === "'") {
+      if (c === "'") {
+        if (s[i + 1] === "'") i++;
+        else q = null;
+      }
+    } else if ((c === '"' || c === "'") && (prev === null || prev === ":" || prev === "," || prev === "[" || prev === "{")) {
+      q = c;
+      prev = c;
+    } else {
+      if (visit(c, i)) return;
+      if (!/\s/.test(c)) prev = c;
+    }
+  }
+}
+// Drop a trailing `# comment` (a `#` outside quotes at the start or after whitespace).
+function stripYamlComment(v) {
+  const s = String(v == null ? "" : v);
+  let cut = -1;
+  scanUnquoted(s, (c, i) => {
+    if (c === "#" && (i === 0 || /\s/.test(s[i - 1]))) {
+      cut = i;
+      return true;
+    }
+    return false;
+  });
+  return (cut >= 0 ? s.slice(0, cut) : s).trim();
+}
+// Split on `sep` characters that are outside quotes (and, for flow maps, outside nested {}/[]).
+function splitUnquoted(s, sep) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  scanUnquoted(s, (c, i) => {
+    if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") depth--;
+    else if (c === sep && depth === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+    return false;
+  });
+  parts.push(s.slice(start));
+  return parts;
+}
+// Inline flow list `[{start: "..", finish: ".."}, …]` → [{start, finish}] using only REAL map keys
+// (a "start:" inside a quoted `what` value is text, not a key). Malformed → null (no timing).
+function parseFlowSpans(head) {
+  const s = head.trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return null;
+  const out = [];
+  for (const raw of splitUnquoted(s.slice(1, -1), ",")) {
+    const item = raw.trim();
+    if (!item) continue;
+    if (!item.startsWith("{") || !item.endsWith("}")) return null;
+    const map = {};
+    for (const pair of splitUnquoted(item.slice(1, -1), ",")) {
+      if (!pair.trim()) continue;
+      let colon = -1;
+      scanUnquoted(pair, (c, i) => {
+        if (c === ":") {
+          colon = i;
+          return true;
+        }
+        return false;
+      });
+      if (colon < 0) return null;
+      const key = unquoteYaml(pair.slice(0, colon));
+      if (key === "start" || key === "finish") map[key] = pair.slice(colon + 1).trim();
+    }
+    out.push(map);
+  }
+  return out;
+}
+// A real calendar date (month 1–12, day within that month incl. leap years) — Date.UTC would
+// silently roll "2026-06-31" over to July 1, turning one bad endpoint into a huge total.
+function validIsoDate(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || ""));
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const day = Number(m[3]);
+  if (mo < 1 || mo > 12 || day < 1) return false;
+  const dim = [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return day <= dim;
+}
+// "HH:MM" or "YYYY-MM-DD HH:MM" → { date: "YYYY-MM-DD"|null, hh, mm, text } or null.
+function parseClock(v) {
+  const s = unquoteYaml(stripYamlComment(v));
+  const m = s.match(/^(?:(\d{4}-\d{2}-\d{2})[ T])?(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  if (m[1] && !validIsoDate(m[1])) return null; // impossible date → unmeasured, never normalized
+  const hh = Number(m[2]);
+  const mm = Number(m[3]);
+  if (hh > 23 || mm > 59) return null;
+  return { date: m[1] || null, hh, mm, text: s };
+}
+// Absolute interval [startMs, endMs] for a → b (b may be date-qualified across midnight);
+// null when unreadable or negative. Bare clocks are anchored to the entry date.
+function clockInterval(a, b, entryDate) {
+  const base = entryDate || "2000-01-01";
+  const toMs = (c) => {
+    const [y, mo, d] = (c.date || base).split("-").map(Number);
+    return Date.UTC(y, mo - 1, d, c.hh, c.mm);
+  };
+  if ((a.date || b.date) && !entryDate && !(a.date && b.date)) return null; // mixed forms with no anchor date
+  const s = toMs(a);
+  const e = toMs(b);
+  return Number.isFinite(s) && Number.isFinite(e) && e >= s ? [s, e] : null;
+}
+function clockSpanMinutes(a, b, entryDate) {
+  const iv = clockInterval(a, b, entryDate);
+  return iv ? (iv[1] - iv[0]) / 60000 : null;
+}
+// Minutes covered by the UNION of intervals — overlapping work units are one stretch of the
+// day, not two (AI-RULES worklog timing: union, never sum).
+function unionMinutes(intervals) {
+  const sorted = [...intervals].sort((x, y) => x[0] - y[0]);
+  let total = 0;
+  let cs = null;
+  let ce = null;
+  for (const [st, en] of sorted) {
+    if (cs === null || st > ce) {
+      if (cs !== null) total += ce - cs;
+      cs = st;
+      ce = en;
+    } else if (en > ce) {
+      ce = en;
+    }
+  }
+  if (cs !== null) total += ce - cs;
+  return total / 60000;
+}
+// Multi-line flow list: `spans: [` with items on the following lines. Join the (comment-stripped)
+// lines and cut at the bracket that closes the list (outside quotes); unclosed → null.
+function collectFlowList(lines) {
+  const text = lines.map((l) => stripYamlComment(l)).join(" ").trim();
+  let depth = 0;
+  let end = -1;
+  scanUnquoted(text, (c, i) => {
+    if (c === "[" || c === "{") depth++;
+    else if (c === "]" || c === "}") {
+      depth--;
+      if (depth === 0 && c === "]") {
+        end = i;
+        return true;
+      }
+    }
+    return false;
+  });
+  return end > 0 ? text.slice(0, end + 1) : null;
+}
+function readWorklogTiming(path) {
+  let txt;
+  try {
+    txt = readFileSync(path, "utf8").replace(/^﻿/, ""); // a leading UTF-8 BOM is not content
+  } catch {
+    return null;
+  }
+  // Both delimiters must be a line that is exactly `---` (trailing spaces / CR allowed): a line like
+  // `---not-a-delimiter` does not close the block, so an unclosed frontmatter yields no timing.
+  const fmMatch = txt.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*\r?(?:\n|$)/);
+  if (!fmMatch) return null;
+  const lines = fmMatch[1].split(/\r?\n/);
+  const top = {};
+  let spanLines = null;
+  for (let i = 0; i < lines.length; i++) {
+    const kv = lines[i].match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+    if (!kv) continue;
+    top[kv[1]] = kv[2];
+    if (kv[1] === "spans") {
+      spanLines = [kv[2]];
+      for (let j = i + 1; j < lines.length && !/^[A-Za-z0-9_]+:/.test(lines[j]); j++) spanLines.push(lines[j]);
+    }
+  }
+  const fileDate = (basename(path).match(/^(\d{4}-\d{2}-\d{2})/) || [])[1] || null;
+  const created = unquoteYaml(stripYamlComment(top.created || ""));
+  const entryDate = validIsoDate(created) ? created : validIsoDate(fileDate) ? fileDate : null;
+  // spans: block list ("- start: ..." items) or a one-line flow list of {start: .., finish: ..} maps.
+  // Comments are stripped OUTSIDE quotes only; clock values go through parseClock's own strip too.
+  const spans = [];
+  if (spanLines) {
+    const head = stripYamlComment(spanLines[0]);
+    if (head.startsWith("[") && head !== "[]") {
+      const list = collectFlowList([head, ...spanLines.slice(1)]);
+      const flow = list ? parseFlowSpans(list) : null;
+      if (flow) spans.push(...flow);
+    } else if (head === "") {
+      let cur = null;
+      let blockKeyCol = -1; // >= 0 while inside a `key: |` / `key: >` block scalar
+      for (const raw of spanLines.slice(1)) {
+        const indent = raw.length - raw.trimStart().length;
+        if (blockKeyCol >= 0) {
+          if (raw.trim() === "" || indent > blockKeyCol) continue; // block scalar content, not fields
+          blockKeyCol = -1;
+        }
+        const m = raw.match(/^(\s*)(-\s+)?([A-Za-z_]+)\s*:\s*(.*)$/);
+        if (!m) continue;
+        if (/^[|>][0-9+-]*$/.test(stripYamlComment(m[4]))) blockKeyCol = m[1].length + (m[2] ? m[2].length : 0);
+        m.splice(1, 1); // keep the old group numbering below: m[1] dash, m[2] key, m[3] value
+        if (m[1]) {
+          cur = {};
+          spans.push(cur);
+        }
+        if (cur && (m[2] === "start" || m[2] === "finish")) cur[m[2]] = stripYamlComment(m[3]);
+      }
+    }
+  }
+  if (spans.length > 0) {
+    const intervals = [];
+    for (const s of spans) {
+      const a = parseClock(s.start);
+      const b = parseClock(s.finish);
+      const iv = a && b ? clockInterval(a, b, entryDate) : null;
+      if (iv) intervals.push(iv); // an unobserved/unreadable endpoint is excluded, never guessed
+    }
+    const counted = intervals.length;
+    return { kind: "spans", spans: spans.length, counted, excluded: spans.length - counted, minutes: Math.round(unionMinutes(intervals)) };
+  }
+  const st = parseClock(top.started);
+  if (!st) return null;
+  const fin = parseClock(top.finished);
+  const d = fin ? clockSpanMinutes(st, fin, entryDate) : null;
+  return {
+    kind: "envelope",
+    started: st.text,
+    finished: fin ? fin.text : null,
+    minutes: d === null ? null : Math.round(d),
+  };
+}
+
 // ── recent activity ─────────────────────────────────────────────────────────
 function recentWorklogs(n = 6) {
   if (!DATA_DIR) return [];
   return listMd(join(DATA_DIR, "worklog"), { recursive: true })
     .sort((a, b) => basename(b).localeCompare(basename(a)))
     .slice(0, n)
-    .map((p) => ({ name: basename(p), title: h1Title(p), path: relPath(p) }));
+    .map((p) => ({ name: basename(p), title: h1Title(p), path: relPath(p), timing: readWorklogTiming(p) }));
 }
 function freshness() {
   const f = { ontosIndex: null, latestSession: null };
@@ -1620,13 +1889,62 @@ function extractionPageHtml() {
 }
 
 // ── (다) installed @vortex-os/* versions — read straight from node_modules ───
+// Minimal semver, mirroring base's session-rituals/semver.ts (kept local: no new deps, and the
+// dashboard must not import base internals). Whole-string match; anything else → null.
+// Stricter than base on one point (SemVer §2/§9): numeric core fields and numeric prerelease
+// identifiers must not carry leading zeros ("01.2.3", "1.2.3-01" are malformed → null).
+const SEMVER_FULL =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+function parseSemver(v) {
+  if (typeof v !== "string") return null;
+  const m = SEMVER_FULL.exec(v);
+  if (!m) return null;
+  if (m[4] !== undefined && m[4].split(".").some((id) => /^0\d+$/.test(id))) return null;
+  const nums = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (nums.some((n) => !Number.isSafeInteger(n))) return null;
+  return { nums, pre: m[4] !== undefined };
+}
+// True only when `latest` is a STABLE version strictly newer than `installed` (a prerelease
+// `latest` is never surfaced; same core: release outranks prerelease). Null/unparseable → false.
+function isStableUpdate(latest, installed) {
+  const a = parseSemver(latest);
+  const b = parseSemver(installed);
+  if (!a || !b || a.pre) return false;
+  for (let i = 0; i < 3; i++) if (a.nums[i] !== b.nums[i]) return a.nums[i] > b.nums[i];
+  return b.pre; // equal core: newer only when the installed one is a prerelease
+}
+// The session-start update check records what it found in <data>/_indexes/update-status.json
+// (machine-local, advisory). This marker only READS it — it never contacts the registry (the health check's npm audit does).
+// Missing / torn / malformed → no markers.
+function readUpdateStatus() {
+  if (!DATA_DIR) return null;
+  try {
+    const raw = JSON.parse(readFileSync(join(DATA_DIR, "_indexes", "update-status.json"), "utf8"));
+    if (!raw || typeof raw !== "object" || typeof raw.checkedAt !== "string") return null;
+    const latest = new Map();
+    if (typeof raw.baseLatest === "string") latest.set("base", raw.baseLatest);
+    if (Array.isArray(raw.addons)) {
+      for (const a of raw.addons) {
+        if (a && typeof a.name === "string" && typeof a.latest === "string") latest.set(a.name.replace(/^@vortex-os\//, ""), a.latest);
+      }
+    }
+    return latest;
+  } catch {
+    return null;
+  }
+}
 function readVersions() {
   if (!INSTANCE_ROOT) return null;
   const out = [];
-  for (const n of ["base", "ontos", "computer-use", "memory-extended"]) {
+  const recorded = readUpdateStatus();
+  for (const n of ["base", "ontos", "code-map", "computer-use", "memory-extended"]) {
     try {
       const pj = JSON.parse(readFileSync(join(INSTANCE_ROOT, "node_modules", "@vortex-os", n, "package.json"), "utf8"));
-      if (pj && pj.version) out.push({ name: n, version: pj.version });
+      if (pj && pj.version) {
+        const latest = recorded ? recorded.get(n) : undefined;
+        // installed version is re-read on every request, so updating clears the marker at once
+        out.push({ name: n, version: pj.version, ...(isStableUpdate(latest, pj.version) ? { newer: latest } : {}) });
+      }
     } catch { /* not installed → skip */ }
   }
   return out;
@@ -3091,7 +3409,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, r.error ? 500 : 202, JSON.stringify(r.error ? r : { started: true, job: cmJobPublic() }));
     }
     if (url === "/api/code-map/add-target") {
-      // Mutating route — writes .agent/vortex.json via the shim, then indexes.
+      // Mutating route — registers via the shim (per-machine data/_indexes/code-map.targets.json), then indexes.
       if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
       if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
       const orig2 = req.headers.origin;
@@ -3162,9 +3480,10 @@ const server = http.createServer(async (req, res) => {
     if (url === "/api/server") return send(res, 200, JSON.stringify({ server: serverIdentity() }));
     if (url === "/api/health") return send(res, 200, JSON.stringify(await getHealth((req.url || "").includes("force=1"))));
     if (url === "/api/fix") {
-      // The ONE mutating route. Runs only an ALLOWLISTED action (FIX_ACTIONS), only on POST, only
-      // with the dashboard's own custom header + a same-host (or absent) Origin — so a random web
-      // page you visit cannot CSRF localhost into running `npm audit fix` etc.
+      // Mutating route (one of several — see also /api/extraction/run and the /api/code-map/*
+      // POST routes). Runs only an ALLOWLISTED action (FIX_ACTIONS), only on POST, only with the
+      // dashboard's own custom header + a same-host (or absent) Origin — so a random web page you
+      // visit cannot CSRF localhost into running `npm audit fix` etc.
       if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
       if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
       const origin = req.headers.origin;
@@ -3282,7 +3601,7 @@ function listen(port, triesLeft = 10) {
     console.log(`[dashboard] VortEX status dashboard on ${u}${PKG_VERSION ? ` (base ${PKG_VERSION})` : ""}`);
     console.log(`[dashboard] data dir: ${DATA_DIR || "(NOT FOUND — pass --data-dir)"}`);
     if (PAGES_DIR) console.log(`[dashboard] pages dir: ${PAGES_DIR}`);
-    console.log(`[dashboard] read-only · loopback only · Ctrl-C to stop`);
+    console.log(`[dashboard] loopback only · viewing never changes records (explicit buttons only) · Ctrl-C to stop`);
     if (AUTO_EXIT) {
       console.log(`[dashboard] auto-exit on · will stop when the last AI session (Claude/Codex) closes`);
       startAutoExitMonitor();

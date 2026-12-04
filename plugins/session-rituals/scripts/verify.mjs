@@ -2276,6 +2276,40 @@ try {
     }
   }
 
+  // /vortex init never touches an existing .gitignore (it is the user's own).
+  {
+    const keepTmp = await mkdtemp(join(tmpdir(), "vortex-init-gi-"));
+    try {
+      await writeFile(join(keepTmp, ".gitignore"), "mine/\n", "utf8");
+      await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(keepTmp) });
+      const kept = await readFile(join(keepTmp, ".gitignore"), "utf8");
+      if (kept !== "mine/\n") fail(`/vortex init overwrote an existing .gitignore: ${JSON.stringify(kept)}`);
+      else log("/vortex init keeps an existing .gitignore untouched OK");
+    } finally {
+      await rm(keepTmp, RM_TMP);
+    }
+  }
+  // ...and never follows a dangling .gitignore symlink out of the instance.
+  {
+    const dangTmp = await mkdtemp(join(tmpdir(), "vortex-init-gil-"));
+    const outside = join(dangTmp, "outside-target.txt");
+    const inst = join(dangTmp, "inst");
+    try {
+      await mkdir(inst, { recursive: true });
+      let linked = false;
+      try { symlinkSync(outside, join(inst, ".gitignore")); linked = true; } catch { /* no symlink privilege (Windows) */ }
+      if (linked) {
+        await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(inst) });
+        if (existsSync(outside)) fail("/vortex init followed a dangling .gitignore symlink and wrote outside the instance");
+        else log("/vortex init does not follow a dangling .gitignore symlink OK");
+      } else {
+        log("/vortex init dangling .gitignore symlink check skipped (no symlink privilege)");
+      }
+    } finally {
+      await rm(dangTmp, RM_TMP);
+    }
+  }
+
   // /vortex init installs the agent-mediated slash commands into .claude/commands/.
   {
     const initTmp = await mkdtemp(join(tmpdir(), "vortex-init-cmds-"));
@@ -2298,6 +2332,14 @@ try {
         fail("/vortex init should install .claude/commands/resume.md (the /resume crash-recovery skill)");
       } else {
         log("/vortex init installs agent-mediated slash commands OK (recall + agenda + curate + resume)");
+        // default .gitignore: created when absent, keeps secrets + rebuildable indexes out of git
+        const gi = await readFile(join(initTmp, ".gitignore"), "utf8").catch(() => "");
+        const giLines = gi.split(/\r?\n/);
+        if (!giLines.includes("**/secrets/") || !giLines.includes("data/_indexes/") || !giLines.includes("# !data/secrets/")) {
+          fail(`/vortex init should write a default .gitignore excluding secrets and indexes: ${JSON.stringify(gi.slice(0, 200))}`);
+        } else {
+          log("/vortex init writes the default .gitignore (secrets excluded, opt-in lines commented) OK");
+        }
         // GOLDEN/static check: the installed curate.md states the invariants.
         const curateText = (await readFile(curateCmd, "utf8")).toLowerCase();
         const invariants = [
@@ -6988,6 +7030,73 @@ async function verifyStatusline(log, fail) {
   if (noVx.split("\n").length !== 3) fail("statusline full without VortEX expected 3 lines");
   if (noVx.includes("VortEX")) fail("statusline full without VortEX must not mention VortEX");
   log("statusline full render OK (VortEX line only inside an instance)");
+
+  // "newer version" badge: computed from the recorded session-start check vs what is installed NOW.
+  {
+    const { computeUpdateBadge, writeUpdateStatus, readUpdateStatus } = await import("../dist/update-status.js");
+    const { updateBadgeText } = await import("../dist/statusline.js");
+    const nowMs = Date.parse("2026-12-04T03:00:00Z");
+    const st = { checkedAt: "2026-12-04T02:00:00Z", baseLatest: "0.18.46", baseFailed: false, addons: [{ name: "ontos", latest: "0.4.4" }, { name: "code-map", latest: "0.2.1" }] };
+    const inst = new Map([["ontos", "0.4.3"], ["code-map", "0.2.1"]]);
+    const b1 = computeUpdateBadge(st, "0.18.45", inst, nowMs);
+    if (b1?.baseLatest !== "0.18.46" || b1.addonsBehind !== 1 || b1.checkFailed) fail(`update badge: behind case wrong ${JSON.stringify(b1)}`);
+    if (computeUpdateBadge(st, "0.18.46", new Map([["ontos", "0.4.4"], ["code-map", "0.2.1"]]), nowMs) !== null) fail("update badge must clear once everything is installed");
+    if (computeUpdateBadge({ ...st, baseLatest: "0.19.0-beta.1", addons: [] }, "0.18.46", new Map(), nowMs) !== null) fail("update badge must never point at a prerelease");
+    const failed = { checkedAt: "2026-12-04T02:00:00Z", baseLatest: null, baseFailed: true, addons: [] };
+    const b2 = computeUpdateBadge(failed, "0.18.45", new Map(), nowMs);
+    if (!b2?.checkFailed || b2.baseLatest) fail(`update badge: failed-check hint wrong ${JSON.stringify(b2)}`);
+    if (computeUpdateBadge({ ...failed, checkedAt: "2026-11-20T00:00:00Z" }, "0.18.45", new Map(), nowMs) !== null) fail("a stale failed-check hint must not show");
+    if (computeUpdateBadge(null, "0.18.45", new Map(), nowMs) !== null) fail("no recorded status → no badge");
+    // malformed versions (leading zeroes, invalid per SemVer) never produce a badge
+    if (computeUpdateBadge({ ...st, baseLatest: "00.19.0", addons: [] }, "0.18.45", new Map(), nowMs) !== null) fail("a leading-zero latest must not produce a badge");
+    if (computeUpdateBadge({ ...st, baseLatest: "0.18.46", addons: [] }, "0.18.46-01", new Map(), nowMs) !== null) fail("a leading-zero installed prerelease must not be compared");
+    const t1 = strip(updateBadgeText(b1));
+    if (t1 !== " ⬆ 0.18.46 available · 1 add-on") fail(`update badge text wrong: ${JSON.stringify(t1)}`);
+    if (!updateBadgeText(b1).includes("\x1b[1m")) fail("update badge must be bold");
+    if (strip(updateBadgeText(b2)) !== " ? update check failed") fail(`failed hint text wrong: ${JSON.stringify(strip(updateBadgeText(b2)))}`);
+    const withBadge = strip(renderStatusline(data, { ...probes, vortex: { ...probes.vortex, update: b1 } }, "full"));
+    if (!withBadge.split("\n")[3].includes("VortEX v0.11.0 ⬆ 0.18.46 available")) fail(`badge must follow the version on the VortEX line: ${withBadge.split("\n")[3]}`);
+    const liteBadge = strip(renderStatusline(data, { ...probes, vortex: { ...probes.vortex, update: b1 } }, "lite"));
+    if (!liteBadge.includes("v0.11.0 ⬆ 0.18.46 available")) fail(`lite bar must carry the badge too: ${liteBadge}`);
+    // installed base version unreadable → the badge must still show (both modes)
+    const addonOnly = { baseLatest: null, addonsBehind: 1, checkFailed: false };
+    const liteNoVer = strip(renderStatusline(data, { ...probes, vortex: { ...probes.vortex, version: null, update: addonOnly } }, "lite"));
+    if (!liteNoVer.includes("🌀 ⬆ 1 add-on")) fail(`lite bar must show the badge without a base version: ${liteNoVer}`);
+    const liteFailNoVer = strip(renderStatusline(data, { ...probes, vortex: { ...probes.vortex, version: null, update: { baseLatest: null, addonsBehind: 0, checkFailed: true } } }, "lite"));
+    if (!liteFailNoVer.includes("? update check failed")) fail(`lite bar must show the failed hint without a base version: ${liteFailNoVer}`);
+    const fullNoVer = strip(renderStatusline(data, { ...probes, vortex: { ...probes.vortex, version: null, update: addonOnly } }, "full"));
+    if (!fullNoVer.includes("VortEX ⬆ 1 add-on")) fail(`full bar must show the badge without a base version: ${fullNoVer.split("\n")[3]}`);
+    const liteNothing = strip(renderStatusline(data, { ...probes, vortex: { ...probes.vortex, version: null, update: null } }, "lite"));
+    if (liteNothing.includes("🌀")) fail("lite bar must omit the VortEX segment when there is neither a version nor a badge");
+    // write → read round trip (torn / missing file → null)
+    const usDir = await mkdtemp(join(tmpdir(), "vortex-us-"));
+    try {
+      if (readUpdateStatus(usDir) !== null) fail("missing update-status file must read as null");
+      writeUpdateStatus(usDir, st);
+      const back = readUpdateStatus(usDir);
+      if (back?.baseLatest !== "0.18.46" || back.addons.length !== 2) fail(`update-status round trip wrong: ${JSON.stringify(back)}`);
+      // the temp file must never follow a pre-planted link at a guessable path, and must not linger
+      {
+        const victim = join(usDir, "victim.txt");
+        await writeFile(victim, "keep", "utf8");
+        const planted = join(usDir, "_indexes", `update-status.json.${process.pid}.tmp`);
+        let linked = false;
+        try { symlinkSync(victim, planted); linked = true; } catch { /* no symlink privilege (Windows) — still check leftovers */ }
+        writeUpdateStatus(usDir, { ...st, baseLatest: "0.18.47" });
+        if ((await readFile(victim, "utf8")) !== "keep") fail("update-status temp write followed a planted symlink");
+        if (readUpdateStatus(usDir)?.baseLatest !== "0.18.47") fail("update-status write after a planted link must still land");
+        if (linked) await rm(planted, { force: true });
+        const left = (await readdir(join(usDir, "_indexes"))).filter((n) => n.endsWith(".tmp"));
+        if (left.length) fail(`update-status left temp files behind: ${left.join(", ")}`);
+        log(`update-status temp write is exclusive (${linked ? "planted symlink ignored" : "symlink test skipped: no privilege"}) OK`);
+      }
+      await writeFile(join(usDir, "_indexes", "update-status.json"), "{ torn", "utf8");
+      if (readUpdateStatus(usDir) !== null) fail("torn update-status file must read as null");
+    } finally {
+      await rm(usDir, RM_TMP);
+    }
+    log("statusline update badge OK (bold ⬆ when behind; clears on install; no prerelease; dim failed hint expires; lite + full; file round trip)");
+  }
 
   const lite = strip(renderStatusline(data, probes, "lite"));
   if (lite.includes("\n")) fail("statusline lite must be a single line");

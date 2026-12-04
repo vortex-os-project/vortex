@@ -40,6 +40,7 @@ import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, s
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSettings, serializeSettings, type ClaudeSettings } from "./ensure-hooks.js";
+import { computeUpdateBadge, readUpdateStatus, type UpdateBadge } from "./update-status.js";
 
 // --- ANSI palette (kept as raw escapes so the bar renders in any ANSI terminal) ---
 const RST = "\x1b[0m";
@@ -103,6 +104,8 @@ export interface StatuslineProbes {
     readonly version: string | null;
     readonly lastWorklog: string | null;
     readonly addons: readonly { readonly label: string; readonly version: string | null }[];
+    /** "Newer version available" badge from the recorded session-start check (no network here). */
+    readonly update?: UpdateBadge | null;
   } | null;
   /** Effort level after the ultracode transcript sniff (null → use data.effortLevel). */
   readonly effortLevel: string | null;
@@ -301,7 +304,10 @@ export function renderStatusline(
       `${GREY}5h${RST} ${fiveColor}${fiveRemain}%${RST} ${DIM}·${RST} ${GREY}7d${RST} ${sevenColor}${sevenRemain}%${RST}`,
       sessionSeg,
       ...(tcSeg ? [tcSeg] : []),
-      ...(p.vortex?.version ? [`🌀 ${MAGENTA}v${safeSegment(p.vortex.version, 20)}${RST}`] : []),
+      // The badge shows even when the installed base version could not be read.
+      ...(p.vortex && (p.vortex.version || updateBadgeText(p.vortex.update))
+        ? [`🌀${p.vortex.version ? ` ${MAGENTA}v${safeSegment(p.vortex.version, 20)}${RST}` : ""}${updateBadgeText(p.vortex.update)}`]
+        : []),
       clock,
     ];
     return parts.join(SEP);
@@ -339,6 +345,7 @@ export function renderStatusline(
   if (p.vortex) {
     let vx = `🌀 ${BOLD}${MAGENTA}VortEX${RST}`;
     if (p.vortex.version) vx += ` ${GREY}v${safeSegment(p.vortex.version, 20)}${RST}`;
+    vx += updateBadgeText(p.vortex.update);
     // Installed add-ons (with versions) sit next to the version — together they read as "the installed stack".
     if (p.vortex.addons?.length) {
       const seg = p.vortex.addons.map((a) => (a.version ? `${a.label} ${a.version}` : a.label)).join("·");
@@ -799,7 +806,7 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
       } catch {
         // base not installed locally — show the VortEX line without a version
       }
-      vortex = { version, lastWorklog: newestWorklogName(dir), addons: detectAddonsCached(dir) };
+      vortex = { version, lastWorklog: newestWorklogName(dir), addons: detectAddonsCached(dir), update: probeUpdateBadge(dir, version, now) };
     }
   } catch {
     vortex = null;
@@ -821,6 +828,48 @@ export function collectStatuslineProbes(d: StatuslineData, now = new Date()): St
     effortLevel,
     now,
   };
+}
+
+/**
+ * The "newer version" badge next to the VortEX version. Bold yellow so it is
+ * noticed without reading the session report; a failed check is a dim hint so
+ * a blocked network (e.g. a corporate proxy) does not stay silent forever.
+ * English on purpose: the bar is shared by every user whatever their language.
+ */
+export function updateBadgeText(u: UpdateBadge | null | undefined): string {
+  if (!u) return "";
+  const parts: string[] = [];
+  if (u.baseLatest) parts.push(`${safeSegment(u.baseLatest, 20)} available`);
+  if (u.addonsBehind > 0) parts.push(`${u.addonsBehind} add-on${u.addonsBehind === 1 ? "" : "s"}`);
+  if (parts.length) return ` ${BOLD}${YELLOW}⬆ ${parts.join(" · ")}${RST}`;
+  return u.checkFailed ? ` ${DIM}? update check failed${RST}` : "";
+}
+
+/**
+ * Read the session-start check result and compare it with what is installed
+ * NOW (so updating clears the badge at once). Local files only — never the
+ * network. Any failure → no badge.
+ */
+function probeUpdateBadge(dir: string, baseVersion: string | null, now: Date): UpdateBadge | null {
+  try {
+    const status = readUpdateStatus(join(dir, "data"));
+    if (!status) return null;
+    const installed = new Map<string, string | null>();
+    for (const a of status.addons) {
+      if (!/^[a-z0-9][a-z0-9._-]*$/.test(a.name)) continue; // a plain package name only
+      let v: string | null = null;
+      try {
+        const pv = (JSON.parse(readFileSync(join(dir, "node_modules", "@vortex-os", a.name, "package.json"), "utf8")) as { version?: unknown }).version;
+        v = typeof pv === "string" ? pv : null;
+      } catch {
+        // not installed (any more) — nothing to compare
+      }
+      installed.set(a.name, v);
+    }
+    return computeUpdateBadge(status, baseVersion, installed, now.getTime());
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------

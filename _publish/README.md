@@ -66,7 +66,7 @@ npx vortex update           # refresh framework templates (never clobbers your e
 npx vortex statusline       # Claude Code status-bar renderer (see below)
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)
 npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
-npx vortex dashboard        # local read-only status dashboard (see below)
+npx vortex dashboard        # local status dashboard (viewing never changes your records) (see below)
 ```
 
 **Using one instance on several machines (synced through git)?** Session start
@@ -166,10 +166,13 @@ and an important claim still closes by reading the pointed-at file.
 
 ## Status dashboard (`vortex dashboard`)
 
-A LOCAL, read-only web page over the instance's `data/` — record counts, active
+A LOCAL web page over the instance's `data/` — record counts, active
 handoffs, recurring failures, the ontos knowledge graph, code-map visualization,
-health checks. Loopback only (127.0.0.1), never writes to your data, and no
-extra installs (Node built-ins).
+health checks. Loopback only (127.0.0.1), no extra installs (Node built-ins).
+Viewing never changes your records; only explicit buttons act (health fixes,
+knowledge-graph extraction runs, code-map register / analyze / remove), and
+with extraction sync on, opening the extraction view may start a background
+rebuild. See `dashboard/README.md` for exactly what each button writes.
 
 ```bash
 npx vortex dashboard            # start (or confirm) this instance's dashboard
@@ -220,6 +223,8 @@ click, since the graph only draws what is connected.
 📁 my-project │ ⎇ main 2b0949d │ ⏱ 1h26m │ +90 -49 │ ⧉ 1
 🌀 VortEX │ last: 2026-06-10_0452-notes.md
 ```
+
+When a newer `@vortex-os/base` (or an installed add-on) is published, a bold yellow badge appears next to the version — `🌀 VortEX v… ⬆ … available · 1 add-on` — so the update is visible even if the agent never relays the session report. The bar reads the result of the session-start check from a local file and never contacts the network itself; updating clears the badge immediately. If the registry check fails (offline, a blocked proxy) a dim `? update check failed` hint shows for two days. `updates.check: "off"` hides it entirely.
 
 The bar is **wired automatically** by `vortex init` (new instances) and `vortex update` (existing instances) — merge-safe: a bar you already configured is kept untouched, and it is offered only **once** (delete the `statusLine` entry from `.claude/settings.json` and it stays deleted). To wire it by hand, switch forms, or replace a foreign bar:
 
