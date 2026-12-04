@@ -942,6 +942,51 @@ async function configScenarios(env = {}) {
     r = await guard(["--range", root, "--max-count=1"], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
     assert.equal(r.code, 0, r.out);
     assert.ok(got().some((q) => q.user.includes("--- added lines in README.md ---")));
+    // 7. encodings decided from the bytes, whatever .gitattributes says ("*.md diff"
+    //    makes git diff UTF-16 as text full of NULs; "*.txt -diff" hides lines)
+    const bom = (...b) => Buffer.from(b);
+    const u16be = (s) => { const le = Buffer.from(s, "utf16le"); for (let i = 0; i + 1 < le.length; i += 2) [le[i], le[i + 1]] = [le[i + 1], le[i]]; return le; };
+    const u32le = (s) => { const b = Buffer.alloc([...s].length * 4); [...s].forEach((c, i) => b.writeUInt32LE(c.codePointAt(0), i * 4)); return b; };
+    const line2 = `first line\r\ntoken ${token}\r\n`;
+    const cases = [
+      ["u16le.md", Buffer.concat([bom(0xff, 0xfe), Buffer.from(line2, "utf16le")]), /secret-shaped value/],
+      ["u16be.md", Buffer.concat([bom(0xfe, 0xff), u16be(line2)]), /secret-shaped value/],
+      ["u16nobom.md", Buffer.from(line2, "utf16le"), /secret-shaped value/],
+      ["u32le.md", Buffer.concat([bom(0xff, 0xfe, 0, 0), u32le(line2)]), /secret-shaped value/],
+      ["latin1.md", Buffer.from("first line\nuse caf\xe9 here\n", "latin1"), /term "café"/],
+      ["hidden.txt", Buffer.from(line2, "utf8"), /secret-shaped value/],
+    ];
+    writeFileSync(join(repo, ".gitattributes"), "*.md diff\n*.txt -diff\n");
+    g("add", ".gitattributes");
+    g("commit", "-q", "--no-verify", "-m", "attrs");
+    const attrBase = g("rev-parse", "HEAD");
+    for (const [name, bytes, expect] of cases) {
+      writeFileSync(join(repo, name), bytes);
+      g("add", name);
+      r = await guard(["--staged"], env);
+      assert.equal(r.code, 1, `${name} staged: ${r.out}`);
+      assert.match(r.out, expect, name);
+      assert.match(r.out, new RegExp(`${name.replace(".", "\\.")}:2 \\(whole file\\)`), name);
+      g("commit", "-q", "--no-verify", "-m", `add ${name}`);
+      got = since();
+      r = await guard(["--range", `${attrBase}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+      assert.equal(r.code, 1, `${name} range: ${r.out}`);
+      assert.match(r.out, new RegExp(`${name.replace(".", "\\.")}:2 \\([0-9a-f]+, whole file\\)`), name);
+      assert.equal(got().length, 0, `${name}: nothing sent once refused`);
+      g("reset", "-q", "--hard", attrBase);
+    }
+    // the semantic layer gets the decoded text, never NUL-riddled bytes
+    writeFileSync(join(repo, "wide2.md"), Buffer.concat([bom(0xff, 0xfe), Buffer.from("첫 줄\r\nMOCK_FLAG 둘째 줄\r\n", "utf16le")]));
+    g("add", "wide2.md");
+    g("commit", "-q", "--no-verify", "-m", "wide2");
+    got = since();
+    r = await guard(["--range", `${attrBase}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /WARNING/);
+    const sent = got().map((q) => q.user).join("\n");
+    assert.ok(sent.includes("MOCK_FLAG 둘째 줄"));
+    assert.ok(!sent.includes("\0"), "no NUL bytes sent");
+    g("reset", "-q", "--hard", base);
   } finally {
     rmSync(deny, { force: true });
     g("reset", "-q", "--hard", start);
@@ -981,6 +1026,32 @@ test("git config scenarios: identical results under a hostile config bundle and 
     await configScenarios({ GIT_EXTERNAL_DIFF: "true", GIT_DIFF_OPTS: "--unified=5", GIT_PAGER: "less", PAGER: "less" });
   } finally {
     for (const k of Object.keys(HOSTILE_CONFIG)) g("config", "--unset", k);
+  }
+});
+
+test("--text / --msg use the same decoder: Latin-1, UTF-16 without BOM, UTF-32", async () => {
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  writeFileSync(deny, JSON.stringify({ literals: ["café"] }));
+  const token = "gh" + "p_" + "Te1Xt2De3Co4De5Rr6Ss7Tt8Uu9Vv0Ww1Xx2Yy";
+  const u32 = (s) => { const b = Buffer.alloc([...s].length * 4); [...s].forEach((c, i) => b.writeUInt32LE(c.codePointAt(0), i * 4)); return b; };
+  try {
+    const p1 = join(work, `l1-${++n}.md`);
+    writeFileSync(p1, Buffer.from("use caf\xe9 here\n", "latin1"));
+    let r = await guard(["--text", p1]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /term "café"/);
+    const p2 = join(work, `u16-${++n}.txt`);
+    writeFileSync(p2, Buffer.from(`fix: x\n\ntoken ${token}\n`, "utf16le"));
+    r = await guard(["--msg", p2]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /secret-shaped value .* commit message:3/);
+    const p3 = join(work, `u32-${++n}.md`);
+    writeFileSync(p3, Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), u32(`a\ntoken ${token}\n`)]));
+    r = await guard(["--text", p3]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /u32-\d+\.md:2/);
+  } finally {
+    rmSync(deny, { force: true });
   }
 });
 

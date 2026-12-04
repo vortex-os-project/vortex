@@ -29,22 +29,87 @@
 
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 
-// Read a text file the way an editor would: honour a UTF-16 BOM (Windows
-// PowerShell's `>` writes UTF-16LE) and drop a UTF-8 BOM. Without this a
-// UTF-16 file reads as UTF-8 with a NUL between every letter and nothing matches.
-function readTextFile(path) {
-  return decodeText(readFileSync(path));
+// ── text decoding: ONE place decides how bytes become text ──
+//
+// Used for --text / --msg files and for every blob the git modes read. The
+// decision comes from the bytes themselves, never from git's text/binary
+// judgment (which a .gitattributes "diff" / "-diff" can flip either way):
+//   UTF-32 LE/BE BOM, UTF-16 LE/BE BOM, UTF-8 BOM → that encoding
+//   no BOM but NUL bytes → UTF-16 LE/BE if NULs sit in alternate positions
+//                           (ASCII-heavy UTF-16 without a BOM), else binary
+//   no NUL, valid UTF-8   → UTF-8
+//   no NUL, invalid UTF-8 → Windows-1252 (Latin-1), plus the lossy UTF-8
+//                           reading as `alt` so the keyword layer tries both
+// Text that still contains a NUL after decoding is binary (null).
+const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
+const WIN1252 = new TextDecoder("windows-1252");
+
+function swap16(b) {
+  const out = Buffer.alloc(b.length - (b.length % 2));
+  for (let i = 0; i + 1 < b.length; i += 2) { out[i] = b[i + 1]; out[i + 1] = b[i]; }
+  return out;
 }
 
-function decodeText(buf) {
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    const le = Buffer.alloc(buf.length - 2);
-    for (let i = 2; i + 1 < buf.length; i += 2) { le[i - 2] = buf[i + 1]; le[i - 1] = buf[i]; }
-    return le.toString("utf16le");
+function decode32(b, little) {
+  let s = "";
+  for (let i = 0; i + 3 < b.length; i += 4) {
+    const cp = little ? b.readUInt32LE(i) : b.readUInt32BE(i);
+    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return "\0"; // not UTF-32 after all
+    s += String.fromCodePoint(cp);
   }
-  const s = buf.toString("utf8");
-  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+  return s;
+}
+
+function guessUtf16(b) {
+  const n = Math.min(b.length, 8192) & ~1;
+  let even = 0;
+  let odd = 0;
+  for (let i = 0; i < n; i += 2) { if (b[i] === 0) even++; if (b[i + 1] === 0) odd++; }
+  const pairs = n / 2;
+  if (!pairs) return null;
+  if (odd >= 0.3 * pairs && even <= 0.05 * pairs) return "le";
+  if (even >= 0.3 * pairs && odd <= 0.05 * pairs) return "be";
+  return null;
+}
+
+const startsWith = (b, ...bytes) => b.length >= bytes.length && bytes.every((x, i) => b[i] === x);
+
+/** True if the bytes are plain UTF-8 text: no UTF-16/32 BOM, no NUL, valid UTF-8. */
+function isPlainUtf8(b) {
+  if (startsWith(b, 0xff, 0xfe) || startsWith(b, 0xfe, 0xff) || startsWith(b, 0, 0, 0xfe, 0xff)) return false;
+  if (b.includes(0)) return false;
+  try { UTF8_STRICT.decode(b); return true; } catch { return false; }
+}
+
+/** Decodes bytes as described above: { text, alt? }, or null for binary content. */
+function decodeBlob(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  let text;
+  let alt;
+  if (startsWith(b, 0xff, 0xfe, 0, 0)) text = decode32(b.subarray(4), true);
+  else if (startsWith(b, 0, 0, 0xfe, 0xff)) text = decode32(b.subarray(4), false);
+  else if (startsWith(b, 0xff, 0xfe)) text = b.subarray(2).toString("utf16le");
+  else if (startsWith(b, 0xfe, 0xff)) text = swap16(b.subarray(2)).toString("utf16le");
+  else {
+    const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
+    if (body.includes(0)) {
+      const enc = guessUtf16(body);
+      if (!enc) return null;
+      text = enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le");
+    } else {
+      try { text = UTF8_STRICT.decode(body); } catch { text = WIN1252.decode(body); alt = body.toString("utf8"); }
+    }
+  }
+  if (text.includes("\0")) return null;
+  return { text, alt };
+}
+
+// --text / --msg: read a file the way an editor would (see above). Content
+// that cannot be decoded is read as raw UTF-8 rather than not at all. `alt`
+// (the UTF-8 reading of a Latin-1 file) is for the keyword layer only.
+function readTextFile(path) {
+  const buf = readFileSync(path);
+  return decodeBlob(buf) ?? { text: buf.toString("utf8") };
 }
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -185,22 +250,17 @@ function scanIdentity() {
 }
 
 function scanStaged() {
-  const diff = git("diff", "--cached", ...DIFF_OPTS, "--diff-filter=ACMR");
-  // Prose that git treats as binary (a "-diff" attribute, UTF-16) has no hunks.
-  for (const r of binaryProse(git("diff", "--cached", ...NUMSTAT_OPTS, "--diff-filter=ACMR"), "", (path) => `:${path}`)) scanLine(r.text, r.label);
-  let file = null;
-  let lineNo = 0;
-  let inHunk = false; // file headers ("+++ b/…") appear only BETWEEN hunks
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
-    if (!inHunk && line.startsWith("+++ ")) { file = headerPath(line.slice(4)); continue; }
-    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
-    if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
-    if (!inHunk || !file || SKIP_FILES.has(file)) continue;
-    // Inside a hunk every "+" line is added content — including one that
-    // itself begins with "++".
-    if (line.startsWith("+")) { scanLine(line.slice(1), `${safeName(file)}:${lineNo}`); lineNo++; }
-  }
+  const added = [];
+  parseAddedLines(git("diff", "--cached", ...DIFF_OPTS, "--diff-filter=ACMR"), added, "");
+  // Files whose bytes are not plain UTF-8 (UTF-16/32, Latin-1, NULs) or that
+  // git shows as binary are read whole from the index and decoded instead.
+  const blobs = changedBlobRecords(
+    git("diff", "--cached", ...RAW_OPTS, "--diff-filter=ACMR"),
+    git("diff", "--cached", ...NUMSTAT_OPTS, "--diff-filter=ACMR"),
+    "",
+  );
+  for (const a of added) if (!blobs.wholeKeys.has(`\0${a.file}`) && !SKIP_FILES.has(a.file)) scanLine(a.text, a.label);
+  for (const r of blobs.records) scanLine(r.text, r.label);
   scanIdentity();
 }
 
@@ -208,8 +268,9 @@ function scanMessageFile(path) {
   // Scan EVERY line, "#" lines included: whether git strips them depends on the
   // cleanup mode (`-m` and `--cleanup=verbatim` keep them), so fail toward
   // checking. Git's own comment template carries no personal terms.
-  const text = readTextFile(path);
+  const { text, alt } = readTextFile(path);
   scanText(text, "commit message");
+  if (alt) scanText(alt, "commit message");
   return text;
 }
 
@@ -306,31 +367,37 @@ const DIFF_OPTS = ["-p", "-U0", "--inter-hunk-context=0", "--src-prefix=a/", "--
 const MARK = `@@pii-${randomBytes(8).toString("hex")}@@`;
 const MARK_LINE = new RegExp(`^${MARK}([0-9a-f]+)$`);
 
-function parseAddedLines(out, added, fixedShort) {
-  let short = fixedShort ?? "";
+// Parses -p output into { text, label, file, sha } records. `fixedSha` is the
+// commit for output that has no marker lines ("" for the index).
+function parseAddedLines(out, added, fixedSha) {
+  let sha = fixedSha ?? "";
   let file = null;
   let lineNo = 0;
   let inHunk = false;
   for (const line of out.split("\n")) {
-    const m = fixedShort ? null : line.match(MARK_LINE);
-    if (m) { short = m[1]; file = null; inHunk = false; continue; }
+    const m = fixedSha !== undefined ? null : line.match(MARK_LINE);
+    if (m) { sha = m[1]; file = null; inHunk = false; continue; }
     if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
     if (!inHunk && line.startsWith("+++ ")) { file = line === "+++ /dev/null" ? null : headerPath(line.slice(4)); continue; }
     const hunk = line.match(/^@@@* -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )*\+(\d+)/);
     if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
+    // Inside a hunk every "+" line is added content — including one that
+    // itself begins with "++".
     if (!inHunk || !file || !line.startsWith("+")) continue;
-    added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${safeName(file)}:${lineNo} (${short})`, file });
+    added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${safeName(file)}:${lineNo}${sha ? ` (${sha.slice(0, 8)})` : ""}`, file, sha });
     lineNo++;
   }
 }
 
-// Every line ADDED by the outgoing commits, as { text, label, file }. A
+// Every line ADDED by the outgoing commits, as { text, label, file, sha }. A
 // two-parent merge contributes what it adds beyond git's own automatic merge
 // (conflict resolutions, hand edits) via --diff-merges=remerge (git 2.36+);
 // remerge produces nothing for an octopus merge (3+ parents), so those are
-// diffed against their first parent instead.
+// diffed against their first parent instead. Files whose bytes are not plain
+// UTF-8, or that git shows as binary, are replaced by their decoded whole
+// new version (see changedBlobRecords).
 function rangeAddedLines(revArgs) {
-  const base = ["log", ...LOG_OPTS, "--root", ...DIFF_OPTS, `--format=${MARK}%h`];
+  const base = ["log", ...LOG_OPTS, "--root", ...DIFF_OPTS, `--format=${MARK}%H`];
   let out;
   try {
     out = git(...base, "--diff-merges=remerge", ...revArgs);
@@ -340,58 +407,120 @@ function rangeAddedLines(revArgs) {
   const added = [];
   parseAddedLines(out, added);
   for (const sha of git("rev-list", "--min-parents=3", ...revArgs).split("\n").filter(Boolean)) {
-    parseAddedLines(git("diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha.slice(0, 8));
+    parseAddedLines(git("diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha);
   }
-  const numstat = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", ...NUMSTAT_OPTS, `--format=${MARK}%H`, ...revArgs);
-  added.push(...binaryProse(numstat, "", (path, sha) => `${sha}:${path}`));
-  return added.filter((a) => !SKIP_FILES.has(a.file));
+  const listing = ["log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", `--format=${MARK}%H`];
+  const blobs = changedBlobRecords(git(...listing, ...RAW_OPTS, ...revArgs), git(...listing, ...NUMSTAT_OPTS, ...revArgs));
+  return [...added.filter((a) => !blobs.wholeKeys.has(`${a.sha}\0${a.file}`)), ...blobs.records].filter((a) => !SKIP_FILES.has(a.file));
 }
 
-// Any file git shows only as "Binary files … differ" — a "-diff" attribute on
-// any path, or UTF-16 text — has no hunks, so its added lines would never be
-// seen. Each such file's new version is read from git and decoded (BOM-aware,
-// as for --text); if that yields text, EVERY line of it is checked (the
-// semantic layer still takes only prose, per rangeDiff). Content that stays
-// binary is skipped (images and the like) — except where text is expected
-// (documentation extensions, extensionless names, anything under .github/),
-// which is refused rather than passed unseen.
-const NUMSTAT_OPTS = ["--numstat", "-z", "--no-color", "--no-ext-diff", "--no-textconv"];
+// The bytes of every changed file decide how it is read, not git's text/binary
+// judgment (a .gitattributes "diff" makes git diff UTF-16 as text, full of
+// NULs; "-diff" hides any file's lines). A file is read WHOLE from git and
+// decoded (decodeBlob) when git shows it as binary or its new version is not
+// plain UTF-8; EVERY line of it is then checked (the semantic layer still
+// takes only prose, per rangeDiff). Content that stays binary is skipped
+// (images and the like) — except where text is expected (documentation
+// extensions, extensionless names, anything under .github/), which is
+// refused rather than passed unseen. So is such a file over BLOB_LIMIT.
+const RAW_OPTS = ["--raw", "-z", "--no-abbrev", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"];
+const NUMSTAT_OPTS = ["--numstat", "-z", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"];
 const MUST_BE_TEXT = /\.(?:md|mdx|markdown|txt|rst|adoc|html?)$|(?:^|\/)[^/.]+$|^\.github\//i;
+const BLOB_LIMIT = 32 << 20;
 
-function binaryProse(numstatOut, defaultSha, blobSpec) {
-  const tokens = numstatOut.split("\0");
+// "<marker><sha>" header tokens (log only), then per file ":<modes> <old> <new> <status>" + path.
+function parseRaw(out, defaultSha) {
   const files = [];
+  const tokens = out.split("\0");
   let sha = defaultSha;
   for (let i = 0; i < tokens.length; i++) {
-    let t = tokens[i].replace(/^\n/, "");
+    const t = tokens[i].replace(/^\n/, "");
     const m = t.match(MARK_LINE);
     if (m) { sha = m[1]; continue; }
-    const st = t.match(/^(-|\d+)\t(-|\d+)\t([\s\S]*)$/);
-    if (!st) continue;
-    let path = st[3];
-    if (path === "") { i += 2; path = tokens[i] ?? ""; } // rename / copy: "\0old\0new"
-    if (st[1] === "-" && path) files.push({ path, sha });
+    const r = t.match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/);
+    if (!r) continue;
+    const path = tokens[++i] ?? "";
+    const [, , newMode, , blob, status] = r;
+    if (status === "D" || /^0+$/.test(blob) || newMode === "160000" || !path) continue; // deleted, submodule
+    files.push({ sha, path, blob });
   }
-  const records = [];
-  for (const { path, sha: s } of files) {
-    if (SKIP_FILES.has(path)) continue; // NEVER_SEMANTIC limits only what the semantic layer gets
-    let buf;
-    try {
-      buf = gitBuf(["cat-file", "blob", blobSpec(path, s)], { stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      continue; // not present in that version (deleted)
+  return files;
+}
+
+function parseNumstatBinary(out, defaultSha) {
+  const binary = new Set();
+  let sha = defaultSha;
+  for (const tok of out.split("\0")) {
+    const t = tok.replace(/^\n/, "");
+    const m = t.match(MARK_LINE);
+    if (m) { sha = m[1]; continue; }
+    const st = t.match(/^-\t-\t([\s\S]+)$/);
+    if (st) binary.add(`${sha}\0${st[1]}`);
+  }
+  return binary;
+}
+
+// Reads many blobs with ONE `git cat-file --batch` (by object id, so no path
+// ever goes through the line-based protocol). Returns Map<id, Buffer>.
+function readBlobs(ids, sizes) {
+  const out = new Map();
+  const unique = [...new Set(ids)];
+  if (!unique.length) return out;
+  const total = unique.reduce((n, id) => n + (sizes.get(id) ?? 0) + 128, 0);
+  const buf = gitBuf(["cat-file", "--batch"], { input: unique.join("\n") + "\n", maxBuffer: total + (1 << 20) });
+  let p = 0;
+  while (p < buf.length) {
+    const nl = buf.indexOf(10, p);
+    if (nl === -1) break;
+    const [id, type, size] = buf.subarray(p, nl).toString().split(" ");
+    p = nl + 1;
+    if (type === "missing" || size === undefined) continue;
+    const n = Number(size);
+    out.set(id, buf.subarray(p, p + n));
+    p += n + 1;
+  }
+  return out;
+}
+
+function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
+  const files = parseRaw(rawOut, defaultSha).filter((f) => !SKIP_FILES.has(f.path));
+  const binary = parseNumstatBinary(numstatOut, defaultSha);
+  // Sizes first, so one huge file cannot exhaust memory.
+  const sizes = new Map();
+  if (files.length) {
+    const ids = [...new Set(files.map((f) => f.blob))];
+    for (const line of gitBuf(["cat-file", "--batch-check"], { input: ids.join("\n") + "\n" }).toString().split("\n")) {
+      const [id, type, size] = line.split(" ");
+      if (type === "blob") sizes.set(id, Number(size));
     }
-    const short = s ? s.slice(0, 8) : "";
-    const where = `${safeName(path)}${short ? ` (${short})` : ""}`;
-    const text = decodeText(buf);
-    if (text.includes("\0")) {
-      if (MUST_BE_TEXT.test(path)) findings.push(`could not inspect text of ${where} — git treats it as binary and it is not UTF-8/UTF-16 text`);
+  }
+  const small = files.filter((f) => (sizes.get(f.blob) ?? 0) <= BLOB_LIMIT);
+  const blobs = readBlobs(small.map((f) => f.blob), sizes);
+  const records = [];
+  const wholeKeys = new Set();
+  for (const f of files) {
+    const key = `${f.sha}\0${f.path}`;
+    const short = f.sha ? f.sha.slice(0, 8) : "";
+    const where = `${safeName(f.path)}${short ? ` (${short})` : ""}`;
+    const buf = blobs.get(f.blob);
+    if (!buf) {
+      if (sizes.has(f.blob) && binary.has(key) && MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — over ${BLOB_LIMIT >> 20} MB and git treats it as binary`);
+      continue; // over the limit: git's own diff (if text) was still checked
+    }
+    if (!binary.has(key) && isPlainUtf8(buf)) continue; // the diff's added lines are right
+    wholeKeys.add(key);
+    const d = decodeBlob(buf);
+    if (!d) {
+      if (MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — it is neither UTF-8, UTF-16/32 nor Latin-1 text`);
       continue; // genuinely binary (an image, an archive): nothing to read
     }
-    text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(path)}:${n + 1} (${short ? `${short}, ` : ""}whole file)`, file: path }));
+    const tag = `${short ? `${short}, ` : ""}whole file`;
+    d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
+    if (d.alt) d.alt.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as UTF-8)`, file: f.path, sha: f.sha, keywordOnly: true }));
   }
-  return records;
+  return { records, wholeKeys };
 }
+
 
 // Every path the outgoing commits touch (added, changed, renamed — including
 // a rename or an empty file with no added line). With -z each name ends in a
@@ -418,7 +547,7 @@ function rangeFileNames(revArgs) {
 // with rangeDiff "prose" (the default) only they are sent at all — code stays
 // with the keyword layer. Returns { records, skipped } (chars over the cap).
 function rangeSemanticRecords(added, which, maxChars) {
-  const usable = added.filter((a) => !NEVER_SEMANTIC.test(a.file));
+  const usable = added.filter((a) => !a.keywordOnly && !NEVER_SEMANTIC.test(a.file));
   const prose = usable.filter((a) => PROSE_FILE.test(a.file));
   const other = which === "all" ? usable.filter((a) => !PROSE_FILE.test(a.file)) : [];
   const records = [];
@@ -479,8 +608,9 @@ else if (mode === "--msg" && arg) {
 // PR titles/bodies and comments on a public repo are as public as the code, but no git hook
 // sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
 else if (mode === "--text" && arg) {
-  const text = readTextFile(arg);
+  const { text, alt } = readTextFile(arg);
   scanText(text, arg);
+  if (alt) scanText(alt, arg);
   semanticInput = () => toRecords(text, arg);
 }
 else if (mode === "--range" && arg) {
