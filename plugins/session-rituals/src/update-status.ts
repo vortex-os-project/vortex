@@ -14,6 +14,7 @@
 // badge". Installed versions are re-read at render time, so updating clears
 // the badge immediately even before the next session start.
 
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isStableUpdate } from "./semver.js";
@@ -35,17 +36,23 @@ export interface UpdateStatus {
 /** Record the result of a session-start check. Best effort: never throws. */
 export function writeUpdateStatus(dataDir: string, status: UpdateStatus): void {
   const p = join(dataDir, UPDATE_STATUS_REL);
-  const tmp = `${p}.${process.pid}.tmp`;
+  // Unpredictable name + exclusive create ("wx"): never follows a pre-planted
+  // file or symlink at the temp path, so the write can only land on our own file.
+  const tmp = `${p}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  let created = false;
   try {
     mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(tmp, JSON.stringify(status), "utf8");
+    writeFileSync(tmp, JSON.stringify(status), { encoding: "utf8", flag: "wx" });
+    created = true;
     renameSync(tmp, p); // atomic replace; on Windows it can fail if a reader holds the file open
   } catch {
-    // advisory cache — a write failure only means no (or an older) badge; don't leave the temp file behind
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore
+    // advisory cache — a write failure only means no (or an older) badge; don't leave our temp file behind
+    if (created) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // ignore
+      }
     }
   }
 }

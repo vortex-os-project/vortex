@@ -755,7 +755,7 @@ function renderVitals(s) {
     out.push(`<div class="card kb"><div class="n">—</div><div class="l">${esc(t("vit.companion"))}</div><div class="meta" style="margin-top:6px">${esc(t("vit.compNone"))}</div></div>`);
   }
   // 3) installed @vortex-os/* versions — read straight from node_modules; `newer` comes from the
-  //    session-start check's recorded result (the dashboard never contacts the registry)
+  //    session-start check's recorded result (this marker never contacts the registry)
   const vs = s.versions;
   out.push((vs && vs.length)
     ? `<div class="card"><div class="l" style="margin-bottom:9px">${esc(t("vit.versions"))}</div>${vs.map((v) => `<span class="pill info" style="display:inline-block;margin:0 5px 5px 0">${esc(v.name)} ${esc(v.version)}</span>` + (v.newer ? `<span class="pill warn" style="display:inline-block;margin:0 5px 5px 0">⬆ ${esc(t("vit.newer", v.newer))}</span>` : "")).join("")}</div>`

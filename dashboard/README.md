@@ -23,12 +23,20 @@ dashboard's own header + a same-host origin):
 
 One background effect: when extraction sync is on (`ontos.sync.enabled`),
 opening the extraction view can start a background `rebuild-ontos` (at most
-once a minute) so the derived index catches up with synced files. It rebuilds
-the index only; your records are not edited.
+once a minute) so the knowledge-graph index catches up with synced files.
+Usually that only rebuilds the derived index. The FIRST sync reconcile on a
+machine also migrates: it backs up the index under `data/_indexes/` and
+exports this machine's existing extraction results and verdicts as new files
+under `data/ontos/sync/` (shared via git) and `data/ontos/local/`
+(machine-only). Your worklogs, decisions, memories and other records are not
+edited.
 
-The dashboard never contacts the network. The "newer version" marker on the
-installed-packages card is read from `data/_indexes/update-status.json`, which
-the session-start update check writes.
+Network: the "newer version" marker on the installed-packages card only reads
+`data/_indexes/update-status.json` (written by the session-start update
+check) — it never contacts the registry. The health check's "run check now"
+button runs `vortex doctor`, which includes `npm audit` (unless
+`updates.check` is `"off"`) and so contacts the npm registry; the
+"npm audit fix" button does too.
 
 ## Run
 

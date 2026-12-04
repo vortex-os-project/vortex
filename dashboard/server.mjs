@@ -521,21 +521,65 @@ function parseClock(v) {
   if (hh > 23 || mm > 59) return null;
   return { date: m[1] || null, hh, mm, text: s };
 }
-// Minutes from a to b (b may be date-qualified across midnight); null when unreadable or negative.
-function clockSpanMinutes(a, b, entryDate) {
+// Absolute interval [startMs, endMs] for a → b (b may be date-qualified across midnight);
+// null when unreadable or negative. Bare clocks are anchored to the entry date.
+function clockInterval(a, b, entryDate) {
   const base = entryDate || "2000-01-01";
   const toMs = (c) => {
     const [y, mo, d] = (c.date || base).split("-").map(Number);
     return Date.UTC(y, mo - 1, d, c.hh, c.mm);
   };
   if ((a.date || b.date) && !entryDate && !(a.date && b.date)) return null; // mixed forms with no anchor date
-  const diff = (toMs(b) - toMs(a)) / 60000;
-  return Number.isFinite(diff) && diff >= 0 ? diff : null;
+  const s = toMs(a);
+  const e = toMs(b);
+  return Number.isFinite(s) && Number.isFinite(e) && e >= s ? [s, e] : null;
+}
+function clockSpanMinutes(a, b, entryDate) {
+  const iv = clockInterval(a, b, entryDate);
+  return iv ? (iv[1] - iv[0]) / 60000 : null;
+}
+// Minutes covered by the UNION of intervals — overlapping work units are one stretch of the
+// day, not two (AI-RULES worklog timing: union, never sum).
+function unionMinutes(intervals) {
+  const sorted = [...intervals].sort((x, y) => x[0] - y[0]);
+  let total = 0;
+  let cs = null;
+  let ce = null;
+  for (const [st, en] of sorted) {
+    if (cs === null || st > ce) {
+      if (cs !== null) total += ce - cs;
+      cs = st;
+      ce = en;
+    } else if (en > ce) {
+      ce = en;
+    }
+  }
+  if (cs !== null) total += ce - cs;
+  return total / 60000;
+}
+// Multi-line flow list: `spans: [` with items on the following lines. Join the (comment-stripped)
+// lines and cut at the bracket that closes the list (outside quotes); unclosed → null.
+function collectFlowList(lines) {
+  const text = lines.map((l) => stripYamlComment(l)).join(" ").trim();
+  let depth = 0;
+  let end = -1;
+  scanUnquoted(text, (c, i) => {
+    if (c === "[" || c === "{") depth++;
+    else if (c === "]" || c === "}") {
+      depth--;
+      if (depth === 0 && c === "]") {
+        end = i;
+        return true;
+      }
+    }
+    return false;
+  });
+  return end > 0 ? text.slice(0, end + 1) : null;
 }
 function readWorklogTiming(path) {
   let txt;
   try {
-    txt = readFileSync(path, "utf8");
+    txt = readFileSync(path, "utf8").replace(/^﻿/, ""); // a leading UTF-8 BOM is not content
   } catch {
     return null;
   }
@@ -564,7 +608,8 @@ function readWorklogTiming(path) {
   if (spanLines) {
     const head = stripYamlComment(spanLines[0]);
     if (head.startsWith("[") && head !== "[]") {
-      const flow = parseFlowSpans(head);
+      const list = collectFlowList([head, ...spanLines.slice(1)]);
+      const flow = list ? parseFlowSpans(list) : null;
       if (flow) spans.push(...flow);
     } else if (head === "") {
       let cur = null;
@@ -588,17 +633,15 @@ function readWorklogTiming(path) {
     }
   }
   if (spans.length > 0) {
-    let minutes = 0;
-    let counted = 0;
+    const intervals = [];
     for (const s of spans) {
       const a = parseClock(s.start);
       const b = parseClock(s.finish);
-      const d = a && b ? clockSpanMinutes(a, b, entryDate) : null;
-      if (d === null) continue; // an unobserved/unreadable endpoint is excluded, never guessed
-      minutes += d;
-      counted++;
+      const iv = a && b ? clockInterval(a, b, entryDate) : null;
+      if (iv) intervals.push(iv); // an unobserved/unreadable endpoint is excluded, never guessed
     }
-    return { kind: "spans", spans: spans.length, counted, excluded: spans.length - counted, minutes: Math.round(minutes) };
+    const counted = intervals.length;
+    return { kind: "spans", spans: spans.length, counted, excluded: spans.length - counted, minutes: Math.round(unionMinutes(intervals)) };
   }
   const st = parseClock(top.started);
   if (!st) return null;
@@ -1857,7 +1900,7 @@ function isStableUpdate(latest, installed) {
   return b.pre; // equal core: newer only when the installed one is a prerelease
 }
 // The session-start update check records what it found in <data>/_indexes/update-status.json
-// (machine-local, advisory). The dashboard only READS it — it never contacts the registry.
+// (machine-local, advisory). This marker only READS it — it never contacts the registry (the health check's npm audit does).
 // Missing / torn / malformed → no markers.
 function readUpdateStatus() {
   if (!DATA_DIR) return null;

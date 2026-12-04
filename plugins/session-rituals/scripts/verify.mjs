@@ -2276,6 +2276,20 @@ try {
     }
   }
 
+  // /vortex init never touches an existing .gitignore (it is the user's own).
+  {
+    const keepTmp = await mkdtemp(join(tmpdir(), "vortex-init-gi-"));
+    try {
+      await writeFile(join(keepTmp, ".gitignore"), "mine/\n", "utf8");
+      await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(keepTmp) });
+      const kept = await readFile(join(keepTmp, ".gitignore"), "utf8");
+      if (kept !== "mine/\n") fail(`/vortex init overwrote an existing .gitignore: ${JSON.stringify(kept)}`);
+      else log("/vortex init keeps an existing .gitignore untouched OK");
+    } finally {
+      await rm(keepTmp, RM_TMP);
+    }
+  }
+
   // /vortex init installs the agent-mediated slash commands into .claude/commands/.
   {
     const initTmp = await mkdtemp(join(tmpdir(), "vortex-init-cmds-"));
@@ -2298,6 +2312,14 @@ try {
         fail("/vortex init should install .claude/commands/resume.md (the /resume crash-recovery skill)");
       } else {
         log("/vortex init installs agent-mediated slash commands OK (recall + agenda + curate + resume)");
+        // default .gitignore: created when absent, keeps secrets + rebuildable indexes out of git
+        const gi = await readFile(join(initTmp, ".gitignore"), "utf8").catch(() => "");
+        const giLines = gi.split(/\r?\n/);
+        if (!giLines.includes("**/secrets/") || !giLines.includes("data/_indexes/") || !giLines.includes("# !data/secrets/")) {
+          fail(`/vortex init should write a default .gitignore excluding secrets and indexes: ${JSON.stringify(gi.slice(0, 200))}`);
+        } else {
+          log("/vortex init writes the default .gitignore (secrets excluded, opt-in lines commented) OK");
+        }
         // GOLDEN/static check: the installed curate.md states the invariants.
         const curateText = (await readFile(curateCmd, "utf8")).toLowerCase();
         const invariants = [
@@ -7033,6 +7055,21 @@ async function verifyStatusline(log, fail) {
       writeUpdateStatus(usDir, st);
       const back = readUpdateStatus(usDir);
       if (back?.baseLatest !== "0.18.46" || back.addons.length !== 2) fail(`update-status round trip wrong: ${JSON.stringify(back)}`);
+      // the temp file must never follow a pre-planted link at a guessable path, and must not linger
+      {
+        const victim = join(usDir, "victim.txt");
+        await writeFile(victim, "keep", "utf8");
+        const planted = join(usDir, "_indexes", `update-status.json.${process.pid}.tmp`);
+        let linked = false;
+        try { symlinkSync(victim, planted); linked = true; } catch { /* no symlink privilege (Windows) — still check leftovers */ }
+        writeUpdateStatus(usDir, { ...st, baseLatest: "0.18.47" });
+        if ((await readFile(victim, "utf8")) !== "keep") fail("update-status temp write followed a planted symlink");
+        if (readUpdateStatus(usDir)?.baseLatest !== "0.18.47") fail("update-status write after a planted link must still land");
+        if (linked) await rm(planted, { force: true });
+        const left = (await readdir(join(usDir, "_indexes"))).filter((n) => n.endsWith(".tmp"));
+        if (left.length) fail(`update-status left temp files behind: ${left.join(", ")}`);
+        log(`update-status temp write is exclusive (${linked ? "planted symlink ignored" : "symlink test skipped: no privilege"}) OK`);
+      }
       await writeFile(join(usDir, "_indexes", "update-status.json"), "{ torn", "utf8");
       if (readUpdateStatus(usDir) !== null) fail("torn update-status file must read as null");
     } finally {
