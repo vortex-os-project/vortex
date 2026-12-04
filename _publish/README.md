@@ -66,7 +66,7 @@ npx vortex update           # refresh framework templates (never clobbers your e
 npx vortex statusline       # Claude Code status-bar renderer (see below)
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)
 npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
-npx vortex dashboard        # local read-only status dashboard (see below)
+npx vortex dashboard        # local status dashboard (viewing never changes your records) (see below)
 ```
 
 **Using one instance on several machines (synced through git)?** Session start

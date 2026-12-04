@@ -3409,7 +3409,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, r.error ? 500 : 202, JSON.stringify(r.error ? r : { started: true, job: cmJobPublic() }));
     }
     if (url === "/api/code-map/add-target") {
-      // Mutating route — writes .agent/vortex.json via the shim, then indexes.
+      // Mutating route — registers via the shim (per-machine data/_indexes/code-map.targets.json), then indexes.
       if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
       if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
       const orig2 = req.headers.origin;

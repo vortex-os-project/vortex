@@ -20,7 +20,8 @@ dashboard's own header + a same-host origin):
 - **Knowledge-graph extraction** (`/api/extraction/run`) — runs a mining batch
   that spends LLM tokens and records new candidates.
 - **Code map** (`/api/code-map/add-target` · `/index` · `/remove-target`) —
-  registers a repository (writes `.agent/vortex.json`), analyzes it, or removes
+  registers a repository (writes the per-machine
+  `data/_indexes/code-map.targets.json`, not the synced `.agent/vortex.json`), analyzes it, or removes
   a project's analysis rows and unregisters it.
 
 One background effect: when extraction sync is on (`ontos.sync.enabled`),
