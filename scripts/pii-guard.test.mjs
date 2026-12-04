@@ -785,6 +785,73 @@ test("--staged ignores diff.external (an external diff tool would hide the added
   }
 });
 
+// ── review round 4 regressions ──
+
+test("a -diff attribute on ANY path (.github/*.yml, code) does not hide added lines; real binaries are skipped", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "An1Yp2At3Hb4In5Ar6Ys7Kp8Qr9St0Uv1Wx2Yz";
+  const cfg = cfgFile({ providers: [openai()] });
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x01]);
+  try {
+    writeFileSync(join(repo, ".gitattributes"), ".github/** -diff\ntool.js -diff\n");
+    mkdirSync(join(repo, ".github"), { recursive: true });
+    writeFileSync(join(repo, ".github", "notes.yml"), `name: x\ntoken: ${token}\n`);
+    writeFileSync(join(repo, "tool.js"), `// ${token}\n`);
+    g("add", ".gitattributes", ".github/notes.yml", "tool.js");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /\.github\/notes\.yml:2/);
+    assert.match(r.out, /tool\.js:1/);
+    g("commit", "-q", "--no-verify", "-m", "chore: attrs");
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /\.github\/notes\.yml:2 \([0-9a-f]+, whole file\)/);
+    assert.match(r.out, /tool\.js:1 \([0-9a-f]+, whole file\)/);
+    g("reset", "-q", "--hard", start);
+
+    // a real image is binary content: skipped, not refused
+    writeFileSync(join(repo, "logo.png"), png);
+    g("add", "logo.png");
+    g("commit", "-q", "--no-verify", "-m", "chore: logo");
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 0, r.out);
+    g("reset", "-q", "--hard", start);
+
+    // binary content where text is expected (.github/) is refused
+    mkdirSync(join(repo, ".github"), { recursive: true });
+    writeFileSync(join(repo, ".github", "template.yml"), png);
+    g("add", ".github/template.yml");
+    g("commit", "-q", "--no-verify", "-m", "chore: template");
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /could not inspect text of \.github\/template\.yml/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+    rmSync(join(repo, ".gitattributes"), { force: true });
+    rmSync(join(repo, ".github"), { recursive: true, force: true });
+    rmSync(join(repo, "logo.png"), { force: true });
+  }
+});
+
+test("--range reads commit messages as UTF-8 whatever i18n.logOutputEncoding says", async () => {
+  const start = g("rev-parse", "HEAD");
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  writeFileSync(deny, JSON.stringify({ literals: ["café"] }));
+  g("config", "i18n.logOutputEncoding", "ISO-8859-1");
+  try {
+    writeFileSync(join(repo, "enc.md"), "x\n");
+    g("add", "enc.md");
+    g("commit", "-q", "-m", "Change café placeholder");
+    const r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /personal\/company term "café" — [0-9a-f]+ message:1/);
+  } finally {
+    g("config", "--unset", "i18n.logOutputEncoding");
+    rmSync(deny, { force: true });
+    g("reset", "-q", "--hard", start);
+  }
+});
+
 test("the caller's repository (inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE) was never touched", () => {
   const d = (...a) => execFileSync("git", ["-C", decoy, ...a], { env: cleanEnv() }).toString().trim();
   assert.equal(d("rev-parse", "HEAD"), decoyHead);

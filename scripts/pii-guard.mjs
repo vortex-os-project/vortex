@@ -155,7 +155,7 @@ function scanRange(revArgs) {
   // Records start at a line holding the per-run marker (see MARK): a fixed
   // separator byte could occur in a message body and cut the record short.
   // Names and e-mails never contain a newline, so they take one line each.
-  const out = git("log", "--no-show-signature", `--format=${MARK}%H%n%an <%ae>%n%cn <%ce>%n%B`, ...revArgs);
+  const out = git("log", "--encoding=UTF-8", "--no-show-signature", `--format=${MARK}%H%n%an <%ae>%n%cn <%ce>%n%B`, ...revArgs);
   const commits = [];
   let cur = null;
   for (const line of out.split("\n")) {
@@ -268,7 +268,7 @@ function parseAddedLines(out, added, fixedShort) {
 // remerge produces nothing for an octopus merge (3+ parents), so those are
 // diffed against their first parent instead.
 function rangeAddedLines(revArgs) {
-  const base = ["-c", "core.quotePath=false", "log", "--root", ...DIFF_OPTS, `--format=${MARK}%h`];
+  const base = ["-c", "core.quotePath=false", "log", "--encoding=UTF-8", "--root", ...DIFF_OPTS, `--format=${MARK}%h`];
   let out;
   try {
     out = git(...base, "--diff-merges=remerge", ...revArgs);
@@ -280,18 +280,21 @@ function rangeAddedLines(revArgs) {
   for (const sha of git("rev-list", "--min-parents=3", ...revArgs).split("\n").filter(Boolean)) {
     parseAddedLines(git("-c", "core.quotePath=false", "diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha.slice(0, 8));
   }
-  const numstat = git("log", "--root", "--diff-merges=first-parent", ...NUMSTAT_OPTS, `--format=${MARK}%H`, ...revArgs);
+  const numstat = git("log", "--encoding=UTF-8", "--root", "--diff-merges=first-parent", ...NUMSTAT_OPTS, `--format=${MARK}%H`, ...revArgs);
   added.push(...binaryProse(numstat, "", (path, sha) => `${sha}:${path}`));
   return added.filter((a) => !SKIP_FILES.has(a.file));
 }
 
-// Prose that git shows only as "Binary files … differ" — a "-diff" attribute,
-// or UTF-16 text — has no hunks, so its added lines would never be seen. For
-// those files the new version is read from git and decoded (BOM-aware, as for
-// --text), and EVERY line of it is checked. Text that still cannot be decoded
-// is refused rather than passed unseen.
+// Any file git shows only as "Binary files … differ" — a "-diff" attribute on
+// any path, or UTF-16 text — has no hunks, so its added lines would never be
+// seen. Each such file's new version is read from git and decoded (BOM-aware,
+// as for --text); if that yields text, EVERY line of it is checked (the
+// semantic layer still takes only prose, per rangeDiff). Content that stays
+// binary is skipped (images and the like) — except where text is expected
+// (documentation extensions, extensionless names, anything under .github/),
+// which is refused rather than passed unseen.
 const NUMSTAT_OPTS = ["--numstat", "-z", "--no-color", "--no-ext-diff", "--no-textconv"];
-const BINARY_PROSE = /\.(?:md|mdx|markdown|txt|rst|adoc|html?)$|(?:^|\/)[^/.]+$/i;
+const MUST_BE_TEXT = /\.(?:md|mdx|markdown|txt|rst|adoc|html?)$|(?:^|\/)[^/.]+$|^\.github\//i;
 
 function binaryProse(numstatOut, defaultSha, blobSpec) {
   const tokens = numstatOut.split("\0");
@@ -309,7 +312,7 @@ function binaryProse(numstatOut, defaultSha, blobSpec) {
   }
   const records = [];
   for (const { path, sha: s } of files) {
-    if (SKIP_FILES.has(path) || NEVER_SEMANTIC.test(path) || !BINARY_PROSE.test(path)) continue;
+    if (SKIP_FILES.has(path) || NEVER_SEMANTIC.test(path)) continue;
     let buf;
     try {
       buf = execFileSync("git", ["-C", repoRoot, "cat-file", "blob", blobSpec(path, s)], { maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
@@ -320,8 +323,8 @@ function binaryProse(numstatOut, defaultSha, blobSpec) {
     const where = `${safeName(path)}${short ? ` (${short})` : ""}`;
     const text = decodeText(buf);
     if (text.includes("\0")) {
-      findings.push(`could not inspect text of ${where} — git treats it as binary and it is not UTF-8/UTF-16 text`);
-      continue;
+      if (MUST_BE_TEXT.test(path)) findings.push(`could not inspect text of ${where} — git treats it as binary and it is not UTF-8/UTF-16 text`);
+      continue; // genuinely binary (an image, an archive): nothing to read
     }
     text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(path)}:${n + 1} (${short ? `${short}, ` : ""}whole file)`, file: path }));
   }
@@ -334,7 +337,7 @@ function binaryProse(numstatOut, defaultSha, blobSpec) {
 // per-run marker plus a hash, which no name can be. Merges list what they
 // bring in relative to their first parent.
 function rangeFileNames(revArgs) {
-  const out = git("-c", "core.quotePath=false", "log", "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
+  const out = git("-c", "core.quotePath=false", "log", "--encoding=UTF-8", "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
   const names = [];
   let short = "";
   let afterHeader = false;
