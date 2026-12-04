@@ -71,6 +71,7 @@ import { frameworkBookkeepingPrefix, ownershipManifestRelPath, runTemplatesUpdat
 import { attemptArchiveOnlyAutoseal } from "./reconcile.js";
 export { attemptArchiveOnlyAutoseal };
 import { checkBaseUpdate, readInstalledBaseVersion } from "./update-check.js";
+import { writeUpdateStatus, UPDATE_STATUS_REL } from "./update-status.js";
 import { checkAddonUpdates } from "./addon-check.js";
 import {
   isInstanceRoot,
@@ -2090,12 +2091,34 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // version pin blocks the update — the 0.x caret trap). Offline/failure → empty
   // (silent); read-only, never auto-bumps.
   let addonsBehind: ReturnType<typeof checkAddonUpdates> | null = null;
+  let addonStatuses: ReturnType<typeof checkAddonUpdates> = [];
   if (config.updates.check !== "off") {
     try {
-      addonsBehind = checkAddonUpdates(ctx).filter((s) => s.behind);
+      addonStatuses = checkAddonUpdates(ctx);
+      addonsBehind = addonStatuses.filter((s) => s.behind);
     } catch {
       // never block the session report on an add-on check
     }
+  }
+
+  // Record the result for the status bar, which shows a "newer version" badge
+  // the user sees directly (the report above reaches them only if the agent
+  // relays it). With checks off, remove any old record so no badge lingers.
+  try {
+    if (config.updates.check !== "off") {
+      writeUpdateStatus(ctx.dataDir, {
+        checkedAt: new Date().toISOString(),
+        baseLatest: updateCheck?.latest ?? null,
+        baseFailed: !updateCheck || updateCheck.latest === null,
+        addons: addonStatuses
+          .filter((s): s is typeof s & { latest: string } => typeof s.latest === "string")
+          .map((s) => ({ name: s.pkg.replace(/^@vortex-os\//, ""), latest: s.latest })),
+      });
+    } else {
+      rmSync(join(ctx.dataDir, UPDATE_STATUS_REL), { force: true });
+    }
+  } catch {
+    // advisory — never block the session report
   }
 
   // Status dashboard (ships in base as dashboard/; managed by `vortex dashboard

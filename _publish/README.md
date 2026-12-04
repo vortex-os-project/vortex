@@ -221,6 +221,8 @@ click, since the graph only draws what is connected.
 🌀 VortEX │ last: 2026-06-10_0452-notes.md
 ```
 
+When a newer `@vortex-os/base` (or an installed add-on) is published, a bold yellow badge appears next to the version — `🌀 VortEX v… ⬆ … available · 1 add-on` — so the update is visible even if the agent never relays the session report. The bar reads the result of the session-start check from a local file and never contacts the network itself; updating clears the badge immediately. If the registry check fails (offline, a blocked proxy) a dim `? update check failed` hint shows for two days. `updates.check: "off"` hides it entirely.
+
 The bar is **wired automatically** by `vortex init` (new instances) and `vortex update` (existing instances) — merge-safe: a bar you already configured is kept untouched, and it is offered only **once** (delete the `statusLine` entry from `.claude/settings.json` and it stays deleted). To wire it by hand, switch forms, or replace a foreign bar:
 
 ```bash

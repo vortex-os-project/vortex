@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.47] — unreleased
+
+- **The status bar shows when a newer version is out.** The session-start update check used to reach the user only if the agent relayed that line of the injected report, so installs could quietly stay old for weeks. The check now records its result in `data/_indexes/update-status.json`, and the status bar (full and lite) shows a bold yellow `⬆ 0.18.47 available` next to the VortEX version — and `⬆ N add-ons` when installed add-ons are behind — read from that file only (the bar never touches the network). Installed versions are re-read at render time, so updating clears the badge at once; a prerelease is never advertised. When the registry check fails (offline, a blocked corporate proxy) the bar shows a dim `? update check failed` for two days instead of staying silent. `updates.check: "off"` removes the record, so no badge appears. The semver helpers moved to a small dependency-free `semver.ts` so the status bar stays light.
+
 ## [@vortex-os/memory-extended 0.7.7] — 2026-12-04
 
 - **Ships a `LICENSE` file.** The package was MIT in `package.json` but carried no license text; the MIT notice is now included in the tarball.
