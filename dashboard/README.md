@@ -36,7 +36,9 @@ Network: the "newer version" marker on the installed-packages card only reads
 check) — it never contacts the registry. The health check's "run check now"
 button runs `vortex doctor`, which includes `npm audit` (unless
 `updates.check` is `"off"`) and so contacts the npm registry; the
-"npm audit fix" button does too.
+"npm audit fix" button does too, and after any fix button (reindex,
+rebuild-ontos, ...) the health check re-runs automatically, so its `npm audit`
+contacts the registry then as well.
 
 ## Run
 

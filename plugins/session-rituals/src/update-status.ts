@@ -39,15 +39,15 @@ export function writeUpdateStatus(dataDir: string, status: UpdateStatus): void {
   // Unpredictable name + exclusive create ("wx"): never follows a pre-planted
   // file or symlink at the temp path, so the write can only land on our own file.
   const tmp = `${p}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  let created = false;
   try {
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(tmp, JSON.stringify(status), { encoding: "utf8", flag: "wx" });
-    created = true;
     renameSync(tmp, p); // atomic replace; on Windows it can fail if a reader holds the file open
-  } catch {
-    // advisory cache — a write failure only means no (or an older) badge; don't leave our temp file behind
-    if (created) {
+  } catch (err) {
+    // advisory cache — a write failure only means no (or an older) badge. Remove the
+    // temp file, also after a partial write (disk full); only an EEXIST means the
+    // name belongs to something we did not create, so leave that alone.
+    if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
       try {
         rmSync(tmp, { force: true });
       } catch {

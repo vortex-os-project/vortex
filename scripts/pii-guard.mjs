@@ -18,6 +18,21 @@
 // FAILS CLOSED. Exit code 1 = findings (the commit/push is refused).
 
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
+
+// Read a text file the way an editor would: honour a UTF-16 BOM (Windows
+// PowerShell's `>` writes UTF-16LE) and drop a UTF-8 BOM. Without this a
+// UTF-16 file reads as UTF-8 with a NUL between every letter and nothing matches.
+function readTextFile(path) {
+  const buf = readFileSync(path);
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const le = Buffer.alloc(buf.length - 2);
+    for (let i = 2; i + 1 < buf.length; i += 2) { le[i - 2] = buf[i + 1]; le[i - 1] = buf[i]; }
+    return le.toString("utf16le");
+  }
+  const s = buf.toString("utf8");
+  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+}
 import { execFileSync } from "node:child_process";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,7 +129,7 @@ function scanMessageFile(path) {
   // Scan EVERY line, "#" lines included: whether git strips them depends on the
   // cleanup mode (`-m` and `--cleanup=verbatim` keep them), so fail toward
   // checking. Git's own comment template carries no personal terms.
-  scanText(readFileSync(path, "utf8"), "commit message");
+  scanText(readTextFile(path), "commit message");
 }
 
 function scanRange(revArgs) {
@@ -168,7 +183,7 @@ if (mode === "--staged") scanStaged();
 else if (mode === "--msg" && arg) scanMessageFile(arg);
 // PR titles/bodies and comments on a public repo are as public as the code, but no git hook
 // sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
-else if (mode === "--text" && arg) scanText(readFileSync(arg, "utf8"), arg);
+else if (mode === "--text" && arg) scanText(readTextFile(arg), arg);
 else if (mode === "--range" && arg) scanRange([arg, ...rest]);
 else {
   console.error("usage: pii-guard.mjs --staged | --msg <file> | --text <file> | --range <A..B> | --install-hooks");

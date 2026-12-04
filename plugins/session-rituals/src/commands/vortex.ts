@@ -649,8 +649,14 @@ async function seedInstanceConfig(repoRoot: string, templatesDir: string | null)
   // the user's own and is never touched.
   const gitignorePath = join(repoRoot, ".gitignore");
   if (!existsSync(gitignorePath)) {
-    await writeFile(gitignorePath, DEFAULT_INSTANCE_GITIGNORE, "utf8");
-    written.push(gitignorePath);
+    // "wx": exclusive create. existsSync() is false for a dangling symlink, and a
+    // plain write would follow it and create a file outside the instance.
+    try {
+      await writeFile(gitignorePath, DEFAULT_INSTANCE_GITIGNORE, { encoding: "utf8", flag: "wx" });
+      written.push(gitignorePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
   }
 
   // minimal instance package.json with type:module (only if none exists)

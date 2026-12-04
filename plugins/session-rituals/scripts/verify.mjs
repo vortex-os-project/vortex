@@ -2289,6 +2289,26 @@ try {
       await rm(keepTmp, RM_TMP);
     }
   }
+  // ...and never follows a dangling .gitignore symlink out of the instance.
+  {
+    const dangTmp = await mkdtemp(join(tmpdir(), "vortex-init-gil-"));
+    const outside = join(dangTmp, "outside-target.txt");
+    const inst = join(dangTmp, "inst");
+    try {
+      await mkdir(inst, { recursive: true });
+      let linked = false;
+      try { symlinkSync(outside, join(inst, ".gitignore")); linked = true; } catch { /* no symlink privilege (Windows) */ }
+      if (linked) {
+        await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(inst) });
+        if (existsSync(outside)) fail("/vortex init followed a dangling .gitignore symlink and wrote outside the instance");
+        else log("/vortex init does not follow a dangling .gitignore symlink OK");
+      } else {
+        log("/vortex init dangling .gitignore symlink check skipped (no symlink privilege)");
+      }
+    } finally {
+      await rm(dangTmp, RM_TMP);
+    }
+  }
 
   // /vortex init installs the agent-mediated slash commands into .claude/commands/.
   {
