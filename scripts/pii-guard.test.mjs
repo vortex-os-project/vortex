@@ -890,7 +890,7 @@ async function configScenarios(env = {}) {
   const token = "gh" + "p_" + "Co1Nf2Ig3Ho4St5Il6Ee7Bu8Nd9Le0Aa1Bb2Cc";
   const cfg = cfgFile({ providers: [openai()] });
   const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
-  writeFileSync(deny, JSON.stringify({ literals: ["hidden person", "café"] }));
+  writeFileSync(deny, JSON.stringify({ literals: ["hidden person", "café"], patterns: ["^PRIVATE_TAG"] }));
   try {
     // 1. staged: token on line 4 next to an edit on line 2 → reported as line 4
     writeFileSync(join(repo, "h.md"), "one\ntwo\nthree\nfour\n");
@@ -986,6 +986,53 @@ async function configScenarios(env = {}) {
     const sent = got().map((q) => q.user).join("\n");
     assert.ok(sent.includes("MOCK_FLAG 둘째 줄"));
     assert.ok(!sent.includes("\0"), "no NUL bytes sent");
+    g("reset", "-q", "--hard", attrBase);
+
+    // 8. a UTF-8 BOM does not stop a "^…" pattern on the first line
+    writeFileSync(join(repo, "bom.md"), Buffer.concat([bom(0xef, 0xbb, 0xbf), Buffer.from("PRIVATE_TAG here\nsecond\n")]));
+    g("add", "bom.md");
+    r = await guard(["--staged"], env);
+    assert.equal(r.code, 1, `bom staged: ${r.out}`);
+    assert.match(r.out, /denylist pattern \/\^PRIVATE_TAG\/ — bom\.md:1\b/);
+    g("commit", "-q", "--no-verify", "-m", "bom");
+    r = await guard(["--range", `${attrBase}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, `bom range: ${r.out}`);
+    assert.match(r.out, /denylist pattern \/\^PRIVATE_TAG\/ — bom\.md:1 \(/);
+    g("reset", "-q", "--hard", attrBase);
+    // ... and the same in a commit message's first line
+    writeFileSync(join(repo, "bm.md"), "x\n");
+    g("add", "bm.md");
+    const bomMsg = join(work, `bom-msg-${++n}.txt`);
+    writeFileSync(bomMsg, Buffer.concat([bom(0xef, 0xbb, 0xbf), Buffer.from("PRIVATE_TAG subject\n")]));
+    g("commit", "-q", "--no-verify", "--cleanup=verbatim", "-F", bomMsg);
+    r = await guard(["--range", `${attrBase}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, `bom message: ${r.out}`);
+    assert.match(r.out, /\^PRIVATE_TAG\/ — [0-9a-f]+ message:1/);
+    g("reset", "-q", "--hard", attrBase);
+
+    // 9. a C-quoted name with a quote and an emoji (UTF-16 content under "*.md diff"):
+    //    the decoded whole file replaces the NUL-riddled diff lines, under the right name
+    const odd = String.fromCodePoint(0x1f600) + '"n.md';
+    const blobId = (c) => execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: c, env: cleanEnv() }).toString().trim();
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blobId(Buffer.concat([bom(0xff, 0xfe), Buffer.from(line2, "utf16le")]))},${odd}`);
+    r = await guard(["--staged"], env);
+    assert.equal(r.code, 1, `odd staged: ${r.out}`);
+    assert.ok(r.out.includes(`${odd}:2 (whole file)`), `odd staged label: ${r.out}`);
+    g("commit", "-q", "--no-verify", "-m", "odd name");
+    r = await guard(["--range", `${attrBase}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, `odd range: ${r.out}`);
+    assert.match(r.out, new RegExp(`${odd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:2 \\([0-9a-f]+, whole file\\)`));
+    assert.ok(!r.out.includes("\uFFFD"), "no replacement characters in labels");
+    g("reset", "-q", "--hard", attrBase);
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blobId(Buffer.concat([bom(0xff, 0xfe), Buffer.from("첫 줄\r\nMOCK_FLAG 이모지 이름\r\n", "utf16le")]))},${odd}`);
+    g("commit", "-q", "--no-verify", "-m", "odd name 2");
+    got = since();
+    r = await guard(["--range", `${attrBase}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 0, `odd semantic: ${r.out}`);
+    const sentOdd = got().map((q) => q.user).join("\n");
+    assert.ok(sentOdd.includes("MOCK_FLAG 이모지 이름"));
+    assert.ok(!sentOdd.includes("\0"), "the NUL-riddled diff lines were dropped");
+    assert.equal(sentOdd.split(`--- added lines in ${odd} ---`).length - 1, 1, "one section, under the right name");
     g("reset", "-q", "--hard", base);
   } finally {
     rmSync(deny, { force: true });

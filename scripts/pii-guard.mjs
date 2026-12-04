@@ -72,6 +72,10 @@ function guessUtf16(b) {
   return null;
 }
 
+// A byte-order mark left at the start of the first line would stop a
+// "^…" denylist pattern from matching it.
+const stripBom = (s) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
+
 const startsWith = (b, ...bytes) => b.length >= bytes.length && bytes.every((x, i) => b[i] === x);
 
 /** True if the bytes are plain UTF-8 text: no UTF-16/32 BOM, no NUL, valid UTF-8. */
@@ -101,7 +105,7 @@ function decodeBlob(buf) {
     }
   }
   if (text.includes("\0")) return null;
-  return { text, alt };
+  return { text: stripBom(text), alt: alt === undefined ? undefined : stripBom(alt) };
 }
 
 // --text / --msg: read a file the way an editor would (see above). Content
@@ -290,7 +294,7 @@ function scanRange(revArgs) {
   for (const { sha, lines } of commits) {
     const short = sha.slice(0, 8);
     const [author = "", committer = "", ...body] = lines;
-    const text = body.join("\n").replace(/\n+$/, "");
+    const text = stripBom(body.join("\n").replace(/\n+$/, ""));
     scanLine(author, `${short} author`);
     scanLine(committer, `${short} committer`);
     scanText(text, `${short} message`);
@@ -328,11 +332,18 @@ function headerPath(rest) {
     const bytes = [];
     const s = p.slice(1, -1);
     const esc = { n: 10, t: 9, r: 13, b: 8, f: 12, v: 11, a: 7, '"': 34, "\\": 92 };
-    for (let i = 0; i < s.length; i++) {
-      if (s[i] !== "\\") { bytes.push(...Buffer.from(s[i])); continue; }
+    // Walk by code point, not UTF-16 unit: an emoji is a surrogate pair, and
+    // encoding each half alone would turn it into two U+FFFD.
+    for (let i = 0; i < s.length; ) {
+      if (s[i] !== "\\") {
+        const ch = String.fromCodePoint(s.codePointAt(i));
+        bytes.push(...Buffer.from(ch, "utf8"));
+        i += ch.length;
+        continue;
+      }
       const oct = s.slice(i + 1, i + 4);
-      if (/^[0-7]{3}$/.test(oct)) { bytes.push(parseInt(oct, 8)); i += 3; }
-      else { bytes.push(esc[s[i + 1]] ?? s.charCodeAt(i + 1)); i += 1; }
+      if (/^[0-7]{3}$/.test(oct)) { bytes.push(parseInt(oct, 8)); i += 4; }
+      else { bytes.push(esc[s[i + 1]] ?? s.charCodeAt(i + 1)); i += 2; }
     }
     p = Buffer.from(bytes).toString("utf8");
   }
@@ -384,7 +395,8 @@ function parseAddedLines(out, added, fixedSha) {
     // Inside a hunk every "+" line is added content — including one that
     // itself begins with "++".
     if (!inHunk || !file || !line.startsWith("+")) continue;
-    added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${safeName(file)}:${lineNo}${sha ? ` (${sha.slice(0, 8)})` : ""}`, file, sha });
+    const text = line.slice(1).replace(/\r$/, "");
+    added.push({ text: lineNo === 1 ? stripBom(text) : text, label: `${safeName(file)}:${lineNo}${sha ? ` (${sha.slice(0, 8)})` : ""}`, file, sha });
     lineNo++;
   }
 }
