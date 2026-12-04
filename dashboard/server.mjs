@@ -217,6 +217,21 @@ async function readOntologyInstances(kind, key, limit) {
   return out;
 }
 
+// Proposals still awaiting review — the same rule as ontos store.ts and the
+// extraction view (confirmed and rejected rows stay in the table as records).
+// An older index without rejected_at falls back to "not confirmed"; a missing
+// table counts as 0.
+function pendingProposalCount(conn, table) {
+  for (const where of ["confirmed IS NULL AND rejected_at IS NULL", "confirmed IS NULL"]) {
+    try {
+      return conn.prepare(`SELECT COUNT(*) n FROM ${table} WHERE ${where}`).get()?.n ?? 0;
+    } catch {
+      /* column or table missing: try the next, looser rule */
+    }
+  }
+  return 0;
+}
+
 async function readOntologyGraph() {
   const out = { nodes: [], edges: [], vocabulary: null, capped: false,
     counts: { objects: 0, relations: 0, isolated: 0, proposals: 0, byType: {}, byRel: {} } };
@@ -238,7 +253,7 @@ async function readOntologyGraph() {
     out.counts.relations = edges.length;
     out.counts.isolated = one(
       "SELECT COUNT(*) n FROM objects o WHERE NOT EXISTS (SELECT 1 FROM relations r WHERE r.source_id = o.id OR r.target_id = o.id)");
-    out.counts.proposals = one("SELECT COUNT(*) n FROM relation_proposals");
+    out.counts.proposals = pendingProposalCount(conn, "relation_proposals");
     for (const r of all("SELECT type k, COUNT(*) n FROM objects GROUP BY type ORDER BY n DESC")) out.counts.byType[r.k ?? "?"] = r.n;
     for (const r of all("SELECT rel k, COUNT(*) n FROM relations GROUP BY rel ORDER BY n DESC")) out.counts.byRel[r.k ?? "?"] = r.n;
   } catch {
@@ -318,8 +333,7 @@ async function readOntos() {
     };
     out.objects = count("SELECT COUNT(*) n FROM objects");
     out.relations = count("SELECT COUNT(*) n FROM relations");
-    out.proposals =
-      count("SELECT COUNT(*) n FROM relation_proposals") + count("SELECT COUNT(*) n FROM object_proposals");
+    out.proposals = pendingProposalCount(conn, "relation_proposals") + pendingProposalCount(conn, "object_proposals");
     out.objectsByType = group("SELECT type k, COUNT(*) n FROM objects GROUP BY type ORDER BY n DESC");
     out.relationsByType = group("SELECT rel k, COUNT(*) n FROM relations GROUP BY rel ORDER BY n DESC");
     out.available = true;
