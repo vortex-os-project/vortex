@@ -53,7 +53,69 @@ import { fileURLToPath } from "node:url";
 import { loadSemanticConfig, checkSemantic, SemanticConfigError } from "./pii-semantic.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const git = (...args) => execFileSync("git", ["-C", repoRoot, ...args], { maxBuffer: 1 << 28 }).toString();
+// EVERY git call goes through gitBuf()/git(). The guard parses git's output,
+// so nothing in the user's or the repository's configuration may change its
+// format: each call pins the settings below on the command line (which
+// overrides every config file), and the per-command flags repeat the most
+// important ones (--no-ext-diff, --no-textconv, --src/--dst-prefix,
+// --encoding=UTF-8, --no-show-signature, --no-use-mailmap, --no-color).
+//   core.quotePath      paths as raw UTF-8, not octal-quoted
+//   core.pager          never page
+//   color.*             no escape codes in the output
+//   diff.noprefix / diff.mnemonicPrefix / diff.srcPrefix / diff.dstPrefix
+//                       "+++ b/<path>" headers as the parser expects
+//   diff.external       no external diff program (also --no-ext-diff)
+//   diff.relative       paths from the repository root
+//   diff.interHunkContext / diff.suppressBlankEmpty / diff.colorMoved /
+//   diff.wsErrorHighlight
+//                       -U0 hunks with nothing else in them
+//   log.showRoot        the root commit's diff is shown
+//   log.showSignature   no GPG output mixed into the log
+//   log.mailmap         identities as recorded in the commit, not as mapped
+//   log.decorate / log.follow
+//                       no ref names, no path following
+//   i18n.logOutputEncoding
+//                       messages in UTF-8 (also --encoding=UTF-8)
+// Environment variables with the same effect are removed (GIT_EXTERNAL_DIFF,
+// GIT_DIFF_OPTS, GIT_PAGER, PAGER, GIT_TRACE*), and git's own messages are
+// kept in the C locale. GIT_DIR / GIT_INDEX_FILE / GIT_WORK_TREE are kept on
+// purpose: a hook sets them to the repository being committed to.
+const PINNED_GIT_CONFIG = [
+  "core.quotePath=false",
+  "core.pager=cat",
+  "color.ui=false",
+  "color.diff=false",
+  "diff.noprefix=false",
+  "diff.mnemonicPrefix=false",
+  "diff.srcPrefix=a/",
+  "diff.dstPrefix=b/",
+  "diff.external=",
+  "diff.relative=false",
+  "diff.interHunkContext=0",
+  "diff.suppressBlankEmpty=false",
+  "diff.colorMoved=no",
+  "diff.wsErrorHighlight=none",
+  "log.showRoot=true",
+  "log.showSignature=false",
+  "log.mailmap=false",
+  "log.decorate=no",
+  "log.follow=false",
+  "i18n.logOutputEncoding=UTF-8",
+];
+const GIT_ENV = (() => {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(?:GIT_EXTERNAL_DIFF|GIT_DIFF_OPTS|GIT_PAGER|PAGER|GIT_TRACE\w*|LANG|LANGUAGE|LC_\w+)$/i.test(k)) continue;
+    env[k] = v;
+  }
+  env.LC_ALL = "C";
+  return env;
+})();
+const gitBuf = (args, opts = {}) =>
+  execFileSync("git", ["-C", repoRoot, ...PINNED_GIT_CONFIG.flatMap((kv) => ["-c", kv]), ...args], { maxBuffer: 1 << 28, env: GIT_ENV, ...opts });
+const git = (...args) => gitBuf(args).toString();
+// Flags for every `git log` whose output is parsed.
+const LOG_OPTS = ["--encoding=UTF-8", "--no-show-signature", "--no-use-mailmap", "--no-color"];
 
 const SECRET_PATTERNS = [
   /gh[pousr]_[A-Za-z0-9]{36,}/,
@@ -123,7 +185,7 @@ function scanIdentity() {
 }
 
 function scanStaged() {
-  const diff = git("-c", "core.quotePath=false", "diff", "--cached", ...DIFF_OPTS, "--diff-filter=ACMR");
+  const diff = git("diff", "--cached", ...DIFF_OPTS, "--diff-filter=ACMR");
   // Prose that git treats as binary (a "-diff" attribute, UTF-16) has no hunks.
   for (const r of binaryProse(git("diff", "--cached", ...NUMSTAT_OPTS, "--diff-filter=ACMR"), "", (path) => `:${path}`)) scanLine(r.text, r.label);
   let file = null;
@@ -155,7 +217,7 @@ function scanRange(revArgs) {
   // Records start at a line holding the per-run marker (see MARK): a fixed
   // separator byte could occur in a message body and cut the record short.
   // Names and e-mails never contain a newline, so they take one line each.
-  const out = git("log", "--encoding=UTF-8", "--no-show-signature", `--format=${MARK}%H%n%an <%ae>%n%cn <%ce>%n%B`, ...revArgs);
+  const out = git("log", ...LOG_OPTS, "--no-notes", `--format=${MARK}%H%n%an <%ae>%n%cn <%ce>%n%B`, ...revArgs);
   const commits = [];
   let cur = null;
   for (const line of out.split("\n")) {
@@ -268,7 +330,7 @@ function parseAddedLines(out, added, fixedShort) {
 // remerge produces nothing for an octopus merge (3+ parents), so those are
 // diffed against their first parent instead.
 function rangeAddedLines(revArgs) {
-  const base = ["-c", "core.quotePath=false", "log", "--encoding=UTF-8", "--root", ...DIFF_OPTS, `--format=${MARK}%h`];
+  const base = ["log", ...LOG_OPTS, "--root", ...DIFF_OPTS, `--format=${MARK}%h`];
   let out;
   try {
     out = git(...base, "--diff-merges=remerge", ...revArgs);
@@ -278,9 +340,9 @@ function rangeAddedLines(revArgs) {
   const added = [];
   parseAddedLines(out, added);
   for (const sha of git("rev-list", "--min-parents=3", ...revArgs).split("\n").filter(Boolean)) {
-    parseAddedLines(git("-c", "core.quotePath=false", "diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha.slice(0, 8));
+    parseAddedLines(git("diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha.slice(0, 8));
   }
-  const numstat = git("log", "--encoding=UTF-8", "--root", "--diff-merges=first-parent", ...NUMSTAT_OPTS, `--format=${MARK}%H`, ...revArgs);
+  const numstat = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", ...NUMSTAT_OPTS, `--format=${MARK}%H`, ...revArgs);
   added.push(...binaryProse(numstat, "", (path, sha) => `${sha}:${path}`));
   return added.filter((a) => !SKIP_FILES.has(a.file));
 }
@@ -312,10 +374,10 @@ function binaryProse(numstatOut, defaultSha, blobSpec) {
   }
   const records = [];
   for (const { path, sha: s } of files) {
-    if (SKIP_FILES.has(path) || NEVER_SEMANTIC.test(path)) continue;
+    if (SKIP_FILES.has(path)) continue; // NEVER_SEMANTIC limits only what the semantic layer gets
     let buf;
     try {
-      buf = execFileSync("git", ["-C", repoRoot, "cat-file", "blob", blobSpec(path, s)], { maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
+      buf = gitBuf(["cat-file", "blob", blobSpec(path, s)], { stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       continue; // not present in that version (deleted)
     }
@@ -337,7 +399,7 @@ function binaryProse(numstatOut, defaultSha, blobSpec) {
 // per-run marker plus a hash, which no name can be. Merges list what they
 // bring in relative to their first parent.
 function rangeFileNames(revArgs) {
-  const out = git("-c", "core.quotePath=false", "log", "--encoding=UTF-8", "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
+  const out = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
   const names = [];
   let short = "";
   let afterHeader = false;

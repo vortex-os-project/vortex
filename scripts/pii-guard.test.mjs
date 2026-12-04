@@ -852,6 +852,138 @@ test("--range reads commit messages as UTF-8 whatever i18n.logOutputEncoding say
   }
 });
 
+// ── review round 5 regressions ──
+
+test("NEVER_SEMANTIC limits only the semantic input: a lock file git treats as binary is still keyword-checked", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Lo1Ck2Fi3Le4Bi5Na6Ry7Ch8Ec9Kk0Ll1Mm2Nn";
+  try {
+    writeFileSync(join(repo, ".gitattributes"), "package-lock.json -diff\n");
+    writeFileSync(join(repo, "package-lock.json"), `{\n  "x": "${token}"\n}\n`);
+    g("add", ".gitattributes", "package-lock.json");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /package-lock\.json:2/);
+    g("commit", "-q", "--no-verify", "-m", "chore: lock");
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /package-lock\.json:2 \([0-9a-f]+, whole file\)/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+    rmSync(join(repo, ".gitattributes"), { force: true });
+  }
+});
+
+// Commit the current index with a (bogus) GPG signature header, so that
+// log.showSignature has something to print.
+function commitSigned(message) {
+  const tree = g("write-tree");
+  const parent = g("rev-parse", "HEAD");
+  const body = `tree ${tree}\nparent ${parent}\nauthor Test Example <test@example.com> 1700000000 +0000\ncommitter Test Example <test@example.com> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----\n\n${message}\n`;
+  const sha = execFileSync("git", ["-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], { input: body, env: cleanEnv() }).toString().trim();
+  g("update-ref", "HEAD", sha);
+}
+
+// The same scenarios must give the same results whatever the git config says.
+async function configScenarios(env = {}) {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Co1Nf2Ig3Ho4St5Il6Ee7Bu8Nd9Le0Aa1Bb2Cc";
+  const cfg = cfgFile({ providers: [openai()] });
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  writeFileSync(deny, JSON.stringify({ literals: ["hidden person", "café"] }));
+  try {
+    // 1. staged: token on line 4 next to an edit on line 2 → reported as line 4
+    writeFileSync(join(repo, "h.md"), "one\ntwo\nthree\nfour\n");
+    g("add", "h.md");
+    g("commit", "-q", "--no-verify", "-m", "h");
+    const base = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "h.md"), `one\nTWO\nthree\ntoken ${token}\n`);
+    g("add", "h.md");
+    let r = await guard(["--staged"], env);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /h\.md:4\b/);
+    // 2. the same change pushed, in a signed commit: line 4, nothing sent
+    commitSigned("h edit");
+    let got = since();
+    r = await guard(["--range", `${base}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /h\.md:4 \(/);
+    assert.equal(got().length, 0);
+    g("reset", "-q", "--hard", base);
+    // 3. semantic: MOCK_BLOCK on line 4 of a non-ASCII-named doc, reported there
+    writeFileSync(join(repo, "회의록.md"), "one\nTWO\nthree\nMOCK_BLOCK\n");
+    g("add", "회의록.md");
+    g("commit", "-q", "--no-verify", "-m", "docs: 회의록");
+    got = since();
+    r = await guard(["--range", `${base}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /회의록\.md:4 \(/);
+    assert.ok(got().some((q) => q.user.includes("--- added lines in 회의록.md ---")));
+    g("reset", "-q", "--hard", base);
+    // 4. message in UTF-8 with a non-ASCII denylisted word
+    writeFileSync(join(repo, "m.md"), "m\n");
+    g("add", "m.md");
+    g("commit", "-q", "--no-verify", "-m", "Change café placeholder");
+    r = await guard(["--range", `${base}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /term "café" — [0-9a-f]+ message:1/);
+    g("reset", "-q", "--hard", base);
+    // 5. the recorded author is checked, not the one a .mailmap maps it to
+    writeFileSync(join(repo, ".mailmap"), "Alice Example <alice@example.com> Hidden Person <hp@example.com>\n");
+    g("add", ".mailmap");
+    g("-c", "user.name=Hidden Person", "-c", "user.email=hp@example.com", "commit", "-q", "--no-verify", "-m", "mailmap");
+    r = await guard(["--range", `${base}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /term "hidden person" — [0-9a-f]+ author/);
+    g("reset", "-q", "--hard", base);
+    // 6. the root commit's added lines are seen
+    const root = g("rev-list", "--max-parents=0", "HEAD");
+    got = since();
+    r = await guard(["--range", root, "--max-count=1"], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(got().some((q) => q.user.includes("--- added lines in README.md ---")));
+  } finally {
+    rmSync(deny, { force: true });
+    g("reset", "-q", "--hard", start);
+  }
+}
+
+const HOSTILE_CONFIG = {
+  "core.quotePath": "true",
+  "core.pager": "less",
+  "color.ui": "always",
+  "color.diff": "always",
+  "diff.noprefix": "true",
+  "diff.mnemonicPrefix": "true",
+  "diff.srcPrefix": "x/",
+  "diff.dstPrefix": "y/",
+  "diff.external": "true",
+  "diff.relative": "true",
+  "diff.interHunkContext": "10",
+  "diff.suppressBlankEmpty": "true",
+  "diff.colorMoved": "zebra",
+  "diff.wsErrorHighlight": "all",
+  "log.showRoot": "false",
+  "log.showSignature": "true",
+  "log.mailmap": "true",
+  "log.decorate": "full",
+  "log.follow": "true",
+  "i18n.logOutputEncoding": "ISO-8859-1",
+};
+
+test("git config scenarios: baseline with a clean config", async () => {
+  await configScenarios();
+});
+
+test("git config scenarios: identical results under a hostile config bundle and hostile environment", async () => {
+  for (const [k, v] of Object.entries(HOSTILE_CONFIG)) g("config", k, v);
+  try {
+    await configScenarios({ GIT_EXTERNAL_DIFF: "true", GIT_DIFF_OPTS: "--unified=5", GIT_PAGER: "less", PAGER: "less" });
+  } finally {
+    for (const k of Object.keys(HOSTILE_CONFIG)) g("config", "--unset", k);
+  }
+});
+
 test("the caller's repository (inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE) was never touched", () => {
   const d = (...a) => execFileSync("git", ["-C", decoy, ...a], { env: cleanEnv() }).toString().trim();
   assert.equal(d("rev-parse", "HEAD"), decoyHead);
