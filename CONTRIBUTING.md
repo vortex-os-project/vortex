@@ -46,6 +46,33 @@ Personal terms come from a local, gitignored `_publish/scripts/leak-denylist.jso
 
 Use neutral placeholders in tests and examples (`Alice`, `example.com`, `192.0.2.x`), never real people, companies or hosts.
 
+### Optional: a meaning-based check
+
+A word list only catches terms someone thought to add. The guard can also ask a language model whether text about to become public reveals private information *by meaning* — a real person's name, health or family matters, your employer and its internal affairs ("our staff still run the old version"), your schedule or whereabouts, private addresses and internal host names, credentials. Code, identifiers, generic technical discussion and the project's own public links are fine.
+
+It is **off** unless you create the local, gitignored `_publish/scripts/pii-llm.json` (copy `pii-llm.example.json`); without it nothing is sent anywhere. The config lists providers that are tried in order — the first valid answer wins:
+
+- `openai` — any OpenAI-compatible `/chat/completions` endpoint (`url`, `model`). The key comes from the environment variable named in `keyEnv`, or from `keyFile`, a file **outside** the repository (`~` is your home directory). A key written into the json itself is refused.
+- `claude` — `claude -p` with no tools, no MCP servers, no settings and no slash commands; the text goes in on standard input.
+- `codex` — `codex exec -s read-only`, text on standard input.
+
+The text is sent to each provider that gets asked, so put the one you trust most first (a model you run yourself, for example). It runs only after the word-list check passes, so text with a known hit is never sent.
+
+What it checks and what happens:
+
+| Command | Checked | `block` | `flag` |
+| --- | --- | --- | --- |
+| `--text <file>` | the whole text | exit 1 | exit 3 — look before posting |
+| `--msg <file>` (commit-msg hook) | the message, without the `commit -v` diff | commit refused | warning, commit goes ahead |
+| `--range …` (pre-push hook) | outgoing commit messages and the lines they add to prose files (`.md`, `.txt`, …) | push refused | warning, push goes ahead |
+| `--staged` (pre-commit hook) | not checked — keeps commits fast; the push covers it | | |
+
+The model must answer with one JSON object, `{"id": "<random id>", "verdict": "ok" | "flag" | "block", "reasons": [...]}`, echoing a random id generated for that request; anything else counts as no answer. The text is framed between marker lines carrying that id and every line is numbered, and the model is told to treat it as data and to flag any attempt to steer the review. Reasons name a category and a `file:line`; the guard blanks out anything in them that repeats the text.
+
+If no provider gives a valid answer, the commit, push or check is **refused**. To skip the layer deliberately for one run, set `VORTEX_PII_SEMANTIC=off` (for example `VORTEX_PII_SEMANTIC=off git push`). Other settings: `modes` (which of `text`, `msg`, `range` use it), `rangeDiff` (`"prose"`, `"all"` to include code lines, or `"off"`), `rangeDiffMaxChars` (added lines beyond this are not sent; prose goes first, and the word-list check still covers the rest), `chunkChars` and `parallel` (long text is split into overlapping chunks), `maxChars` (longer text is refused rather than partly checked), per-provider `timeoutMs`, and `projectContext` (one line of public facts about the project). `VORTEX_PII_LLM_CONFIG` points at another config file and `VORTEX_PII_LLM_PROVIDERS=openai,claude` limits or reorders the chain for one run.
+
+A model can miss things and can be wrong, so this is a second net, not a replacement for reading what you publish. Its tests run with `node --test scripts/pii-guard.test.mjs` (a mock server; no model is contacted).
+
 ## Pull requests
 
 - Keep each PR to one change, with a test in the matching `scripts/verify.mjs` when behavior changes.

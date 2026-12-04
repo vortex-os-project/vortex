@@ -16,6 +16,14 @@
 // terms it guards; see `leak-denylist.example.json`). No denylist → only the
 // built-in secret patterns run, with a warning. A present-but-broken denylist
 // FAILS CLOSED. Exit code 1 = findings (the commit/push is refused).
+//
+// Optional second layer (scripts/pii-semantic.mjs): when a local, gitignored
+// `_publish/scripts/pii-llm.json` exists, --text / --msg / --range also ask an
+// LLM whether the text reveals private information by MEANING. It runs only
+// after the keyword layer is clean (text with a known hit is never sent).
+// block → exit 1; flag → warning and exit 0, except --text exits 3 so whoever
+// posts must look first; no provider answering → exit 1 (skip the layer for
+// one run deliberately with VORTEX_PII_SEMANTIC=off). --staged never calls an LLM.
 
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 
@@ -36,6 +44,7 @@ function readTextFile(path) {
 import { execFileSync } from "node:child_process";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadSemanticConfig, checkSemantic, SemanticConfigError } from "./pii-semantic.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const git = (...args) => execFileSync("git", ["-C", repoRoot, ...args], { maxBuffer: 1 << 28 }).toString();
@@ -129,11 +138,14 @@ function scanMessageFile(path) {
   // Scan EVERY line, "#" lines included: whether git strips them depends on the
   // cleanup mode (`-m` and `--cleanup=verbatim` keep them), so fail toward
   // checking. Git's own comment template carries no personal terms.
-  scanText(readTextFile(path), "commit message");
+  const text = readTextFile(path);
+  scanText(text, "commit message");
+  return text;
 }
 
 function scanRange(revArgs) {
   const out = git("log", "--format=%H%x01%an <%ae>%x01%cn <%ce>%x01%B%x02", ...revArgs);
+  const records = []; // commit messages for the semantic layer (identities are never sent)
   for (const rec of out.split("\x02")) {
     const [sha, author, committer, body] = rec.trim().split("\x01");
     if (!sha) continue;
@@ -141,7 +153,66 @@ function scanRange(revArgs) {
     scanLine(author, `${short} author`);
     scanLine(committer, `${short} committer`);
     scanText(body ?? "", `${short} message`);
+    records.push({ text: `--- commit ${short} message ---`, label: `commit ${short}` }, ...toRecords(body ?? "", `${short} message`));
   }
+  return records;
+}
+
+// ── semantic-layer input ──
+
+function toRecords(text, label) {
+  return text.split(/\r?\n/).map((t, i) => ({ text: t, label: `${label}:${i + 1}` }));
+}
+
+// `git commit -v` appends the diff below a scissors line, which git always
+// strips — it is not part of the message, so it is not sent.
+function dropScissors(text) {
+  const lines = text.split(/\r?\n/);
+  const cut = lines.findIndex((l) => /^\S -{24} >8 -{24}$/.test(l));
+  return (cut === -1 ? lines : lines.slice(0, cut)).join("\n");
+}
+
+const PROSE_FILE = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i;
+const NEVER_SEMANTIC = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|LICEN[CS]E(?:\.\w+)?)$|\.(?:min\.js|map|lock|snap)$|(?:^|\/)dist\//i;
+
+// Added lines of the outgoing commits, for the semantic layer. Prose files
+// (docs, changelog) come first so the size cap never squeezes them out behind
+// code; with rangeDiff "prose" (the default) only they are sent at all — code
+// stays with the keyword layer. Returns { records, skipped } (chars over the cap).
+function rangeAddedRecords(revArgs, which, maxChars) {
+  const out = git("log", "--no-merges", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--format=%x02%h", ...revArgs);
+  const prose = [];
+  const other = [];
+  for (const commit of out.split("\x02")) {
+    const short = commit.slice(0, commit.indexOf("\n")).trim();
+    let file = null;
+    let lineNo = 0;
+    let inHunk = false;
+    for (const line of commit.split("\n")) {
+      if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
+      if (!inHunk && line.startsWith("+++ ")) { file = line.slice(4).replace(/^b\//, ""); continue; }
+      const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
+      if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
+      if (!inHunk || !file || !line.startsWith("+")) continue;
+      const rec = { text: line.slice(1).replace(/\r$/, ""), label: `${file}:${lineNo} (${short})`, file };
+      lineNo++;
+      if (SKIP_FILES.has(file) || NEVER_SEMANTIC.test(file)) continue;
+      if (PROSE_FILE.test(file)) prose.push(rec);
+      else if (which === "all") other.push(rec);
+    }
+  }
+  const records = [];
+  let used = 0;
+  let skipped = 0;
+  let lastFile = null;
+  for (const r of [...prose, ...other]) {
+    const len = r.text.length + 1;
+    if (used + len > maxChars) { skipped += len; continue; }
+    if (r.file !== lastFile) { records.push({ text: `--- added lines in ${r.file} ---`, label: `added lines in ${r.file}` }); lastFile = r.file; }
+    records.push({ text: r.text, label: r.label });
+    used += len;
+  }
+  return { records, skipped };
 }
 
 function installHooks() {
@@ -179,12 +250,28 @@ function installHooks() {
 const [mode, arg, ...rest] = process.argv.slice(2);
 if (mode === "--install-hooks") { installHooks(); process.exit(0); }
 if (["--staged", "--msg", "--range", "--text"].includes(mode)) deny = loadDenylist();
+let semanticInput = null; // (cfg) => records; built only if the semantic layer runs
 if (mode === "--staged") scanStaged();
-else if (mode === "--msg" && arg) scanMessageFile(arg);
+else if (mode === "--msg" && arg) {
+  const text = scanMessageFile(arg);
+  semanticInput = () => toRecords(dropScissors(text), "commit message");
+}
 // PR titles/bodies and comments on a public repo are as public as the code, but no git hook
 // sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
-else if (mode === "--text" && arg) scanText(readTextFile(arg), arg);
-else if (mode === "--range" && arg) scanRange([arg, ...rest]);
+else if (mode === "--text" && arg) {
+  const text = readTextFile(arg);
+  scanText(text, arg);
+  semanticInput = () => toRecords(text, arg);
+}
+else if (mode === "--range" && arg) {
+  const messages = scanRange([arg, ...rest]);
+  semanticInput = (cfg) => {
+    if (cfg.rangeDiff === "off") return messages;
+    const { records, skipped } = rangeAddedRecords([arg, ...rest], cfg.rangeDiff, cfg.rangeDiffMaxChars);
+    if (skipped) console.error(`[pii-guard] note: ${skipped} characters of added lines were over rangeDiffMaxChars and were NOT sent to the semantic check (the keyword layer still covered them).`);
+    return [...messages, ...records];
+  };
+}
 else {
   console.error("usage: pii-guard.mjs --staged | --msg <file> | --text <file> | --range <A..B> | --install-hooks");
   process.exit(2);
@@ -197,4 +284,50 @@ if (findings.length) {
   console.error("[pii-guard] Remove the term (use a neutral placeholder) or, for a genuine false positive, tighten the denylist.");
   process.exit(1);
 }
-console.log(`[pii-guard] clean (${mode}).`);
+
+// The semantic layer returns an exit code instead of calling process.exit():
+// exiting while fetch() handles are closing aborts Node on Windows (a libuv
+// assertion, exit 127), which would turn a clear refusal into a crash.
+async function semanticLayer() {
+  let cfg;
+  try {
+    cfg = loadSemanticConfig({ repoRoot });
+  } catch (e) {
+    if (!(e instanceof SemanticConfigError)) throw e;
+    console.error(`[pii-guard] REFUSED — the semantic-check config is present but invalid: ${e.message} (fail closed).`);
+    return { code: 1 };
+  }
+  const which = mode.slice(2);
+  if (!cfg) return { code: 0, note: "; semantic layer not configured" };
+  if (cfg.off) return { code: 0, note: `; semantic layer off: ${cfg.off}` };
+  if (!cfg.modes.includes(which)) return { code: 0, note: `; semantic layer not enabled for --${which}` };
+  const r = await checkSemantic(semanticInput(cfg), cfg);
+  const via = [...r.providers].join(", ") || "-";
+  if (r.verdict === "error") {
+    console.error("[pii-guard] REFUSED — the semantic privacy check could not get a valid answer:");
+    for (const e of r.errors.slice(0, 10)) console.error("  - " + e);
+    console.error("[pii-guard] Fix the provider (see _publish/scripts/pii-llm.json), or skip this layer deliberately for ONE run:");
+    console.error("[pii-guard]   sh: VORTEX_PII_SEMANTIC=off <command>   PowerShell: $env:VORTEX_PII_SEMANTIC='off'; <command>; Remove-Item Env:VORTEX_PII_SEMANTIC");
+    return { code: 1 };
+  }
+  if (r.verdict === "block") {
+    console.error(`[pii-guard] REFUSED — the semantic privacy check found private information (${via}):`);
+    for (const x of r.reasons.length ? r.reasons : ["(no reason given)"]) console.error("  - " + x);
+    console.error("[pii-guard] Rewrite it with neutral placeholders. For a false positive you are sure of, skip this layer for one run with VORTEX_PII_SEMANTIC=off.");
+    return { code: 1 };
+  }
+  if (r.verdict === "flag") {
+    console.error(`[pii-guard] WARNING — the semantic privacy check flagged possible private information (${via}):`);
+    for (const x of r.reasons.length ? r.reasons : ["(no reason given)"]) console.error("  - " + x);
+    if (mode === "--text") {
+      console.error("[pii-guard] Look at the text before posting it (exit 3 = needs a human look).");
+      return { code: 3 };
+    }
+    console.error("[pii-guard] Not blocking — check it before it becomes public.");
+  }
+  return { code: 0, note: `; semantic ${r.verdict} via ${via}, ${r.chunks} chunk(s), ${(r.ms / 1000).toFixed(1)}s` };
+}
+
+const { code, note = "" } = semanticInput ? await semanticLayer() : { code: 0 };
+if (code === 0) console.log(`[pii-guard] clean (${mode}${note}).`);
+process.exitCode = code;

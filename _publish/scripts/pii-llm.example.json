@@ -1,0 +1,13 @@
+{
+  "_comment": "Optional SEMANTIC layer of scripts/pii-guard.mjs. COPY this to pii-llm.json (gitignored) to turn it on; without that file nothing is sent anywhere. Providers are tried in order and the first valid answer wins; if none answers, the commit/push/post is refused (skip the layer for one run with VORTEX_PII_SEMANTIC=off). Never put a key in this file: an openai provider reads it from the environment variable named in keyEnv, or from keyFile (a path OUTSIDE the repository; ~ = your home directory). Remove the providers you do not use. The text is sent to every provider that gets asked, so list the one you trust most first.",
+  "providers": [
+    { "type": "openai", "url": "http://<host>:<port>/v1", "model": "<model>", "keyEnv": "<ENV_VAR_NAME>", "keyFile": "~/.config/vortex/<key-file>", "timeoutMs": 60000 },
+    { "type": "claude", "timeoutMs": 120000 },
+    { "type": "codex", "timeoutMs": 180000 }
+  ],
+  "modes": ["text", "msg", "range"],
+  "rangeDiff": "prose",
+  "rangeDiffMaxChars": 32000,
+  "chunkChars": 4000,
+  "parallel": 2
+}
