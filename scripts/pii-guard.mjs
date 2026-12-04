@@ -96,7 +96,7 @@ function scanLine(line, where) {
 }
 
 function scanText(text, label) {
-  text.split("\n").forEach((line, i) => scanLine(line, `${label}:${i + 1}`));
+  text.split(/\r?\n/).forEach((line, i) => scanLine(line, `${label}:${i + 1}`));
 }
 
 function scanIdentity() {

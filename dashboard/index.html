@@ -241,7 +241,7 @@ const I18N = {
     "health.run":"Run check now","health.fixLabel":"Fix (run after confirm):","health.cached":" (cached {0}s ago)","health.justRan":" (just ran)",
     "health.overall":"Overall: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"Fix (manual): ","health.checking":"Checking… (incl. npm audit, may take tens of seconds)","health.failed":"Check failed",
     "health.running":"{0} running… (may take tens of seconds)","health.fixOk":"done","health.fixFail":"failed / warn","health.fixNoOut":"(no output)","health.runFail":"Run failed (server connection?)",
-    "fix.audit":"Run `npm audit fix`? It changes dependencies (package-lock).","fix.reindex":"Run `vortex reindex`? It regenerates the _INDEX.md files.","fix.rebuild-ontos":"Run `rebuild-ontos`? It regenerates the ontos index (a derived artifact).",
+    "fix.audit":"Run `npm audit fix`? It changes dependencies (package-lock).","fix.reindex":"Run `vortex reindex`? It regenerates the _INDEX.md files.","fix.rebuild-ontos":"Run `rebuild-ontos`? It regenerates the ontos index (a derived artifact). With extraction sync on, the first run on this machine also exports existing verdicts to data/ontos/sync/.",
     "foot":"127.0.0.1 only · Viewing never changes your records (with extraction sync on, opening the extraction view may start a background rebuild that, the first time, exports existing verdicts to data/ontos/sync/); only explicit buttons act — health fixes (npm audit fix, reindex, rebuild-ontos), knowledge-graph extraction runs (spend LLM tokens), and code-map register / analyze / remove. Click an item to open the source file read-only.",
   },
   ko: {
@@ -287,7 +287,7 @@ const I18N = {
     "health.run":"지금 점검 실행","health.fixLabel":"수정(확인 후 실행):","health.cached":" (캐시 {0}초 전)","health.justRan":" (방금 실행)",
     "health.overall":"전체: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"고치기(수동): ","health.checking":"점검 중… (npm audit 포함, 수십 초 가능)","health.failed":"점검 실패",
     "health.running":"{0} 실행 중… (수십 초 걸릴 수 있음)","health.fixOk":"완료","health.fixFail":"실패 / 경고","health.fixNoOut":"(출력 없음)","health.runFail":"실행 실패 (서버 연결?)",
-    "fix.audit":"`npm audit fix` 를 실행할까요? 의존성(package-lock)을 바꿉니다.","fix.reindex":"`vortex reindex` 를 실행할까요? _INDEX.md 들을 재생성합니다.","fix.rebuild-ontos":"`rebuild-ontos` 를 실행할까요? ontos 색인(파생물)을 재생성합니다.",
+    "fix.audit":"`npm audit fix` 를 실행할까요? 의존성(package-lock)을 바꿉니다.","fix.reindex":"`vortex reindex` 를 실행할까요? _INDEX.md 들을 재생성합니다.","fix.rebuild-ontos":"`rebuild-ontos` 를 실행할까요? ontos 색인(파생물)을 재생성합니다. 추출 동기화를 켠 경우 이 PC의 첫 실행은 기존 판정을 data/ontos/sync/로 내보냅니다.",
     "foot":"127.0.0.1 전용 · 화면을 보기만 해서는 기록이 바뀌지 않습니다(추출 동기화를 켠 경우 추출 화면을 열면 백그라운드 재구성이 시작될 수 있고, 처음 한 번은 기존 판정을 data/ontos/sync/로 내보냅니다). 명시적인 버튼만 동작합니다 — 점검 수정(npm audit fix · 재색인 · rebuild-ontos), 지식그래프 추출 실행(LLM 토큰 사용), 코드맵 등록·분석·삭제. 항목 클릭 시 원본 파일을 읽기 전용으로 엽니다(뒤로가기로 복귀).",
   },
   ja: {
@@ -331,7 +331,7 @@ const I18N = {
     "health.run":"今すぐ点検","health.fixLabel":"修正（確認後に実行）:","health.cached":"（キャッシュ {0}秒前）","health.justRan":"（実行直後）",
     "health.overall":"全体: {0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修正（手動）: ","health.checking":"点検中…（npm audit を含む、数十秒かかる場合あり）","health.failed":"点検失敗",
     "health.running":"{0} 実行中…（数十秒かかる場合あり）","health.fixOk":"完了","health.fixFail":"失敗 / 警告","health.fixNoOut":"（出力なし）","health.runFail":"実行失敗（サーバー接続?）",
-    "fix.audit":"`npm audit fix` を実行しますか? 依存関係（package-lock）を変更します。","fix.reindex":"`vortex reindex` を実行しますか? _INDEX.md を再生成します。","fix.rebuild-ontos":"`rebuild-ontos` を実行しますか? ontos インデックス（派生物）を再生成します。",
+    "fix.audit":"`npm audit fix` を実行しますか? 依存関係（package-lock）を変更します。","fix.reindex":"`vortex reindex` を実行しますか? _INDEX.md を再生成します。","fix.rebuild-ontos":"`rebuild-ontos` を実行しますか? ontos インデックス（派生物）を再生成します。抽出同期を有効にしている場合、この PC での初回実行は既存の判定を data/ontos/sync/ に書き出します。",
     "foot":"127.0.0.1 のみ · 閲覧するだけでは記録は変わりません（抽出同期を有効にしている場合、抽出画面を開くとバックグラウンドの再構築が始まることがあり、初回は既存の判定を data/ontos/sync/ に書き出します）。明示的なボタンだけが動作します — 点検の修正（npm audit fix・再インデックス・rebuild-ontos）、知識グラフ抽出の実行（LLM トークンを使用）、コードマップの登録・分析・削除。項目をクリックすると元ファイルを読み取り専用で開きます（戻るで復帰）。",
   },
   zh: {
@@ -375,7 +375,7 @@ const I18N = {
     "health.run":"立即检查","health.fixLabel":"修复（确认后执行）：","health.cached":"（缓存 {0} 秒前）","health.justRan":"（刚刚执行）",
     "health.overall":"总体：{0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修复（手动）：","health.checking":"检查中…（含 npm audit，可能耗时数十秒）","health.failed":"检查失败",
     "health.running":"{0} 执行中…（可能耗时数十秒）","health.fixOk":"完成","health.fixFail":"失败 / 警告","health.fixNoOut":"（无输出）","health.runFail":"执行失败（服务器连接?）",
-    "fix.audit":"运行 `npm audit fix`？它会改动依赖（package-lock）。","fix.reindex":"运行 `vortex reindex`？它会重新生成各 _INDEX.md。","fix.rebuild-ontos":"运行 `rebuild-ontos`？它会重新生成 ontos 索引（派生物）。",
+    "fix.audit":"运行 `npm audit fix`？它会改动依赖（package-lock）。","fix.reindex":"运行 `vortex reindex`？它会重新生成各 _INDEX.md。","fix.rebuild-ontos":"运行 `rebuild-ontos`？它会重新生成 ontos 索引（派生物）。开启抽取同步时，本机首次运行还会把已有判定导出到 data/ontos/sync/。",
     "foot":"仅 127.0.0.1 · 仅浏览不会改变你的记录（开启抽取同步时，打开抽取页面可能启动后台重建，首次会把已有判定导出到 data/ontos/sync/）；只有明确的按钮会执行操作 — 检查修复（npm audit fix、重建索引、rebuild-ontos）、知识图谱抽取（消耗 LLM token）、代码地图的登记/分析/删除。点击条目以只读方式打开源文件（返回键回到仪表盘）。",
   },
 };

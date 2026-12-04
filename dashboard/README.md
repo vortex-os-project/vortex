@@ -14,7 +14,9 @@ dashboard's own header + a same-host origin):
 
 - **Health fixes** (`/api/fix`) — `npm audit fix` (changes dependencies /
   `package-lock.json`), `vortex reindex` (regenerates `_INDEX.md` files),
-  `rebuild-ontos` (regenerates the derived knowledge-graph index).
+  `rebuild-ontos` (regenerates the derived knowledge-graph index; with
+  extraction sync on, its first run on a machine also exports existing
+  verdicts to `data/ontos/sync/`).
 - **Knowledge-graph extraction** (`/api/extraction/run`) — runs a mining batch
   that spends LLM tokens and records new candidates.
 - **Code map** (`/api/code-map/add-target` · `/index` · `/remove-target`) —

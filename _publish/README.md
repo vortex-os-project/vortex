@@ -166,10 +166,13 @@ and an important claim still closes by reading the pointed-at file.
 
 ## Status dashboard (`vortex dashboard`)
 
-A LOCAL, read-only web page over the instance's `data/` — record counts, active
+A LOCAL web page over the instance's `data/` — record counts, active
 handoffs, recurring failures, the ontos knowledge graph, code-map visualization,
-health checks. Loopback only (127.0.0.1), never writes to your data, and no
-extra installs (Node built-ins).
+health checks. Loopback only (127.0.0.1), no extra installs (Node built-ins).
+Viewing never changes your records; only explicit buttons act (health fixes,
+knowledge-graph extraction runs, code-map register / analyze / remove), and
+with extraction sync on, opening the extraction view may start a background
+rebuild. See `dashboard/README.md` for exactly what each button writes.
 
 ```bash
 npx vortex dashboard            # start (or confirm) this instance's dashboard
