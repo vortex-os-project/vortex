@@ -33,7 +33,10 @@ import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "n
 // PowerShell's `>` writes UTF-16LE) and drop a UTF-8 BOM. Without this a
 // UTF-16 file reads as UTF-8 with a NUL between every letter and nothing matches.
 function readTextFile(path) {
-  const buf = readFileSync(path);
+  return decodeText(readFileSync(path));
+}
+
+function decodeText(buf) {
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
   if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
     const le = Buffer.alloc(buf.length - 2);
@@ -120,7 +123,9 @@ function scanIdentity() {
 }
 
 function scanStaged() {
-  const diff = git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "-U0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMR");
+  const diff = git("-c", "core.quotePath=false", "diff", "--cached", ...DIFF_OPTS, "--diff-filter=ACMR");
+  // Prose that git treats as binary (a "-diff" attribute, UTF-16) has no hunks.
+  for (const r of binaryProse(git("diff", "--cached", ...NUMSTAT_OPTS, "--diff-filter=ACMR"), "", (path) => `:${path}`)) scanLine(r.text, r.label);
   let file = null;
   let lineNo = 0;
   let inHunk = false; // file headers ("+++ b/…") appear only BETWEEN hunks
@@ -147,16 +152,26 @@ function scanMessageFile(path) {
 }
 
 function scanRange(revArgs) {
-  const out = git("log", "--format=%H%x01%an <%ae>%x01%cn <%ce>%x01%B%x02", ...revArgs);
+  // Records start at a line holding the per-run marker (see MARK): a fixed
+  // separator byte could occur in a message body and cut the record short.
+  // Names and e-mails never contain a newline, so they take one line each.
+  const out = git("log", "--no-show-signature", `--format=${MARK}%H%n%an <%ae>%n%cn <%ce>%n%B`, ...revArgs);
+  const commits = [];
+  let cur = null;
+  for (const line of out.split("\n")) {
+    const m = line.match(MARK_LINE);
+    if (m) { cur = { sha: m[1], lines: [] }; commits.push(cur); continue; }
+    if (cur) cur.lines.push(line);
+  }
   const records = []; // commit messages for the semantic layer (identities are never sent)
-  for (const rec of out.split("\x02")) {
-    const [sha, author, committer, body] = rec.trim().split("\x01");
-    if (!sha) continue;
+  for (const { sha, lines } of commits) {
     const short = sha.slice(0, 8);
+    const [author = "", committer = "", ...body] = lines;
+    const text = body.join("\n").replace(/\n+$/, "");
     scanLine(author, `${short} author`);
     scanLine(committer, `${short} committer`);
-    scanText(body ?? "", `${short} message`);
-    records.push({ text: `--- commit ${short} message ---`, label: `commit ${short}` }, ...toRecords(body ?? "", `${short} message`));
+    scanText(text, `${short} message`);
+    records.push({ text: `--- commit ${short} message ---`, label: `commit ${short}` }, ...toRecords(text, `${short} message`));
   }
   return records;
 }
@@ -265,7 +280,52 @@ function rangeAddedLines(revArgs) {
   for (const sha of git("rev-list", "--min-parents=3", ...revArgs).split("\n").filter(Boolean)) {
     parseAddedLines(git("-c", "core.quotePath=false", "diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha.slice(0, 8));
   }
+  const numstat = git("log", "--root", "--diff-merges=first-parent", ...NUMSTAT_OPTS, `--format=${MARK}%H`, ...revArgs);
+  added.push(...binaryProse(numstat, "", (path, sha) => `${sha}:${path}`));
   return added.filter((a) => !SKIP_FILES.has(a.file));
+}
+
+// Prose that git shows only as "Binary files … differ" — a "-diff" attribute,
+// or UTF-16 text — has no hunks, so its added lines would never be seen. For
+// those files the new version is read from git and decoded (BOM-aware, as for
+// --text), and EVERY line of it is checked. Text that still cannot be decoded
+// is refused rather than passed unseen.
+const NUMSTAT_OPTS = ["--numstat", "-z", "--no-color", "--no-ext-diff", "--no-textconv"];
+const BINARY_PROSE = /\.(?:md|mdx|markdown|txt|rst|adoc|html?)$|(?:^|\/)[^/.]+$/i;
+
+function binaryProse(numstatOut, defaultSha, blobSpec) {
+  const tokens = numstatOut.split("\0");
+  const files = [];
+  let sha = defaultSha;
+  for (let i = 0; i < tokens.length; i++) {
+    let t = tokens[i].replace(/^\n/, "");
+    const m = t.match(MARK_LINE);
+    if (m) { sha = m[1]; continue; }
+    const st = t.match(/^(-|\d+)\t(-|\d+)\t([\s\S]*)$/);
+    if (!st) continue;
+    let path = st[3];
+    if (path === "") { i += 2; path = tokens[i] ?? ""; } // rename / copy: "\0old\0new"
+    if (st[1] === "-" && path) files.push({ path, sha });
+  }
+  const records = [];
+  for (const { path, sha: s } of files) {
+    if (SKIP_FILES.has(path) || NEVER_SEMANTIC.test(path) || !BINARY_PROSE.test(path)) continue;
+    let buf;
+    try {
+      buf = execFileSync("git", ["-C", repoRoot, "cat-file", "blob", blobSpec(path, s)], { maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      continue; // not present in that version (deleted)
+    }
+    const short = s ? s.slice(0, 8) : "";
+    const where = `${safeName(path)}${short ? ` (${short})` : ""}`;
+    const text = decodeText(buf);
+    if (text.includes("\0")) {
+      findings.push(`could not inspect text of ${where} — git treats it as binary and it is not UTF-8/UTF-16 text`);
+      continue;
+    }
+    text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(path)}:${n + 1} (${short ? `${short}, ` : ""}whole file)`, file: path }));
+  }
+  return records;
 }
 
 // Every path the outgoing commits touch (added, changed, renamed — including
@@ -274,7 +334,7 @@ function rangeAddedLines(revArgs) {
 // per-run marker plus a hash, which no name can be. Merges list what they
 // bring in relative to their first parent.
 function rangeFileNames(revArgs) {
-  const out = git("-c", "core.quotePath=false", "log", "--root", "--diff-merges=first-parent", "--name-only", "-z", `--format=${MARK}%h`, ...revArgs);
+  const out = git("-c", "core.quotePath=false", "log", "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
   const names = [];
   let short = "";
   let afterHeader = false;

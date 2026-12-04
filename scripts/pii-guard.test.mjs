@@ -699,6 +699,92 @@ test("a multi-character comment prefix (core.commentString) still cuts the commi
   assert.ok(!got().some((q) => q.user.includes("MOCK_BLOCK")));
 });
 
+// ── review round 3 regressions ──
+
+test("--range / --staged: prose git treats as binary (-diff attribute, UTF-16) is decoded and checked; undecodable prose is refused", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Bi1Na2Ry3Pr4Os5Ee6Xa7Mp8Le9Aa0Bb1Cc2Dd";
+  const cfg = cfgFile({ providers: [openai()] });
+  try {
+    // 1. "*.md -diff": plain UTF-8, but git shows only "Binary files … differ"
+    writeFileSync(join(repo, ".gitattributes"), "attr.md -diff\n");
+    writeFileSync(join(repo, "attr.md"), `intro\ntoken ${token}\n`);
+    g("add", ".gitattributes", "attr.md");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /secret-shaped value .* attr\.md:2/);
+    g("commit", "-q", "--no-verify", "-m", "docs: attr");
+    let got = since();
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /secret-shaped value .* attr\.md:2 \([0-9a-f]+, whole file\)/);
+    assert.equal(got().length, 0);
+    g("reset", "-q", "--hard", start);
+
+    // 2. UTF-16LE with BOM: keyword layer sees the token; semantic layer gets the decoded text
+    writeFileSync(join(repo, "wide.md"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`첫 줄\r\ntoken ${token}\r\n`, "utf16le")]));
+    g("add", "wide.md");
+    g("commit", "-q", "--no-verify", "-m", "docs: wide");
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /secret-shaped value .* wide\.md:2/);
+    g("reset", "-q", "--hard", start);
+    writeFileSync(join(repo, "wide.md"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("첫 줄\r\nMOCK_FLAG 둘째 줄\r\n", "utf16le")]));
+    g("add", "wide.md");
+    g("commit", "-q", "--no-verify", "-m", "docs: wide 2");
+    got = since();
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /WARNING/);
+    assert.ok(got().some((q) => q.user.includes("MOCK_FLAG 둘째 줄")), "decoded UTF-16 text reaches the semantic layer");
+    g("reset", "-q", "--hard", start);
+
+    // 3. truly undecodable "prose" is refused, not passed unseen
+    writeFileSync(join(repo, "blob.md"), Buffer.from([0x61, 0x00, 0x62, 0x00, 0x00, 0x63]));
+    g("add", "blob.md");
+    g("commit", "-q", "--no-verify", "-m", "docs: blob");
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /could not inspect text of blob\.md/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+    rmSync(join(repo, ".gitattributes"), { force: true });
+  }
+});
+
+test("--range: U+0001 / U+0002 in a commit message neither hide what follows nor crash", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Ms1Gb2Od3Yc4Tl5Ch6Ar7Sx8Yz9Ab0Cd1Ef2Gh";
+  for (const ctl of ["\x01", "\x02"]) {
+    const msgFile = join(work, `msg-${++n}.txt`);
+    writeFileSync(msgFile, `docs: note\n\nx${ctl} token ${token}\nmore\n`);
+    writeFileSync(join(repo, "m.md"), `${ctl === "\x01" ? "one" : "two"}\n`);
+    g("add", "m.md");
+    g("commit", "-q", "--cleanup=verbatim", "-F", msgFile);
+    const r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+    assert.equal(r.code, 1, `${JSON.stringify(ctl)}: ${r.out}`);
+    assert.match(r.out, /secret-shaped value .* message:3/);
+    assert.doesNotMatch(r.out, /TypeError|at scanRange/);
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("--staged ignores diff.external (an external diff tool would hide the added lines)", async () => {
+  const token = "gh" + "p_" + "Ex1Te2Rn3Al4Di5Ff6Gh7Ij8Kl9Mn0Op1Qr2St";
+  g("config", "diff.external", "true");
+  try {
+    writeFileSync(join(repo, "ext.md"), `token ${token}\n`);
+    g("add", "ext.md");
+    const r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /secret-shaped value .* ext\.md:1/);
+  } finally {
+    g("config", "--unset", "diff.external");
+    g("reset", "-q", "ext.md");
+    rmSync(join(repo, "ext.md"), { force: true });
+  }
+});
+
 test("the caller's repository (inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE) was never touched", () => {
   const d = (...a) => execFileSync("git", ["-C", decoy, ...a], { env: cleanEnv() }).toString().trim();
   assert.equal(d("rev-parse", "HEAD"), decoyHead);
