@@ -44,6 +44,7 @@ function readTextFile(path) {
   return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
 }
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadSemanticConfig, checkSemantic, SemanticConfigError } from "./pii-semantic.mjs";
@@ -119,7 +120,7 @@ function scanIdentity() {
 }
 
 function scanStaged() {
-  const diff = git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "-U0", "--inter-hunk-context=0", "--diff-filter=ACMR");
+  const diff = git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "-U0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMR");
   let file = null;
   let lineNo = 0;
   let inHunk = false; // file headers ("+++ b/…") appear only BETWEEN hunks
@@ -170,7 +171,8 @@ function toRecords(text, label) {
 // strips — it is not part of the message, so it is not sent.
 function dropScissors(text) {
   const lines = text.split(/\r?\n/);
-  const cut = lines.findIndex((l) => /^\S -{24} >8 -{24}$/.test(l));
+  // The comment prefix may be several characters (core.commentString, git 2.45+).
+  const cut = lines.findIndex((l) => /^\S+ -{24} >8 -{24}$/.test(l));
   return (cut === -1 ? lines : lines.slice(0, cut)).join("\n");
 }
 
@@ -201,31 +203,47 @@ function headerPath(rest) {
 
 // A file name as shown in labels and in the headers sent to a provider:
 // control characters (terminal escapes, newlines that would forge an
-// unnumbered line) and bidirectional overrides become "?".
+// unnumbered line) and bidirectional overrides become "?". A name that holds
+// a secret-shaped value is never printed at all — it is shown by number.
+const withheldNames = new Map();
+function hasSecret(s) {
+  return SECRET_PATTERNS.some((re) => [...s.matchAll(new RegExp(re.source, "g"))].some((m) => !isDummySecret(m[0])));
+}
 function safeName(name) {
+  if (hasSecret(name)) {
+    if (!withheldNames.has(name)) withheldNames.set(name, withheldNames.size + 1);
+    return `file name #${withheldNames.get(name)}`;
+  }
   return name.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
 }
 
-// -U0 alone is not enough: diff.interHunkContext / log.showRoot in the user's
-// config would add context lines the parser does not count, or hide the root
-// commit's diff.
-const DIFF_OPTS = ["-p", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv"];
+// The user's git config must not change what the parser sees: -U0 alone is
+// not enough (diff.interHunkContext adds context lines the parser would not
+// count), log.showRoot=false hides the root commit's diff (hence --root), and
+// diff.noprefix / diff.mnemonicPrefix change the "b/" the header parser strips.
+const DIFF_OPTS = ["-p", "-U0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-textconv"];
+
+// Commit boundaries in `git log` output are marked with a value chosen afresh
+// for every run: a fixed control character could also occur inside an added
+// line or a file name and would cut a record short, hiding what follows.
+const MARK = `@@pii-${randomBytes(8).toString("hex")}@@`;
+const MARK_LINE = new RegExp(`^${MARK}([0-9a-f]+)$`);
 
 function parseAddedLines(out, added, fixedShort) {
-  for (const commit of out.split("\x02")) {
-    const short = fixedShort ?? commit.slice(0, commit.indexOf("\n")).trim();
-    let file = null;
-    let lineNo = 0;
-    let inHunk = false;
-    for (const line of commit.split("\n")) {
-      if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
-      if (!inHunk && line.startsWith("+++ ")) { file = line === "+++ /dev/null" ? null : headerPath(line.slice(4)); continue; }
-      const hunk = line.match(/^@@@* -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )*\+(\d+)/);
-      if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
-      if (!inHunk || !file || !line.startsWith("+")) continue;
-      added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${safeName(file)}:${lineNo} (${short})`, file });
-      lineNo++;
-    }
+  let short = fixedShort ?? "";
+  let file = null;
+  let lineNo = 0;
+  let inHunk = false;
+  for (const line of out.split("\n")) {
+    const m = fixedShort ? null : line.match(MARK_LINE);
+    if (m) { short = m[1]; file = null; inHunk = false; continue; }
+    if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
+    if (!inHunk && line.startsWith("+++ ")) { file = line === "+++ /dev/null" ? null : headerPath(line.slice(4)); continue; }
+    const hunk = line.match(/^@@@* -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )*\+(\d+)/);
+    if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
+    if (!inHunk || !file || !line.startsWith("+")) continue;
+    added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${safeName(file)}:${lineNo} (${short})`, file });
+    lineNo++;
   }
 }
 
@@ -235,7 +253,7 @@ function parseAddedLines(out, added, fixedShort) {
 // remerge produces nothing for an octopus merge (3+ parents), so those are
 // diffed against their first parent instead.
 function rangeAddedLines(revArgs) {
-  const base = ["-c", "core.quotePath=false", "log", "--root", ...DIFF_OPTS, "--format=%x02%h"];
+  const base = ["-c", "core.quotePath=false", "log", "--root", ...DIFF_OPTS, `--format=${MARK}%h`];
   let out;
   try {
     out = git(...base, "--diff-merges=remerge", ...revArgs);
@@ -251,16 +269,19 @@ function rangeAddedLines(revArgs) {
 }
 
 // Every path the outgoing commits touch (added, changed, renamed — including
-// a rename or an empty file with no added line), NUL-separated so no name is
-// quoted or split. Merges list what they bring in relative to their first parent.
+// a rename or an empty file with no added line). With -z each name ends in a
+// NUL and is never quoted; a commit header is a token that is exactly the
+// per-run marker plus a hash, which no name can be. Merges list what they
+// bring in relative to their first parent.
 function rangeFileNames(revArgs) {
-  const out = git("-c", "core.quotePath=false", "log", "--root", "--diff-merges=first-parent", "--name-only", "-z", "--format=%x02%h", ...revArgs);
+  const out = git("-c", "core.quotePath=false", "log", "--root", "--diff-merges=first-parent", "--name-only", "-z", `--format=${MARK}%h`, ...revArgs);
   const names = [];
   let short = "";
   let afterHeader = false;
   for (let t of out.split("\0")) {
-    if (t.startsWith("\x02")) { short = t.slice(1).trim(); afterHeader = true; continue; }
-    if (afterHeader && t.startsWith("\n")) t = t.slice(1);
+    const m = t.match(MARK_LINE);
+    if (m) { short = m[1]; afterHeader = true; continue; }
+    if (afterHeader && t.startsWith("\n")) t = t.slice(1); // the newline that ends the header line
     afterHeader = false;
     if (t) names.push({ name: t, short });
   }
@@ -346,7 +367,10 @@ else if (mode === "--range" && arg) {
   const added = rangeAddedLines([arg, ...rest]);
   for (const a of added) scanLine(a.text, a.label);
   // File names are public too (and are sent in the semantic headers).
-  for (const f of rangeFileNames([arg, ...rest])) scanLine(f.name, `${f.short} file name ${safeName(f.name)}`);
+  // A name in which a secret-shaped value is found is reported by number only.
+  for (const f of rangeFileNames([arg, ...rest])) {
+    scanLine(f.name, hasSecret(f.name) ? `${f.short} ${safeName(f.name)}` : `${f.short} file name ${safeName(f.name)}`);
+  }
   semanticInput = (cfg) => {
     if (cfg.rangeDiff === "off") return messages;
     const { records, skipped } = rangeSemanticRecords(added, cfg.rangeDiff, cfg.rangeDiffMaxChars);

@@ -638,6 +638,67 @@ test("--range: log.showRoot=false does not hide the root commit; diff.interHunkC
   }
 });
 
+// ── review round 2 regressions ──
+
+test("--range: a U+0002 inside an added line does not hide the lines after it", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Uu2Tt3Ss4Rr5Qq6Pp7Oo8Nn9Mm0Ll1Kk2Jj3Ii";
+  writeFileSync(join(repo, "ctl.md"), `ab\x02cd\ntoken ${token}\n`);
+  g("add", "ctl.md");
+  g("commit", "-q", "-m", "docs: ctl");
+  const got = since();
+  const r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /secret-shaped value .* ctl\.md:2/);
+  assert.equal(got().length, 0);
+  g("reset", "-q", "--hard", start);
+});
+
+test("--range: names starting with U+0001 / U+0002 are still checked, and a secret in a name is never printed", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Na1Mb2Lc3Kd4Je5If6Hg7Gh8Fi9Ej0Dk1Cl2Bm";
+  const blob = (c) => execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: c, env: cleanEnv() }).toString().trim();
+  g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob("a\n")},\x01a.md`);
+  g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob("harmless\n")},\x02${token}.md`);
+  g("commit", "-q", "-m", "docs: odd names");
+  const got = since();
+  const r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /secret-shaped value .* file name #1/);
+  assert.ok(!r.out.includes(token) && !r.out.includes(token.slice(4)), "the secret in the name is not printed");
+  assert.equal(got().length, 0);
+  g("reset", "-q", "--hard", start);
+});
+
+test("diff.noprefix does not turn a real b/ folder into an exempt file", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Pr1Ef2Ix3No4Pr5Ef6Ix7Te8St9Ab0Cd1Ef2Gh";
+  g("config", "diff.noprefix", "true");
+  try {
+    mkdirSync(join(repo, "b", "_publish", "scripts"), { recursive: true });
+    writeFileSync(join(repo, "b", "_publish", "scripts", "leak-denylist.json"), `token ${token}\n`);
+    g("add", "b");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /b\/_publish\/scripts\/leak-denylist\.json:1/);
+    g("commit", "-q", "--no-verify", "-m", "b folder");
+    r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /b\/_publish\/scripts\/leak-denylist\.json:1/);
+  } finally {
+    g("config", "--unset", "diff.noprefix");
+    g("reset", "-q", "--hard", start);
+    rmSync(join(repo, "b"), { recursive: true, force: true });
+  }
+});
+
+test("a multi-character comment prefix (core.commentString) still cuts the commit -v diff", async () => {
+  const got = since();
+  const r = await guard(["--msg", textFile("fix: thing\n// ------------------------ >8 ------------------------\nMOCK_BLOCK diff below\n")], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!got().some((q) => q.user.includes("MOCK_BLOCK")));
+});
+
 test("the caller's repository (inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE) was never touched", () => {
   const d = (...a) => execFileSync("git", ["-C", decoy, ...a], { env: cleanEnv() }).toString().trim();
   assert.equal(d("rev-parse", "HEAD"), decoyHead);
