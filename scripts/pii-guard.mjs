@@ -7,6 +7,7 @@
 //
 //   node scripts/pii-guard.mjs --staged        # added lines of the staged diff + author/committer identity
 //   node scripts/pii-guard.mjs --msg <file>    # a commit message (git commit-msg hook)
+//   node scripts/pii-guard.mjs --text <file>   # any text about to be posted publicly (PR title/body, review or issue comment)
 //   node scripts/pii-guard.mjs --range <rev-args…> # messages + identities of commits (pre-push), e.g. A..B
 //   node scripts/pii-guard.mjs --install-hooks # wire pre-commit / commit-msg / pre-push in .git/hooks
 //
@@ -162,12 +163,15 @@ function installHooks() {
 
 const [mode, arg, ...rest] = process.argv.slice(2);
 if (mode === "--install-hooks") { installHooks(); process.exit(0); }
-if (["--staged", "--msg", "--range"].includes(mode)) deny = loadDenylist();
+if (["--staged", "--msg", "--range", "--text"].includes(mode)) deny = loadDenylist();
 if (mode === "--staged") scanStaged();
 else if (mode === "--msg" && arg) scanMessageFile(arg);
+// PR titles/bodies and comments on a public repo are as public as the code, but no git hook
+// sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
+else if (mode === "--text" && arg) scanText(readFileSync(arg, "utf8"), arg);
 else if (mode === "--range" && arg) scanRange([arg, ...rest]);
 else {
-  console.error("usage: pii-guard.mjs --staged | --msg <file> | --range <A..B> | --install-hooks");
+  console.error("usage: pii-guard.mjs --staged | --msg <file> | --text <file> | --range <A..B> | --install-hooks");
   process.exit(2);
 }
 

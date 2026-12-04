@@ -36,6 +36,12 @@ It wires three git hooks:
 - `commit-msg` scans the commit message,
 - `pre-push` scans every outgoing commit's message and identity, then runs the release leak scan (`_publish/scripts/scan-leaks.mjs`).
 
+Pull-request titles, descriptions and comments are just as public as the code, but no git hook sees them. Check them before posting:
+
+```bash
+node scripts/pii-guard.mjs --text pr-body.md   # then: gh pr create --body-file pr-body.md
+```
+
 Personal terms come from a local, gitignored `_publish/scripts/leak-denylist.json` (copy `leak-denylist.example.json` and fill in your own name, employer, internal domains and so on). Without it only the built-in secret patterns run.
 
 Use neutral placeholders in tests and examples (`Alice`, `example.com`, `192.0.2.x`), never real people, companies or hosts.
