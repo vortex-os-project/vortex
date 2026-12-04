@@ -1,8 +1,34 @@
 # VortEX status dashboard (ships inside @vortex-os/base)
 
-A LOCAL, read-only web dashboard over an instance's `data/` — counts, handoffs,
-recurring failures, the ontos knowledge graph, code-map visualization, health
-checks. Loopback only (127.0.0.1), never writes to instance data.
+A LOCAL web dashboard over an instance's `data/` — counts, handoffs, recurring
+failures, recent worklogs (with their recorded work time), installed add-on
+versions, the ontos knowledge graph, code-map visualization, health checks.
+Loopback only (127.0.0.1). Browsing it never changes your records; a few
+explicit buttons do (see "What it can change").
+
+## What it can change
+
+Viewing pages and the read-only file viewer never modify your records. These
+explicit actions do, and each runs only on a button press (POST + the
+dashboard's own header + a same-host origin):
+
+- **Health fixes** (`/api/fix`) — `npm audit fix` (changes dependencies /
+  `package-lock.json`), `vortex reindex` (regenerates `_INDEX.md` files),
+  `rebuild-ontos` (regenerates the derived knowledge-graph index).
+- **Knowledge-graph extraction** (`/api/extraction/run`) — runs a mining batch
+  that spends LLM tokens and records new candidates.
+- **Code map** (`/api/code-map/add-target` · `/index` · `/remove-target`) —
+  registers a repository (writes `.agent/vortex.json`), analyzes it, or removes
+  a project's analysis rows and unregisters it.
+
+One background effect: when extraction sync is on (`ontos.sync.enabled`),
+opening the extraction view can start a background `rebuild-ontos` (at most
+once a minute) so the derived index catches up with synced files. It rebuilds
+the index only; your records are not edited.
+
+The dashboard never contacts the network. The "newer version" marker on the
+installed-packages card is read from `data/_indexes/update-status.json`, which
+the session-start update check writes.
 
 ## Run
 
@@ -30,6 +56,11 @@ extra docs/diagram pages — see `pages.mjs`; must live inside the instance).
   launcher's page-script self-check).
 - `menu.js` — shared hamburger menu, injected into every served HTML page.
 - `index.html` / `concepts.html` / `code-map.html` / `code-map-viz.html` — pages.
+- Routes: `/` (dashboard) · `/graph` (knowledge-graph viewer) · `/ontology`
+  (the same viewer in ontology mode, with the domain/range rule table) ·
+  `/extraction` (per-item extraction status and run buttons) · `/concepts` ·
+  `/code-map` · `/code-map/viz` · `/view?path=…` (read-only viewer for `.md` /
+  `.jsonl` files inside `data/`) · `/pages/<slug>` (docs pages from `pages.mjs`).
 
 ## Notes
 
@@ -39,8 +70,9 @@ extra docs/diagram pages — see `pages.mjs`; must live inside the instance).
   `dataDir`; the launcher and `stop` only ever touch a server whose dataDir
   matches the current instance.
 - Host-header allowlist (127.0.0.1/localhost/::1) + nosniff/no-store. No auth
-  token — the page is read-only and loopback-bound; treat anything shown as
-  visible to local processes.
+  token — the server is loopback-bound and its mutating routes require POST + the
+  dashboard header + a same-host origin; treat anything shown as visible to
+  local processes.
 - Accepted residuals (Codex-reviewed, documented by decision): a request with NO
   Host header is allowed (non-browser tools only — browsers always send one, and
   the rebinding attack needs a browser); `stop`/stale-restart kill the pid the

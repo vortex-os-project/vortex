@@ -7,10 +7,11 @@
 // (dot-separated non-empty `[0-9A-Za-z-]` identifiers), an optional well-formed
 // `+build` tag — and nothing else. Surrounding whitespace, a 4th field, junk
 // (`1e1`, `0x10`, `1.2.3junk`), or a malformed/empty prerelease (`1.0.0-`,
-// `1.0.0-@@`) all fail to match → null, so an unparseable value is never
+// `1.0.0-@@`), and numeric parts with a leading zero (`01.2.3`, `1.2.3-01`, invalid
+// per SemVer §2/§9) all fail to match → null, so an unparseable value is never
 // compared as a version.
 const SEMVER_FULL =
-  /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 export function parseCore(v: string): { nums: [number, number, number]; pre: boolean } | null {
   if (typeof v !== "string") return null;

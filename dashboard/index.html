@@ -189,7 +189,7 @@
     </div>
   </details>
 
-  <p class="foot" data-i18n="foot">read-only</p>
+  <p class="foot" data-i18n="foot">127.0.0.1 only</p>
 </main>
 
 <script>
@@ -230,19 +230,19 @@ const I18N = {
     "vit.tokens":"Session tokens","vit.tokensSub":"in {0} · out {1} · cache {2}","vit.tokensNone":"No active transcript","vit.context":"context now",
     "vit.gpu":"GPU","vit.vram":"VRAM","vit.gpuUtil":"util {0}%","vit.gpuNone":"GPU info unavailable",
     "vit.companion":"computer-use companion","vit.compActive":"active","vit.compIdle":"idle","vit.compNone":"No companion activity yet","vit.compLast":"last: {0}",
-    "vit.versions":"Installed @vortex-os","vit.versionsNone":"Not resolvable (no instance root)",
+    "vit.versions":"Installed @vortex-os","vit.versionsNone":"Not resolvable (no instance root)","vit.newer":"newer {0} available",
     "vit.sessions":"Active sessions","vit.sessionsSub":"running now","vit.kanban":"hand-offs: {0} to do · {1} done",
     "ontos.summary":"objects {0} · relations {1} · candidates {2}","ontos.objTypes":"Object types","ontos.relTypes":"Relation types","ontos.none":"No ontos index (before rebuild-ontos, or add-on not installed)",
     "sess.summary":"{0} sessions archived · latest {1}","sess.trend":"sessions / month",
     "fail.openCount":"{0} open failures","fail.none":"No open recurring failures ✓",
     "ho.remain":"{0} left","ho.done":"done?","ho.none":"No active hand-offs",
-    "recent.none":"No worklogs",
+    "recent.none":"No worklogs","recent.spanEnv":"⏱ {0}→{1} ({2} min)","recent.spanEnvNoMin":"⏱ {0}→{1}","recent.spanOpen":"⏱ {0}→ (no finish recorded yet)","recent.spans":"⏱ {0} unit(s) · {1} min","recent.spansExcl":" ({0} without both times, excluded)","recent.spansNone":"⏱ {0} unit(s) · times not recorded",
     "hdr.disconnected":"Disconnected (server stopped?)","st.pass":"pass","st.warn":"warn","st.fail":"fail","st.info":"info","stage.promote":"promote","stage.gate":"gate","stage.recorded":"recorded",
     "health.run":"Run check now","health.fixLabel":"Fix (run after confirm):","health.cached":" (cached {0}s ago)","health.justRan":" (just ran)",
     "health.overall":"Overall: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"Fix (manual): ","health.checking":"Checking… (incl. npm audit, may take tens of seconds)","health.failed":"Check failed",
     "health.running":"{0} running… (may take tens of seconds)","health.fixOk":"done","health.fixFail":"failed / warn","health.fixNoOut":"(no output)","health.runFail":"Run failed (server connection?)",
     "fix.audit":"Run `npm audit fix`? It changes dependencies (package-lock).","fix.reindex":"Run `vortex reindex`? It regenerates the _INDEX.md files.","fix.rebuild-ontos":"Run `rebuild-ontos`? It regenerates the ontos index (a derived artifact).",
-    "foot":"Read-only · 127.0.0.1 only · v3 prototype. Click an item to open the source file read-only.",
+    "foot":"127.0.0.1 only · Viewing never changes your records; only explicit buttons act — health fixes (npm audit fix, reindex, rebuild-ontos), knowledge-graph extraction runs (spend LLM tokens), and code-map register / analyze / remove. Click an item to open the source file read-only.",
   },
   ko: {
     "app.title":"🌀 VortEX 상태","hdr.connecting":"연결 중…","hdr.refresh":"↻ 갱신","hdr.pause":"⏸ 일시정지","hdr.resume":"▶ 재개",
@@ -276,19 +276,19 @@ const I18N = {
     "vit.tokens":"세션 토큰","vit.tokensSub":"입력 {0} · 출력 {1} · 캐시 {2}","vit.tokensNone":"활성 transcript 없음","vit.context":"현재 컨텍스트",
     "vit.gpu":"GPU","vit.vram":"VRAM(영상메모리)","vit.gpuUtil":"사용률 {0}%","vit.gpuNone":"GPU 정보 없음",
     "vit.companion":"computer-use 컴패니언","vit.compActive":"활동","vit.compIdle":"유휴","vit.compNone":"컴패니언 활동 없음","vit.compLast":"마지막: {0}",
-    "vit.versions":"설치된 @vortex-os","vit.versionsNone":"확인 불가 (인스턴스 루트 없음)",
+    "vit.versions":"설치된 @vortex-os","vit.versionsNone":"확인 불가 (인스턴스 루트 없음)","vit.newer":"새 버전 있음 {0}",
     "vit.sessions":"활성 세션","vit.sessionsSub":"지금 실행 중","vit.kanban":"핸드오프 할 일 {0} · 완료 {1}",
     "ontos.summary":"객체 {0} · 관계 {1} · 후보 {2}","ontos.objTypes":"객체 타입","ontos.relTypes":"관계 타입","ontos.none":"ontos 색인 없음 (rebuild-ontos 전이거나 애드온 미설치)",
     "sess.summary":"아카이브 총 {0} 세션 · 최근 {1}","sess.trend":"월별 세션",
     "fail.openCount":"열린 실패 {0}건","fail.none":"열린 반복 실패 없음 ✓",
     "ho.remain":"남은 {0}","ho.done":"완료?","ho.none":"활성 핸드오프 없음",
-    "recent.none":"워크로그 없음",
+    "recent.none":"워크로그 없음","recent.spanEnv":"⏱ {0}→{1} ({2}분)","recent.spanEnvNoMin":"⏱ {0}→{1}","recent.spanOpen":"⏱ {0}→ (끝 시각 아직 미기록)","recent.spans":"⏱ 작업 {0}건 · 합계 {1}분","recent.spansExcl":" (시각 미기록 {0}건 제외)","recent.spansNone":"⏱ 작업 {0}건 · 시각 미기록",
     "hdr.disconnected":"연결 끊김 (서버 종료?)","st.pass":"통과","st.warn":"경고","st.fail":"실패","st.info":"정보","stage.promote":"승격","stage.gate":"게이트","stage.recorded":"기록됨",
     "health.run":"지금 점검 실행","health.fixLabel":"수정(확인 후 실행):","health.cached":" (캐시 {0}초 전)","health.justRan":" (방금 실행)",
     "health.overall":"전체: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"고치기(수동): ","health.checking":"점검 중… (npm audit 포함, 수십 초 가능)","health.failed":"점검 실패",
     "health.running":"{0} 실행 중… (수십 초 걸릴 수 있음)","health.fixOk":"완료","health.fixFail":"실패 / 경고","health.fixNoOut":"(출력 없음)","health.runFail":"실행 실패 (서버 연결?)",
     "fix.audit":"`npm audit fix` 를 실행할까요? 의존성(package-lock)을 바꿉니다.","fix.reindex":"`vortex reindex` 를 실행할까요? _INDEX.md 들을 재생성합니다.","fix.rebuild-ontos":"`rebuild-ontos` 를 실행할까요? ontos 색인(파생물)을 재생성합니다.",
-    "foot":"읽기 전용 · 127.0.0.1 전용 · v3 프로토타입. 항목 클릭 시 원본 파일을 읽기 전용으로 엽니다(뒤로가기로 복귀).",
+    "foot":"127.0.0.1 전용 · 화면을 보기만 해서는 기록이 바뀌지 않습니다. 명시적인 버튼만 동작합니다 — 점검 수정(npm audit fix · 재색인 · rebuild-ontos), 지식그래프 추출 실행(LLM 토큰 사용), 코드맵 등록·분석·삭제. 항목 클릭 시 원본 파일을 읽기 전용으로 엽니다(뒤로가기로 복귀).",
   },
   ja: {
     "app.title":"🌀 VortEX","hdr.connecting":"接続中…","hdr.refresh":"↻ 更新","hdr.pause":"⏸ 一時停止","hdr.resume":"▶ 再開",
@@ -320,19 +320,19 @@ const I18N = {
     "vit.tokens":"セッショントークン","vit.tokensSub":"入力 {0} · 出力 {1} · キャッシュ {2}","vit.tokensNone":"アクティブな transcript なし","vit.context":"現在のコンテキスト",
     "vit.gpu":"GPU","vit.vram":"VRAM","vit.gpuUtil":"使用率 {0}%","vit.gpuNone":"GPU情報なし",
     "vit.companion":"computer-use コンパニオン","vit.compActive":"アクティブ","vit.compIdle":"アイドル","vit.compNone":"コンパニオンの活動なし","vit.compLast":"最後: {0}",
-    "vit.versions":"インストール済み @vortex-os","vit.versionsNone":"解決不可（インスタンスルートなし）",
+    "vit.versions":"インストール済み @vortex-os","vit.versionsNone":"解決不可（インスタンスルートなし）","vit.newer":"新バージョンあり {0}",
     "vit.sessions":"アクティブセッション","vit.sessionsSub":"実行中","vit.kanban":"引き継ぎ 未対応 {0} · 完了 {1}",
     "ontos.summary":"オブジェクト {0} · 関係 {1} · 候補 {2}","ontos.objTypes":"オブジェクト型","ontos.relTypes":"関係型","ontos.none":"ontos インデックスなし（rebuild-ontos 前、またはアドオン未インストール）",
     "sess.summary":"アーカイブ計 {0} セッション · 最新 {1}","sess.trend":"月別セッション",
     "fail.openCount":"未対応の失敗 {0} 件","fail.none":"未対応の繰り返し失敗なし ✓",
     "ho.remain":"残り {0}","ho.done":"完了?","ho.none":"アクティブな引き継ぎなし",
-    "recent.none":"ワークログなし",
+    "recent.none":"ワークログなし","recent.spanEnv":"⏱ {0}→{1}（{2}分）","recent.spanEnvNoMin":"⏱ {0}→{1}","recent.spanOpen":"⏱ {0}→（終了時刻は未記録）","recent.spans":"⏱ 作業 {0}件 · 合計 {1}分","recent.spansExcl":"（時刻未記録 {0}件を除外）","recent.spansNone":"⏱ 作業 {0}件 · 時刻未記録",
     "hdr.disconnected":"切断（サーバー停止?）","st.pass":"合格","st.warn":"警告","st.fail":"失敗","st.info":"情報","stage.promote":"昇格","stage.gate":"ゲート","stage.recorded":"記録",
     "health.run":"今すぐ点検","health.fixLabel":"修正（確認後に実行）:","health.cached":"（キャッシュ {0}秒前）","health.justRan":"（実行直後）",
     "health.overall":"全体: {0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修正（手動）: ","health.checking":"点検中…（npm audit を含む、数十秒かかる場合あり）","health.failed":"点検失敗",
     "health.running":"{0} 実行中…（数十秒かかる場合あり）","health.fixOk":"完了","health.fixFail":"失敗 / 警告","health.fixNoOut":"（出力なし）","health.runFail":"実行失敗（サーバー接続?）",
     "fix.audit":"`npm audit fix` を実行しますか? 依存関係（package-lock）を変更します。","fix.reindex":"`vortex reindex` を実行しますか? _INDEX.md を再生成します。","fix.rebuild-ontos":"`rebuild-ontos` を実行しますか? ontos インデックス（派生物）を再生成します。",
-    "foot":"読み取り専用 · 127.0.0.1 のみ · v3 プロトタイプ。項目をクリックすると元ファイルを読み取り専用で開きます（戻るで復帰）。",
+    "foot":"127.0.0.1 のみ · 閲覧するだけでは記録は変わりません。明示的なボタンだけが動作します — 点検の修正（npm audit fix・再インデックス・rebuild-ontos）、知識グラフ抽出の実行（LLM トークンを使用）、コードマップの登録・分析・削除。項目をクリックすると元ファイルを読み取り専用で開きます（戻るで復帰）。",
   },
   zh: {
     "app.title":"🌀 VortEX","hdr.connecting":"连接中…","hdr.refresh":"↻ 刷新","hdr.pause":"⏸ 暂停","hdr.resume":"▶ 继续",
@@ -364,19 +364,19 @@ const I18N = {
     "vit.tokens":"会话 token","vit.tokensSub":"输入 {0} · 输出 {1} · 缓存 {2}","vit.tokensNone":"无活动 transcript","vit.context":"当前上下文",
     "vit.gpu":"GPU","vit.vram":"显存","vit.gpuUtil":"使用率 {0}%","vit.gpuNone":"无 GPU 信息",
     "vit.companion":"computer-use 伴侣","vit.compActive":"活动","vit.compIdle":"空闲","vit.compNone":"暂无伴侣活动","vit.compLast":"最后: {0}",
-    "vit.versions":"已安装 @vortex-os","vit.versionsNone":"无法解析（无实例根）",
+    "vit.versions":"已安装 @vortex-os","vit.versionsNone":"无法解析（无实例根）","vit.newer":"有新版本 {0}",
     "vit.sessions":"活动会话","vit.sessionsSub":"运行中","vit.kanban":"交接 待办 {0} · 完成 {1}",
     "ontos.summary":"对象 {0} · 关系 {1} · 候选 {2}","ontos.objTypes":"对象类型","ontos.relTypes":"关系类型","ontos.none":"无 ontos 索引（rebuild-ontos 之前，或插件未安装）",
     "sess.summary":"已归档共 {0} 个会话 · 最近 {1}","sess.trend":"每月会话",
     "fail.openCount":"未处理失败 {0} 项","fail.none":"无未处理的重复失败 ✓",
     "ho.remain":"剩余 {0}","ho.done":"完成?","ho.none":"无活动交接",
-    "recent.none":"无工作日志",
+    "recent.none":"无工作日志","recent.spanEnv":"⏱ {0}→{1}（{2} 分钟）","recent.spanEnvNoMin":"⏱ {0}→{1}","recent.spanOpen":"⏱ {0}→（尚未记录结束时间）","recent.spans":"⏱ {0} 项工作 · 共 {1} 分钟","recent.spansExcl":"（{0} 项未记录时间，已排除）","recent.spansNone":"⏱ {0} 项工作 · 未记录时间",
     "hdr.disconnected":"连接断开（服务器已停止?）","st.pass":"通过","st.warn":"警告","st.fail":"失败","st.info":"信息","stage.promote":"升级","stage.gate":"门控","stage.recorded":"已记录",
     "health.run":"立即检查","health.fixLabel":"修复（确认后执行）：","health.cached":"（缓存 {0} 秒前）","health.justRan":"（刚刚执行）",
     "health.overall":"总体：{0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修复（手动）：","health.checking":"检查中…（含 npm audit，可能耗时数十秒）","health.failed":"检查失败",
     "health.running":"{0} 执行中…（可能耗时数十秒）","health.fixOk":"完成","health.fixFail":"失败 / 警告","health.fixNoOut":"（无输出）","health.runFail":"执行失败（服务器连接?）",
     "fix.audit":"运行 `npm audit fix`？它会改动依赖（package-lock）。","fix.reindex":"运行 `vortex reindex`？它会重新生成各 _INDEX.md。","fix.rebuild-ontos":"运行 `rebuild-ontos`？它会重新生成 ontos 索引（派生物）。",
-    "foot":"只读 · 仅 127.0.0.1 · v3 原型。点击条目以只读方式打开源文件（返回键回到仪表盘）。",
+    "foot":"仅 127.0.0.1 · 仅浏览不会改变你的记录；只有明确的按钮会执行操作 — 检查修复（npm audit fix、重建索引、rebuild-ontos）、知识图谱抽取（消耗 LLM token）、代码地图的登记/分析/删除。点击条目以只读方式打开源文件（返回键回到仪表盘）。",
   },
 };
 const SUPPORTED = ["en","ko","ja","zh"];
@@ -391,6 +391,19 @@ function detectLang() {
 }
 let LANG = detectLang();
 let LOCALE = LOCALES[LANG] || "en-US";
+// Worklog timing line (server parses started/finished/spans; null = no recorded timing → nothing shown).
+function worklogTimingText(tm) {
+  if (!tm) return "";
+  if (tm.kind === "spans") {
+    if (!tm.counted) return t("recent.spansNone", tm.spans);
+    return t("recent.spans", tm.spans, tm.minutes) + (tm.excluded ? t("recent.spansExcl", tm.excluded) : "");
+  }
+  if (tm.kind === "envelope" && tm.started) {
+    if (!tm.finished) return t("recent.spanOpen", tm.started);
+    return tm.minutes == null ? t("recent.spanEnvNoMin", tm.started, tm.finished) : t("recent.spanEnv", tm.started, tm.finished, tm.minutes);
+  }
+  return "";
+}
 function t(key, ...args) {
   let s = (I18N[LANG] && I18N[LANG][key]);
   if (s == null) s = (I18N.en[key] != null ? I18N.en[key] : key);
@@ -741,10 +754,11 @@ function renderVitals(s) {
   } else {
     out.push(`<div class="card kb"><div class="n">—</div><div class="l">${esc(t("vit.companion"))}</div><div class="meta" style="margin-top:6px">${esc(t("vit.compNone"))}</div></div>`);
   }
-  // 3) installed @vortex-os/* versions — read straight from node_modules
+  // 3) installed @vortex-os/* versions — read straight from node_modules; `newer` comes from the
+  //    session-start check's recorded result (the dashboard never contacts the registry)
   const vs = s.versions;
   out.push((vs && vs.length)
-    ? `<div class="card"><div class="l" style="margin-bottom:9px">${esc(t("vit.versions"))}</div>${vs.map((v) => `<span class="pill info" style="display:inline-block;margin:0 5px 5px 0">${esc(v.name)} ${esc(v.version)}</span>`).join("")}</div>`
+    ? `<div class="card"><div class="l" style="margin-bottom:9px">${esc(t("vit.versions"))}</div>${vs.map((v) => `<span class="pill info" style="display:inline-block;margin:0 5px 5px 0">${esc(v.name)} ${esc(v.version)}</span>` + (v.newer ? `<span class="pill warn" style="display:inline-block;margin:0 5px 5px 0">⬆ ${esc(t("vit.newer", v.newer))}</span>` : "")).join("")}</div>`
     : `<div class="card"><div class="l">${esc(t("vit.versions"))}</div><div class="meta" style="margin-top:6px">${esc(t("vit.versionsNone"))}</div></div>`);
   // 4) active sessions + hand-off kanban (todo/done across active hand-offs)
   const kb = s.kanban || {};
@@ -809,7 +823,7 @@ function renderStatus(s) {
     : `<span class="muted">${esc(t("ho.none"))}</span>`;
 
   $("recent").innerHTML = (s.recent.worklogs && s.recent.worklogs.length)
-    ? '<ul class="list">' + s.recent.worklogs.map((w) => `<li>${fileLink(w.path, w.title)}<div class="meta">${esc(w.name)}</div></li>`).join("") + "</ul>"
+    ? '<ul class="list">' + s.recent.worklogs.map((w) => `<li>${fileLink(w.path, w.title)}<div class="meta">${esc(w.name)}${worklogTimingText(w.timing) ? ` · ${esc(worklogTimingText(w.timing))}` : ""}</div></li>`).join("") + "</ul>"
     : `<span class="muted">${esc(t("recent.none"))}</span>`;
 }
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ontos 추출 구조 — 큐레이션 우선 (2026-06-29 개편 · 0.3.12 배포 반영)</title>
+<title>ontos 추출 구조 — 큐레이션 우선</title>
 <style>
   :root{--navy:#1b3a6b;--ink:#1f2733;--mut:#5d6b7d;--paper:#f4f6f9;--line:#c7d2de;}
   *{box-sizing:border-box}
@@ -46,7 +46,7 @@
   <div class="head">
     <div class="dt">처리 구조 도식 · 대화기록 흐름도의 짝 (ontos 편)</div>
     <h1>ontos 지식그래프 추출 구조 — 큐레이션 우선</h1>
-    <div class="en">개편 2026-06-29 · 대화 원문(normalized) 상시 마이닝 → 큐레이션 기록 추출 + 온디맨드 상세 (토큰 단도리) · base 0.18.27 · ontos 0.3.12 기준 · 2026-07-13 갱신 · 2026-10-14: 머신 간 추출 동기화(옵트인, ontos 0.4.2 · base 0.18.42) 절 추가</div>
+    <div class="en">대화 원문(normalized) 상시 마이닝 → 큐레이션 기록 추출 + 온디맨드 상세 (토큰 절약) · 머신 간 추출 동기화(옵트인) 절 포함</div>
   </div>
   <div class="nav">
     <a href="vortex-transcript-flow.html">← 대화기록 흐름도 (데이터가 어디로 가나)</a>
@@ -98,7 +98,7 @@
     <g>
       <rect x="346" y="300" width="286" height="56" rx="8" fill="#fff" stroke="#7b3fb5" stroke-width="1.5"/>
       <text class="nodeT" x="489" y="322" text-anchor="middle" fill="#7b3fb5">워크로그 마이닝 (enrich-ontos)</text>
-      <text class="nodeS" x="489" y="339" text-anchor="middle">~1/20 비용 · 세션 시작 ⛏️ 1회 제안 (0.3.12)</text>
+      <text class="nodeS" x="489" y="339" text-anchor="middle">~1/20 비용 · 세션 시작 ⛏️ 1회 제안</text>
     </g>
 
     <!-- CONVERSATION mining (gated) -->
@@ -114,7 +114,7 @@
     </g>
     <g>
       <rect x="692" y="298" width="304" height="50" rx="8" fill="#fdf0dd" stroke="#d9820c" stroke-width="1.7"/>
-      <text class="nodeT" x="844" y="317" text-anchor="middle" fill="#c0670a">🚦 옵트인 게이트 (신설 2026-06-29)</text>
+      <text class="nodeT" x="844" y="317" text-anchor="middle" fill="#c0670a">🚦 옵트인 게이트</text>
       <text class="path" x="844" y="334" text-anchor="middle">ontos.conversationExtraction (기본 false)</text>
     </g>
     <g>
@@ -174,11 +174,11 @@
   <h2>무엇이 바뀌었나 — 전(前) vs 후(後)</h2>
   <div class="finds">
     <div class="find bad">
-      <div class="ct">전 (~2026-06-28) — 상시 전체 마이닝 <span class="gr x">토큰 폭증</span></div>
+      <div class="ct">이전 방식 — 상시 전체 마이닝 <span class="gr x">토큰 폭증</span></div>
       <p>닫힌 대화 <b>전부</b>를 청크(~6000자)당 <b>LLM 1콜</b>로 마이닝. 게다가 매 청크에 기존 객체 <b>전체 ID(336개 ≈ 5,100토큰)</b>를 동봉해 중복을 피하게 함 → <b>그래프가 커질수록 복리로</b> 비싸짐. 오토파일럿/에이전트가 매 세션 자동 실행하니, 긴 세션 하나가 수십 콜 + 수십만 토큰. <code>vortex update</code>만 한 사용자도 토큰 폭탄을 맞을 수 있는 기본값이었다.</p>
     </div>
     <div class="find ok">
-      <div class="ct">후 (2026-06-29~) — 큐레이션 우선, 마이닝 옵트인 <span class="gr o">기본 OFF</span></div>
+      <div class="ct">현재 — 큐레이션 우선, 마이닝 옵트인 <span class="gr o">기본 OFF</span></div>
       <p><b>① 그래프 = 큐레이션 소스에서.</b> 결정로그·실패장부·_memory·런북을 <code>rebuild-ontos</code>가 <b>결정적·무료(LLM 없음)</b>로 추출. 워크로그는 <b>6하원칙 + 이벤트 흔적</b>(결정/실패/반복실패→기계적방어)으로 강화해 그래프가 깨끗이 읽게 함. <b>② 대화 마이닝은 옵트인.</b> <code>enrich-conversation --scan</code>은 <code>ontos.conversationExtraction</code>(기본 false) 게이트 — OFF면 빈 출력·토큰 0. 켤 때만(또는 <code>--force</code> 일회성) 마이닝 — 게이트는 scan/emit에만 걸리고, 스킵 흔적은 <code>extraction_scan_status</code>(<code>curated-skip</code>/<code>mined</code>)로 남아 세션 시작 🧠 줄에 표시된다. <b>③ 상세는 온디맨드.</b> 그래프 사실의 원본 대화가 필요하면 그때 <code>metadata.sqlite</code> 전문검색 / recall로 조회(미리 안 씹음).</p>
     </div>
     <div class="find rec">
@@ -186,12 +186,12 @@
       <p>업데이트하는 모든 사용자가 <b>기본적으로 토큰을 안 씀</b>(마이닝 OFF). 그래프의 핵심(주요 결정·반복 실패·인과)은 무료 기록 추출로 그대로 확보 — "이거 전에 겪음, 지금 X로 막힘" 가드도 유지. <b>normalized는 버려지지 않음</b>: recall(벡터·키워드) 검색 + 상세조회의 출처로 계속 쓰인다. 이중 보호: 인스턴스 오토파일럿 정지 + 코드 게이트.</p>
     </div>
     <div class="find ok">
-      <div class="ct">고도화 — 배포 완료 (ontos 0.3.11~0.3.12, 2026-07-09 npm) <span class="gr o">배포됨</span></div>
-      <p><b>① extract-then-merge.</b> 추출 요청에 기존 객체 카탈로그를 싣지 않아 <b>청크당 ~5,100토큰 절감</b> — LLM은 후보만 추출하고, 병합은 <code>--ingest</code>의 <b>로컬 해석 사다리</b>(정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 · 애매하면 비병합)가 처리. 프로토콜은 2단: <code>--scan/--emit</code>이 추출 요청을 내면 → 에이전트가 저비용 모델로 충족 → <code>--ingest</code>가 로컬 병합. 대화록 단위 <b>완료 도장(extracted_at)은 --scan만</b> 찍고, --ingest는 청크 상태만 기록한다. <b>② 워크로그 마이닝(중간층).</b> <code>enrich-ontos --emit --category worklog|decision|memory --days/--limit/--record</code> — 대화 마이닝의 ~1/20 비용, 세션 시작 보고의 ⛏️ 줄이 최근(~10일) 미채굴 워크로그를 보고 가벼운 채굴 패스를 1회 제안. <code>--ingest</code>의 <code>reviewedEmpty</code> 도장이 "사실 0건 기록이 영원히 대기" 갭을 봉인. 실행 표식 <code>_indexes/ontos-extract-run.json</code>은 권고적 단일 실행 게이트(fail-open: 심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급). <b>③ 그 외.</b> 증거 행에 <b>message_at</b> 날짜 앵커(인용 메시지의 실제 발화 시각, 파싱값) · <code>recurringFailureGuard</code>가 재발 횟수와 함께 <b>해결책</b>(covered-by 규칙·resolved-by 방어)을 신뢰 그래프에서 조인해 반환(0.3.12) · 큐레이션 그래프는 세션 시작이 기록 변경 시 자동 재구축(base 0.18.27).</p>
+      <div class="ct">고도화 — 비용 절감과 병합 <span class="gr o">적용됨</span></div>
+      <p><b>① extract-then-merge.</b> 추출 요청에 기존 객체 카탈로그를 싣지 않아 <b>청크당 ~5,100토큰 절감</b> — LLM은 후보만 추출하고, 병합은 <code>--ingest</code>의 <b>로컬 해석 사다리</b>(정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 · 애매하면 비병합)가 처리. 프로토콜은 2단: <code>--scan/--emit</code>이 추출 요청을 내면 → 에이전트가 저비용 모델로 충족 → <code>--ingest</code>가 로컬 병합. 대화록 단위 <b>완료 도장(extracted_at)은 --scan만</b> 찍고, --ingest는 청크 상태만 기록한다. <b>② 워크로그 마이닝(중간층).</b> <code>enrich-ontos --emit --category worklog|decision|memory --days/--limit/--record</code> — 대화 마이닝의 ~1/20 비용, 세션 시작 보고의 ⛏️ 줄이 최근(~10일) 미채굴 워크로그를 보고 가벼운 채굴 패스를 1회 제안. <code>--ingest</code>의 <code>reviewedEmpty</code> 도장이 "사실 0건 기록이 영원히 대기" 갭을 봉인. 실행 표식 <code>_indexes/ontos-extract-run.json</code>은 권고적 단일 실행 게이트(fail-open: 심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급). <b>③ 그 외.</b> 증거 행에 <b>message_at</b> 날짜 앵커(인용 메시지의 실제 발화 시각, 파싱값) · <code>recurringFailureGuard</code>가 재발 횟수와 함께 <b>해결책</b>(covered-by 규칙·resolved-by 방어)을 신뢰 그래프에서 조인해 반환 · 큐레이션 그래프는 세션 시작이 기록 변경 시 자동 재구축.</p>
     </div>
   </div>
 
-  <h2 id="sync">머신 간 추출 동기화 — 옵트인 (ontos 0.4.2 · base 0.18.42, 2026-10-14 추가)</h2>
+  <h2 id="sync">머신 간 추출 동기화 — 옵트인</h2>
   <div class="finds">
     <div class="find warn">
       <div class="ct">왜 필요한가 — 한 사람, 두 대의 PC, git으로 동기화되는 하나의 <code>data/</code> <span class="gr x">동기화 OFF일 때</span></div>
@@ -215,8 +215,8 @@
       <p>동기화를 켠 뒤 첫 재구성은 ① 색인을 <code>data/_indexes/ontos.pre-sync-&lt;UTC&gt;.sqlite</code>로 백업(최신 3개만 유지) ② 이 PC의 기존 상태를 내보냄(확정·거절 → 판정 파일, 미확정 후보 → <code>data/ontos/local/legacy.json</code>) ③ 그다음에야 재구축한다. 내보내기가 실패하면 <b>아무것도 비우지 않고</b> 중단한다. 동시에 시작한 세션들은 잠금으로 줄을 세워 이전은 한 번만 일어난다. 미리보기: <code>enrich-ontos --sync-status</code>(읽기 전용, 1회성 재추출 예상치 포함) · 수동 실행: <code>enrich-ontos --sync-export-local</code>.</p>
     </div>
     <div class="find ok">
-      <div class="ct">남은 작업 숫자 — 세션 보고와 대시보드가 같은 기준 <span class="gr o">ontos 0.4.3</span></div>
-      <p>워크로그 마이닝의 "아직 추출 안 한 기록" 숫자(세션 보고 ⛏️ 줄, <code>/extraction</code> 목록)는 기록의 추출 도장이 <b>공유 결과의 입력 해시</b> 또는 <b>예전 로컬 도장</b> 중 하나와 맞으면 추출된 것으로 센다. <code>enrich-ontos --emit</code>이 일감을 고를 때와 같은 기준이라, 다른 PC에서 이미 추출한 기록은 남은 작업으로 잡히지 않는다. 동기화를 끄면 예전 로컬 도장만 본다. (ontos 0.4.2까지는 세션 보고가 예전 도장만 봐서, 동기화를 켠 인스턴스에서 남은 건수를 실제보다 크게 보고했다.)</p>
+      <div class="ct">남은 작업 숫자 — 세션 보고와 대시보드가 같은 기준</div>
+      <p>워크로그 마이닝의 "아직 추출 안 한 기록" 숫자(세션 보고 ⛏️ 줄, <code>/extraction</code> 목록)는 기록의 추출 도장이 <b>공유 결과의 입력 해시</b> 또는 <b>예전 로컬 도장</b> 중 하나와 맞으면 추출된 것으로 센다. <code>enrich-ontos --emit</code>이 일감을 고를 때와 같은 기준이라, 다른 PC에서 이미 추출한 기록은 남은 작업으로 잡히지 않는다. 동기화를 끄면 예전 로컬 도장만 본다.</p>
     </div>
     <div class="find warn">
       <div class="ct">속도와 그 한계 — 해시 캐시 + 24시간 전체 검증</div>
@@ -229,7 +229,7 @@
   </div>
 
   <div class="foot">
-    근거(코드): 게이트 <code>ontos/scripts/enrich-conversation.mjs</code>(--scan/--emit) + <code>ontos/src/config.ts conversationExtractionFromConfig</code>(fail-closed, literal true) · 기록 추출 <code>ontos/scripts/rebuild-ontos.mjs</code> · 동기화 <code>ontos/src/sync/</code>(reconcile·migrate) + <code>ontos/scripts/sync-mode.mjs</code>, 설계 <code>docs/ontos-extraction-sync-design.md</code> · 워크로그 지침·옵트인 안내 <code>AI-RULES.md</code>(Worklog / 자동추출 항목) · 상세 출처 <code>_session-archive/metadata.sqlite</code> events_fts(141k 이벤트) / recall. 배포: base 0.18.27 · ontos 0.3.12 · memory-extended 0.7.5 기준 · 2026-07-13 갱신 (npm 라이브). 내부 운영 설명용 · 살아있는 추적 문서.
+    근거(코드): 게이트 <code>ontos/scripts/enrich-conversation.mjs</code>(--scan/--emit) + <code>ontos/src/config.ts conversationExtractionFromConfig</code>(fail-closed, literal true) · 기록 추출 <code>ontos/scripts/rebuild-ontos.mjs</code> · 동기화 <code>ontos/src/sync/</code>(reconcile·migrate) + <code>ontos/scripts/sync-mode.mjs</code>, 설계 <code>docs/ontos-extraction-sync-design.md</code> · 워크로그 지침·옵트인 안내 <code>AI-RULES.md</code>(Worklog / 자동추출 항목) · 상세 출처 <code>_session-archive/metadata.sqlite</code> events_fts / recall.
   </div>
 </div>
 </body>

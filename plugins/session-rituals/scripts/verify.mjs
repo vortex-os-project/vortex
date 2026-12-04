@@ -7005,6 +7005,9 @@ async function verifyStatusline(log, fail) {
     if (!b2?.checkFailed || b2.baseLatest) fail(`update badge: failed-check hint wrong ${JSON.stringify(b2)}`);
     if (computeUpdateBadge({ ...failed, checkedAt: "2026-11-20T00:00:00Z" }, "0.18.45", new Map(), nowMs) !== null) fail("a stale failed-check hint must not show");
     if (computeUpdateBadge(null, "0.18.45", new Map(), nowMs) !== null) fail("no recorded status → no badge");
+    // malformed versions (leading zeroes, invalid per SemVer) never produce a badge
+    if (computeUpdateBadge({ ...st, baseLatest: "00.19.0", addons: [] }, "0.18.45", new Map(), nowMs) !== null) fail("a leading-zero latest must not produce a badge");
+    if (computeUpdateBadge({ ...st, baseLatest: "0.18.46", addons: [] }, "0.18.46-01", new Map(), nowMs) !== null) fail("a leading-zero installed prerelease must not be compared");
     const t1 = strip(updateBadgeText(b1));
     if (t1 !== " ⬆ 0.18.46 available · 1 add-on") fail(`update badge text wrong: ${JSON.stringify(t1)}`);
     if (!updateBadgeText(b1).includes("\x1b[1m")) fail("update badge must be bold");

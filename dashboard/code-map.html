@@ -24,6 +24,8 @@
   .step h2 .n { display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px;
     border-radius:50%; background:var(--card2); border:1px solid var(--line); color:var(--accent);
     font-size:12px; flex:none; }
+  .relnote { margin:0 0 14px; padding:10px 14px; font-size:12.5px; line-height:1.6; color:var(--sub); border:1px solid var(--line); border-radius:8px; }
+  .relnote b { color:inherit; }
   .step h2 .hint { font-weight:400; font-size:12px; color:var(--sub); margin-left:auto; }
   table.targets { width:100%; border-collapse:collapse; font-size:13px; }
   table.targets th, table.targets td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
@@ -104,6 +106,7 @@
     <h1>🧩 코드맵</h1>
     <span class="sub">저장소를 등록하고 분석하면, 함수·호출 관계를 지도로 봅니다</span>
   </header>
+  <p class="relnote">💡 <b>source-map과의 관계.</b> base에 기본 포함된 <code>vortex source-map</code>(<code>index</code> · <code>find</code>)은 정규식으로 만든 가벼운 기호 사전으로, 애드온 없이 "이 기능이 어디 구현돼 있나?"에 <code>file:line</code>으로 답합니다. 이 화면의 코드맵은 별도 애드온 <code>@vortex-os/code-map</code>으로, 여러 언어를 실제로 파싱해 호출·참조 관계와 변경 영향 범위까지 그래프로 만듭니다. 둘은 서로 다른 색인이며 함께 써도 됩니다 — 빠른 위치 찾기는 source-map, 관계 분석은 코드맵.</p>
 
   <!-- 1단계: 대상 등록 -->
   <section class="step" id="step1">
@@ -202,7 +205,7 @@
     const bySol = new Map(projects.map(p => [p.solution, p]));
     const when = (iso) => iso ? new Date(iso).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
     // 규모는 "색인 N개 파일분"으로 적는다. "N개 파일"이라고만 쓰면 저장소의 원본 파일을
-    // 그만큼 지운다는 뜻으로 읽힌다 — 실제로는 색인 DB의 기록만 지운다(소유자 지적 2026-08-28).
+    // 그만큼 지운다는 뜻으로 읽힌다 — 실제로는 색인 DB의 기록만 지운다(사용자 보고).
     const delCell = (sol, p) =>
       `<td class="del" data-sol="${H(sol)}" data-size="${H(p ? "색인 " + (p.files||0).toLocaleString() + "개 파일분" : "아직 분석 안 함")}">` +
       '<button class="mini danger" data-act="ask">삭제</button></td>';
