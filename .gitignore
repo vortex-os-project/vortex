@@ -84,3 +84,7 @@ _publish/.release-verified
 # guard, so it must NEVER be committed to this PUBLIC repo. Local-only; the
 # leak scan reads it if present. Copy leak-denylist.example.json to start.
 _publish/scripts/leak-denylist.json
+
+# optional semantic privacy-check config for scripts/pii-guard.mjs — local-only
+# (names your own model endpoints). Copy pii-llm.example.json to start.
+_publish/scripts/pii-llm.json

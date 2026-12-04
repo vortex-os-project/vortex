@@ -16,29 +16,175 @@
 // terms it guards; see `leak-denylist.example.json`). No denylist → only the
 // built-in secret patterns run, with a warning. A present-but-broken denylist
 // FAILS CLOSED. Exit code 1 = findings (the commit/push is refused).
+//
+// Optional second layer (scripts/pii-semantic.mjs): when a local, gitignored
+// `_publish/scripts/pii-llm.json` exists, --text / --msg / --range also ask an
+// LLM whether the text reveals private information by MEANING. It runs only
+// after the keyword layer is clean (text with a known hit is never sent).
+// block → exit 1; flag → warning and exit 0, except --text exits 3 so whoever
+// posts must look first; no provider answering → exit 1 (skip the layer for
+// one run deliberately with VORTEX_PII_SEMANTIC=off). --staged never calls an LLM.
+// --range also runs the keyword layer over every line the outgoing commits
+// add (commits made with --no-verify, cherry-picks and rebases skip pre-commit).
 
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 
-// Read a text file the way an editor would: honour a UTF-16 BOM (Windows
-// PowerShell's `>` writes UTF-16LE) and drop a UTF-8 BOM. Without this a
-// UTF-16 file reads as UTF-8 with a NUL between every letter and nothing matches.
+// ── text decoding: ONE place decides how bytes become text ──
+//
+// Used for --text / --msg files and for every blob the git modes read. The
+// decision comes from the bytes themselves, never from git's text/binary
+// judgment (which a .gitattributes "diff" / "-diff" can flip either way):
+//   UTF-32 LE/BE BOM, UTF-16 LE/BE BOM, UTF-8 BOM → that encoding
+//   no BOM but NUL bytes → UTF-16 LE/BE if NULs sit in alternate positions
+//                           (ASCII-heavy UTF-16 without a BOM), else binary
+//   no NUL, valid UTF-8   → UTF-8
+//   no NUL, invalid UTF-8 → Windows-1252 (Latin-1), plus the lossy UTF-8
+//                           reading as `alt` so the keyword layer tries both
+// Text that still contains a NUL after decoding is binary (null).
+const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
+const WIN1252 = new TextDecoder("windows-1252");
+
+function swap16(b) {
+  const out = Buffer.alloc(b.length - (b.length % 2));
+  for (let i = 0; i + 1 < b.length; i += 2) { out[i] = b[i + 1]; out[i + 1] = b[i]; }
+  return out;
+}
+
+function decode32(b, little) {
+  let s = "";
+  for (let i = 0; i + 3 < b.length; i += 4) {
+    const cp = little ? b.readUInt32LE(i) : b.readUInt32BE(i);
+    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return "\0"; // not UTF-32 after all
+    s += String.fromCodePoint(cp);
+  }
+  return s;
+}
+
+function guessUtf16(b) {
+  const n = Math.min(b.length, 8192) & ~1;
+  let even = 0;
+  let odd = 0;
+  for (let i = 0; i < n; i += 2) { if (b[i] === 0) even++; if (b[i + 1] === 0) odd++; }
+  const pairs = n / 2;
+  if (!pairs) return null;
+  if (odd >= 0.3 * pairs && even <= 0.05 * pairs) return "le";
+  if (even >= 0.3 * pairs && odd <= 0.05 * pairs) return "be";
+  return null;
+}
+
+// A byte-order mark left at the start of the first line would stop a
+// "^…" denylist pattern from matching it.
+const stripBom = (s) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
+
+const startsWith = (b, ...bytes) => b.length >= bytes.length && bytes.every((x, i) => b[i] === x);
+
+/** True if the bytes are plain UTF-8 text: no UTF-16/32 BOM, no NUL, valid UTF-8. */
+function isPlainUtf8(b) {
+  if (startsWith(b, 0xff, 0xfe) || startsWith(b, 0xfe, 0xff) || startsWith(b, 0, 0, 0xfe, 0xff)) return false;
+  if (b.includes(0)) return false;
+  try { UTF8_STRICT.decode(b); return true; } catch { return false; }
+}
+
+/** Decodes bytes as described above: { text, alt? }, or null for binary content. */
+function decodeBlob(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  let text;
+  let alt;
+  if (startsWith(b, 0xff, 0xfe, 0, 0)) text = decode32(b.subarray(4), true);
+  else if (startsWith(b, 0, 0, 0xfe, 0xff)) text = decode32(b.subarray(4), false);
+  else if (startsWith(b, 0xff, 0xfe)) text = b.subarray(2).toString("utf16le");
+  else if (startsWith(b, 0xfe, 0xff)) text = swap16(b.subarray(2)).toString("utf16le");
+  else {
+    const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
+    if (body.includes(0)) {
+      const enc = guessUtf16(body);
+      if (!enc) return null;
+      text = enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le");
+    } else {
+      try { text = UTF8_STRICT.decode(body); } catch { text = WIN1252.decode(body); alt = body.toString("utf8"); }
+    }
+  }
+  if (text.includes("\0")) return null;
+  return { text: stripBom(text), alt: alt === undefined ? undefined : stripBom(alt) };
+}
+
+// --text / --msg: read a file the way an editor would (see above). Content
+// that cannot be decoded is read as raw UTF-8 rather than not at all. `alt`
+// (the UTF-8 reading of a Latin-1 file) is for the keyword layer only.
 function readTextFile(path) {
   const buf = readFileSync(path);
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    const le = Buffer.alloc(buf.length - 2);
-    for (let i = 2; i + 1 < buf.length; i += 2) { le[i - 2] = buf[i + 1]; le[i - 1] = buf[i]; }
-    return le.toString("utf16le");
-  }
-  const s = buf.toString("utf8");
-  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+  return decodeBlob(buf) ?? { text: buf.toString("utf8") };
 }
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadSemanticConfig, checkSemantic, SemanticConfigError } from "./pii-semantic.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const git = (...args) => execFileSync("git", ["-C", repoRoot, ...args], { maxBuffer: 1 << 28 }).toString();
+// EVERY git call goes through gitBuf()/git(). The guard parses git's output,
+// so nothing in the user's or the repository's configuration may change its
+// format: each call pins the settings below on the command line (which
+// overrides every config file), and the per-command flags repeat the most
+// important ones (--no-ext-diff, --no-textconv, --src/--dst-prefix,
+// --encoding=UTF-8, --no-show-signature, --no-use-mailmap, --no-color).
+//   core.quotePath      paths as raw UTF-8, not octal-quoted
+//   core.pager          never page
+//   color.*             no escape codes in the output
+//   diff.noprefix / diff.mnemonicPrefix / diff.srcPrefix / diff.dstPrefix
+//                       "+++ b/<path>" headers as the parser expects
+//   diff.external       no external diff program (also --no-ext-diff)
+//   diff.relative       paths from the repository root
+//   diff.interHunkContext / diff.suppressBlankEmpty / diff.colorMoved /
+//   diff.wsErrorHighlight
+//                       -U0 hunks with nothing else in them
+//   log.showRoot        the root commit's diff is shown
+//   log.showSignature   no GPG output mixed into the log
+//   log.mailmap         identities as recorded in the commit, not as mapped
+//   log.decorate / log.follow
+//                       no ref names, no path following
+//   i18n.logOutputEncoding
+//                       messages in UTF-8 (also --encoding=UTF-8)
+// Environment variables with the same effect are removed (GIT_EXTERNAL_DIFF,
+// GIT_DIFF_OPTS, GIT_PAGER, PAGER, GIT_TRACE*), and git's own messages are
+// kept in the C locale. GIT_DIR / GIT_INDEX_FILE / GIT_WORK_TREE are kept on
+// purpose: a hook sets them to the repository being committed to.
+const PINNED_GIT_CONFIG = [
+  "core.quotePath=false",
+  "core.pager=cat",
+  "color.ui=false",
+  "color.diff=false",
+  "diff.noprefix=false",
+  "diff.mnemonicPrefix=false",
+  "diff.srcPrefix=a/",
+  "diff.dstPrefix=b/",
+  "diff.external=",
+  "diff.relative=false",
+  "diff.interHunkContext=0",
+  "diff.suppressBlankEmpty=false",
+  "diff.colorMoved=no",
+  "diff.wsErrorHighlight=none",
+  "log.showRoot=true",
+  "log.showSignature=false",
+  "log.mailmap=false",
+  "log.decorate=no",
+  "log.follow=false",
+  "i18n.logOutputEncoding=UTF-8",
+];
+const GIT_ENV = (() => {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(?:GIT_EXTERNAL_DIFF|GIT_DIFF_OPTS|GIT_PAGER|PAGER|GIT_TRACE\w*|LANG|LANGUAGE|LC_\w+)$/i.test(k)) continue;
+    env[k] = v;
+  }
+  env.LC_ALL = "C";
+  return env;
+})();
+const gitBuf = (args, opts = {}) =>
+  execFileSync("git", ["-C", repoRoot, ...PINNED_GIT_CONFIG.flatMap((kv) => ["-c", kv]), ...args], { maxBuffer: 1 << 28, env: GIT_ENV, ...opts });
+const git = (...args) => gitBuf(args).toString();
+// Flags for every `git log` whose output is parsed.
+const LOG_OPTS = ["--encoding=UTF-8", "--no-show-signature", "--no-use-mailmap", "--no-color"];
 
 const SECRET_PATTERNS = [
   /gh[pousr]_[A-Za-z0-9]{36,}/,
@@ -108,20 +254,17 @@ function scanIdentity() {
 }
 
 function scanStaged() {
-  const diff = git("diff", "--cached", "--no-color", "-U0", "--diff-filter=ACMR");
-  let file = null;
-  let lineNo = 0;
-  let inHunk = false; // file headers ("+++ b/…") appear only BETWEEN hunks
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
-    if (!inHunk && line.startsWith("+++ ")) { file = line.slice(4).replace(/^b\//, ""); continue; }
-    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
-    if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
-    if (!inHunk || !file || SKIP_FILES.has(file)) continue;
-    // Inside a hunk every "+" line is added content — including one that
-    // itself begins with "++".
-    if (line.startsWith("+")) { scanLine(line.slice(1), `${file}:${lineNo}`); lineNo++; }
-  }
+  const added = [];
+  parseAddedLines(git("diff", "--cached", ...DIFF_OPTS, "--diff-filter=ACMR"), added, "");
+  // Files whose bytes are not plain UTF-8 (UTF-16/32, Latin-1, NULs) or that
+  // git shows as binary are read whole from the index and decoded instead.
+  const blobs = changedBlobRecords(
+    git("diff", "--cached", ...RAW_OPTS, "--diff-filter=ACMR"),
+    git("diff", "--cached", ...NUMSTAT_OPTS, "--diff-filter=ACMR"),
+    "",
+  );
+  for (const a of added) if (!blobs.wholeKeys.has(`\0${a.file}`) && !SKIP_FILES.has(a.file)) scanLine(a.text, a.label);
+  for (const r of blobs.records) scanLine(r.text, r.label);
   scanIdentity();
 }
 
@@ -129,19 +272,308 @@ function scanMessageFile(path) {
   // Scan EVERY line, "#" lines included: whether git strips them depends on the
   // cleanup mode (`-m` and `--cleanup=verbatim` keep them), so fail toward
   // checking. Git's own comment template carries no personal terms.
-  scanText(readTextFile(path), "commit message");
+  const { text, alt } = readTextFile(path);
+  scanText(text, "commit message");
+  if (alt) scanText(alt, "commit message");
+  return text;
 }
 
 function scanRange(revArgs) {
-  const out = git("log", "--format=%H%x01%an <%ae>%x01%cn <%ce>%x01%B%x02", ...revArgs);
-  for (const rec of out.split("\x02")) {
-    const [sha, author, committer, body] = rec.trim().split("\x01");
-    if (!sha) continue;
+  // Records start at a line holding the per-run marker (see MARK): a fixed
+  // separator byte could occur in a message body and cut the record short.
+  // Names and e-mails never contain a newline, so they take one line each.
+  const out = git("log", ...LOG_OPTS, "--no-notes", `--format=${MARK}%H%n%an <%ae>%n%cn <%ce>%n%B`, ...revArgs);
+  const commits = [];
+  let cur = null;
+  for (const line of out.split("\n")) {
+    const m = line.match(MARK_LINE);
+    if (m) { cur = { sha: m[1], lines: [] }; commits.push(cur); continue; }
+    if (cur) cur.lines.push(line);
+  }
+  const records = []; // commit messages for the semantic layer (identities are never sent)
+  for (const { sha, lines } of commits) {
     const short = sha.slice(0, 8);
+    const [author = "", committer = "", ...body] = lines;
+    const text = stripBom(body.join("\n").replace(/\n+$/, ""));
     scanLine(author, `${short} author`);
     scanLine(committer, `${short} committer`);
-    scanText(body ?? "", `${short} message`);
+    scanText(text, `${short} message`);
+    records.push({ text: `--- commit ${short} message ---`, label: `commit ${short}` }, ...toRecords(text, `${short} message`));
   }
+  return records;
+}
+
+// ── semantic-layer input ──
+
+function toRecords(text, label) {
+  return text.split(/\r?\n/).map((t, i) => ({ text: t, label: `${label}:${i + 1}` }));
+}
+
+// `git commit -v` appends the diff below a scissors line, which git always
+// strips — it is not part of the message, so it is not sent.
+function dropScissors(text) {
+  const lines = text.split(/\r?\n/);
+  // The comment prefix may be several characters (core.commentString, git 2.45+).
+  const cut = lines.findIndex((l) => /^\S+ -{24} >8 -{24}$/.test(l));
+  return (cut === -1 ? lines : lines.slice(0, cut)).join("\n");
+}
+
+// Prose: documentation-type extensions, extensionless files (AUTHORS, NOTES),
+// and anything under .github/ (issue / PR templates).
+const PROSE_FILE = /\.(?:md|mdx|markdown|txt|rst|adoc|html?)$|(?:^|\/)[^/.]+$|^\.github\//i;
+const NEVER_SEMANTIC = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|LICEN[CS]E(?:\.\w+)?)$|\.(?:min\.js|map|lock|snap)$|(?:^|\/)dist\//i;
+
+// Path from a "+++ b/<path>" header. With core.quotePath=false git still
+// C-quotes names holding a quote, backslash or control character
+// ("b/a\"b.md", octal escapes), and appends a TAB to names containing a space.
+function headerPath(rest) {
+  let p = rest.replace(/\t$/, "");
+  if (p.startsWith('"') && p.endsWith('"')) {
+    const bytes = [];
+    const s = p.slice(1, -1);
+    const esc = { n: 10, t: 9, r: 13, b: 8, f: 12, v: 11, a: 7, '"': 34, "\\": 92 };
+    // Walk by code point, not UTF-16 unit: an emoji is a surrogate pair, and
+    // encoding each half alone would turn it into two U+FFFD.
+    for (let i = 0; i < s.length; ) {
+      if (s[i] !== "\\") {
+        const ch = String.fromCodePoint(s.codePointAt(i));
+        bytes.push(...Buffer.from(ch, "utf8"));
+        i += ch.length;
+        continue;
+      }
+      const oct = s.slice(i + 1, i + 4);
+      if (/^[0-7]{3}$/.test(oct)) { bytes.push(parseInt(oct, 8)); i += 4; }
+      else { bytes.push(esc[s[i + 1]] ?? s.charCodeAt(i + 1)); i += 2; }
+    }
+    p = Buffer.from(bytes).toString("utf8");
+  }
+  return p.replace(/^b\//, "");
+}
+
+// A file name as shown in labels and in the headers sent to a provider:
+// control characters (terminal escapes, newlines that would forge an
+// unnumbered line) and bidirectional overrides become "?". A name that holds
+// a secret-shaped value is never printed at all — it is shown by number.
+const withheldNames = new Map();
+function hasSecret(s) {
+  return SECRET_PATTERNS.some((re) => [...s.matchAll(new RegExp(re.source, "g"))].some((m) => !isDummySecret(m[0])));
+}
+function safeName(name) {
+  if (hasSecret(name)) {
+    if (!withheldNames.has(name)) withheldNames.set(name, withheldNames.size + 1);
+    return `file name #${withheldNames.get(name)}`;
+  }
+  return name.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
+}
+
+// The user's git config must not change what the parser sees: -U0 alone is
+// not enough (diff.interHunkContext adds context lines the parser would not
+// count), log.showRoot=false hides the root commit's diff (hence --root), and
+// diff.noprefix / diff.mnemonicPrefix change the "b/" the header parser strips.
+const DIFF_OPTS = ["-p", "-U0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-textconv"];
+
+// Commit boundaries in `git log` output are marked with a value chosen afresh
+// for every run: a fixed control character could also occur inside an added
+// line or a file name and would cut a record short, hiding what follows.
+const MARK = `@@pii-${randomBytes(8).toString("hex")}@@`;
+const MARK_LINE = new RegExp(`^${MARK}([0-9a-f]+)$`);
+
+// Parses -p output into { text, label, file, sha } records. `fixedSha` is the
+// commit for output that has no marker lines ("" for the index).
+function parseAddedLines(out, added, fixedSha) {
+  let sha = fixedSha ?? "";
+  let file = null;
+  let lineNo = 0;
+  let inHunk = false;
+  for (const line of out.split("\n")) {
+    const m = fixedSha !== undefined ? null : line.match(MARK_LINE);
+    if (m) { sha = m[1]; file = null; inHunk = false; continue; }
+    if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
+    if (!inHunk && line.startsWith("+++ ")) { file = line === "+++ /dev/null" ? null : headerPath(line.slice(4)); continue; }
+    const hunk = line.match(/^@@@* -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )*\+(\d+)/);
+    if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
+    // Inside a hunk every "+" line is added content — including one that
+    // itself begins with "++".
+    if (!inHunk || !file || !line.startsWith("+")) continue;
+    const text = line.slice(1).replace(/\r$/, "");
+    added.push({ text: lineNo === 1 ? stripBom(text) : text, label: `${safeName(file)}:${lineNo}${sha ? ` (${sha.slice(0, 8)})` : ""}`, file, sha });
+    lineNo++;
+  }
+}
+
+// Every line ADDED by the outgoing commits, as { text, label, file, sha }. A
+// two-parent merge contributes what it adds beyond git's own automatic merge
+// (conflict resolutions, hand edits) via --diff-merges=remerge (git 2.36+);
+// remerge produces nothing for an octopus merge (3+ parents), so those are
+// diffed against their first parent instead. Files whose bytes are not plain
+// UTF-8, or that git shows as binary, are replaced by their decoded whole
+// new version (see changedBlobRecords).
+function rangeAddedLines(revArgs) {
+  const base = ["log", ...LOG_OPTS, "--root", ...DIFF_OPTS, `--format=${MARK}%H`];
+  let out;
+  try {
+    out = git(...base, "--diff-merges=remerge", ...revArgs);
+  } catch {
+    out = git(...base, "--no-merges", ...revArgs); // older git: merge-only edits are not seen
+  }
+  const added = [];
+  parseAddedLines(out, added);
+  for (const sha of git("rev-list", "--min-parents=3", ...revArgs).split("\n").filter(Boolean)) {
+    parseAddedLines(git("diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha);
+  }
+  const listing = ["log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", `--format=${MARK}%H`];
+  const blobs = changedBlobRecords(git(...listing, ...RAW_OPTS, ...revArgs), git(...listing, ...NUMSTAT_OPTS, ...revArgs));
+  return [...added.filter((a) => !blobs.wholeKeys.has(`${a.sha}\0${a.file}`)), ...blobs.records].filter((a) => !SKIP_FILES.has(a.file));
+}
+
+// The bytes of every changed file decide how it is read, not git's text/binary
+// judgment (a .gitattributes "diff" makes git diff UTF-16 as text, full of
+// NULs; "-diff" hides any file's lines). A file is read WHOLE from git and
+// decoded (decodeBlob) when git shows it as binary or its new version is not
+// plain UTF-8; EVERY line of it is then checked (the semantic layer still
+// takes only prose, per rangeDiff). Content that stays binary is skipped
+// (images and the like) — except where text is expected (documentation
+// extensions, extensionless names, anything under .github/), which is
+// refused rather than passed unseen. So is such a file over BLOB_LIMIT.
+const RAW_OPTS = ["--raw", "-z", "--no-abbrev", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"];
+const NUMSTAT_OPTS = ["--numstat", "-z", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"];
+const MUST_BE_TEXT = /\.(?:md|mdx|markdown|txt|rst|adoc|html?)$|(?:^|\/)[^/.]+$|^\.github\//i;
+const BLOB_LIMIT = 32 << 20;
+
+// "<marker><sha>" header tokens (log only), then per file ":<modes> <old> <new> <status>" + path.
+function parseRaw(out, defaultSha) {
+  const files = [];
+  const tokens = out.split("\0");
+  let sha = defaultSha;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i].replace(/^\n/, "");
+    const m = t.match(MARK_LINE);
+    if (m) { sha = m[1]; continue; }
+    const r = t.match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/);
+    if (!r) continue;
+    const path = tokens[++i] ?? "";
+    const [, , newMode, , blob, status] = r;
+    if (status === "D" || /^0+$/.test(blob) || newMode === "160000" || !path) continue; // deleted, submodule
+    files.push({ sha, path, blob });
+  }
+  return files;
+}
+
+function parseNumstatBinary(out, defaultSha) {
+  const binary = new Set();
+  let sha = defaultSha;
+  for (const tok of out.split("\0")) {
+    const t = tok.replace(/^\n/, "");
+    const m = t.match(MARK_LINE);
+    if (m) { sha = m[1]; continue; }
+    const st = t.match(/^-\t-\t([\s\S]+)$/);
+    if (st) binary.add(`${sha}\0${st[1]}`);
+  }
+  return binary;
+}
+
+// Reads many blobs with ONE `git cat-file --batch` (by object id, so no path
+// ever goes through the line-based protocol). Returns Map<id, Buffer>.
+function readBlobs(ids, sizes) {
+  const out = new Map();
+  const unique = [...new Set(ids)];
+  if (!unique.length) return out;
+  const total = unique.reduce((n, id) => n + (sizes.get(id) ?? 0) + 128, 0);
+  const buf = gitBuf(["cat-file", "--batch"], { input: unique.join("\n") + "\n", maxBuffer: total + (1 << 20) });
+  let p = 0;
+  while (p < buf.length) {
+    const nl = buf.indexOf(10, p);
+    if (nl === -1) break;
+    const [id, type, size] = buf.subarray(p, nl).toString().split(" ");
+    p = nl + 1;
+    if (type === "missing" || size === undefined) continue;
+    const n = Number(size);
+    out.set(id, buf.subarray(p, p + n));
+    p += n + 1;
+  }
+  return out;
+}
+
+function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
+  const files = parseRaw(rawOut, defaultSha).filter((f) => !SKIP_FILES.has(f.path));
+  const binary = parseNumstatBinary(numstatOut, defaultSha);
+  // Sizes first, so one huge file cannot exhaust memory.
+  const sizes = new Map();
+  if (files.length) {
+    const ids = [...new Set(files.map((f) => f.blob))];
+    for (const line of gitBuf(["cat-file", "--batch-check"], { input: ids.join("\n") + "\n" }).toString().split("\n")) {
+      const [id, type, size] = line.split(" ");
+      if (type === "blob") sizes.set(id, Number(size));
+    }
+  }
+  const small = files.filter((f) => (sizes.get(f.blob) ?? 0) <= BLOB_LIMIT);
+  const blobs = readBlobs(small.map((f) => f.blob), sizes);
+  const records = [];
+  const wholeKeys = new Set();
+  for (const f of files) {
+    const key = `${f.sha}\0${f.path}`;
+    const short = f.sha ? f.sha.slice(0, 8) : "";
+    const where = `${safeName(f.path)}${short ? ` (${short})` : ""}`;
+    const buf = blobs.get(f.blob);
+    if (!buf) {
+      if (sizes.has(f.blob) && binary.has(key) && MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — over ${BLOB_LIMIT >> 20} MB and git treats it as binary`);
+      continue; // over the limit: git's own diff (if text) was still checked
+    }
+    if (!binary.has(key) && isPlainUtf8(buf)) continue; // the diff's added lines are right
+    wholeKeys.add(key);
+    const d = decodeBlob(buf);
+    if (!d) {
+      if (MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — it is neither UTF-8, UTF-16/32 nor Latin-1 text`);
+      continue; // genuinely binary (an image, an archive): nothing to read
+    }
+    const tag = `${short ? `${short}, ` : ""}whole file`;
+    d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
+    if (d.alt) d.alt.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as UTF-8)`, file: f.path, sha: f.sha, keywordOnly: true }));
+  }
+  return { records, wholeKeys };
+}
+
+
+// Every path the outgoing commits touch (added, changed, renamed — including
+// a rename or an empty file with no added line). With -z each name ends in a
+// NUL and is never quoted; a commit header is a token that is exactly the
+// per-run marker plus a hash, which no name can be. Merges list what they
+// bring in relative to their first parent.
+function rangeFileNames(revArgs) {
+  const out = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
+  const names = [];
+  let short = "";
+  let afterHeader = false;
+  for (let t of out.split("\0")) {
+    const m = t.match(MARK_LINE);
+    if (m) { short = m[1]; afterHeader = true; continue; }
+    if (afterHeader && t.startsWith("\n")) t = t.slice(1); // the newline that ends the header line
+    afterHeader = false;
+    if (t) names.push({ name: t, short });
+  }
+  return names;
+}
+
+// The added lines to send to the semantic layer. Prose files (docs,
+// changelog) come first so the size cap never squeezes them out behind code;
+// with rangeDiff "prose" (the default) only they are sent at all — code stays
+// with the keyword layer. Returns { records, skipped } (chars over the cap).
+function rangeSemanticRecords(added, which, maxChars) {
+  const usable = added.filter((a) => !a.keywordOnly && !NEVER_SEMANTIC.test(a.file));
+  const prose = usable.filter((a) => PROSE_FILE.test(a.file));
+  const other = which === "all" ? usable.filter((a) => !PROSE_FILE.test(a.file)) : [];
+  const records = [];
+  let used = 0;
+  let skipped = 0;
+  let lastFile = null;
+  for (const r of [...prose, ...other]) {
+    const len = r.text.length + 1;
+    if (used + len > maxChars) { skipped += len; continue; }
+    if (r.file !== lastFile) { records.push({ text: `--- added lines in ${safeName(r.file)} ---`, label: `added lines in ${safeName(r.file)}` }); lastFile = r.file; }
+    records.push({ text: r.text, label: r.label });
+    used += len;
+  }
+  return { records, skipped };
 }
 
 function installHooks() {
@@ -179,12 +611,40 @@ function installHooks() {
 const [mode, arg, ...rest] = process.argv.slice(2);
 if (mode === "--install-hooks") { installHooks(); process.exit(0); }
 if (["--staged", "--msg", "--range", "--text"].includes(mode)) deny = loadDenylist();
+let semanticInput = null; // (cfg) => records; built only if the semantic layer runs
 if (mode === "--staged") scanStaged();
-else if (mode === "--msg" && arg) scanMessageFile(arg);
+else if (mode === "--msg" && arg) {
+  const text = scanMessageFile(arg);
+  semanticInput = () => toRecords(dropScissors(text), "commit message");
+}
 // PR titles/bodies and comments on a public repo are as public as the code, but no git hook
 // sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
-else if (mode === "--text" && arg) scanText(readTextFile(arg), arg);
-else if (mode === "--range" && arg) scanRange([arg, ...rest]);
+else if (mode === "--text" && arg) {
+  const { text, alt } = readTextFile(arg);
+  scanText(text, arg);
+  if (alt) scanText(alt, arg);
+  semanticInput = () => toRecords(text, arg);
+}
+else if (mode === "--range" && arg) {
+  const messages = scanRange([arg, ...rest]);
+  // The keyword layer also checks every added line of the outgoing commits:
+  // cherry-pick, rebase, `git am` and --no-verify all bypass pre-commit, and
+  // the semantic layer below must never be sent a line the keyword layer
+  // has not seen.
+  const added = rangeAddedLines([arg, ...rest]);
+  for (const a of added) scanLine(a.text, a.label);
+  // File names are public too (and are sent in the semantic headers).
+  // A name in which a secret-shaped value is found is reported by number only.
+  for (const f of rangeFileNames([arg, ...rest])) {
+    scanLine(f.name, hasSecret(f.name) ? `${f.short} ${safeName(f.name)}` : `${f.short} file name ${safeName(f.name)}`);
+  }
+  semanticInput = (cfg) => {
+    if (cfg.rangeDiff === "off") return messages;
+    const { records, skipped } = rangeSemanticRecords(added, cfg.rangeDiff, cfg.rangeDiffMaxChars);
+    if (skipped) console.error(`[pii-guard] note: ${skipped} characters of added lines were over rangeDiffMaxChars and were NOT sent to the semantic check (the keyword layer still covered them).`);
+    return [...messages, ...records];
+  };
+}
 else {
   console.error("usage: pii-guard.mjs --staged | --msg <file> | --text <file> | --range <A..B> | --install-hooks");
   process.exit(2);
@@ -197,4 +657,50 @@ if (findings.length) {
   console.error("[pii-guard] Remove the term (use a neutral placeholder) or, for a genuine false positive, tighten the denylist.");
   process.exit(1);
 }
-console.log(`[pii-guard] clean (${mode}).`);
+
+// The semantic layer returns an exit code instead of calling process.exit():
+// exiting while fetch() handles are closing aborts Node on Windows (a libuv
+// assertion, exit 127), which would turn a clear refusal into a crash.
+async function semanticLayer() {
+  let cfg;
+  try {
+    cfg = loadSemanticConfig({ repoRoot });
+  } catch (e) {
+    if (!(e instanceof SemanticConfigError)) throw e;
+    console.error(`[pii-guard] REFUSED — the semantic-check config is present but invalid: ${e.message} (fail closed).`);
+    return { code: 1 };
+  }
+  const which = mode.slice(2);
+  if (!cfg) return { code: 0, note: "; semantic layer not configured" };
+  if (cfg.off) return { code: 0, note: `; semantic layer off: ${cfg.off}` };
+  if (!cfg.modes.includes(which)) return { code: 0, note: `; semantic layer not enabled for --${which}` };
+  const r = await checkSemantic(semanticInput(cfg), cfg);
+  const via = [...r.providers].join(", ") || "-";
+  if (r.verdict === "error") {
+    console.error("[pii-guard] REFUSED — the semantic privacy check could not get a valid answer:");
+    for (const e of r.errors.slice(0, 10)) console.error("  - " + e);
+    console.error("[pii-guard] Fix the provider (see _publish/scripts/pii-llm.json), or skip this layer deliberately for ONE run:");
+    console.error("[pii-guard]   sh: VORTEX_PII_SEMANTIC=off <command>   PowerShell: $env:VORTEX_PII_SEMANTIC='off'; <command>; Remove-Item Env:VORTEX_PII_SEMANTIC");
+    return { code: 1 };
+  }
+  if (r.verdict === "block") {
+    console.error(`[pii-guard] REFUSED — the semantic privacy check found private information (${via}):`);
+    for (const x of r.reasons.length ? r.reasons : ["(no reason given)"]) console.error("  - " + x);
+    console.error("[pii-guard] Rewrite it with neutral placeholders. For a false positive you are sure of, skip this layer for one run with VORTEX_PII_SEMANTIC=off.");
+    return { code: 1 };
+  }
+  if (r.verdict === "flag") {
+    console.error(`[pii-guard] WARNING — the semantic privacy check flagged possible private information (${via}):`);
+    for (const x of r.reasons.length ? r.reasons : ["(no reason given)"]) console.error("  - " + x);
+    if (mode === "--text") {
+      console.error("[pii-guard] Look at the text before posting it (exit 3 = needs a human look).");
+      return { code: 3 };
+    }
+    console.error("[pii-guard] Not blocking — check it before it becomes public.");
+  }
+  return { code: 0, warned: r.verdict === "flag", note: `; semantic ${r.verdict} via ${via}, ${r.chunks} chunk(s), ${(r.ms / 1000).toFixed(1)}s` };
+}
+
+const { code, warned, note = "" } = semanticInput ? await semanticLayer() : { code: 0 };
+if (code === 0) console.log(`[pii-guard] ${warned ? "passed with a warning" : "clean"} (${mode}${note}).`);
+process.exitCode = code;
