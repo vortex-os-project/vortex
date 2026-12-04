@@ -119,7 +119,7 @@ function scanIdentity() {
 }
 
 function scanStaged() {
-  const diff = git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "-U0", "--diff-filter=ACMR");
+  const diff = git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "-U0", "--inter-hunk-context=0", "--diff-filter=ACMR");
   let file = null;
   let lineNo = 0;
   let inHunk = false; // file headers ("+++ b/…") appear only BETWEEN hunks
@@ -131,7 +131,7 @@ function scanStaged() {
     if (!inHunk || !file || SKIP_FILES.has(file)) continue;
     // Inside a hunk every "+" line is added content — including one that
     // itself begins with "++".
-    if (line.startsWith("+")) { scanLine(line.slice(1), `${file}:${lineNo}`); lineNo++; }
+    if (line.startsWith("+")) { scanLine(line.slice(1), `${safeName(file)}:${lineNo}`); lineNo++; }
   }
   scanIdentity();
 }
@@ -199,11 +199,43 @@ function headerPath(rest) {
   return p.replace(/^b\//, "");
 }
 
-// Every line ADDED by the outgoing commits, as { text, label, file }. Merge
-// commits contribute what they add beyond git's own automatic merge (conflict
-// resolutions, hand edits) via --diff-merges=remerge (git 2.36+).
+// A file name as shown in labels and in the headers sent to a provider:
+// control characters (terminal escapes, newlines that would forge an
+// unnumbered line) and bidirectional overrides become "?".
+function safeName(name) {
+  return name.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
+}
+
+// -U0 alone is not enough: diff.interHunkContext / log.showRoot in the user's
+// config would add context lines the parser does not count, or hide the root
+// commit's diff.
+const DIFF_OPTS = ["-p", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv"];
+
+function parseAddedLines(out, added, fixedShort) {
+  for (const commit of out.split("\x02")) {
+    const short = fixedShort ?? commit.slice(0, commit.indexOf("\n")).trim();
+    let file = null;
+    let lineNo = 0;
+    let inHunk = false;
+    for (const line of commit.split("\n")) {
+      if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
+      if (!inHunk && line.startsWith("+++ ")) { file = line === "+++ /dev/null" ? null : headerPath(line.slice(4)); continue; }
+      const hunk = line.match(/^@@@* -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )*\+(\d+)/);
+      if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
+      if (!inHunk || !file || !line.startsWith("+")) continue;
+      added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${safeName(file)}:${lineNo} (${short})`, file });
+      lineNo++;
+    }
+  }
+}
+
+// Every line ADDED by the outgoing commits, as { text, label, file }. A
+// two-parent merge contributes what it adds beyond git's own automatic merge
+// (conflict resolutions, hand edits) via --diff-merges=remerge (git 2.36+);
+// remerge produces nothing for an octopus merge (3+ parents), so those are
+// diffed against their first parent instead.
 function rangeAddedLines(revArgs) {
-  const base = ["-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--format=%x02%h"];
+  const base = ["-c", "core.quotePath=false", "log", "--root", ...DIFF_OPTS, "--format=%x02%h"];
   let out;
   try {
     out = git(...base, "--diff-merges=remerge", ...revArgs);
@@ -211,22 +243,28 @@ function rangeAddedLines(revArgs) {
     out = git(...base, "--no-merges", ...revArgs); // older git: merge-only edits are not seen
   }
   const added = [];
-  for (const commit of out.split("\x02")) {
-    const short = commit.slice(0, commit.indexOf("\n")).trim();
-    let file = null;
-    let lineNo = 0;
-    let inHunk = false;
-    for (const line of commit.split("\n")) {
-      if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
-      if (!inHunk && line.startsWith("+++ ")) { file = line === "+++ /dev/null" ? null : headerPath(line.slice(4)); continue; }
-      const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
-      if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
-      if (!inHunk || !file || !line.startsWith("+")) continue;
-      added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${file}:${lineNo} (${short})`, file });
-      lineNo++;
-    }
+  parseAddedLines(out, added);
+  for (const sha of git("rev-list", "--min-parents=3", ...revArgs).split("\n").filter(Boolean)) {
+    parseAddedLines(git("-c", "core.quotePath=false", "diff", ...DIFF_OPTS, `${sha}^1`, sha), added, sha.slice(0, 8));
   }
   return added.filter((a) => !SKIP_FILES.has(a.file));
+}
+
+// Every path the outgoing commits touch (added, changed, renamed — including
+// a rename or an empty file with no added line), NUL-separated so no name is
+// quoted or split. Merges list what they bring in relative to their first parent.
+function rangeFileNames(revArgs) {
+  const out = git("-c", "core.quotePath=false", "log", "--root", "--diff-merges=first-parent", "--name-only", "-z", "--format=%x02%h", ...revArgs);
+  const names = [];
+  let short = "";
+  let afterHeader = false;
+  for (let t of out.split("\0")) {
+    if (t.startsWith("\x02")) { short = t.slice(1).trim(); afterHeader = true; continue; }
+    if (afterHeader && t.startsWith("\n")) t = t.slice(1);
+    afterHeader = false;
+    if (t) names.push({ name: t, short });
+  }
+  return names;
 }
 
 // The added lines to send to the semantic layer. Prose files (docs,
@@ -244,7 +282,7 @@ function rangeSemanticRecords(added, which, maxChars) {
   for (const r of [...prose, ...other]) {
     const len = r.text.length + 1;
     if (used + len > maxChars) { skipped += len; continue; }
-    if (r.file !== lastFile) { records.push({ text: `--- added lines in ${r.file} ---`, label: `added lines in ${r.file}` }); lastFile = r.file; }
+    if (r.file !== lastFile) { records.push({ text: `--- added lines in ${safeName(r.file)} ---`, label: `added lines in ${safeName(r.file)}` }); lastFile = r.file; }
     records.push({ text: r.text, label: r.label });
     used += len;
   }
@@ -307,6 +345,8 @@ else if (mode === "--range" && arg) {
   // has not seen.
   const added = rangeAddedLines([arg, ...rest]);
   for (const a of added) scanLine(a.text, a.label);
+  // File names are public too (and are sent in the semantic headers).
+  for (const f of rangeFileNames([arg, ...rest])) scanLine(f.name, `${f.short} file name ${safeName(f.name)}`);
   semanticInput = (cfg) => {
     if (cfg.rangeDiff === "off") return messages;
     const { records, skipped } = rangeSemanticRecords(added, cfg.rangeDiff, cfg.rangeDiffMaxChars);

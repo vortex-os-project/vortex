@@ -63,6 +63,7 @@ const int = (v, def, min, max, name) => {
 
 export function validateConfig(raw, { repoRoot, env = process.env, source = "config" }) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new SemanticConfigError(`${source}: top level must be an object`);
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") throw new SemanticConfigError(`${source}: "enabled" must be true or false (not a string)`);
   if (raw.enabled === false) return { off: `"enabled": false in ${source}` };
   rejectUnknown(raw, TOP_FIELDS, source);
   if (!Array.isArray(raw.providers) || raw.providers.length === 0) throw new SemanticConfigError(`${source}: "providers" must be a non-empty array`);
@@ -392,7 +393,12 @@ async function openAIOnce(p, prompt, key, timeoutMs) {
     try { await res.body?.cancel(); } catch { /* ignore */ }
     return { busy: true, status: res.status, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined };
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // Release the error body now: left open, it keeps the process alive until
+    // this provider's timeout even after a later provider has answered.
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    throw new Error(`HTTP ${res.status}`);
+  }
   let j;
   try { j = await res.json(); } catch { throw new Error("response is not JSON"); }
   const content = j?.choices?.[0]?.message?.content;

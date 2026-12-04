@@ -25,10 +25,38 @@ let work; // scratch files outside the repo
 let server;
 let base; // http://127.0.0.1:<port>
 const requests = [];
+const hanging = []; // responses the mock deliberately never finishes
+
+// Every git child process gets an environment WITHOUT inherited GIT_* variables:
+// run from a hook (or with GIT_DIR / GIT_INDEX_FILE / GIT_WORK_TREE set), git
+// would otherwise operate on the CALLER's repository instead of the throwaway one.
+function cleanEnv(extra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+
+// A decoy repository that the inherited GIT_* variables point at for the whole
+// run; the last test checks that nothing in the suite touched it.
+const decoy = mkdtempSync(join(tmpdir(), "pii-guard-test-decoy-"));
+{
+  const d = (...a) => execFileSync("git", ["-C", decoy, ...a], { stdio: "pipe", env: cleanEnv() }).toString().trim();
+  d("init", "-q", "-b", "main");
+  d("config", "user.name", "Decoy Owner");
+  d("config", "user.email", "decoy@example.com");
+  writeFileSync(join(decoy, "keep.txt"), "decoy\n");
+  d("add", ".");
+  d("-c", "commit.gpgsign=false", "commit", "-q", "-m", "decoy");
+}
+const decoyHead = execFileSync("git", ["-C", decoy, "rev-parse", "HEAD"], { env: cleanEnv() }).toString().trim();
+process.env.GIT_DIR = join(decoy, ".git");
+process.env.GIT_WORK_TREE = decoy;
+process.env.GIT_INDEX_FILE = join(decoy, ".git", "index");
 
 function decide(path, text) {
   // Path prefix picks the server's behaviour; markers in the data pick the verdict.
   if (path.startsWith("/http500/")) return { status: 500 };
+  if (path.startsWith("/err-hang/")) return { hang: 500 };
   if (path.startsWith("/busy/")) return { status: 429 };
   if (path.startsWith("/slow/")) return { delay: 2000 };
   if (path.startsWith("/garbage/")) return { content: "Sure! The text looks fine to me." };
@@ -51,7 +79,7 @@ before(async () => {
   mkdirSync(join(repo, "_publish", "scripts"), { recursive: true });
   copyFileSync(join(here, "pii-guard.mjs"), join(repo, "scripts", "pii-guard.mjs"));
   copyFileSync(join(here, "pii-semantic.mjs"), join(repo, "scripts", "pii-semantic.mjs"));
-  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe" });
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe", env: cleanEnv() });
   g("init", "-q", "-b", "main");
   g("config", "user.name", "Test Example");
   g("config", "user.email", "test@example.com");
@@ -72,6 +100,7 @@ before(async () => {
       const data = user.slice(user.indexOf(">>>\n") + 4, user.lastIndexOf(`<<<END DATA ${nonce}>>>`));
       const d = decide(req.url, data);
       if (d?.status) { res.writeHead(d.status); return res.end("{}"); }
+      if (d?.hang) { res.writeHead(d.hang); res.write("{"); hanging.push(res); return; } // error body never ends
       if (d?.delay) await new Promise((r) => setTimeout(r, d.delay));
       let content = d?.content;
       if (content === undefined) {
@@ -89,8 +118,10 @@ before(async () => {
 });
 
 after(() => {
+  for (const r of hanging) { try { r.destroy(); } catch { /* ignore */ } }
+  server?.closeAllConnections?.();
   server?.close();
-  for (const d of [repo, work]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+  for (const d of [repo, work, decoy]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 });
 
 let n = 0;
@@ -112,7 +143,7 @@ function guard(args, env = {}) {
   return new Promise((resolve) => {
     execFile(process.execPath, [join(repo, "scripts", "pii-guard.mjs"), ...args], {
       cwd: repo,
-      env: { ...process.env, VORTEX_PII_SEMANTIC: "", VORTEX_PII_LLM_CONFIG: "", VORTEX_PII_LLM_PROVIDERS: "", ...env },
+      env: cleanEnv({ VORTEX_PII_SEMANTIC: "", VORTEX_PII_LLM_CONFIG: "", VORTEX_PII_LLM_PROVIDERS: "", ...env }),
     }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr }));
   });
 }
@@ -367,7 +398,7 @@ test("over maxChars is refused rather than silently truncated", async () => {
 });
 
 test("--range: commit messages and prose added lines are checked; code and identities are not sent", async () => {
-  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe" }).toString().trim();
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe", env: cleanEnv() }).toString().trim();
   const cfg = cfgFile({ providers: [openai()] });
   const start = g("rev-parse", "HEAD");
 
@@ -402,7 +433,7 @@ test("--range: commit messages and prose added lines are checked; code and ident
 });
 
 test("--range: keyword layer checks ADDED lines too (cherry-pick / --no-verify), before anything is sent", async () => {
-  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe" }).toString().trim();
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe", env: cleanEnv() }).toString().trim();
   const start = g("rev-parse", "HEAD");
   const token = "gh" + "p_" + "Zq9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe9Dc8";
   writeFileSync(join(repo, "added.md"), `notes\ntoken ${token}\n`);
@@ -417,7 +448,7 @@ test("--range: keyword layer checks ADDED lines too (cherry-pick / --no-verify),
 });
 
 test("--range: prose files with spaces / non-ASCII names, and lines added only in a merge, are sent", async () => {
-  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe" }).toString().trim();
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe", env: cleanEnv() }).toString().trim();
   const start = g("rev-parse", "HEAD");
   writeFileSync(join(repo, "my notes.md"), "SPACE_NAME_MARK\n");
   writeFileSync(join(repo, "회의록.md"), "HANGUL_NAME_MARK\n");
@@ -481,9 +512,136 @@ process.stdout.write(JSON.stringify({ id, verdict: input.includes("MOCK_FLAG") ?
 test("--staged never calls a model", async () => {
   const got = since();
   writeFileSync(join(repo, "staged.md"), "MOCK_BLOCK staged\n");
-  execFileSync("git", ["-C", repo, "add", "staged.md"]);
+  execFileSync("git", ["-C", repo, "add", "staged.md"], { env: cleanEnv() });
   const r = await guard(["--staged"], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
   assert.equal(r.code, 0, r.out);
   assert.equal(got().length, 0);
-  execFileSync("git", ["-C", repo, "reset", "-q", "staged.md"]);
+  execFileSync("git", ["-C", repo, "reset", "-q", "staged.md"], { env: cleanEnv() });
+});
+
+// ── review round 1 regressions ──
+
+test("config: a non-boolean `enabled` is refused, not treated as on", () => {
+  for (const enabled of ["false", 0, null, "true"]) {
+    assert.throws(() => validateConfig({ enabled, providers: [{ type: "claude" }] }, { repoRoot: repo, env: {} }), /"enabled" must be true or false/, String(enabled));
+  }
+  assert.equal(validateConfig({ enabled: true, providers: [{ type: "claude" }] }, { repoRoot: repo, env: {} }).providers.length, 1);
+});
+
+test("an HTTP error whose body never ends does not hold the process until that provider's timeout", async () => {
+  const t0 = Date.now();
+  const r = await guard(["--text", textFile("hello\n")], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai("/err-hang/v1", { timeoutMs: 8000 }), openai("/good/v1")] }) });
+  const ms = Date.now() - t0;
+  assert.equal(r.code, 0, r.out);
+  assert.ok(ms < 5000, `took ${ms} ms`);
+});
+
+const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe", env: cleanEnv() }).toString().trim();
+
+// Commit a path that cannot exist on this file system (control characters),
+// straight through the index.
+function commitPath(path, content, message) {
+  const blob = execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: content, env: cleanEnv() }).toString().trim();
+  g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+  g("commit", "-q", "-m", message);
+}
+
+test("--range: file names go through the keyword layer; control characters never reach the terminal or a provider", async () => {
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Yx8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7";
+  commitPath(`notes-${token}.md`, "harmless line\n", "docs: notes");
+  let got = since();
+  let r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /secret-shaped value .* file name/);
+  assert.equal(got().length, 0, "refused before anything is sent");
+  g("reset", "-q", "--hard", start);
+
+  commitPath("evil\x1b[31m\nMOCK_INJECTED.md", "MOCK_FLAG body\n", "docs: odd name");
+  got = since();
+  r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /\x1b/, "no raw ESC in the output");
+  const sent = got().map((q) => q.user).join("\n");
+  assert.doesNotMatch(sent, /\x1b/);
+  assert.match(sent, /--- added lines in evil\?\[31m\?MOCK_INJECTED\.md ---/, "name kept on one line, control chars replaced");
+  assert.ok(!sent.split("\n").some((l) => l.startsWith("MOCK_INJECTED")), "no unnumbered line forged by a newline in the name");
+  g("reset", "-q", "--hard", start);
+});
+
+test("--range: lines added only in an octopus merge (3+ parents) are seen", async () => {
+  const start = g("rev-parse", "HEAD");
+  for (const b of ["oct-a", "oct-b"]) {
+    g("checkout", "-q", "-b", b, start);
+    writeFileSync(join(repo, `${b}.md`), `${b}\n`);
+    g("add", `${b}.md`);
+    g("commit", "-q", "-m", b);
+  }
+  g("checkout", "-q", "main");
+  g("merge", "-q", "--no-ff", "--no-commit", "oct-a", "oct-b");
+  writeFileSync(join(repo, "oct-a.md"), "oct-a\nOCTOPUS_ONLY_MARK\n");
+  g("add", "oct-a.md");
+  g("commit", "-q", "-m", "octopus merge");
+  assert.equal(g("rev-list", "--min-parents=3", "--count", `${start}..HEAD`), "1");
+  const got = since();
+  const r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(got().some((q) => q.user.includes("OCTOPUS_ONLY_MARK")));
+  // and the keyword layer sees it too
+  const token = "gh" + "p_" + "Oc7Op6Us5Me4Rg3Ed2Ka1Zb0Yc9Xd8We7Vf6";
+  g("checkout", "-q", "-b", "oct-c", start);
+  writeFileSync(join(repo, "oct-c.md"), "c\n");
+  g("add", "oct-c.md");
+  g("commit", "-q", "-m", "oct-c");
+  g("checkout", "-q", "-b", "oct-d", start);
+  writeFileSync(join(repo, "oct-d.md"), "d\n");
+  g("add", "oct-d.md");
+  g("commit", "-q", "-m", "oct-d");
+  g("checkout", "-q", "main");
+  const before2 = g("rev-parse", "HEAD");
+  g("merge", "-q", "--no-ff", "--no-commit", "oct-c", "oct-d");
+  writeFileSync(join(repo, "oct-c.md"), `c\ntoken ${token}\n`);
+  g("add", "oct-c.md");
+  g("commit", "-q", "-m", "octopus merge 2");
+  const r2 = await guard(["--range", `${before2}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r2.code, 1, r2.out);
+  assert.match(r2.out, /secret-shaped value .* oct-c\.md:2/);
+  g("reset", "-q", "--hard", start);
+  for (const b of ["oct-a", "oct-b", "oct-c", "oct-d"]) g("branch", "-q", "-D", b);
+});
+
+test("--range: log.showRoot=false does not hide the root commit; diff.interHunkContext does not skew line numbers", async () => {
+  g("config", "log.showRoot", "false");
+  g("config", "diff.interHunkContext", "10");
+  try {
+    const got = since();
+    const root = g("rev-list", "--max-parents=0", "HEAD");
+    let r = await guard(["--range", root, "--max-count=1"], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(got().some((q) => q.user.includes("--- added lines in README.md ---")), "root commit's added lines are sent");
+
+    const start = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "doc.md"), "one\ntwo\nthree\nfour\nfive\n");
+    g("add", "doc.md");
+    g("commit", "-q", "-m", "doc");
+    const mid = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "doc.md"), "one\nTWO\nthree\nMOCK_BLOCK\nfive\n");
+    g("add", "doc.md");
+    g("commit", "-q", "-m", "doc edit");
+    r = await guard(["--range", `${mid}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /doc\.md:4 /, "line 4 reported as line 4");
+    g("reset", "-q", "--hard", start);
+  } finally {
+    g("config", "--unset", "log.showRoot");
+    g("config", "--unset", "diff.interHunkContext");
+  }
+});
+
+test("the caller's repository (inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE) was never touched", () => {
+  const d = (...a) => execFileSync("git", ["-C", decoy, ...a], { env: cleanEnv() }).toString().trim();
+  assert.equal(d("rev-parse", "HEAD"), decoyHead);
+  assert.equal(d("config", "user.name"), "Decoy Owner");
+  assert.equal(d("status", "--porcelain"), "");
+  assert.equal(d("branch", "--list").trim(), "* main");
 });
