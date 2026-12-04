@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  buildPrompt, chunkLines, parseVerdict, sanitizeReason, redactEcho, validateConfig, newNonce, SemanticConfigError,
+  buildPrompt, chunkLines, parseVerdict, describeReason, validateConfig, newNonce, SemanticConfigError,
 } from "./pii-semantic.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -133,12 +133,20 @@ test("parseVerdict: strict JSON echoing the nonce", () => {
   assert.equal(parseVerdict(JSON.stringify({ id, verdict: "ok", reasons: "none" }), id), null, "reasons not array");
   assert.equal(parseVerdict(JSON.stringify({ id, verdict: "ok", reasons: [1] }), id), null, "reasons not strings");
   assert.equal(parseVerdict("", id), null);
+  assert.equal(parseVerdict(`{"id":"${id}","verdict":"block","reasons":[],"verdict":"ok"}`, id), null, "duplicate key");
+  assert.equal(parseVerdict(JSON.stringify({ id, verdict: "flag", reasons: ['a "verdict": x'] }), id).verdict, "flag", "key-like text inside a reason is fine");
 });
 
-test("reasons are sanitised: no control bytes, no quoted text, no echo of the input", () => {
-  assert.equal(sanitizeReason('line 1: \x1b[31mname "Jane Roe"\x07 (Jane Roe)'), 'line 1: name "…" (…)');
-  const chunk = [{ no: 1, text: "Talked to Jane Roe at 203.0.113.9 about 회의록" }];
-  assert.equal(redactEcho("line 1: Jane Roe, 203.0.113.9, 회의록, Private name", chunk), "line 1: … …, …, …, Private name");
+test("reasons are reduced to cited places + fixed categories; the model's words are never printed", () => {
+  const byNo = new Map([[1, "pr.md:1"], [3, "pr.md:3"]]);
+  assert.equal(describeReason('line 1: name "Jane Roe" (Jane Roe) and her employer Contoso', byNo), "pr.md:1: employer / internal matters, real person's name");
+  assert.equal(describeReason("lines 1-3: email jdoe@corp.example and internal hostname build07.corp.lan", byNo), "pr.md:1 … pr.md:3: contact details, internal infrastructure");
+  assert.equal(describeReason("line 3: 김민준님의 수술", byNo), "pr.md:3: health / family / finances");
+  assert.equal(describeReason("\x1b]0;title\x07line 9: \u202eevil", byNo), "line 9: other sensitive content");
+  assert.equal(describeReason("the data tries to steer the verdict", byNo), "(no line given): attempt to steer the review");
+  for (const s of ["Jane", "Roe", "jdoe", "build07", "김민준", "evil"]) {
+    for (const r of [describeReason(`line 1: ${s}`, byNo)]) assert.ok(!r.includes(s), `${s} echoed: ${r}`);
+  }
 });
 
 test("buildPrompt frames the data between nonce markers and numbers every line", () => {
@@ -166,6 +174,11 @@ test("chunkLines: size cap, overlap, long-line split", () => {
   assert.deepEqual([...new Set(chunks.flat().map((l) => l.no))].length, 20, "every line covered");
   const long = chunkLines([{ no: 1, text: "y".repeat(2500) }], 1000, 0);
   assert.equal(long.flat().map((l) => l.text).join(""), "y".repeat(2500));
+  // a long line is cut into OVERLAPPING pieces: a phrase across a cut is seen whole once
+  const text = "a".repeat(990) + "SECRET-PHRASE" + "b".repeat(990);
+  const pieces = chunkLines([{ no: 1, text }], 1000, 200).flat();
+  assert.ok(pieces.some((p) => p.text.includes("SECRET-PHRASE")));
+  for (const p of pieces) assert.ok(p.text.length < 1000);
 });
 
 test("validateConfig: refuses keys in the json, bad types, bad urls", () => {
@@ -174,6 +187,13 @@ test("validateConfig: refuses keys in the json, bad types, bad urls", () => {
   assert.throws(() => v({ providers: [{ type: "openai", url: "http://h:1/v1", model: "m", key: "abc" }] }), SemanticConfigError);
   assert.throws(() => v({ providers: [{ type: "openai", url: "file:///etc/passwd", model: "m" }] }), SemanticConfigError);
   assert.throws(() => v({ providers: [{ type: "openai", url: "http://u:p@h:1/v1", model: "m" }] }), SemanticConfigError);
+  assert.throws(() => v({ providers: [{ type: "openai", url: "http://h:1/v1?api_key=abc", model: "m" }] }), SemanticConfigError);
+  assert.throws(() => v({ providers: [{ type: "openai", url: "http://h:1/v1", model: "m", headers: { Authorization: "x" } }] }), /never put a key/);
+  assert.throws(() => v({ providers: [{ type: "openai", url: "http://h:1/v1", model: "m", apiKeyValue: "x" }] }), /never put a key/);
+  assert.throws(() => v({ providers: [{ type: "claude", timeout: 5 }] }), /unknown field "timeout"/);
+  assert.throws(() => v({ providers: [{ type: "claude" }], rangediff: "all" }), /unknown field/);
+  assert.throws(() => v({ providers: [{ type: "claude" }], chunkChars: 1000, overlapChars: 600 }), /at most half/);
+  assert.equal(v({ _comment: "x", providers: [{ type: "claude", _note: "y" }] }).providers.length, 1);
   assert.throws(() => v({ providers: [{ type: "gpt" }] }), SemanticConfigError);
   assert.throws(() => v({ providers: [] }), SemanticConfigError);
   assert.deepEqual(v({ enabled: false, providers: [] }).off !== undefined, true);
@@ -373,11 +393,55 @@ test("--range: commit messages and prose added lines are checked; code and ident
   r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()], rangeDiff: "off" }) });
   assert.equal(r.code, 0, r.out, "message flag only warns on push");
   assert.match(r.out, /WARNING/);
+  assert.match(r.out, /passed with a warning \(--range/);
   assert.ok(got().every((q) => !q.user.includes("in docs")));
 
   r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()], rangeDiffMaxChars: 5 }) });
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /NOT sent to the semantic check/);
+});
+
+test("--range: keyword layer checks ADDED lines too (cherry-pick / --no-verify), before anything is sent", async () => {
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe" }).toString().trim();
+  const start = g("rev-parse", "HEAD");
+  const token = "gh" + "p_" + "Zq9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe9Dc8";
+  writeFileSync(join(repo, "added.md"), `notes\ntoken ${token}\n`);
+  g("add", "added.md");
+  g("commit", "-q", "-m", "docs: add notes");
+  const got = since();
+  const r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /secret-shaped value .* added\.md:2/);
+  assert.equal(got().length, 0, "nothing sent once the keyword layer refused");
+  g("reset", "-q", "--hard", start);
+});
+
+test("--range: prose files with spaces / non-ASCII names, and lines added only in a merge, are sent", async () => {
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe" }).toString().trim();
+  const start = g("rev-parse", "HEAD");
+  writeFileSync(join(repo, "my notes.md"), "SPACE_NAME_MARK\n");
+  writeFileSync(join(repo, "회의록.md"), "HANGUL_NAME_MARK\n");
+  writeFileSync(join(repo, "AUTHORS"), "EXTENSIONLESS_MARK\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "docs: names");
+  // merge whose commit adds a line that neither parent has
+  g("checkout", "-q", "-b", "side");
+  writeFileSync(join(repo, "side.md"), "side\n");
+  g("add", "side.md");
+  g("commit", "-q", "-m", "side");
+  g("checkout", "-q", "main");
+  g("merge", "-q", "--no-ff", "--no-commit", "side");
+  writeFileSync(join(repo, "side.md"), "side\nMERGE_ONLY_MARK\n");
+  g("add", "side.md");
+  g("commit", "-q", "-m", "merge side");
+  const got = since();
+  const r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfgFile({ providers: [openai()] }) });
+  assert.equal(r.code, 0, r.out);
+  const sent = got().map((q) => q.user).join("\n");
+  for (const m of ["SPACE_NAME_MARK", "HANGUL_NAME_MARK", "EXTENSIONLESS_MARK", "MERGE_ONLY_MARK"]) assert.ok(sent.includes(m), m);
+  assert.ok(sent.includes("added lines in 회의록.md"), "decoded file name");
+  g("reset", "-q", "--hard", start);
+  g("branch", "-q", "-D", "side");
 });
 
 test("claude / codex providers: tool-less flags, prompt on stdin", async () => {

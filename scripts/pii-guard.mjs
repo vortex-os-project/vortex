@@ -24,6 +24,8 @@
 // block → exit 1; flag → warning and exit 0, except --text exits 3 so whoever
 // posts must look first; no provider answering → exit 1 (skip the layer for
 // one run deliberately with VORTEX_PII_SEMANTIC=off). --staged never calls an LLM.
+// --range also runs the keyword layer over every line the outgoing commits
+// add (commits made with --no-verify, cherry-picks and rebases skip pre-commit).
 
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 
@@ -117,13 +119,13 @@ function scanIdentity() {
 }
 
 function scanStaged() {
-  const diff = git("diff", "--cached", "--no-color", "-U0", "--diff-filter=ACMR");
+  const diff = git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "-U0", "--diff-filter=ACMR");
   let file = null;
   let lineNo = 0;
   let inHunk = false; // file headers ("+++ b/…") appear only BETWEEN hunks
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
-    if (!inHunk && line.startsWith("+++ ")) { file = line.slice(4).replace(/^b\//, ""); continue; }
+    if (!inHunk && line.startsWith("+++ ")) { file = headerPath(line.slice(4)); continue; }
     const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
     if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
     if (!inHunk || !file || SKIP_FILES.has(file)) continue;
@@ -172,17 +174,43 @@ function dropScissors(text) {
   return (cut === -1 ? lines : lines.slice(0, cut)).join("\n");
 }
 
-const PROSE_FILE = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i;
+// Prose: documentation-type extensions, extensionless files (AUTHORS, NOTES),
+// and anything under .github/ (issue / PR templates).
+const PROSE_FILE = /\.(?:md|mdx|markdown|txt|rst|adoc|html?)$|(?:^|\/)[^/.]+$|^\.github\//i;
 const NEVER_SEMANTIC = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|LICEN[CS]E(?:\.\w+)?)$|\.(?:min\.js|map|lock|snap)$|(?:^|\/)dist\//i;
 
-// Added lines of the outgoing commits, for the semantic layer. Prose files
-// (docs, changelog) come first so the size cap never squeezes them out behind
-// code; with rangeDiff "prose" (the default) only they are sent at all — code
-// stays with the keyword layer. Returns { records, skipped } (chars over the cap).
-function rangeAddedRecords(revArgs, which, maxChars) {
-  const out = git("log", "--no-merges", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--format=%x02%h", ...revArgs);
-  const prose = [];
-  const other = [];
+// Path from a "+++ b/<path>" header. With core.quotePath=false git still
+// C-quotes names holding a quote, backslash or control character
+// ("b/a\"b.md", octal escapes), and appends a TAB to names containing a space.
+function headerPath(rest) {
+  let p = rest.replace(/\t$/, "");
+  if (p.startsWith('"') && p.endsWith('"')) {
+    const bytes = [];
+    const s = p.slice(1, -1);
+    const esc = { n: 10, t: 9, r: 13, b: 8, f: 12, v: 11, a: 7, '"': 34, "\\": 92 };
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] !== "\\") { bytes.push(...Buffer.from(s[i])); continue; }
+      const oct = s.slice(i + 1, i + 4);
+      if (/^[0-7]{3}$/.test(oct)) { bytes.push(parseInt(oct, 8)); i += 3; }
+      else { bytes.push(esc[s[i + 1]] ?? s.charCodeAt(i + 1)); i += 1; }
+    }
+    p = Buffer.from(bytes).toString("utf8");
+  }
+  return p.replace(/^b\//, "");
+}
+
+// Every line ADDED by the outgoing commits, as { text, label, file }. Merge
+// commits contribute what they add beyond git's own automatic merge (conflict
+// resolutions, hand edits) via --diff-merges=remerge (git 2.36+).
+function rangeAddedLines(revArgs) {
+  const base = ["-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--format=%x02%h"];
+  let out;
+  try {
+    out = git(...base, "--diff-merges=remerge", ...revArgs);
+  } catch {
+    out = git(...base, "--no-merges", ...revArgs); // older git: merge-only edits are not seen
+  }
+  const added = [];
   for (const commit of out.split("\x02")) {
     const short = commit.slice(0, commit.indexOf("\n")).trim();
     let file = null;
@@ -190,17 +218,25 @@ function rangeAddedRecords(revArgs, which, maxChars) {
     let inHunk = false;
     for (const line of commit.split("\n")) {
       if (line.startsWith("diff --git ")) { inHunk = false; file = null; continue; }
-      if (!inHunk && line.startsWith("+++ ")) { file = line.slice(4).replace(/^b\//, ""); continue; }
+      if (!inHunk && line.startsWith("+++ ")) { file = line === "+++ /dev/null" ? null : headerPath(line.slice(4)); continue; }
       const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
       if (hunk) { inHunk = true; lineNo = Number(hunk[1]); continue; }
       if (!inHunk || !file || !line.startsWith("+")) continue;
-      const rec = { text: line.slice(1).replace(/\r$/, ""), label: `${file}:${lineNo} (${short})`, file };
+      added.push({ text: line.slice(1).replace(/\r$/, ""), label: `${file}:${lineNo} (${short})`, file });
       lineNo++;
-      if (SKIP_FILES.has(file) || NEVER_SEMANTIC.test(file)) continue;
-      if (PROSE_FILE.test(file)) prose.push(rec);
-      else if (which === "all") other.push(rec);
     }
   }
+  return added.filter((a) => !SKIP_FILES.has(a.file));
+}
+
+// The added lines to send to the semantic layer. Prose files (docs,
+// changelog) come first so the size cap never squeezes them out behind code;
+// with rangeDiff "prose" (the default) only they are sent at all — code stays
+// with the keyword layer. Returns { records, skipped } (chars over the cap).
+function rangeSemanticRecords(added, which, maxChars) {
+  const usable = added.filter((a) => !NEVER_SEMANTIC.test(a.file));
+  const prose = usable.filter((a) => PROSE_FILE.test(a.file));
+  const other = which === "all" ? usable.filter((a) => !PROSE_FILE.test(a.file)) : [];
   const records = [];
   let used = 0;
   let skipped = 0;
@@ -265,9 +301,15 @@ else if (mode === "--text" && arg) {
 }
 else if (mode === "--range" && arg) {
   const messages = scanRange([arg, ...rest]);
+  // The keyword layer also checks every added line of the outgoing commits:
+  // cherry-pick, rebase, `git am` and --no-verify all bypass pre-commit, and
+  // the semantic layer below must never be sent a line the keyword layer
+  // has not seen.
+  const added = rangeAddedLines([arg, ...rest]);
+  for (const a of added) scanLine(a.text, a.label);
   semanticInput = (cfg) => {
     if (cfg.rangeDiff === "off") return messages;
-    const { records, skipped } = rangeAddedRecords([arg, ...rest], cfg.rangeDiff, cfg.rangeDiffMaxChars);
+    const { records, skipped } = rangeSemanticRecords(added, cfg.rangeDiff, cfg.rangeDiffMaxChars);
     if (skipped) console.error(`[pii-guard] note: ${skipped} characters of added lines were over rangeDiffMaxChars and were NOT sent to the semantic check (the keyword layer still covered them).`);
     return [...messages, ...records];
   };
@@ -325,9 +367,9 @@ async function semanticLayer() {
     }
     console.error("[pii-guard] Not blocking — check it before it becomes public.");
   }
-  return { code: 0, note: `; semantic ${r.verdict} via ${via}, ${r.chunks} chunk(s), ${(r.ms / 1000).toFixed(1)}s` };
+  return { code: 0, warned: r.verdict === "flag", note: `; semantic ${r.verdict} via ${via}, ${r.chunks} chunk(s), ${(r.ms / 1000).toFixed(1)}s` };
 }
 
-const { code, note = "" } = semanticInput ? await semanticLayer() : { code: 0 };
-if (code === 0) console.log(`[pii-guard] clean (${mode}${note}).`);
+const { code, warned, note = "" } = semanticInput ? await semanticLayer() : { code: 0 };
+if (code === 0) console.log(`[pii-guard] ${warned ? "passed with a warning" : "clean"} (${mode}${note}).`);
 process.exitCode = code;

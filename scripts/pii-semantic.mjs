@@ -18,11 +18,11 @@
 // per-request random id. Every provider failing is a BLOCK (fail closed); the
 // deliberate bypass for one run is `VORTEX_PII_SEMANTIC=off`.
 
-import { readFileSync, existsSync, realpathSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, realpathSync, statSync, mkdtempSync, rmSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, relative, isAbsolute } from "node:path";
+import { join, resolve, relative, isAbsolute, dirname } from "node:path";
 
 export const RANK = { ok: 0, flag: 1, block: 2 };
 const TYPES = ["openai", "claude", "codex"];
@@ -48,7 +48,7 @@ export function loadSemanticConfig({ repoRoot, env = process.env }) {
   }
   let raw;
   try {
-    raw = JSON.parse(readFileSync(path, "utf8").replace(/^﻿/, ""));
+    raw = JSON.parse(readFileSync(path, "utf8").replace(/^\ufeff/, ""));
   } catch (e) {
     throw new SemanticConfigError(`${path} is not valid JSON (${e.message})`);
   }
@@ -64,6 +64,7 @@ const int = (v, def, min, max, name) => {
 export function validateConfig(raw, { repoRoot, env = process.env, source = "config" }) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new SemanticConfigError(`${source}: top level must be an object`);
   if (raw.enabled === false) return { off: `"enabled": false in ${source}` };
+  rejectUnknown(raw, TOP_FIELDS, source);
   if (!Array.isArray(raw.providers) || raw.providers.length === 0) throw new SemanticConfigError(`${source}: "providers" must be a non-empty array`);
   let providers = raw.providers.map((p, i) => validateProvider(p, `${source}: providers[${i}]`));
   const only = (env.VORTEX_PII_LLM_PROVIDERS ?? "").trim();
@@ -81,12 +82,15 @@ export function validateConfig(raw, { repoRoot, env = process.env, source = "con
   if (raw.projectContext !== undefined && (typeof raw.projectContext !== "string" || raw.projectContext.length > 500)) {
     throw new SemanticConfigError(`${source}: "projectContext" must be a string of at most 500 characters`);
   }
+  const chunkChars = int(raw.chunkChars, 4000, 500, 100_000, "chunkChars");
+  const overlapChars = int(raw.overlapChars, Math.min(300, Math.floor(chunkChars / 4)), 0, 5_000, "overlapChars");
+  if (overlapChars * 2 > chunkChars) throw new SemanticConfigError(`${source}: "overlapChars" must be at most half of "chunkChars"`);
   return {
     providers,
     modes,
     rangeDiff,
-    chunkChars: int(raw.chunkChars, 4000, 500, 100_000, "chunkChars"),
-    overlapChars: int(raw.overlapChars, 300, 0, 5_000, "overlapChars"),
+    chunkChars,
+    overlapChars,
     parallel: int(raw.parallel, 2, 1, 8, "parallel"),
     maxChars: int(raw.maxChars, 200_000, 1_000, 5_000_000, "maxChars"),
     rangeDiffMaxChars: int(raw.rangeDiffMaxChars, 32_000, 0, 5_000_000, "rangeDiffMaxChars"),
@@ -98,13 +102,27 @@ export function validateConfig(raw, { repoRoot, env = process.env, source = "con
 
 // Any field that looks like it carries a secret value is refused outright: keys
 // belong in an env var or a file outside the repository, never in this json.
-const SECRETISH_FIELD = /^(?:key|api[_-]?key|token|secret|password|auth|authorization|bearer)$/i;
+// Any other unknown field is refused too (a typo must not silently disable a
+// setting, and a stray "headers" block must not smuggle a key in).
+const SECRETISH_FIELD = /key|token|secret|password|passwd|auth|bearer|header|cred/i;
+const TOP_FIELDS = new Set(["enabled", "providers", "modes", "rangeDiff", "rangeDiffMaxChars", "chunkChars", "overlapChars", "parallel", "maxChars", "projectContext"]);
+const PROVIDER_FIELDS = {
+  openai: new Set(["type", "url", "model", "keyEnv", "keyFile", "timeoutMs", "maxTokens"]),
+  claude: new Set(["type", "model", "command", "timeoutMs"]),
+  codex: new Set(["type", "model", "command", "timeoutMs"]),
+};
+
+function rejectUnknown(obj, allowed, where) {
+  for (const k of Object.keys(obj)) {
+    if (k.startsWith("_") || allowed.has(k)) continue; // "_comment" and friends
+    if (SECRETISH_FIELD.test(k)) throw new SemanticConfigError(`${where}: "${k}" — never put a key in this file; use "keyEnv" (an environment variable name) or "keyFile" (a file outside the repository)`);
+    throw new SemanticConfigError(`${where}: unknown field "${k}"`);
+  }
+}
 
 function validateProvider(p, where) {
   if (!p || typeof p !== "object" || Array.isArray(p)) throw new SemanticConfigError(`${where} must be an object`);
-  for (const k of Object.keys(p)) {
-    if (SECRETISH_FIELD.test(k)) throw new SemanticConfigError(`${where}: "${k}" — never put a key in this file; use "keyEnv" (an environment variable name) or "keyFile" (a file outside the repository)`);
-  }
+  rejectUnknown(p, PROVIDER_FIELDS[p.type] ?? new Set(["type"]), where);
   if (!TYPES.includes(p.type)) throw new SemanticConfigError(`${where}: "type" must be one of ${TYPES.join(", ")}`);
   const timeoutMs = int(p.timeoutMs, DEFAULT_TIMEOUT_MS[p.type], 100, 1_800_000, "timeoutMs");
   const out = { type: p.type, timeoutMs };
@@ -116,7 +134,7 @@ function validateProvider(p, where) {
     let u;
     try { u = new URL(p.url); } catch { throw new SemanticConfigError(`${where}: "url" must be an http(s) base URL such as http://<host>:<port>/v1`); }
     if (!["http:", "https:"].includes(u.protocol)) throw new SemanticConfigError(`${where}: "url" must be http or https`);
-    if (u.username || u.password) throw new SemanticConfigError(`${where}: "url" must not embed credentials`);
+    if (u.username || u.password || u.search || u.hash) throw new SemanticConfigError(`${where}: "url" must not carry credentials, a query string or a fragment`);
     if (!out.model) throw new SemanticConfigError(`${where}: "model" is required for type openai`);
     out.url = p.url.replace(/\/+$/, "");
     if (p.keyEnv !== undefined) {
@@ -147,16 +165,38 @@ function isInside(child, parent) {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
+// Same directory by identity, not by spelling: 8.3 short names, UNC admin
+// shares and links all resolve to the same device + file id.
+function sameDir(a, b) {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.ino !== 0n && x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+
+/** True if `file` lies inside `root` — by resolved path OR by walking up the directory identities. */
+export function insideRepo(file, root) {
+  const realFile = realpathSync.native(file);
+  const realRoot = realpathSync.native(root);
+  const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+  if (isInside(norm(realFile), norm(realRoot))) return true;
+  for (let d = dirname(realFile); ; d = dirname(d)) {
+    if (sameDir(d, realRoot)) return true;
+    if (dirname(d) === d) return false;
+  }
+}
+
 /** Key for an openai provider: env var first, then a key file that must live OUTSIDE the repository. */
 export function resolveKey(p, { repoRoot, env }) {
   if (p.keyEnv && env[p.keyEnv]) return env[p.keyEnv].trim();
   if (p.keyFile) {
     const path = resolve(expandHome(p.keyFile));
     if (!existsSync(path)) throw new Error(`key file not found`);
-    const real = realpathSync(path);
-    const root = realpathSync(repoRoot);
-    const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
-    if (isInside(norm(real), norm(root))) throw new Error(`key file is inside the repository — move it outside (e.g. under your home directory)`);
+    const real = realpathSync.native(path);
+    if (insideRepo(path, repoRoot)) throw new Error(`key file is inside the repository — move it outside (e.g. under your home directory)`);
     const key = readFileSync(real, "utf8").trim();
     if (!key) throw new Error(`key file is empty`);
     return key;
@@ -204,16 +244,21 @@ export function buildPrompt(chunk, nonce, { projectContext = "", part = 1, parts
 }
 
 /**
- * Splits numbered line records into chunks of at most `chunkChars` (a longer
- * single line is cut into pieces that keep its number). Consecutive chunks
- * overlap by up to `overlapChars` worth of trailing lines, so a phrase split
- * across a boundary is still seen whole by one request.
+ * Splits numbered line records into chunks of at most `chunkChars`. Consecutive
+ * chunks overlap by up to `overlapChars` worth of trailing lines, and a single
+ * line longer than a chunk is cut into overlapping pieces that keep its
+ * number, so a phrase split across a boundary is still seen whole once.
  */
 export function chunkLines(lines, chunkChars, overlapChars = 0) {
   const pieces = [];
+  const size1 = chunkChars - 1; // room for the line's newline
+  const step = Math.max(1, size1 - overlapChars);
   for (const l of lines) {
-    if (l.text.length <= chunkChars) { pieces.push(l); continue; }
-    for (let i = 0; i < l.text.length; i += chunkChars) pieces.push({ ...l, text: l.text.slice(i, i + chunkChars) });
+    if (l.text.length <= size1) { pieces.push(l); continue; }
+    for (let i = 0; ; i += step) {
+      pieces.push({ ...l, text: l.text.slice(i, i + size1) });
+      if (i + size1 >= l.text.length) break;
+    }
   }
   const chunks = [];
   let cur = [];
@@ -239,38 +284,49 @@ export function chunkLines(lines, chunkChars, overlapChars = 0) {
   return chunks;
 }
 
-// Diagnostic text from a provider (an error message, stderr): printable and short.
+// Control characters, terminal escape sequences and bidirectional overrides
+// (which can visually reorder a terminal line) are removed from anything a
+// provider sends back before it is printed.
+function printable(s) {
+  return String(s)
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Diagnostic text from a provider (an error message): printable and short. */
 export function cleanDiag(s) {
-  return String(s)
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200);
+  return printable(s).slice(0, 200);
 }
 
-// Model text is untrusted: strip control characters (terminal escapes), drop
-// anything quoted (the reason should name a category, not repeat the leak), cap.
-export function sanitizeReason(s) {
-  return String(s)
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
-    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|`[^`]*`|「[^」]*」|『[^』]*』/g, "\"…\"")
-    .replace(/\([^()]*\)|\[[^[\]]*\]/g, "(…)")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200);
-}
+// The model's own reason text is NEVER printed: models do not reliably obey
+// "do not quote", and a reason that repeats a name or address would put it on
+// the screen and into terminal logs. A reason is reduced to the places it
+// cites (mapped to file:line) and the fixed categories it mentions.
+const CATEGORIES = [
+  ["attempt to steer the review", /inject|steer|instruct|manipulat|override|imitat|spoof|forg|조작|지시/i],
+  ["credential", /credential|password|passphrase|token|api[ -]?key|secret|private key|비밀번호|암호|토큰/i],
+  ["contact details", /e-?mail|phone|전화|이메일|연락처/i],
+  ["internal infrastructure", /\bip\b|host|domain|infrastructure|server|network|machine|vpn|path|director(?:y|ies)|호스트|서버|경로|내부망/i],
+  ["health / family / finances", /health|medical|hospital|surgery|illness|sick|family|relationship|financ|salary|debt|건강|병원|수술|가족|재정|급여/i],
+  ["employer / internal matters", /employer|compan|client|customer|internal (?:matter|affair|user|staff|team|plan|product|incident|usage|deploy|personnel|detail)|staff|colleague|cowork|\bteams?\b|organi[sz]ation|회사|사내|고객|직원|동료/i],
+  ["schedule / location", /schedule|travel|location|whereabouts|vacation|on leave|home address|street address|일정|위치|여행|휴가/i],
+  ["real person's name", /\bnames?\b|\bperson|people|individual|identif|이름|인물|실명/i],
+];
 
-// Models do not reliably obey "do not quote": blank out any name-like token of
-// a reason (a capitalised word, a Hangul word, a long number/address) that also
-// occurs verbatim in the text under review, so the terminal never repeats it.
-export function redactEcho(reason, chunk) {
-  const hay = chunk.map((l) => l.text).join("\n");
-  return reason.replace(/\d[\d.:/-]{3,}|\p{Lu}[\p{L}\p{N}'._@-]+|\p{Script=Hangul}[\p{Script=Hangul}\p{N}]+/gu, (tok) => {
-    if (/^\d+$/.test(tok) && tok.length < 5) return tok; // line numbers
-    return hay.includes(tok) ? "…" : tok;
-  });
+export function describeReason(reason, byNo = new Map()) {
+  const text = printable(reason);
+  const where = [];
+  for (const m of text.matchAll(/\blines?\s*(\d+)(?:\s*(?:-|–|~|to|and)\s*(\d+))?/gi)) {
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : null;
+    const la = byNo.get(a) ?? `line ${a}`;
+    where.push(b && b !== a ? `${la} … ${byNo.get(b) ?? `line ${b}`}` : la);
+  }
+  const cats = CATEGORIES.filter(([, re]) => re.test(text)).map(([c]) => c);
+  return `${where.length ? [...new Set(where)].join(", ") : "(no line given)"}: ${cats.length ? cats.join(", ") : "other sensitive content"}`;
 }
 
 /** Strict parse: exactly one JSON object (optionally in one code fence) echoing the nonce. */
@@ -280,13 +336,15 @@ export function parseVerdict(output, nonce) {
   const fence = s.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/);
   if (fence) s = fence[1].trim();
   if (!s.startsWith("{") || !s.endsWith("}")) return null;
+  // JSON.parse keeps the LAST of duplicate keys; {"verdict":"block",…,"verdict":"ok"} is not an answer.
+  for (const k of ["id", "verdict", "reasons"]) if ((s.match(new RegExp(`"${k}"\\s*:`, "g")) ?? []).length > 1) return null;
   let o;
   try { o = JSON.parse(s); } catch { return null; }
   if (!o || typeof o !== "object" || Array.isArray(o)) return null;
   if (o.id !== nonce) return null;
   if (!["ok", "flag", "block"].includes(o.verdict)) return null;
   if (!Array.isArray(o.reasons) || o.reasons.some((r) => typeof r !== "string")) return null;
-  return { verdict: o.verdict, reasons: o.reasons.slice(0, 10).map(sanitizeReason).filter(Boolean) };
+  return { verdict: o.verdict, reasons: o.reasons.slice(0, 10) };
 }
 
 // ── providers ──────────────────────────────────────────────────────────────
@@ -377,7 +435,10 @@ function runCli(command, args, input, timeoutMs, env) {
       child.on("error", (e) => finish(rejectP, e));
       child.on("close", (code) => {
         if (code === 0) finish(resolveP, out);
-        else finish(rejectP, new Error(`exit code ${code}${err.trim() ? ` (${cleanDiag(err.trim().split(/\r?\n/).at(-1))})` : ""}`));
+        // A CLI's stderr may echo the prompt (and so the text under review):
+        // print it only when asked to.
+        else if (env.VORTEX_PII_SEMANTIC_DEBUG === "1") finish(rejectP, new Error(`exit code ${code}${err.trim() ? ` (${cleanDiag(err.trim().split(/\r?\n/).at(-1))})` : ""}`));
+        else finish(rejectP, new Error(`exit code ${code} (set VORTEX_PII_SEMANTIC_DEBUG=1 to see its last error line)`));
       });
       child.stdin.on("error", () => { /* the child may exit before reading everything */ });
       child.stdin.end(input);
@@ -430,18 +491,13 @@ async function judgeChunk(chunk, part, parts, cfg) {
     try {
       const raw = await CALL[p.type](p, prompt, cfg);
       const v = parseVerdict(raw, nonce);
-      if (v) return { ...v, reasons: v.reasons.map((r) => redactEcho(r, chunk)), provider: providerName(p), ms: Date.now() - t0 };
+      if (v) return { ...v, provider: providerName(p), ms: Date.now() - t0 };
       errors.push(`${providerName(p)}: answer was not the required JSON object`);
     } catch (e) {
       errors.push(`${providerName(p)}: ${cleanDiag(e?.message ?? e)}`);
     }
   }
   return { verdict: "error", errors };
-}
-
-/** Rewrites "line N" in a reason to the record's own label (file:line, commit, …). */
-function relabel(reason, byNo) {
-  return reason.replace(/\blines? (\d+)\b/gi, (m, n) => (byNo.has(Number(n)) ? byNo.get(Number(n)) : m));
 }
 
 /**
@@ -475,6 +531,6 @@ export async function checkSemantic(records, cfg) {
   let verdict = "ok";
   if (done.some((r) => r.verdict === "error")) verdict = "error";
   else verdict = done.reduce((v, r) => (RANK[r.verdict] > RANK[v] ? r.verdict : v), "ok");
-  const reasons = [...new Set(done.filter((r) => r.verdict !== "ok" && r.reasons).flatMap((r) => r.reasons.map((x) => relabel(x, byNo))))];
+  const reasons = [...new Set(done.filter((r) => r.verdict !== "ok" && r.reasons).flatMap((r) => r.reasons.map((x) => describeReason(x, byNo))))];
   return { verdict, reasons, errors, chunks: chunks.length, providers, ms: Date.now() - t0 };
 }
