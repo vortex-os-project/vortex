@@ -378,6 +378,8 @@ export function reconcileSynced(store: OntosStore, dataDir: string, opts: Reconc
       opts.onMigrationLock?.();
       // RE-CHECK under the lock: another process may have finished the migration meanwhile.
       if (store.getSyncProjectedAt() === null && store.hasLegacyState()) {
+        const clash = idCollisionResult(dataDir);
+        if (clash) return { ...clash, migration: null, backupPath: null };
         let backupPath: string | null = null;
         try {
           const dir = opts.backupDir ?? join(dataDir, "_indexes");
@@ -411,17 +413,25 @@ export function reconcileSynced(store: OntosStore, dataDir: string, opts: Reconc
   return { ...result, migration: null, backupPath: null };
 }
 
-function reconcileLocked(store: OntosStore, dataDir: string, opts: ReconcileOptions): ReconcileResult {
-  // The same GLOBAL PREFLIGHT rebuild-ontos runs before its own rebuild: two records resolving
-  // to one id would otherwise MERGE silently (one object, the other's content lost). The
-  // rebuild-ontos script already refused this before reaching the sync path, but the sync
-  // commands call reconcileSynced directly — reproduced 2026-12-06 with `Projects/a.md` and
-  // `projects/a.md` in a case-sensitive data folder: committed, one object left, no warning.
+// The same GLOBAL PREFLIGHT rebuild-ontos runs before its own rebuild: two records resolving
+// to one id would otherwise MERGE silently (one object, the other's content lost). The
+// rebuild-ontos script already refused this before reaching the sync path, but the sync
+// commands call reconcileSynced directly — reproduced 2026-12-06 with `Projects/a.md` and
+// `projects/a.md` in a case-sensitive data folder: committed, one object left, no warning.
+// Run (a) BEFORE the first-migration backup/export, so a refused reconcile leaves no side
+// effects, and (b) at the top of EVERY retry attempt, so a clash that appears while the inputs
+// are still changing is not missed (PR #8 review round 2).
+function idCollisionResult(dataDir: string): ReconcileResult | null {
   const pf = rebuildPreflight(rebuildSources(dataDir));
-  if (pf.clashes.length > 0) return { ...notCommitted([]), idCollisions: pf.clashes };
+  return pf.clashes.length > 0 ? { ...notCommitted([]), idCollisions: pf.clashes } : null;
+}
+
+function reconcileLocked(store: OntosStore, dataDir: string, opts: ReconcileOptions): ReconcileResult {
   const maxAttempts = Math.max(1, opts.maxAttempts ?? 3);
   let lastChanged: string[] = [];
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const clash = idCollisionResult(dataDir);
+    if (clash) return clash;
     let result: ReconcileResult | null = null;
     try {
       store.transaction(() => {
