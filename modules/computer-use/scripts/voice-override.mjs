@@ -98,7 +98,12 @@ function showStatus() {
     let ok = null;
     try { ok = parseOverride(vs.override); } catch { /* 형식 오류 */ }
     if (!ok) out('임시 예외: 형식이 잘못됨(clear 로 지우세요)');
-    else out(`임시 예외: ${ok.mode} ${ok.until}까지${r.code === 'override-on' || r.code === 'override-mute' ? '' : ' (지났거나 쓰이지 않음)'}`);
+    else {
+      const why = r.code === 'override-on' || r.code === 'override-mute' ? ''
+        : r.code === 'env-off' || r.code === 'env-mute' ? ' (환경 변수나 전체 전환이 우선해 쓰이지 않음)'
+          : ' (지났거나 쓰이지 않음)';
+      out(`임시 예외: ${ok.mode} ${ok.until}까지${why}`);
+    }
   }
   if (!r.allow && r.reason) out(`이유: ${r.reason}`);
 }
@@ -141,4 +146,12 @@ if (leftMs > OVERRIDE_MAX_DAYS * 864e5) die(`끝 시각은 최대 ${OVERRIDE_MAX
 j.voiceSchedule = candidate;
 save(j, text);
 out(`${until}까지 음성을 ${cmd === 'on' ? '켭니다(시간표와 상관없이 말함)' : '끕니다(글로만 답함)'}. 그 뒤에는 저절로 평소 시간표로 돌아갑니다.`);
+// 환경 변수(VORTEX_CU_VOICE_SCHEDULE)나 "off"/"mute" 전체 전환은 예외보다 앞선다. 그때는 지금 판정이 예외와
+// 다르다는 것을 바로 알린다(성공 문구 뒤에 반대 판정만 찍혀 헷갈리지 않게, PR #4 3회차).
+{
+  const now2 = checkVoiceSchedule({ configPath });
+  if (now2.code === 'env-off' || now2.code === 'env-mute') {
+    out(`단, 지금은 환경 변수 VORTEX_CU_VOICE_SCHEDULE 가 우선해 예외가 적용되지 않습니다(${now2.code === 'env-off' ? '늘 말함' : '늘 말하지 않음'}). 그 설정을 지워야 예외가 적용됩니다.`);
+  }
+}
 showStatus();
