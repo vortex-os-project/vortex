@@ -19,8 +19,35 @@ export interface RebuildSource {
   readonly category: RecordCategory;
 }
 
+// The user's document folders, matched CASE-INSENSITIVELY against what is really on disk.
+// base names them in lowercase (`projects/`, `reference/`, `reports/`, `personal-records/` —
+// reindex, curate and AI-RULES all use that), while this list used to join the capitalised
+// spellings literally. Windows and macOS resolve either spelling, so nobody noticed; on a
+// case-sensitive filesystem (Linux) an instance that followed base's own layout contributed
+// ZERO documents (reproduced 2026-12-06 on ext4: lowercase 0 files, capitalised 4 files).
+// Every matching entry is returned, sorted, so a Linux instance holding both `Projects/` and
+// `projects/` reads both (a same-slug pair then surfaces in the preflight as a clash instead
+// of merging silently). A symlinked root is kept, as the literal join used to follow it.
+// When nothing matches, the lowercase base spelling is returned; the walker skips a missing
+// root exactly as before.
+function docRoots(dataDir: string, name: string): string[] {
+  const want = name.toLowerCase();
+  let names: string[] = [];
+  try {
+    names = readdirSync(dataDir, { withFileTypes: true })
+      .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && e.name.toLowerCase() === want)
+      .map((e) => e.name)
+      .sort();
+  } catch {
+    // data dir unreadable — fall through to the default spelling
+  }
+  return (names.length ? names : [want]).map((n) => join(dataDir, n));
+}
+
 /** The record roots the rebuild walks, in order (objects-first is enforced separately). */
 export function rebuildSources(dataDir: string): RebuildSource[] {
+  const docs = (name: string, category: RecordCategory): RebuildSource[] =>
+    docRoots(dataDir, name).map((dir) => ({ dir, category }));
   return [
     { dir: join(dataDir, "_failures"), category: "failure" },
     { dir: join(dataDir, "decision-log"), category: "decision" },
@@ -30,10 +57,10 @@ export function rebuildSources(dataDir: string): RebuildSource[] {
     // root-relative, which is what makes them collectable at all (a flat scan found 0 of 223 in
     // Projects). Each category must also carry a privacy default in privacy.ts; personal records
     // and worklogs default to private, so nothing from them can reach a second vendor.
-    { dir: join(dataDir, "Projects"), category: "project" },
-    { dir: join(dataDir, "Reference"), category: "reference" },
-    { dir: join(dataDir, "Reports"), category: "report" },
-    { dir: join(dataDir, "Personal-Records"), category: "personal-record" },
+    ...docs("projects", "project"),
+    ...docs("reference", "reference"),
+    ...docs("reports", "report"),
+    ...docs("personal-records", "personal-record"),
     // Worklogs yield NO deterministic objects (extractDeterministic's default branch) — they are
     // walked ONLY so the `ontos:` writeback block survives a rebuild. Worklog enrichment proposals
     // carry the worklog as evidence_path, so confirming one writes the block INTO the worklog;
