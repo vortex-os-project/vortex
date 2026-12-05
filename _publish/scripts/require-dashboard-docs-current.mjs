@@ -147,14 +147,19 @@ const PAGE_SOURCES = {
 // Pin the git settings that change what these commands print: a user's
 // log.showSignature=true mixes signature text into `log --format=%H` (the hash would no
 // longer parse), and status.showUntrackedFiles=no hides a brand-new source file.
+// core.fileMode=false: `npm ci` flips executable bits on the ontos scripts (644 -> 755), and
+// a mode-only change is not a content change — without it a clean install blocked the
+// release (PR #7 round 2, #17).
 const git = (args) =>
-  execFileSync("git", ["-C", repoRoot, "-c", "log.showSignature=false", "-c", "core.quotepath=false", ...args], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
-// Commit subjects and paths are printed to the terminal: strip control bytes so a crafted
-// subject cannot carry terminal escape sequences into the publisher's console.
-const clean = (s) => s.replace(/[\x00-\x1f\x7f]/g, "?");
+  execFileSync(
+    "git",
+    ["-C", repoRoot, "-c", "log.showSignature=false", "-c", "core.quotepath=false", "-c", "core.fileMode=false", ...args],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  ).trim();
+// Commit subjects and paths are printed to the terminal: strip control characters so a
+// crafted subject cannot carry terminal escape sequences into the publisher's console —
+// C0, DEL and C1 (U+0080-U+009F: U+009B alone opens a CSI sequence on many terminals).
+const clean = (s) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, "?");
 const samePath = (a, b) => {
   const n = (p) => resolve(p).replace(/[\\/]+$/, "");
   return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
@@ -205,7 +210,7 @@ if (gitOk) {
       const shown = later.slice(0, 5).map((l) => "        " + clean(l));
       if (later.length > 5) shown.push("        … and " + (later.length - 5) + " more");
       if (dirty.length) shown.push("        (plus uncommitted changes in " + dirty.length + " file(s))");
-      const today = new Date().toISOString().slice(0, 10);
+      const today = new Date().toLocaleDateString("sv-SE"); // local calendar date, like the page comments
       problems.push(
         page + " describes code that changed after the page was last updated:\n" +
           shown.join("\n") +
