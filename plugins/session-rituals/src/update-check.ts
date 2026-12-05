@@ -76,12 +76,28 @@ export function readInstalledBaseVersion(
  * `npm view`. Bounded by `NPM_TIMEOUT_MS`; any failure (offline, no npm,
  * timeout, non-JSON) returns null so the caller stays silent. Never throws.
  */
+/**
+ * The environment for child npm calls (registry lookup and `vortex upgrade`). Inherited
+ * `npm_config_*` variables that change WHAT npm does (global, force, dry-run, a dist-tag,
+ * a workspace, omit/production, a different prefix, no lockfile, …) are dropped and the
+ * project defaults pinned. Kept on purpose: connection settings (registry, proxy, CA, auth)
+ * and the user's SAFETY choices — `ignore_scripts` stays, so a user who disabled install
+ * scripts is not overridden by an upgrade (PR #3 round 2, security). Pure; exported for tests.
+ */
+const NPM_BEHAVIOUR_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|audit|before)$/i;
+export function cleanNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const outEnv: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) if (!NPM_BEHAVIOUR_KEYS.test(k)) outEnv[k] = v;
+  return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_global: "false", npm_config_package_lock: "true" };
+}
+
 export function queryNpmLatest(repoRoot: string, pkg: string = PKG): string | null {
   // Guard the only interpolated value: a package name is [@a-z0-9._/-] only, so a
   // malformed/hostile entry can never inject shell. (Callers pass package.json keys.)
   if (!/^@?[a-z0-9][a-z0-9._/-]*$/i.test(pkg)) return null;
   try {
-    const out = execSync(`npm view ${pkg} version --json`, {
+    // `@latest` explicitly: a project .npmrc `tag=...` must not change which version counts as newest (PR #3 round 3).
+    const out = execSync(`npm view ${pkg}@latest version --json`, {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: NPM_TIMEOUT_MS,
@@ -91,10 +107,10 @@ export function queryNpmLatest(repoRoot: string, pkg: string = PKG): string | nu
       // (default 2 retries with exponential backoff would block to the full
       // timeout) and a tight per-request timeout — so a flaky/offline network
       // never stalls the session report and never orphans a stuck npm child.
+      // cleanNpmEnv: an inherited `npm_config_tag=old` (or similar) must not make an
+      // older dist-tag look like "latest" (PR #3 round 2).
       env: {
-        ...process.env,
-        NO_UPDATE_NOTIFIER: "1",
-        npm_config_fund: "false",
+        ...cleanNpmEnv(process.env),
         npm_config_audit: "false",
         npm_config_fetch_retries: "0",
         npm_config_fetch_timeout: "2000",
@@ -198,7 +214,9 @@ export function buildInstallCommand(repoRoot: string): string {
   } else if (has("yarn.lock")) {
     installPart = `yarn add ${PKG}@latest`;
   } else {
-    installPart = `npm i ${PKG}@latest`;
+    // A local npm instance: `vortex upgrade` does install + add-ons + audit fix +
+    // templates + dashboard stop/start + rollback in one step (upgrade.ts).
+    return "npx vortex upgrade";
   }
   return `${installPart} && npx vortex update`;
 }

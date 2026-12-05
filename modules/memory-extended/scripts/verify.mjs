@@ -2424,6 +2424,114 @@ console.log("\nrecall modes: keyword / semantic / hybrid (P3)");
   rmSync(emTmp, { recursive: true, force: true });
 }
 
+// ─── embedder model cache: per-user dir + legacy carry-over ────
+{
+  const { defaultModelCacheDir, migrateLegacyModelCache } = await import("../dist/vector/index.js");
+  const mcTmp = mkdtempSync(join(tmpdir(), "vortex-modelcache-"));
+  const MODEL = "Xenova/multilingual-e5-small";
+  const OLD = new Date(Date.now() - 10 * 60 * 1000); // settled (older than the 2-min window)
+  const makeLegacy = (root, { settled = true, tokenizer = true } = {}) => {
+    const d = join(root, "Xenova", "multilingual-e5-small");
+    mkdirSync(join(d, "onnx"), { recursive: true });
+    const files = [[join(d, "config.json"), "{}"], [join(d, "onnx", "model.onnx"), "weights"]];
+    if (tokenizer) files.push([join(d, "tokenizer.json"), "{}"]);
+    for (const [f, body] of files) {
+      writeFileSync(f, body);
+      if (settled) utimesSync(f, OLD, OLD);
+    }
+  };
+
+  check("model cache: default is a per-user dir outside node_modules", () => {
+    const prev = process.env.VORTEX_MX_MODEL_DIR;
+    delete process.env.VORTEX_MX_MODEL_DIR;
+    try {
+      const d = defaultModelCacheDir();
+      assert.ok(!/node_modules/.test(d), d);
+      assert.ok(/[\\/]\.vortex[\\/]memory-extended[\\/]models$/.test(d), d);
+      process.env.VORTEX_MX_MODEL_DIR = "  /custom/models  ";
+      assert.equal(defaultModelCacheDir(), "/custom/models");
+      process.env.VORTEX_MX_MODEL_DIR = "   ";
+      assert.ok(/memory-extended[\\/]models$/.test(defaultModelCacheDir()));
+    } finally {
+      if (prev === undefined) delete process.env.VORTEX_MX_MODEL_DIR;
+      else process.env.VORTEX_MX_MODEL_DIR = prev;
+    }
+  });
+
+  await checkAsync("model cache: legacy in-package model is copied over (source kept)", async () => {
+    const legacy = join(mcTmp, "a-legacy"), target = join(mcTmp, "a-target");
+    makeLegacy(legacy);
+    assert.equal(await migrateLegacyModelCache(legacy, target, MODEL), "migrated");
+    assert.equal(readFileSync(join(target, "Xenova", "multilingual-e5-small", "onnx", "model.onnx"), "utf8"), "weights");
+    assert.equal(readFileSync(join(legacy, "Xenova", "multilingual-e5-small", "config.json"), "utf8"), "{}");
+    // second run: already there → no-op
+    assert.equal(await migrateLegacyModelCache(legacy, target, MODEL), "skipped");
+  });
+
+  await checkAsync("model cache: no legacy model / same dir / unsafe id → skipped, nothing created", async () => {
+    const target = join(mcTmp, "b-target");
+    assert.equal(await migrateLegacyModelCache(join(mcTmp, "nope"), target, MODEL), "skipped");
+    assert.equal(await migrateLegacyModelCache(null, target, MODEL), "skipped");
+    assert.equal(await migrateLegacyModelCache(target, target, MODEL), "skipped");
+    const legacy = join(mcTmp, "b-legacy");
+    makeLegacy(legacy);
+    assert.equal(await migrateLegacyModelCache(legacy, target, "../escape"), "skipped");
+    assert.equal(await migrateLegacyModelCache(legacy, target, "Xenova/../../x"), "skipped");
+    assert.throws(() => readFileSync(join(target, "Xenova", "multilingual-e5-small", "config.json")));
+  });
+
+  await checkAsync("model cache: incomplete or still-downloading legacy model is not copied", async () => {
+    const target = join(mcTmp, "c-target");
+    const noCfg = join(mcTmp, "c-nocfg");
+    mkdirSync(join(noCfg, "Xenova", "multilingual-e5-small", "onnx"), { recursive: true });
+    writeFileSync(join(noCfg, "Xenova", "multilingual-e5-small", "onnx", "model.onnx"), "half");
+    assert.equal(await migrateLegacyModelCache(noCfg, target, MODEL), "skipped");
+    const noTok = join(mcTmp, "c-notok");
+    makeLegacy(noTok, { tokenizer: false });
+    assert.equal(await migrateLegacyModelCache(noTok, target, MODEL), "skipped");
+    const fresh = join(mcTmp, "c-fresh"); // just written → may be mid-download
+    makeLegacy(fresh, { settled: false });
+    assert.equal(await migrateLegacyModelCache(fresh, target, MODEL), "skipped");
+    const noOnnx = join(mcTmp, "c-noonnx");
+    makeLegacy(noOnnx);
+    rmSync(join(noOnnx, "Xenova", "multilingual-e5-small", "onnx", "model.onnx"));
+    assert.equal(await migrateLegacyModelCache(noOnnx, target, MODEL), "skipped");
+    assert.throws(() => readFileSync(join(target, "Xenova", "multilingual-e5-small", "config.json")));
+  });
+
+  await checkAsync("model cache: stale temp copies from a killed run are swept, fresh ones kept", async () => {
+    const legacy = join(mcTmp, "e-legacy"), target = join(mcTmp, "e-target");
+    makeLegacy(legacy);
+    const U = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+    const stale = join(target, "Xenova", `multilingual-e5-small.tmp-1-${U}`);
+    const live = join(target, "Xenova", `multilingual-e5-small.tmp-2-${U}`);
+    const lookalike = join(target, "Xenova", "multilingual-e5-small.tmp-custom"); // someone else's model
+    const uuidV1 = join(target, "Xenova", "multilingual-e5-small.tmp-1-0b1c2d3e-4f50-1a6b-8c7d-9e0f1a2b3c4d");
+    for (const d of [stale, live, lookalike, uuidV1]) mkdirSync(d, { recursive: true });
+    const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    for (const d of [stale, lookalike, uuidV1]) utimesSync(d, longAgo, longAgo);
+    assert.equal(await migrateLegacyModelCache(legacy, target, MODEL), "migrated");
+    const { existsSync } = await import("node:fs");
+    assert.equal(existsSync(stale), false, "stale temp should be removed");
+    assert.equal(existsSync(live), true, "a recent temp may be an active migration");
+    assert.equal(existsSync(lookalike), true, "a non-temp folder sharing the prefix must survive");
+    assert.equal(existsSync(uuidV1), true, "only randomUUID's v4 shape is ours");
+  });
+
+  await checkAsync("model cache: concurrent carry-overs leave one complete copy, no temp dirs", async () => {
+    const legacy = join(mcTmp, "d-legacy"), target = join(mcTmp, "d-target");
+    makeLegacy(legacy);
+    const results = await Promise.all([1, 2, 3, 4].map(() => migrateLegacyModelCache(legacy, target, MODEL)));
+    assert.ok(results.includes("migrated"), JSON.stringify(results));
+    assert.equal(readFileSync(join(target, "Xenova", "multilingual-e5-small", "onnx", "model.onnx"), "utf8"), "weights");
+    const { readdirSync } = await import("node:fs");
+    const left = readdirSync(join(target, "Xenova"));
+    assert.deepEqual(left, ["multilingual-e5-small"], JSON.stringify(left));
+  });
+
+  rmSync(mcTmp, { recursive: true, force: true });
+}
+
 // ─── cleanup ───────────────────────────────────────────────────
 rmSync(tmp, { recursive: true, force: true });
 

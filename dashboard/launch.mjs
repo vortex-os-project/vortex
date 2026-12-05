@@ -31,6 +31,7 @@ import http from "node:http";
 import net from "node:net";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
+import { homedir, tmpdir } from "node:os";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -315,8 +316,25 @@ if (AUTO_EXIT) serverArgs.push("--auto-exit");
 if (OPEN) serverArgs.push("--open");
 if (DATA_DIR) serverArgs.push("--data-dir", DATA_DIR);
 if (PAGES_DIR) serverArgs.push("--pages-dir", PAGES_DIR);
+// A working directory outside the package that surely exists: home, else the temp folder
+// (a service account or container may have no usable home), else the filesystem root.
+function safeCwd() {
+  // homedir() itself can THROW (no HOME and no passwd entry), so each candidate is
+  // computed inside the try (PR #3 round 2).
+  for (const get of [homedir, tmpdir]) {
+    try { const d = get(); if (d && statSync(d).isDirectory()) return d; } catch { /* try the next */ }
+  }
+  return resolve("/");
+}
 const child = spawn(process.execPath, serverArgs, {
-  cwd: HERE,
+  // NOT the package folder: on Windows a running process's working directory
+  // cannot be renamed, so a server parked in node_modules/@vortex-os/base/dashboard
+  // made every `npm i @vortex-os/base@latest` fail with EBUSY until the dashboard
+  // was stopped by hand (reproduced 2026-12-05: cwd inside → rename EBUSY, cwd
+  // outside → rename succeeds). The server resolves everything from its own
+  // script path and explicit args, never from cwd, so any existing folder outside
+  // the package works (safeCwd).
+  cwd: safeCwd(),
   detached: true,
   stdio: "ignore",
   windowsHide: true,

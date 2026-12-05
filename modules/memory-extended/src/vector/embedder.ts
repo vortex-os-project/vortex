@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { cp, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { EmbedFn, EmbedKind } from "./types.js";
 
 /**
@@ -57,9 +61,132 @@ export interface LocalEmbedderOptions {
    * cache in the first place.
    */
   readonly localFilesOnly?: boolean;
+  /**
+   * Where the model weights are cached. Default {@link defaultModelCacheDir}
+   * (a per-user folder OUTSIDE node_modules). See that function for why.
+   */
+  readonly cacheDir?: string;
 }
 
 const DEFAULT_MODEL = "Xenova/multilingual-e5-small";
+
+/**
+ * The per-user model cache: `VORTEX_MX_MODEL_DIR`, else
+ * `~/.vortex/memory-extended/models` (same convention as computer-use's voice
+ * model under `~/.vortex/computer-use/`).
+ *
+ * Why not the library default: transformers.js caches inside its OWN package
+ * folder (`node_modules/@huggingface/transformers/.cache`), and npm replaces
+ * that folder whenever the library version changes — so any dependency bump
+ * silently deleted the ~470 MB model and every user re-downloaded it
+ * (measured 2026-12-05: 3.8.1 → 4.3.2 removes `.cache`). A per-user folder
+ * survives upgrades and is shared by every instance on the machine.
+ */
+export function defaultModelCacheDir(): string {
+  const env = process.env.VORTEX_MX_MODEL_DIR;
+  if (env && env.trim()) return env.trim();
+  // An empty HOME makes homedir() return "" (no throw) and join() a RELATIVE path that
+  // changes with the working folder — refuse it so the caller falls back (PR #3 round 4).
+  const home = homedir();
+  if (!home || !isAbsolute(home)) throw new Error("no usable home folder for the model cache");
+  return join(home, ".vortex", "memory-extended", "models");
+}
+
+/** A file touched this recently may still be mid-download by another process. */
+export const MIGRATE_SETTLE_MS = 2 * 60 * 1000;
+/** A temp copy older than this is an interrupted migration, safe to remove. */
+export const STALE_TEMP_MS = 60 * 60 * 1000;
+
+/**
+ * Copy only a model that looks fully downloaded: config + tokenizer + at least
+ * one ONNX weight file, and nothing modified within {@link MIGRATE_SETTLE_MS}
+ * (transformers writes straight to the final filename, so a file still being
+ * written would otherwise be copied truncated and then trusted forever).
+ */
+async function isCompleteAndSettled(dir: string, now: number): Promise<boolean> {
+  try {
+    const required = [join(dir, "config.json"), join(dir, "tokenizer.json")];
+    const onnx = (await readdir(join(dir, "onnx"))).filter((f) => f.endsWith(".onnx"));
+    if (onnx.length === 0) return false;
+    for (const f of [...required, ...onnx.map((o) => join(dir, "onnx", o))]) {
+      const s = await stat(f);
+      if (s.size === 0 || now - s.mtimeMs < MIGRATE_SETTLE_MS) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Remove `<dest>.tmp-*` siblings left by a killed migration (older than STALE_TEMP_MS). */
+async function sweepStaleTemps(dest: string, now: number): Promise<void> {
+  const parent = dirname(dest);
+  const prefix = `${basename(dest)}.tmp-`;
+  // Only the exact shape this module creates (`.tmp-<pid>-<uuid>`), so an
+  // unrelated folder that merely shares the prefix is never touched.
+  const OURS = /^\d+-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  let names: string[];
+  try {
+    names = await readdir(parent);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    if (!n.startsWith(prefix) || !OURS.test(n.slice(prefix.length))) continue;
+    const p = join(parent, n);
+    try {
+      if (now - (await stat(p)).mtimeMs > STALE_TEMP_MS) await rm(p, { recursive: true, force: true });
+    } catch {
+      /* best-effort */
+    }
+  }
+}
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One-time carry-over of a model already downloaded into the library's old
+ * in-package cache, so moving the cache does not cost a re-download.
+ * Copies (never moves — an older process may still be reading it) into a
+ * temp sibling and renames it into place, so a concurrent or interrupted run
+ * can never expose a half-copied model; the loser of a race just discards its
+ * temp copy. Best-effort: any failure leaves things as before, and the normal
+ * load path then downloads (or, with `localFilesOnly`, fails fast) as it
+ * always did. Returns what happened, for tests.
+ */
+export async function migrateLegacyModelCache(
+  legacyCacheDir: string | null | undefined,
+  cacheDir: string,
+  model: string,
+): Promise<"migrated" | "skipped"> {
+  if (!legacyCacheDir || resolve(legacyCacheDir) === resolve(cacheDir)) return "skipped";
+  const parts = model.split("/");
+  if (parts.some((p) => p === "" || p === "." || p === "..")) return "skipped";
+  const src = join(legacyCacheDir, ...parts);
+  const dest = join(cacheDir, ...parts);
+  if (await exists(dest)) return "skipped";
+  if (!(await isCompleteAndSettled(src, Date.now()))) return "skipped";
+  await sweepStaleTemps(dest, Date.now());
+  // Unique per call (not just per process): two embedders in one process can
+  // race too, and a shared temp name made every racer fail (verify caught it).
+  const tmp = `${dest}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await cp(src, tmp, { recursive: true, errorOnExist: false });
+    await mkdir(join(dest, ".."), { recursive: true });
+    await rename(tmp, dest);
+    return "migrated";
+  } catch {
+    await rm(tmp, { recursive: true, force: true }).catch(() => {});
+    return "skipped";
+  }
+}
 const E5_PREFIXES = { query: "query: ", passage: "passage: " } as const;
 
 /**
@@ -99,6 +226,16 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
   // undefined → e5 defaults; null → disabled (symmetric models).
   const prefixes = options?.prefixes === undefined ? E5_PREFIXES : options.prefixes;
   const localFilesOnly = options?.localFilesOnly ?? false;
+  // homedir() can throw (no HOME, no passwd entry). Then fall back to the library's own
+  // cache location — the pre-0.7.8 behaviour — instead of failing the factory (PR #3 round 3).
+  let cacheDir: string | null = options?.cacheDir ?? null;
+  if (cacheDir === null) {
+    try {
+      cacheDir = defaultModelCacheDir();
+    } catch {
+      cacheDir = null;
+    }
+  }
 
   // Lazily-created, memoized pipeline promise. Typed loosely because the
   // dependency is optional-at-build-time and resolved at runtime.
@@ -110,7 +247,10 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
       // Runtime-resolved specifier: keeps tsc from requiring the module's
       // types at build time. The package is a runtime dependency.
       const specifier = "@huggingface/transformers";
-      let mod: { pipeline: (task: string, model: string, opts?: unknown) => Promise<unknown> };
+      let mod: {
+        pipeline: (task: string, model: string, opts?: unknown) => Promise<unknown>;
+        env?: { cacheDir?: string | null };
+      };
       try {
         mod = (await import(specifier)) as typeof mod;
       } catch (e) {
@@ -122,6 +262,12 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
         );
       }
       const pipeline = mod.pipeline;
+      // Move the cache out of node_modules (see defaultModelCacheDir), carrying
+      // over a model the old in-package cache already holds. The library's
+      // global `env.cacheDir` is left untouched (it stays the legacy source for
+      // other embedders/models); the new dir is passed per pipeline as
+      // `cache_dir`, which 3.x and 4.x both honour for every file request.
+      if (cacheDir) await migrateLegacyModelCache(mod.env?.cacheDir, cacheDir, model);
       // Pin CPU explicitly. The local embedder must NEVER run on the GPU: on a
       // machine with an integrated GPU (which shares system RAM) a GPU execution
       // provider would contend with the desktop compositor and risk a driver
@@ -134,7 +280,18 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
       const extractor = (await pipeline(
         "feature-extraction",
         model,
-        { device: "cpu", ...(localFilesOnly ? { local_files_only: true } : {}) },
+        {
+          device: "cpu",
+          ...(cacheDir ? { cache_dir: cacheDir } : {}),
+          // For the DEFAULT model, dtype is pinned to fp32 (its current CPU
+          // default) so a library upgrade that changes the default can neither
+          // swap the weight file (re-download) nor shift vectors away from an
+          // existing index (3.8.1 vs 4.3.2 at fp32 measured identical to ~1e-7,
+          // 2026-12-05). A custom model keeps the library's own choice (it may
+          // declare e.g. q8 in its config, and its index was built that way).
+          ...(model === DEFAULT_MODEL ? { dtype: "fp32" } : {}),
+          ...(localFilesOnly ? { local_files_only: true } : {}),
+        },
       )) as (text: string, opts: unknown) => Promise<{ data: ArrayLike<number> }>;
       return extractor;
     })();

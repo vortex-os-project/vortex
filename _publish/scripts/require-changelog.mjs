@@ -13,18 +13,27 @@ const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")
 const { name, version } = pkg;
 
 // Walk up from the package dir to the repo root to find CHANGELOG.md.
+// The repository-root CHANGELOG.md is the source of truth. `_publish/CHANGELOG.md` is a
+// build-time COPY (prepare-assets) and can be stale before the next build, so a root found
+// further up (a folder that holds `.git`) wins over a nearer copy; the nearest file is only
+// the fallback outside a git checkout.
 let dir = process.cwd();
 let changelogPath = null;
+let nearest = null;
 for (let i = 0; i < 8; i++) {
   const p = join(dir, "CHANGELOG.md");
   if (existsSync(p)) {
-    changelogPath = p;
-    break;
+    nearest ??= p;
+    if (existsSync(join(dir, ".git"))) {
+      changelogPath = p;
+      break;
+    }
   }
   const parent = dirname(dir);
   if (parent === dir) break;
   dir = parent;
 }
+changelogPath ??= nearest;
 
 const fail = (why) => {
   console.error(

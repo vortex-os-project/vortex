@@ -46,7 +46,8 @@
     "templates",
     "dashboard",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "prepare-assets": "node scripts/prepare-assets.mjs",

@@ -551,6 +551,23 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return runDashboardCli(argv.slice(1), root, out, err);
     }
 
+    // `vortex upgrade [--dry-run] [--no-audit-fix]` — one-step update of base + every
+    // installed add-on (backup, dashboard stop/start, install, audit fix, templates,
+    // rollback on failure). See upgrade.ts. Roots at the nearest instance.
+    if (argv[0] === "upgrade") {
+      const { runUpgrade, realUpgradeDeps } = await import("./upgrade.js");
+      const { runDashboardCli } = await import("./dashboard.js");
+      const { resolveInstanceRoot } = await import("./guard.js");
+      const root = resolveInstanceRoot(process.cwd()) ?? repoRoot;
+      const ctx = makeContext(root);
+      const stopDashboard = async (): Promise<boolean> => {
+        let said = "";
+        await runDashboardCli(["stop"], root, (s) => (said += s), (s) => (said += s));
+        return /^stopped/m.test(said);
+      };
+      return runUpgrade(ctx, argv.slice(1), realUpgradeDeps(ctx, stopDashboard), out, err);
+    }
+
     // `vortex source-map index|find|stats` — queryable map of the user's own
     // source code (generic solution/system/feature/kind columns; targets from
     // `.agent/vortex.json` → sourceMap). Deterministic, no LLM, no registry;
