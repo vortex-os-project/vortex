@@ -77,7 +77,7 @@
     <div class="lg"><span class="sw" style="background:#7b3fb5"></span> 2단계 워크로그 마이닝 — LLM 소량</div>
     <div class="lg"><span class="sw" style="background:#5a2d91"></span> 1단계 풀 대화 마이닝 — LLM 대량</div>
     <div class="lg"><span class="sw" style="background:#1b3a6b"></span> 신뢰 그래프 (가드·why 근거 가능)</div>
-    <div class="lg"><span class="sw" style="background:#d9820c"></span> 제안 보관소 (검증 후 승격)</div>
+    <div class="lg"><span class="sw" style="background:#d9820c"></span> 제안 보관소 (사용자 확정 시 승격)</div>
   </div>
 
   <div class="diagram">
@@ -120,7 +120,7 @@
     <text x="41" y="374" class="nodeS">이미 구조가 잡힘 — 규칙만으로 읽을 수 있음</text>
     <text x="41" y="389" class="nodeS">결정로그 · 실패장부 · 메모리 · 런북 · 내 문서</text>
     <text x="41" y="410" class="path">decision-log/ · _failures/ · _memory/ · runbooks/</text>
-    <text x="41" y="428" class="nodeS" fill="#c0670a">※ 워크로그는 결정론 추출의 소스가 아님(확정된 관계 블록만 보존)</text>
+    <text x="41" y="428" class="nodeS" fill="#c0670a">※ 워크로그는 소스 아님(확정 관계만 보존)</text>
 
     <!-- ── extractors ── -->
     <!-- tier1 -->
@@ -152,7 +152,7 @@
     <text x="416" y="410" class="path">rebuild-ontos (결정론)</text>
     <rect x="620" y="340" width="75" height="18" rx="9" fill="#2e7d32"/>
     <text x="657" y="353" class="badge" fill="#fff" text-anchor="middle">항상 ON</text>
-    <text x="416" y="428" class="nodeS" fill="#0d6b58">※ 세션 시작이 기록 변경 시 자동 재구축</text>
+    <text x="416" y="428" class="nodeS" fill="#0d6b58">※ 기록 변경 시 자동 재구축(문서만 바뀌면 다음 재구축 때)</text>
 
     <!-- ── outputs ── -->
     <!-- proposals -->
@@ -244,7 +244,7 @@
       사용은 기본 ON + 헤지: conversationUse <b>high</b>(유래를 가볍게 표시하며 진술) / <b>medium</b>(가능성으로 제시) / <b>low</b>(답을 바꿀 때만, 명확히 잠정) — 대화 유래는 자체로 <b>MEDIUM 상한</b>.
       신호: <code>--acquiesce [--strong]</code>(묵인 — 다른 세션 2회부터 상승) / <code>--correct</code>(정정 — contested·묵인 리셋) / <code>--confirm</code> / <code>--reject</code>.
       가드 근거(guard_eligible)는 결정론·명시 기록 유래·비계쟁만 — 대화·묵인 유래는 대화용, 가드 금지.
-      교차 벤더 검증은 옵트인(<code>ontos.verify.crossVendorEgress</code>) + 5중 fail-closed 게이트(옵트인 · 결정론 필터 · 명시적 sensitive:false · 트리플+240자 인용만 · 의심 시 차단), 통과 시 cross-model 합의로 MEDIUM. 비공개 기록(워크로그·개인기록 기본값)에서 온 끝점이 있으면 전송 자체를 막음.
+      교차 벤더 검증은 옵트인(<code>ontos.verify.crossVendorEgress</code>) + 5중 fail-closed 게이트(옵트인 · 결정론 필터 · 명시적 sensitive:false · 트리플+240자 인용만 · 의심 시 차단), 통과 시 cross-model 합의로 MEDIUM. 비공개 기록(워크로그·개인기록 기본값)에서 온 끝점이 있으면 다른 회사 모델의 검증 결과를 인정하지 않고 낮은 신뢰도로 남김.
     </div>
   </div>
 
@@ -256,7 +256,7 @@
       <tr><td><b>엔진</b></td><td>LLM (청크당 1콜)</td><td>LLM (파일당 1~2콜)</td><td>규칙 (LLM 없음)</td></tr>
       <tr><td><b>토큰</b></td><td>대량 — 긴 세션당 수십 콜</td><td>소량 — 대화 마이닝의 ~1/20</td><td>0</td></tr>
       <tr><td><b>건지는 것</b></td><td>기록에 안 적힌 잠재 맥락까지</td><td>요약 산문 속 인과·결정 맥락</td><td>구조화된 사실 (키·참조·횟수)</td></tr>
-      <tr><td><b>산출물 신뢰</b></td><td>제안 (검증 후 승격)</td><td>제안 (검증 후 승격)</td><td><b>신뢰 그래프 직행</b> — 가드 근거 가능</td></tr>
+      <tr><td><b>산출물 신뢰</b></td><td>제안 (사용자 확정 시 승격)</td><td>제안 (사용자 확정 시 승격)</td><td><b>신뢰 그래프 직행</b> — 가드 근거 가능</td></tr>
       <tr><td><b>처리 장부</b></td><td>대화록 단위 도장 — <b>--scan만</b> 찍음<div class="sub">extracted_at은 --scan에서 · --ingest는 청크 상태만 기록 (conversation_extraction_state)</div></td><td>기록 파일 단위 도장<div class="sub">enrichment_state · 사실 0건도 --ingest의 reviewedEmpty 도장으로 완료 처리</div></td><td>도장 없음 — 매번 전체 재구성<div class="sub">객체·관계 수 + 마지막 갱신 시각으로 표시</div></td></tr>
       <tr><td><b>현재 상태</b></td><td>기본 OFF (옵트인 · 1회성 --force)</td><td>세션 시작 ⛏️ 제안식</td><td>ON — 세션 시작이 기록 변경 시 자동 재구축</td></tr>
     </table>
