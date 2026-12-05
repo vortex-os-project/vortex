@@ -214,6 +214,17 @@ try {
     assert.equal(r.objects[0].label, "Demo rule");
     assert.equal(extractDeterministic({ path: "/data/_memory/_INDEX.md", category: "memory", frontmatter: {}, body: "" }).objects.length, 0);
   });
+  check("extract doc: no title field → labeled by the body's H1, not the file name", () => {
+    // The H1 pattern read /^#s+/ (a missing backslash), so a doc without `title:` fell back to
+    // its file name unless the heading happened to start with "#s".
+    const doc = (body, frontmatter = {}) =>
+      extractDeterministic({ path: "/data/projects/a/meeting-notes.md", category: "project", frontmatter, body }).objects[0].label;
+    assert.equal(doc("# 주간 회의 메모\n\n본문"), "주간 회의 메모");
+    assert.equal(doc("intro\n\n#  Design review  \n"), "Design review");
+    assert.equal(doc("#section-without-space\n"), "meeting-notes", "a '#word' line is not a heading");
+    assert.equal(doc("# Body heading\n", { title: "Front title" }), "Front title", "title: still wins");
+    assert.equal(doc("no heading here"), "meeting-notes");
+  });
   check("extract runbook: action object labeled by H1; _INDEX skipped; wikilinks as candidates", () => {
     const r = extractDeterministic({ path: "/data/runbooks/restore-db.md", category: "runbook", frontmatter: {}, body: "# Restore the DB\nsteps... see [[backup-policy]]" });
     assert.equal(r.objects[0].id, "action:restore-db");
