@@ -3777,6 +3777,27 @@ try {
         ok = false;
       }
       const env = cleanNpmEnv({ PATH: "p", npm_config_global: "true", NPM_CONFIG_FORCE: "true", npm_config_registry: "r", npm_config_dry_run: "true" });
+      // round 2: the user's safety choice ignore_scripts is KEPT; a dist-tag override is dropped
+      const env2 = cleanNpmEnv({ npm_config_ignore_scripts: "true", npm_config_tag: "old" });
+      if (env2.npm_config_ignore_scripts !== "true" || "npm_config_tag" in env2) { fail(`cleanNpmEnv round 2: ${JSON.stringify(env2)}`); ok = false; }
+      // round 2: `vortex update` exiting 0 with no-manifest is NOT a success
+      {
+        const dd = await mkInst();
+        const fu = fakeDeps(dd);
+        fu.deps.vortex = (args) => { fu.calls.push(["vortex", ...args]); return { status: 0, output: '{"subcommand":"update","status":"no-manifest","replaced":0}' }; };
+        let su = "";
+        const cu = await runUpgrade(makeContext(dd), [], fu.deps, (s) => (su += s), () => {});
+        if (cu !== 1 || !/NOT applied/.test(su) || !/no-manifest/.test(su)) { fail(`runUpgrade no-manifest: ${JSON.stringify({ cu, su })}`); ok = false; }
+        // round 2: rollback path reports a dashboard that could not be restarted
+        await rm(dd, RM_TMP);
+        const d2 = await mkInst(); // fresh: the run above already moved this instance to 0.18.47
+        const fr = fakeDeps(d2, { installFails: true, lockedMsg: "x" });
+        fr.deps.vortex = (args) => { fr.calls.push(["vortex", ...args]); return { status: 1, output: "" }; };
+        let er = "";
+        await runUpgrade(makeContext(d2), [], fr.deps, () => {}, (s) => (er += s));
+        if (!/could NOT be started again/.test(er)) { fail(`runUpgrade rollback restart failure not reported: ${er}`); ok = false; }
+        await rm(d2, RM_TMP);
+      }
       if (env.npm_config_global !== "false" || "NPM_CONFIG_FORCE" in env || "npm_config_dry_run" in env || env.npm_config_registry !== "r" || env.PATH !== "p") {
         fail(`cleanNpmEnv: ${JSON.stringify(env)}`);
         ok = false;

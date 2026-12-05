@@ -22,7 +22,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModuleContext } from "@vortex-os/core";
-import { buildInstallCommand, compareSemver, queryNpmAudit, queryNpmLatest, type AuditSummary } from "./update-check.js";
+import { buildInstallCommand, cleanNpmEnv, compareSemver, queryNpmAudit, queryNpmLatest, type AuditSummary } from "./update-check.js";
 import { checkAddonUpdates } from "./addon-check.js";
 
 const BASE = "@vortex-os/base";
@@ -110,6 +110,18 @@ export function changelogDigest(changelog: string, targets: readonly UpgradeTarg
     }
   }
   return out;
+}
+
+/** Top-level `status` of `vortex update`'s JSON result, or null when it cannot be read. Pure. */
+export function updateStatusOf(output: string): string | null {
+  const a = output.indexOf("{"), b = output.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try {
+    const j = JSON.parse(output.slice(a, b + 1)) as { status?: unknown };
+    return typeof j.status === "string" ? j.status : null;
+  } catch {
+    return null;
+  }
 }
 
 function fmtAudit(a: AuditSummary | null): string {
@@ -204,7 +216,7 @@ export async function runUpgrade(
   if (install.status !== 0) {
     for (const f of files) copyFileSync(join(backupDir, f), join(root, f));
     const restore = deps.npm(["install", "--no-fund", "--no-audit"]);
-    if (dashboardWasRunning) deps.vortex(["dashboard", "start"]);
+    const back = dashboardWasRunning ? deps.vortex(["dashboard", "start"]) : null;
     const locked = /EBUSY|EPERM|resource busy|operation not permitted/i.test(install.output);
     err(
       "The install failed, so package.json and package-lock.json were restored from the backup" +
@@ -212,6 +224,7 @@ export async function runUpgrade(
         (locked
           ? "Cause: a file was in use (Windows lock). Close other AI sessions or programs using this folder and run `npx vortex upgrade` again.\n"
           : "") +
+        (back && back.status !== 0 ? "The dashboard was stopped for the install and could NOT be started again — run `npx vortex dashboard`.\n" : "") +
         `npm said:\n${npmErrorGist(install.output) || install.output.slice(-800)}\n` +
         `Backup: ${backupDir}\n`,
     );
@@ -228,6 +241,9 @@ export async function runUpgrade(
   const upd = deps.vortex(["update"]);
   const updSummary = /"replaced":\s*(\d+)/.exec(upd.output);
   const updConflicts = /"conflicts":\s*(\d+)/.exec(upd.output);
+  // Exit code 0 is not enough: `no-manifest` / `no-templates` exit 0 but applied nothing (PR #3 round 2).
+  const updStatus = updateStatusOf(upd.output);
+  const updOk = upd.status === 0 && (updStatus === null || ["ok", "updated", "conflicts"].includes(updStatus));
 
   const restart = dashboardWasRunning ? deps.vortex(["dashboard", "start"]) : null;
 
@@ -241,10 +257,12 @@ export async function runUpgrade(
   const lines: string[] = ["", "Upgrade finished.", "Versions:"];
   for (const l of landed) lines.push(`  ${l.ok ? "✓" : "✗"} ${l.pkg} ${l.from ?? "-"} → ${l.now ?? "?"}${l.ok ? "" : ` (expected ${l.to})`}`);
   lines.push(
-    upd.status === 0
+    updOk
       ? `Framework files: ${updSummary ? updSummary[1] : "?"} refreshed` +
           (updConflicts && updConflicts[1] !== "0" ? `, ${updConflicts[1]} kept as .new because you edited them` : "")
-      : `Framework files: \`vortex update\` FAILED (exit ${upd.status}) — run \`npx vortex update\` once by hand.\n  ${upd.output.trim().split(/\r?\n/).slice(-3).join("\n  ")}`,
+      : upd.status === 0
+        ? `Framework files: NOT applied (\`vortex update\` reported "${updStatus}") — run \`npx vortex update\` (or \`npx vortex init\` if this instance was never initialised).`
+        : `Framework files: \`vortex update\` FAILED (exit ${upd.status}) — run \`npx vortex update\` once by hand.\n  ${upd.output.trim().split(/\r?\n/).slice(-3).join("\n  ")}`,
   );
   lines.push(`Security warnings (npm audit): before ${fmtAudit(auditBefore)} → after ${fmtAudit(auditAfter)}; audit fix ${auditFix}.`);
   if (restart) {
@@ -262,22 +280,11 @@ export async function runUpgrade(
   }
   lines.push(`Backup of package.json / package-lock.json: ${backupDir}`);
   out(lines.join("\n") + "\n");
-  return landed.every((l) => l.ok) && upd.status === 0 && (!restart || restart.status === 0) ? 0 : 1;
+  return landed.every((l) => l.ok) && updOk && (!restart || restart.status === 0) ? 0 : 1;
 }
 
-/**
- * The environment for every child npm/vortex call. Inherited `npm_config_*` variables
- * that change WHAT an install does (global, force, dry-run, a workspace, omit/production,
- * a different prefix, no lockfile, …) would turn the upgrade into something else, so they
- * are dropped and the project defaults pinned. Connection settings (registry, proxy, CA,
- * auth via .npmrc) are left alone. Pure; exported for tests.
- */
-const NPM_BEHAVIOUR_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|ignore_scripts|audit|before)$/i;
-export function cleanNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const outEnv: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(env)) if (!NPM_BEHAVIOUR_KEYS.test(k)) outEnv[k] = v;
-  return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_global: "false", npm_config_package_lock: "true" };
-}
+// cleanNpmEnv lives in update-check.ts (the registry lookup needs it too) and is re-exported.
+export { cleanNpmEnv };
 
 /** Real side effects for the CLI. */
 export function realUpgradeDeps(ctx: ModuleContext, stopDashboard: () => Promise<boolean>): UpgradeDeps {

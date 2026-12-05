@@ -319,8 +319,10 @@ if (PAGES_DIR) serverArgs.push("--pages-dir", PAGES_DIR);
 // A working directory outside the package that surely exists: home, else the temp folder
 // (a service account or container may have no usable home), else the filesystem root.
 function safeCwd() {
-  for (const d of [homedir(), tmpdir()]) {
-    try { if (d && statSync(d).isDirectory()) return d; } catch { /* try the next */ }
+  // homedir() itself can THROW (no HOME and no passwd entry), so each candidate is
+  // computed inside the try (PR #3 round 2).
+  for (const get of [homedir, tmpdir]) {
+    try { const d = get(); if (d && statSync(d).isDirectory()) return d; } catch { /* try the next */ }
   }
   return resolve("/");
 }
