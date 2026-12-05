@@ -244,7 +244,7 @@
       사용은 기본 ON + 헤지: conversationUse <b>high</b>(유래를 가볍게 표시하며 진술) / <b>medium</b>(가능성으로 제시) / <b>low</b>(답을 바꿀 때만, 명확히 잠정) — 대화 유래는 자체로 <b>MEDIUM 상한</b>.
       신호: <code>--acquiesce [--strong]</code>(묵인 — 다른 세션 2회부터 상승) / <code>--correct</code>(정정 — contested·묵인 리셋) / <code>--confirm</code> / <code>--reject</code>.
       가드 근거(guard_eligible)는 결정론·명시 기록 유래·비계쟁만 — 대화·묵인 유래는 대화용, 가드 금지.
-      교차 벤더 검증은 옵트인(<code>ontos.verify.crossVendorEgress</code>) + 5중 fail-closed 게이트(옵트인 · 결정론 필터 · 명시적 sensitive:false · 트리플+240자 인용만 · 의심 시 차단), 통과 시 cross-model 합의로 MEDIUM. 검증할 관계의 양 끝 객체 중 하나라도 비공개 등급(개인기록 문서의 기본값, 또는 문서에 <code>privacy: private</code> 표시)이거나 그래프에 없는 객체면, 다른 회사 모델이 검증했다고 해도 그 결과를 인정하지 않고 낮은 신뢰도로 남김.
+      교차 벤더 검증은 옵트인(<code>ontos.verify.crossVendorEgress</code>) + 5중 fail-closed 게이트(옵트인 · 결정론 필터 · 명시적 sensitive:false · 트리플+240자 인용만 · 의심 시 차단), 통과 시 cross-model 합의로 MEDIUM. 검증할 관계의 양 끝 객체 중 하나라도 비공개 등급(개인기록 문서의 기본값, 또는 문서에 <code>privacy: private</code> 표시)이거나 그래프에 없는 객체면, 다른 회사 모델이 검증했다고 해도 그 결과를 인정하지 않고 낮은 신뢰도로 남김. 이 등급 검사는 기록(워크로그 등)에서 뽑은 후보에 적용되고, 대화에서 뽑은 후보에는 아직 적용되지 않는다(그쪽은 아래 5중 게이트만).
     </div>
   </div>
 
@@ -258,7 +258,7 @@
       <tr><td><b>건지는 것</b></td><td>기록에 안 적힌 잠재 맥락까지</td><td>요약 산문 속 인과·결정 맥락</td><td>구조화된 사실 (키·참조·횟수)</td></tr>
       <tr><td><b>산출물 신뢰</b></td><td>제안 (사용자 확정 시 승격)</td><td>제안 (사용자 확정 시 승격)</td><td><b>신뢰 그래프 직행</b> — 가드 근거 가능</td></tr>
       <tr><td><b>처리 장부</b></td><td>대화록 단위 도장 — <b>--scan만</b> 찍음<div class="sub">extracted_at은 --scan에서 · --ingest는 청크 상태만 기록 (conversation_extraction_state)</div></td><td>기록 파일 단위 도장<div class="sub">enrichment_state · 사실 0건도 --ingest의 reviewedEmpty 도장으로 완료 처리</div></td><td>도장 없음 — 매번 전체 재구성<div class="sub">객체·관계 수 + 마지막 갱신 시각으로 표시</div></td></tr>
-      <tr><td><b>현재 상태</b></td><td>기본 OFF (옵트인 · 1회성 --force)</td><td>세션 시작 ⛏️ 제안식</td><td>ON — 결정로그·실패장부·메모리·런북이 바뀌면 세션 시작이 자동 재구축(내 문서만 바뀌면 다음 재구축 때)</td></tr>
+      <tr><td><b>현재 상태</b></td><td>기본 OFF (옵트인 · 1회성 --force)</td><td>세션 시작 ⛏️ 제안식</td><td>ON — 결정로그·실패장부·메모리·런북이 바뀌면 세션 시작이 자동 재구축(내 문서만 바뀌면 다음 재구축 때. 동기화를 켜면 매 시작 전체 재구성)</td></tr>
     </table>
   </div>
 
@@ -273,7 +273,7 @@
       ontos: 백로그 집계(<code>enrichmentStatus</code>·<code>conversationBacklog</code>) + 실행 표식 <code>_indexes/ontos-extract-run.json</code>(권고적 단일 실행 게이트, fail-open: 심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급) + <code>enrich-ontos --emit --category worklog|decision|memory · --days/--limit(최신순)/--record/--force</code> + <code>--ingest</code>의 <code>reviewedEmpty</code> 도장("사실 0건 기록이 영원히 대기" 갭 봉인).
       프로토콜은 2단 — <code>--emit</code>이 추출 요청을 내면 → 에이전트가 저비용 모델로 충족 → <code>--ingest</code>가 로컬 병합: <b>extract-then-merge</b>(요청에 객체 카탈로그를 싣지 않아 청크당 ~5,100토큰 절감; 병합 사다리 = 정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 · 애매하면 비병합) + 증거 행 <b>message_at</b> 날짜 앵커.
       <code>recurringFailureGuard</code>가 재발 횟수와 <b>해결책</b>(covered-by 규칙·resolved-by 방어)을 신뢰 그래프에서 조인해 반환 + <code>OntosStore.openReadonly()</code>(읽기 전용).
-      base: 세션 보고 ⛏️ 줄(제안/백로그 후속/진행 표시) · 결정로그·실패장부·메모리·런북 변경 시 신뢰 그래프 자동 재구축 · 🧠 줄에 스캔 상태(<code>extraction_scan_status</code>: curated-skip/mined) 표시.
+      base: 세션 보고 ⛏️ 줄(제안/백로그 후속/진행 표시) · 결정로그·실패장부·메모리·런북 변경 시 신뢰 그래프 자동 재구축(동기화 ON이면 매 시작 전체 재구성) · 🧠 줄에 스캔 상태(<code>extraction_scan_status</code>: curated-skip/mined) 표시.
     </div>
     <div class="find ok">
       <div class="ct">대시보드 (base 내장)</div>
