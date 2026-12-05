@@ -1809,8 +1809,8 @@ function extractionPageHtml() {
     document.getElementById("sum").textContent = noAddon ? "ontos 애드온 필요" : (data && data.indexMissing ? "색인 없음"
       : (data && data.sync ? "동기화 투영 기준 " + (data.sync.projectedAt ? String(data.sync.projectedAt).replace("T", " ").slice(0, 16) + " UTC" : "(아직 없음)") : ""));
     document.getElementById("note").textContent = kind === "worklog"
-      ? "워크로그 마이닝: 요약 기록만 LLM으로 분석 — 대화 마이닝의 약 1/20 비용. 결과는 후보(candidate) 지식으로 쌓이고 확인을 거쳐 확정됩니다. 순차 처리라 한 건당 1분 안팎 걸립니다. '작성 중'은 오늘 날짜이거나 최근 수정된 기록으로, 내용이 더 붙으면 다시 미추출로 돌아가므로 전체선택에서 뺍니다(개별 추출은 가능)."
-      : "대화 마이닝: 대화 원문을 청크로 나눠 LLM 분석 — 고비용. 버튼 클릭이 곧 명시적 1회 옵트인입니다(6/29 상시 마이닝 중단 결정은 유지). 결과는 후보 지식으로 쌓입니다.";
+      ? "워크로그 마이닝: 요약 기록만 LLM으로 분석 — 대화 마이닝의 약 1/20 비용. 결과는 후보(candidate) 지식으로 쌓여 바로 조심스럽게 활용되고, 사용자가 맞다고 하면 확정됩니다. 순차 처리라 한 건당 1분 안팎 걸립니다. '작성 중'은 오늘 날짜이거나 최근 수정된 기록으로, 내용이 더 붙으면 다시 미추출로 돌아가므로 전체선택에서 뺍니다(개별 추출은 가능)."
+      : "대화 마이닝: 대화 원문을 청크로 나눠 LLM 분석 — 고비용. 버튼 클릭이 곧 명시적 1회 옵트인입니다(대화 마이닝은 기본으로 꺼져 있으며, 이 버튼은 고른 대화만 한 번 실행합니다). 결과는 후보 지식으로 쌓입니다.";
     wire();
   }
   function wire(){
