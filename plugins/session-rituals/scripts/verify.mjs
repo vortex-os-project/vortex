@@ -3785,6 +3785,29 @@ try {
         fail(`cleanNpmEnv npx-exported config: ${JSON.stringify(envX)}`);
         ok = false;
       }
+      // PR #5 round 2: the start-up scrub is NARROW (only allow_scripts, both spellings), the
+      // runVortexCli entry really calls it, and npm audit really uses cleanNpmEnv — each
+      // guarded so removing the call fails verify.
+      {
+        const { scrubInheritedNpmConfig } = await import("../dist/update-check.js");
+        const e1 = { npm_config_allow_scripts: "a", "npm_config_allow-scripts": "b", npm_config_before: "2024-06-01", npm_config_global: "true", X: "1" };
+        scrubInheritedNpmConfig(e1);
+        if ("npm_config_allow_scripts" in e1 || "npm_config_allow-scripts" in e1 || e1.npm_config_before !== "2024-06-01" || e1.npm_config_global !== "true" || e1.X !== "1") {
+          fail(`scrubInheritedNpmConfig must drop only allow_scripts: ${JSON.stringify(e1)}`);
+          ok = false;
+        }
+        const { runVortexCli } = await import("../dist/cli-dispatch.js");
+        process.env.npm_config_allow_scripts = "probe";
+        process.env.npm_config_before = "2024-06-01";
+        await runVortexCli(["--list"], { stdout: () => {}, stderr: () => {} });
+        const scrubbed = !("npm_config_allow_scripts" in process.env) && process.env.npm_config_before === "2024-06-01";
+        delete process.env.npm_config_allow_scripts;
+        delete process.env.npm_config_before;
+        if (!scrubbed) { fail("runVortexCli entry must scrub inherited npm_config_allow_scripts (and only that)"); ok = false; }
+        const src = await readFile(new URL("../dist/update-check.js", import.meta.url), "utf8");
+        const auditFn = src.slice(src.indexOf("function queryNpmAudit"), src.indexOf("function queryNpmAudit") + 1500);
+        if (!/cleanNpmEnv\(process\.env\)/.test(auditFn)) { fail("queryNpmAudit must run npm audit with cleanNpmEnv(process.env)"); ok = false; }
+      }
       const env = cleanNpmEnv({ PATH: "p", npm_config_global: "true", NPM_CONFIG_FORCE: "true", npm_config_registry: "r", npm_config_dry_run: "true" });
       // round 2: the user's safety choice ignore_scripts is KEPT; a dist-tag override is dropped
       const env2 = cleanNpmEnv({ npm_config_ignore_scripts: "true", npm_config_tag: "old" });

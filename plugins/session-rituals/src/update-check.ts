@@ -82,9 +82,9 @@ export function readInstalledBaseVersion(
  * DENY-list of what changes WHAT npm does, plus one key npm refuses from the environment:
  * - Behaviour (global, force, dry-run, a dist-tag, save mode, workspaces, omit/production,
  *   a different prefix, no lockfile, …) would turn the upgrade into something else.
- * - `allow_scripts`: when the CLI runs as `npx vortex …`, npm exports its resolved config
- *   to the child as npm_config_* (measured 2026-12-05: 13 keys incl. allow_scripts from the
- *   user's npmrc); a nested npm reads env config as command-line flags and npm 11 refuses
+ * - `allow_scripts`: when the CLI runs as `npx vortex …`, npm exports part of its resolved
+ *   config to the child as npm_config_* (measured 2026-12-05: 13 keys incl. allow_scripts
+ *   from the user's npmrc); a nested npm reads env config as command-line flags and npm 11 refuses
  *   `--allow-scripts` in a project install (EALLOWSCRIPTS) — the first real
  *   `npx vortex upgrade` failed on it. Dropping the copy loses nothing: the nested npm
  *   re-reads the user's .npmrc, where that list lives.
@@ -94,10 +94,17 @@ export function readInstalledBaseVersion(
  * `npm install` in the same shell (PR #5 round 1: an allow-list version dropped those).
  * Pure; exported for tests.
  */
-const NPM_DROP_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|audit|before|allow_scripts)$/i;
-/** In place: drop inherited npm_config_* keys that would change what a nested npm does. */
+const NPM_DROP_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|audit|before|allow[-_]scripts)$/i;
+/**
+ * In place, at CLI start-up: drop ONLY the inherited key npm refuses from the environment in a
+ * project install (allow_scripts, either spelling). Narrow on purpose: everything else the user
+ * set — including behaviour limits such as `before` — must still reach e.g. the dashboard's
+ * "npm audit fix" button (PR #5 round 2). The broader behaviour drop (cleanNpmEnv) is applied
+ * only to the calls that need it: the registry lookup, npm audit and `vortex upgrade`.
+ */
+const NPM_REFUSED_FROM_ENV = /^npm_config_allow[-_]scripts$/i;
 export function scrubInheritedNpmConfig(env: NodeJS.ProcessEnv): void {
-  for (const k of Object.keys(env)) if (NPM_DROP_KEYS.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (NPM_REFUSED_FROM_ENV.test(k)) delete env[k];
 }
 
 export function cleanNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
