@@ -3776,11 +3776,12 @@ try {
         fail(`runUpgrade args: ${JSON.stringify({ c1, errs, c2, said, calls: f.calls })}`);
         ok = false;
       }
-      // npx exports the whole resolved npm config to the child (allow_scripts made the nested
-      // project install fail with EALLOWSCRIPTS on the first real run) — only connection +
-      // safety keys survive; scoped registry kept; non-npm vars untouched.
-      const envX = cleanNpmEnv({ npm_config_allow_scripts: "a,b", npm_config_globalconfig: "g", npm_config_global_prefix: "p", npm_config_user_agent: "u", "npm_config_@vortex-os:registry": "s", npm_config_https_proxy: "h", npm_config_cafile: "c", HOME: "x" });
-      if ("npm_config_allow_scripts" in envX || "npm_config_global_prefix" in envX || "npm_config_user_agent" in envX || envX["npm_config_@vortex-os:registry"] !== "s" || envX.npm_config_https_proxy !== "h" || envX.npm_config_cafile !== "c" || envX.npm_config_globalconfig !== "g" || envX.HOME !== "x") {
+      // npx exports the whole resolved npm config to the child; allow_scripts made the nested
+      // project install fail with EALLOWSCRIPTS on the first real run → dropped. Every SAFETY,
+      // connection and auth key is KEPT (PR #5 round 1: strict_allow_scripts, offline,
+      // min_release_age, //host/:_authToken were lost by an allow-list version).
+      const envX = cleanNpmEnv({ npm_config_allow_scripts: "a,b", npm_config_strict_allow_scripts: "true", npm_config_offline: "true", npm_config_min_release_age: "7", "npm_config_//reg.example/:_authToken": "t", npm_config__auth: "x", npm_config_globalconfig: "g", "npm_config_@vortex-os:registry": "s", npm_config_https_proxy: "h", HOME: "x" });
+      if ("npm_config_allow_scripts" in envX || envX.npm_config_strict_allow_scripts !== "true" || envX.npm_config_offline !== "true" || envX.npm_config_min_release_age !== "7" || envX["npm_config_//reg.example/:_authToken"] !== "t" || envX.npm_config__auth !== "x" || envX["npm_config_@vortex-os:registry"] !== "s" || envX.npm_config_https_proxy !== "h" || envX.npm_config_globalconfig !== "g" || envX.HOME !== "x") {
         fail(`cleanNpmEnv npx-exported config: ${JSON.stringify(envX)}`);
         ok = false;
       }

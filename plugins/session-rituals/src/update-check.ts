@@ -77,30 +77,32 @@ export function readInstalledBaseVersion(
  * timeout, non-JSON) returns null so the caller stays silent. Never throws.
  */
 /**
- * The environment for child npm calls (registry lookup and `vortex upgrade`).
+ * The environment for child npm calls (registry lookup, npm audit, `vortex upgrade`).
  *
- * ALLOW-list, not deny-list: when the CLI runs as `npx vortex …`, npm exports its whole
- * resolved config into the child environment as `npm_config_*` (measured 2026-12-05: 13
- * keys, including `npm_config_allow_scripts` from the user's npmrc). A nested npm reads
- * env config as if it were given on the command line, and npm 11 refuses
- * `--allow-scripts` in a project install (EALLOWSCRIPTS) — so `npx vortex upgrade`
- * failed on the first real run. The child npm re-reads every .npmrc (user / global /
- * project) by itself, so nothing is lost by dropping the copies; only settings a user may
- * have set ONLY in the shell are kept: connection (registry incl. scoped `…:registry`,
- * proxies, CA / certs, strict-ssl, fetch tuning, config-file locations, cache) and the
- * SAFETY choice `ignore_scripts` (a user who disabled install scripts is not overridden,
- * PR #3 round 2). Everything that changes WHAT npm does (global, force, tag, save,
- * workspaces, allow-scripts, …) is therefore gone by construction. Pure; exported for tests.
+ * DENY-list of what changes WHAT npm does, plus one key npm refuses from the environment:
+ * - Behaviour (global, force, dry-run, a dist-tag, save mode, workspaces, omit/production,
+ *   a different prefix, no lockfile, …) would turn the upgrade into something else.
+ * - `allow_scripts`: when the CLI runs as `npx vortex …`, npm exports its resolved config
+ *   to the child as npm_config_* (measured 2026-12-05: 13 keys incl. allow_scripts from the
+ *   user's npmrc); a nested npm reads env config as command-line flags and npm 11 refuses
+ *   `--allow-scripts` in a project install (EALLOWSCRIPTS) — the first real
+ *   `npx vortex upgrade` failed on it. Dropping the copy loses nothing: the nested npm
+ *   re-reads the user's .npmrc, where that list lives.
+ * Everything else is KEPT on purpose — connection and auth (registry, scoped registries,
+ * proxies, CA, tokens), and the user's SAFETY choices (ignore_scripts, strict_allow_scripts,
+ * offline, min_release_age, …): an upgrade must never be less careful than a plain
+ * `npm install` in the same shell (PR #5 round 1: an allow-list version dropped those).
+ * Pure; exported for tests.
  */
-const NPM_KEEP_KEYS = /^npm_config_(registry|[^=]*:registry|proxy|https?_proxy|no_?proxy|cafile|ca|cert|key|strict_ssl|fetch_[a-z_]+|maxsockets|userconfig|globalconfig|cache|ignore_scripts)$/i;
-/** In place: remove inherited npm_config_* copies except the kept connection/safety keys. */
+const NPM_DROP_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|audit|before|allow_scripts)$/i;
+/** In place: drop inherited npm_config_* keys that would change what a nested npm does. */
 export function scrubInheritedNpmConfig(env: NodeJS.ProcessEnv): void {
-  for (const k of Object.keys(env)) if (/^npm_config_/i.test(k) && !NPM_KEEP_KEYS.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (NPM_DROP_KEYS.test(k)) delete env[k];
 }
 
 export function cleanNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const outEnv: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(env)) if (!/^npm_config_/i.test(k) || NPM_KEEP_KEYS.test(k)) outEnv[k] = v;
+  for (const [k, v] of Object.entries(env)) if (!NPM_DROP_KEYS.test(k)) outEnv[k] = v;
   return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_global: "false", npm_config_package_lock: "true" };
 }
 
