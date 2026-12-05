@@ -3776,6 +3776,51 @@ try {
         fail(`runUpgrade args: ${JSON.stringify({ c1, errs, c2, said, calls: f.calls })}`);
         ok = false;
       }
+      // npx exports the whole resolved npm config to the child; allow_scripts made the nested
+      // project install fail with EALLOWSCRIPTS on the first real run → dropped. Every SAFETY,
+      // connection and auth key is KEPT (PR #5 round 1: strict_allow_scripts, offline,
+      // min_release_age, //host/:_authToken were lost by an allow-list version).
+      const envX = cleanNpmEnv({ npm_config_allow_scripts: "a,b", npm_config_strict_allow_scripts: "true", npm_config_offline: "true", npm_config_min_release_age: "7", "npm_config_//reg.example/:_authToken": "t", npm_config__auth: "x", npm_config_globalconfig: "g", "npm_config_@vortex-os:registry": "s", npm_config_https_proxy: "h", HOME: "x" });
+      if ("npm_config_allow_scripts" in envX || envX.npm_config_strict_allow_scripts !== "true" || envX.npm_config_offline !== "true" || envX.npm_config_min_release_age !== "7" || envX["npm_config_//reg.example/:_authToken"] !== "t" || envX.npm_config__auth !== "x" || envX["npm_config_@vortex-os:registry"] !== "s" || envX.npm_config_https_proxy !== "h" || envX.npm_config_globalconfig !== "g" || envX.HOME !== "x") {
+        fail(`cleanNpmEnv npx-exported config: ${JSON.stringify(envX)}`);
+        ok = false;
+      }
+      // PR #5 round 2: the start-up scrub is NARROW (only allow_scripts, both spellings), the
+      // runVortexCli entry really calls it, and npm audit really uses cleanNpmEnv — each
+      // guarded so removing the call fails verify.
+      {
+        const { scrubInheritedNpmConfig } = await import("../dist/update-check.js");
+        const e1 = { npm_config_allow_scripts: "a", "npm_config_allow-scripts": "b", npm_config_before: "2024-06-01", npm_config_global: "true", X: "1" };
+        scrubInheritedNpmConfig(e1);
+        if ("npm_config_allow_scripts" in e1 || "npm_config_allow-scripts" in e1 || e1.npm_config_before !== "2024-06-01" || e1.npm_config_global !== "true" || e1.X !== "1") {
+          fail(`scrubInheritedNpmConfig must drop only allow_scripts: ${JSON.stringify(e1)}`);
+          ok = false;
+        }
+        const { runVortexCli } = await import("../dist/cli-dispatch.js");
+        process.env.npm_config_allow_scripts = "probe";
+        process.env.npm_config_before = "2024-06-01";
+        await runVortexCli(["--list"], { stdout: () => {}, stderr: () => {} });
+        const scrubbed = !("npm_config_allow_scripts" in process.env) && process.env.npm_config_before === "2024-06-01";
+        delete process.env.npm_config_allow_scripts;
+        delete process.env.npm_config_before;
+        if (!scrubbed) { fail("runVortexCli entry must scrub inherited npm_config_allow_scripts (and only that)"); ok = false; }
+        // Behavioural (PR #5 round 3): inject the exec and look at the env npm audit REALLY gets —
+        // allow_scripts gone (EALLOWSCRIPTS otherwise), the user's audit scope (include) kept.
+        const { queryNpmAudit } = await import("../dist/update-check.js");
+        const ad = await mkdtemp(join(tmpdir(), "vortex-audit-env-"));
+        await writeFile(join(ad, "package-lock.json"), "{}");
+        process.env.npm_config_allow_scripts = "probe";
+        process.env.npm_config_include = "dev";
+        let seenEnv = null;
+        const r = queryNpmAudit(ad, (_cmd, opts) => { seenEnv = opts.env; return JSON.stringify({ metadata: { vulnerabilities: { total: 0 } } }); });
+        delete process.env.npm_config_allow_scripts;
+        delete process.env.npm_config_include;
+        await rm(ad, RM_TMP);
+        if (!seenEnv || "npm_config_allow_scripts" in seenEnv || seenEnv.npm_config_include !== "dev" || !r || r.total !== 0) {
+          fail(`queryNpmAudit env: allow_scripts must be dropped and include kept — ${JSON.stringify({ allow: seenEnv?.npm_config_allow_scripts, include: seenEnv?.npm_config_include, r })}`);
+          ok = false;
+        }
+      }
       const env = cleanNpmEnv({ PATH: "p", npm_config_global: "true", NPM_CONFIG_FORCE: "true", npm_config_registry: "r", npm_config_dry_run: "true" });
       // round 2: the user's safety choice ignore_scripts is KEPT; a dist-tag override is dropped
       const env2 = cleanNpmEnv({ npm_config_ignore_scripts: "true", npm_config_tag: "old" });

@@ -70,7 +70,7 @@ import { autoReindexMemory } from "./commands/reindex.js";
 import { frameworkBookkeepingPrefix, ownershipManifestRelPath, runTemplatesUpdate } from "./update.js";
 import { attemptArchiveOnlyAutoseal } from "./reconcile.js";
 export { attemptArchiveOnlyAutoseal };
-import { checkBaseUpdate, readInstalledBaseVersion } from "./update-check.js";
+import { checkBaseUpdate, readInstalledBaseVersion, scrubInheritedNpmConfig } from "./update-check.js";
 import { writeUpdateStatus, UPDATE_STATUS_REL } from "./update-status.js";
 import { checkAddonUpdates } from "./addon-check.js";
 import {
@@ -499,6 +499,13 @@ async function readPipedStdin(timeoutMs = 2000): Promise<string | undefined> {
 export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise<number> {
   const out = io?.stdout ?? ((s: string) => process.stdout.write(s));
   const err = io?.stderr ?? ((s: string) => process.stderr.write(s));
+
+  // `npx vortex …` hands this process npm's whole resolved config as npm_config_* env vars;
+  // every nested npm (registry lookup, npm audit, `vortex upgrade`, the dashboard and its
+  // "npm audit fix" button) would read them as command-line flags and fail in a project
+  // (EALLOWSCRIPTS — measured 2026-12-05). Drop the copies ONCE here so the whole subtree is
+  // clean; nested npm re-reads the real .npmrc files itself (see cleanNpmEnv for what stays).
+  scrubInheritedNpmConfig(process.env);
 
   try {
     // `vortex statusline [lite|install]` — the Claude Code statusLine renderer

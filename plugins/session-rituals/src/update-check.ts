@@ -77,17 +77,39 @@ export function readInstalledBaseVersion(
  * timeout, non-JSON) returns null so the caller stays silent. Never throws.
  */
 /**
- * The environment for child npm calls (registry lookup and `vortex upgrade`). Inherited
- * `npm_config_*` variables that change WHAT npm does (global, force, dry-run, a dist-tag,
- * a workspace, omit/production, a different prefix, no lockfile, …) are dropped and the
- * project defaults pinned. Kept on purpose: connection settings (registry, proxy, CA, auth)
- * and the user's SAFETY choices — `ignore_scripts` stays, so a user who disabled install
- * scripts is not overridden by an upgrade (PR #3 round 2, security). Pure; exported for tests.
+ * The environment for child npm calls (registry lookup, npm audit, `vortex upgrade`).
+ *
+ * DENY-list of what changes WHAT npm does, plus one key npm refuses from the environment:
+ * - Behaviour (global, force, dry-run, a dist-tag, save mode, workspaces, omit/production,
+ *   a different prefix, no lockfile, …) would turn the upgrade into something else.
+ * - `allow_scripts`: when the CLI runs as `npx vortex …`, npm exports part of its resolved
+ *   config to the child as npm_config_* (measured 2026-12-05: 13 keys incl. allow_scripts
+ *   from the user's npmrc); a nested npm reads env config as command-line flags and npm 11 refuses
+ *   `--allow-scripts` in a project install (EALLOWSCRIPTS) — the first real
+ *   `npx vortex upgrade` failed on it. Dropping the copy loses nothing: the nested npm
+ *   re-reads the user's .npmrc, where that list lives.
+ * Everything else is KEPT on purpose — connection and auth (registry, scoped registries,
+ * proxies, CA, tokens), and the user's SAFETY choices (ignore_scripts, strict_allow_scripts,
+ * offline, min_release_age, …): an upgrade must never be less careful than a plain
+ * `npm install` in the same shell (PR #5 round 1: an allow-list version dropped those).
+ * Pure; exported for tests.
  */
-const NPM_BEHAVIOUR_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|audit|before)$/i;
+const NPM_DROP_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|audit|before|allow[-_]scripts)$/i;
+/**
+ * In place, at CLI start-up: drop ONLY the inherited key npm refuses from the environment in a
+ * project install (allow_scripts, either spelling). Narrow on purpose: everything else the user
+ * set — including behaviour limits such as `before` — must still reach e.g. the dashboard's
+ * "npm audit fix" button (PR #5 round 2). The broader behaviour drop (cleanNpmEnv) is applied
+ * only to the calls that need it: the registry lookup, npm audit and `vortex upgrade`.
+ */
+const NPM_REFUSED_FROM_ENV = /^npm_config_allow[-_]scripts$/i;
+export function scrubInheritedNpmConfig(env: NodeJS.ProcessEnv): void {
+  for (const k of Object.keys(env)) if (NPM_REFUSED_FROM_ENV.test(k)) delete env[k];
+}
+
 export function cleanNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const outEnv: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(env)) if (!NPM_BEHAVIOUR_KEYS.test(k)) outEnv[k] = v;
+  for (const [k, v] of Object.entries(env)) if (!NPM_DROP_KEYS.test(k)) outEnv[k] = v;
   return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_global: "false", npm_config_package_lock: "true" };
 }
 
@@ -141,24 +163,37 @@ export interface AuditSummary {
  * never throws. NOTE: `npm audit` EXITS NON-ZERO when it finds vulnerabilities; the JSON
  * summary is still on stdout, which `execSync` exposes via the thrown error's `.stdout`.
  */
-export function queryNpmAudit(repoRoot: string): AuditSummary | null {
+/**
+ * The environment for `npm audit`. Audit installs nothing, so the user's settings (include /
+ * omit / production scope, registry, proxies, offline, …) are all kept — only the inherited
+ * `allow_scripts` copy that npm refuses from the environment is removed (PR #5 rounds 2–3).
+ * Pure; exported for tests.
+ */
+export function auditEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const outEnv: NodeJS.ProcessEnv = { ...env };
+  scrubInheritedNpmConfig(outEnv);
+  return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_fetch_retries: "0", npm_config_fetch_timeout: "8000" };
+}
+
+/** The exec shape npm audit needs — own type, so the public .d.ts does not pull node:child_process types. */
+export type AuditExec = (cmd: string, opts: { cwd: string; encoding: "utf8"; timeout: number; stdio: unknown; windowsHide: boolean; env: NodeJS.ProcessEnv }) => string | Buffer;
+
+/** `exec` is injectable so tests can see the exact environment npm audit receives. */
+export function queryNpmAudit(
+  repoRoot: string,
+  exec: AuditExec = execSync as unknown as AuditExec,
+): AuditSummary | null {
   if (!existsSync(join(repoRoot, "package-lock.json"))) return null; // audit needs a lockfile
   let raw: string | null = null;
   try {
-    raw = execSync("npm audit --json", {
+    raw = String(exec("npm audit --json", {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: AUDIT_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
-      env: {
-        ...process.env,
-        NO_UPDATE_NOTIFIER: "1",
-        npm_config_fund: "false",
-        npm_config_fetch_retries: "0",
-        npm_config_fetch_timeout: "8000",
-      },
-    });
+      env: auditEnv(process.env),
+    }));
   } catch (e) {
     const out = (e as { stdout?: string }).stdout;
     raw = typeof out === "string" && out ? out : null;
