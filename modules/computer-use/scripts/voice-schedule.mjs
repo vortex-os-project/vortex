@@ -10,8 +10,9 @@
 //     "rules": [ { "days": "mon-fri", "from": "08:00", "to": "17:50" } ],   // 여러 개면 합집합
 //     "holidays": "data/holidays-kr.json",                  // 설정 파일 폴더 기준 상대 경로 | 절대 경로 | 날짜 배열
 //     "holidayMode": "off",                                 // off(공휴일은 말하지 않음, 기본) | rules(공휴일도 평소 규칙)
-//     "includeBeep": false                                  // true 면 beep 도 시간표를 따른다(기본 false)
-//   }
+//     "includeBeep": false,                                 // true 면 beep 도 시간표를 따른다(기본 false)
+//     "override": { "mode": "on", "until": "2026-12-06 18:00" }  // 임시 예외(선택). on|mute, tz 기준 끝 시각.
+//   }                                                       //   끝나면 저절로 평소 규칙. 최대 31일. vortex-voice-override 로 쓰고 지운다.
 //   - days: "mon-fri" · "sat,sun" · "weekdays" · "weekend" · "daily" · "fri-mon"(넘어가는 범위) · ["mon","wed"]
 //           · 한글 "월-금" · "토,일" · "평일" · "주말" · "매일". 없으면 매일.
 //   - from/to: "HH:MM"(00:00~23:59), 둘 다 포함(17:50 이면 17:50:59 까지). 둘 다 없으면 하루 종일.
@@ -111,7 +112,49 @@ export function compileSchedule(raw) {
   const h = raw.holidays;
   if (h !== undefined && h !== null && typeof h !== 'string' && !Array.isArray(h)) bad('holidays 는 파일 경로(문자열)나 날짜 배열이어야 합니다');
   if (raw.includeBeep !== undefined && raw.includeBeep !== null && typeof raw.includeBeep !== 'boolean') bad('includeBeep 은 true/false 여야 합니다');
-  return { tz, rules, holidayMode, holidays: h ?? null, includeBeep: raw.includeBeep === true };
+  const override = raw.override === undefined || raw.override === null ? null : parseOverride(raw.override);
+  return { tz, rules, holidayMode, holidays: h ?? null, includeBeep: raw.includeBeep === true, override };
+}
+
+// 임시 예외(override): { "mode": "on" | "mute", "until": "YYYY-MM-DD HH:MM" } — until 은 시간표 tz 기준 시각.
+// until 이 지나면 저절로 무시되어 평소 규칙으로 돌아간다(되돌리는 것을 잊어도 굳지 않게). 2026-12-05.
+export const OVERRIDE_MAX_DAYS = 31;
+export function parseUntil(s) {
+  const m = typeof s === 'string' ? s.trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/) : null;
+  if (!m) bad(`override.until 은 "YYYY-MM-DD HH:MM" 형식이어야 합니다(${JSON.stringify(s)})`);
+  const [y, mo, d, hh, mm] = m.slice(1).map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) bad(`override.until 의 날짜가 없는 날입니다(${s})`);
+  if (hh > 23 || mm > 59) bad(`override.until 의 시각이 올바르지 않습니다(${s})`);
+  return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
+}
+export function parseOverride(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) bad('override 는 객체여야 합니다');
+  const mode = typeof o.mode === 'string' ? o.mode.trim().toLowerCase() : o.mode;
+  if (mode !== 'on' && mode !== 'mute') bad(`override.mode 는 "on" 또는 "mute" 여야 합니다(${JSON.stringify(o.mode)})`);
+  return { mode, until: parseUntil(o.until) };
+}
+// 'YYYY-MM-DD HH:MM' 두 개의 분 차이(달력 계산 — 같은 tz 의 벽시계 시각끼리).
+const wallAsUtcMs = (s) => { const [d, hm] = s.split(' '); const [y, mo, dd] = d.split('-').map(Number); const [h, mi] = hm.split(':').map(Number); return Date.UTC(y, mo - 1, dd, h, mi); };
+export function minutesBetween(a, b) {
+  return (wallAsUtcMs(b) - wallAsUtcMs(a)) / 60000;
+}
+// tz 의 벽시계 시각 'YYYY-MM-DD HH:MM' → 그 분이 끝나는 실제 시각(ms, 포함 경계). 일광절약시간으로 같은 벽시계
+// 시각이 두 번 오면 "처음" 것을 쓴다 — 시계가 되돌아가도 끝난 예외가 다시 살아나지 않게(검토 SHOULD-FIX).
+// 없는 시각(봄에 건너뛴 구간)이면 그 직후 시각. 서울처럼 일광절약시간이 없는 곳에서는 단순 변환과 같다.
+export function untilInstantMs(until, tz) {
+  const wall = wallAsUtcMs(until);
+  const offsetAt = (t) => { const p = localParts(new Date(t), tz); return wallAsUtcMs(`${p.date} ${p.hm}`) - Math.floor(t / 60000) * 60000; };
+  const cands = [...new Set([offsetAt(wall - 864e5), offsetAt(wall), offsetAt(wall + 864e5)])]
+    .map((off) => wall - off)
+    .filter((t) => { const p = localParts(new Date(t), tz); return `${p.date} ${p.hm}` === until; });
+  if (cands.length) return Math.min(...cands) + 59999;
+  // 없는 시각(봄에 건너뛴 구간, 드물게 하루 전체): 벽시계가 until 을 처음 넘는 실제 시각을 분 단위 이분 탐색으로
+  // 찾아 그 직전까지(예: 뉴욕 03:00 EDT, 사모아 2011-12-31 00:00). 구간 길이를 가정하지 않는다(검토 r2, r3).
+  const wallOf = (t) => { const p = localParts(new Date(t), tz); return `${p.date} ${p.hm}`; };
+  let lo = Math.floor((wall - 3 * 864e5) / 60000), hi = Math.floor((wall + 3 * 864e5) / 60000); // 분 단위, ±3일
+  while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if (wallOf(mid * 60000) > until) hi = mid; else lo = mid + 1; }
+  return lo * 60000 - 1;
 }
 
 // 지정 시간대의 달력 날짜·요일·분. tz 없으면 이 PC 의 시간대.
@@ -157,7 +200,7 @@ const TEXT_ONLY = '소리 내지 말고 글로만 답하세요.';
 //   envMode: VORTEX_CU_VOICE_SCHEDULE 값 · holidays: Set|null(이미 읽은 표) · holidaysError: string|null
 //   kind: 'speech'(기본) | 'beep' · configError: 설정 파일 자체를 못 읽었을 때의 이유(voiceSchedule 이 있어 보일 때만)
 // 반환: { allow, code, reason, warnings[], local? }
-//   code: no-schedule | env-off | env-mute | in-window | outside | holiday | invalid | beep-not-included
+//   code: no-schedule | env-off | env-mute | override-on | override-mute | in-window | outside | holiday | invalid | beep-not-included
 export function evaluateVoiceSchedule(raw, now = new Date(), opts = {}) {
   const warnings = [];
   const kind = opts.kind === 'beep' ? 'beep' : 'speech';
@@ -188,6 +231,17 @@ export function evaluateVoiceSchedule(raw, now = new Date(), opts = {}) {
   const yDate = prevDate(lp.date), yDow = (lp.dow + 6) % 7;
   const tzLabel = s.tz || 'PC 시간대';
   const local = `${lp.date}(${DOW_KO[lp.dow]}) ${lp.hm} ${tzLabel}`;
+  // 임시 예외: 요일·시각·공휴일 규칙보다 먼저. 끝 시각까지(그 분 포함) 유효, 지나면 조용히 평소 규칙.
+  if (s.override) {
+    const leftMs = untilInstantMs(s.override.until, s.tz) - now.getTime();
+    if (leftMs > OVERRIDE_MAX_DAYS * 864e5) {
+      return { allow: false, code: 'invalid', reason: `음성 임시 예외의 끝 시각(${s.override.until})이 ${OVERRIDE_MAX_DAYS}일보다 멀어 오타로 보고 말하지 않았습니다(${local}). vortex-voice-override 로 다시 정하세요. ${TEXT_ONLY}`, warnings, local };
+    }
+    if (leftMs >= 0) {
+      if (s.override.mode === 'on') return { allow: true, code: 'override-on', reason: '', warnings, local, until: s.override.until };
+      return { allow: false, code: 'override-mute', reason: `음성 임시 끔(${s.override.until}까지, ${local}). ${TEXT_ONLY}`, warnings, local, until: s.override.until };
+    }
+  }
   let holidayBlocked = null;
   for (const r of s.rules) {
     const starts = [];
