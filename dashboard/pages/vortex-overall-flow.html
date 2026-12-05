@@ -89,7 +89,7 @@
   <h2>1. 세션 시작 — SessionStart 훅 (사용자는 아무것도 안 함)</h2>
   <div class="steps">
     <div class="step"><div class="stepnum v">1</div>
-      <div class="node hook"><b>git pull</b> — 원격(다른 기계)의 새 기록을 당겨옴. 충돌이면 보고만, 자동 해결 절대 금지.</div></div>
+      <div class="node hook"><b>git pull</b> — 원격(다른 기계)의 새 기록을 당겨옴. 그 전에 크래시가 남긴 오래된 깃 잠금을 치우고, 두 PC가 같은 업데이트를 각자 커밋한 경우의 중복은 백업 브랜치를 먼저 만든 뒤 자동 정리. 그 밖의 충돌이면 보고만, 자동 해결 절대 금지.</div></div>
     <div class="step"><div class="stepnum v">2</div>
       <div class="node hook"><b>환경 감지 + 색인 갱신</b> — 집/회사 라벨 식별, 메모리 색인이 낡았으면 자동 재색인. 결정·실패·메모리·runbook 기록이 바뀌었으면 지식그래프도 자동 재구축. 지식그래프 동기화(<code>ontos.sync.enabled</code>, 옵트인)가 켜져 있으면 대신 <b>매 시작 전체 재구성</b> — 다른 PC에서 받아온 추출 결과·판정까지 반영(첫 시작 1회는 백업 후 기존 상태 내보내기).</div></div>
     <div class="step"><div class="stepnum v">3</div>
@@ -112,8 +112,8 @@
       <div class="node auto"><b>recall</b> — 키워드+의미 검색으로 지난 기록·대화를 한 문장으로 환기.</div></div>
   </div>
   <div class="branches flat">
-    <div class="branch" style="max-width:480px"><div class="tag">위험한 순간마다 — 가드 3종 (훅)</div>
-      <div class="node hook"><b>위험 동작 가드</b> — <code>npm publish</code>·<code>git push</code> 직전에 확인 대화상자. 실패장부 맥락에 더해 지식그래프 맥락("이 실수 ×N회 재발 — 덮는 규칙: X")까지 실어 보여줌. <b>메모리 라우터 가드</b> — "왜 결정했지 / 왜 또 깨지지" 류 질문을 감지하면 답하기 전에 결정 사슬·실패장부·recall에 근거하라는 지시를 주입. <b>쓰기 가드</b> — 파일 쓰기에 제어 문자가 섞이면 차단.</div></div>
+    <div class="branch" style="max-width:480px"><div class="tag">위험한 순간마다 — 가드 (훅)</div>
+      <div class="node hook"><b>위험 동작 가드</b> — <code>npm publish</code>·<code>git push</code> 직전에 확인 대화상자. 실패장부 맥락에 더해 지식그래프 맥락("이 실수 ×N회 재발 — 덮는 규칙: X")까지 실어 보여줌. <b>메모리 라우터 가드</b> — "왜 결정했지 / 왜 또 깨지지" 류 질문을 감지하면 답하기 전에 결정 사슬·실패장부·recall에 근거하라는 지시를 주입. <b>쓰기 가드</b> — 파일 쓰기에 제어 문자가 섞이면 차단. <b>자기점검 넛지</b> — 매 턴 끝에, 자기 실수를 인정하고도 실패장부에 안 적었거나 확인 가능한 사실을 근거 없이 단정했으면 한 번 멈춰 권고.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">지식그래프 — 추출 3단계 계층</div>
       <div class="node quiet">① <b>큐레이션(결정론)</b> — 결정·실패·메모리·runbook에서 무료로 추출, 기록이 바뀌면 세션 시작이 자동 재구축(기본·항상 켜짐). ② <b>워크로그 마이닝</b> — LLM으로 워크로그만 채굴(대화 마이닝의 약 1/20 비용), 시작 보고의 ⛏️ 줄이 1회 제안. ③ <b>대화 마이닝</b> — 대화 원문 채굴(고비용), 옵트인·기본 꺼짐. 추출물은 전부 '제안'으로 대기 — 확정은 사람만.</div></div>
   </div>
@@ -121,7 +121,7 @@
     <div class="branch" style="max-width:480px"><div class="tag">중간 아카이브 틱 (옵트인, 기본 꺼짐)</div>
       <div class="node quiet"><code>autoRecord.archiveTickMinutes</code>(예: 15)를 켜고 <code>vortex update</code>를 돌리면, 대화 턴이 끝날 때마다 최대 N분에 1회 진행 중 대화를 미리 보관·커밋(<code>sync.autoPush</code>면 push). 사람 커밋이 안 올라간 상태면 push는 <b>보류</b>하고 보고만 — 사람 작업은 사람 손으로만 나감. 끄면 세션 경계(시작·종료)에서만 보관.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">품질 의례 (무거운 작업일 때)</div>
-      <div class="node quiet">탐색·대량 생성은 서브에이전트에 위임(컨텍스트 절약) · 중요한 설계/수정은 Codex 교차 검증 + 수정 후 라운드 2 · 보안 면이 있으면 보안 렌즈 추가.</div></div>
+      <div class="node quiet">탐색·대량 생성은 서브에이전트에 위임(컨텍스트 절약) · 중요한 설계/수정은 독립 검토로 확인 — 코드를 읽는 검토자(가능하면 다른 모델, 예: Codex)와 실제로 돌려 보는 검토자를 함께 쓰고, 재현되거나 코드로 짚을 수 있는 지적만 고친 뒤 다시 확인(최대 7회, 4회차부터는 중대한 지적이 남았을 때만) · 보안 면이 있으면 보안 렌즈 추가.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">상태줄 (옵션)</div>
       <div class="node quiet">⧉ 동시 세션 수는 <b>사람 세션만</b> 셈 — 데몬·추출 워커 같은 배경 claude 프로세스는 흐린 <b>+N</b> 접미로 분리 표시. 더 새로운 base가 나와 있으면 굵은 <b>⬆ &lt;버전&gt; available</b> 배지(애드온만이면 <b>⬆ N add-on</b>), 업데이트 점검이 실패했으면 흐린 <b>? update check failed</b> — 세션 시작 점검이 남긴 <code>_indexes/update-status.json</code>만 읽고 네트워크에는 접속하지 않음.</div></div>
   </div>
@@ -151,7 +151,7 @@
     <tr><td><code>ontos/local/</code></td><td>이 PC에만 남는 것 — 민감 후보·그 판정·이전 상태(<code>legacy.json</code>). 자체 <code>.gitignore</code>로 git 제외</td><td>자동 (ontos 명령)</td></tr>
     <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개) · 업데이트 점검 결과 <code>update-status.json</code>(상태줄·대시보드가 읽음)</td><td>자동 (배경 워커)</td></tr>
     <tr><td><code>secrets/</code></td><td>비밀값(토큰·키). <code>vortex init</code>이 만드는 기본 <code>.gitignore</code>가 제외해 <b>git에 올라가지 않음</b></td><td>사용자 (옵트인 시에만 추적)</td></tr>
-    <tr><td><code>.vortex/</code></td><td>기계 장부 (소유 명세·상태바·코치 상태)</td><td>자동 (기계 전용)</td></tr>
+    <tr><td><code>.vortex/</code></td><td>기계 장부 (소유 명세·상태바·코치 상태·업그레이드 백업 <code>backups/</code>)</td><td>자동 (기계 전용)</td></tr>
   </table>
 
   <h2>5. 동기화 — 무엇이 저절로 커밋·push 되나</h2>
@@ -173,21 +173,21 @@
     <div class="step"><div class="stepnum">1</div>
       <div class="node">시작 보고에 "⬆️ 새 버전" 알림(상태줄·대시보드에도 표시) → <b>에이전트가 1회 물음</b> (마음대로 설치 금지).</div></div>
     <div class="step"><div class="stepnum a">2</div>
-      <div class="node human">사용자 승인 → <code>npm i @vortex-os/base@최신</code> + <code>vortex update</code>.</div></div>
+      <div class="node human">사용자 승인 → <code>npx vortex upgrade</code> 한 번 — base와 설치된 애드온을 정확한 최신 판으로 함께 올림(0.x 판 범위에 막히던 애드온도 함께). 실행 중인 대시보드는 잠시 멈췄다가 다시 켬. 설치 전 <code>package.json</code>·<code>package-lock.json</code>을 <code>data/.vortex/backups/upgrade-&lt;시각&gt;/</code>에 백업하고, 설치가 실패하면 그대로 되돌림. 끝나면 판 변화·보안 경고 수 전후·변경 기록 제목을 짧게 요약. (pnpm·yarn·전역 설치는 안내된 설치 명령 + <code>vortex update</code>)</div></div>
     <div class="step"><div class="stepnum g">3</div>
-      <div class="node auto"><b>update가 해시 가드로 템플릿 갱신</b> — 사용자가 고친 파일은 절대 덮지 않고 <code>.new</code>로 옆에 둠. 자기가 만진 모든 변경은 커밋 1개로 정리(잔여물 0). 다른 PC가 같은 업데이트를 이미 올려 두었으면 그 커밋은 중복으로 보고 자동 정리(백업 브랜치 먼저). 충돌로 깨진 <code>ownership.json</code>은 git의 정상본으로 복구한 뒤 진행.</div></div>
+      <div class="node auto"><b>update가 해시 가드로 템플릿 갱신</b>(<code>upgrade</code>가 마지막에 새 판의 <code>update</code>를 부름) — 사용자가 고친 파일은 절대 덮지 않고 <code>.new</code>로 옆에 둠. 자기가 만진 모든 변경은 커밋 1개로 정리(잔여물 0). 다른 PC가 같은 업데이트를 이미 올려 두었으면 그 커밋은 중복으로 보고 자동 정리(백업 브랜치 먼저). 충돌로 깨진 <code>ownership.json</code>은 git의 정상본으로 복구한 뒤 진행.</div></div>
   </div>
 
   <h2>7. 프레임워크 배포 — 개발자(메인테이너) 쪽 루프</h2>
   <div class="steps">
     <div class="step"><div class="stepnum">1</div>
-      <div class="node"><b>묶음 구현</b> — 수정거리를 모아 한 버전으로(버그마다 배포 금지). 설계 → Codex 교차 검토 → 구현 → 라운드 2 → 테스트.</div></div>
+      <div class="node"><b>묶음 구현</b> — 수정거리를 모아 한 버전으로(버그마다 배포 금지). 설계 → 독립 검토 → 구현 → 확인된 지적만 고치며 반복(최대 7회) → 테스트.</div></div>
     <div class="step"><div class="stepnum">2</div>
       <div class="node"><b>실사용 검증</b> — 로컬 빌드를 실제/일회용 인스턴스에 설치해 실측.</div></div>
     <div class="step"><div class="stepnum a">3</div>
       <div class="node human"><b>도장 날인</b> — 무엇을 어디서 검증했는지 적어야만 찍힘(기계·시각 자동 기록, 기계별 누적).</div></div>
     <div class="step"><div class="stepnum v">4</div>
-      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 도장 검사: 버전 불일치·내용 없음·옛 형식이면 거부, 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
+      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 차례로 검사: 변경 기록·README 판 도장·대시보드 설명서 최신 여부, 검증 도장(버전 불일치·내용 없음·옛 형식이면 거부), 빌드 뒤 실제로 설치해 검증한 묶음과 같은지, 개인정보 유출 검사. 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
     <div class="step"><div class="stepnum g">5</div>
       <div class="node auto"><b>npm 게시</b> → 각 인스턴스의 다음 세션 시작이 6번 루프로 알림 → 순환.</div></div>
   </div>

@@ -195,7 +195,7 @@
       <text class="path" x="579" y="430" text-anchor="middle">sessionArchive.ingest()</text>
       <text class="path" x="579" y="448" text-anchor="middle" fill="#0e7490">↳ catchUpSessions() 가 감쌈</text>
       <text class="nodeS" x="579" y="464" text-anchor="middle">호출: 세션 시작·종료 훅 ·</text>
-      <text class="nodeS" x="579" y="478" text-anchor="middle">15분 틱 · vortex catch-up</text>
+      <text class="nodeS" x="579" y="478" text-anchor="middle">중간 틱(옵트인) · vortex catch-up</text>
     </g>
     <!-- normalized folder -->
     <rect x="55" y="552" width="80" height="18" rx="3" fill="#d5efe7" stroke="#138a72" stroke-width="1.5"/>
@@ -374,7 +374,7 @@
           <tr>
             <td style="padding:7px 10px">🛢 <code>memory.sqlite</code> (<code>_indexes/</code>)</td>
             <td style="padding:7px 10px">벡터 색인 (의미검색)</td>
-            <td style="padding:7px 10px">파생물 — metadata에서 재생성</td>
+            <td style="padding:7px 10px">파생물 — metadata에서 재생성. 임베딩 모델 자체는 인스턴스 밖 <code>~/.vortex/memory-extended/models</code>에 저장(업데이트해도 다시 받지 않음)</td>
             <td style="padding:7px 10px">gitignore</td>
           </tr>
         </tbody>
