@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- reviewed: 0.18.48 2026-12-06 -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -252,7 +253,7 @@
   <div class="finds">
     <table>
       <tr><th style="width:130px"></th><th>1단계 · 풀 대화 마이닝</th><th>2단계 · 워크로그 마이닝</th><th>3단계 · 큐레이션 추출</th></tr>
-      <tr><td><b>원료</b></td><td>대화 원문 전체 (normalized)<div class="sub">가공 전 원석 — 모든 말이 다 있음</div></td><td>워크로그<div class="sub">대화의 요약본 (무엇·왜·어떻게)</div></td><td>구조화 기록<div class="sub">결정로그·실패장부·메모리·런북·내 문서(Projects·Reference·Reports·Personal-Records)</div></td></tr>
+      <tr><td><b>원료</b></td><td>대화 원문 전체 (normalized)<div class="sub">가공 전 원석 — 모든 말이 다 있음</div></td><td>워크로그<div class="sub">대화의 요약본 (무엇·왜·어떻게)</div></td><td>구조화 기록<div class="sub">결정로그·실패장부·메모리·런북·내 문서(projects·reference·reports·personal-records, 폴더 이름 대소문자는 상관없음)</div></td></tr>
       <tr><td><b>엔진</b></td><td>LLM (청크당 1콜)</td><td>LLM (파일당 1~2콜)</td><td>규칙 (LLM 없음)</td></tr>
       <tr><td><b>토큰</b></td><td>대량 — 긴 세션당 수십 콜</td><td>소량 — 대화 마이닝의 ~1/20</td><td>0</td></tr>
       <tr><td><b>건지는 것</b></td><td>기록에 안 적힌 잠재 맥락까지</td><td>요약 산문 속 인과·결정 맥락</td><td>구조화된 사실 (키·참조·횟수)</td></tr>
