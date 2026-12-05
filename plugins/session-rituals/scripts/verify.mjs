@@ -3804,9 +3804,22 @@ try {
         delete process.env.npm_config_allow_scripts;
         delete process.env.npm_config_before;
         if (!scrubbed) { fail("runVortexCli entry must scrub inherited npm_config_allow_scripts (and only that)"); ok = false; }
-        const src = await readFile(new URL("../dist/update-check.js", import.meta.url), "utf8");
-        const auditFn = src.slice(src.indexOf("function queryNpmAudit"), src.indexOf("function queryNpmAudit") + 1500);
-        if (!/cleanNpmEnv\(process\.env\)/.test(auditFn)) { fail("queryNpmAudit must run npm audit with cleanNpmEnv(process.env)"); ok = false; }
+        // Behavioural (PR #5 round 3): inject the exec and look at the env npm audit REALLY gets —
+        // allow_scripts gone (EALLOWSCRIPTS otherwise), the user's audit scope (include) kept.
+        const { queryNpmAudit } = await import("../dist/update-check.js");
+        const ad = await mkdtemp(join(tmpdir(), "vortex-audit-env-"));
+        await writeFile(join(ad, "package-lock.json"), "{}");
+        process.env.npm_config_allow_scripts = "probe";
+        process.env.npm_config_include = "dev";
+        let seenEnv = null;
+        const r = queryNpmAudit(ad, (_cmd, opts) => { seenEnv = opts.env; return JSON.stringify({ metadata: { vulnerabilities: { total: 0 } } }); });
+        delete process.env.npm_config_allow_scripts;
+        delete process.env.npm_config_include;
+        await rm(ad, RM_TMP);
+        if (!seenEnv || "npm_config_allow_scripts" in seenEnv || seenEnv.npm_config_include !== "dev" || !r || r.total !== 0) {
+          fail(`queryNpmAudit env: allow_scripts must be dropped and include kept — ${JSON.stringify({ allow: seenEnv?.npm_config_allow_scripts, include: seenEnv?.npm_config_include, r })}`);
+          ok = false;
+        }
       }
       const env = cleanNpmEnv({ PATH: "p", npm_config_global: "true", NPM_CONFIG_FORCE: "true", npm_config_registry: "r", npm_config_dry_run: "true" });
       // round 2: the user's safety choice ignore_scripts is KEPT; a dist-tag override is dropped

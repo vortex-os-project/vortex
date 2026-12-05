@@ -163,24 +163,34 @@ export interface AuditSummary {
  * never throws. NOTE: `npm audit` EXITS NON-ZERO when it finds vulnerabilities; the JSON
  * summary is still on stdout, which `execSync` exposes via the thrown error's `.stdout`.
  */
-export function queryNpmAudit(repoRoot: string): AuditSummary | null {
+/**
+ * The environment for `npm audit`. Audit installs nothing, so the user's settings (include /
+ * omit / production scope, registry, proxies, offline, …) are all kept — only the inherited
+ * `allow_scripts` copy that npm refuses from the environment is removed (PR #5 rounds 2–3).
+ * Pure; exported for tests.
+ */
+export function auditEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const outEnv: NodeJS.ProcessEnv = { ...env };
+  scrubInheritedNpmConfig(outEnv);
+  return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_fetch_retries: "0", npm_config_fetch_timeout: "8000" };
+}
+
+/** `exec` is injectable so tests can see the exact environment npm audit receives. */
+export function queryNpmAudit(
+  repoRoot: string,
+  exec: (cmd: string, opts: Parameters<typeof execSync>[1]) => string | Buffer = execSync,
+): AuditSummary | null {
   if (!existsSync(join(repoRoot, "package-lock.json"))) return null; // audit needs a lockfile
   let raw: string | null = null;
   try {
-    raw = execSync("npm audit --json", {
+    raw = String(exec("npm audit --json", {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: AUDIT_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
-      env: {
-        ...cleanNpmEnv(process.env), // npx-exported npm_config_* breaks a nested npm audit (EALLOWSCRIPTS)
-        NO_UPDATE_NOTIFIER: "1",
-        npm_config_fund: "false",
-        npm_config_fetch_retries: "0",
-        npm_config_fetch_timeout: "8000",
-      },
-    });
+      env: auditEnv(process.env),
+    }));
   } catch (e) {
     const out = (e as { stdout?: string }).stdout;
     raw = typeof out === "string" && out ? out : null;
