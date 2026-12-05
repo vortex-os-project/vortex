@@ -3709,7 +3709,7 @@ try {
             }
             return { status: 0, output: "" };
           },
-          vortex: (args) => { calls.push(["vortex", ...args]); return { status: 0, output: '"replaced": 3, "conflicts": 0' }; },
+          vortex: (args) => { calls.push(["vortex", ...args]); return { status: 0, stdout: '{"subcommand":"update","status":"updated","summary":{"replaced":2,"installed":1,"conflicts":0,"errors":0}}', output: '{"subcommand":"update","status":"updated","summary":{"replaced":2,"installed":1,"conflicts":0,"errors":0}} noise {x}' }; },
           stopDashboard: async () => { calls.push(["stopDashboard"]); return true; },
           now: () => new Date("2026-12-05T10:00:00Z"),
         },
@@ -3788,6 +3788,16 @@ try {
         let su = "";
         const cu = await runUpgrade(makeContext(dd), [], fu.deps, (s) => (su += s), () => {});
         if (cu !== 1 || !/NOT applied/.test(su) || !/no-manifest/.test(su)) { fail(`runUpgrade no-manifest: ${JSON.stringify({ cu, su })}`); ok = false; }
+        // round 4: an unreadable update result is NOT a success (stderr braces must not confuse it)
+        {
+          const d4 = await mkInst();
+          const fx = fakeDeps(d4);
+          fx.deps.vortex = (args) => { fx.calls.push(["vortex", ...args]); return { status: 0, stdout: "not json", output: '{"status":"ok"} <- from stderr' }; };
+          let sx = "";
+          const cx = await runUpgrade(makeContext(d4), [], fx.deps, (s) => (sx += s), () => {});
+          if (cx !== 1 || !/could not be read/.test(sx)) { fail(`runUpgrade unreadable update result: ${JSON.stringify({ cx, sx })}`); ok = false; }
+          await rm(d4, RM_TMP);
+        }
         // round 3: status "ok" with per-file errors is NOT a success
         {
           const d3 = await mkInst();
@@ -3813,7 +3823,7 @@ try {
         ok = false;
       }
       const f2 = fakeDeps(d);
-      f2.deps.vortex = (args) => { f2.calls.push(["vortex", ...args]); return args[0] === "dashboard" ? { status: 1, output: "boom" } : { status: 0, output: '"replaced": 1' }; };
+      f2.deps.vortex = (args) => { f2.calls.push(["vortex", ...args]); return args[0] === "dashboard" ? { status: 1, output: "boom" } : { status: 0, stdout: '{"status":"updated","summary":{"replaced":1}}', output: "" }; };
       f2.deps.addons = () => [{ pkg: "@vortex-os/ontos", installed: "0.4.3", latest: null, behind: false }];
       let said2 = "";
       const c3 = await runUpgrade(makeContext(d), [], f2.deps, (s) => (said2 += s), () => {});

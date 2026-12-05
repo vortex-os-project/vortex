@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { EmbedFn, EmbedKind } from "./types.js";
 
 /**
@@ -84,7 +84,12 @@ const DEFAULT_MODEL = "Xenova/multilingual-e5-small";
  */
 export function defaultModelCacheDir(): string {
   const env = process.env.VORTEX_MX_MODEL_DIR;
-  return env && env.trim() ? env.trim() : join(homedir(), ".vortex", "memory-extended", "models");
+  if (env && env.trim()) return env.trim();
+  // An empty HOME makes homedir() return "" (no throw) and join() a RELATIVE path that
+  // changes with the working folder — refuse it so the caller falls back (PR #3 round 4).
+  const home = homedir();
+  if (!home || !isAbsolute(home)) throw new Error("no usable home folder for the model cache");
+  return join(home, ".vortex", "memory-extended", "models");
 }
 
 /** A file touched this recently may still be mid-download by another process. */

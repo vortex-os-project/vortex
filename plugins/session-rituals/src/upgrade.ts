@@ -37,7 +37,10 @@ export interface UpgradeTarget {
 
 export interface RunResult {
   readonly status: number;
+  /** stdout + stderr (for messages). */
   readonly output: string;
+  /** stdout only, when available — machine-readable results are read from here (round 4). */
+  readonly stdout?: string;
 }
 
 /** Everything with side effects, injectable for tests. */
@@ -112,13 +115,13 @@ export function changelogDigest(changelog: string, targets: readonly UpgradeTarg
   return out;
 }
 
-/** Top-level `status` of `vortex update`'s JSON result, or null when it cannot be read. Pure. */
-export function updateStatusOf(output: string): string | null {
-  const a = output.indexOf("{"), b = output.lastIndexOf("}");
+/** `vortex update`'s JSON result object (from stdout), or null when it cannot be read. Pure. */
+export function updateResultOf(stdout: string): { status?: unknown; summary?: unknown } | null {
+  const a = stdout.indexOf("{"), b = stdout.lastIndexOf("}");
   if (a < 0 || b <= a) return null;
   try {
-    const j = JSON.parse(output.slice(a, b + 1)) as { status?: unknown };
-    return typeof j.status === "string" ? j.status : null;
+    const j = JSON.parse(stdout.slice(a, b + 1)) as unknown;
+    return j && typeof j === "object" && !Array.isArray(j) ? (j as { status?: unknown; summary?: unknown }) : null;
   } catch {
     return null;
   }
@@ -251,13 +254,18 @@ export async function runUpgrade(
 
   // The NEW base applies its own templates and commits the framework change.
   const upd = deps.vortex(["update"]);
-  const updSummary = /"replaced":\s*(\d+)/.exec(upd.output);
-  const updConflicts = /"conflicts":\s*(\d+)/.exec(upd.output);
-  // Exit code 0 is not enough: `no-manifest` / `no-templates` exit 0 but applied nothing (PR #3 round 2).
-  const updStatus = updateStatusOf(upd.output);
-  // `status: "ok"` can still carry per-file errors (summary.errors > 0) — that is not a success either (round 3).
-  const updErrors = Number(/"errors":\s*(\d+)/.exec(upd.output)?.[1] ?? 0);
-  const updOk = upd.status === 0 && updErrors === 0 && (updStatus === null || ["ok", "updated", "conflicts"].includes(updStatus));
+  // Read the JSON result from stdout only (stderr diagnostics may contain braces), and treat an
+  // unreadable result as NOT applied rather than success (round 4).
+  const updJson = updateResultOf(upd.stdout ?? upd.output);
+  const sum = (updJson?.summary ?? {}) as Record<string, unknown>;
+  const n = (k: string) => (typeof sum[k] === "number" ? (sum[k] as number) : 0);
+  const refreshed = n("replaced") + n("restored") + n("installed") + n("adopted");
+  const updConflictCount = n("conflicts");
+  // Exit code 0 is not enough: `no-manifest` / `no-templates` exit 0 but applied nothing (round 2);
+  // `status: "ok"` can still carry per-file errors (round 3); an unreadable result is not success (round 4).
+  const updStatus = typeof updJson?.status === "string" ? updJson.status : null;
+  const updErrors = n("errors");
+  const updOk = upd.status === 0 && updErrors === 0 && updStatus !== null && ["ok", "updated", "conflicts"].includes(updStatus);
 
   const restart = dashboardWasRunning ? deps.vortex(["dashboard", "start"]) : null;
 
@@ -272,12 +280,14 @@ export async function runUpgrade(
   for (const l of landed) lines.push(`  ${l.ok ? "✓" : "✗"} ${l.pkg} ${l.from ?? "-"} → ${l.now ?? "?"}${l.ok ? "" : ` (expected ${l.to})`}`);
   lines.push(
     updOk
-      ? `Framework files: ${updSummary ? updSummary[1] : "?"} refreshed` +
-          (updConflicts && updConflicts[1] !== "0" ? `, ${updConflicts[1]} kept as .new because you edited them` : "")
+      ? `Framework files: ${refreshed} refreshed` +
+          (updConflictCount ? `, ${updConflictCount} kept as .new because you edited them` : "")
       : upd.status === 0
         ? updErrors > 0
           ? `Framework files: ${updErrors} could NOT be applied (\`vortex update\` reported errors) — run \`npx vortex update\` to see which.`
-          : `Framework files: NOT applied (\`vortex update\` reported "${updStatus}") — run \`npx vortex update\` (or \`npx vortex init\` if this instance was never initialised).`
+          : updStatus === null
+            ? "Framework files: the result of `vortex update` could not be read, so it is NOT counted as applied — run `npx vortex update` once to check."
+            : `Framework files: NOT applied (\`vortex update\` reported "${updStatus}") — run \`npx vortex update\` (or \`npx vortex init\` if this instance was never initialised).`
         : `Framework files: \`vortex update\` FAILED (exit ${upd.status}) — run \`npx vortex update\` once by hand.\n  ${upd.output.trim().split(/\r?\n/).slice(-3).join("\n  ")}`,
   );
   lines.push(`Security warnings (npm audit): before ${fmtAudit(auditBefore)} → after ${fmtAudit(auditAfter)}; audit fix ${auditFix}.`);
@@ -322,7 +332,7 @@ export function realUpgradeDeps(ctx: ModuleContext, stopDashboard: () => Promise
       return { status: 1, output: `refused to run npm with an unexpected argument: ${JSON.stringify(args)}` };
     }
     const r = viaShell ? spawnSync(`npm ${args.join(" ")}`, { ...opts, shell: true }) : spawnSync(cmd, args as string[], opts);
-    return { status: r.status ?? 1, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}` };
+    return { status: r.status ?? 1, stdout: r.stdout ?? "", output: `${r.stdout ?? ""}\n${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}` };
   };
   return {
     latest: (pkg) => queryNpmLatest(root, pkg),
