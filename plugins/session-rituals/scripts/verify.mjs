@@ -3776,6 +3776,14 @@ try {
         fail(`runUpgrade args: ${JSON.stringify({ c1, errs, c2, said, calls: f.calls })}`);
         ok = false;
       }
+      // npx exports the whole resolved npm config to the child (allow_scripts made the nested
+      // project install fail with EALLOWSCRIPTS on the first real run) — only connection +
+      // safety keys survive; scoped registry kept; non-npm vars untouched.
+      const envX = cleanNpmEnv({ npm_config_allow_scripts: "a,b", npm_config_globalconfig: "g", npm_config_global_prefix: "p", npm_config_user_agent: "u", "npm_config_@vortex-os:registry": "s", npm_config_https_proxy: "h", npm_config_cafile: "c", HOME: "x" });
+      if ("npm_config_allow_scripts" in envX || "npm_config_global_prefix" in envX || "npm_config_user_agent" in envX || envX["npm_config_@vortex-os:registry"] !== "s" || envX.npm_config_https_proxy !== "h" || envX.npm_config_cafile !== "c" || envX.npm_config_globalconfig !== "g" || envX.HOME !== "x") {
+        fail(`cleanNpmEnv npx-exported config: ${JSON.stringify(envX)}`);
+        ok = false;
+      }
       const env = cleanNpmEnv({ PATH: "p", npm_config_global: "true", NPM_CONFIG_FORCE: "true", npm_config_registry: "r", npm_config_dry_run: "true" });
       // round 2: the user's safety choice ignore_scripts is KEPT; a dist-tag override is dropped
       const env2 = cleanNpmEnv({ npm_config_ignore_scripts: "true", npm_config_tag: "old" });
