@@ -26,6 +26,7 @@
 // never depends on a sibling package having been built first.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -133,18 +134,45 @@ const PAGE_SOURCES = {
     "plugins/session-rituals/src/catch-up.ts",
     "plugins/session-rituals/src/archive-sync.ts",
     "plugins/session-rituals/src/vectorize.ts",
+    "modules/ontos/scripts/enrich-conversation.mjs", // the conversation-mining chunking the page describes
   ],
-  "dashboard/pages/vortex-coach-flow.html": ["plugins/session-rituals/templates/guides/"],
+  "dashboard/pages/vortex-coach-flow.html": [
+    "plugins/session-rituals/templates/guides/",
+    "plugins/session-rituals/src/session-start-report.ts", // the coach decisions (goal check, deferral cap)
+  ],
   "dashboard/pages/vortex-ontos-extraction-flow.html": ["modules/ontos/src/", "modules/ontos/scripts/"],
   "dashboard/pages/vortex-ontos-extraction-tiers.html": ["modules/ontos/src/", "modules/ontos/scripts/"],
 };
 
+// Pin the git settings that change what these commands print: a user's
+// log.showSignature=true mixes signature text into `log --format=%H` (the hash would no
+// longer parse), and status.showUntrackedFiles=no hides a brand-new source file.
 const git = (args) =>
-  execFileSync("git", ["-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  execFileSync("git", ["-C", repoRoot, "-c", "log.showSignature=false", "-c", "core.quotepath=false", ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+// Commit subjects and paths are printed to the terminal: strip control bytes so a crafted
+// subject cannot carry terminal escape sequences into the publisher's console.
+const clean = (s) => s.replace(/[\x00-\x1f\x7f]/g, "?");
+const samePath = (a, b) => {
+  const n = (p) => resolve(p).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
+};
 
 let gitOk = true;
 try {
   git(["rev-parse", "--verify", "HEAD"]);
+  // A copy without its own .git would read an ENCLOSING repository's history (and see
+  // every page as untracked, i.e. "being edited"), and a shallow clone has no history
+  // behind the cut — either way the ancestry test below would pass without checking.
+  if (!samePath(git(["rev-parse", "--show-toplevel"]), repoRoot)) {
+    gitOk = false;
+    problems.push("this folder is not the root of its own git repository, so the explainer pages could not be checked against their code.");
+  } else if (git(["rev-parse", "--is-shallow-repository"]) === "true") {
+    gitOk = false;
+    problems.push("this is a shallow clone (history cut off), so the explainer pages could not be checked — run `git fetch --unshallow` first.");
+  }
 } catch {
   gitOk = false;
   // Fail closed: publishing happens from the repository, and skipping silently is
@@ -163,25 +191,27 @@ if (gitOk) {
       problems.push(page + ": source path(s) no longer exist, update PAGE_SOURCES in this gate: " + missing.join(", "));
       continue;
     }
-    if (git(["status", "--porcelain", "--", page])) continue; // being edited now
-    const pageCommit = git(["log", "-1", "--format=%H", "--", page]);
+    if (git(["status", "--porcelain", "--untracked-files=all", "--", page])) continue; // being edited now
+    const pageCommit = git(["log", "-1", "--no-show-signature", "--format=%H", "--", page]);
     if (!pageCommit) {
       problems.push(page + " has never been committed.");
       continue;
     }
-    const later = git(["log", "--format=%h %s", pageCommit + "..HEAD", "--", ...sources])
+    const later = git(["log", "--no-show-signature", "--format=%h %s", pageCommit + "..HEAD", "--", ...sources])
       .split("\n")
       .filter(Boolean);
-    const dirty = git(["status", "--porcelain", "--", ...sources]).split("\n").filter(Boolean);
+    const dirty = git(["status", "--porcelain", "--untracked-files=all", "--", ...sources]).split("\n").filter(Boolean);
     if (later.length || dirty.length) {
-      const shown = later.slice(0, 5).map((l) => "        " + l);
+      const shown = later.slice(0, 5).map((l) => "        " + clean(l));
       if (later.length > 5) shown.push("        … and " + (later.length - 5) + " more");
       if (dirty.length) shown.push("        (plus uncommitted changes in " + dirty.length + " file(s))");
+      const today = new Date().toISOString().slice(0, 10);
       problems.push(
         page + " describes code that changed after the page was last updated:\n" +
           shown.join("\n") +
           "\n      Check the page against the code. Fix what changed; if nothing needs changing,\n" +
-          "      bump its <!-- reviewed: " + version + " --> comment and commit that.",
+          "      update its <!-- reviewed: " + version + " " + today + " --> comment near the top (add it if missing;\n" +
+          "      if it already reads exactly that, append a short note such as the commit you checked) and commit it.",
       );
     }
   }
