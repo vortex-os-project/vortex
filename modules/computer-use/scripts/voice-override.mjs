@@ -18,7 +18,7 @@ import { chmodSync, existsSync, readFileSync, realpathSync, renameSync, statSync
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { checkVoiceSchedule, compileSchedule, localParts, parseUntil, untilInstantMs, OVERRIDE_MAX_DAYS } from './voice-schedule.mjs';
+import { checkVoiceSchedule, compileSchedule, localParts, parseOverride, parseUntil, untilInstantMs, OVERRIDE_MAX_DAYS } from './voice-schedule.mjs';
 
 const out = (s) => process.stdout.write(`${s}\n`);
 const die = (s) => { process.stderr.write(`[voice-override] ${s}\n`); process.exit(1); };
@@ -43,8 +43,9 @@ if (cmd === 'on' || cmd === 'mute') {
 
 // ── 설정 파일 위치: 서버와 같은 순서 ──────────────────────────────────
 function resolveConfigPath() {
-  const env = process.env.VORTEX_CU_CONFIG && process.env.VORTEX_CU_CONFIG.trim();
-  if (env && existsSync(env)) return env;
+  // 서버(mcp-stdio.mjs)와 똑같이: 공백만 있으면 없는 것으로 보고, 경로 자체는 다듬지 않은 값 그대로 쓴다.
+  const env = process.env.VORTEX_CU_CONFIG;
+  if (env && env.trim() && existsSync(env)) return env;
   const cwd = join(process.cwd(), 'computer-use.config.json');
   if (existsSync(cwd)) return cwd;
   const legacy = join(dirname(fileURLToPath(import.meta.url)), 'computer-use.config.json');
@@ -88,10 +89,17 @@ function save(j, loadedText) {
 function showStatus() {
   const { j } = load();   // 파일 오류면 여기서 멈춘다(판정만 보여 주고 성공처럼 보이지 않게)
   const r = checkVoiceSchedule({ configPath });
-  const o = j.voiceSchedule && typeof j.voiceSchedule === 'object' ? j.voiceSchedule.override : undefined;
+  const vs = j.voiceSchedule;
+  const has = vs && typeof vs === 'object' && !Array.isArray(vs) && 'override' in vs && vs.override !== null;
   out(`지금 음성: ${r.allow ? '말함' : '말하지 않음'} (${r.code})${r.local ? ` — ${r.local}` : ''}`);
-  if (o) out(`임시 예외: ${o.mode} ${o.until}까지${r.code === 'override-on' || r.code === 'override-mute' ? '' : ' (지났거나 쓰이지 않음)'}`);
-  else out('임시 예외: 없음');
+  if (!has) out('임시 예외: 없음');
+  else {
+    // 값의 모양을 믿지 않는다(이상한 값에서 죽거나 그대로 찍지 않게, PR #4 2회차)
+    let ok = null;
+    try { ok = parseOverride(vs.override); } catch { /* 형식 오류 */ }
+    if (!ok) out('임시 예외: 형식이 잘못됨(clear 로 지우세요)');
+    else out(`임시 예외: ${ok.mode} ${ok.until}까지${r.code === 'override-on' || r.code === 'override-mute' ? '' : ' (지났거나 쓰이지 않음)'}`);
+  }
   if (!r.allow && r.reason) out(`이유: ${r.reason}`);
 }
 

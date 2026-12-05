@@ -121,17 +121,17 @@ export function compileSchedule(raw) {
 export const OVERRIDE_MAX_DAYS = 31;
 export function parseUntil(s) {
   const m = typeof s === 'string' ? s.trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/) : null;
-  if (!m) bad(`override.until 은 "YYYY-MM-DD HH:MM" 형식이어야 합니다(${JSON.stringify(s)})`);
+  if (!m) bad('override.until 은 "YYYY-MM-DD HH:MM" 형식이어야 합니다');   // 값은 싣지 않는다(판정 이유가 에이전트 응답으로 나감, PR #4 2회차)
   const [y, mo, d, hh, mm] = m.slice(1).map(Number);
   const dt = new Date(Date.UTC(y, mo - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) bad(`override.until 의 날짜가 없는 날입니다(${s})`);
-  if (hh > 23 || mm > 59) bad(`override.until 의 시각이 올바르지 않습니다(${s})`);
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) bad('override.until 의 날짜가 없는 날입니다');
+  if (hh > 23 || mm > 59) bad('override.until 의 시각이 올바르지 않습니다');
   return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
 }
 export function parseOverride(o) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) bad('override 는 객체여야 합니다');
   const mode = typeof o.mode === 'string' ? o.mode.trim().toLowerCase() : o.mode;
-  if (mode !== 'on' && mode !== 'mute') bad(`override.mode 는 "on" 또는 "mute" 여야 합니다(${JSON.stringify(o.mode)})`);
+  if (mode !== 'on' && mode !== 'mute') bad('override.mode 는 "on" 또는 "mute" 여야 합니다');
   return { mode, until: parseUntil(o.until) };
 }
 // 'YYYY-MM-DD HH:MM' 두 개의 분 차이(달력 계산 — 같은 tz 의 벽시계 시각끼리).
