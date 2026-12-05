@@ -268,7 +268,7 @@ function fromDoc(record: RecordInput): ExtractResult {
   const fmType = str(record.frontmatter.type);
   if (fmType === "index" || fmType === "template") return empty();
   const id = `doc:${slug}`;
-  const title = (str(record.frontmatter.title) ?? record.body.match(/^#s+(.+)$/m)?.[1] ?? base).trim();
+  const title = (str(record.frontmatter.title) ?? record.body.match(/^#\s+(.+)$/m)?.[1] ?? base).trim();
   const subtype = str(record.frontmatter["ontos-doc-type"]);
   return withRelationsField(
     {
