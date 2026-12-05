@@ -24,6 +24,7 @@
 //
 // The vocabulary lists are read from ontos SOURCE, not its build output, so this gate
 // never depends on a sibling package having been built first.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -94,6 +95,98 @@ if (!existsSync(vocabPath)) {
   }
 }
 
+// ── 3. explainer pages vs the code they describe ────────────────────────────
+// The six pipeline pages were left out of the stamp above on the theory that they
+// "change rarely". They did not: between 2026-10 and 2026-12 they kept describing an
+// old update command, an old cross-check rule and an ontos that did not read user
+// documents, while every release passed this gate. So each page now names the source
+// files it explains, and a release is refused when any of them changed AFTER the
+// page's own last commit. Pages whose code did not move are not touched — no blanket
+// per-release stamp to rubber-stamp. When a review finds nothing to change, bumping
+// the page's `<!-- reviewed: X -->` comment is the deliberate "checked" commit.
+// Ancestry (`rev-list page..HEAD -- sources`), not timestamps, so rebases and clock
+// skew cannot fake freshness. Uncommitted edits count: a dirty source is "changed
+// now"; a dirty page is "being reviewed now" and passes.
+const PAGE_SOURCES = {
+  "dashboard/pages/vortex-session-lifecycle.html": [
+    "core/src/config.ts",
+    "modules/computer-use/scripts/voice-schedule.mjs",
+    ...[
+      "cli-dispatch", "session-start-report", "ensure-hooks", "guard", "guard-risky",
+      "prompt-router", "update-check", "update-status", "upgrade", "dashboard",
+      "archive-sync", "catch-up", "reconcile", "statusline", "vectorize", "session-end-detach",
+    ].map((f) => "plugins/session-rituals/src/" + f + ".ts"),
+  ],
+  "dashboard/pages/vortex-overall-flow.html": [
+    "plugins/session-rituals/templates/routers/AI-RULES.md",
+    ...["require-changelog", "require-docs-current", "require-dashboard-docs-current",
+      "require-release-verification", "require-tarball-verification", "scan-leaks", "stamp-release"]
+      .map((f) => "_publish/scripts/" + f + ".mjs"),
+    ...[
+      "cli-dispatch", "session-start-report", "update", "upgrade", "update-check",
+      "reconcile", "guard", "guard-risky", "prompt-router", "archive-sync",
+    ].map((f) => "plugins/session-rituals/src/" + f + ".ts"),
+  ],
+  "dashboard/pages/vortex-transcript-flow.html": [
+    "modules/memory-extended/src/sessionArchive/",
+    "modules/memory-extended/src/vector/",
+    "plugins/session-rituals/src/catch-up.ts",
+    "plugins/session-rituals/src/archive-sync.ts",
+    "plugins/session-rituals/src/vectorize.ts",
+  ],
+  "dashboard/pages/vortex-coach-flow.html": ["plugins/session-rituals/templates/guides/"],
+  "dashboard/pages/vortex-ontos-extraction-flow.html": ["modules/ontos/src/", "modules/ontos/scripts/"],
+  "dashboard/pages/vortex-ontos-extraction-tiers.html": ["modules/ontos/src/", "modules/ontos/scripts/"],
+};
+
+const git = (args) =>
+  execFileSync("git", ["-C", repoRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+let gitOk = true;
+try {
+  git(["rev-parse", "--verify", "HEAD"]);
+} catch {
+  gitOk = false;
+  // Fail closed: publishing happens from the repository, and skipping silently is
+  // exactly how the drift went unnoticed.
+  problems.push("cannot read git history, so the explainer pages could not be checked against their code.");
+}
+
+if (gitOk) {
+  for (const [page, sources] of Object.entries(PAGE_SOURCES)) {
+    if (!existsSync(repoRoot + page)) {
+      problems.push(page + " is missing — it ships in this package.");
+      continue;
+    }
+    const missing = sources.filter((s) => !existsSync(repoRoot + s));
+    if (missing.length) {
+      problems.push(page + ": source path(s) no longer exist, update PAGE_SOURCES in this gate: " + missing.join(", "));
+      continue;
+    }
+    if (git(["status", "--porcelain", "--", page])) continue; // being edited now
+    const pageCommit = git(["log", "-1", "--format=%H", "--", page]);
+    if (!pageCommit) {
+      problems.push(page + " has never been committed.");
+      continue;
+    }
+    const later = git(["log", "--format=%h %s", pageCommit + "..HEAD", "--", ...sources])
+      .split("\n")
+      .filter(Boolean);
+    const dirty = git(["status", "--porcelain", "--", ...sources]).split("\n").filter(Boolean);
+    if (later.length || dirty.length) {
+      const shown = later.slice(0, 5).map((l) => "        " + l);
+      if (later.length > 5) shown.push("        … and " + (later.length - 5) + " more");
+      if (dirty.length) shown.push("        (plus uncommitted changes in " + dirty.length + " file(s))");
+      problems.push(
+        page + " describes code that changed after the page was last updated:\n" +
+          shown.join("\n") +
+          "\n      Check the page against the code. Fix what changed; if nothing needs changing,\n" +
+          "      bump its <!-- reviewed: " + version + " --> comment and commit that.",
+      );
+    }
+  }
+}
+
 if (problems.length) {
   console.error("[dashboard-docs-gate] the shipped dashboard docs are out of date:");
   for (const p of problems) console.error("    - " + p);
@@ -101,4 +194,8 @@ if (problems.length) {
   process.exit(1);
 }
 
-console.log("[dashboard-docs-gate] concepts.html stamp matches " + version + "; vocabulary tables agree with ontos.");
+console.log(
+  "[dashboard-docs-gate] concepts.html stamp matches " + version +
+    "; vocabulary tables agree with ontos; " + Object.keys(PAGE_SOURCES).length +
+    " explainer pages are newer than the code they describe.",
+);

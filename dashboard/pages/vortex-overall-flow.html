@@ -187,7 +187,7 @@
     <div class="step"><div class="stepnum a">3</div>
       <div class="node human"><b>도장 날인</b> — 무엇을 어디서 검증했는지 적어야만 찍힘(기계·시각 자동 기록, 기계별 누적).</div></div>
     <div class="step"><div class="stepnum v">4</div>
-      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 차례로 검사: 변경 기록·README 판 도장·대시보드 설명서 최신 여부, 검증 도장(버전 불일치·내용 없음·옛 형식이면 거부), 빌드 뒤 실제로 설치해 검증한 묶음과 같은지, 개인정보 유출 검사. 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
+      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 차례로 검사: 변경 기록·README 판 도장·대시보드 설명서 최신 여부(설명 페이지마다 그 페이지가 설명하는 코드를 정해 두고, 그 코드가 페이지보다 나중에 바뀌었으면 멈춤 — 고칠 것이 없으면 페이지의 <code>reviewed</code> 도장을 올려 확인했음을 남김), 검증 도장(버전 불일치·내용 없음·옛 형식이면 거부), 빌드 뒤 실제로 설치해 검증한 묶음과 같은지, 개인정보 유출 검사. 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
     <div class="step"><div class="stepnum g">5</div>
       <div class="node auto"><b>npm 게시</b> → 각 인스턴스의 다음 세션 시작이 6번 루프로 알림 → 순환.</div></div>
   </div>
