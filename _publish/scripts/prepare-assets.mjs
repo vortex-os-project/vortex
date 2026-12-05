@@ -81,3 +81,9 @@ const dashDest = join(publishRoot, "dashboard");
 await rm(dashDest, { recursive: true, force: true });
 await cp(dashSrc, dashDest, { recursive: true });
 process.stdout.write(`[prepare-assets] copied dashboard -> ${dashDest}\n`);
+
+// --- CHANGELOG.md (repo root → _publish/CHANGELOG.md) ---
+// Ships inside the package so `vortex upgrade` can show "what changed since your
+// version" offline, right after the install (upgrade.ts → changelogDigest).
+await cp(join(repoRoot, "CHANGELOG.md"), join(publishRoot, "CHANGELOG.md"));
+process.stdout.write(`[prepare-assets] copied CHANGELOG.md -> ${join(publishRoot, "CHANGELOG.md")}\n`);

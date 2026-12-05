@@ -1269,7 +1269,8 @@ export function renderSessionStartReport(
       return `${name} ${s.installed ?? "?"} → ${s.latest ?? "?"}${note}`;
     });
     lines.push(
-      `- ⬆️ add-on(s) behind latest: ${parts.join(", ")} — read-only; ask the user before updating (no auto-bump)`,
+      `- ⬆️ add-on(s) behind latest: ${parts.join(", ")} — read-only; ask the user before updating (no auto-bump). ` +
+        "On a local npm instance `npx vortex upgrade` updates base and every add-on in one step (pins included)",
     );
   }
 

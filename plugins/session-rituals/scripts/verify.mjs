@@ -151,6 +151,7 @@ import {
 } from "@vortex-os/session-rituals";
 import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
+import { planTargets, changelogDigest, runUpgrade } from "../dist/upgrade.js";
 import { isTransientReconcileFailure, syncReconcileRetryDue, parseStartSource } from "../dist/cli-dispatch.js";
 import { isFreshStartSource, assessSecretsTracking } from "../dist/session-start-report.js";
 // Temp-dir cleanup options: detached background workers that a session-start run
@@ -3636,7 +3637,7 @@ try {
     const yarnGlobal = await mk(["yarn.lock"]);
     try {
       const checks = [
-        [npmLocal, "npm i @vortex-os/base@latest && npx vortex update"],
+        [npmLocal, "npx vortex upgrade"],
         [pnpmLocal, "pnpm add @vortex-os/base@latest && npx vortex update"],
         [yarnLocal, "yarn add @vortex-os/base@latest && npx vortex update"],
         [npmGlobal, "npm i -g @vortex-os/base@latest && npx vortex update"],
@@ -3649,6 +3650,122 @@ try {
     } finally {
       for (const d of [npmLocal, pnpmLocal, yarnLocal, npmGlobal, pnpmGlobal, yarnGlobal]) await rm(d, RM_TMP);
     }
+  }
+
+  // ── vortex upgrade: plan, changelog digest, success + rollback with fakes ──
+  {
+    let ok = true;
+    const t = planTargets(
+      { installed: "0.18.45", latest: "0.18.47" },
+      [
+        { pkg: "@vortex-os/code-map", installed: "0.2.0", latest: "0.2.1", behind: true },
+        { pkg: "@vortex-os/ontos", installed: "0.4.4", latest: "0.4.4", behind: false },
+        { pkg: "@vortex-os/evil; rm -rf", installed: "0.1.0", latest: "0.2.0", behind: true },
+      ],
+    );
+    if (JSON.stringify(t.map((x) => `${x.pkg}@${x.to}`)) !== JSON.stringify(["@vortex-os/base@0.18.47", "@vortex-os/code-map@0.2.1"])) {
+      fail(`planTargets: unexpected ${JSON.stringify(t)}`);
+      ok = false;
+    }
+    if (planTargets({ installed: "0.18.47", latest: "0.18.47" }, []).length !== 0) { fail("planTargets: up to date should be empty"); ok = false; }
+    const cl = [
+      "## [@vortex-os/base 0.18.48] — unreleased", "- **Future.**",
+      "## [@vortex-os/base 0.18.47] — 2026-12-04", "- **Status bar badge.** more", "- plain line",
+      "## [@vortex-os/code-map 0.2.1] — 2026-12-03", "- **Map fix.**",
+      "## [@vortex-os/base 0.18.46] — 2026-12-01", "- **Voice.**",
+      "## [@vortex-os/base 0.18.45] — 2026-11-30", "- **Already had this.**",
+    ].join("\n");
+    const dg = changelogDigest(cl, [{ pkg: "@vortex-os/base", from: "0.18.45", to: "0.18.47" }, { pkg: "@vortex-os/code-map", from: "0.2.0", to: "0.2.1" }]);
+    const want = ["@vortex-os/base 0.18.47 (2026-12-04)", "  · Status bar badge.", "@vortex-os/code-map 0.2.1 (2026-12-03)", "  · Map fix.", "@vortex-os/base 0.18.46 (2026-12-01)", "  · Voice."];
+    if (JSON.stringify(dg) !== JSON.stringify(want)) { fail(`changelogDigest: got ${JSON.stringify(dg)}`); ok = false; }
+
+    // runUpgrade with fakes: a temp "instance" with package.json + lockfile + installed base.
+    const mkInst = async () => {
+      const d = await mkdtemp(join(tmpdir(), "vortex-upgrade-"));
+      await mkdir(join(d, "node_modules", "@vortex-os", "base"), { recursive: true });
+      await writeFile(join(d, "node_modules", "@vortex-os", "base", "package.json"), JSON.stringify({ version: "0.18.45" }));
+      await writeFile(join(d, "package.json"), '{"dependencies":{"@vortex-os/base":"^0.18.45"}}');
+      await writeFile(join(d, "package-lock.json"), '{"lockfileVersion":3,"v":"old"}');
+      return d;
+    };
+    const fakeDeps = (d, { installFails = false, lockedMsg = "" } = {}) => {
+      const calls = [];
+      return {
+        calls,
+        deps: {
+          latest: () => "0.18.47",
+          addons: () => [],
+          audit: () => ({ total: 0, critical: 0, high: 0, moderate: 0, low: 0 }),
+          npm: (args) => {
+            calls.push(["npm", ...args]);
+            if (args[0] === "install" && args.length > 3 && installFails) {
+              // a failed install that already scribbled on the files (npm can)
+              writeFileSync(join(d, "package.json"), '{"broken":true}');
+              return { status: 1, output: `npm error code EBUSY\nnpm error ${lockedMsg}` };
+            }
+            if (args[0] === "install" && args.length > 3) {
+              writeFileSync(join(d, "node_modules", "@vortex-os", "base", "package.json"), JSON.stringify({ version: "0.18.47" }));
+              writeFileSync(join(d, "package.json"), '{"dependencies":{"@vortex-os/base":"^0.18.47"}}');
+            }
+            return { status: 0, output: "" };
+          },
+          vortex: (args) => { calls.push(["vortex", ...args]); return { status: 0, output: '"replaced": 3, "conflicts": 0' }; },
+          stopDashboard: async () => { calls.push(["stopDashboard"]); return true; },
+          now: () => new Date("2026-12-05T10:00:00Z"),
+        },
+      };
+    };
+    const { writeFileSync, readFileSync: rfs } = await import("node:fs");
+    // success
+    {
+      const d = await mkInst();
+      let said = "", errs = "";
+      const f = fakeDeps(d);
+      const code = await runUpgrade(makeContext(d), [], f.deps, (s) => (said += s), (s) => (errs += s));
+      const seq = f.calls.map((c) => c.slice(0, 2).join(" "));
+      const order = ["stopDashboard", "npm install", "npm audit", "vortex update", "vortex dashboard"];
+      if (code !== 0 || JSON.stringify(seq) !== JSON.stringify(order) || !/✓ @vortex-os\/base 0\.18\.45 → 0\.18\.47/.test(said) || !/3 refreshed/.test(said)) {
+        fail(`runUpgrade success path: code=${code} seq=${JSON.stringify(seq)} out=${said} err=${errs}`);
+        ok = false;
+      }
+      if (!f.calls[1].includes("@vortex-os/base@0.18.47")) { fail(`runUpgrade: exact target not passed: ${JSON.stringify(f.calls[1])}`); ok = false; }
+      await rm(d, RM_TMP);
+    }
+    // failure → files restored, plain reinstall, dashboard restarted, lock hint
+    {
+      const d = await mkInst();
+      let errs = "";
+      const f = fakeDeps(d, { installFails: true, lockedMsg: "EBUSY: resource busy or locked" });
+      const code = await runUpgrade(makeContext(d), [], f.deps, () => {}, (s) => (errs += s));
+      const pj = rfs(join(d, "package.json"), "utf8");
+      const seq = f.calls.map((c) => c.join(" "));
+      if (code !== 1 || !/"\^0\.18\.45"/.test(pj) || !seq.includes("npm install --no-fund --no-audit") || !seq.includes("vortex dashboard start") || !/Windows lock/.test(errs) || seq.some((s) => s.startsWith("vortex update"))) {
+        fail(`runUpgrade rollback: code=${code} pj=${pj} seq=${JSON.stringify(seq)} err=${errs}`);
+        ok = false;
+      }
+      await rm(d, RM_TMP);
+    }
+    // up to date / dry run / not a local npm instance → no side effects
+    {
+      const d = await mkInst();
+      const f = fakeDeps(d);
+      let said = "";
+      await runUpgrade(makeContext(d), ["--dry-run"], f.deps, (s) => (said += s), () => {});
+      const f2 = fakeDeps(d);
+      f2.deps.latest = () => "0.18.45";
+      let said2 = "";
+      await runUpgrade(makeContext(d), [], f2.deps, (s) => (said2 += s), () => {});
+      await writeFile(join(d, "pnpm-lock.yaml"), "");
+      const f3 = fakeDeps(d);
+      let errs3 = "";
+      const c3 = await runUpgrade(makeContext(d), [], f3.deps, () => {}, (s) => (errs3 += s));
+      if (f.calls.length || !/Dry run/.test(said) || f2.calls.length || !/Already up to date/.test(said2) || c3 !== 1 || f3.calls.length || !/pnpm add/.test(errs3)) {
+        fail(`runUpgrade no-op paths: ${JSON.stringify({ f: f.calls, said, f2: f2.calls, said2, c3, errs3 })}`);
+        ok = false;
+      }
+      await rm(d, RM_TMP);
+    }
+    if (ok) log("vortex upgrade OK (plan + exact targets; changelog digest window; order stop→install→audit fix→update→dashboard; failed install restores files, reinstalls, restarts dashboard, names the lock; dry-run / up-to-date / pnpm make no changes)");
   }
 
   // ── signal 2: the session-start notice shows only when genuinely newer ──

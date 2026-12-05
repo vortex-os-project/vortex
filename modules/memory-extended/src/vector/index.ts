@@ -24,7 +24,7 @@ export type {
 export { MemoryVectorStore } from "./store.js";
 export type { MemoryVectorStoreOptions } from "./store.js";
 export { BruteForceBackend } from "./backend-brute.js";
-export { createLocalEmbedder } from "./embedder.js";
+export { createLocalEmbedder, defaultModelCacheDir, migrateLegacyModelCache } from "./embedder.js";
 export type { LocalEmbedderOptions } from "./embedder.js";
 export { normalize, toFloat32, dot, l2norm } from "./math.js";
 export { segmentByEmbedding } from "./segment.js";

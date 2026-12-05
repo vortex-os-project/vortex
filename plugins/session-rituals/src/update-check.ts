@@ -198,7 +198,9 @@ export function buildInstallCommand(repoRoot: string): string {
   } else if (has("yarn.lock")) {
     installPart = `yarn add ${PKG}@latest`;
   } else {
-    installPart = `npm i ${PKG}@latest`;
+    // A local npm instance: `vortex upgrade` does install + add-ons + audit fix +
+    // templates + dashboard stop/start + rollback in one step (upgrade.ts).
+    return "npx vortex upgrade";
   }
   return `${installPart} && npx vortex update`;
 }

@@ -1,6 +1,6 @@
 # @vortex-os/memory-extended
 
-<!-- docs-version: 0.7.7 -->
+<!-- docs-version: 0.7.8 -->
 
 Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `@vortex-os/base`. Adds derived indexes and a conversation archive while keeping the base's markdown `_memory/` layer as the single source of truth.
 
@@ -228,8 +228,15 @@ The consolidator queries recently-ingested sessions from `sessionArchive`, asks 
 - **Embedding model download.** The `vector` / `recall` namespaces use the
   `e5-small` sentence-embedding model via `@huggingface/transformers`. On first
   use the model weights are fetched (HTTP `GET`, read-only) from `huggingface.co`
-  and cached locally. To run fully offline: set `HF_HUB_OFFLINE=1`, pre-seed the
-  Hugging Face cache directory, or pass your own `EmbedFn` to skip the bundled
+  and cached locally in a per-user folder, `~/.vortex/memory-extended/models`
+  (override with `VORTEX_MX_MODEL_DIR`, or the `cacheDir` option of
+  `createLocalEmbedder`). The cache lives outside `node_modules` on purpose:
+  the library's own default is a folder inside its package, which npm deletes
+  whenever the library is upgraded — so every upgrade used to re-download the
+  model. A model already cached in that old in-package folder is copied over once,
+  on first use, so moving the cache costs no download. The cache is shared by every
+  instance on the machine. To run fully offline: set `HF_HUB_OFFLINE=1`, pre-seed
+  that folder, or pass your own `EmbedFn` to skip the bundled
   model entirely. No data is uploaded — the download is one-directional.
 - **Consolidation and the host LLM.** The `consolidate` namespace sends excerpts
   of your archived session transcripts to whatever LLM adapter the host wires in

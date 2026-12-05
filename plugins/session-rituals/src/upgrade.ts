@@ -1,0 +1,263 @@
+// `vortex upgrade` — bring a local npm instance fully up to date in ONE step.
+//
+// WHY (2026-12-05): updating meant several manual commands (install base, `vortex
+// update`, then `npm update` per add-on — and in 0.x a caret pin silently blocks a
+// new minor), it failed with EBUSY whenever the dashboard was running, and npm's raw
+// warnings left non-specialist users unsure whether anything broke. So installs
+// stayed old for weeks and later jumps got bigger and scarier. This command does the
+// whole sequence, rolls back on failure, and ends with a short summary the agent can
+// relay in the user's language.
+//
+// Sequence: plan (registry) → back up package.json + lockfile → stop this instance's
+// dashboard if it runs → `npm install <pkg>@<exact latest> …` (pins become ^latest,
+// so the 0.x caret trap is cleared) → `npm audit fix` (never --force) → the NEW
+// base's `vortex update` (templates + its own framework commit) → restart the
+// dashboard → summary (versions, CHANGELOG headings since the old version, remaining
+// audit counts). A failed install restores both files and re-runs `npm install`.
+//
+// Scope: a LOCAL npm instance only. pnpm/yarn or a global base get the printed
+// manual command instead (their lockfiles/locations are not ours to rewrite).
+
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ModuleContext } from "@vortex-os/core";
+import { buildInstallCommand, compareSemver, queryNpmAudit, queryNpmLatest, type AuditSummary } from "./update-check.js";
+import { checkAddonUpdates } from "./addon-check.js";
+
+const BASE = "@vortex-os/base";
+/** Only `@vortex-os/<name>@<x.y.z>` ever reaches the npm command line. */
+const TARGET_RE = /^@vortex-os\/[a-z0-9][a-z0-9-]*@\d+\.\d+\.\d+$/;
+
+export interface UpgradeTarget {
+  readonly pkg: string;
+  readonly from: string | null;
+  readonly to: string;
+}
+
+export interface RunResult {
+  readonly status: number;
+  readonly output: string;
+}
+
+/** Everything with side effects, injectable for tests. */
+export interface UpgradeDeps {
+  latest(pkg: string): string | null;
+  addons(): { pkg: string; installed: string | null; latest: string | null; behind: boolean }[];
+  audit(): AuditSummary | null;
+  npm(args: readonly string[]): RunResult;
+  /** Run the INSTALLED base CLI (after install: the new version) with args. */
+  vortex(args: readonly string[]): RunResult;
+  /** Stop this instance's dashboard; true when one was running and is now stopped. */
+  stopDashboard(): Promise<boolean>;
+  now(): Date;
+}
+
+export function readJsonVersion(path: string): string | null {
+  try {
+    const v = (JSON.parse(readFileSync(path, "utf8")) as { version?: unknown }).version;
+    return typeof v === "string" ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Which packages move, and to what. Pure. */
+export function planTargets(
+  base: { installed: string | null; latest: string | null },
+  addons: readonly { pkg: string; installed: string | null; latest: string | null; behind: boolean }[],
+): UpgradeTarget[] {
+  const out: UpgradeTarget[] = [];
+  if (base.latest && compareSemver(base.latest, base.installed ?? "0.0.0") === 1) {
+    out.push({ pkg: BASE, from: base.installed, to: base.latest });
+  }
+  for (const a of addons) {
+    if (a.behind && a.latest) out.push({ pkg: a.pkg, from: a.installed, to: a.latest });
+  }
+  return out.filter((t) => TARGET_RE.test(`${t.pkg}@${t.to}`));
+}
+
+/**
+ * CHANGELOG headings (`## [<pkg> <ver>] — <date>`) for versions in (from, to], plus
+ * each entry's bold lead (`- **…**`), newest first. Pure. The changelog ships inside
+ * base, so this works offline right after the install.
+ */
+export function changelogDigest(changelog: string, targets: readonly UpgradeTarget[], maxLeads = 3): string[] {
+  const lines = changelog.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^## \[(@vortex-os\/[a-z0-9-]+) (\d+\.\d+\.\d+)\]\s*—?\s*(.*)$/.exec(lines[i]!);
+    if (!m) continue;
+    const t = targets.find((x) => x.pkg === m[1]);
+    if (!t) continue;
+    const ver = m[2]!;
+    if (compareSemver(ver, t.to) === 1) continue; // newer than what we installed (e.g. "unreleased")
+    if (t.from && compareSemver(ver, t.from) !== 1) continue; // already had it
+    out.push(`${m[1]} ${ver}${m[3] ? ` (${m[3].trim()})` : ""}`);
+    let leads = 0;
+    for (let j = i + 1; j < lines.length && !lines[j]!.startsWith("## "); j++) {
+      const lead = /^- \*\*(.+?)\*\*/.exec(lines[j]!);
+      if (lead && leads < maxLeads) {
+        out.push(`  · ${lead[1]}`);
+        leads++;
+      }
+    }
+  }
+  return out;
+}
+
+function fmtAudit(a: AuditSummary | null): string {
+  if (!a) return "unknown (npm audit unavailable)";
+  if (a.total === 0) return "0";
+  const parts = [
+    a.critical ? `${a.critical} critical` : "",
+    a.high ? `${a.high} high` : "",
+    a.moderate ? `${a.moderate} moderate` : "",
+    a.low ? `${a.low} low` : "",
+  ].filter(Boolean);
+  return `${a.total} (${parts.join(", ")})`;
+}
+
+/** The npm error lines worth showing (never the whole log). */
+function npmErrorGist(output: string): string {
+  const keep = output
+    .split(/\r?\n/)
+    .filter((l) => /npm (error|ERR!)/.test(l) && !/A complete log|For a full report|^npm error\s*$/.test(l))
+    .slice(0, 6);
+  return keep.join("\n");
+}
+
+export async function runUpgrade(
+  ctx: ModuleContext,
+  argv: readonly string[],
+  deps: UpgradeDeps,
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  const root = ctx.repoRoot;
+  const dryRun = argv.includes("--dry-run");
+  const skipAuditFix = argv.includes("--no-audit-fix");
+
+  const localBase = join(root, "node_modules", BASE, "package.json");
+  if (!existsSync(localBase) || existsSync(join(root, "pnpm-lock.yaml")) || existsSync(join(root, "yarn.lock"))) {
+    err(
+      `vortex upgrade handles a local npm instance only. Run this instead:\n  ${buildInstallCommand(root)}\n`,
+    );
+    return 1;
+  }
+
+  const baseInstalled = readJsonVersion(localBase);
+  const baseLatest = deps.latest(BASE);
+  if (!baseLatest) {
+    err("Could not reach the npm registry (offline?) — nothing was changed.\n");
+    return 1;
+  }
+  const targets = planTargets({ installed: baseInstalled, latest: baseLatest }, deps.addons());
+  if (targets.length === 0) {
+    out(`Already up to date (@vortex-os/base ${baseInstalled ?? "?"} and every installed add-on).\n`);
+    return 0;
+  }
+  out("Plan:\n" + targets.map((t) => `  ${t.pkg} ${t.from ?? "(not installed)"} → ${t.to}`).join("\n") + "\n");
+  if (dryRun) {
+    out("Dry run — nothing was changed.\n");
+    return 0;
+  }
+
+  // Backup first: the rollback path depends on it.
+  const stamp = deps.now().toISOString().replace(/[:.]/g, "-");
+  const backupDir = join(ctx.dataDir, ".vortex", "backups", `upgrade-${stamp}`);
+  mkdirSync(backupDir, { recursive: true });
+  const files = ["package.json", "package-lock.json"].filter((f) => existsSync(join(root, f)));
+  for (const f of files) copyFileSync(join(root, f), join(backupDir, f));
+
+  const auditBefore = deps.audit();
+  const dashboardWasRunning = await deps.stopDashboard();
+
+  const install = deps.npm(["install", "--no-fund", "--no-audit", ...targets.map((t) => `${t.pkg}@${t.to}`)]);
+  if (install.status !== 0) {
+    for (const f of files) copyFileSync(join(backupDir, f), join(root, f));
+    const restore = deps.npm(["install", "--no-fund", "--no-audit"]);
+    if (dashboardWasRunning) deps.vortex(["dashboard", "start"]);
+    const locked = /EBUSY|EPERM|resource busy|operation not permitted/i.test(install.output);
+    err(
+      "The install failed, so package.json and package-lock.json were restored from the backup" +
+        (restore.status === 0 ? " and the previous versions reinstalled.\n" : " — but reinstalling them ALSO failed; run `npm install` once by hand.\n") +
+        (locked
+          ? "Cause: a file was in use (Windows lock). Close other AI sessions or programs using this folder and run `npx vortex upgrade` again.\n"
+          : "") +
+        `npm said:\n${npmErrorGist(install.output) || install.output.slice(-800)}\n` +
+        `Backup: ${backupDir}\n`,
+    );
+    return 1;
+  }
+
+  let auditFix = "skipped (--no-audit-fix)";
+  if (!skipAuditFix) {
+    const fix = deps.npm(["audit", "fix", "--no-fund"]);
+    auditFix = fix.status === 0 ? "applied (safe fixes only, never --force)" : "ran; some warnings remain (needs an upstream release)";
+  }
+
+  // The NEW base applies its own templates and commits the framework change.
+  const upd = deps.vortex(["update"]);
+  const updSummary = /"replaced":\s*(\d+)/.exec(upd.output);
+  const updConflicts = /"conflicts":\s*(\d+)/.exec(upd.output);
+
+  if (dashboardWasRunning) deps.vortex(["dashboard", "start"]);
+
+  // Verify what actually landed.
+  const landed = targets.map((t) => {
+    const now = readJsonVersion(join(root, "node_modules", t.pkg, "package.json"));
+    return { ...t, now, ok: now === t.to };
+  });
+  const auditAfter = deps.audit();
+
+  const lines: string[] = ["", "Upgrade finished.", "Versions:"];
+  for (const l of landed) lines.push(`  ${l.ok ? "✓" : "✗"} ${l.pkg} ${l.from ?? "-"} → ${l.now ?? "?"}${l.ok ? "" : ` (expected ${l.to})`}`);
+  lines.push(
+    `Framework files: ${upd.status === 0 ? `${updSummary ? updSummary[1] : "?"} refreshed` : "`vortex update` FAILED — run it once by hand"}` +
+      (updConflicts && updConflicts[1] !== "0" ? `, ${updConflicts[1]} kept as .new because you edited them` : ""),
+  );
+  lines.push(`Security warnings (npm audit): before ${fmtAudit(auditBefore)} → after ${fmtAudit(auditAfter)}; audit fix ${auditFix}.`);
+  if (dashboardWasRunning) lines.push("Dashboard: stopped for the install and started again.");
+  const changelogPath = join(root, "node_modules", BASE, "CHANGELOG.md");
+  if (existsSync(changelogPath)) {
+    const digest = changelogDigest(readFileSync(changelogPath, "utf8"), targets);
+    if (digest.length) lines.push("What changed:", ...digest.map((d) => `  ${d}`));
+  }
+  lines.push(`Backup of package.json / package-lock.json: ${backupDir}`);
+  out(lines.join("\n") + "\n");
+  return landed.every((l) => l.ok) && upd.status === 0 ? 0 : 1;
+}
+
+/** Real side effects for the CLI. */
+export function realUpgradeDeps(ctx: ModuleContext, stopDashboard: () => Promise<boolean>): UpgradeDeps {
+  const root = ctx.repoRoot;
+  const run = (cmd: string, args: readonly string[]): RunResult => {
+    const opts = {
+      cwd: root,
+      encoding: "utf8" as const,
+      windowsHide: true,
+      timeout: 15 * 60 * 1000,
+      env: { ...process.env, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false" },
+    };
+    // npm is a .cmd shim on Windows, so it needs a shell. Every npm arg here is a
+    // fixed literal or a TARGET_RE-validated `@vortex-os/<name>@x.y.z` (checked
+    // again right here), so the shell never sees user text. One command string,
+    // not args + shell:true, which Node now flags with a DEP0190 warning.
+    const viaShell = process.platform === "win32" && cmd === "npm";
+    if (viaShell && !args.every((a) => /^(--?[a-z-]+|install|audit|fix|@vortex-os\/[a-z0-9-]+@\d+\.\d+\.\d+)$/.test(a))) {
+      return { status: 1, output: `refused to run npm with an unexpected argument: ${JSON.stringify(args)}` };
+    }
+    const r = viaShell ? spawnSync(`npm ${args.join(" ")}`, { ...opts, shell: true }) : spawnSync(cmd, args as string[], opts);
+    return { status: r.status ?? 1, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}` };
+  };
+  return {
+    latest: (pkg) => queryNpmLatest(root, pkg),
+    addons: () => checkAddonUpdates(ctx),
+    audit: () => queryNpmAudit(root),
+    npm: (args) => run("npm", args),
+    vortex: (args) => run(process.execPath, [join(root, "node_modules", BASE, "bin", "vortex.mjs"), ...args]),
+    stopDashboard,
+    now: () => new Date(),
+  };
+}
