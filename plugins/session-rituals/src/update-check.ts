@@ -175,10 +175,13 @@ export function auditEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_fetch_retries: "0", npm_config_fetch_timeout: "8000" };
 }
 
+/** The exec shape npm audit needs — own type, so the public .d.ts does not pull node:child_process types. */
+export type AuditExec = (cmd: string, opts: { cwd: string; encoding: "utf8"; timeout: number; stdio: unknown; windowsHide: boolean; env: NodeJS.ProcessEnv }) => string | Buffer;
+
 /** `exec` is injectable so tests can see the exact environment npm audit receives. */
 export function queryNpmAudit(
   repoRoot: string,
-  exec: (cmd: string, opts: Parameters<typeof execSync>[1]) => string | Buffer = execSync,
+  exec: AuditExec = execSync as unknown as AuditExec,
 ): AuditSummary | null {
   if (!existsSync(join(repoRoot, "package-lock.json"))) return null; // audit needs a lockfile
   let raw: string | null = null;
