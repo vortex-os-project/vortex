@@ -15,6 +15,7 @@ import { OntosStore, makeRelId } from "../dist/sqlite/index.js";
 import { why, recurringFailureGuard, proposalHints, guardEligibleProposals } from "../dist/actions/index.js";
 import { crossVendorEgressFromConfig, crossVendorEgressFromConfigObject } from "../dist/index.js";
 import { extractDeterministic } from "../dist/extract/index.js";
+import { rebuildSources } from "../dist/rebuild.js";
 import {
   ingestProposals,
   validateProposal,
@@ -867,6 +868,39 @@ try {
         } finally { s.close(); }
       } finally {
         rmSync(t3, { recursive: true, force: true });
+      }
+    });
+    check("REBUILD: document folders are matched case-insensitively, using the name actually on disk", () => {
+      // base lays documents out in lowercase (projects/, personal-records/ …); the rebuild used to
+      // join "Projects" literally, which reads nothing on a case-sensitive filesystem (Linux).
+      const t4 = mkdtempSync(join(tmpdir(), "vortex-ontos-case-"));
+      try {
+        const dd = join(t4, "data");
+        for (const f of ["projects", "Reference", "personal-records"]) {
+          mkdirSync(join(dd, f, "sub"), { recursive: true });
+          // distinct names: doc ids carry no folder, so equal relative paths would merge (separate issue)
+          writeFileSync(join(dd, f, "sub", f.toLowerCase() + ".md"), `---\ntitle: ${f}\n---\n# ${f}\n`);
+        }
+        const docDirs = rebuildSources(dd)
+          .filter((x) => ["project", "reference", "report", "personal-record"].includes(x.category))
+          .map((x) => x.category + "=" + x.dir.slice(dd.length + 1));
+        assert.deepEqual(docDirs, ["project=projects", "reference=Reference", "report=reports", "personal-record=personal-records"]);
+        // Both spellings side by side can only exist on a case-sensitive filesystem.
+        let caseSensitive = false;
+        try { mkdirSync(join(dd, "PROJECTS")); caseSensitive = true; } catch { /* same folder here */ }
+        if (caseSensitive) {
+          writeFileSync(join(dd, "PROJECTS", "other.md"), "---\ntitle: other\n---\n# other\n");
+          const both = rebuildSources(dd).filter((x) => x.category === "project").map((x) => x.dir.slice(dd.length + 1));
+          assert.deepEqual(both, ["PROJECTS", "projects"], "every spelling present is read");
+        }
+        const db = join(t4, "ontos.sqlite");
+        execFileSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "rebuild-ontos.mjs"), "--data-dir", dd, "--db", db], { stdio: "pipe" });
+        const st = new OntosStore(db);
+        try {
+          assert.equal(st.counts().objects, caseSensitive ? 4 : 3, "every document becomes an object");
+        } finally { st.close(); }
+      } finally {
+        rmSync(t4, { recursive: true, force: true });
       }
     });
     check("writebackRelation: no frontmatter → creates a fence; body kept", () => {
