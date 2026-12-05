@@ -85,14 +85,20 @@ export function planTargets(
 export function changelogDigest(changelog: string, targets: readonly UpgradeTarget[], maxLeads = 3): string[] {
   const lines = changelog.split(/\r?\n/);
   const out: string[] = [];
+  const seen = new Set<string>();
   for (let i = 0; i < lines.length; i++) {
     const m = /^## \[(@vortex-os\/[a-z0-9-]+) (\d+\.\d+\.\d+)\]\s*—?\s*(.*)$/.exec(lines[i]!);
     if (!m) continue;
     const t = targets.find((x) => x.pkg === m[1]);
     if (!t) continue;
     const ver = m[2]!;
-    if (compareSemver(ver, t.to) === 1) continue; // newer than what we installed (e.g. "unreleased")
+    // A not-yet-released heading describes work that is not in the installed package.
+    if (/unreleased/i.test(m[3] ?? "")) continue;
+    if (compareSemver(ver, t.to) === 1) continue; // newer than what we installed
     if (t.from && compareSemver(ver, t.from) !== 1) continue; // already had it
+    // One heading per package version, even if the changelog repeats it.
+    if (seen.has(`${m[1]}@${ver}`)) continue;
+    seen.add(`${m[1]}@${ver}`);
     out.push(`${m[1]} ${ver}${m[3] ? ` (${m[3].trim()})` : ""}`);
     let leads = 0;
     for (let j = i + 1; j < lines.length && !lines[j]!.startsWith("## "); j++) {
@@ -135,6 +141,19 @@ export async function runUpgrade(
   err: (s: string) => void,
 ): Promise<number> {
   const root = ctx.repoRoot;
+  // Only known flags: a typo (`--dryrun`) or `--help` must never fall through to a real install.
+  const KNOWN = new Set(["--dry-run", "--no-audit-fix", "--help", "-h"]);
+  const unknown = argv.filter((a) => !KNOWN.has(a));
+  if (argv.includes("--help") || argv.includes("-h") || unknown.length) {
+    (unknown.length ? err : out)(
+      (unknown.length ? `Unknown argument(s): ${unknown.join(" ")} — nothing was changed.\n` : "") +
+        "Usage: vortex upgrade [--dry-run] [--no-audit-fix]\n" +
+        "  Updates @vortex-os/base and every installed @vortex-os add-on to their latest versions in one step.\n" +
+        "  --dry-run       print the plan only\n" +
+        "  --no-audit-fix  skip `npm audit fix`\n",
+    );
+    return unknown.length ? 1 : 0;
+  }
   const dryRun = argv.includes("--dry-run");
   const skipAuditFix = argv.includes("--no-audit-fix");
 
@@ -152,12 +171,20 @@ export async function runUpgrade(
     err("Could not reach the npm registry (offline?) — nothing was changed.\n");
     return 1;
   }
-  const targets = planTargets({ installed: baseInstalled, latest: baseLatest }, deps.addons());
+  const addons = deps.addons();
+  // An add-on whose registry lookup failed is NOT "up to date" — say so instead of implying it.
+  const unchecked = addons.filter((a) => a.installed && !a.latest).map((a) => a.pkg);
+  const uncheckedNote = unchecked.length ? `Could not check: ${unchecked.join(", ")} (registry lookup failed) — left as is.\n` : "";
+  const targets = planTargets({ installed: baseInstalled, latest: baseLatest }, addons);
   if (targets.length === 0) {
-    out(`Already up to date (@vortex-os/base ${baseInstalled ?? "?"} and every installed add-on).\n`);
+    out(
+      unchecked.length
+        ? `@vortex-os/base ${baseInstalled ?? "?"} is up to date; nothing to install.\n${uncheckedNote}`
+        : `Already up to date (@vortex-os/base ${baseInstalled ?? "?"} and every installed add-on).\n`,
+    );
     return 0;
   }
-  out("Plan:\n" + targets.map((t) => `  ${t.pkg} ${t.from ?? "(not installed)"} → ${t.to}`).join("\n") + "\n");
+  out("Plan:\n" + targets.map((t) => `  ${t.pkg} ${t.from ?? "(not installed)"} → ${t.to}`).join("\n") + "\n" + uncheckedNote);
   if (dryRun) {
     out("Dry run — nothing was changed.\n");
     return 0;
@@ -202,23 +229,32 @@ export async function runUpgrade(
   const updSummary = /"replaced":\s*(\d+)/.exec(upd.output);
   const updConflicts = /"conflicts":\s*(\d+)/.exec(upd.output);
 
-  if (dashboardWasRunning) deps.vortex(["dashboard", "start"]);
+  const restart = dashboardWasRunning ? deps.vortex(["dashboard", "start"]) : null;
 
-  // Verify what actually landed.
+  // Verify what actually landed (at least the target: audit fix may legitimately go higher).
   const landed = targets.map((t) => {
     const now = readJsonVersion(join(root, "node_modules", t.pkg, "package.json"));
-    return { ...t, now, ok: now === t.to };
+    return { ...t, now, ok: now !== null && (compareSemver(now, t.to) ?? -1) >= 0 };
   });
   const auditAfter = deps.audit();
 
   const lines: string[] = ["", "Upgrade finished.", "Versions:"];
   for (const l of landed) lines.push(`  ${l.ok ? "✓" : "✗"} ${l.pkg} ${l.from ?? "-"} → ${l.now ?? "?"}${l.ok ? "" : ` (expected ${l.to})`}`);
   lines.push(
-    `Framework files: ${upd.status === 0 ? `${updSummary ? updSummary[1] : "?"} refreshed` : "`vortex update` FAILED — run it once by hand"}` +
-      (updConflicts && updConflicts[1] !== "0" ? `, ${updConflicts[1]} kept as .new because you edited them` : ""),
+    upd.status === 0
+      ? `Framework files: ${updSummary ? updSummary[1] : "?"} refreshed` +
+          (updConflicts && updConflicts[1] !== "0" ? `, ${updConflicts[1]} kept as .new because you edited them` : "")
+      : `Framework files: \`vortex update\` FAILED (exit ${upd.status}) — run \`npx vortex update\` once by hand.\n  ${upd.output.trim().split(/\r?\n/).slice(-3).join("\n  ")}`,
   );
   lines.push(`Security warnings (npm audit): before ${fmtAudit(auditBefore)} → after ${fmtAudit(auditAfter)}; audit fix ${auditFix}.`);
-  if (dashboardWasRunning) lines.push("Dashboard: stopped for the install and started again.");
+  if (restart) {
+    lines.push(
+      restart.status === 0
+        ? "Dashboard: stopped for the install and started again."
+        : "Dashboard: stopped for the install, but starting it again FAILED — run `npx vortex dashboard`.",
+    );
+  }
+  if (uncheckedNote) lines.push(uncheckedNote.trimEnd());
   const changelogPath = join(root, "node_modules", BASE, "CHANGELOG.md");
   if (existsSync(changelogPath)) {
     const digest = changelogDigest(readFileSync(changelogPath, "utf8"), targets);
@@ -226,7 +262,21 @@ export async function runUpgrade(
   }
   lines.push(`Backup of package.json / package-lock.json: ${backupDir}`);
   out(lines.join("\n") + "\n");
-  return landed.every((l) => l.ok) && upd.status === 0 ? 0 : 1;
+  return landed.every((l) => l.ok) && upd.status === 0 && (!restart || restart.status === 0) ? 0 : 1;
+}
+
+/**
+ * The environment for every child npm/vortex call. Inherited `npm_config_*` variables
+ * that change WHAT an install does (global, force, dry-run, a workspace, omit/production,
+ * a different prefix, no lockfile, …) would turn the upgrade into something else, so they
+ * are dropped and the project defaults pinned. Connection settings (registry, proxy, CA,
+ * auth via .npmrc) are left alone. Pure; exported for tests.
+ */
+const NPM_BEHAVIOUR_KEYS = /^npm_config_(global|location|prefix|force|dry_run|tag|save|save_exact|save_prefix|save_dev|save_optional|save_peer|package_lock|package_lock_only|omit|include|production|only|legacy_peer_deps|strict_peer_deps|workspace|workspaces|include_workspace_root|install_strategy|install_links|ignore_scripts|audit|before)$/i;
+export function cleanNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const outEnv: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) if (!NPM_BEHAVIOUR_KEYS.test(k)) outEnv[k] = v;
+  return { ...outEnv, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false", npm_config_global: "false", npm_config_package_lock: "true" };
 }
 
 /** Real side effects for the CLI. */
@@ -238,7 +288,7 @@ export function realUpgradeDeps(ctx: ModuleContext, stopDashboard: () => Promise
       encoding: "utf8" as const,
       windowsHide: true,
       timeout: 15 * 60 * 1000,
-      env: { ...process.env, NO_UPDATE_NOTIFIER: "1", npm_config_fund: "false" },
+      env: cleanNpmEnv(process.env),
     };
     // npm is a .cmd shim on Windows, so it needs a shell. Every npm arg here is a
     // fixed literal or a TARGET_RE-validated `@vortex-os/<name>@x.y.z` (checked

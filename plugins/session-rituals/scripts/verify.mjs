@@ -151,7 +151,7 @@ import {
 } from "@vortex-os/session-rituals";
 import { PassThrough } from "node:stream";
 import { rangeAllows } from "../dist/addon-check.js";
-import { planTargets, changelogDigest, runUpgrade } from "../dist/upgrade.js";
+import { planTargets, changelogDigest, runUpgrade, cleanNpmEnv } from "../dist/upgrade.js";
 import { isTransientReconcileFailure, syncReconcileRetryDue, parseStartSource } from "../dist/cli-dispatch.js";
 import { isFreshStartSource, assessSecretsTracking } from "../dist/session-start-report.js";
 // Temp-dir cleanup options: detached background workers that a session-start run
@@ -3764,6 +3764,38 @@ try {
         ok = false;
       }
       await rm(d, RM_TMP);
+    }
+    // round-1 fixes: unknown args, env cleaning, restart failure, unchecked add-on, digest filters
+    {
+      const d = await mkInst();
+      const f = fakeDeps(d);
+      let errs = "", said = "";
+      const c1 = await runUpgrade(makeContext(d), ["--dryrun"], f.deps, () => {}, (s) => (errs += s));
+      const c2 = await runUpgrade(makeContext(d), ["--help"], f.deps, (s) => (said += s), () => {});
+      if (c1 !== 1 || !/Unknown argument/.test(errs) || c2 !== 0 || !/Usage/.test(said) || f.calls.length) {
+        fail(`runUpgrade args: ${JSON.stringify({ c1, errs, c2, said, calls: f.calls })}`);
+        ok = false;
+      }
+      const env = cleanNpmEnv({ PATH: "p", npm_config_global: "true", NPM_CONFIG_FORCE: "true", npm_config_registry: "r", npm_config_dry_run: "true" });
+      if (env.npm_config_global !== "false" || "NPM_CONFIG_FORCE" in env || "npm_config_dry_run" in env || env.npm_config_registry !== "r" || env.PATH !== "p") {
+        fail(`cleanNpmEnv: ${JSON.stringify(env)}`);
+        ok = false;
+      }
+      const f2 = fakeDeps(d);
+      f2.deps.vortex = (args) => { f2.calls.push(["vortex", ...args]); return args[0] === "dashboard" ? { status: 1, output: "boom" } : { status: 0, output: '"replaced": 1' }; };
+      f2.deps.addons = () => [{ pkg: "@vortex-os/ontos", installed: "0.4.3", latest: null, behind: false }];
+      let said2 = "";
+      const c3 = await runUpgrade(makeContext(d), [], f2.deps, (s) => (said2 += s), () => {});
+      if (c3 !== 1 || !/starting it again FAILED/.test(said2) || !/Could not check: @vortex-os\/ontos/.test(said2)) {
+        fail(`runUpgrade restart/unchecked: ${JSON.stringify({ c3, said2 })}`);
+        ok = false;
+      }
+      await rm(d, RM_TMP);
+      const dg2 = changelogDigest(
+        ["## [@vortex-os/base 0.18.47] — unreleased", "- **Draft.**", "## [@vortex-os/base 0.18.47] — 2026-12-04", "- **Real.**", "## [@vortex-os/base 0.18.47] — 2026-12-04", "- **Dupe.**"].join("\n"),
+        [{ pkg: "@vortex-os/base", from: "0.18.46", to: "0.18.47" }],
+      );
+      if (JSON.stringify(dg2) !== JSON.stringify(["@vortex-os/base 0.18.47 (2026-12-04)", "  · Real."])) { fail(`changelogDigest unreleased/dupe: ${JSON.stringify(dg2)}`); ok = false; }
     }
     if (ok) log("vortex upgrade OK (plan + exact targets; changelog digest window; order stop→install→audit fix→update→dashboard; failed install restores files, reinstalls, restarts dashboard, names the lock; dry-run / up-to-date / pnpm make no changes)");
   }
