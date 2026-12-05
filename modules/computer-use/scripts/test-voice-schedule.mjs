@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluateVoiceSchedule, checkVoiceSchedule, parseDays, parseHM, compileSchedule, prevDate, localParts } from './voice-schedule.mjs';
+import { evaluateVoiceSchedule, checkVoiceSchedule, parseDays, parseHM, compileSchedule, prevDate, localParts, untilInstantMs } from './voice-schedule.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
@@ -35,6 +35,43 @@ console.log('=== 주말 ===');
 check('토 10:00 → 안 됨', ev(WORK, '2026-12-05T10:00').allow === false);
 check('일 10:00 → 안 됨', ev(WORK, '2026-12-06T10:00').allow === false);
 check('월 10:00 → 됨', ev(WORK, '2026-12-07T10:00').allow === true);
+
+console.log('=== 임시 예외(override) ===');
+{
+  const ON = { ...WORK, override: { mode: 'on', until: '2026-12-06 18:00' } };
+  const r1 = ev(ON, '2026-12-05T19:00');   // 토요일 저녁, 평소엔 안 됨
+  check('토 19:00 + on 예외 → 말함', r1.allow === true && r1.code === 'override-on', JSON.stringify(r1));
+  check('끝 시각 그 분(18:00)까지 포함', ev(ON, '2026-12-06T18:00').code === 'override-on');
+  check('끝난 뒤(18:01) → 평소 규칙(일요일이라 안 됨)', ev(ON, '2026-12-06T18:01').code === 'outside');
+  check('끝난 뒤 평일 근무 시간 → 평소대로 말함', ev(ON, '2026-12-07T10:00').code === 'in-window');
+  const MUTE = { ...WORK, override: { mode: 'mute', until: '2026-12-03 12:00' } };
+  const r2 = ev(MUTE, '2026-12-03T10:00');
+  check('평일 근무 시간 + mute 예외 → 안 말함, 끝 시각 안내', r2.allow === false && r2.code === 'override-mute' && /12:00/.test(r2.reason), r2.reason);
+  check('mute 예외 끝난 뒤 → 평소대로 말함', ev(MUTE, '2026-12-03T12:01').code === 'in-window');
+  check('on 예외도 공휴일보다 앞섬', ev({ ...ON, override: { mode: 'on', until: '2026-12-25 23:00' } }, '2026-12-25T10:00', { holidays: HOL }).code === 'override-on');
+  const far = ev({ ...WORK, override: { mode: 'on', until: '2027-12-06 18:00' } }, '2026-12-05T19:00');
+  check('31일보다 먼 끝 시각(오타로 봄) → 안 말함', far.allow === false && far.code === 'invalid' && /31일/.test(far.reason), far.reason);
+  for (const [label, o] of [['형식 오류', { mode: 'on', until: '내일 6시' }], ['없는 날', { mode: 'on', until: '2026-02-30 10:00' }],
+    ['시각 오류', { mode: 'on', until: '2026-12-06 24:00' }], ['모드 오류', { mode: 'loud', until: '2026-12-06 18:00' }], ['배열', ['on']]]) {
+    const r = ev({ ...WORK, override: o }, '2026-12-05T19:00');
+    check(`잘못된 예외(${label}) → 안 말함 + 설정 오류`, r.allow === false && r.code === 'invalid' && /override/.test(r.reason), r.reason);
+  }
+  check('override: null → 없는 것과 같음', ev({ ...WORK, override: null }, '2026-12-05T19:00').code === 'outside');
+  check('환경변수 mute 가 on 예외보다 앞섬', ev(ON, '2026-12-05T19:00', { envMode: 'mute' }).code === 'env-mute');
+  // 일광절약시간: 뉴욕 2026-11-01 01:00~01:59 가 두 번 온다. 끝 시각은 "처음" 01:30 → 시계가 돌아가도 안 살아남.
+  const NY = { tz: 'America/New_York', rules: [{ days: 'daily', from: '09:00', to: '17:00' }], override: { mode: 'on', until: '2026-11-01 01:30' } };
+  const nyAt = (z) => evaluateVoiceSchedule(NY, new Date(z));
+  check('서머타임: 첫 01:30(05:30Z)까지 on', nyAt('2026-11-01T05:30:30Z').code === 'override-on');
+  check('서머타임: 첫 01:31(05:31Z) → 끝남', nyAt('2026-11-01T05:31:00Z').code === 'outside');
+  check('서머타임: 시계가 돌아간 두 번째 01:00(06:00Z)에도 다시 안 살아남', nyAt('2026-11-01T06:00:00Z').code === 'outside', JSON.stringify(nyAt('2026-11-01T06:00:00Z')));
+  check('봄 건너뛴 시각(뉴욕 02:30): 03:00 EDT(07:00Z) 직전까지', untilInstantMs('2026-03-08 02:30', 'America/New_York') === Date.parse('2026-03-08T07:00:00Z') - 1);
+  const gap = (z) => evaluateVoiceSchedule({ tz: 'America/New_York', rules: [{ days: 'daily', from: '00:00', to: '23:59' }], override: { mode: 'mute', until: '2026-03-08 02:30' } }, new Date(z)).code;
+  check('봄 건너뛴 시각: 01:45 EST 에는 아직 mute', gap('2026-03-08T06:45:00Z') === 'override-mute');
+  check('봄 건너뛴 시각: 03:00 EDT 부터 평소 규칙', gap('2026-03-08T07:00:00Z') === 'in-window');
+  check('하루가 통째로 없는 경우(사모아 2011-12-30): 다음 유효 시각 직전까지', untilInstantMs('2011-12-30 12:30', 'Pacific/Apia') === Date.parse('2011-12-30T10:00:00Z') - 1);
+  check('untilInstantMs: 서울은 단순 변환(18:00:59.999 KST)', untilInstantMs('2026-12-06 18:00', 'Asia/Seoul') === Date.parse('2026-12-06T09:00:59.999Z'));
+  check('"T" 구분자도 받음', ev({ ...WORK, override: { mode: 'on', until: '2026-12-06T18:00' } }, '2026-12-05T19:00').code === 'override-on');
+}
 
 console.log('=== 공휴일 ===');
 check('공휴일(금 12-25) 10:00 → 안 됨', ev(WORK, '2026-12-25T10:00', { holidays: HOL }).allow === false);
