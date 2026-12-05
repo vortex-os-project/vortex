@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.47 -->
+<!-- docs-version: 0.18.48 -->
 
 ```
  __   __       _   _____  __
@@ -62,6 +62,7 @@ npx vortex import --from X  # bring an existing notes folder into data/
 npx vortex session-start    # start-of-session boot report (git pull + counts + catch-up)
 npx vortex session-end      # no-op (kept for hook compatibility; gap handling is at session-start)
 npx vortex doctor           # health diagnosis
+npx vortex upgrade          # update base + every installed add-on in one step (backup, rollback on failure)
 npx vortex update           # refresh framework templates (never clobbers your edits)
 npx vortex statusline       # Claude Code status-bar renderer (see below)
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)

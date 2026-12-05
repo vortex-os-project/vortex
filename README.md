@@ -65,7 +65,7 @@ claude                                                   # or codex, gemini, cur
 - `.claude/settings.json` with the session hooks (`npx vortex session-start` / `session-end`) and a write guard, plus the slash commands in `.claude/commands/`;
 - `.agent/vortex.json` (your settings) and a minimal `package.json`.
 
-**Updating:** `npx vortex check-updates` tells you whether a newer version exists and prints the exact command (for example `npm i @vortex-os/base@latest && npx vortex update`). `vortex update` refreshes framework-owned templates and is hash-guarded: a file you edited is never overwritten (the new version is parked next to it as `<file>.new`).
+**Updating:** `npx vortex upgrade` updates `@vortex-os/base` and every installed `@vortex-os/*` add-on to their latest versions in one step — it backs up `package.json` and the lockfile, stops and restarts the dashboard, runs `npm audit fix` (never `--force`), applies the new templates, and restores everything if the install fails (`--dry-run` shows the plan). `npx vortex check-updates` only tells you whether a newer version exists and prints the command to run (pnpm, yarn and global installs get the manual form). `vortex update` alone refreshes framework-owned templates and is hash-guarded: a file you edited is never overwritten (the new version is parked next to it as `<file>.new`).
 
 ## Everyday commands
 
@@ -89,6 +89,7 @@ npx vortex log "<section-title>"    append a section to today's worklog
 npx vortex decision <slug> <title>  new decision-log entry
 npx vortex reindex [category]       regenerate _INDEX.md files
 npx vortex status | doctor          instance state / health check
+npx vortex upgrade                  update base + all add-ons in one step (rollback on failure)
 npx vortex update                   refresh framework templates (hash-guarded)
 npx vortex global-setup             use VortEX from ANY folder (merges a pointer + hooks into ~/.claude)
 npx vortex dashboard status         local read-only status dashboard on 127.0.0.1

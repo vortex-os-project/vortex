@@ -22,9 +22,9 @@ present the JSON result.
 
 | Package | Version | npm | Notes |
 |---|---|---|---|
-| `@vortex-os/base` | **0.18.47** | published | The framework: tsup bundle, bin `vortex`, session hooks, slash commands, templates, dashboard. Per-version history in `CHANGELOG.md`. |
-| `@vortex-os/computer-use` | **0.11.0** | published | Read-only screen-perception + local speech MCP add-on (Windows first; macOS phase 1). 0.11.0 adds a weekday/hour `voiceSchedule`. Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
-| `@vortex-os/memory-extended` | **0.7.6** | published | Keyword + semantic recall over memories and conversation archives (`/recall`, MCP `vortex-mcp-recall`). Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
+| `@vortex-os/base` | **0.18.48** | published | The framework: tsup bundle, bin `vortex`, session hooks, slash commands, templates, dashboard. Per-version history in `CHANGELOG.md`. |
+| `@vortex-os/computer-use` | **0.11.2** | published | Read-only screen-perception + local speech MCP add-on (Windows first; macOS phase 1). Has a weekday/hour `voiceSchedule` with a self-expiring temporary `override` (`vortex-voice-override`). Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
+| `@vortex-os/memory-extended` | **0.7.8** | published | Keyword + semantic recall over memories and conversation archives (`/recall`, MCP `vortex-mcp-recall`). The embedding model is cached per user under `~/.vortex/memory-extended/models`. Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
 | `@vortex-os/ontos` | **0.4.3** | published | Lightweight knowledge graph from records (and, opt-in, conversation transcripts as proposals); `why` chains and recurring-failure guards; opt-in extraction sync across machines. Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
 | `@vortex-os/code-map` | **0.2.0** | published | Multi-language code graph (web-tree-sitter WASM, local SQLite) with honest resolution grades; find/callers/callees/refs/impact. Peer `@vortex-os/base >=0.18.0 <1.0.0`. |
 | `@vortex-os/core` | 0.1.1 | **private (intentional)** | bundled into base; never needs publishing. |
