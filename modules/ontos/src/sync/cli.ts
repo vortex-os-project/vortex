@@ -64,7 +64,9 @@ const nowOf = (ctx: SyncContext): string => (ctx.now ? ctx.now() : new Date().to
 export class SyncNotCommittedError extends Error {
   constructor(readonly result: ReconcileResult) {
     super(
-      result.migrationError
+      result.idCollisions?.length
+        ? `two records resolve to one id (${result.idCollisions.slice(0, 3).map((c) => `${c.key}: ${c.first} | ${c.second}`).join("; ")}) — nothing was written; rename or move one of them and re-run`
+        : result.migrationError
         ? `the first sync reconcile could not export this machine's legacy state (${result.migrationError}) — NOTHING was reset or written; fix the cause and re-run`
         : `the reconcile did not commit (inputs kept changing: ${result.changedInputs.slice(0, 5).join(", ")}) — nothing was written; re-run`,
     );

@@ -899,6 +899,20 @@ try {
         try {
           assert.equal(st.counts().objects, caseSensitive ? 4 : 3, "every document becomes an object");
         } finally { st.close(); }
+        if (caseSensitive) {
+          // Same relative path under both spellings: the sync reconcile must refuse like the
+          // rebuild-ontos preflight does, not commit one merged object (PR #8 review, 2026-12-06).
+          writeFileSync(join(dd, "projects", "sub", "same.md"), "---\ntitle: lower\n---\n# lower\n");
+          mkdirSync(join(dd, "PROJECTS", "sub"), { recursive: true });
+          writeFileSync(join(dd, "PROJECTS", "sub", "same.md"), "---\ntitle: upper\n---\n# upper\n");
+          const st2 = new OntosStore(join(t4, "sync.sqlite"));
+          try {
+            const r = sync.reconcileSynced(st2, dd, { activeProfile: "verify" });
+            assert.equal(r.committed, false, "a colliding pair must not commit");
+            assert.ok(r.idCollisions?.some((c) => c.key === "project:sub/same"), "the collision is reported");
+            assert.equal(st2.counts().objects, 0, "nothing was written");
+          } finally { st2.close(); }
+        }
       } finally {
         rmSync(t4, { recursive: true, force: true });
       }

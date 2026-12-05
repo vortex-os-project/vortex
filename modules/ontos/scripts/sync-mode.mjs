@@ -268,6 +268,11 @@ export function runRebuildSync(o) {
     const r = reconcileSynced(store, o.dataDir, reconcileOptionsFor(policy, { machineId: machineIdFor(o.dataDir), fullVerify: o.fullVerify === true }));
     writeLastReconcile(o.dataDir, r);
     printMigration("rebuild-ontos", r);
+    if (r.idCollisions?.length) {
+      console.error(`[rebuild-ontos] ABORTED — ${r.idCollisions.length} id collision(s); nothing was written.`);
+      for (const c of r.idCollisions.slice(0, 10)) console.error(`  ${c.key}\n    ${c.first}\n    ${c.second}`);
+      return 1;
+    }
     if (r.migrationError) {
       console.error(`[rebuild-ontos] ERROR: legacy export failed (${r.migrationError}) — reconcile ABORTED, nothing was reset.`);
       console.error("[rebuild-ontos] note: verdict events written before the failure stay on disk — they are content-addressed and harmless on retry.");
