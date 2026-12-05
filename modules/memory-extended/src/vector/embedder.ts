@@ -221,7 +221,16 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
   // undefined → e5 defaults; null → disabled (symmetric models).
   const prefixes = options?.prefixes === undefined ? E5_PREFIXES : options.prefixes;
   const localFilesOnly = options?.localFilesOnly ?? false;
-  const cacheDir = options?.cacheDir ?? defaultModelCacheDir();
+  // homedir() can throw (no HOME, no passwd entry). Then fall back to the library's own
+  // cache location — the pre-0.7.8 behaviour — instead of failing the factory (PR #3 round 3).
+  let cacheDir: string | null = options?.cacheDir ?? null;
+  if (cacheDir === null) {
+    try {
+      cacheDir = defaultModelCacheDir();
+    } catch {
+      cacheDir = null;
+    }
+  }
 
   // Lazily-created, memoized pipeline promise. Typed loosely because the
   // dependency is optional-at-build-time and resolved at runtime.
@@ -253,7 +262,7 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
       // global `env.cacheDir` is left untouched (it stays the legacy source for
       // other embedders/models); the new dir is passed per pipeline as
       // `cache_dir`, which 3.x and 4.x both honour for every file request.
-      await migrateLegacyModelCache(mod.env?.cacheDir, cacheDir, model);
+      if (cacheDir) await migrateLegacyModelCache(mod.env?.cacheDir, cacheDir, model);
       // Pin CPU explicitly. The local embedder must NEVER run on the GPU: on a
       // machine with an integrated GPU (which shares system RAM) a GPU execution
       // provider would contend with the desktop compositor and risk a driver
@@ -268,7 +277,7 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
         model,
         {
           device: "cpu",
-          cache_dir: cacheDir,
+          ...(cacheDir ? { cache_dir: cacheDir } : {}),
           // For the DEFAULT model, dtype is pinned to fp32 (its current CPU
           // default) so a library upgrade that changes the default can neither
           // swap the weight file (re-download) nor shift vectors away from an

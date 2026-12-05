@@ -3788,6 +3788,16 @@ try {
         let su = "";
         const cu = await runUpgrade(makeContext(dd), [], fu.deps, (s) => (su += s), () => {});
         if (cu !== 1 || !/NOT applied/.test(su) || !/no-manifest/.test(su)) { fail(`runUpgrade no-manifest: ${JSON.stringify({ cu, su })}`); ok = false; }
+        // round 3: status "ok" with per-file errors is NOT a success
+        {
+          const d3 = await mkInst();
+          const fe = fakeDeps(d3);
+          fe.deps.vortex = (args) => { fe.calls.push(["vortex", ...args]); return { status: 0, output: '{"subcommand":"update","status":"ok","summary":{"replaced":0,"errors":1}}' }; };
+          let se = "";
+          const ce = await runUpgrade(makeContext(d3), [], fe.deps, (s) => (se += s), () => {});
+          if (ce !== 1 || !/could NOT be applied/.test(se)) { fail(`runUpgrade update errors: ${JSON.stringify({ ce, se })}`); ok = false; }
+          await rm(d3, RM_TMP);
+        }
         // round 2: rollback path reports a dashboard that could not be restarted
         await rm(dd, RM_TMP);
         const d2 = await mkInst(); // fresh: the run above already moved this instance to 0.18.47

@@ -96,7 +96,8 @@ export function queryNpmLatest(repoRoot: string, pkg: string = PKG): string | nu
   // malformed/hostile entry can never inject shell. (Callers pass package.json keys.)
   if (!/^@?[a-z0-9][a-z0-9._/-]*$/i.test(pkg)) return null;
   try {
-    const out = execSync(`npm view ${pkg} version --json`, {
+    // `@latest` explicitly: a project .npmrc `tag=...` must not change which version counts as newest (PR #3 round 3).
+    const out = execSync(`npm view ${pkg}@latest version --json`, {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: NPM_TIMEOUT_MS,

@@ -214,13 +214,25 @@ export async function runUpgrade(
 
   const install = deps.npm(["install", "--no-fund", "--no-audit", ...targets.map((t) => `${t.pkg}@${t.to}`)]);
   if (install.status !== 0) {
-    for (const f of files) copyFileSync(join(backupDir, f), join(root, f));
+    // Each restore step is independent: one failing (e.g. a read-only package.json) must not
+    // skip the reinstall, the dashboard restart or the recovery message (PR #3 round 3).
+    const notRestored: string[] = [];
+    for (const f of files) {
+      try {
+        copyFileSync(join(backupDir, f), join(root, f));
+      } catch (e) {
+        notRestored.push(`${f} (${(e as NodeJS.ErrnoException).code ?? "error"})`);
+      }
+    }
     const restore = deps.npm(["install", "--no-fund", "--no-audit"]);
     const back = dashboardWasRunning ? deps.vortex(["dashboard", "start"]) : null;
     const locked = /EBUSY|EPERM|resource busy|operation not permitted/i.test(install.output);
     err(
-      "The install failed, so package.json and package-lock.json were restored from the backup" +
-        (restore.status === 0 ? " and the previous versions reinstalled.\n" : " — but reinstalling them ALSO failed; run `npm install` once by hand.\n") +
+      (notRestored.length
+        ? `The install failed, and restoring from the backup ALSO failed for: ${notRestored.join(", ")}. ` +
+          `Copy them back from the backup folder below by hand, then run \`npm install\`.\n`
+        : "The install failed, so package.json and package-lock.json were restored from the backup" +
+          (restore.status === 0 ? " and the previous versions reinstalled.\n" : " — but reinstalling them ALSO failed; run `npm install` once by hand.\n")) +
         (locked
           ? "Cause: a file was in use (Windows lock). Close other AI sessions or programs using this folder and run `npx vortex upgrade` again.\n"
           : "") +
@@ -243,7 +255,9 @@ export async function runUpgrade(
   const updConflicts = /"conflicts":\s*(\d+)/.exec(upd.output);
   // Exit code 0 is not enough: `no-manifest` / `no-templates` exit 0 but applied nothing (PR #3 round 2).
   const updStatus = updateStatusOf(upd.output);
-  const updOk = upd.status === 0 && (updStatus === null || ["ok", "updated", "conflicts"].includes(updStatus));
+  // `status: "ok"` can still carry per-file errors (summary.errors > 0) — that is not a success either (round 3).
+  const updErrors = Number(/"errors":\s*(\d+)/.exec(upd.output)?.[1] ?? 0);
+  const updOk = upd.status === 0 && updErrors === 0 && (updStatus === null || ["ok", "updated", "conflicts"].includes(updStatus));
 
   const restart = dashboardWasRunning ? deps.vortex(["dashboard", "start"]) : null;
 
@@ -261,7 +275,9 @@ export async function runUpgrade(
       ? `Framework files: ${updSummary ? updSummary[1] : "?"} refreshed` +
           (updConflicts && updConflicts[1] !== "0" ? `, ${updConflicts[1]} kept as .new because you edited them` : "")
       : upd.status === 0
-        ? `Framework files: NOT applied (\`vortex update\` reported "${updStatus}") — run \`npx vortex update\` (or \`npx vortex init\` if this instance was never initialised).`
+        ? updErrors > 0
+          ? `Framework files: ${updErrors} could NOT be applied (\`vortex update\` reported errors) — run \`npx vortex update\` to see which.`
+          : `Framework files: NOT applied (\`vortex update\` reported "${updStatus}") — run \`npx vortex update\` (or \`npx vortex init\` if this instance was never initialised).`
         : `Framework files: \`vortex update\` FAILED (exit ${upd.status}) — run \`npx vortex update\` once by hand.\n  ${upd.output.trim().split(/\r?\n/).slice(-3).join("\n  ")}`,
   );
   lines.push(`Security warnings (npm audit): before ${fmtAudit(auditBefore)} → after ${fmtAudit(auditAfter)}; audit fix ${auditFix}.`);
