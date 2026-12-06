@@ -87,10 +87,47 @@ export function applyLexicon(text, lexicon) {
   return s.replace(re, (m) => byKey.get(m.toLowerCase()) ?? m);
 }
 
+// Inline code: a short, speakable name (a command, tool, package or file name such as `deploy-tool`,
+// `--parallel 2`, `reply-voice.mjs`) is read as its text — dropping it left holes in the spoken sentence
+// ("…, 확장, …"). Anything else inside backticks (paths, expressions, key=value, long snippets) stays
+// unreadable aloud and is dropped as before. Leading option dashes are not voiced.
+// Only NAME-shaped code is voiced (allow-list, not a secret detector: the spoken line reaches the TTS
+// process and the speakers, and a short password, PIN or one-time code must never be read). Split on
+// . _ + - and spaces; every piece must be one of:
+//   a word: all lower-case, Capitalized, or Hangul (up to 15); Latin words of 4+ letters need a vowel,
+//           so random-letter tokens (qZmvXkRpTs, XQMP) are not words;
+//   an acronym: up to 3 upper-case letters (GPU, API, PR);
+//   a short lower-case letter+digit mix of up to 5 characters (gb10, x64, mp3, 7z);
+//   a number of up to 3 digits (node-24, parallel 2), never on its own.
+// So deploy-tool, reply-voice.mjs, node-24 and 7z are read, while 482731, "PIN 0427", A7K3-XQMP,
+// qZmvXkRpTs, 2f7a9c4e8b1d6a3 and bare version numbers are dropped. Underscores are read as spaces
+// (later markup stripping would otherwise glue build_cache into "buildcache"), and periods that could
+// end the sentence (trailing, or followed by a space after that) are dropped.
+const SPEAKABLE_CODE = /^[A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*(?: [A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*){0,2}$/;
+const isWord = (p) => p.length <= 15 && (/^[가-힣]+$/.test(p)
+  || ((/^[a-z]+$/.test(p) || /^[A-Z][a-z]+$/.test(p)) && (p.length < 4 || /[aeiouy]/i.test(p))));
+const isAcronym = (p) => /^[A-Z]{1,3}$/.test(p);
+const isMix = (p) => /^[a-z0-9]{1,5}$/.test(p) && /[a-z]/.test(p) && /\d/.test(p);
+const isNum = (p) => /^\d{1,3}$/.test(p);
+function nameShaped(t) {
+  const pieces = t.split(/[\s._+-]+/).filter(Boolean);
+  return pieces.length > 0 && pieces.every((p) => isWord(p) || isAcronym(p) || isMix(p) || isNum(p))
+    && pieces.some((p) => !isNum(p));
+}
+export function speakableCode(code) {
+  const raw = String(code || '').trim();
+  if (raw.length > 32) return '';                       // length is checked before any trimming of dashes/dots
+  const t = raw.replace(/^-{1,2}(?=[A-Za-z])/, '').replace(/\.+$/, '');
+  if (!SPEAKABLE_CODE.test(t) || !nameShaped(t)) return '';
+  return t.replace(/_/g, ' ').replace(/\.+\s+/g, ' ').replace(/\s+/g, ' ').trim();   // runs of dots before a space too (archive.._v2)
+}
+
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
 export function scrubInline(s) {
   s = String(s || '');
-  s = s.replace(/`[^`]*`/g, ' ');                   // inline code (unreadable aloud)
+  s = s.replace(/``(.+?)``/g, (_, code) => ` ${speakableCode(code)} `); // double-backtick code: same allow-list
+  s = s.replace(/`([^`]*)`/g, (_, code) => ` ${speakableCode(code)} `); // inline code: keep short names, drop the rest
+  s = s.replace(/`/g, ' ');                         // a stray backtick left by unbalanced code
   s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');  // links/images -> their text
   s = s.replace(/[*_~]+/g, '');                     // bold/italic/strike marks
   s = s.replace(/\s+/g, ' ').trim();

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Unit tests for reply-voice.mjs (pure logic: spoken composition + transcript-turn parsing).
 // Run: npm run test:reply  (or: node scripts/test-reply-voice.mjs). No desktop / TTS needed.
-import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC, applyLexicon, mergeLexicon, DEFAULT_LEXICON } from './reply-voice.mjs';
+import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC, applyLexicon, mergeLexicon, DEFAULT_LEXICON, scrubInline, speakableCode } from './reply-voice.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
@@ -226,6 +226,28 @@ console.log('=== parseTurn ===');
   const t2 = parseTurn([toolResult(), asst(text('답변'))]);
   check('sawBoundary reflects whether the typed prompt was reached', t.sawBoundary === true && t2.sawBoundary === false);
 }
+
+// ── inline code: short speakable names are read, the rest dropped ──
+console.log('\ninline code');
+check('short tool name is read', scrubInline('지금까지 새 프로그램, `deploy-tool` 확장, 방화벽 설정') === '지금까지 새 프로그램, deploy-tool 확장, 방화벽 설정');
+check('option dashes not voiced', speakableCode('--parallel 2') === 'parallel 2');
+check('file name is read', speakableCode('reply-voice.mjs') === 'reply-voice.mjs');
+check('Korean token is read', speakableCode('대장') === '대장');
+for (const c of ['/etc/systemd/system/app.service.d/override.conf', 'data/Projects/x.md', 'in_flight=0', 'a.b(c)', 'npm i @vortex-os/base@latest', 'X-Request-Deadline: 1796529208123', 'one two three four', '']) check(`dropped: ${JSON.stringify(c)}`, speakableCode(c) === '');
+check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
+check('dropped code leaves no double space', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 입니다');
+for (const c of ['AbC4dszNGes70HIJK12L6DRx', '1796529208123', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`secret-looking dropped: ${c}`, speakableCode(c) === '');
+check('underscores read as spaces, not glued', scrubInline('`my_var` and `build_cache.json`') === 'my var and build cache.json');
+check('trailing period does not end the sentence', speakableCode('www.example.com.') === 'www.example.com');
+check('length checked before dash trimming', speakableCode('--experimental-network-inspection') === '');
+check('name with short number still read', speakableCode('node-24') === 'node-24' && speakableCode('gb10-busy'.replace('gb10','x64')) === 'x64-busy');
+for (const c of ['482731', '2f7a9c4e8b1d6a3', 'Ab3cD4eF-Gh5iJ6kL', '8q3mn7v5한2r9kx4p6', '2.1.337', '2+2', 'abcdefghijklmnopq', 'A7K3-XQMP', 'qZmvXkRpTs', 'PIN 0427', 'HTTP']) check(`not name-shaped, dropped: ${c}`, speakableCode(c) === '');
+check('version with a letter is read', speakableCode('v2.1.337') === 'v2.1.337');
+check('short lower-case mix command read', speakableCode('7z') === '7z' && speakableCode('GPU') === 'GPU');
+check('double-backtick code gets the same allow-list', scrubInline('코드는 ``482731`` 입니다') === '코드는 입니다' && scrubInline('예제 ``prefix `qZmvXkRpTs` suffix`` 끝') === '예제 끝');
+check('underscore then period does not end the sentence', speakableCode('release._backup') === 'release backup' && composeSpokenReply('`release._backup` 파일을 보관했습니다. 다음 문장.', 400).startsWith('release backup 파일을'));
+check('dot run before underscore does not end the sentence', speakableCode('archive.._v2.zip') === 'archive v2.zip' && composeSpokenReply('`archive.._v2.zip` 파일을 보관했습니다. 다음.', 400).startsWith('archive v2.zip 파일을'));
+check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `deploy-tool` 확장을 만들었습니다.', 400).includes("deploy-tool"));
 
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
 process.exit(fail ? 1 : 0);
