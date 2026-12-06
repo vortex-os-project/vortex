@@ -346,3 +346,14 @@ test("a background command without a description is titled by its program name o
   assert.equal(scrubLine("Authorization: Bearer abc.def"), "Authorization: Bearer …");
   assert.equal(scrubLine("fetch https://me:pw@host/x"), "fetch https://…@host/x");
 });
+
+test("round 6: quoted assignments are skipped whole, anything unparsed falls back to a fixed word, glued -u is masked", () => {
+  assert.equal(commandTitle('DEPLOY_TOKEN="fixture markerABC" sleep 5'), "sleep …");
+  assert.equal(commandTitle("PW='a b' curl x"), "curl …");
+  assert.equal(commandTitle('A="x \\" y" B=2 node run.js'), "node …");
+  assert.equal(commandTitle('"weird prog" arg'), "command");
+  assert.equal(commandTitle("$(echo secret) go"), "command");
+  assert.equal(commandTitle("TOKEN=abc"), "command");
+  assert.equal(scrubLine("curl -ubuild:fixturepw https://e.test"), "curl -u… https://e.test");
+  assert.equal(scrubLine("npm run build -- --use-x"), "npm run build -- --use-x");
+});

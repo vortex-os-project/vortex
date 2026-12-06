@@ -78,6 +78,7 @@ export function scrubLine(s: unknown, max = TITLE_MAX): string {
   t = t.replace(/\b(pass(word)?|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=…");
   // credential-carrying options and headers: the value after them is masked
   t = t.replace(/(^|\s)(-u|--user|--password|--passwd|--token|--api-key|--auth)(\s+|=)\S+/gi, "$1$2$3…");
+  t = t.replace(/(^|\s)-u(?=[^\s-])\S+/g, "$1-u…"); // value glued to the flag: -uuser:pw
   t = t.replace(/\b(authorization\s*:\s*\S+|bearer|basic)\s+\S+/gi, "$1 …");
   t = t.replace(/\/\/[^/\s:@]+:[^/\s@]+@/g, "//…@"); // user:pass@host in URLs
   if (t.length > max) t = t.slice(0, max - 1) + "…";
@@ -89,13 +90,17 @@ export function scrubLine(s: unknown, max = TITLE_MAX): string {
  * program's name, never the raw command line (it can carry credentials that no
  * pattern list would recognise). Exported for tests.
  */
+export const COMMAND_FALLBACK_TITLE = "command";
 export function commandTitle(cmd: unknown): string {
-  if (typeof cmd !== "string") return "";
-  // skip leading VAR=value assignments, then take the program's base name
-  const words = cmd.trim().split(/\s+/).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
-  const prog = (words[0] ?? "").replace(/^["']|["']$/g, "").split(/[\\/]/).pop() ?? "";
-  const name = scrubLine(prog, 40);
-  return name ? (words.length > 1 ? `${name} …` : name) : "";
+  if (typeof cmd !== "string" || !cmd.trim()) return "";
+  // drop leading VAR=value assignments as whole units, quotes included
+  const rest = cmd.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|(?:\\.|[^\s"'\\])*)+\s+)+/, "");
+  const first = rest.split(/\s+/)[0] ?? "";
+  const prog = first.split(/[\\/]/).pop() ?? "";
+  // fail closed: anything that is not a plain program name (quotes, '=', '$', odd
+  // characters from a shape we did not parse) is never shown
+  if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/.test(prog)) return COMMAND_FALLBACK_TITLE;
+  return rest.trim().split(/\s+/).length > 1 ? `${prog} …` : prog;
 }
 
 function topicOf(prompt: unknown): string | undefined {
