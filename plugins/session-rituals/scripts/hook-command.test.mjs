@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vortexHookCommand, legacyHookCommands, BASE_BIN } from "../dist/hook-command.js";
@@ -107,11 +107,12 @@ test("round 1: entries with a different `if` / timeout are not duplicates; malfo
 });
 
 test("round 1: the CLI's target instance is CLAUDE_PROJECT_DIR when that is an instance, never the folder the session moved to", async () => {
-  const { resolveRepoRoot } = await import("../dist/cli-dispatch.js");
+  const { resolveRepoRoot, isHookInvocation } = await import("../dist/cli-dispatch.js");
   const { resolveInstanceDataDir } = await import("../../../modules/ontos/scripts/instance-root.mjs");
-  const a = await mkdtemp(join(tmpdir(), "vx-proj-a-"));
-  const b = await mkdtemp(join(tmpdir(), "vx-proj-b-"));
-  const plain = await mkdtemp(join(tmpdir(), "vx-proj-plain-"));
+  // realpath: a symlinked temp dir (macOS /var → /private/var) must not break the comparisons
+  const a = realpathSync(await mkdtemp(join(tmpdir(), "vx-proj-a-")));
+  const b = realpathSync(await mkdtemp(join(tmpdir(), "vx-proj-b-")));
+  const plain = realpathSync(await mkdtemp(join(tmpdir(), "vx-proj-plain-")));
   const saved = { cwd: process.cwd(), repo: process.env.VORTEX_REPO_ROOT, proj: process.env.CLAUDE_PROJECT_DIR };
   try {
     for (const d of [a, b]) {
@@ -121,10 +122,13 @@ test("round 1: the CLI's target instance is CLAUDE_PROJECT_DIR when that is an i
     delete process.env.VORTEX_REPO_ROOT;
     process.chdir(b);
     process.env.CLAUDE_PROJECT_DIR = a;
-    assert.equal(resolveRepoRoot(), a, "base CLI targets the instance the session started in");
+    assert.equal(resolveRepoRoot({ preferProjectDir: true }), a, "a hook targets the instance the session started in");
+    assert.equal(resolveRepoRoot(), b, "a command run directly (vortex update, init) targets the instance it is run in");
+    assert.ok(isHookInvocation(["session-start"]) && isHookInvocation(["guard", "write"]) && isHookInvocation(["now-record"]));
+    assert.ok(!isHookInvocation(["update"]) && !isHookInvocation(["init"]) && !isHookInvocation(["dashboard"]));
     assert.equal(resolveInstanceDataDir("fallback"), join(a, "data"), "ontos reads that instance too");
     process.env.CLAUDE_PROJECT_DIR = plain; // session started outside any instance
-    assert.equal(resolveRepoRoot(), b, "a non-instance project dir falls back to the old lookup");
+    assert.equal(resolveRepoRoot({ preferProjectDir: true }), b, "a non-instance project dir falls back to the old lookup");
     assert.equal(resolveInstanceDataDir("fallback"), join(b, "data"));
   } finally {
     process.chdir(saved.cwd);
