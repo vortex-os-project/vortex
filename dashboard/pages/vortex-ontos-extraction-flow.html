@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- reviewed: 0.18.48 2026-12-06 (instance-root now prefers CLAUDE_PROJECT_DIR; page does not describe data-dir lookup, nothing to change; round 3: hooks only) -->
+<!-- reviewed: 0.18.49 2026-12-06 -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -176,15 +176,15 @@
   <div class="finds">
     <div class="find bad">
       <div class="ct">이전 방식 — 상시 전체 마이닝 <span class="gr x">토큰 폭증</span></div>
-      <p>닫힌 대화 <b>전부</b>를 청크(~6000자)당 <b>LLM 1콜</b>로 마이닝. 게다가 매 청크에 기존 객체 <b>전체 ID(336개 ≈ 5,100토큰)</b>를 동봉해 중복을 피하게 함 → <b>그래프가 커질수록 복리로</b> 비싸짐. 오토파일럿/에이전트가 매 세션 자동 실행하니, 긴 세션 하나가 수십 콜 + 수십만 토큰. <code>vortex update</code>만 한 사용자도 토큰 폭탄을 맞을 수 있는 기본값이었다.</p>
+      <p>닫힌 대화 <b>전부</b>를 청크(~6000자)당 <b>LLM 1콜</b>로 마이닝. 게다가 매 청크에 기존 객체 <b>전체 ID(객체 수백 개면 수천 토큰)</b>를 동봉해 중복을 피하게 함 → <b>그래프가 커질수록 복리로</b> 비싸짐. 오토파일럿/에이전트가 매 세션 자동 실행하니, 긴 세션 하나가 수십 콜 + 수십만 토큰. <code>vortex update</code>만 한 사용자도 토큰 폭탄을 맞을 수 있는 기본값이었다.</p>
     </div>
     <div class="find ok">
       <div class="ct">현재 — 큐레이션 우선, 마이닝 옵트인 <span class="gr o">기본 OFF</span></div>
-      <p><b>① 그래프 = 큐레이션 소스에서.</b> 결정로그·실패장부·_memory·런북, 그리고 내 문서(projects·reference·reports·personal-records, 폴더 이름 대소문자는 상관없음)를 <code>rebuild-ontos</code>가 <b>결정적·무료(LLM 없음)</b>로 추출. 문서 속 <code>[[위키링크]]</code>는 버리지 않고 연결 후보로 저장. 단, 세션 시작의 자동 재구축은 결정로그·실패장부·메모리·런북이 바뀔 때만 돌므로, 문서만 고친 것은 다음 재구축 때 반영된다(지식그래프 동기화(<code>ontos.sync.enabled</code>)를 켠 경우는 매 시작마다 전체를 다시 구성하므로 문서도 그때 반영된다). 워크로그는 <b>6하원칙 + 이벤트 흔적</b>(결정/실패/반복실패→기계적방어)으로 강화해 그래프가 깨끗이 읽게 함. <b>② 대화 마이닝은 옵트인.</b> <code>enrich-conversation --scan</code>은 <code>ontos.conversationExtraction</code>(기본 false) 게이트 — OFF면 빈 출력·토큰 0. 켤 때만(또는 <code>--force</code> 일회성) 마이닝 — 게이트는 scan/emit에만 걸리고, 스킵 흔적은 <code>extraction_scan_status</code>(<code>curated-skip</code>/<code>mined</code>)로 남아 세션 시작 🧠 줄에 표시된다. <b>③ 상세는 온디맨드.</b> 그래프 사실의 원본 대화가 필요하면 그때 <code>metadata.sqlite</code> 전문검색 / recall로 조회(미리 안 씹음).</p>
+      <p><b>① 그래프 = 큐레이션 소스에서.</b> 결정로그·실패장부·_memory·런북, 그리고 내 문서(projects·reference·reports·personal-records, 폴더 이름 대소문자는 상관없음. 대소문자만 다른 폴더가 둘 다 있으면(리눅스) 둘 다 읽고, 그 안에 이름이 같은 문서가 있으면 두 문서가 하나로 합쳐지지 않도록 재구축이 아무것도 쓰지 않고 멈추며 동기화 재구성도 같음. 한쪽 이름을 바꾸거나 옮기면 다시 돎)를 <code>rebuild-ontos</code>가 <b>결정적·무료(LLM 없음)</b>로 추출. 문서 속 <code>[[위키링크]]</code>는 버리지 않고 연결 후보로 저장. 단, 세션 시작의 자동 재구축은 결정로그·실패장부·메모리·런북이 바뀔 때만 돌므로, 문서만 고친 것은 다음 재구축 때 반영된다(지식그래프 동기화(<code>ontos.sync.enabled</code>)를 켠 경우는 매 시작마다 전체를 다시 구성하므로 문서도 그때 반영된다). 워크로그는 <b>6하원칙 + 이벤트 흔적</b>(결정/실패/반복실패→기계적방어)으로 강화해 그래프가 깨끗이 읽게 함. <b>② 대화 마이닝은 옵트인.</b> <code>enrich-conversation --scan</code>은 <code>ontos.conversationExtraction</code>(기본 false) 게이트 — OFF면 빈 출력·토큰 0. 켤 때만(또는 <code>--force</code> 일회성) 마이닝 — 게이트는 scan/emit에만 걸리고, 스킵 흔적은 <code>extraction_scan_status</code>(<code>curated-skip</code>/<code>mined</code>)로 남아 세션 시작 🧠 줄에 표시된다. <b>③ 상세는 온디맨드.</b> 그래프 사실의 원본 대화가 필요하면 그때 <code>metadata.sqlite</code> 전문검색 / recall로 조회(미리 안 씹음).</p>
     </div>
     <div class="find rec">
       <div class="ct">효과 / 안전장치 <span class="gr r">핵심</span></div>
-      <p>업데이트하는 모든 사용자가 <b>기본적으로 토큰을 안 씀</b>(마이닝 OFF). 그래프의 핵심(주요 결정·반복 실패·인과)은 무료 기록 추출로 그대로 확보 — "이거 전에 겪음, 지금 X로 막힘" 가드도 유지. <b>normalized는 버려지지 않음</b>: recall(벡터·키워드) 검색 + 상세조회의 출처로 계속 쓰인다. 코드 게이트가 기본으로 막는다(설정이 정확히 <code>true</code>일 때만 마이닝). 그래프의 객체마다 원본 기록의 공개 등급이 붙고, 검증할 관계의 양 끝 객체 중 하나라도 비공개 등급(개인기록 문서의 기본값, 또는 문서에 <code>privacy: private</code> 표시)이거나 그래프에 없는 객체면, 다른 회사 모델이 검증했다고 해도 그 결과를 인정하지 않고 낮은 신뢰도로 남긴다. 이 등급 검사는 기록(워크로그 등)에서 뽑은 후보에 적용되고, 대화에서 뽑은 후보에는 아직 적용되지 않는다(그쪽은 아래 5중 게이트만). 설정하면 질문할 때마다 관련 사실을 그래프에서 찾아 넣어 주는 훅(<code>scripts/prompt-context.mjs</code>)도 쓸 수 있다.</p>
+      <p>업데이트하는 모든 사용자가 <b>기본적으로 토큰을 안 씀</b>(마이닝 OFF). 그래프의 핵심(주요 결정·반복 실패·인과)은 무료 기록 추출로 그대로 확보 — "이거 전에 겪음, 지금 X로 막힘" 가드도 유지. <b>normalized는 버려지지 않음</b>: recall(벡터·키워드) 검색 + 상세조회의 출처로 계속 쓰인다. 코드 게이트가 기본으로 막는다(설정이 정확히 <code>true</code>일 때만 마이닝). 그래프의 객체마다 원본 기록의 공개 등급이 붙고, 검증할 관계의 양 끝 객체 중 하나라도 비공개 등급(개인기록 문서의 기본값, 또는 문서에 <code>privacy: private</code> 표시)이거나 그래프에 없는 객체면, 다른 회사 모델이 검증했다고 해도 그 결과를 인정하지 않고 낮은 신뢰도로 남긴다. 이 등급 검사는 기록(워크로그 등)에서 뽑은 후보에 적용되고, 대화에서 뽑은 후보에는 아직 적용되지 않는다(그쪽은 아래 5중 게이트만). 설정하면 질문할 때마다 관련 사실을 그래프에서 찾아 넣어 주는 훅(<code>scripts/prompt-context.mjs</code>)도 쓸 수 있다. 이 훅은 세션을 시작한 인스턴스 폴더를 읽으므로, 세션이 다른 폴더로 옮겨 가도 같은 그래프를 본다(PowerShell에서는 현재 폴더 기준).</p>
     </div>
     <div class="find ok">
       <div class="ct">고도화 — 비용 절감과 병합 <span class="gr o">적용됨</span></div>

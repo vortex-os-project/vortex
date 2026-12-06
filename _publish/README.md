@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.48 -->
+<!-- docs-version: 0.18.49 -->
 
 ```
  __   __       _   _____  __
@@ -42,7 +42,7 @@ npx vortex init                                          # scaffold the instance
 
 - the per-agent files — `AGENTS.md` (the thin Codex-CLI entry, auto-loaded by Codex and other `AGENTS.md`-aware tools) plus thin routers `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, all pointing at `AI-RULES.md` (the single source of truth for shared rules) — so any agent host finds VortEX's behavior contract (these are generic templates you personalize over time);
 - the `data/` skeleton (`_memory/`, `worklog/`, `decision-log/`, `runbooks/`, `hubs/`, `inbox/`), your user-profile memory, and today's first worklog;
-- `.claude/settings.json` with the session hooks wired as `npx --no-install vortex session-start` / `… session-end` (the `--no-install` flag makes the auto-firing hook fail closed rather than install on a cache miss; resolving the bare `vortex` bin — local `node_modules/.bin` first, then PATH — lets the `global-setup` hook fire from any folder, not only where a local install exists), the write-guard hook (`vortex guard write` — denies literal control bytes in file writes; remove its `PreToolUse` group to opt out), plus the agent-mediated slash-commands in `.claude/commands/`;
+- `.claude/settings.json` with the session hooks wired (`session-start` / `session-end`). Every VortEX hook command first runs the copy in the folder the session started in (`node "${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/base/bin/vortex.mjs" …`), so the hooks keep acting on this instance after the agent moves into another folder; it then falls back to the relative path and to `npx --no-install vortex …` (the `--no-install` flag makes the auto-firing hook fail closed rather than install on a cache miss; resolving the bare `vortex` bin — local `node_modules/.bin` first, then PATH — lets the `global-setup` hook fire from any folder). The chain works in sh, Git Bash and PowerShell. Also wired: the write-guard hook (`vortex guard write` — denies literal control bytes in file writes; remove its `PreToolUse` group to opt out), plus the agent-mediated slash-commands in `.claude/commands/`;
 - `.agent/vortex.json` (auto-record config) and a minimal `package.json` with `"type":"module"` if none exists.
 
 `vortex import --from <folder>` brings an existing notes folder in — markdown is auto-classified (worklog / decision-log / …) and **attachments (PDFs, images, …) are copied byte-for-byte** into the same layout; credential files (`*.key`, `.env`, `secrets/` …) and oversized files are skipped and reported. As the framework improves, `vortex update` refreshes the installed templates **without ever overwriting a file you edited** (your edit is parked at `<file>.new`); `vortex doctor` checks instance health.
@@ -174,6 +174,15 @@ Viewing never changes your records; only explicit buttons act (health fixes,
 knowledge-graph extraction runs, code-map register / analyze / remove), and
 with extraction sync on, opening the extraction view may start a background
 rebuild. See `dashboard/README.md` for exactly what each button writes.
+
+Its first section, **running now**, shows what is running at this moment, so a
+progress check is a glance instead of a question to the agent: each Claude Code
+session on this machine with its sub-agents, background commands, `codex exec`
+cross-checks and scheduled prompts (recorded by an asynchronous hook into
+machine-local files; turn it off with `dashboard.nowBoard: false`), plus any status
+services you list in `dashboard.now.sources` that publish the same JSON shape —
+the only network calls it makes. Four views of the same data (machines and queues,
+a conveyor, a pixel shop, a list) switch from the top-right buttons.
 
 ```bash
 npx vortex dashboard            # start (or confirm) this instance's dashboard

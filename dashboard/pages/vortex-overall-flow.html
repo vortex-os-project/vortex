@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- reviewed: 0.18.48 2026-12-06 (gate: fileMode, C1; running-now board, round 2 checked; hook-path change checked, nothing to change; PR #12 rounds 1-2 checked) -->
+<!-- reviewed: 0.18.49 2026-12-06 -->
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -109,6 +109,8 @@
       <div class="node auto"><b>decision log</b> — "왜 X를 골랐나". 맥락+대안+이유.</div></div>
     <div class="branch"><div class="tag">에이전트가 실수할 때</div>
       <div class="node auto"><b>실패 장부</b> — 같은 실수 2회=규칙 게이트 의무화, 3회=기계적 방지책 제안(사다리).</div></div>
+    <div class="branch"><div class="tag">턴과 도구 호출마다 (훅)</div>
+      <div class="node auto"><b>지금 돌아가는 일 기록</b> — <code>vortex now-record</code>. 요청, 턴 끝, 서브에이전트, 백그라운드 명령, <code>codex exec</code> 교차 검토, 예약 작업을 세션마다 작은 파일 하나에 비동기로 적고, 대시보드 맨 위 "지금 돌아가는 일" 칸이 읽음. 끄기: <code>dashboard.nowBoard: false</code>.</div></div>
     <div class="branch"><div class="tag">과거를 언급할 때</div>
       <div class="node auto"><b>recall</b> — 키워드+의미 검색으로 지난 기록·대화를 한 문장으로 환기.</div></div>
   </div>
@@ -116,7 +118,7 @@
     <div class="branch" style="max-width:480px"><div class="tag">위험한 순간마다 — 가드 (훅)</div>
       <div class="node hook"><b>위험 동작 가드</b> — <code>npm publish</code>·<code>git push</code> 직전에 확인 대화상자. 실패장부 맥락에 더해 지식그래프 맥락("이 실수 ×N회 재발 — 덮는 규칙: X")까지 실어 보여줌. <b>메모리 라우터 가드</b> — "왜 결정했지 / 왜 또 깨지지" 류 질문을 감지하면 답하기 전에 결정 사슬·실패장부·recall에 근거하라는 지시를 주입. <b>쓰기 가드</b> — 파일 쓰기에 제어 문자가 섞이면 차단. <b>자기점검 넛지</b> — 매 턴 끝에, 자기 실수를 인정하고도 실패장부에 안 적었거나 확인 가능한 사실을 근거 없이 단정했으면 한 번 멈춰 권고.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">지식그래프 — 추출 3단계 계층</div>
-      <div class="node quiet">① <b>큐레이션(결정론)</b> — 결정·실패·메모리·runbook에서 무료로 추출, 기록이 바뀌면 세션 시작이 자동 재구축(기본·항상 켜짐). ② <b>워크로그 마이닝</b> — LLM으로 워크로그만 채굴(대화 마이닝의 약 1/20 비용), 시작 보고의 ⛏️ 줄이 1회 제안. ③ <b>대화 마이닝</b> — 대화 원문 채굴(고비용), 옵트인·기본 꺼짐. 추출물은 전부 '제안'으로 대기 — 확정은 사람만.</div></div>
+      <div class="node quiet">① <b>큐레이션(결정론)</b> — 결정·실패·메모리·runbook과 사용자 문서 폴더(projects, reference, reports, personal-records, 폴더 이름 대소문자는 가리지 않음)에서 무료로 추출, 결정·실패·메모리·runbook이 바뀌면 세션 시작이 자동 재구축(기본·항상 켜짐). ② <b>워크로그 마이닝</b> — LLM으로 워크로그만 채굴(대화 마이닝의 약 1/20 비용), 시작 보고의 ⛏️ 줄이 1회 제안. ③ <b>대화 마이닝</b> — 대화 원문 채굴(고비용), 옵트인·기본 꺼짐. 추출물은 전부 '제안'으로 대기 — 확정은 사람만.</div></div>
   </div>
   <div class="branches flat">
     <div class="branch" style="max-width:480px"><div class="tag">중간 아카이브 틱 (옵트인, 기본 꺼짐)</div>
@@ -150,7 +152,7 @@
     <tr><td><code>_session-archive/</code></td><td>대화 원문 (recall의 검색 대상)</td><td>자동 (훅·틱)</td></tr>
     <tr><td><code>ontos/sync/</code></td><td>지식그래프 동기화(옵트인) — 추출 결과·판정 파일. 한 번 쓰면 안 고치는 파일이라 git 충돌 없이 다른 PC와 공유</td><td>자동 (ontos 명령 · 손으로 고치지 않음)</td></tr>
     <tr><td><code>ontos/local/</code></td><td>이 PC에만 남는 것 — 민감 후보·그 판정·이전 상태(<code>legacy.json</code>). 자체 <code>.gitignore</code>로 git 제외</td><td>자동 (ontos 명령)</td></tr>
-    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개) · 업데이트 점검 결과 <code>update-status.json</code>(상태줄·대시보드가 읽음) · 지금 돌아가는 일 진행판 <code>now/sessions/</code>(세션마다 파일 하나, 대시보드가 읽음, 동기화 안 함)</td><td>자동 (배경 워커)</td></tr>
+    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개) · 업데이트 점검 결과 <code>update-status.json</code>(상태줄·대시보드가 읽음) · 지금 돌아가는 일 진행판 <code>now/sessions/</code>(세션마다 파일 하나, 대시보드가 읽음, 동기화 안 함)</td><td>자동 (배경 워커, 진행판은 훅)</td></tr>
     <tr><td><code>secrets/</code></td><td>비밀값(토큰·키). <code>vortex init</code>이 만드는 기본 <code>.gitignore</code>가 제외해 <b>git에 올라가지 않음</b></td><td>사용자 (옵트인 시에만 추적)</td></tr>
     <tr><td><code>.vortex/</code></td><td>기계 장부 (소유 명세·상태바·코치 상태·업그레이드 백업 <code>backups/</code>)</td><td>자동 (기계 전용)</td></tr>
   </table>

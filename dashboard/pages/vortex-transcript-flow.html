@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- reviewed: 0.18.48 2026-12-06 -->
+<!-- reviewed: 0.18.49 2026-12-06 -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -328,7 +328,7 @@
     </div>
     <div class="find rec">
       <div class="ct">현행 규칙 — ontos 추출과 대화 마이닝</div>
-      <p style="margin:4px 0"><b>추출은 3단계 계층:</b> ① <b>큐레이션(결정론)</b> — <code>rebuild-ontos</code>가 decision-log·실패장부·<code>_memory</code>·runbooks에서 무료·항상 켜짐으로 추출, 기록 변경 시 세션 시작이 자동 재구축. ② <b>워크로그 마이닝(중간층)</b> — LLM으로 워크로그만 채굴(대화 마이닝의 약 1/20 비용), 세션 시작 보고의 ⛏️ 줄이 최근 미채굴 워크로그가 있으면 가벼운 채굴 패스를 1회 제안. ③ <b>대화 마이닝(고비용)</b> — 정규화 대화를 ~6,000자 청크로 나눠 <b>청크당 LLM 1회</b>, <b>옵트인·기본 OFF</b>(<code>ontos.conversationExtraction: true</code>, 1회성은 <code>--force</code>). 이 흐름도의 ontos 경로가 바로 ③.</p>
+      <p style="margin:4px 0"><b>추출은 3단계 계층:</b> ① <b>큐레이션(결정론)</b> — <code>rebuild-ontos</code>가 decision-log·실패장부·<code>_memory</code>·runbooks와 사용자 문서 폴더(projects, reference, reports, personal-records, 이름의 대소문자는 가리지 않음)에서 무료·항상 켜짐으로 추출, 결정·실패·메모리·runbook이 바뀌면 세션 시작이 자동 재구축. ② <b>워크로그 마이닝(중간층)</b> — LLM으로 워크로그만 채굴(대화 마이닝의 약 1/20 비용), 세션 시작 보고의 ⛏️ 줄이 최근 미채굴 워크로그가 있으면 가벼운 채굴 패스를 1회 제안. ③ <b>대화 마이닝(고비용)</b> — 정규화 대화를 ~6,000자 청크로 나눠 <b>청크당 LLM 1회</b>, <b>옵트인·기본 OFF</b>(<code>ontos.conversationExtraction: true</code>, 1회성은 <code>--force</code>). 이 흐름도의 ontos 경로가 바로 ③.</p>
       <p style="margin:4px 0"><b>게이트와 흔적:</b> 옵트인 게이트는 scan/emit만 막고, <code>--ingest</code>·신뢰 조작은 게이트 밖. 게이트가 건너뛴 대화는 <code>extraction_scan_status</code>에 가시 흔적(<code>curated-skip</code>/<code>mined</code>)으로 남아 세션 시작 🧠 줄에 표시. 대화 단위 완료 도장(<code>extracted_at</code>)은 <b><code>--scan</code>만</b> 찍고, <code>--ingest</code>는 청크 상태만 기록.</p>
       <p style="margin:4px 0"><b>extract-then-merge:</b> 추출 요청에 기존 객체 카탈로그를 싣지 않아 청크당 ~5,100토큰 절감; 병합은 ingest의 로컬 해석 사다리(정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 — 애매하면 비병합). 증거 행에는 <b>message_at 날짜 앵커</b>(인용된 메시지의 실제 발화 시각 — LLM 출력이 아닌 파싱값).</p>
       <p style="margin:4px 0"><b>실행 표식:</b> <code>_indexes/ontos-extract-run.json</code> — 권고적 단일 실행 게이트, fail-open(심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급).</p>

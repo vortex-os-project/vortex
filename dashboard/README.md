@@ -58,11 +58,17 @@ Hover, focus or click an item for a detail layer (click pins it; Esc closes).
 `vortex now-record` (asynchronously — a turn or tool call never waits for it).
 It keeps one small file per session under `data/_indexes/now/sessions/`
 (machine-local, not synced): whether the session is working or idle, a short
-first line of the latest prompt (control characters removed, long
-token-shaped strings masked), and its sub-agents, background commands,
-running `codex exec` cross-checks and scheduled prompts. The list comes from
+first line of the latest prompt, and its sub-agents, background commands,
+running `codex exec` cross-checks and scheduled prompts. Control characters are
+removed and obvious credentials masked in everything it keeps (long opaque
+tokens, URL passwords, `NAME=value` where the name mentions a password, secret,
+token or API key, credential options such as `--token` or `-u`, and
+`Authorization` / `Bearer` / `Basic` values). A background command started
+without a description is titled by its program name only (`git …`), or by the
+fixed word `command` when the first word is not a plain program name (an
+assignment, a quote, a substitution); the command line itself is never stored. The list comes from
 the `background_tasks` snapshot Claude Code passes to its Stop and
-SubagentStop hooks, from the Agent / Bash / TaskStop tool events in between
+SubagentStop hooks, from the Agent / Task / Bash / TaskStop tool events in between
 (including failed or interrupted calls),
 and — for a task that finishes in the middle of a long turn — from the
 `<task-notification>` that Claude Code writes into the conversation
@@ -70,7 +76,8 @@ transcript (the dashboard reads it incrementally: at most the last 8 MB on first
 then only what was appended). Finished items
 stay visible for 15 minutes; an idle session with nothing running is hidden
 after 30 minutes; a session that says "working" but shows no activity for an
-hour is shown as unconfirmed. Turn recording off with
+hour is shown as unconfirmed; a session that ended, or has been silent for 12
+hours, is dropped. Turn recording off with
 `.agent/vortex.json` → `dashboard.nowBoard: false` (the hooks stay wired and do
 nothing).
 
@@ -88,8 +95,9 @@ to the slot — for example a status service for a home server:
 sent as `Authorization: Bearer …` to that URL only, and redirects are refused.
 At most 8 sources; each is fetched by the dashboard server with a 3-second
 timeout, a 512 KB limit and a 10-second cache. A source that fails keeps its
-last good picture marked stale, and every source shows when it was last
-updated, so a dead feed never looks healthy.
+last good picture marked stale; a source whose `generatedAt` is missing or more
+than 2 minutes old is shown as stale too, and every source shows when it was
+last updated, so a dead feed never looks healthy.
 
 The shape (`vortex-now/1`):
 
