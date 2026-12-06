@@ -18,6 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.52] — 2026-12-07
+
+### Fixed
+- **A busy session no longer shows as idle on "Running now".** When a prompt was queued while the previous turn was still finishing and another Stop hook made that turn continue (for example a language check asking for a rewrite), the previous turn ended more than 15 seconds after the new prompt and the session showed as idle while the new prompt was being worked on. A finish that belongs to an earlier prompt now never idles the session, however late it comes. As a safety net, the dashboard shows a session idle when its transcript's last record is the end of a turn written after the session went working, so a queued prompt the host merged into the previous turn cannot leave it "working" forever.
+- **A prompt that starts with pasted content now updates the session title.** Every prompt starting with `<` used to be treated as a harness notice and skipped, which also skipped prompts that begin with a paste. Only known notices are skipped now; for a prompt with pastes, the title comes from the words typed around them (also between two pastes), and a prompt that is only a paste shows "(pasted content)". Nothing inside a paste reaches the title, even when the paste itself contains such tags.
+- **The dashboard opens a transcript path only if it is a regular file.** The path comes from the session's board file; a FIFO or device there could block the dashboard. The file is opened without blocking and its type checked on the open file. A malformed timestamp in a board file no longer fails the whole response.
+
 ## [@vortex-os/base 0.18.51] — 2026-12-07
 
 ### Changed
