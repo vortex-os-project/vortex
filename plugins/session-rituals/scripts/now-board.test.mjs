@@ -319,3 +319,12 @@ test("a background task of another kind (e.g. workflow) closes when a fresh snap
   assert.equal(s.tasks["work-1"].type, "other");
   assert.equal(s.tasks["work-1"].status, "done");
 });
+
+test("lastRunningAt marks the last time a task was seen running and survives its closing", () => {
+  const s = run([
+    ev({ hook_event_name: "Stop", background_tasks: [{ id: "b9", type: "shell", status: "running", description: "x" }] }),
+    ev({ hook_event_name: "Stop", background_tasks: [] }),
+  ]);
+  assert.equal(s.tasks.b9.status, "done");
+  assert.equal(s.tasks.b9.lastRunningAt, new Date(T0).toISOString());
+});

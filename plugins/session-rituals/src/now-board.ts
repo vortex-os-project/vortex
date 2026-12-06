@@ -44,6 +44,8 @@ export interface NowTask {
   startedAt: string;
   updatedAt: string;
   endedAt?: string;
+  /** last time the task was seen running — lets the dashboard apply a later failure notice */
+  lastRunningAt?: string;
 }
 export interface NowSession {
   v: 1;
@@ -130,7 +132,10 @@ function upsert(s: NowSession, t: Omit<NowTask, "startedAt" | "updatedAt"> & { s
     startedAt: prev?.startedAt ?? t.startedAt ?? now,
     updatedAt: now,
   };
-  if (next.status === "running") delete next.endedAt;
+  if (next.status === "running") {
+    delete next.endedAt;
+    next.lastRunningAt = now;
+  }
   else next.endedAt = prev && prev.status !== "running" && prev.endedAt ? prev.endedAt : now;
   s.tasks[t.id] = next;
 }

@@ -27,6 +27,9 @@ const lines = [
   { type: "user", timestamp: iso(t0 + 20_000), message: { role: "user", content: "<task-notification><task-id>quoted1</task-id><status>completed</status></task-notification>" } },
   // the harness's own queue record → counts
   { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 20_000), content: "<task-notification>\n<task-id>real1</task-id>\n<status>completed</status>\n</task-notification>" },
+  { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 30_000), content: "<task-notification>\n<task-id>failedThenDone</task-id>\n<status>failed</status>\n</task-notification>" },
+  { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 30_000), content: "<task-notification>\n<task-id>onlyDone</task-id>\n<status>failed</status>\n</task-notification>" },
+  { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 30_000), content: "<task-notification>\n<task-id>resumedDone</task-id>\n<status>failed</status>\n</task-notification>" },
   // an old notice for a task the board updated later (resumed sub-agent) → must not win
   { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 1_000), content: "<task-notification>\n<task-id>resumed1</task-id>\n<status>completed</status>\n</task-notification>" },
 ];
@@ -38,7 +41,17 @@ writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s1.json"), JSON
     quoted1: task("quoted1", "shell", t0), real1: task("real1", "shell", t0), resumed1: task("resumed1", "subagent", t0 + 5_000),
     oldDone: { ...task("oldDone", "shell", Date.now() - 20 * 60_000), status: "done", endedAt: iso(Date.now() - 20 * 60_000) },
     late1: task("late1", "shell", t0),
+    // closed as done by a snapshot AFTER it had failed (failure notice at t0+30s, last seen running t0+10s)
+    failedThenDone: { ...task("failedThenDone", "shell", t0 + 40_000), status: "done", endedAt: iso(t0 + 40_000), lastRunningAt: iso(t0 + 10_000) },
+    // resumed sub-agent: an old failure notice (t0+30s) predates its last run (t0+50s) → stays done
+    resumedDone: { ...task("resumedDone", "subagent", t0 + 55_000), status: "done", endedAt: iso(t0 + 55_000), lastRunningAt: iso(t0 + 50_000) },
     newDone: { ...task("newDone", "shell", Date.now() - 2 * 60_000), status: "done", endedAt: iso(Date.now() - 2 * 60_000) },
+  }, ended: {}, at: {},
+}));
+writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s3.json"), JSON.stringify({
+  v: 1, host: "claude-code", sessionId: "sess-closed", project: "p", cwd: "p", transcriptPath: transcript,
+  state: "idle", since: iso(t0), updatedAt: iso(Date.now()), tasks: {
+    onlyDone: { id: "onlyDone", type: "shell", title: "onlyDone", status: "done", startedAt: iso(t0), updatedAt: iso(t0 + 40_000), endedAt: iso(t0 + 40_000), lastRunningAt: iso(t0 + 10_000) },
   }, ended: {}, at: {},
 }));
 writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s2.json"), JSON.stringify({
@@ -92,6 +105,9 @@ ok(st("resumed1") === "running", `older notice does not finish a task updated la
 ok(!doc.items.some((i) => i.id.includes("sess-end")), "ended session hidden");
 ok(st("oldDone") === undefined && st("newDone") === "done", `finished 20 min ago hidden, 2 min ago shown (${st("oldDone")}, ${st("newDone")})`);
 ok(st("late1") === "running", "late1 running before its notice");
+ok(st("failedThenDone") === "failed", `failure notice outranks a later snapshot "done" (state=${st("failedThenDone")})`);
+ok(st("onlyDone") === "failed", `notices are read even when every task of a session is already closed (state=${st("onlyDone")})`);
+ok(st("resumedDone") === "done", `an older failure notice does not touch a task that ran again after it (state=${st("resumedDone")})`);
 // 2 MB of other records (incl. a multi-byte filler) then the notice — beyond any small tail window
 const NL = String.fromCharCode(10);
 const filler = JSON.stringify({ type: "assistant", timestamp: iso(Date.now()), message: { content: "가나다".repeat(300) } }) + NL;

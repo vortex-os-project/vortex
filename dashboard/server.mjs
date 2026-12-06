@@ -1262,12 +1262,22 @@ function localNow(nowMs) {
     const age = nowMs - live;
     if (age > NOW_SESSION_DROP_MS || s.state === "ended") continue;
     const tasks = Object.values(s.tasks || {}).filter((t) => t && typeof t.id === "string");
-    if (typeof s.transcriptPath === "string" && tasks.some((t) => t.status === "running" && (t.type === "shell" || t.type === "subagent"))) {
+    // read notices whenever a background task is running OR was closed as done (a snapshot may
+    // have closed one whose failure notice is the real outcome)
+    if (typeof s.transcriptPath === "string" && tasks.some((t) => (t.status === "running" || t.status === "done") && t.type !== "schedule" && !t.id.startsWith("tu:"))) {
       const notices = nowTaskNotices(s.transcriptPath);
       if (notices) for (const t of tasks) {
-        const n = t.status === "running" ? notices.get(t.id) : null;
-        if (n && NOW_NOTICE_STATUS[n.status] && n.at > (Date.parse(t.updatedAt) || 0)) {
-          t.status = NOW_NOTICE_STATUS[n.status];
+        const n = notices.get(t.id);
+        const to = n && NOW_NOTICE_STATUS[n.status];
+        if (!to) continue;
+        if (t.status === "running" && n.at > (Date.parse(t.updatedAt) || 0)) {
+          t.status = to;
+          t.endedAt = new Date(n.at).toISOString();
+        } else if (t.status === "done" && to !== "done" && n.at >= (Date.parse(t.lastRunningAt || t.startedAt) || Infinity)) {
+          // a snapshot closed it as done after the task had already reported failing/stopping:
+          // the notice is the more specific outcome (a notice older than the task's last run,
+          // e.g. a resumed sub-agent's earlier failure, does not apply)
+          t.status = to;
           t.endedAt = new Date(n.at).toISOString();
         }
       }
