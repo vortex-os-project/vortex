@@ -66,19 +66,12 @@ export interface NowSession {
   /** the prompt the session is currently working on (Claude Code's prompt_id) */
   promptId?: string;
   /** earlier prompt ids replaced by a newer prompt, with when that happened — a Stop of
-   *  theirs arriving shortly after must not idle the session */
+   *  theirs arriving afterwards must not idle the session */
   supersededPrompts?: { id: string; at: number }[];
 }
 
 const KEEP_FINISHED_MS = 15 * 60 * 1000;
 const SUPERSEDED_MAX = 20;
-/**
- * How long after a newer prompt a superseded prompt's Stop is still treated as the
- * previous turn's late finish (observed gap: about one second). A later Stop with the
- * old id is a real end — e.g. a queued prompt the host merged into the running turn —
- * and idles the session as before, so nothing can stay "working" forever.
- */
-const SUPERSEDED_STOP_WINDOW_MS = 15_000;
 function supersededList(s: NowSession): { id: string; at: number }[] {
   const v = s.supersededPrompts;
   return Array.isArray(v) ? v.filter((x) => x && typeof x.id === "string" && typeof x.at === "number") : [];
@@ -140,12 +133,20 @@ export function commandTitle(cmd: unknown): string {
   return words.length > 1 ? `${prog} …` : prog;
 }
 
-function topicOf(prompt: unknown): string | undefined {
+// Harness-injected turns are not the user's topic. Only these known wrappers are skipped: a
+// prompt that merely STARTS with pasted content is still the user's own request.
+const HARNESS_TURN = /^<(task-notification|agent-handback|local-command-|command-name|command-message|system-reminder)/;
+const PASTED_BLOCK = /<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g;
+export const PASTED_TOPIC = "(pasted content)";
+export function topicOf(prompt: unknown): string | undefined {
   if (typeof prompt !== "string") return undefined;
   const first = prompt.trim();
-  // harness-injected turns (task notifications, agent hand-backs) are not the user's topic
-  if (!first || first.startsWith("<")) return undefined;
-  const line = first.split(/\r?\n/).find((l) => l.trim()) ?? "";
+  if (!first || HARNESS_TURN.test(first)) return undefined;
+  // the user's own words around pasted blocks are the topic; a paste alone gets a fixed label
+  const own = first.replace(PASTED_BLOCK, "\n").trim();
+  if (!own) return PASTED_TOPIC;
+  const line = own.split(/\r?\n/).find((l) => l.trim()) ?? "";
+  if (line.trim().startsWith("<")) return undefined;
   return scrubLine(line, 80) || undefined;
 }
 
@@ -372,12 +373,14 @@ export function applyNowEvent(
     }
   } else if (ev === "Stop" || ev === "StopFailure") {
     // StopFailure: the turn ended on an API error — the session is no longer working.
-    // A Stop that belongs to a turn already superseded by a newer prompt — and that
-    // started within a few seconds of it — is the previous turn's late finish, not
-    // the end of the current work: keep "working", still take its snapshot.
+    // A Stop that belongs to a turn already superseded by a newer prompt is the previous
+    // turn's late finish, not the end of the current work: keep "working", still take its
+    // snapshot. No time window: another Stop hook can block the turn end and stretch the
+    // old turn for minutes. If the host merged the queued prompt into that turn (so no later
+    // Stop comes), the dashboard sees the transcript's end-of-turn record and shows idle.
     const pid = promptIdOf(p);
     const sup = pid ? supersededList(s).find((x) => x.id === pid) : undefined;
-    const lateFinish = !!sup && nowMs >= sup.at && nowMs - sup.at <= SUPERSEDED_STOP_WINDOW_MS;
+    const lateFinish = !!sup && nowMs >= sup.at;
     if (!lateFinish) setState("idle");
     applySnapshot(s, p, now, nowMs);
   } else if (ev === "SubagentStop") {

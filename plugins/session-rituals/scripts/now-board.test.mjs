@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promis
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir } from "../dist/now-board.js";
+import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir, topicOf, PASTED_TOPIC } from "../dist/now-board.js";
 import { ensureVortexHooks, NOW_RECORD_COMMAND } from "../dist/ensure-hooks.js";
 
 const SID = "f590145d-cb63-471d-997a-2d3ba2c7b526";
@@ -387,17 +387,30 @@ test("Stops without a prompt id, or with an unknown one, behave as before", () =
   assert.ok(!s.supersededPrompts.some((x) => x.id === "../bad id") && s.promptId !== "../bad id");
 });
 
-test("round 1: an old-id Stop that is the LAST Stop (host merged the queued prompt) still idles the session after the window", () => {
+test("a superseded Stop keeps the session working however late it comes (a blocking Stop hook can stretch the old turn)", () => {
   let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
   s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
-  // merged turn ends 40 s later with A's id and nothing follows
+  // the old turn ends 40 s later (another Stop hook made it rewrite its answer)
   s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 50_000);
-  assert.equal(s.state, "idle", "outside the late-finish window the Stop is a real end");
-  // inside the window it is the previous turn's late finish
-  let u = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
-  u = applyNowEvent(u, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
-  u = applyNowEvent(u, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 11_000);
-  assert.equal(u.state, "working");
+  assert.equal(s.state, "working", "the queued prompt B is still to be answered");
+  // B's own Stop ends the work (a merged turn that never sends B's Stop is caught by the
+  // dashboard reading the transcript's end-of-turn record)
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-B", background_tasks: [] }), "/inst", T0 + 90_000);
+  assert.equal(s.state, "idle");
+});
+
+test("topic: a prompt that starts with pasted content takes the user's own words; harness turns are skipped", () => {
+  const P = '<pasted_content id="x1">\n| a | b |\n</pasted_content id="x1">';
+  assert.equal(topicOf(P + "\n\nwhich step next"), "which step next");
+  assert.equal(topicOf("look at this table\n" + P), "look at this table");
+  assert.equal(topicOf(P), PASTED_TOPIC);
+  assert.equal(topicOf("<task-notification>\n<task-id>x</task-id>\n</task-notification>"), undefined);
+  assert.equal(topicOf("<system-reminder>x</system-reminder>"), undefined);
+  assert.equal(topicOf("plain question"), "plain question");
+  // a prompt submitted through the board: the paste no longer hides the topic
+  let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "first", prompt_id: "p-1" })]);
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: P + "\n\nsecond", prompt_id: "p-2" }), "/inst", T0 + 5_000);
+  assert.equal(s.topic, "second");
 });
 
 test("round 1: a malformed supersededPrompts field in the board file does not break recording", () => {
