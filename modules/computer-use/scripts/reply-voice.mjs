@@ -91,18 +91,27 @@ export function applyLexicon(text, lexicon) {
 // `--parallel 2`, `reply-voice.mjs`) is read as its text — dropping it left holes in the spoken sentence
 // ("…, 확장, …"). Anything else inside backticks (paths, expressions, key=value, long snippets) stays
 // unreadable aloud and is dropped as before. Leading option dashes are not voiced.
-// Secret-looking tokens are never voiced (the spoken line reaches the TTS process and the speakers):
-// a 16+ run of letters/digits with no separator, 9+ digits in a row, or a 10+ token mixing digits with
-// upper- and lower-case letters. Underscores are read as spaces (later markup stripping would otherwise
-// glue `build_cache` into "buildcache"), and a trailing period is dropped so it can't end the sentence.
+// Only NAME-shaped code is voiced (allow-list, not a secret detector: the spoken line reaches the TTS
+// process and the speakers, and a short password or one-time code must never be read). Split on
+// . _ + - and spaces; every piece must be a word of letters only (≤ 15), a number of ≤ 4 digits, or a
+// short letter+digit mix of ≤ 5 characters (gb10, x64, mp3); and at least one piece must be a word of
+// 2+ letters. So `deploy-tool`, `reply-voice.mjs`, `node-24`, `parallel 2` are read, while `482731`,
+// `2f7a9c4e8b1d6a3`, `Ab3cD4eF-Gh5iJ6kL` and bare version numbers are dropped. Underscores are read as
+// spaces (later markup stripping would otherwise glue `build_cache` into "buildcache"), and a trailing
+// period is dropped so it can't end the sentence.
 const SPEAKABLE_CODE = /^[A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*(?: [A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*){0,2}$/;
-const looksSecret = (t) => /[A-Za-z0-9]{16,}/.test(t) || /\d{9,}/.test(t)
-  || t.split(/[\s._+-]+/).some((w) => w.length >= 10 && /\d/.test(w) && /[a-z]/.test(w) && /[A-Z]/.test(w));
+const LETTERS = /^[A-Za-z가-힣]+$/;
+const namePiece = (p) => (LETTERS.test(p) && p.length <= 15) || /^\d{1,4}$/.test(p)
+  || (/^[A-Za-z0-9]{1,5}$/.test(p) && /[A-Za-z]/.test(p));
+function nameShaped(t) {
+  const pieces = t.split(/[\s._+-]+/).filter(Boolean);
+  return pieces.length > 0 && pieces.every(namePiece) && pieces.some((p) => LETTERS.test(p) && p.length >= 2);
+}
 export function speakableCode(code) {
   const raw = String(code || '').trim();
   if (raw.length > 32) return '';                       // length is checked before any trimming of dashes/dots
   const t = raw.replace(/^-{1,2}(?=[A-Za-z])/, '').replace(/\.+$/, '');
-  if (!SPEAKABLE_CODE.test(t) || looksSecret(t)) return '';
+  if (!SPEAKABLE_CODE.test(t) || !nameShaped(t)) return '';
   return t.replace(/_/g, ' ');
 }
 

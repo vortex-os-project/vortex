@@ -237,10 +237,11 @@ for (const c of ['/etc/systemd/system/app.service.d/override.conf', 'data/Projec
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 입니다');
 for (const c of ['AbC4dszNGes70HIJK12L6DRx', '1796529208123', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`secret-looking dropped: ${c}`, speakableCode(c) === '');
-check('underscores read as spaces, not glued', scrubInline('`a_b` and `build_cache.json`') === 'a b and build cache.json');
+check('underscores read as spaces, not glued', scrubInline('`my_var` and `build_cache.json`') === 'my var and build cache.json');
 check('trailing period does not end the sentence', speakableCode('www.example.com.') === 'www.example.com');
 check('length checked before dash trimming', speakableCode('--experimental-network-inspection') === '');
-check('version-like names still read', speakableCode('v2.1.337') === 'v2.1.337' && speakableCode('node-24') === 'node-24');
+check('name with short number still read', speakableCode('node-24') === 'node-24' && speakableCode('gb10-busy'.replace('gb10','x64')) === 'x64-busy');
+for (const c of ['482731', '2f7a9c4e8b1d6a3', 'Ab3cD4eF-Gh5iJ6kL', '8q3mn7v5한2r9kx4p6', 'v2.1.337', '2+2', 'abcdefghijklmnopq']) check(`not name-shaped, dropped: ${c}`, speakableCode(c) === '');
 check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `deploy-tool` 확장을 만들었습니다.', 400).includes("deploy-tool"));
 
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
