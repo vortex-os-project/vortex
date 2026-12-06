@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/computer-use — unreleased]
+
+### Fixed
+- **Spoken replies no longer skip short names written as inline code.** A reply like "the new program, `deploy-tool` extension, firewall settings" was read aloud with a hole where the name was, because everything inside backticks was dropped. A short, speakable name (a command, tool, package or file name, up to three words and 32 characters; leading option dashes are not voiced) is now read as its text. Paths, expressions, `key=value` and longer snippets inside backticks are still dropped.
+
 ## [@vortex-os/computer-use 0.11.2] — 2026-12-05
 
 - **A voice-schedule exception that ends by itself.** `voiceSchedule.override` — `{ "mode": "on" | "mute", "until": "YYYY-MM-DD HH:MM" }`, in the schedule's time zone — makes the machine speak or stay silent until that minute, ahead of the weekday, time and holiday rules; afterwards it is ignored and the normal schedule applies, so a "keep voice on until tomorrow 18:00" can never be forgotten in place. The env var and the `"off"`/`"mute"` switches still win. An end more than 31 days ahead, or a malformed exception, is treated as a broken schedule and mutes (fail-closed, like the rest of the schedule). The end is resolved to one real instant: on a clock rollback the first occurrence counts, and a time inside a skipped period counts until the first valid minute after it.

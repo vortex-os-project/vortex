@@ -87,10 +87,20 @@ export function applyLexicon(text, lexicon) {
   return s.replace(re, (m) => byKey.get(m.toLowerCase()) ?? m);
 }
 
+// Inline code: a short, speakable name (a command, tool, package or file name such as `deploy-tool`,
+// `--parallel 2`, `reply-voice.mjs`) is read as its text — dropping it left holes in the spoken sentence
+// ("…, 확장, …"). Anything else inside backticks (paths, expressions, key=value, long snippets) stays
+// unreadable aloud and is dropped as before. Leading option dashes are not voiced.
+const SPEAKABLE_CODE = /^[A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*(?: [A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*){0,2}$/;
+export function speakableCode(code) {
+  const t = String(code || '').trim().replace(/^-{1,2}(?=[A-Za-z])/, '');
+  return t.length <= 32 && SPEAKABLE_CODE.test(t) ? t : '';
+}
+
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
 export function scrubInline(s) {
   s = String(s || '');
-  s = s.replace(/`[^`]*`/g, ' ');                   // inline code (unreadable aloud)
+  s = s.replace(/`([^`]*)`/g, (_, code) => ` ${speakableCode(code)} `); // inline code: keep short names, drop the rest
   s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');  // links/images -> their text
   s = s.replace(/[*_~]+/g, '');                     // bold/italic/strike marks
   s = s.replace(/\s+/g, ' ').trim();

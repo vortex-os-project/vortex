@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Unit tests for reply-voice.mjs (pure logic: spoken composition + transcript-turn parsing).
 // Run: npm run test:reply  (or: node scripts/test-reply-voice.mjs). No desktop / TTS needed.
-import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC, applyLexicon, mergeLexicon, DEFAULT_LEXICON } from './reply-voice.mjs';
+import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC, applyLexicon, mergeLexicon, DEFAULT_LEXICON, scrubInline, speakableCode } from './reply-voice.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
@@ -226,6 +226,17 @@ console.log('=== parseTurn ===');
   const t2 = parseTurn([toolResult(), asst(text('답변'))]);
   check('sawBoundary reflects whether the typed prompt was reached', t.sawBoundary === true && t2.sawBoundary === false);
 }
+
+// ── inline code: short speakable names are read, the rest dropped ──
+console.log('\ninline code');
+check('short tool name is read', scrubInline('지금까지 새 프로그램, `deploy-tool` 확장, 방화벽 설정') === '지금까지 새 프로그램, deploy-tool 확장, 방화벽 설정');
+check('option dashes not voiced', speakableCode('--parallel 2') === 'parallel 2');
+check('file name is read', speakableCode('reply-voice.mjs') === 'reply-voice.mjs');
+check('Korean token is read', speakableCode('대장') === '대장');
+for (const c of ['/etc/systemd/system/app.service.d/override.conf', 'data/Projects/x.md', 'in_flight=0', 'a.b(c)', 'npm i @vortex-os/base@latest', 'X-Request-Deadline: 1796529208123', 'one two three four', '']) check(`dropped: ${JSON.stringify(c)}`, speakableCode(c) === '');
+check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
+check('dropped code leaves no double space', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 입니다');
+check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `deploy-tool` 확장을 만들었습니다.', 400).includes("deploy-tool"));
 
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
 process.exit(fail ? 1 : 0);
