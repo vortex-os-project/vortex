@@ -63,9 +63,19 @@ export interface NowSession {
   ended: Record<string, string>;
   /** per key ("state", "crons", task id): start time of the hook process whose change it reflects */
   at: Record<string, number>;
+  /** the prompt the session is currently working on (Claude Code's prompt_id) */
+  promptId?: string;
+  /** earlier prompt ids replaced by a newer prompt — their late Stop must not idle the session */
+  supersededPrompts?: string[];
 }
 
 const KEEP_FINISHED_MS = 15 * 60 * 1000;
+const SUPERSEDED_MAX = 20;
+/** Claude Code's prompt_id (a short opaque id), or "" when absent or odd-shaped. */
+function promptIdOf(p: Record<string, unknown>): string {
+  const v = p.prompt_id;
+  return typeof v === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(v) ? v : "";
+}
 const MAX_TASKS = 60;
 const TITLE_MAX = 90;
 /** scrubLine works on at most this many characters (it only ever keeps a short line). */
@@ -337,9 +347,22 @@ export function applyNowEvent(
     setState("working");
     const topic = topicOf(p.prompt);
     if (topic && s.at.state === nowMs) s.topic = topic;
+    // Remember which prompt is current. A prompt the user QUEUES while the previous
+    // turn is still finishing fires this hook before that turn's Stop; the earlier
+    // prompt id is kept as superseded so its late Stop does not mark us idle.
+    const pid = promptIdOf(p);
+    if (pid && s.at.state === nowMs) {
+      if (s.promptId && s.promptId !== pid) {
+        s.supersededPrompts = [...(s.supersededPrompts ?? []).filter((x) => x !== s.promptId), s.promptId].slice(-SUPERSEDED_MAX);
+      }
+      s.promptId = pid;
+    }
   } else if (ev === "Stop" || ev === "StopFailure") {
-    // StopFailure: the turn ended on an API error — the session is no longer working
-    setState("idle");
+    // StopFailure: the turn ended on an API error — the session is no longer working.
+    // A Stop that belongs to a turn already superseded by a newer prompt ends THAT
+    // turn, not the session's current work: keep "working", still take its snapshot.
+    const pid = promptIdOf(p);
+    if (!(pid && (s.supersededPrompts ?? []).includes(pid))) setState("idle");
     applySnapshot(s, p, now, nowMs);
   } else if (ev === "SubagentStop") {
     applySnapshot(s, p, now, nowMs);
