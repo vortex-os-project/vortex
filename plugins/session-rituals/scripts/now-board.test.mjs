@@ -415,6 +415,9 @@ test("topic: a prompt that starts with pasted content takes the user's own words
   assert.equal(topicOf("before\n<pasted_content id=\"u\">\nsecret"), "before");
   // the user's words BETWEEN two pastes are kept
   assert.equal(topicOf(P + "\ncompare the two\n" + P.replace(/x1/g, "x2")), "compare the two");
+  // a closing tag with ANOTHER id inside a paste does not end it early
+  assert.equal(topicOf('<pasted_content id="outer">\n</pasted_content id="example">\nsample text\n</pasted_content id="outer">'), PASTED_TOPIC);
+  assert.equal(topicOf('<pasted_content id="outer">\n</pasted_content id="example">\nsample\n</pasted_content id="outer">\nmine'), "mine");
   // a look-alike tag name is ordinary text, not a paste
   assert.equal(topicOf("Explain <pasted_content_example> in the docs"), "Explain <pasted_content_example> in the docs");
   // the outer block left open, an inner one closed: nothing after the inner close leaks

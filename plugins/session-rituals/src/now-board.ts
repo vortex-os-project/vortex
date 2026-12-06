@@ -136,22 +136,33 @@ export function commandTitle(cmd: unknown): string {
 // Harness-injected turns are not the user's topic. Only these known wrappers are skipped: a
 // prompt that merely STARTS with pasted content is still the user's own request.
 const HARNESS_TURN = /^<(task-notification|agent-handback|local-command-[a-z]+|command-name|command-message|system-reminder)[\s>]/;
-// A paste tag: the exact name followed by whitespace or ">" (a look-alike such as
-// <pasted_content_example> is ordinary text). An opening tag with no ">" runs to the end.
-const PASTE_TAG = /<(\/?)pasted_content(?=[\s>])[^>]*>?/g;
+// An opening paste tag: the exact name followed by whitespace or ">" (a look-alike such as
+// <pasted_content_example> is ordinary text), with its attributes (the host gives each paste
+// a random id and closes it with the same attributes). An opening tag with no ">" runs to the end.
+const PASTE_OPEN_TAG = /<pasted_content(?=[\s>])([^>]*)(>?)/y;
 export const PASTED_TOPIC = "(pasted content)";
-/** The prompt with every pasted block removed, counting nesting: only text outside all
- *  blocks is kept (also text BETWEEN two blocks). An unclosed block drops the rest. Linear. */
+/** The prompt with every pasted block removed: a block runs from its opening tag to the
+ *  closing tag with the SAME attributes (id), so tags quoted inside a paste never end it
+ *  early. Text outside the blocks is kept (also text BETWEEN two blocks); a block with no
+ *  matching close drops the rest. Every search moves forward, so it is linear. */
 function withoutPastes(s: string): { own: string; pasted: boolean } {
-  let own = "", depth = 0, last = 0, pasted = false;
-  for (const m of s.matchAll(PASTE_TAG)) {
+  let own = "", pos = 0, pasted = false;
+  for (;;) {
+    const at = s.indexOf("<pasted_content", pos);
+    if (at < 0) break;
+    PASTE_OPEN_TAG.lastIndex = at;
+    const m = PASTE_OPEN_TAG.exec(s);
+    if (!m) { own += s.slice(pos, at + 1); pos = at + 1; continue; }   // a look-alike: plain text
     pasted = true;
-    if (depth === 0) own += s.slice(last, m.index);
-    if (m[1]) { if (depth > 0) depth--; } else depth++;
-    last = (m.index ?? 0) + m[0].length;
-    if (depth === 0) own += "\n";
+    own += s.slice(pos, at) + "\n";
+    if (!m[2]) { pos = s.length; break; }   // the opening tag never closes
+    const close = "</pasted_content" + m[1] + ">";
+    const end = s.indexOf(close, at + m[0].length);
+    if (end < 0) { pos = s.length; break; }
+    pos = end + close.length;
+    own += "\n";
   }
-  if (depth === 0) own += s.slice(last);
+  own += s.slice(pos);
   return { own, pasted };
 }
 export function topicOf(prompt: unknown): string | undefined {
