@@ -536,7 +536,9 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       const { recordNowEvent } = await import("./now-board.js");
       const { resolveInstanceRoot } = await import("./guard.js");
       const { readStdinBounded } = await import("./session-end-detach.js");
-      const payload = await readStdinBounded(1000);
+      // tool results can be large (an Agent report, a long command output) and the ids we
+      // need sit AFTER tool_response in the payload, so read well past the default 256K chars
+      const payload = await readStdinBounded(3000, 16 * 1024 * 1024);
       let cwd = process.cwd();
       try {
         const j = JSON.parse(payload);

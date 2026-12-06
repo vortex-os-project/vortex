@@ -17,6 +17,7 @@ writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: {
   // a token with a line break makes the request header invalid; the error must not quote it
   { id: "badtok", label: "badtok", url: `http://127.0.0.1:${PORT_SRC}/slots`, token: "abc" + String.fromCharCode(10) + "SECRETVALUE" },
   { id: "moved", label: "moved", url: `http://127.0.0.1:${PORT_SRC}/slots` },
+  { id: "objid", label: "objid", url: `http://127.0.0.1:${PORT_SRC}/objid` },
 ] } } }));
 const t0 = Date.now() - 60_000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -46,6 +47,10 @@ writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s2.json"), JSON
 
 let hugeBytesSent = 0;
 const src = http.createServer((req, res) => {
+  if (req.url === "/objid") {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: { toString: null } }, { id: "ok1", kind: "constructor" }], items: [{ id: { toString: null }, title: "x" }] }));
+  }
   if (req.url === "/missing") { res.writeHead(404); return res.end(); }
   if (req.url === "/slots") {
     res.writeHead(200, { "content-type": "application/json" });
@@ -97,6 +102,7 @@ doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
 ok(st("late1") === "stopped", `notice after 2 MB appended, followed by 2 MB more, still found (state=${st("late1")})`);
 ok(st("real1") === "done", "earlier notice still remembered after incremental reads");
 const raw = JSON.stringify(doc);
+ok(srcMeta("objid")?.ok === true && doc.resources.some((r) => r.id === "objid:ok1") && !doc.items.some((i) => i.id.startsWith("objid:")), "object-valued ids are dropped without breaking the source");
 ok(srcMeta("badtok")?.error === "invalid token header" && !raw.includes("SECRETVALUE"), `token never echoed in a source error (error=${srcMeta("badtok")?.error})`);
 ok(doc.resources.some((r) => r.id === "moved:r"), "moved source shows its data before the address changes");
 // change the address of an existing source to one that fails: the old address's data must not stay

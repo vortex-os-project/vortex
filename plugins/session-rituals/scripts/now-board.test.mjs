@@ -144,7 +144,7 @@ test("recordNowEvent writes per-session files, honors the off switch, removes on
 
 test("init wires the recorder async on every board event, idempotently; global-setup does not", () => {
   const r = ensureVortexHooks({}, { guard: true });
-  for (const evn of ["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
+  for (const evn of ["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
     const groups = r.settings.hooks[evn].filter((g) => g.hooks.some((h) => h.command === NOW_RECORD_COMMAND));
     assert.equal(groups.length, 1, evn);
     assert.equal(groups[0].hooks[0].async, true);
@@ -283,4 +283,30 @@ test("PostToolUseFailure closes the entry its PreToolUse opened (failed, or stop
   assert.equal(s.tasks["tu:toolu_F2"].status, "stopped");
   // a failed ordinary command never touches the board
   assert.equal(applyNowEvent(s, ev({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_use_id: "toolu_F3", tool_input: { command: "ls" } }), "/inst", T0 + 7000), null);
+});
+
+test("StopFailure (turn ended on an API error) marks the session idle", () => {
+  const s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "go" }), ev({ hook_event_name: "StopFailure", error: "overloaded" })]);
+  assert.equal(s.state, "idle");
+});
+
+test("the CLI reads a large hook payload whole (ids sit after a big tool_response)", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const root = await mkdtemp(join(tmpdir(), "vx-now-cli-"));
+  try {
+    await mkdir(join(root, ".agent"), { recursive: true });
+    await writeFile(join(root, ".agent", "vortex.json"), "{}");
+    const cli = new URL("./vortex-cli.mjs", import.meta.url);
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: root, VORTEX_REPO_ROOT: root };
+    const { fileURLToPath } = await import("node:url");
+    const send = (p) => spawnSync(process.execPath, [fileURLToPath(cli), "now-record"], { input: JSON.stringify(p), env, encoding: "utf8" });
+    send(ev({ cwd: root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "toolu_BIG", tool_input: { command: "codex exec -s read-only x", description: "검토" } }));
+    // key order as Claude Code sends it: tool_response BEFORE tool_use_id
+    send({ ...base, cwd: root, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "codex exec -s read-only x" },
+      tool_response: JSON.stringify({ stdout: "x".repeat(600 * 1024) }), tool_use_id: "toolu_BIG" });
+    const s = JSON.parse(await readFile(join(nowBoardDir(root), SID + ".json"), "utf8"));
+    assert.equal(s.tasks["tu:toolu_BIG"].status, "done");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

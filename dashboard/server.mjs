@@ -1121,6 +1121,8 @@ function nowIso(v) {
   const t = Date.parse(v);
   return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
 }
+// ids from a remote document: only strings and finite numbers (an object could throw in String())
+function nowIdText(v) { return typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : ""; }
 function nowNum(v) { return typeof v === "number" && Number.isFinite(v) ? v : undefined; }
 
 function nowConfig() {
@@ -1306,7 +1308,7 @@ function localNow(nowMs) {
 function normalizeNowDoc(doc, src) {
   const pre = src.id + ":";
   const resources = (Array.isArray(doc?.resources) ? doc.resources : []).slice(0, 24).map((r) => ({
-    id: pre + nowStr(String(r?.id ?? ""), 60),
+    id: pre + nowStr(nowIdText(r?.id), 60),
     label: nowStr(r?.label, 60),
     kind: nowStr(r?.kind, 20) || "other",
     state: NOW_RES_STATES.has(r?.state) ? r.state : "unknown",
@@ -1320,10 +1322,10 @@ function normalizeNowDoc(doc, src) {
   const resIds = new Set(resources.map((r) => r.id));
   const items = (Array.isArray(doc?.items) ? doc.items : []).slice(0, 200).map((it) => {
     const p = it?.progress;
-    const res = pre + nowStr(String(it?.resource ?? ""), 60);
+    const res = pre + nowStr(nowIdText(it?.resource), 60);
     return {
-      id: pre + nowStr(String(it?.id ?? ""), 80),
-      parent: it?.parent ? pre + nowStr(String(it.parent), 80) : undefined,
+      id: pre + nowStr(nowIdText(it?.id), 80),
+      parent: it?.parent ? pre + nowStr(nowIdText(it.parent), 80) : undefined,
       resource: resIds.has(res) ? res : undefined,
       kind: nowStr(it?.kind, 20) || "other",
       state: NOW_ITEM_STATES.has(it?.state) ? it.state : "unknown",
@@ -1388,10 +1390,13 @@ async function fetchNowSource(src, nowMs) {
     const doc = JSON.parse(text);
     if (doc?.schema !== NOW_SCHEMA) throw new NowSourceError("not " + NOW_SCHEMA);
     const gen = nowIso(doc.generatedAt);
+    // normalize FIRST: a document that cannot be read must fail the source, not show it healthy
+    let body;
+    try { body = normalizeNowDoc(doc, src); } catch { throw new NowSourceError("invalid document"); }
     meta.ok = true;
     meta.generatedAt = gen;
     meta.stale = !gen || nowMs - Date.parse(gen) > NOW_FEED_STALE_MS;
-    result = { meta, ...normalizeNowDoc(doc, src) };
+    result = { meta, ...body };
   } catch (e) {
     meta.error = nowSourceErrorText(e);
     // keep showing the last good picture, marked stale, instead of an empty slot — but only

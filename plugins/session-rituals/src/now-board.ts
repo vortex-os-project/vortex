@@ -31,7 +31,7 @@ export const NOW_RECORD_COMMAND =
   'node "${CLAUDE_PROJECT_DIR:-.}/node_modules/@vortex-os/base/bin/vortex.mjs" now-record || exit 0';
 export const NOW_RECORD_TOOL_MATCHER = "Agent|Task|Bash|TaskStop";
 /** Events wired without a matcher. */
-export const NOW_RECORD_EVENTS = ["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd"] as const;
+export const NOW_RECORD_EVENTS = ["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd"] as const;
 /** Events wired with NOW_RECORD_TOOL_MATCHER. */
 export const NOW_RECORD_TOOL_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"] as const;
 
@@ -238,7 +238,7 @@ function registerTask(s: NowSession, t: Omit<NowTask, "startedAt" | "updatedAt" 
 export function nowEventIrrelevant(p: Record<string, unknown>): boolean {
   if (typeof p.session_id !== "string" || !p.session_id) return true;
   const ev = String(p.hook_event_name ?? "");
-  if (!["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"].includes(ev)) return true;
+  if (!["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"].includes(ev)) return true;
   if (ev !== "PreToolUse" && ev !== "PostToolUse" && ev !== "PostToolUseFailure") return false;
   const tool = String(p.tool_name ?? "");
   const input = (p.tool_input && typeof p.tool_input === "object" ? p.tool_input : {}) as Record<string, unknown>;
@@ -293,7 +293,8 @@ export function applyNowEvent(
     setState("working");
     const topic = topicOf(p.prompt);
     if (topic && s.at.state === nowMs) s.topic = topic;
-  } else if (ev === "Stop") {
+  } else if (ev === "Stop" || ev === "StopFailure") {
+    // StopFailure: the turn ended on an API error — the session is no longer working
     setState("idle");
     applySnapshot(s, p, now, nowMs);
   } else if (ev === "SubagentStop") {

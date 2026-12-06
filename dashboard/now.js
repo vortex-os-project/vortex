@@ -37,7 +37,12 @@
     try { if (typeof LANG === "string" && L[LANG]) return LANG; } catch { /* page without LANG */ }
     return (navigator.language || "en").startsWith("ko") ? "ko" : "en";
   };
-  const tr = (k, ...a) => { const d = L[lang()] || L.en; const v = d[k] ?? L.en[k] ?? k; return typeof v === "function" ? v(...a) : v; };
+  // own keys only: a source-supplied kind such as "constructor" must not reach Object.prototype
+  const tr = (k, ...a) => {
+    const d = L[lang()] || L.en;
+    const v = Object.hasOwn(d, k) ? d[k] : Object.hasOwn(L.en, k) ? L.en[k] : k;
+    return typeof v === "function" ? v(...a) : v;
+  };
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* blocked */ } };
