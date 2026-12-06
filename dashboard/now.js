@@ -127,16 +127,27 @@
   // ── svg helpers ──
   const T = (x, y, s, cls = "", anc = "start") => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anc}">${esc(s)}</text>`;
   const clip = (s, n) => { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
-  // width-aware clip: Hangul/CJK glyphs are about 1em wide, Latin about 0.6em
+  // Text width: measured with the page's real font on a canvas (bold and capitals are wider
+  // than any fixed guess); the estimate below is only the fallback when no canvas exists.
   const glyphW = (ch, px) => (ch.codePointAt(0) >= 0x1100 ? px : px * 0.6);
-  function clipW(str, maxPx, px = 12.5) {
+  let measureCtx = null, measureFont = "sans-serif";
+  try {
+    measureCtx = document.createElement("canvas").getContext("2d");
+    measureFont = getComputedStyle(document.body).fontFamily || measureFont;
+  } catch { measureCtx = null; }
+  const textW = (str, px = 12.5, bold = false) => {
     const s = String(str || "");
-    if (textW(s, px) <= maxPx) return s;
-    let w = px * 0.8, out = ""; // room for the ellipsis
-    for (const ch of s) { w += glyphW(ch, px); if (w > maxPx) break; out += ch; }
-    return out + "…";
+    if (measureCtx) { measureCtx.font = `${bold ? 700 : 400} ${px}px ${measureFont}`; return measureCtx.measureText(s).width; }
+    let w = 0; for (const ch of s) w += glyphW(ch, px) * (bold ? 1.15 : 1); return w;
+  };
+  function clipW(str, maxPx, px = 12.5, bold = false) {
+    const s = String(str || "");
+    if (textW(s, px, bold) <= maxPx) return s;
+    const chars = [...s];
+    let n = chars.length;
+    while (n > 0 && textW(chars.slice(0, n).join("") + "…", px, bold) > maxPx) n--;
+    return chars.slice(0, n).join("") + "…";
   }
-  const textW = (str, px = 12.5) => { let w = 0; for (const ch of String(str || "")) w += glyphW(ch, px); return w; };
   function G(it, inner, box) {
     const [x, y, w, h] = box;
     const aria = [it.title, tr(it.state), elapsed(it)].filter(Boolean).join(", ");
@@ -172,7 +183,7 @@
     if (m.warn != null && v >= m.warn) return "warn";
     return "ok";
   }
-  const tileW = (m) => Math.min(240, Math.max(96, textW(meterText(m), 21) + 26, textW(m.label, 11.5) + 26 + (meterLevel(m) === "ok" ? 0 : 40)));
+  const tileW = (m) => Math.min(240, Math.max(96, textW(meterText(m), 19, true) + 26, textW(m.label, 11.5) + 26 + (meterLevel(m) === "ok" ? 0 : 40)));
   // layout only: how tall the tiles get inside maxW (wrapping to more rows)
   function tilesLayout(r, maxW) {
     const ms = (r.meters || []).slice(0, METERS_MAX);
@@ -197,7 +208,7 @@
       s += `<rect class="mtile${lv === "ok" ? "" : " mt-" + lv}" x="${tx}" y="${ty}" width="${w}" height="${TILE_H}" rx="6"/>` +
         T(tx + 10, ty + 16, clipW(m.label, w - 20 - (lv === "ok" ? 0 : 40), 11.5), "mlab") +
         (lv === "ok" ? "" : T(tx + w - 10, ty + 16, tr(lv === "bad" ? "lvBad" : "lvWarn"), `mlv mlv-${lv}`, "end")) +
-        T(tx + 10, ty + 39, clipW(meterText(m), w - 20, 21), "mval");
+        T(tx + 10, ty + 39, clipW(meterText(m), w - 20, 19, true), "mval");
       if (frac !== null) s += `<rect class="mtrack" x="${tx + 10}" y="${ty + 47}" width="${w - 20}" height="4" rx="2"/>` +
         `<rect class="mfill mf-${lv}" x="${tx + 10}" y="${ty + 47}" width="${Math.max(frac > 0 ? 2 : 0, (w - 20) * frac).toFixed(1)}" height="4" rx="2"/>`;
     }
