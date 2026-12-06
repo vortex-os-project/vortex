@@ -156,7 +156,8 @@
   // Colour changes only when the source gives thresholds (warn / crit), and always with a word,
   // never colour alone; a busy machine is not a warning.
   const TILE_H = 58, TILE_GAP = 8;
-  const fmtNum = (v) => (Math.abs(v) >= 10 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1));
+  // 2 digits below 1 so a small value never reads "0.0"; 1 digit below 10; whole numbers above
+  const fmtNum = (v) => (Number.isInteger(v) || Math.abs(v) >= 10 ? String(Math.round(v)) : v.toFixed(Math.abs(v) >= 1 ? 1 : 2));
   // temperature units take no "/max": ℃, ℉, °C, °F, or a bare C / F
   const isTemp = (u) => /^(℃|℉|°?[CF])$/.test(u);
   function meterText(m) {
@@ -171,7 +172,7 @@
     if (m.warn != null && v >= m.warn) return "warn";
     return "ok";
   }
-  const tileW = (m) => Math.min(240, Math.max(96, textW(meterText(m), 19) + 26, textW(m.label, 11.5) + 26 + (meterLevel(m) === "ok" ? 0 : 40)));
+  const tileW = (m) => Math.min(240, Math.max(96, textW(meterText(m), 21) + 26, textW(m.label, 11.5) + 26 + (meterLevel(m) === "ok" ? 0 : 40)));
   // layout only: how tall the tiles get inside maxW (wrapping to more rows)
   function tilesLayout(r, maxW) {
     const ms = (r.meters || []).slice(0, METERS_MAX);
@@ -190,13 +191,13 @@
     let s = "";
     for (const { m, x: dx, row, w } of tilesLayout(r, maxW).pos) {
       const tx = x + dx, ty = y + row * (TILE_H + TILE_GAP), lv = meterLevel(m);
-      // a percentage without max still has a scale: 100
-      const scale = m.max || (m.unit === "%" ? 100 : 0);
+      // the bar matches the number: a percentage is out of 100
+      const scale = m.unit === "%" ? 100 : m.max || 0;   // a percentage is always out of 100, whatever max says
       const frac = scale ? Math.max(0, Math.min(1, m.value / scale)) : null;
       s += `<rect class="mtile${lv === "ok" ? "" : " mt-" + lv}" x="${tx}" y="${ty}" width="${w}" height="${TILE_H}" rx="6"/>` +
         T(tx + 10, ty + 16, clipW(m.label, w - 20 - (lv === "ok" ? 0 : 40), 11.5), "mlab") +
         (lv === "ok" ? "" : T(tx + w - 10, ty + 16, tr(lv === "bad" ? "lvBad" : "lvWarn"), `mlv mlv-${lv}`, "end")) +
-        T(tx + 10, ty + 39, clipW(meterText(m), w - 20, 19), "mval");
+        T(tx + 10, ty + 39, clipW(meterText(m), w - 20, 21), "mval");
       if (frac !== null) s += `<rect class="mtrack" x="${tx + 10}" y="${ty + 47}" width="${w - 20}" height="4" rx="2"/>` +
         `<rect class="mfill mf-${lv}" x="${tx + 10}" y="${ty + 47}" width="${Math.max(frac > 0 ? 2 : 0, (w - 20) * frac).toFixed(1)}" height="4" rx="2"/>`;
     }
