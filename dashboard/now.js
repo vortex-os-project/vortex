@@ -19,7 +19,7 @@
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `쉬는 세션 ${n}개는 숨김`,
       inLine: (n) => `줄 ${n}건`, slot: (n) => `칸${n}`, freeSlot: "빈 칸", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
       rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
-      laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
+      lvWarn: "주의", lvBad: "위험", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
       sumRun: "도는 일", sumLine: "줄", sumDone: "최근 끝남", sumSlots: (a, b) => `칸 ${a}/${b}`,
       moreSlots: (n, busy) => `칸 ${n}개 더${busy ? ` (도는 일 ${busy})` : ""}`,
     },
@@ -33,7 +33,7 @@
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
       inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "free", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
       rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
-      laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
+      lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
       moreSlots: (n, busy) => `+${n} more slots${busy ? ` (${busy} running)` : ""}`,
     },
@@ -151,15 +151,49 @@
   const bodyCls = (it) => it.kind === "session" ? "body-sub" : it.state === "queued" ? "body-wait" : "body-bot";
   const kidsNote = (it) => { if (FLAT) return ""; const n = runningKids(it).length; return n ? ` +${n}` : ""; };
   const METERS_MAX = 6; // the server keeps at most 6 per resource; every one is drawn
-  function resMeters(r, x, y, w) {
+  // Meters as small tiles: a label, one big number, a thin bar. The number says what it means on
+  // its own ("5%", "79℃", "82/122GiB") - no "/100" on a percentage, no "/100" on a temperature.
+  // Colour changes only when the source gives thresholds (warn / crit), and always with a word,
+  // never colour alone; a busy machine is not a warning.
+  const TILE_H = 58, TILE_GAP = 8;
+  const fmtNum = (v) => (Math.abs(v) >= 10 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1));
+  function meterText(m) {
+    const u = m.unit || "";
+    if (u === "%" || /℃|°C|°F/.test(u) || !m.max) return fmtNum(m.value) + u;
+    return `${fmtNum(m.value)}/${fmtNum(m.max)}${u}`;
+  }
+  function meterLevel(m) {
+    if (m.crit != null && m.value >= m.crit) return "bad";
+    if (m.warn != null && m.value >= m.warn) return "warn";
+    return "ok";
+  }
+  const tileW = (m) => Math.min(176, Math.max(96, textW(meterText(m), 19) + 26, textW(m.label, 11.5) + 26 + (meterLevel(m) === "ok" ? 0 : 40)));
+  // layout only: how tall the tiles get inside maxW (wrapping to more rows)
+  function tilesLayout(r, maxW) {
+    const ms = (r.meters || []).slice(0, METERS_MAX);
+    const pos = [];
+    let x = 0, row = 0;
+    for (const m of ms) {
+      const w = tileW(m);
+      if (x && x + w > maxW) { x = 0; row++; }
+      pos.push({ m, x, row, w });
+      x += w + TILE_GAP;
+    }
+    const width = pos.reduce((a, p) => Math.max(a, p.x + p.w), 0);
+    return { pos, h: ms.length ? (row + 1) * (TILE_H + TILE_GAP) : 0, w: width };
+  }
+  function meterTiles(r, x, y, maxW) {
     let s = "";
-    (r.meters || []).slice(0, METERS_MAX).forEach((m, i) => {
+    for (const { m, x: dx, row, w } of tilesLayout(r, maxW).pos) {
+      const tx = x + dx, ty = y + row * (TILE_H + TILE_GAP), lv = meterLevel(m);
       const frac = m.max ? Math.max(0, Math.min(1, m.value / m.max)) : null;
-      const yy = y + i * 20;
-      s += T(x, yy + 9, clip(m.label, 10), "sm");
-      if (frac !== null) s += `<rect class="gtrack" x="${x + 70}" y="${yy}" width="${w - 170}" height="9" rx="2"/><rect class="gfill${frac > 0.9 ? " hot" : ""}" x="${x + 70}" y="${yy}" width="${((w - 170) * frac).toFixed(1)}" height="9" rx="2"/>`;
-      s += T(x + w - 4, yy + 9, `${m.value}${m.max ? "/" + m.max : ""}${m.unit || ""}`, "tm", "end");
-    });
+      s += `<rect class="mtile${lv === "ok" ? "" : " mt-" + lv}" x="${tx}" y="${ty}" width="${w}" height="${TILE_H}" rx="6"/>` +
+        T(tx + 10, ty + 16, clipW(m.label, w - 20 - (lv === "ok" ? 0 : 40), 11.5), "mlab") +
+        (lv === "ok" ? "" : T(tx + w - 10, ty + 16, tr(lv === "bad" ? "lvBad" : "lvWarn"), `mlv mlv-${lv}`, "end")) +
+        T(tx + 10, ty + 39, meterText(m), "mval");
+      if (frac !== null) s += `<rect class="mtrack" x="${tx + 10}" y="${ty + 47}" width="${w - 20}" height="4" rx="2"/>` +
+        `<rect class="mfill mf-${lv}" x="${tx + 10}" y="${ty + 47}" width="${Math.max(frac > 0 ? 2 : 0, (w - 20) * frac).toFixed(1)}" height="4" rx="2"/>`;
+    }
     return s;
   }
   const resState = (r) => r.state && r.state !== "ok" && r.state !== "unknown" ? ` · ${r.state === "maint" ? "🔧 " : r.state === "down" ? "⛔ " : ""}${tr("rs_" + r.state)}` : "";
@@ -267,7 +301,8 @@
         ? Math.max(150, Math.min(250, Math.floor((W - 120) / Math.min(slots, 4)) - 8))
         : Math.max(130, Math.min(200, Math.floor(560 / Math.min(slots, 4))));
       const rows = Math.ceil(slots / 4);
-      const meterH = (r.meters || []).length ? Math.min(METERS_MAX, r.meters.length) * 20 + 8 : 0;
+      const tl = tilesLayout(r, W - 96);
+      const meterH = tl.h ? tl.h + 6 : 0;
       const lanes = laneRows(r);
       const lanesH = lanes ? lanes.length * 36 + 8 : 0;
       const h = 80 + Math.max(rows * 128, lanesH) + meterH + (r.idle.length || r.finished.length ? 44 : 0);
@@ -311,7 +346,8 @@
         });
         if (r.queued.length > fit) s += T(40, qy + 40, tr("more", r.queued.length - fit), "sm");
       }
-      if (meterH) { const mW = Math.max(mw, 420); s += resMeters(r, Math.min(mx, W - 48 - mW), my + Math.max(mh, lanesH) + 10, mW); }
+      // meter tiles right under the machine they belong to
+      if (meterH) s += meterTiles(r, Math.max(36, Math.min(mx, W - 48 - tl.w)), my + Math.max(mh, lanesH) + 10, W - 96);
       // idle / finished strip along the bottom (repeats folded into "×n")
       const sy = y + h - 30;
       const strip = [...r.idle.map((it) => ({ it, n: 1 })), ...groupDone(r.finished)];
@@ -339,8 +375,8 @@
       const lanes0 = laneRows(r);
       const lanes = lanes0 && r.idle.length ? [...lanes0, { lane: { id: "_held", label: tr("held") }, i: 5, items: r.idle }] : lanes0;
       const lanesH = lanes ? lanes.length * 36 : 0;
-      const meters = (r.meters || []).slice(0, METERS_MAX);
-      const meterH = meters.length ? meters.length * 20 + 4 : 0;
+      const tl = tilesLayout(r, W - 72);
+      const meterH = tl.h ? tl.h + 4 : 0;
       const bodyH = Math.max(stationH, lanesH, 120);
       const h = 44 + bodyH + 26 + meterH + 10;
       s += zoneR(r, 16, y, W - 32, h);
@@ -413,7 +449,7 @@
         });
         if (groups.length > cap) s += T(fx + fw, top + bodyH - 2, tr("more", groups.length - cap), "sm", "end");
       }
-      if (meterH) s += resMeters(r, 36, by + 32, 560);
+      if (meterH) s += meterTiles(r, 36, by + 30, W - 72);
       y += h + 14;
     }
     return { svg: s, w: W, h: y };
@@ -430,7 +466,7 @@
     for (const r of res) {
       FLAT = r.flat;
       // meters hang on the wall above the shop floor, so the floor moves down by their height
-      const shift = Math.min(METERS_MAX, (r.meters || []).length) * 20;
+      const shift = tilesLayout(r, 410).h;
       const h = 232 + shift;
       s += `<rect class="wall" x="16" y="${y}" width="${W - 32}" height="${h}" rx="3"/>`;
       for (let x = 16, k = 0; x < W - 32; x += 40, k++) s += `<rect class="${k % 2 ? "aw1" : "aw2"}" x="${x}" y="${y}" width="${Math.min(40, W - 32 - x)}" height="18"/>`;
@@ -440,7 +476,7 @@
       if (r.note) s += T(W - 40, y + 46, clip(r.note, 60), "sm", "end");
       s += countChips(r, 52 + signW, y + 46, W - 60 - (r.note ? textW(clip(r.note, 60), 11.5) : 0));
       // meters on the wall, left of the counter
-      if ((r.meters || []).length) s += resMeters(r, 40, y + 62, 410);
+      if ((r.meters || []).length) s += meterTiles(r, 40, y + 62, 410);
       const cy = y + 168 + shift; // counter top
       const cx0 = 470;
       s += `<rect class="pxdesk" x="${cx0 - 20}" y="${cy}" width="${W - cx0 - 20}" height="14"/>`;
@@ -496,7 +532,7 @@
       else if (r.running.length) bits.push(`${tr("sumRun")} ${r.running.length}`);
       if (r.queued.length) bits.push(`${tr("sumLine")} ${r.queued.length}`);
       if (r.finished.length) bits.push(`${tr("sumDone")} ${r.finished.length}`);
-      for (const m of (r.meters || []).slice(0, 1)) bits.push(`${m.label} ${m.value}${m.max ? "/" + m.max : ""}${m.unit || ""}`);
+      for (const m of (r.meters || []).slice(0, 1)) bits.push(`${m.label} ${meterText(m)}`);
       if (bits.length) parts.push(`<span class="ms"><b>${esc(resLabel(r))}</b> ${esc(bits.join(" · "))}</span>`);
     }
     return parts.length ? `<div class="nowsum">${parts.join("")}</div>` : "";

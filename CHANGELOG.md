@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [Unreleased]
+
+### Changed
+- **Meters on the "Running now" pictures are small tiles.** Each meter shows one number that reads on its own ("5%", "79℃", "82/122GiB" - no "/100" after a percentage or a temperature) over a thin bar, placed right under the machine it belongs to. A source can give a meter `warn` / `crit` thresholds; crossing them turns the tile orange or red together with the word "warn" or "high", so colour never carries it alone. Without thresholds a busy machine is not shown as a warning (the old bars turned orange above 90% of any meter).
+
 ## [@vortex-os/base 0.18.50] — 2026-12-07
 
 ### Added
