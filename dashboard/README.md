@@ -93,6 +93,20 @@ to the slot — for example a status service for a home server:
 `id` is 1–32 letters, digits, `-` or `_`; `url` must be `http(s)`; the token
 (from the environment variable named by `tokenEnv`, or a literal `token`) is
 sent as `Authorization: Bearer …` to that URL only, and redirects are refused.
+A source behind an access proxy that wants more request headers lists them in
+`headers`, each mapped to the NAME of an environment variable that holds the
+value, so the config file (which may be synced through git) never holds a
+credential:
+
+```json
+{ "id": "lab", "url": "https://now.example.com/now", "tokenEnv": "LAB_NOW_TOKEN",
+  "headers": { "CF-Access-Client-Id": "LAB_CF_ID", "CF-Access-Client-Secret": "LAB_CF_SEC" } }
+```
+
+Up to 8 headers; a name that is not plain letters, digits and `-`, or one the
+dashboard sets itself (`Host`, `Authorization`, `Accept`, `Cookie`, hop-by-hop
+headers), is ignored. If a named variable is not set, the source is not fetched
+and shows `missing env <NAME>`.
 At most 8 sources; each is fetched by the dashboard server with a 3-second
 timeout, a 512 KB limit and a 10-second cache. A source that fails keeps its
 last good picture marked stale; a source whose `generatedAt` is missing or more
@@ -108,13 +122,16 @@ The shape (`vortex-now/1`):
   "resources": [
     { "id": "gpu", "label": "GPU box", "kind": "gpu", "slots": 2, "state": "busy",
       "note": "optional short line",
-      "meters": [{ "label": "Memory", "value": 61, "max": 128, "unit": "GB" }] }
+      "meters": [{ "label": "Memory", "value": 61, "max": 128, "unit": "GB" }],
+      "lanes": [{ "id": "1", "label": "Urgent" }, { "id": "2", "label": "Normal" }],
+      "reserved": [{ "slot": 2, "label": "Urgent" }],
+      "counts": [{ "label": "checked 1h", "value": 12 }, { "label": "warnings", "value": 1, "level": "warn" }] }
   ],
   "items": [
     { "id": "j1", "resource": "gpu", "state": "running", "kind": "review",
       "title": "Review of change 138", "startedAt": "2026-12-06T07:57:00Z",
       "progress": { "done": 2, "total": 7, "label": "rounds" }, "detail": "", "owner": "" },
-    { "id": "j2", "resource": "gpu", "state": "queued", "rank": 1, "title": "Scan", "queuedAt": "…" }
+    { "id": "j2", "resource": "gpu", "state": "queued", "lane": "2", "rank": 1, "title": "Scan", "queuedAt": "…" }
   ],
   "notices": [{ "level": "warn", "text": "Maintenance from 04:00" }]
 }
@@ -124,7 +141,14 @@ Item `state` is one of `running`, `queued`, `held`, `waiting`, `done`,
 `failed`, `stopped`, `unknown`; resource `state` is `ok`, `busy`, `maint`,
 `down` or `unknown`; `parent` nests an item under another. `kind` is free text
 (`session`, `subagent`, `shell`, `review` and `schedule` get translated
-labels). Strings are shortened and control characters removed; everything is
+labels; background commands, cross-checks and scheduled prompts are drawn as a
+screen, a magnifier and a bell). Optional resource fields: `lanes` (up to 6
+priority lines in front of the resource, first served first — a queued item
+names its line with `lane`; an item naming no known line joins the last one),
+`reserved` (slots kept free for something, by 1-based slot number) and `counts`
+(up to 6 summary numbers, `level` `info` / `ok` / `warn` / `bad`). Finished items
+that differ only in a number (round 1, round 2) are folded into one entry
+`×n`. Strings are shortened and control characters removed; everything is
 drawn as text, never as HTML. Titles are shown to anyone who can open the
 dashboard, so a source should publish short, non-sensitive names.
 

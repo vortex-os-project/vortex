@@ -125,7 +125,21 @@
   #now .nowsrc .ms { background:var(--panel2); border:1px solid var(--line); border-radius:var(--rad); padding:3px 9px; font-size:12px; color:var(--dim); }
   #now .nowsrc .ms.stale { border-color:var(--warn); color:var(--warn); }
   #now .nowsrc .ms.bad { border-color:var(--bad); color:var(--bad); }
+  #now .nowsum { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  #now .nowsum .ms { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:3px 10px; font-size:12.5px; color:var(--txt); }
+  #now .nowsum b { color:var(--accent); font-weight:600; margin-right:2px; }
+  #now .slot-resv { fill:none; stroke:var(--c1); stroke-width:1.8; stroke-dasharray:6 4; } #now .resv-t { fill:var(--c1); }
+  #now .lane { fill:var(--panel); stroke:var(--line); stroke-dasharray:6 5; }
+  #now .ln { stroke:none; } #now .lnt { fill:#1a1d24; font-size:12px; font-weight:700; }
+  #now .ln0 { fill:#f2c94c; } #now .ln1 { fill:#b9a3f0; } #now .ln2 { fill:#7fb6ea; } #now .ln3 { fill:#86d0a0; } #now .ln4 { fill:#f0a3c0; } #now .ln5 { fill:#b8c0cc; }
+  #now .cnt { fill:var(--panel); stroke:var(--line); } #now .cnt.c-ok { stroke:var(--ok); } #now .cnt.c-warn { stroke:var(--warn); } #now .cnt.c-bad { stroke:var(--bad); }
+  #now .ct-ok { fill:var(--ok); } #now .ct-warn { fill:var(--warn); } #now .ct-bad { fill:var(--bad); } #now .ct-info { fill:var(--txt); }
+  #now .ico-scr { fill:var(--win); stroke:var(--info); stroke-width:2; } #now .ico-ln { stroke:var(--info); stroke-width:2; fill:none; } #now .ico-st { fill:var(--dim); }
+  #now .ico-o { fill:none; stroke:var(--accent); stroke-width:3.5; } #now .ico-h { stroke:var(--accent); stroke-width:5; stroke-linecap:round; }
+  #now .ico-bell { fill:var(--c1); }
   #now .nowtbl { overflow-x:auto; }
+  /* a pasted table or a long unbroken line in the topic / last reply must wrap inside the card */
+  #activity { overflow-wrap:anywhere; min-width:0; }
   #now table { border-collapse:collapse; width:100%; font-size:12.5px; min-width:520px; }
   #now th, #now td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   #now th { color:var(--dim); font-weight:600; }
@@ -601,10 +615,12 @@ function renderActivity(a) {
   $("activity").innerHTML =
     `<div style="margin-bottom:6px">${fresh} ${hostPill}<span class="muted">${esc(t("act.sessionInfo", a.session, ageTxt))}</span></div>` +
     (actionTxt ? `<div><b>${esc(t("act.now"))}</b> ${esc(actionTxt)}</div>` : "") +
-    (a.topic ? `<div style="margin-top:4px"><b>${esc(t("act.topic"))}</b> <span class="muted">${esc(a.topic)}</span></div>` : "") +
+    (a.topic ? `<div style="margin-top:4px"><b>${esc(t("act.topic"))}</b> <span class="muted">${esc(oneLine(a.topic, 240))}</span></div>` : "") +
     (a.recentTools && a.recentTools.length ? `<div style="margin-top:5px">${a.recentTools.map((k) => `<span class="pill info" style="margin-right:4px">${esc(tlabel(k))}</span>`).join("")}</div>` : "") +
     (a.lastText ? `<div class="meta" style="margin-top:6px">${esc(a.lastText)}</div>` : "");
 }
+// the topic is the first part of a prompt: fold line breaks and runs of spaces, then cut
+function oneLine(s, max) { const v = String(s || "").replace(/\s+/g, " ").trim(); return v.length > max ? v.slice(0, max - 1) + "…" : v; }
 // translate a server-emitted label key (tool.* / act.*); fall back to the raw string for unknown keys
 function tlabel(k) { return (I18N[LANG] && I18N[LANG][k] != null) ? I18N[LANG][k] : (I18N.en[k] != null ? I18N.en[k] : k); }
 // translate a fixed status enum (stage.* / st.*); fall back to the raw token for anything unmapped
