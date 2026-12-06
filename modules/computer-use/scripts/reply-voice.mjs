@@ -119,7 +119,7 @@ export function speakableCode(code) {
   if (raw.length > 32) return '';                       // length is checked before any trimming of dashes/dots
   const t = raw.replace(/^-{1,2}(?=[A-Za-z])/, '').replace(/\.+$/, '');
   if (!SPEAKABLE_CODE.test(t) || !nameShaped(t)) return '';
-  return t.replace(/_/g, ' ').replace(/\.\s+/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.replace(/_/g, ' ').replace(/\.+\s+/g, ' ').replace(/\s+/g, ' ').trim();   // runs of dots before a space too (archive.._v2)
 }
 
 // Strip inline markup only (line-level markers are handled while blocks are parsed).

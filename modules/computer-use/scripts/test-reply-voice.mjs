@@ -246,6 +246,7 @@ check('version with a letter is read', speakableCode('v2.1.337') === 'v2.1.337')
 check('short lower-case mix command read', speakableCode('7z') === '7z' && speakableCode('GPU') === 'GPU');
 check('double-backtick code gets the same allow-list', scrubInline('코드는 ``482731`` 입니다') === '코드는 입니다' && scrubInline('예제 ``prefix `qZmvXkRpTs` suffix`` 끝') === '예제 끝');
 check('underscore then period does not end the sentence', speakableCode('release._backup') === 'release backup' && composeSpokenReply('`release._backup` 파일을 보관했습니다. 다음 문장.', 400).startsWith('release backup 파일을'));
+check('dot run before underscore does not end the sentence', speakableCode('archive.._v2.zip') === 'archive v2.zip' && composeSpokenReply('`archive.._v2.zip` 파일을 보관했습니다. 다음.', 400).startsWith('archive v2.zip 파일을'));
 check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `deploy-tool` 확장을 만들었습니다.', 400).includes("deploy-tool"));
 
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
