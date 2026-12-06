@@ -241,7 +241,11 @@ check('underscores read as spaces, not glued', scrubInline('`my_var` and `build_
 check('trailing period does not end the sentence', speakableCode('www.example.com.') === 'www.example.com');
 check('length checked before dash trimming', speakableCode('--experimental-network-inspection') === '');
 check('name with short number still read', speakableCode('node-24') === 'node-24' && speakableCode('gb10-busy'.replace('gb10','x64')) === 'x64-busy');
-for (const c of ['482731', '2f7a9c4e8b1d6a3', 'Ab3cD4eF-Gh5iJ6kL', '8q3mn7v5한2r9kx4p6', 'v2.1.337', '2+2', 'abcdefghijklmnopq']) check(`not name-shaped, dropped: ${c}`, speakableCode(c) === '');
+for (const c of ['482731', '2f7a9c4e8b1d6a3', 'Ab3cD4eF-Gh5iJ6kL', '8q3mn7v5한2r9kx4p6', '2.1.337', '2+2', 'abcdefghijklmnopq', 'A7K3-XQMP', 'qZmvXkRpTs', 'PIN 0427', 'HTTP']) check(`not name-shaped, dropped: ${c}`, speakableCode(c) === '');
+check('version with a letter is read', speakableCode('v2.1.337') === 'v2.1.337');
+check('short lower-case mix command read', speakableCode('7z') === '7z' && speakableCode('GPU') === 'GPU');
+check('double-backtick code gets the same allow-list', scrubInline('코드는 ``482731`` 입니다') === '코드는 입니다' && scrubInline('예제 ``prefix `qZmvXkRpTs` suffix`` 끝') === '예제 끝');
+check('underscore then period does not end the sentence', speakableCode('release._backup') === 'release backup' && composeSpokenReply('`release._backup` 파일을 보관했습니다. 다음 문장.', 400).startsWith('release backup 파일을'));
 check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `deploy-tool` 확장을 만들었습니다.', 400).includes("deploy-tool"));
 
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
