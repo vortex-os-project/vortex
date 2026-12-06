@@ -85,6 +85,13 @@ import {
 } from "./guard.js";
 import { GUARD_RISKY_ACTION_COMMAND, GUARD_RISKY_ACTION_MATCHER } from "./guard-risky.js";
 import { MEMORY_ROUTER_COMMAND } from "./prompt-router.js";
+import {
+  NOW_RECORD_COMMAND,
+  NOW_RECORD_EVENTS,
+  NOW_RECORD_TOOL_EVENTS,
+  NOW_RECORD_TOOL_MATCHER,
+} from "./now-board.js";
+export { NOW_RECORD_COMMAND } from "./now-board.js";
 
 // Older command shapes a prior `init`/`global-setup` may have written. On the next
 // `ensureVortexHooks` run each migrates IN PLACE to the current command, so the
@@ -346,6 +353,39 @@ export function ensureVortexHooks(
       ];
       added.push("Stop");
     }
+  }
+
+  // Dashboard "now" board recorder — async (never delays a turn or a tool
+  // call), instance-scoped like the guards. Idempotent by command per event;
+  // runtime-gated by `dashboard.nowBoard` (the hook stays wired, the body no-ops).
+  if (opts?.guard) {
+    const wireNow = (event: string, matcher?: string) => {
+      const src = hooks[event] ?? [];
+      // Exactly one canonical entry: our own group, the right matcher, async. A
+      // recorder entry in any other shape (a narrowed matcher, a synchronous
+      // hook that could hold a tool call on the board lock) is moved back to it.
+      const canonical = (g: HookGroup) =>
+        (g.matcher ?? undefined) === matcher &&
+        g.hooks.length === 1 &&
+        g.hooks[0].command === NOW_RECORD_COMMAND &&
+        g.hooks[0].async === true;
+      const ours = src.filter((g) => (g.hooks ?? []).some((h) => h.command === NOW_RECORD_COMMAND));
+      if (ours.length === 1 && canonical(ours[0])) return;
+      const rest: HookGroup[] = [];
+      for (const g of src) {
+        const kept = (g.hooks ?? []).filter((h) => h.command !== NOW_RECORD_COMMAND);
+        if (kept.length === (g.hooks ?? []).length) rest.push(g);
+        else if (kept.length > 0) rest.push({ ...g, hooks: kept });
+      }
+      const group: HookGroup = {
+        ...(matcher ? { matcher } : {}),
+        hooks: [{ type: "command", command: NOW_RECORD_COMMAND, async: true }],
+      };
+      hooks[event] = [...rest, group];
+      if (!added.includes(event)) added.push(event);
+    };
+    for (const ev of NOW_RECORD_EVENTS) wireNow(ev);
+    for (const ev of NOW_RECORD_TOOL_EVENTS) wireNow(ev, NOW_RECORD_TOOL_MATCHER);
   }
 
   const settings: ClaudeSettings = { ...base, hooks };

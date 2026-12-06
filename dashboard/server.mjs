@@ -1088,6 +1088,361 @@ function activity() {
   };
 }
 
+// ── "now" slot (/api/now): what is running right now, in one shape (vortex-now/1) ──
+// Two kinds of source, merged:
+//  - local: this machine's AI sessions, from the per-session board files the
+//    `vortex now-record` hook keeps under data/_indexes/now/sessions/;
+//  - remote: JSON endpoints listed in `.agent/vortex.json → dashboard.now.sources`
+//    ([{ id, label, url, tokenEnv?, token? }]) that already speak vortex-now/1
+//    (e.g. a home-lab status service). The dashboard knows nothing about what is
+//    behind them; each source carries its own fetched-at time and error so a
+//    dead feed never looks healthy.
+// Read-only: nothing here writes.
+const NOW_SCHEMA = "vortex-now/1";
+const NOW_ITEM_STATES = new Set(["running", "queued", "held", "waiting", "done", "failed", "stopped", "unknown"]);
+const NOW_RES_STATES = new Set(["ok", "busy", "maint", "down", "unknown"]);
+const NOW_REMOTE_TTL_MS = 10_000;
+const NOW_REMOTE_TIMEOUT_MS = 3_000;
+const NOW_REMOTE_MAX_BYTES = 512 * 1024;
+const NOW_FEED_STALE_MS = 2 * 60_000;
+const NOW_SESSION_QUIET_MS = 30 * 60_000;   // idle session with nothing running → hidden after this
+const NOW_SESSION_LOST_MS = 60 * 60_000;    // "working" but no sign of life → unknown
+const NOW_SESSION_DROP_MS = 12 * 60 * 60_000;
+const NOW_KEEP_FINISHED_MS = 15 * 60_000;     // same as the recorder's KEEP_FINISHED_MS
+const nowRemoteCache = new Map();
+
+function nowStr(v, max = 160) {
+  if (typeof v !== "string") return "";
+  const s = v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+}
+function nowIso(v) {
+  if (typeof v !== "string") return undefined;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+}
+// ids from a remote document: only strings and finite numbers (an object could throw in String())
+function nowIdText(v) { return typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : ""; }
+function nowNum(v) { return typeof v === "number" && Number.isFinite(v) ? v : undefined; }
+
+function nowConfig() {
+  try {
+    const cfg = JSON.parse(readFileSync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"));
+    const srcs = Array.isArray(cfg?.dashboard?.now?.sources) ? cfg.dashboard.now.sources : [];
+    return {
+      sources: srcs
+        .filter((s) => s && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && /^[A-Za-z0-9_-]{1,32}$/.test(String(s.id || "")))
+        .slice(0, 8),
+    };
+  } catch { return { sources: [] }; }
+}
+
+// Background-task completions announced INSIDE a long turn reach the transcript as
+// <task-notification> queue records long before the next Stop hook refreshes the board,
+// so read them back (newest wins; only when the notice is newer than the board entry, so
+// a resumed sub-agent is not marked done by its earlier notice). The transcript is read
+// INCREMENTALLY — a long turn can append megabytes, and a fixed tail window would let an
+// early notice scroll out of view — starting from at most the last 8 MB. Only the first
+// 16 KB of each line is kept while reading: a notice record is identified by its start,
+// so an arbitrarily long line costs no more memory than that.
+const NOW_FIRST_READ_BYTES = 8 * 1024 * 1024;
+const NOW_READ_STEP_BYTES = 1024 * 1024;
+const NOW_LINE_HEAD_BYTES = 16 * 1024;
+const NOW_NOTICE_KEEP_MS = 24 * 3600_000;
+const NOW_NOTICE_MAX = 2000;
+const nowNoticeCache = new Map(); // path -> { offset, head, headFull, skipFirst, map }
+function nowNoticeFromLine(line, complete) {
+  if (!line.includes("task-notification")) return null;
+  let type, op, ts, content;
+  if (complete) {
+    // Only the harness's own queue record counts — a user or assistant message that merely
+    // QUOTES a notification (as text) is a different record type and is ignored.
+    let rec;
+    try { rec = JSON.parse(line); } catch { return null; }
+    ({ type, operation: op, timestamp: ts, content } = rec || {});
+  } else {
+    // a line longer than the kept head: read the record's leading fields directly. Only flat
+    // string fields may sit between timestamp and content (as in the records Claude Code
+    // writes), so a nested object's own "content" key can never be taken for the record's.
+    const m = line.match(/^\{"type":"(queue-operation)","operation":"(enqueue)","timestamp":"([^"]{1,40})"(?:,"[A-Za-z_]{1,40}":"[^"\\]{0,200}")*,"content":"(<task-notification>[^]*)$/);
+    if (!m) return null;
+    [, type, op, ts, content] = m;
+    content = content.replace(/\\n/g, "\n"); // JSON-escaped line breaks inside the string
+  }
+  if (type !== "queue-operation" || op !== "enqueue" || typeof content !== "string" || !content.startsWith("<task-notification>")) return null;
+  const id = (content.match(/^<task-notification>\s*<task-id>([A-Za-z0-9_-]{1,80})<\/task-id>/) || [])[1];
+  const status = (content.match(/<status>([a-z_]+)<\/status>/) || [])[1];
+  const at = Date.parse(ts || "");
+  return id && status && Number.isFinite(at) ? { id, status, at } : null;
+}
+function nowRememberNotice(map, n) {
+  const prev = map.get(n.id);
+  if (prev && prev.at >= n.at) return;
+  map.set(n.id, { status: n.status, at: n.at });
+  if (map.size <= NOW_NOTICE_MAX) return;
+  // over the cap: drop anything older than a day, then the oldest notices BY TIME
+  // (notices are not always read in time order, so insertion order is not enough)
+  const cutoff = Date.now() - NOW_NOTICE_KEEP_MS;
+  for (const [k, v] of map) if (v.at < cutoff) map.delete(k);
+  if (map.size > NOW_NOTICE_MAX) {
+    const byAge = [...map].sort((x, y) => x[1].at - y[1].at);
+    for (const [k] of byAge.slice(0, map.size - NOW_NOTICE_MAX)) map.delete(k);
+  }
+}
+function nowTaskNotices(path) {
+  let st;
+  try { st = statSync(path); } catch { return null; }
+  let c = nowNoticeCache.get(path);
+  try {
+    if (!c || st.size < c.offset) {
+      // first look (or the file was replaced): start near the end; skip a partial first line
+      // only when the byte before the start is not a line break
+      const start = Math.max(0, st.size - NOW_FIRST_READ_BYTES);
+      let skipFirst = false;
+      if (start > 0) {
+        const one = Buffer.alloc(1);
+        const fd0 = openSync(path, "r");
+        try { readSync(fd0, one, 0, 1, start - 1); } finally { closeSync(fd0); }
+        skipFirst = one[0] !== 10;
+      }
+      c = { offset: start, head: [], headLen: 0, headFull: false, skipFirst, map: new Map() };
+      nowNoticeCache.set(path, c);
+      if (nowNoticeCache.size > 32) nowNoticeCache.delete(nowNoticeCache.keys().next().value);
+    }
+    if (st.size === c.offset) return c.map;
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.alloc(NOW_READ_STEP_BYTES);
+      while (c.offset < st.size) {
+        const got = readSync(fd, buf, 0, Math.min(st.size - c.offset, NOW_READ_STEP_BYTES), c.offset);
+        if (got <= 0) break;
+        c.offset += got;
+        let from = 0;
+        for (;;) {
+          const nl = buf.indexOf(10, from);
+          const end = nl === -1 || nl >= got ? got : nl;
+          // keep at most NOW_LINE_HEAD_BYTES of the current line
+          if (!c.headFull && end > from) {
+            const room = NOW_LINE_HEAD_BYTES - c.headLen;
+            const take = Math.min(room, end - from);
+            c.head.push(Buffer.from(buf.subarray(from, from + take)));
+            c.headLen += take;
+            if (take < end - from) c.headFull = true;
+          }
+          if (nl === -1 || nl >= got) break;
+          if (c.skipFirst) c.skipFirst = false;
+          else {
+            const n = nowNoticeFromLine(Buffer.concat(c.head).toString("utf8"), !c.headFull);
+            if (n) nowRememberNotice(c.map, n);
+          }
+          c.head = []; c.headLen = 0; c.headFull = false;
+          from = nl + 1;
+        }
+      }
+    } finally { closeSync(fd); }
+  } catch { /* unreadable → keep what we have */ }
+  return c ? c.map : null;
+}
+const NOW_NOTICE_STATUS = { completed: "done", failed: "failed", killed: "stopped", stopped: "stopped", cancelled: "stopped" };
+
+function localNow(nowMs) {
+  const out = { resources: [{ id: "local", label: "", kind: "pc", state: "ok" }], items: [], quiet: 0 };
+  if (!INSTANCE_ROOT) return out;
+  const dir = join(INSTANCE_ROOT, "data", "_indexes", "now", "sessions");
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => f.endsWith(".json")); } catch { return out; }
+  for (const f of files) {
+    let s;
+    try { s = JSON.parse(readFileSync(join(dir, f), "utf8")); } catch { continue; }
+    if (!s || typeof s.sessionId !== "string") continue;
+    let live = Date.parse(s.updatedAt) || 0;
+    if (typeof s.transcriptPath === "string") {
+      try { live = Math.max(live, statSync(s.transcriptPath).mtimeMs); } catch { /* transcript moved/gone */ }
+    }
+    const age = nowMs - live;
+    if (age > NOW_SESSION_DROP_MS || s.state === "ended") continue;
+    const tasks = Object.values(s.tasks || {}).filter((t) => t && typeof t.id === "string");
+    // read notices whenever a background task is running OR was closed as done (a snapshot may
+    // have closed one whose failure notice is the real outcome)
+    if (typeof s.transcriptPath === "string" && tasks.some((t) => (t.status === "running" || t.status === "done") && t.type !== "schedule" && !t.id.startsWith("tu:"))) {
+      const notices = nowTaskNotices(s.transcriptPath);
+      if (notices) for (const t of tasks) {
+        const n = notices.get(t.id);
+        const to = n && NOW_NOTICE_STATUS[n.status];
+        if (!to) continue;
+        if (t.status === "running" && n.at > (Date.parse(t.updatedAt) || 0)) {
+          t.status = to;
+          t.endedAt = new Date(n.at).toISOString();
+        } else if (t.status === "done" && to !== "done" && n.at >= (Date.parse(t.lastRunningAt || t.startedAt) || Infinity)) {
+          // a snapshot closed it as done after the task had already reported failing/stopping:
+          // the notice is the more specific outcome (a notice older than the task's last run,
+          // e.g. a resumed sub-agent's earlier failure, does not apply)
+          t.status = to;
+          t.endedAt = new Date(n.at).toISOString();
+        }
+      }
+    }
+    // finished entries stay 15 minutes — applied here too, since the board file is only
+    // pruned when that session's next hook fires
+    for (let i = tasks.length - 1; i >= 0; i--) {
+      const t = tasks[i];
+      if (t.status !== "running" && nowMs - (Date.parse(t.endedAt || t.updatedAt) || 0) > NOW_KEEP_FINISHED_MS) tasks.splice(i, 1);
+    }
+    const running = tasks.filter((t) => t.status === "running");
+    if (s.state !== "working" && running.length === 0 && age > NOW_SESSION_QUIET_MS) { out.quiet++; continue; }
+    const sid = s.sessionId.slice(0, 8);
+    const state = s.state === "working" ? (age > NOW_SESSION_LOST_MS ? "unknown" : "running") : "waiting";
+    const sessId = "local:s:" + sid;
+    out.items.push({
+      id: sessId, kind: "session", resource: "local", state,
+      title: nowStr(s.topic, 90) || nowStr(s.project, 60),
+      detail: [nowStr(s.project, 60), nowStr(s.cwd, 60)].filter(Boolean).join(" / "),
+      owner: "Claude Code " + sid,
+      startedAt: nowIso(s.since), updatedAt: new Date(live).toISOString(),
+    });
+    for (const t of tasks) {
+      const st = NOW_ITEM_STATES.has(t.status) ? t.status : "unknown";
+      out.items.push({
+        id: "local:t:" + nowStr(t.id, 60), parent: sessId, resource: "local",
+        kind: ["subagent", "shell", "review", "schedule"].includes(t.type) ? t.type : "other",
+        state: st === "running" && state === "unknown" ? "unknown" : st,
+        title: nowStr(t.title, 90),
+        startedAt: nowIso(t.startedAt), endedAt: nowIso(t.endedAt), updatedAt: nowIso(t.updatedAt),
+      });
+    }
+  }
+  return out;
+}
+
+// Normalize a remote vortex-now/1 document: clip strings, whitelist states, prefix ids.
+function normalizeNowDoc(doc, src) {
+  const pre = src.id + ":";
+  const resources = (Array.isArray(doc?.resources) ? doc.resources : []).slice(0, 24).map((r) => ({
+    id: pre + nowStr(nowIdText(r?.id), 60),
+    label: nowStr(r?.label, 60),
+    kind: nowStr(r?.kind, 20) || "other",
+    state: NOW_RES_STATES.has(r?.state) ? r.state : "unknown",
+    // a slot count draws one box each — keep it a small whole number
+    slots: Number.isInteger(r?.slots) && r.slots >= 1 ? Math.min(r.slots, 32) : undefined,
+    note: nowStr(r?.note, 160),
+    meters: (Array.isArray(r?.meters) ? r.meters : []).slice(0, 6).map((m) => ({
+      label: nowStr(m?.label, 30), value: nowNum(m?.value), max: nowNum(m?.max), unit: nowStr(m?.unit, 8),
+    })).filter((m) => m.label && m.value !== undefined),
+  })).filter((r) => r.id !== pre);
+  const resIds = new Set(resources.map((r) => r.id));
+  const items = (Array.isArray(doc?.items) ? doc.items : []).slice(0, 200).map((it) => {
+    const p = it?.progress;
+    const res = pre + nowStr(nowIdText(it?.resource), 60);
+    return {
+      id: pre + nowStr(nowIdText(it?.id), 80),
+      parent: nowIdText(it?.parent) ? pre + nowStr(nowIdText(it.parent), 80) : undefined,
+      resource: resIds.has(res) ? res : undefined,
+      kind: nowStr(it?.kind, 20) || "other",
+      state: NOW_ITEM_STATES.has(it?.state) ? it.state : "unknown",
+      title: nowStr(it?.title, 90),
+      detail: nowStr(it?.detail, 240),
+      owner: nowStr(it?.owner, 60),
+      rank: nowNum(it?.rank),
+      startedAt: nowIso(it?.startedAt), queuedAt: nowIso(it?.queuedAt), endedAt: nowIso(it?.endedAt),
+      progress: p && typeof p === "object" && nowNum(p.done) !== undefined && nowNum(p.total)
+        ? { done: p.done, total: p.total, label: nowStr(p.label, 30) } : undefined,
+    };
+  }).filter((it) => it.id !== pre && it.title);
+  const notices = (Array.isArray(doc?.notices) ? doc.notices : []).slice(0, 10).map((n) => ({
+    level: ["info", "warn", "bad"].includes(n?.level) ? n.level : "info", text: nowStr(n?.text, 200), source: src.id,
+  })).filter((n) => n.text);
+  return { resources, items, notices };
+}
+
+// The error shown for a source is one of a few FIXED phrases, never the raw exception text:
+// runtime messages can quote request data (an invalid header value carries the token itself).
+class NowSourceError extends Error {}
+function nowSourceErrorText(e) {
+  if (e instanceof NowSourceError) return e.message; // our own fixed phrases below
+  if (e?.name === "AbortError") return "timeout";
+  if (e instanceof SyntaxError) return "invalid JSON";
+  if (e instanceof TypeError && /header/i.test(String(e.message))) return "invalid token header";
+  return "unreachable";
+}
+
+async function fetchNowSource(src, nowMs) {
+  const hit = nowRemoteCache.get(src.id);
+  if (hit && hit.url === src.url && nowMs - hit.at < NOW_REMOTE_TTL_MS) return hit.result;
+  const meta = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString() };
+  let result;
+  try {
+    const headers = { accept: "application/json" };
+    const token = typeof src.tokenEnv === "string" && process.env[src.tokenEnv] ? process.env[src.tokenEnv]
+      : typeof src.token === "string" ? src.token : "";
+    if (token) headers.authorization = "Bearer " + token;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), NOW_REMOTE_TIMEOUT_MS);
+    let res, text;
+    try {
+      res = await fetch(src.url, { headers, signal: ctl.signal, redirect: "error" });
+      if (!res.ok) { try { await res.body?.cancel(); } catch { /* closed */ } throw new NowSourceError("HTTP " + res.status); }
+      const len = Number(res.headers.get("content-length") || 0);
+      if (len > NOW_REMOTE_MAX_BYTES) { try { await res.body?.cancel(); } catch { /* closed */ } throw new NowSourceError("too large"); }
+      // Count DECODED bytes while streaming and stop at the limit — a missing or lying
+      // Content-Length (chunked, compressed) must not make us buffer the whole body.
+      const chunks = [];
+      let got = 0;
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.byteLength;
+        if (got > NOW_REMOTE_MAX_BYTES) { try { await reader.cancel(); } catch { /* closed */ } throw new NowSourceError("too large"); }
+        chunks.push(value);
+      }
+      text = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
+    } finally { clearTimeout(timer); }
+    const doc = JSON.parse(text);
+    if (doc?.schema !== NOW_SCHEMA) throw new NowSourceError("not " + NOW_SCHEMA);
+    const gen = nowIso(doc.generatedAt);
+    // normalize FIRST: a document that cannot be read must fail the source, not show it healthy
+    let body;
+    try { body = normalizeNowDoc(doc, src); } catch { throw new NowSourceError("invalid document"); }
+    meta.ok = true;
+    meta.generatedAt = gen;
+    meta.stale = !gen || nowMs - Date.parse(gen) > NOW_FEED_STALE_MS;
+    result = { meta, ...body };
+  } catch (e) {
+    meta.error = nowSourceErrorText(e);
+    // keep showing the last good picture, marked stale, instead of an empty slot — but only
+    // one fetched from THIS url (an edited source must not keep showing the old address's data)
+    const same = hit && hit.url === src.url;
+    const prev = !same ? null : hit.result?.meta?.ok ? hit.result : (hit.lastGood || null);
+    result = prev
+      ? { ...prev, meta: { ...prev.meta, ok: false, stale: true, error: meta.error, fetchedAt: meta.fetchedAt } }
+      : { meta, resources: [], items: [], notices: [] };
+  }
+  const lastGood = result.meta.ok ? result : hit && hit.url === src.url ? hit.lastGood : undefined;
+  nowRemoteCache.set(src.id, { url: src.url, at: nowMs, result, lastGood });
+  return result;
+}
+
+async function buildNow() {
+  const nowMs = Date.now();
+  const local = localNow(nowMs);
+  const doc = {
+    schema: NOW_SCHEMA,
+    generatedAt: new Date(nowMs).toISOString(),
+    sources: [{ id: "local", label: "", kind: "local", ok: true, fetchedAt: new Date(nowMs).toISOString(), quietSessions: local.quiet }],
+    resources: [...local.resources],
+    items: [...local.items],
+    notices: [],
+  };
+  const remote = await Promise.all(nowConfig().sources.map((s) => fetchNowSource(s, nowMs)));
+  for (const r of remote) {
+    doc.sources.push(r.meta);
+    doc.resources.push(...r.resources);
+    doc.items.push(...r.items);
+    doc.notices.push(...r.notices);
+  }
+  return doc;
+}
+
 // ── background workers (vector index worker + ontology extraction) ──────────
 // Two DIFFERENT shapes (verified against the framework source):
 //  • Vector/recall index worker = a REAL detached process, guarded by a lock file at
@@ -2758,6 +3113,11 @@ const server = http.createServer(async (req, res) => {
         ? send(res, 200, readFileSync(html, "utf8"), "text/html; charset=utf-8")
         : send(res, 500, "index.html missing", "text/plain");
     }
+    if (url === "/now.js") {
+      const f = join(SCRIPT_DIR, "now.js");
+      if (!existsSync(f)) return send(res, 404, "now.js missing", "text/plain");
+      return send(res, 200, readFileSync(f, "utf8"), "application/javascript; charset=utf-8");
+    }
     if (url === "/menu.js") {
       const f = join(SCRIPT_DIR, "menu.js");
       if (!existsSync(f)) return send(res, 404, "menu.js missing", "text/plain");
@@ -3476,6 +3836,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, r3.error ? 500 : 202, JSON.stringify(r3.error ? r3 : { started: true, job: cmJobPublic() }));
     }
     if (url === "/api/status") return send(res, 200, JSON.stringify(await buildStatus()));
+    if (url === "/api/now") return send(res, 200, JSON.stringify(await buildNow()));
     // Cheap launcher probe — identity only, none of buildStatus's file-system sweep.
     if (url === "/api/server") return send(res, 200, JSON.stringify({ server: serverIdentity() }));
     if (url === "/api/health") return send(res, 200, JSON.stringify(await getHealth((req.url || "").includes("force=1"))));

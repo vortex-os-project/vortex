@@ -8077,6 +8077,7 @@ async function verifyGuard(log, fail) {
   if (!grp || grp.matcher !== GUARD_WRITE_MATCHER) fail("guard group missing or matcher wrong");
   const w2 = ensureVortexHooks(w1.settings, { guard: true });
   if (!w2.alreadyWired) fail("guard wiring must be idempotent");
+  const { NOW_RECORD_COMMAND: NOW_CMD } = await import("../dist/now-board.js");
   const custom = ensureVortexHooks({
     hooks: {
       ...w1.settings.hooks,
@@ -8084,6 +8085,7 @@ async function verifyGuard(log, fail) {
       PreToolUse: [
         { matcher: "Write", hooks: [ { type: "command", command: GUARD_WRITE_COMMAND } ] },
         { matcher: "Bash|PowerShell", hooks: [ { type: "command", command: GUARD_RISKY_ACTION_COMMAND } ] },
+        { matcher: "Agent|Task|Bash|TaskStop", hooks: [ { type: "command", command: NOW_CMD, async: true } ] },
       ],
     },
   }, { guard: true });
