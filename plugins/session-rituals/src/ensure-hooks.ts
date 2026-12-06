@@ -259,15 +259,28 @@ export function migrateLegacyHookCommands(src: ClaudeSettings["hooks"] | undefin
     const seen = new Set<string>();
     const groups: HookGroup[] = [];
     for (const g of groupsIn) {
+      // a malformed entry (null, no hooks array) is left exactly as it is — never
+      // let one bad group stop the migration of the rest
+      if (!g || typeof g !== "object" || !Array.isArray(g.hooks)) {
+        groups.push(g);
+        continue;
+      }
       const list: HookCommand[] = [];
-      for (const h of g.hooks ?? []) {
+      for (const h of g.hooks) {
+        if (!h || typeof h !== "object" || typeof h.command !== "string") {
+          list.push(h);
+          continue;
+        }
         const now = LEGACY_TO_CURRENT.get(h.command);
         const cmd = now ?? h.command;
         if (now) changed = true;
         if (CURRENT_COMMANDS.has(cmd)) {
-          // a duplicate is the same command under the SAME matcher; the same hook
-          // registered for different tools (matcher "Write" and "Edit") is kept
-          const key = `${g.matcher ?? ""}\u0000${cmd}`;
+          // a duplicate is the same command with the SAME settings under the same
+          // matcher; the same hook registered for different tools (matcher "Write"
+          // and "Edit") or with a different `if` / `timeout` / `async` is kept
+          const { command: _c, ...rest } = h as HookCommand & Record<string, unknown>;
+          const opts = JSON.stringify(Object.keys(rest).sort().map((k) => [k, (rest as Record<string, unknown>)[k]]));
+          const key = `${g.matcher ?? ""}\u0000${cmd}\u0000${opts}`;
           if (seen.has(key)) {
             changed = true; // a second copy of the same VortEX hook in this event
             continue;
@@ -276,7 +289,7 @@ export function migrateLegacyHookCommands(src: ClaudeSettings["hooks"] | undefin
         }
         list.push(now ? { ...h, command: cmd } : h);
       }
-      if (list.length > 0) groups.push(list.length === (g.hooks ?? []).length && list.every((h, i) => h === g.hooks[i]) ? g : { ...g, hooks: list });
+      if (list.length > 0) groups.push(list.length === g.hooks.length && list.every((h, i) => h === g.hooks[i]) ? g : { ...g, hooks: list });
       else changed = true;
     }
     out[event] = groups;

@@ -364,6 +364,11 @@ function nearestInstanceRoot(startDir: string): string | null {
 export function resolveRepoRoot(): string {
   const override = process.env.VORTEX_REPO_ROOT?.trim();
   if (override) return override;
+  // The folder the Claude Code session started in, when it is an instance: a hook
+  // (or command) running after the agent `cd`ed into another repository must
+  // still act on THIS instance, never on the folder it wandered into.
+  const projectDir = process.env.CLAUDE_PROJECT_DIR?.trim();
+  if (projectDir && isInstanceRoot(projectDir)) return projectDir;
   const cwd = process.cwd();
   if (isInstanceRoot(cwd)) return cwd;
   const enclosing = nearestInstanceRoot(cwd);

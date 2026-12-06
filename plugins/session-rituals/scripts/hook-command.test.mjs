@@ -89,6 +89,51 @@ test("the same hook under different matchers is not a duplicate; the old now-rec
   assert.equal(stop[0].async, true);
 });
 
+test("round 1: entries with a different `if` / timeout are not duplicates; malformed groups never stop the migration", () => {
+  const cmd = vortexHookCommand("guard risky-action");
+  const r = migrateLegacyHookCommands({
+    PreToolUse: [
+      { matcher: "Bash", hooks: [{ type: "command", command: cmd, if: "Bash(git push *)" }] },
+      { matcher: "Bash", hooks: [{ type: "command", command: cmd, if: "Bash(npm publish *)" }] },
+      { matcher: "Bash", hooks: [{ type: "command", command: cmd, if: "Bash(npm publish *)" }] }, // the only true duplicate
+    ],
+    Notification: [null, { hooks: "not-an-array" }],
+    SessionStart: [{ hooks: [null, { type: "command", command: old("session-start")[0] }] }],
+  });
+  assert.deepEqual(r.hooks.PreToolUse.map((g) => g.hooks[0].if), ["Bash(git push *)", "Bash(npm publish *)"]);
+  assert.deepEqual(r.hooks.Notification, [null, { hooks: "not-an-array" }]);
+  assert.equal(r.hooks.SessionStart[0].hooks[0], null);
+  assert.equal(r.hooks.SessionStart[0].hooks[1].command, SESSION_START_COMMAND);
+});
+
+test("round 1: the CLI's target instance is CLAUDE_PROJECT_DIR when that is an instance, never the folder the session moved to", async () => {
+  const { resolveRepoRoot } = await import("../dist/cli-dispatch.js");
+  const { resolveInstanceDataDir } = await import("../../../modules/ontos/scripts/instance-root.mjs");
+  const a = await mkdtemp(join(tmpdir(), "vx-proj-a-"));
+  const b = await mkdtemp(join(tmpdir(), "vx-proj-b-"));
+  const plain = await mkdtemp(join(tmpdir(), "vx-proj-plain-"));
+  const saved = { cwd: process.cwd(), repo: process.env.VORTEX_REPO_ROOT, proj: process.env.CLAUDE_PROJECT_DIR };
+  try {
+    for (const d of [a, b]) {
+      await mkdir(join(d, ".agent"), { recursive: true });
+      await writeFile(join(d, ".agent", "vortex.json"), "{}");
+    }
+    delete process.env.VORTEX_REPO_ROOT;
+    process.chdir(b);
+    process.env.CLAUDE_PROJECT_DIR = a;
+    assert.equal(resolveRepoRoot(), a, "base CLI targets the instance the session started in");
+    assert.equal(resolveInstanceDataDir("fallback"), join(a, "data"), "ontos reads that instance too");
+    process.env.CLAUDE_PROJECT_DIR = plain; // session started outside any instance
+    assert.equal(resolveRepoRoot(), b, "a non-instance project dir falls back to the old lookup");
+    assert.equal(resolveInstanceDataDir("fallback"), join(b, "data"));
+  } finally {
+    process.chdir(saved.cwd);
+    if (saved.repo === undefined) delete process.env.VORTEX_REPO_ROOT; else process.env.VORTEX_REPO_ROOT = saved.repo;
+    if (saved.proj === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = saved.proj;
+    for (const d of [a, b, plain]) await rm(d, { recursive: true, force: true });
+  }
+});
+
 test("migrateLegacyHookCommands leaves unknown events and non-VortEX commands untouched", () => {
   const src = { Notification: [{ hooks: [{ type: "command", command: "echo hi" }] }] };
   const r = migrateLegacyHookCommands(src);

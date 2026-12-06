@@ -43,6 +43,7 @@ const lastDiag = () => {
 const env = { ...process.env, VORTEX_CU_STATE_DIR: state, VORTEX_CU_REPLY_SETTLE_MS: '300', VORTEX_CU_REPLY_LOCK_WAIT_MS: '0', CLAUDE_PROJECT_DIR: instance };
 delete env.VORTEX_CU_CONFIG;
 delete env.VORTEX_CU_REPLY_VOICE;
+delete env.VORTEX_CU_VOICE_SCHEDULE; // the caller's quick switch would decide before the config file
 const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ cwd: elsewhere, transcript_path: transcript }), env, cwd: elsewhere, encoding: 'utf8', timeout: 20000 });
 ok(r.status === 0, `hook exits cleanly (status ${r.status})`);
 const diag = lastDiag();
