@@ -25,10 +25,10 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { vortexHookCommand } from "./hook-command.js";
 
 /** Hook command (instance-relative via CLAUDE_PROJECT_DIR so a session that `cd`s elsewhere still records here). */
-export const NOW_RECORD_COMMAND =
-  'node "${CLAUDE_PROJECT_DIR:-.}/node_modules/@vortex-os/base/bin/vortex.mjs" now-record || exit 0';
+export const NOW_RECORD_COMMAND = vortexHookCommand("now-record");
 export const NOW_RECORD_TOOL_MATCHER = "Agent|Task|Bash|TaskStop";
 /** Events wired without a matcher. */
 export const NOW_RECORD_EVENTS = ["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd"] as const;

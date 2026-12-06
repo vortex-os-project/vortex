@@ -167,6 +167,10 @@ const fail = (...a) => {
   failed = true;
 };
 
+// Run inside a Claude Code hook or a shell that exported it, CLAUDE_PROJECT_DIR
+// would point the code under test at a real instance — never let it leak in.
+delete process.env.CLAUDE_PROJECT_DIR;
+
 const tmp = await mkdtemp(join(tmpdir(), "vortex-session-rituals-"));
 log("temp repo root:", tmp);
 

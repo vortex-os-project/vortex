@@ -12,7 +12,10 @@
 // precedence identical to base so a guard and a writer never disagree about
 // which instance is current.
 //
-// Precedence: VORTEX_REPO_ROOT > cwd itself > nearest enclosing instance > the
+// Precedence: VORTEX_REPO_ROOT > (hooks only: CLAUDE_PROJECT_DIR when it is an
+// instance — the folder the Claude Code session started in, so a hook still reads
+// THIS instance after the agent cd-ed elsewhere; scripts run directly keep using the
+// folder they are run in) > cwd itself > nearest enclosing instance > the
 // caller's own fallback. An explicit `--data-dir` still wins over all of it —
 // the callers apply this only when no flag was given.
 import { existsSync, realpathSync } from "node:fs";
@@ -63,9 +66,13 @@ export function findInstanceRoot(startDir) {
  * `fallback` preserves each script's own historical default for the case where
  * no instance encloses the cwd, so nothing changes outside the broken case.
  */
-export function resolveInstanceDataDir(fallback) {
+export function resolveInstanceDataDir(fallback, opts = {}) {
   const override = process.env.VORTEX_REPO_ROOT?.trim();
   if (override) return join(resolve(override), "data");
+  if (opts.preferProjectDir) {
+    const projectDir = process.env.CLAUDE_PROJECT_DIR?.trim();
+    if (projectDir && hasInstanceManifest(resolve(projectDir))) return join(resolve(projectDir), "data");
+  }
   const root = findInstanceRoot(process.cwd());
   return root ? join(root, "data") : fallback;
 }

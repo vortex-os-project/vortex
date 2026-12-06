@@ -361,9 +361,25 @@ function nearestInstanceRoot(startDir: string): string | null {
  * user who genuinely wants the pointer everywhere sets `VORTEX_REPO_ROOT`, which
  * still wins over everything.
  */
-export function resolveRepoRoot(): string {
+/**
+ * Subcommands Claude Code runs as HOOKS (see hook-command.ts). Only these prefer
+ * the folder the session started in: a hook firing after the agent `cd`ed into
+ * another repository must act on THIS instance. A command a person (or agent)
+ * runs directly — `vortex update`, `vortex init` — keeps targeting the folder it
+ * is run in. Exported for tests.
+ */
+export function isHookInvocation(argv: readonly string[]): boolean {
+  const a = argv[0] ?? "";
+  return a === "session-start" || a === "session-end" || a === "session-tick" || a === "now-record" || a === "guard";
+}
+
+export function resolveRepoRoot(opts: { preferProjectDir?: boolean } = {}): string {
   const override = process.env.VORTEX_REPO_ROOT?.trim();
   if (override) return override;
+  if (opts.preferProjectDir) {
+    const projectDir = process.env.CLAUDE_PROJECT_DIR?.trim();
+    if (projectDir && isInstanceRoot(projectDir)) return projectDir;
+  }
   const cwd = process.cwd();
   if (isInstanceRoot(cwd)) return cwd;
   const enclosing = nearestInstanceRoot(cwd);
@@ -552,7 +568,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return 0;
     }
 
-    const repoRoot = resolveRepoRoot();
+    const repoRoot = resolveRepoRoot({ preferProjectDir: isHookInvocation(argv) });
 
     // `vortex failure record|list` — the failure ledger (`data/_failures/`),
     // the evidence store of the self-improvement loop (see failures.ts).

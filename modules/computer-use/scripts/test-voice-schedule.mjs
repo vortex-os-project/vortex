@@ -195,6 +195,8 @@ if (process.platform === 'win32') {
     try { fs.unlinkSync(path.join(hstate, 'reply-voice-diag.jsonl')); } catch {}
     const env = { ...process.env, VORTEX_CU_STATE_DIR: hstate, VORTEX_CU_REPLY_SETTLE_MS: '400', ...extra };
     delete env.VORTEX_CU_CONFIG; delete env.VORTEX_CU_REPLY_VOICE; if (!extra.VORTEX_CU_VOICE_SCHEDULE) delete env.VORTEX_CU_VOICE_SCHEDULE;
+    // run inside Claude Code, CLAUDE_PROJECT_DIR points at a real instance whose config the hook would read first
+    if (!extra.CLAUDE_PROJECT_DIR) delete env.CLAUDE_PROJECT_DIR;
     const t0 = Date.now();
     spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: tp, cwd: tmp }), env, timeout: 30000 });
     let last = null; try { last = JSON.parse(fs.readFileSync(path.join(hstate, 'reply-voice-diag.jsonl'), 'utf8').trim().split('\n').pop()); } catch {}

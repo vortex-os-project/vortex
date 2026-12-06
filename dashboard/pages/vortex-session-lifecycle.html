@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- reviewed: 0.18.48 2026-12-06 (running-now board hooks, StopFailure) -->
+<!-- reviewed: 0.18.48 2026-12-06 (running-now board hooks, StopFailure, hook commands pinned to CLAUDE_PROJECT_DIR; PR #12 rounds 1-2 checked) -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -93,7 +93,7 @@
     <!-- 주기 -->
     <div class="lane tick">
       <h2>② 진행 중 (주기·매 턴)</h2>
-      <div class="trig">트리거: <code>Stop</code>(매 턴 끝) · <code>SubagentStop</code> · <code>PreToolUse</code>/<code>PostToolUse</code> · <code>UserPromptSubmit</code> 훅 + 옵트인 주기 틱</div>
+      <div class="trig">트리거: <code>Stop</code>(매 턴 끝) · <code>SubagentStop</code> · <code>PreToolUse</code>/<code>PostToolUse</code> · <code>UserPromptSubmit</code> 훅 + 옵트인 주기 틱. 모든 훅은 세션을 시작한 인스턴스 폴더(<code>CLAUDE_PROJECT_DIR</code>)의 VortEX를 먼저 실행하므로, 세션이 다른 저장소로 옮겨 가도 이 인스턴스의 훅과 가드가 그대로 돎(PowerShell에서는 예전처럼 현재 폴더 기준).</div>
       <ul class="ul">
         <li><span class="step">중간 아카이브 틱</span> <span class="tag t-ask">옵트인</span><br><span class="desc"><code>archiveTickMinutes</code> 켜면 N분마다 라이브 세션을 접어 아카이브 커밋(엄격 자동푸시: 아카이브 외 커밋 섞이면 보류).</span></li>
         <li><span class="step">쓰기 가드</span> <span class="tag t-auto">자동</span><br><span class="desc"><code>PreToolUse</code> — 파일 쓰기의 제어문자 거부.</span></li>

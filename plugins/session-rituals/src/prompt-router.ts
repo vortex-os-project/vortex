@@ -24,9 +24,10 @@
  */
 
 import { readFileSync } from "node:fs";
+import { vortexHookCommand } from "./hook-command.js";
 
 /** Hook command `vortex init` wires (self-silencing like the other guards). */
-export const MEMORY_ROUTER_COMMAND = "npx --no-install vortex guard memory-router || exit 0";
+export const MEMORY_ROUTER_COMMAND = vortexHookCommand("guard memory-router");
 
 interface Intent {
   readonly id: "decision-why" | "recurrence-why" | "past-record";
