@@ -236,6 +236,11 @@ check('Korean token is read', speakableCode('대장') === '대장');
 for (const c of ['/etc/systemd/system/app.service.d/override.conf', 'data/Projects/x.md', 'in_flight=0', 'a.b(c)', 'npm i @vortex-os/base@latest', 'X-Request-Deadline: 1796529208123', 'one two three four', '']) check(`dropped: ${JSON.stringify(c)}`, speakableCode(c) === '');
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 입니다');
+for (const c of ['AbC4dszNGes70HIJK12L6DRx', '1796529208123', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`secret-looking dropped: ${c}`, speakableCode(c) === '');
+check('underscores read as spaces, not glued', scrubInline('`a_b` and `build_cache.json`') === 'a b and build cache.json');
+check('trailing period does not end the sentence', speakableCode('www.example.com.') === 'www.example.com');
+check('length checked before dash trimming', speakableCode('--experimental-network-inspection') === '');
+check('version-like names still read', speakableCode('v2.1.337') === 'v2.1.337' && speakableCode('node-24') === 'node-24');
 check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `deploy-tool` 확장을 만들었습니다.', 400).includes("deploy-tool"));
 
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);

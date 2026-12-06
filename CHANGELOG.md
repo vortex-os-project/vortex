@@ -21,7 +21,7 @@ Entries are in reverse-chronological order (newest first).
 ## [@vortex-os/computer-use — unreleased]
 
 ### Fixed
-- **Spoken replies no longer skip short names written as inline code.** A reply like "the new program, `deploy-tool` extension, firewall settings" was read aloud with a hole where the name was, because everything inside backticks was dropped. A short, speakable name (a command, tool, package or file name, up to three words and 32 characters; leading option dashes are not voiced) is now read as its text. Paths, expressions, `key=value` and longer snippets inside backticks are still dropped.
+- **Spoken replies no longer skip short names written as inline code.** A reply like "the new program, `deploy-tool` extension, firewall settings" was read aloud with a hole where the name was, because everything inside backticks was dropped. A short, speakable name (a command, tool, package or file name, up to three words and 32 characters; leading option dashes and a trailing period are not voiced, underscores are read as spaces) is now read as its text. Paths, expressions, `key=value`, longer snippets and anything that looks like a secret (a long unbroken run of letters and digits, a long number, a mixed-case token with digits) inside backticks are still dropped.
 
 ## [@vortex-os/computer-use 0.11.2] — 2026-12-05
 

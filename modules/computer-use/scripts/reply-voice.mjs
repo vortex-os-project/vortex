@@ -91,10 +91,19 @@ export function applyLexicon(text, lexicon) {
 // `--parallel 2`, `reply-voice.mjs`) is read as its text — dropping it left holes in the spoken sentence
 // ("…, 확장, …"). Anything else inside backticks (paths, expressions, key=value, long snippets) stays
 // unreadable aloud and is dropped as before. Leading option dashes are not voiced.
+// Secret-looking tokens are never voiced (the spoken line reaches the TTS process and the speakers):
+// a 16+ run of letters/digits with no separator, 9+ digits in a row, or a 10+ token mixing digits with
+// upper- and lower-case letters. Underscores are read as spaces (later markup stripping would otherwise
+// glue `build_cache` into "buildcache"), and a trailing period is dropped so it can't end the sentence.
 const SPEAKABLE_CODE = /^[A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*(?: [A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*){0,2}$/;
+const looksSecret = (t) => /[A-Za-z0-9]{16,}/.test(t) || /\d{9,}/.test(t)
+  || t.split(/[\s._+-]+/).some((w) => w.length >= 10 && /\d/.test(w) && /[a-z]/.test(w) && /[A-Z]/.test(w));
 export function speakableCode(code) {
-  const t = String(code || '').trim().replace(/^-{1,2}(?=[A-Za-z])/, '');
-  return t.length <= 32 && SPEAKABLE_CODE.test(t) ? t : '';
+  const raw = String(code || '').trim();
+  if (raw.length > 32) return '';                       // length is checked before any trimming of dashes/dots
+  const t = raw.replace(/^-{1,2}(?=[A-Za-z])/, '').replace(/\.+$/, '');
+  if (!SPEAKABLE_CODE.test(t) || looksSecret(t)) return '';
+  return t.replace(/_/g, ' ');
 }
 
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
