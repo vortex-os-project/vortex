@@ -76,8 +76,26 @@ export function scrubLine(s: unknown, max = TITLE_MAX): string {
   // long opaque tokens (keys, hashes, JWT pieces) and key=value secrets
   t = t.replace(/\b(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{24,}\b/g, "…");
   t = t.replace(/\b(pass(word)?|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=…");
+  // credential-carrying options and headers: the value after them is masked
+  t = t.replace(/(^|\s)(-u|--user|--password|--passwd|--token|--api-key|--auth)(\s+|=)\S+/gi, "$1$2$3…");
+  t = t.replace(/\b(authorization\s*:\s*\S+|bearer|basic)\s+\S+/gi, "$1 …");
+  t = t.replace(/\/\/[^/\s:@]+:[^/\s@]+@/g, "//…@"); // user:pass@host in URLs
   if (t.length > max) t = t.slice(0, max - 1) + "…";
   return t;
+}
+
+/**
+ * Title for a background command that came without a description: only the
+ * program's name, never the raw command line (it can carry credentials that no
+ * pattern list would recognise). Exported for tests.
+ */
+export function commandTitle(cmd: unknown): string {
+  if (typeof cmd !== "string") return "";
+  // skip leading VAR=value assignments, then take the program's base name
+  const words = cmd.trim().split(/\s+/).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+  const prog = (words[0] ?? "").replace(/^["']|["']$/g, "").split(/[\\/]/).pop() ?? "";
+  const name = scrubLine(prog, 40);
+  return name ? (words.length > 1 ? `${name} …` : name) : "";
 }
 
 function topicOf(prompt: unknown): string | undefined {
@@ -179,7 +197,7 @@ function applySnapshot(s: NowSession, p: Record<string, unknown>, now: string, m
       // never saw (or already pruned after its 15 minutes) is not resurrected.
       if (!s.tasks[id] && (!fresh || status !== "running")) continue;
       if (!newer(s, id, ms)) continue;
-      upsert(s, { id, type: mapType(r.type), title: scrubLine(r.description ?? r.command), status }, now);
+      upsert(s, { id, type: mapType(r.type), title: r.description != null ? scrubLine(r.description) : commandTitle(r.command), status }, now);
     }
     // a background task we knew as running that the harness no longer lists has ended
     if (fresh) for (const t of Object.values(s.tasks)) {
@@ -350,7 +368,7 @@ export function applyNowEvent(
       // Bash
       const bgId = typeof resp.backgroundTaskId === "string" ? resp.backgroundTaskId.slice(0, 80) : "";
       if (bgId) {
-        registerTask(s, { id: bgId, type: "shell", title: scrubLine(input.description ?? input.command) }, now, nowMs);
+        registerTask(s, { id: bgId, type: "shell", title: input.description != null ? scrubLine(input.description) : commandTitle(input.command) }, now, nowMs);
       } else if (placeholder) {
         finish(s, phId, resp.interrupted === true ? "stopped" : "done", now);
       }

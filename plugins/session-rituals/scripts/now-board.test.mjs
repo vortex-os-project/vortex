@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promis
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyNowEvent, recordNowEvent, scrubLine, nowBoardDir } from "../dist/now-board.js";
+import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir } from "../dist/now-board.js";
 import { ensureVortexHooks, NOW_RECORD_COMMAND } from "../dist/ensure-hooks.js";
 
 const SID = "f590145d-cb63-471d-997a-2d3ba2c7b526";
@@ -327,4 +327,22 @@ test("lastRunningAt marks the last time a task was seen running and survives its
   ]);
   assert.equal(s.tasks.b9.status, "done");
   assert.equal(s.tasks.b9.lastRunningAt, new Date(T0).toISOString());
+});
+
+test("a background command without a description is titled by its program name only; credential options are masked", () => {
+  assert.equal(commandTitle("curl -u admin:hunter2 https://example.test/x"), "curl …");
+  assert.equal(commandTitle("API_KEY=abc123 /usr/local/bin/deploy --token xyz"), "deploy …");
+  assert.equal(commandTitle("watch.sh"), "watch.sh");
+  const s = run([
+    ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_C", tool_input: { command: "curl -u admin:hunter2 https://h/x", run_in_background: true },
+      tool_response: JSON.stringify({ backgroundTaskId: "c1" }) }),
+    ev({ hook_event_name: "Stop", background_tasks: [{ id: "c2", type: "shell", status: "running", command: "mysql --password=s3cret -h db" }] }),
+  ]);
+  assert.equal(s.tasks.c1.title, "curl …");
+  assert.equal(s.tasks.c2.title, "mysql …");
+  assert.ok(!JSON.stringify(s).includes("hunter2") && !JSON.stringify(s).includes("s3cret"));
+  // descriptions keep their text but credential shapes inside them are masked
+  assert.equal(scrubLine("call api with -u admin:pw and --token abc"), "call api with -u … and --token …");
+  assert.equal(scrubLine("Authorization: Bearer abc.def"), "Authorization: Bearer …");
+  assert.equal(scrubLine("fetch https://me:pw@host/x"), "fetch https://…@host/x");
 });
