@@ -530,6 +530,26 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
       return runGuardCli(argv.slice(1), out, err);
     }
 
+    // `vortex now-record` — hook body for the dashboard's local "now" board
+    // (now-board.ts). Silent and fail-open: always exit 0, never print.
+    if (argv[0] === "now-record") {
+      const { recordNowEvent } = await import("./now-board.js");
+      const { resolveInstanceRoot } = await import("./guard.js");
+      const { readStdinBounded } = await import("./session-end-detach.js");
+      const payload = await readStdinBounded(1000);
+      let cwd = process.cwd();
+      try {
+        const j = JSON.parse(payload);
+        if (typeof j?.cwd === "string") cwd = j.cwd;
+      } catch {
+        /* fall back to process cwd */
+      }
+      const root = resolveInstanceRoot(cwd);
+      // order events by when this hook process STARTED (async hooks can be handled out of order)
+      if (root) recordNowEvent(root, payload, Math.round(performance.timeOrigin));
+      return 0;
+    }
+
     const repoRoot = resolveRepoRoot();
 
     // `vortex failure record|list` — the failure ledger (`data/_failures/`),

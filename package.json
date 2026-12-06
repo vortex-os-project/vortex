@@ -14,7 +14,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run verify",
     "verify": "npm run verify --workspaces --if-present",
-    "test:tooling": "node --test scripts/pii-guard.test.mjs",
+    "test:tooling": "node --test scripts/pii-guard.test.mjs && node scripts/dashboard-now-notices.test.mjs && node scripts/dashboard-now-api.test.mjs",
     "clean": "npm exec --workspaces --if-present -- rimraf dist *.tsbuildinfo"
   },
   "devDependencies": {

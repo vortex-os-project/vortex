@@ -41,7 +41,82 @@ button runs `vortex doctor`, which includes `npm audit` (unless
 `updates.check` is `"off"`) and so contacts the npm registry; the
 "npm audit fix" button does too, and after any fix button (reindex,
 rebuild-ontos, ...) the health check re-runs automatically, so its `npm audit`
-contacts the registry then as well.
+contacts the registry then as well. The "running now" slot contacts only the
+sources you list in `dashboard.now.sources` (none by default).
+
+## "Running now" slot
+
+The first section of the dashboard shows what is running right now, so you can
+look instead of asking an agent for a progress report. It refreshes every 5
+seconds while the page is visible and offers four views of the same data
+(buttons at the top right, remembered per browser; `#now-a` / `#now-b` /
+`#now-c` / `#now-list` in the address picks one): machines with their slots
+and a queue in front (default), a conveyor, a pixel shop, and a plain list.
+Hover, focus or click an item for a detail layer (click pins it; Esc closes).
+
+**This PC.** Claude Code hooks wired by `vortex init` / `vortex update` call
+`vortex now-record` (asynchronously — a turn or tool call never waits for it).
+It keeps one small file per session under `data/_indexes/now/sessions/`
+(machine-local, not synced): whether the session is working or idle, a short
+first line of the latest prompt (control characters removed, long
+token-shaped strings masked), and its sub-agents, background commands,
+running `codex exec` cross-checks and scheduled prompts. The list comes from
+the `background_tasks` snapshot Claude Code passes to its Stop and
+SubagentStop hooks, from the Agent / Bash / TaskStop tool events in between,
+and — for a task that finishes in the middle of a long turn — from the
+`<task-notification>` that Claude Code writes into the conversation
+transcript (the dashboard reads the transcript's last 512 KB). Finished items
+stay visible for 15 minutes; an idle session with nothing running is hidden
+after 30 minutes; a session that says "working" but shows no activity for an
+hour is shown as unconfirmed. Turn recording off with
+`.agent/vortex.json` → `dashboard.nowBoard: false` (the hooks stay wired and do
+nothing).
+
+**Other sources.** Any service that publishes the same JSON shape can be added
+to the slot — for example a status service for a home server:
+
+```json
+{ "dashboard": { "now": { "sources": [
+  { "id": "lab", "label": "Home server", "url": "http://homeserver.local:8090/now.json", "tokenEnv": "LAB_NOW_TOKEN" }
+] } } }
+```
+
+`id` is 1–32 letters, digits, `-` or `_`; `url` must be `http(s)`; the token
+(from the environment variable named by `tokenEnv`, or a literal `token`) is
+sent as `Authorization: Bearer …` to that URL only, and redirects are refused.
+At most 8 sources; each is fetched by the dashboard server with a 3-second
+timeout, a 512 KB limit and a 10-second cache. A source that fails keeps its
+last good picture marked stale, and every source shows when it was last
+updated, so a dead feed never looks healthy.
+
+The shape (`vortex-now/1`):
+
+```json
+{
+  "schema": "vortex-now/1",
+  "generatedAt": "2026-12-06T08:00:00Z",
+  "resources": [
+    { "id": "gpu", "label": "GPU box", "kind": "gpu", "slots": 2, "state": "busy",
+      "note": "optional short line",
+      "meters": [{ "label": "Memory", "value": 61, "max": 128, "unit": "GB" }] }
+  ],
+  "items": [
+    { "id": "j1", "resource": "gpu", "state": "running", "kind": "review",
+      "title": "Review of change 138", "startedAt": "2026-12-06T07:57:00Z",
+      "progress": { "done": 2, "total": 7, "label": "rounds" }, "detail": "", "owner": "" },
+    { "id": "j2", "resource": "gpu", "state": "queued", "rank": 1, "title": "Scan", "queuedAt": "…" }
+  ],
+  "notices": [{ "level": "warn", "text": "Maintenance from 04:00" }]
+}
+```
+
+Item `state` is one of `running`, `queued`, `held`, `waiting`, `done`,
+`failed`, `stopped`, `unknown`; resource `state` is `ok`, `busy`, `maint`,
+`down` or `unknown`; `parent` nests an item under another. `kind` is free text
+(`session`, `subagent`, `shell`, `review` and `schedule` get translated
+labels). Strings are shortened and control characters removed; everything is
+drawn as text, never as HTML. Titles are shown to anyone who can open the
+dashboard, so a source should publish short, non-sensitive names.
 
 ## Run
 
@@ -55,7 +130,8 @@ vortex dashboard disable    # never auto-launch, never re-offer
 
 Config (`.agent/vortex.json` → `dashboard`): `autoLaunch` (managed by
 enable/disable), `port` (default 7777), `pagesDir` (optional instance folder of
-extra docs/diagram pages — see `pages.mjs`; must live inside the instance).
+extra docs/diagram pages — see `pages.mjs`; must live inside the instance),
+`nowBoard` and `now.sources` (see "Running now" slot above).
 
 ## Layout
 
@@ -68,12 +144,14 @@ extra docs/diagram pages — see `pages.mjs`; must live inside the instance).
   by server routes, the hamburger menu via injected `window.__vxPages`, and the
   launcher's page-script self-check).
 - `menu.js` — shared hamburger menu, injected into every served HTML page.
+- `now.js` — the "running now" slot on the dashboard page (reads `/api/now`).
 - `index.html` / `concepts.html` / `code-map.html` / `code-map-viz.html` — pages.
 - Routes: `/` (dashboard) · `/graph` (knowledge-graph viewer) · `/ontology`
   (the same viewer in ontology mode, with the domain/range rule table) ·
   `/extraction` (per-item extraction status and run buttons) · `/concepts` ·
   `/code-map` · `/code-map/viz` · `/view?path=…` (read-only viewer for `.md` /
-  `.jsonl` files inside `data/`) · `/pages/<slug>` (docs pages from `pages.mjs`).
+  `.jsonl` files inside `data/`) · `/pages/<slug>` (docs pages from `pages.mjs`) ·
+  `/api/now` (the "running now" data, `vortex-now/1`).
 
 ## Notes
 

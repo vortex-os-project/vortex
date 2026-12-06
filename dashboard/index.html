@@ -110,6 +110,70 @@
   .muted{color:var(--dim);} .err{color:var(--bad);} .fixhint{color:var(--accent);font-size:11px;margin-top:2px;}
   code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px;}
   .foot{margin-top:26px;font-size:12px;color:var(--dim);}
+
+  /* ── "now" slot (now.js) ── */
+  :root { --c1:#e8c547; --tagtxt:#0e1116; --skin:#e9c9a6; --box:#c9a06a; --boxedge:#8a6a40; --machine:#1a212d; --machine2:#222b3a; --win:#0c1016; --eye:#4fbf8b; --shadow:rgba(0,0,0,.45); }
+  #now .nowhead { display:flex; justify-content:flex-end; margin:-4px 0 8px; }
+  #now .nowtabs { display:inline-flex; gap:4px; flex-wrap:wrap; }
+  #now .nowtabs button { background:var(--panel2); color:var(--txt); border:1px solid var(--line); border-radius:var(--rad); padding:4px 10px; cursor:pointer; font:inherit; font-size:12px; }
+  #now .nowtabs button:hover { border-color:var(--accent); }
+  #now .nowtabs button[aria-selected="true"] { border-color:var(--accent); color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,var(--panel2)); }
+  #now button:focus-visible, #now .it:focus-visible { outline:2px solid var(--acc2); outline-offset:1px; }
+  #now .nowscene { overflow-x:auto; -webkit-overflow-scrolling:touch; }
+  #now .nowscene svg { display:block; width:100%; height:auto; min-width:640px; }
+  #now .nowsrc { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  #now .nowsrc .ms { background:var(--panel2); border:1px solid var(--line); border-radius:var(--rad); padding:3px 9px; font-size:12px; color:var(--dim); }
+  #now .nowsrc .ms.stale { border-color:var(--warn); color:var(--warn); }
+  #now .nowsrc .ms.bad { border-color:var(--bad); color:var(--bad); }
+  #now .nowtbl { overflow-x:auto; }
+  #now table { border-collapse:collapse; width:100%; font-size:12.5px; min-width:520px; }
+  #now th, #now td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  #now th { color:var(--dim); font-weight:600; }
+  #now td.t { font-family:var(--mono); white-space:nowrap; color:var(--dim); }
+  #now tr.it { cursor:pointer; } #now tr.it:hover, #now tr.it.active { background:var(--panel2); }
+  #now .kind { color:var(--dim); font-size:11px; }
+  #now svg text { font-family:system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; fill:var(--txt); font-size:12px; }
+  #now svg .zt { font-size:13px; font-weight:700; fill:var(--dim); }
+  #now svg .lbl { font-size:12.5px; font-weight:600; }
+  #now svg .tm { font-family:var(--mono); font-size:11.5px; fill:var(--dim); }
+  #now svg .tm2 { font-family:var(--mono); font-size:10.5px; fill:var(--dim); }
+  #now svg .sm { font-size:11px; fill:var(--dim); }
+  #now svg .bdg { font-size:11px; font-weight:700; }
+  #now .b-run{fill:var(--ok);} #now .b-wait{fill:var(--warn);} #now .b-done,#now .b-idle,#now .b-held{fill:var(--dim);} #now .b-bad{fill:var(--bad);} #now .b-unk{fill:var(--warn);}
+  #now .zone { fill:var(--panel2); stroke:var(--line); } #now .zacc { fill:var(--accent); opacity:.75; }
+  #now .hit { fill:transparent; stroke:none; } #now .it { cursor:pointer; outline:none; }
+  #now .it:hover .hit, #now .it.active .hit { stroke:var(--acc2); stroke-width:1.5; stroke-dasharray:4 3; }
+  #now .it:focus-visible .hit { stroke:var(--acc2); stroke-width:2.5; stroke-dasharray:none; }
+  #now .s-unk .win { stroke:var(--warn); stroke-dasharray:5 4; }
+  #now .box { fill:var(--box); stroke:var(--boxedge); } #now .boxtape { stroke:var(--boxedge); stroke-width:1.5; fill:none; opacity:.7; }
+  #now .boxwait { fill:var(--panel); stroke:var(--warn); stroke-width:1.5; stroke-dasharray:4 3; }
+  #now .head { fill:var(--skin); } #now .body-sub { fill:var(--accent); } #now .body-bot { fill:var(--info); } #now .body-wait { fill:var(--warn); }
+  #now .machine { fill:var(--machine); stroke:var(--line); stroke-width:1.5; } #now .machine.off { opacity:.55; }
+  #now .win { fill:var(--win); stroke:var(--line); stroke-width:1.5; }
+  #now .slot-empty { fill:none; stroke:var(--c1); stroke-width:1.5; stroke-dasharray:5 4; opacity:.6; }
+  #now .gtrack { fill:var(--panel2); stroke:var(--line); stroke-width:.5; } #now .gfill { fill:var(--accent); } #now .gfill.hot { fill:var(--warn); }
+  #now .chip { fill:var(--panel); stroke:var(--line); }
+  #now .belt { fill:var(--panel); stroke:var(--line); } #now .beltline { stroke:var(--line); stroke-dasharray:10 8; } #now .roller { fill:var(--machine2); stroke:var(--line); }
+  #now .presshead { fill:var(--machine2); stroke:var(--line); } #now .piston { fill:var(--dim); }
+  #now .held { opacity:.45; }
+  #now .pskin{fill:var(--skin);} #now .peye{fill:#1a1d24;} #now .pleg{fill:#3a4150;} #now .pstaff{fill:var(--accent);} #now .pbot{fill:var(--info);}
+  #now .pbody1{fill:#4b5e7a;} #now .pbody2{fill:#6b4f7a;} #now .pbody3{fill:#5a7a5b;}
+  #now .pxdesk { fill:#7a5a3a; } #now .pxmon { fill:var(--win); stroke:var(--accent); }
+  #now .aw1 { fill:var(--accent); opacity:.8; } #now .aw2 { fill:var(--panel); } #now .wall { fill:var(--machine); stroke:var(--line); }
+  #now .pxsign { fill:var(--panel); stroke:var(--accent); stroke-width:2; } #now .pxsign.gold { stroke:var(--c1); }
+  #now .shutter { fill:#8b93a1; opacity:.5; } #now .shutter2 { fill:#6c7482; }
+  @keyframes nowbob { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-3px)} }
+  @keyframes nowpress { 0%,100%{transform:translateY(0)} 50%{transform:translateY(8px)} }
+  #now .bob { animation:nowbob 1.8s ease-in-out infinite; transform-box:fill-box; }
+  #now .press-anim { animation:nowpress 1.3s ease-in-out infinite; transform-box:fill-box; }
+  @media (prefers-reduced-motion: reduce) { #now * { animation:none !important; } }
+  #nowpop { position:fixed; z-index:50; max-width:320px; background:var(--panel2); border:1px solid var(--line); border-top:2px solid var(--accent);
+    border-radius:var(--rad); padding:9px 11px; box-shadow:0 4px 14px var(--shadow); font-size:12px; color:var(--txt); }
+  #nowpop[hidden] { display:none; }
+  #nowpop .ph { font-weight:700; font-size:13px; margin-bottom:5px; overflow-wrap:anywhere; }
+  #nowpop dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:2px 10px; } #nowpop dt { color:var(--dim); } #nowpop dd { margin:0; overflow-wrap:anywhere; }
+  #nowpop .pk { color:var(--dim); margin-top:6px; } #nowpop ul { margin:2px 0 0; padding-left:16px; }
+  #nowpop .hint { color:var(--dim); font-size:11px; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -132,6 +196,9 @@
   </span>
 </header>
 <main>
+  <h2 data-i18n="sec.now">running now</h2>
+  <div class="panel" id="now"></div>
+
   <h2 data-i18n="sec.activity">activity</h2>
   <div class="panel" id="activity"></div>
 
@@ -201,7 +268,7 @@ const I18N = {
   en: {
     "app.title":"🌀 VortEX","hdr.connecting":"Connecting…","hdr.refresh":"↻ Refresh","hdr.pause":"⏸ Pause","hdr.resume":"▶ Resume",
     "hdr.interval":"Interval","hdr.lang":"Language","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
-    "sec.activity":"Current activity (agent · transcript)","sec.workers":"Background work (workers)","sec.attn":"Needs attention",
+    "sec.now":"Running now","sec.activity":"Current activity (agent · transcript)","sec.workers":"Background work (workers)","sec.attn":"Needs attention",
     "sec.glance":"At a glance","sec.ontos":"Ontology (ontos)","link.graph":"🕸 View knowledge graph →","link.concepts":"📖 Concept guide →","sec.sessions":"Conversation sessions",
     "sec.failures":"Recurring failures (ladder)","sec.handoffs":"Active hand-offs (next steps)","sec.worklogs":"Recent worklogs",
     "sec.health":"System health (doctor · heavy → button)",
@@ -247,7 +314,7 @@ const I18N = {
   ko: {
     "app.title":"🌀 VortEX 상태","hdr.connecting":"연결 중…","hdr.refresh":"↻ 갱신","hdr.pause":"⏸ 일시정지","hdr.resume":"▶ 재개",
     "hdr.interval":"주기","hdr.lang":"언어","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
-    "sec.activity":"현재 활동 (에이전트 · transcript)","sec.workers":"백그라운드 작업 (워커)","sec.attn":"주의 필요",
+    "sec.now":"지금 돌아가는 일","sec.activity":"현재 활동 (에이전트 · transcript)","sec.workers":"백그라운드 작업 (워커)","sec.attn":"주의 필요",
     "sec.glance":"한눈에","sec.ontos":"온톨로지 (ontos)","link.graph":"🕸 지식 그래프 보기 →","link.concepts":"📖 개념 가이드 →","sec.sessions":"대화 세션",
     "sec.failures":"반복 실패 (사다리)","sec.handoffs":"활성 핸드오프 (다음 단계)","sec.worklogs":"최근 워크로그",
     "sec.health":"시스템 건강 (doctor · 무거움 → 버튼)",
@@ -293,7 +360,7 @@ const I18N = {
   ja: {
     "app.title":"🌀 VortEX","hdr.connecting":"接続中…","hdr.refresh":"↻ 更新","hdr.pause":"⏸ 一時停止","hdr.resume":"▶ 再開",
     "hdr.interval":"間隔","hdr.lang":"言語","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
-    "sec.activity":"現在の活動（エージェント・transcript）","sec.workers":"バックグラウンド処理（ワーカー）","sec.attn":"要注意",
+    "sec.now":"実行中の作業","sec.activity":"現在の活動（エージェント・transcript）","sec.workers":"バックグラウンド処理（ワーカー）","sec.attn":"要注意",
     "sec.glance":"ひと目で","sec.ontos":"オントロジー（ontos）","link.graph":"🕸 ナレッジグラフを見る →","link.concepts":"📖 コンセプトガイド →","sec.sessions":"会話セッション",
     "sec.failures":"繰り返す失敗（ラダー）","sec.handoffs":"アクティブな引き継ぎ（次のステップ）","sec.worklogs":"最近のワークログ",
     "sec.health":"システム健全性（doctor・重い→ボタン）",
@@ -337,7 +404,7 @@ const I18N = {
   zh: {
     "app.title":"🌀 VortEX","hdr.connecting":"连接中…","hdr.refresh":"↻ 刷新","hdr.pause":"⏸ 暂停","hdr.resume":"▶ 继续",
     "hdr.interval":"间隔","hdr.lang":"语言","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
-    "sec.activity":"当前活动（智能体 · transcript）","sec.workers":"后台任务（worker）","sec.attn":"需要关注",
+    "sec.now":"正在运行","sec.activity":"当前活动（智能体 · transcript）","sec.workers":"后台任务（worker）","sec.attn":"需要关注",
     "sec.glance":"概览","sec.ontos":"本体（ontos）","link.graph":"🕸 查看知识图谱 →","link.concepts":"📖 概念指南 →","sec.sessions":"对话会话",
     "sec.failures":"重复失败（阶梯）","sec.handoffs":"活动交接（后续步骤）","sec.worklogs":"最近的工作日志",
     "sec.health":"系统健康（doctor · 较重 → 按钮）",
@@ -490,6 +557,7 @@ document.addEventListener("mousemove", (e) => {
 
 // ── State / controls (persisted) ─────────────────────────────────────────
 let paused = lsGet("vx_paused") === "1";
+window.__vxPaused = () => paused; // read by now.js
 let intervalMs = Number(lsGet("vx_interval") ?? "5000");
 let timer = null;
 function applyControls() {
@@ -893,5 +961,6 @@ applyStaticI18n();
 applyControls();
 poll();
 </script>
+<script src="/now.js" defer></script>
 </body>
 </html>
