@@ -384,5 +384,25 @@ test("Stops without a prompt id, or with an unknown one, behave as before", () =
   assert.ok(s.supersededPrompts.length <= 20);
   // odd-shaped ids are ignored
   s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "y", prompt_id: "../bad id" }), "/inst", T0 + 60_000);
-  assert.ok(!s.supersededPrompts.includes("../bad id") && s.promptId !== "../bad id");
+  assert.ok(!s.supersededPrompts.some((x) => x.id === "../bad id") && s.promptId !== "../bad id");
+});
+
+test("round 1: an old-id Stop that is the LAST Stop (host merged the queued prompt) still idles the session after the window", () => {
+  let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
+  // merged turn ends 40 s later with A's id and nothing follows
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 50_000);
+  assert.equal(s.state, "idle", "outside the late-finish window the Stop is a real end");
+  // inside the window it is the previous turn's late finish
+  let u = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
+  u = applyNowEvent(u, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
+  u = applyNowEvent(u, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 11_000);
+  assert.equal(u.state, "working");
+});
+
+test("round 1: a malformed supersededPrompts field in the board file does not break recording", () => {
+  const broken = { ...run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]), supersededPrompts: "oops" };
+  const s = applyNowEvent(broken, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 5_000);
+  assert.equal(s.promptId, "p-B");
+  assert.deepEqual(s.supersededPrompts.map((x) => x.id), ["p-A"]);
 });
