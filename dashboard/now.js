@@ -179,7 +179,7 @@
         String(b.startedAt || "").localeCompare(String(a.startedAt || "")) ||
         String(b.title || "").localeCompare(String(a.title || ""), undefined, { numeric: true }));
       return { it: g[0], n: g.length };
-    });
+    }).sort((a, b) => String(b.it.endedAt || "").localeCompare(String(a.it.endedAt || ""))); // newest first, so a cut hides the oldest
   }
   const doneTitle = (g, px, maxPx) => clipW(g.it.title, maxPx - (g.n > 1 ? textW(" ×" + g.n, px) : 0), px) + (g.n > 1 ? " ×" + g.n : "");
   const endedAgo = (it) => { const t = Date.parse(it.endedAt); return Number.isFinite(t) ? tr("endedAgo", dur(Date.now() - t)) : ""; };
