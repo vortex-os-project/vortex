@@ -21,6 +21,7 @@
       rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
       laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
       sumRun: "도는 일", sumLine: "줄", sumDone: "최근 끝남", sumSlots: (a, b) => `칸 ${a}/${b}`,
+      moreSlots: (n, busy) => `칸 ${n}개 더${busy ? ` (도는 일 ${busy})` : ""}`,
     },
     en: {
       title: "Running now", viewA: "Machines", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
@@ -34,6 +35,7 @@
       rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
       laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
+      moreSlots: (n, busy) => `+${n} more slots${busy ? ` (${busy} running)` : ""}`,
     },
   };
   L.zh = L.en; L.ja = L.en;
@@ -148,9 +150,10 @@
     `<g class="${anim ? "bob" : ""}"><circle class="head" cx="${cx}" cy="${cy}" r="10"/><rect class="${cls}" x="${cx - 12}" y="${cy + 12}" width="24" height="34" rx="3"/></g>`;
   const bodyCls = (it) => it.kind === "session" ? "body-sub" : it.state === "queued" ? "body-wait" : "body-bot";
   const kidsNote = (it) => { if (FLAT) return ""; const n = runningKids(it).length; return n ? ` +${n}` : ""; };
+  const METERS_MAX = 6; // the server keeps at most 6 per resource; every one is drawn
   function resMeters(r, x, y, w) {
     let s = "";
-    (r.meters || []).slice(0, 3).forEach((m, i) => {
+    (r.meters || []).slice(0, METERS_MAX).forEach((m, i) => {
       const frac = m.max ? Math.max(0, Math.min(1, m.value / m.max)) : null;
       const yy = y + i * 20;
       s += T(x, yy + 9, clip(m.label, 10), "sm");
@@ -188,32 +191,55 @@
     for (const it of r.queued) { const k = lanes.findIndex((l) => l.id === it.lane); rows[k >= 0 ? k : rows.length - 1].items.push(it); }
     return rows;
   }
+  // How many chips of these widths fit between x0 and maxX. When not all fit, room for the
+  // "+n more" label is kept free first, so the label never lands on a chip.
+  function fitCount(widths, x0, maxX, gap, moreW) {
+    let x = x0;
+    if (widths.every((w) => { const ok = x + w <= maxX; x += w + gap; return ok; })) return widths.length;
+    x = x0;
+    let k = 0;
+    for (const w of widths) { if (x + w > maxX - moreW) break; x += w + gap; k++; }
+    return k;
+  }
+  // draw a row of chips left to right; a "+n more" label follows the last one that fits
+  function chipRow(list, x0, maxX, widthOf, draw, morePx = 11.5) {
+    const widths = list.map(widthOf);
+    const moreW = textW(tr("more", list.length), morePx) + 10;
+    const k = fitCount(widths, x0, maxX, 6, moreW);
+    let s = "", x = x0;
+    for (let i = 0; i < k; i++) { s += draw(list[i], x, widths[i]); x += widths[i] + 6; }
+    return { s, more: list.length - k, x };
+  }
   function laneRow(row, x, y, w) {
+    w = Math.max(160, w);
     let s = `<rect class="ln ln${row.i % 6}" x="${x}" y="${y}" width="64" height="28" rx="3"/>` + T(x + 32, y + 18, clipW(row.lane.label || row.lane.id, 58, 12), "lnt", "middle");
     s += `<rect class="lane" x="${x + 70}" y="${y + 2}" width="${w - 70}" height="24" rx="12"/>`;
     if (!row.items.length) return s + T(x + 84, y + 18, tr("laneEmpty"), "sm");
-    let cx = x + 78;
-    for (const [k, it] of row.items.entries()) {
-      const label = clipW(it.title, 150, 11.5) + " " + elapsed(it);
-      const cw = textW(label, 11.5) + 16;
-      if (cx + cw > x + w - 4) { s += T(x + w - 6, y + 18, tr("more", row.items.length - k), "sm", "end"); break; }
-      s += G(it, `<rect class="chip" x="${cx}" y="${y + 4}" width="${cw}" height="20" rx="10"/>` + T(cx + cw / 2, y + 18, label, "sm", "middle"), [cx, y + 4, cw, 20]);
-      cx += cw + 6;
-    }
+    const label = (it) => clipW(it.title, 150, 11.5) + " " + elapsed(it);
+    const r = chipRow(row.items, x + 78, x + w - 6, (it) => textW(label(it), 11.5) + 16,
+      (it, cx, cw) => G(it, `<rect class="chip" x="${cx}" y="${y + 4}" width="${cw}" height="20" rx="10"/>` + T(cx + cw / 2, y + 18, label(it), "sm", "middle"), [cx, y + 4, cw, 20]));
+    s += r.s;
+    if (r.more) s += T(r.x + 2, y + 18, tr("more", r.more), "sm");
     return s;
   }
   const reservedOf = (r, slotNo) => (r.reserved || []).find((v) => v.slot === slotNo);
-  // a resource's summary numbers, as small pills that stop before maxX
+  // Which running item sits in which slot: free slots fill first, reserved ones only when every
+  // free slot is taken, so a reservation stays visible while it can still be honoured.
+  function slotPlan(r, n) {
+    const out = new Array(n).fill(null);
+    const free = [], resv = [];
+    for (let i = 0; i < n; i++) (reservedOf(r, i + 1) ? resv : free).push(i);
+    const order = [...free, ...resv];
+    r.running.slice(0, n).forEach((it, k) => { out[order[k]] = it; });
+    return out;
+  }
+  // a resource's summary numbers, as small pills that stop before maxX ("+n" when some do not fit)
   function countChips(r, x, y, maxX) {
-    let s = "", cx = x;
-    for (const c of r.counts || []) {
-      const label = `${c.label} ${c.value}`;
-      const w = textW(label, 11) + 18;
-      if (cx + w > maxX) break;
-      s += `<rect class="cnt c-${c.level}" x="${cx}" y="${y - 14}" width="${w}" height="20" rx="10"/>` + T(cx + w / 2, y, label, `sm ct-${c.level}`, "middle");
-      cx += w + 6;
-    }
-    return s;
+    const list = r.counts || [];
+    const label = (c) => `${c.label} ${c.value}`;
+    const res = chipRow(list, x, maxX, (c) => textW(label(c), 11) + 18,
+      (c, cx, w) => `<rect class="cnt c-${c.level}" x="${cx}" y="${y - 14}" width="${w}" height="20" rx="10"/>` + T(cx + w / 2, y, label(c), `sm ct-${c.level}`, "middle"), 11);
+    return res.s + (res.more ? T(res.x + 2, y, tr("more", res.more), "sm") : "");
   }
   // a resource's frame: title on the left, its note on the right, summary numbers between them
   function zoneR(r, x, y, w, h) {
@@ -236,12 +262,12 @@
       FLAT = r.flat;
       // hard cap: the server already clamps, but never draw an unbounded number of boxes
       const slots = Math.min(32, Math.max(1, r.slots || r.running.length || 1));
-      const leftAligned = !(r.queued.length || r.slots);
+      const leftAligned = !(r.queued.length || r.slots || (r.lanes || []).length);
       const winW = leftAligned
         ? Math.max(150, Math.min(250, Math.floor((W - 120) / Math.min(slots, 4)) - 8))
         : Math.max(130, Math.min(200, Math.floor(560 / Math.min(slots, 4))));
       const rows = Math.ceil(slots / 4);
-      const meterH = (r.meters || []).length ? Math.min(3, r.meters.length) * 20 + 8 : 0;
+      const meterH = (r.meters || []).length ? Math.min(METERS_MAX, r.meters.length) * 20 + 8 : 0;
       const lanes = laneRows(r);
       const lanesH = lanes ? lanes.length * 36 + 8 : 0;
       const h = 80 + Math.max(rows * 128, lanesH) + meterH + (r.idle.length || r.finished.length ? 44 : 0);
@@ -250,10 +276,11 @@
       const mx = leftAligned ? 36 : W - 32 - Math.min(slots, 4) * (winW + 8) - 24, my = y + 34;
       const mw = Math.min(slots, 4) * (winW + 8) + 16, mh = rows * 128 + 8;
       s += `<rect class="machine${r.state === "down" || r.state === "maint" ? " off" : ""}" x="${mx}" y="${my}" width="${mw}" height="${mh}" rx="10"/>`;
+      const plan = slotPlan(r, slots);
       for (let i = 0; i < slots; i++) {
         const col = i % 4, row = Math.floor(i / 4);
         const wx = mx + 8 + col * (winW + 8), wy = my + 8 + row * 128;
-        const it = r.running[i];
+        const it = plan[i];
         if (!it) {
           const rv = reservedOf(r, i + 1);
           s += `<rect class="win" x="${wx}" y="${wy}" width="${winW}" height="120" rx="3"/><rect class="${rv ? "slot-resv" : "slot-empty"}" x="${wx + 10}" y="${wy + 22}" width="${winW - 20}" height="88" rx="3"/>` +
@@ -287,15 +314,11 @@
       if (meterH) { const mW = Math.max(mw, 420); s += resMeters(r, Math.min(mx, W - 48 - mW), my + Math.max(mh, lanesH) + 10, mW); }
       // idle / finished strip along the bottom (repeats folded into "×n")
       const sy = y + h - 30;
-      let sx = 36;
       const strip = [...r.idle.map((it) => ({ it, n: 1 })), ...groupDone(r.finished)];
-      for (const g of strip.slice(0, 10)) {
-        const label = `${STATE_GLYPH[g.it.state]} ${doneTitle(g, 12, 190)}`;
-        const w = textW(label, 12) + 22;
-        if (sx + w > W - 40) break;
-        s += G(g.it, `<rect class="chip" x="${sx}" y="${sy - 14}" width="${w}" height="22" rx="11"/>` + T(sx + w / 2, sy + 1, label, `sm b-${STATE_CLS[g.it.state]}`, "middle"), [sx, sy - 14, w, 22]);
-        sx += w + 8;
-      }
+      const lab = (g) => `${STATE_GLYPH[g.it.state]} ${doneTitle(g, 12, 190)}`;
+      const row = chipRow(strip, 36, W - 40, (g) => textW(lab(g), 12) + 22,
+        (g, sx, w) => G(g.it, `<rect class="chip" x="${sx}" y="${sy - 14}" width="${w}" height="22" rx="11"/>` + T(sx + w / 2, sy + 1, lab(g), `sm b-${STATE_CLS[g.it.state]}`, "middle"), [sx, sy - 14, w, 22]));
+      s += row.s + (row.more ? T(row.x + 2, sy + 1, tr("more", row.more), "sm") : "");
       y += h + 14;
     }
     return { svg: s, w: W, h: y };
@@ -316,7 +339,7 @@
       const lanes0 = laneRows(r);
       const lanes = lanes0 && r.idle.length ? [...lanes0, { lane: { id: "_held", label: tr("held") }, i: 5, items: r.idle }] : lanes0;
       const lanesH = lanes ? lanes.length * 36 : 0;
-      const meters = (r.meters || []).slice(0, 3);
+      const meters = (r.meters || []).slice(0, METERS_MAX);
       const meterH = meters.length ? meters.length * 20 + 4 : 0;
       const bodyH = Math.max(stationH, lanesH, 120);
       const h = 44 + bodyH + 26 + meterH + 10;
@@ -329,10 +352,14 @@
       if (slotted) {
         s += `<rect class="machine${r.state === "down" || r.state === "maint" ? " off" : ""}" x="${sx}" y="${top}" width="${sw}" height="${stationH}" rx="6"/>` +
           T(sx + 10, top + 18, `${resLabel(r)} · ${Math.min(r.running.length, r.slots)}/${r.slots}`, "sm");
+        // the press shows up to 8 chambers; the rest are counted (with how many of them are busy)
+        const plan = slotPlan(r, Math.min(32, r.slots));
+        const hidden = plan.length - nSlots, hiddenBusy = plan.slice(nSlots).filter(Boolean).length;
+        if (hidden > 0) s += T(sx + sw - 10, top + 18, tr("moreSlots", hidden, hiddenBusy), "sm", "end");
         for (let i = 0; i < nSlots; i++) {
           const col = i % 4, row = Math.floor(i / 4);
           const qx = sx + 8 + col * (cw + 8), qy = top + 26 + row * (ch + 8), cx = qx + cw / 2;
-          const it = r.running[i];
+          const it = plan[i];
           if (!it) {
             const rv = reservedOf(r, i + 1);
             s += `<rect class="win" x="${qx}" y="${qy}" width="${cw}" height="${ch}" rx="3"/>` + T(qx + 6, qy + 14, tr("slot", i + 1), "sm") +
@@ -346,7 +373,9 @@
             T(cx, qy + 84, clipW(it.title + kidsNote(it), cw - 10, 11.5), "lbl", "middle") + T(cx, qy + 99, elapsed(it), "tm", "middle"),
             [qx, qy, cw, ch]);
         }
-        if (r.running.length > nSlots) s += T(sx + sw, top + stationH + 14, tr("more", r.running.length - nSlots), "sm", "end");
+        // running items beyond every slot (a source reporting more work than it has slots)
+        const over = r.running.length - plan.filter(Boolean).length;
+        if (over > 0) s += T(sx + sw, top + stationH + 14, tr("more", over), "sm", "end");
       } else {
         s += `<rect class="presshead" x="${sx}" y="${top}" width="${sw}" height="22" rx="3"/>` + T(sx + sw / 2, top + 15, `${resLabel(r)} · ${r.running.length}`, "sm", "middle");
         const n = Math.max(1, Math.min(4, r.running.length || 1));
@@ -401,7 +430,7 @@
     for (const r of res) {
       FLAT = r.flat;
       // meters hang on the wall above the shop floor, so the floor moves down by their height
-      const shift = Math.min(3, (r.meters || []).length) * 20;
+      const shift = Math.min(METERS_MAX, (r.meters || []).length) * 20;
       const h = 232 + shift;
       s += `<rect class="wall" x="16" y="${y}" width="${W - 32}" height="${h}" rx="3"/>`;
       for (let x = 16, k = 0; x < W - 32; x += 40, k++) s += `<rect class="${k % 2 ? "aw1" : "aw2"}" x="${x}" y="${y}" width="${Math.min(40, W - 32 - x)}" height="18"/>`;
@@ -435,15 +464,10 @@
       });
       if (line.length > lcap) s += T(40, cy - 60, tr("more", line.length - lcap), "sm");
       // finished work as small receipts along the bottom, repeats folded into "×n"
-      let rx = cx0 - 20;
-      const groups = groupDone(r.finished);
-      for (const [k, g] of groups.entries()) {
-        const label = `${STATE_GLYPH[g.it.state]} ${doneTitle(g, 11, 170)}`;
-        const w = textW(label, 11) + 18;
-        if (rx + w > W - 40) { s += T(Math.min(rx, W - 100), y + h - 10, tr("more", groups.length - k), "sm"); break; }
-        s += G(g.it, `<rect class="chip" x="${rx}" y="${y + h - 24}" width="${w}" height="19" rx="3"/>` + T(rx + w / 2, y + h - 10, label, `sm b-${STATE_CLS[g.it.state]}`, "middle"), [rx, y + h - 24, w, 19]);
-        rx += w + 6;
-      }
+      const rcpt = (g) => `${STATE_GLYPH[g.it.state]} ${doneTitle(g, 11, 170)}`;
+      const rrow = chipRow(groupDone(r.finished), cx0 - 20, W - 40, (g) => textW(rcpt(g), 11) + 18,
+        (g, rx, w) => G(g.it, `<rect class="chip" x="${rx}" y="${y + h - 24}" width="${w}" height="19" rx="3"/>` + T(rx + w / 2, y + h - 10, rcpt(g), `sm b-${STATE_CLS[g.it.state]}`, "middle"), [rx, y + h - 24, w, 19]), 11);
+      s += rrow.s + (rrow.more ? T(rrow.x + 2, y + h - 10, tr("more", rrow.more), "sm") : "");
       y += h + 14;
     }
     return { svg: s, w: W, h: y };

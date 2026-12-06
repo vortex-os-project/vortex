@@ -21,7 +21,7 @@ writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: {
   // extra headers come from environment variables named in the config; a header the dashboard
   // owns (Host) or a malformed name is ignored
   { id: "hdr", label: "hdr", url: `http://127.0.0.1:${PORT_SRC}/hdr`,
-    headers: { "CF-Access-Client-Id": "NOW_TEST_CFID", "CF-Access-Client-Secret": "NOW_T_SEC", Host: "NOW_TEST_CFID", "bad name": "NOW_T_SEC", "X-Lit": "not a var name!" } },
+    headers: { "CF-Access-Client-Id": "NOW_TEST_CFID", "CF-Access-Client-Secret": "NOW_T_SEC", Host: "NOW_TEST_CFID", "bad name": "NOW_T_SEC", "X-Lit": "not a var name!", "Keep-Alive": "NOW_TEST_UNSET_VAR" } },
   { id: "hdrmiss", label: "hdrmiss", url: `http://127.0.0.1:${PORT_SRC}/hdr`, headers: { "X-Need": "NOW_TEST_UNSET_VAR" } },
   { id: "rich", label: "rich", url: `http://127.0.0.1:${PORT_SRC}/rich` },
 ] } } }));
@@ -142,6 +142,7 @@ ok(srcMeta("objid")?.ok === true && doc.resources.some((r) => r.id === "objid:ok
 ok(srcMeta("badtok")?.error === "invalid token header" && !raw.includes("SECRETVALUE"), `token never echoed in a source error (error=${srcMeta("badtok")?.error})`);
 ok(doc.resources.some((r) => r.id === "moved:r"), "moved source shows its data before the address changes");
 ok(hdrSeen?.id === "cfid-123" && hdrSeen?.sec === "sec-456", `headers are filled from the named environment variables (${JSON.stringify(hdrSeen)})`);
+ok(srcMeta("hdr")?.ok === true, `a hop-by-hop header (Keep-Alive) is ignored, not required (error=${srcMeta("hdr")?.error})`);
 ok(hdrSeen?.host === `127.0.0.1:${PORT_SRC}` && hdrSeen?.lit === undefined, "Host is never overridden; a value that is not a variable name is not sent");
 ok(srcMeta("hdrmiss")?.ok === false && srcMeta("hdrmiss")?.error === "missing env NOW_TEST_UNSET_VAR" && hdrSeen?.need === undefined, `an unset variable fails the source without sending (error=${srcMeta("hdrmiss")?.error})`);
 ok(!raw.includes("cfid-123") && !raw.includes("sec-456"), "header values never appear in /api/now");

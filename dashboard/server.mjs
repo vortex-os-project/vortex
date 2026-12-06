@@ -1383,7 +1383,7 @@ function nowSourceErrorText(e) {
 // synced through git carries no credential. A header that is not a plain name, or one the
 // dashboard sets itself, is ignored; a named variable that is not set fails the source with a
 // fixed phrase (no request is sent half-authenticated).
-const NOW_HEADER_DENY = new Set(["host", "authorization", "accept", "content-length", "connection", "transfer-encoding", "cookie", "te", "upgrade", "proxy-authorization"]);
+const NOW_HEADER_DENY = new Set(["host", "authorization", "accept", "content-length", "connection", "transfer-encoding", "cookie", "te", "upgrade", "proxy-authorization", "keep-alive", "trailer", "proxy-connection"]);
 function nowSourceHeaders(src) {
   const out = {};
   const h = src && typeof src.headers === "object" && !Array.isArray(src.headers) ? src.headers : null;
