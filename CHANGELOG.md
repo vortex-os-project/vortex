@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
-## [Unreleased]
+## [@vortex-os/base 0.18.50] — 2026-12-07
 
 ### Added
 - **"Running now" can reach a status source behind an access proxy.** A source in `dashboard.now.sources` can list extra request `headers`, each mapped to the name of an environment variable holding the value (for example an access proxy's client id and secret), so the config file never holds a credential. A header the dashboard sets itself or a malformed name is ignored; an unset variable leaves the source unfetched with `missing env <NAME>`.
@@ -28,6 +28,7 @@ Entries are in reverse-chronological order (newest first).
 - **Repeated finished work is folded.** Finished items whose titles differ only in a number (a watcher re-armed each round) show as one entry `×n`, so they no longer look like duplicates; the pixel-shop view now names finished work instead of showing only a count.
 
 ### Fixed
+- **A session stays "working" when the next request was sent before the previous turn ended.** Claude Code can start the hook for a queued request before the previous turn's Stop hook, and the late Stop used to mark the session idle while it was already working on the new request. The recorder now remembers the requests a newer one replaced, and a Stop carrying one of those ids within 15 seconds no longer marks the session idle (its background-task list is still applied). A Stop without an id, with an unknown id, or arriving later behaves as before.
 - **A pasted table no longer spills out of the "current activity" card.** The topic line folds line breaks and long unbroken lines wrap inside the card.
 
 ## [@vortex-os/base 0.18.49] — 2026-12-06

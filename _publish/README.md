@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.49 -->
+<!-- docs-version: 0.18.50 -->
 
 ```
  __   __       _   _____  __
@@ -181,8 +181,10 @@ session on this machine with its sub-agents, background commands, `codex exec`
 cross-checks and scheduled prompts (recorded by an asynchronous hook into
 machine-local files; turn it off with `dashboard.nowBoard: false`), plus any status
 services you list in `dashboard.now.sources` that publish the same JSON shape —
-the only network calls it makes. Four views of the same data (machines and queues,
-a conveyor, a pixel shop, a list) switch from the top-right buttons.
+the only network calls it makes. A source behind an access proxy can get extra
+request headers whose values come from environment variables, so the config file
+holds no credential. Four views of the same data (machines and queues, a
+conveyor, a pixel shop, a list) switch from the top-right buttons.
 
 ```bash
 npx vortex dashboard            # start (or confirm) this instance's dashboard
