@@ -46,13 +46,14 @@
 // (no local install AND nothing on PATH) — and Claude Code surfaces a non-zero
 // SessionStart hook as a "hook error" to the user. `|| exit 0` swallows that
 // (exit 0 → no error notice; stderr not injected) so such folders stay quiet.
-// `||` + `exit 0` are valid in both cmd.exe (the default Windows child-process
-// shell) and POSIX sh. Keeping the per-instance and global commands BYTE-IDENTICAL
-// is what lets Claude Code dedup them (no double session-start in the instance).
-export const SESSION_START_COMMAND =
-  'node "node_modules/@vortex-os/base/bin/vortex.mjs" session-start || npx --no-install vortex session-start || exit 0';
-export const SESSION_END_COMMAND =
-  'node "node_modules/@vortex-os/base/bin/vortex.mjs" session-end || npx --no-install vortex session-end || exit 0';
+// Claude Code runs a hook command with sh on macOS/Linux and, on Windows, with
+// Git Bash when installed, otherwise PowerShell (not cmd.exe); `||` + `exit 0`
+// work in all of them (PowerShell 7). Keeping the per-instance and global commands
+// BYTE-IDENTICAL is what lets Claude Code dedup them (no double session-start in
+// the instance). Every hook now leads with a CLAUDE_PROJECT_DIR leg so a session
+// that moved to another folder still runs THIS instance's hooks — see hook-command.ts.
+export const SESSION_START_COMMAND = vortexHookCommand("session-start");
+export const SESSION_END_COMMAND = vortexHookCommand("session-end");
 
 // Mid-session archive streaming (opt-in, `autoRecord.archiveTickMinutes` > 0):
 // a Stop hook that fires after every assistant turn. Direct-node only as the
@@ -61,14 +62,14 @@ export const SESSION_END_COMMAND =
 // init/update ONLY when the instance config enables ticks, and removed when
 // it is disabled again — never part of global-setup (the feature is
 // instance-scoped; the global file has no instance config to consult).
-export const SESSION_TICK_COMMAND =
-  'node "node_modules/@vortex-os/base/bin/vortex.mjs" session-tick || npx --no-install vortex session-tick || exit 0';
+export const SESSION_TICK_COMMAND = vortexHookCommand("session-tick");
 
 // PreToolUse guard wired by `vortex init` (NOT global-setup — see
 // `ensureVortexHooks`): denies literal control bytes in to-be-written text.
 // Same conventions as the session hooks: bare bin name, `--no-install`
 // fail-closed, `|| exit 0` self-silencing (a deny is JSON on stdout, exit 0,
 // so the wrapper never masks it). Kept in sync with guard.ts.
+import { vortexHookCommand, legacyHookCommands } from "./hook-command.js";
 export {
   GUARD_WRITE_COMMAND,
   GUARD_WRITE_MATCHER,
@@ -219,6 +220,71 @@ function migrateEvent(
   return { groups, changed };
 }
 
+/** Every VortEX hook subcommand whose command shape is built by vortexHookCommand(). */
+const VORTEX_HOOK_SUBCOMMANDS = [
+  "session-start",
+  "session-end",
+  "session-tick",
+  "guard write",
+  "guard failure-admission",
+  "guard unverified-assertion",
+  "guard risky-action",
+  "guard memory-router",
+  "now-record",
+] as const;
+const LEGACY_TO_CURRENT: ReadonlyMap<string, string> = new Map(
+  VORTEX_HOOK_SUBCOMMANDS.flatMap((sub) => legacyHookCommands(sub).map((old) => [old, vortexHookCommand(sub)] as const)),
+);
+const CURRENT_COMMANDS: ReadonlySet<string> = new Set(VORTEX_HOOK_SUBCOMMANDS.map((sub) => vortexHookCommand(sub)));
+
+/**
+ * Rewrite every earlier spelling of a VortEX hook command to the current one IN
+ * PLACE (matcher, async and the group's other hooks are kept), then drop
+ * duplicates of a current command within the same event — so an upgraded
+ * settings file never runs a hook twice under an old and a new spelling.
+ * Returns the events it changed. Exported for tests.
+ */
+export function migrateLegacyHookCommands(src: ClaudeSettings["hooks"] | undefined): {
+  hooks: NonNullable<ClaudeSettings["hooks"]>;
+  changedEvents: string[];
+} {
+  const out: NonNullable<ClaudeSettings["hooks"]> = {};
+  const changedEvents: string[] = [];
+  for (const [event, groupsIn] of Object.entries(src ?? {})) {
+    if (!Array.isArray(groupsIn)) {
+      out[event] = groupsIn;
+      continue;
+    }
+    let changed = false;
+    const seen = new Set<string>();
+    const groups: HookGroup[] = [];
+    for (const g of groupsIn) {
+      const list: HookCommand[] = [];
+      for (const h of g.hooks ?? []) {
+        const now = LEGACY_TO_CURRENT.get(h.command);
+        const cmd = now ?? h.command;
+        if (now) changed = true;
+        if (CURRENT_COMMANDS.has(cmd)) {
+          // a duplicate is the same command under the SAME matcher; the same hook
+          // registered for different tools (matcher "Write" and "Edit") is kept
+          const key = `${g.matcher ?? ""}\u0000${cmd}`;
+          if (seen.has(key)) {
+            changed = true; // a second copy of the same VortEX hook in this event
+            continue;
+          }
+          seen.add(key);
+        }
+        list.push(now ? { ...h, command: cmd } : h);
+      }
+      if (list.length > 0) groups.push(list.length === (g.hooks ?? []).length && list.every((h, i) => h === g.hooks[i]) ? g : { ...g, hooks: list });
+      else changed = true;
+    }
+    out[event] = groups;
+    if (changed) changedEvents.push(event);
+  }
+  return { hooks: out, changedEvents };
+}
+
 export function ensureVortexHooks(
   existing: ClaudeSettings | null | undefined,
   opts?: {
@@ -233,8 +299,9 @@ export function ensureVortexHooks(
   },
 ): EnsureHooksResult {
   const base: ClaudeSettings = existing && typeof existing === "object" ? existing : {};
-  const hooks = { ...(base.hooks ?? {}) };
-  const added: string[] = [];
+  const migrated = migrateLegacyHookCommands(base.hooks);
+  const hooks = { ...migrated.hooks };
+  const added: string[] = [...migrated.changedEvents];
 
   const wire = (event: "SessionStart" | "SessionEnd", command: string) => {
     const r = migrateEvent(hooks[event], event, command, true);
@@ -408,8 +475,9 @@ export function migrateVortexHookCommands(existing: ClaudeSettings | null | unde
   changed: boolean;
 } {
   const base: ClaudeSettings = existing && typeof existing === "object" ? existing : {};
-  const hooks = { ...(base.hooks ?? {}) };
-  let changed = false;
+  const migrated = migrateLegacyHookCommands(base.hooks);
+  const hooks = { ...migrated.hooks };
+  let changed = migrated.changedEvents.length > 0;
   for (const event of ["SessionStart", "SessionEnd"] as const) {
     const command = event === "SessionStart" ? SESSION_START_COMMAND : SESSION_END_COMMAND;
     const r = migrateEvent(hooks[event], event, command, false);

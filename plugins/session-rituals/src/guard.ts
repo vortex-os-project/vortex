@@ -29,9 +29,10 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { loadVortexConfig, makeContext } from "@vortex-os/core";
+import { vortexHookCommand } from "./hook-command.js";
 
 /** The PreToolUse hook command `vortex init` wires (self-silencing like the session hooks). */
-export const GUARD_WRITE_COMMAND = "npx --no-install vortex guard write || exit 0";
+export const GUARD_WRITE_COMMAND = vortexHookCommand("guard write");
 
 /** Tool-name matcher for the guard's hook group. */
 export const GUARD_WRITE_MATCHER = "Write|Edit|MultiEdit|NotebookEdit";
@@ -166,8 +167,7 @@ export function guardWriteDecision(payloadText: string): string | null {
 // `stop_hook_active`; blocks at most once per turn.
 
 /** The Stop hook command `vortex init` wires (direct-node-first for per-turn speed; self-silencing). */
-export const GUARD_FAILURE_ADMISSION_COMMAND =
-  'node "node_modules/@vortex-os/base/bin/vortex.mjs" guard failure-admission || npx --no-install vortex guard failure-admission || exit 0';
+export const GUARD_FAILURE_ADMISSION_COMMAND = vortexHookCommand("guard failure-admission");
 
 /** English self-admission patterns (committal first-person). Author-controlled → safe to compile as regex. */
 const DEFAULT_ADMISSION_PATTERNS: readonly string[] = [
@@ -445,8 +445,7 @@ async function runFailureAdmissionGuard(
 // failure-admission: English defaults here; Korean claim/hedge substrings via instance config.
 
 /** The Stop hook command `vortex init` wires (direct-node-first for per-turn speed; self-silencing). */
-export const GUARD_UNVERIFIED_ASSERTION_COMMAND =
-  'node "node_modules/@vortex-os/base/bin/vortex.mjs" guard unverified-assertion || npx --no-install vortex guard unverified-assertion || exit 0';
+export const GUARD_UNVERIFIED_ASSERTION_COMMAND = vortexHookCommand("guard unverified-assertion");
 
 /** Committal CHECKABLE-state claims (author-controlled regex). Deliberately narrow — the
  *  recurring categories only: repo/package visibility, "latest/current/installed … is vX.Y",

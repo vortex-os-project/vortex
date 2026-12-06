@@ -204,11 +204,11 @@ while recall knows what was actually said.
 
 ```json
 { "hooks": { "UserPromptSubmit": [ { "hooks": [
-  { "type": "command", "command": "node \"node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || exit 0", "timeout": 10 }
+  { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || node \"node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || exit 0", "timeout": 10 }
 ] } ] } }
 ```
 
-It is quiet when nothing matches, capped (2 objects · 3 relations · 2 proposals), ranked by how many
+The first leg uses `CLAUDE_PROJECT_DIR` (the folder the session started in) so the hook still finds this instance after the session moves into another folder; the second is the plain relative path, used where that variable is not expanded (PowerShell). It is quiet when nothing matches, capped (2 objects · 3 relations · 2 proposals), ranked by how many
 distinct prompt terms pointed at the same object, and silent on every failure path — a lookup helper
 must never block a turn.
 

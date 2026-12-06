@@ -36,9 +36,10 @@ import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolveInstanceRoot } from "./guard.js";
+import { vortexHookCommand } from "./hook-command.js";
 
 /** Hook command + matcher `vortex init` wires (self-silencing like the others). */
-export const GUARD_RISKY_ACTION_COMMAND = "npx --no-install vortex guard risky-action || exit 0";
+export const GUARD_RISKY_ACTION_COMMAND = vortexHookCommand("guard risky-action");
 export const GUARD_RISKY_ACTION_MATCHER = "Bash";
 
 export interface RiskyRule {

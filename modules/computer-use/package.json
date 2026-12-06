@@ -70,7 +70,8 @@
     "test:g2p": "node scripts/test-g2p.mjs",
     "test:num": "node scripts/test-num-hangul.mjs",
     "test:activetts": "node scripts/test-active-tts.mjs",
-    "test:schedule": "node scripts/test-voice-schedule.mjs"
+    "test:schedule": "node scripts/test-voice-schedule.mjs",
+    "test:hookcfg": "node scripts/test-hook-config.mjs"
   },
   "peerDependencies": {
     "@vortex-os/base": ">=0.3.0 <1.0.0"

@@ -24,7 +24,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "verify": "node scripts/verify.mjs && node --test scripts/now-board.test.mjs scripts/now-board-title.test.mjs"
+    "verify": "node scripts/verify.mjs && node --test scripts/now-board.test.mjs scripts/now-board-title.test.mjs scripts/hook-command.test.mjs"
   },
   "dependencies": {
     "@vortex-os/core": "*",

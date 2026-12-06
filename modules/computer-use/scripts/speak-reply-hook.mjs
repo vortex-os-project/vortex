@@ -148,11 +148,19 @@ export function activeTts(cwd) {   // exported for the integration check in test
   };
 }
 
-// 시간표를 읽을 설정 파일: VORTEX_CU_CONFIG(있을 때) → 세션 cwd → 설치 위치의 인스턴스 루트 → 옛 scripts/ 위치
+// Claude Code 가 훅에 넘기는 인스턴스 폴더(세션을 시작한 곳). 없거나 비어 있으면 null.
+function projectDir() {
+  const d = process.env.CLAUDE_PROJECT_DIR;
+  return d && d.trim() ? d.trim() : null;
+}
+
+// 시간표를 읽을 설정 파일: VORTEX_CU_CONFIG(있을 때) → CLAUDE_PROJECT_DIR → 세션 cwd → 설치 위치의 인스턴스 루트 → 옛 scripts/ 위치
 // (서버의 resolveConfigPath 와 같은 마지막 대체지). 아무 데도 없으면 null(시간표 없음 = 기존 동작).
 export function hookConfigPath(cwd) {
   const env = process.env.VORTEX_CU_CONFIG;
-  const cands = [...(env && env.trim() ? [env] : []), ...new Set([cwd || process.cwd(), INSTANCE_ROOT, __dirname].map((r) => path.join(r, 'computer-use.config.json')))];
+  // CLAUDE_PROJECT_DIR(세션을 시작한 인스턴스 폴더)를 세션 cwd보다 먼저 본다: 세션이 다른 저장소로 옮겨 가도
+  // 인스턴스의 시간표를 읽는다(옮겨 간 폴더에 설정이 없으면 시간표 없이 말하던 문제).
+  const cands = [...(env && env.trim() ? [env] : []), ...new Set([projectDir(), cwd || process.cwd(), INSTANCE_ROOT, __dirname].filter(Boolean).map((r) => path.join(r, 'computer-use.config.json')))];
   for (const p of cands) { try { if (fs.statSync(p).isFile()) return p; } catch {} }
   return null;
 }
@@ -161,7 +169,7 @@ export function hookConfigPath(cwd) {
 // Tries the session cwd first, then the install root (same cwd-drift recovery as the voice lookup above).
 function replyVoiceConfig(cwd) {
   let rv = {};
-  for (const root of new Set([cwd || process.cwd(), INSTANCE_ROOT])) {
+  for (const root of new Set([projectDir(), cwd || process.cwd(), INSTANCE_ROOT].filter(Boolean))) {
     try { rv = (JSON.parse(fs.readFileSync(path.join(root, 'computer-use.config.json'), 'utf8')) || {}).replyVoice || {}; break; } catch {}
   }
   const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
