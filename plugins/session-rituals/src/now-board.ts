@@ -179,7 +179,8 @@ function applySnapshot(s: NowSession, p: Record<string, unknown>, now: string, m
     // a background task we knew as running that the harness no longer lists has ended
     if (fresh) for (const t of Object.values(s.tasks)) {
       if (t.status !== "running" || seen.has(t.id) || t.id.startsWith("tu:")) continue;
-      if ((t.type === "subagent" || t.type === "shell") && newer(s, t.id, ms)) finish(s, t.id, "done", now);
+      // every background kind except scheduled prompts (those come from session_crons)
+      if (t.type !== "schedule" && newer(s, t.id, ms)) finish(s, t.id, "done", now);
     }
   }
   const crons = p.session_crons;

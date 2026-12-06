@@ -310,3 +310,12 @@ test("the CLI reads a large hook payload whole (ids sit after a big tool_respons
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a background task of another kind (e.g. workflow) closes when a fresh snapshot drops it", () => {
+  const s = run([
+    ev({ hook_event_name: "Stop", background_tasks: [{ id: "work-1", type: "workflow", status: "running", description: "w" }] }),
+    ev({ hook_event_name: "Stop", background_tasks: [] }),
+  ]);
+  assert.equal(s.tasks["work-1"].type, "other");
+  assert.equal(s.tasks["work-1"].status, "done");
+});

@@ -1325,7 +1325,7 @@ function normalizeNowDoc(doc, src) {
     const res = pre + nowStr(nowIdText(it?.resource), 60);
     return {
       id: pre + nowStr(nowIdText(it?.id), 80),
-      parent: it?.parent ? pre + nowStr(nowIdText(it.parent), 80) : undefined,
+      parent: nowIdText(it?.parent) ? pre + nowStr(nowIdText(it.parent), 80) : undefined,
       resource: resIds.has(res) ? res : undefined,
       kind: nowStr(it?.kind, 20) || "other",
       state: NOW_ITEM_STATES.has(it?.state) ? it.state : "unknown",

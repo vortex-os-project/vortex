@@ -66,7 +66,8 @@ SubagentStop hooks, from the Agent / Bash / TaskStop tool events in between
 (including failed or interrupted calls),
 and — for a task that finishes in the middle of a long turn — from the
 `<task-notification>` that Claude Code writes into the conversation
-transcript (the dashboard reads the transcript's last 512 KB). Finished items
+transcript (the dashboard reads it incrementally: at most the last 8 MB on first look,
+then only what was appended). Finished items
 stay visible for 15 minutes; an idle session with nothing running is hidden
 after 30 minutes; a session that says "working" but shows no activity for an
 hour is shown as unconfirmed. Turn recording off with

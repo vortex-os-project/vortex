@@ -69,6 +69,9 @@
   }
 
   // ── model ──
+  // free-text kinds from a source are shown as written; only these get a translated label
+  const KNOWN_KINDS = ["session", "subagent", "shell", "review", "schedule", "other"];
+  const kindLabel = (k) => (KNOWN_KINDS.includes(k) ? tr(k) : String(k ?? ""));
   const STATE_CLS = { running: "run", queued: "wait", held: "held", waiting: "idle", done: "done", failed: "bad", stopped: "done", unknown: "unk" };
   const STATE_GLYPH = { running: "●", queued: "◔", held: "⏸", waiting: "○", done: "✓", failed: "✕", stopped: "■", unknown: "?" };
   function resLabel(r) { return r.label || (r.kind === "pc" ? tr("thisPc") : r.id.replace(/^[^:]+:/, "")); }
@@ -183,7 +186,7 @@
           continue;
         }
         const inner = `<rect class="win" x="${wx}" y="${wy}" width="${winW}" height="120" rx="3"/>` +
-          T(wx + 8, wy + 15, r.slots ? tr("slot", i + 1) : clipW(tr(it.kind), winW - 84, 11), "sm") + badge(wx + winW - 6, wy + 15, it, "end") +
+          T(wx + 8, wy + 15, r.slots ? tr("slot", i + 1) : clipW(kindLabel(it.kind), winW - 84, 11), "sm") + badge(wx + winW - 6, wy + 15, it, "end") +
           person(wx + winW / 2, wy + 34, bodyCls(it), it.state === "running") +
           T(wx + winW / 2, wy + 98, clipW(it.title + kidsNote(it), winW - 12), "lbl", "middle") +
           T(wx + winW / 2, wy + 113, elapsed(it), "tm", "middle") +
@@ -251,7 +254,7 @@
       r.finished.slice(0, 4).forEach((it, k) => {
         const cx = sx + sw + 56 + k * 80;
         s += G(it, `<rect class="box${it.state === "done" ? "" : " held"}" x="${cx - 16}" y="${by - 24}" width="32" height="24" rx="2"/>` +
-          T(cx, by - 8, it.state === "failed" ? "✕" : "✓", it.state === "failed" ? "lbl b-bad" : "lbl b-run", "middle") +
+          T(cx, by - 8, STATE_GLYPH[it.state] || "?", `lbl b-${STATE_CLS[it.state] || "unk"}`, "middle") +
           T(cx, by + 36, clipW(it.title, 76, 11), "sm", "middle"), [cx - 38, by - 30, 76, 80]);
       });
       if ((r.meters || []).length) s += resMeters({ meters: r.meters.slice(0, 1) }, 36, y + h - 26, 360);
@@ -299,8 +302,9 @@
       });
       if (line.length > lcap) s += T(40, cy - 60, tr("more", line.length - lcap), "sm");
       if (r.finished.length) {
-        const ok = r.finished.filter((i) => i.state === "done").length;
-        s += T(W - 40, y + h - 10, `✓ ${ok}  ✕ ${r.finished.length - ok}`, "sm", "end");
+        const count = (st) => r.finished.filter((i) => i.state === st).length;
+        const parts = [["done", "✓"], ["failed", "✕"], ["stopped", "■"]].filter(([st]) => count(st)).map(([st, g]) => `${g} ${count(st)}`);
+        s += T(W - 40, y + h - 10, parts.join("  "), "sm", "end");
       }
       y += h + 14;
     }
@@ -311,7 +315,7 @@
   function listView(res) {
     let h = `<div class="nowtbl"><table><thead><tr><th>${esc(tr("tblWhat"))}</th><th>${esc(tr("tblWhere"))}</th><th>${esc(tr("tblState"))}</th><th>${esc(tr("tblTime"))}</th></tr></thead><tbody>`;
     const row = (it, r, depth) => `<tr class="it s-${STATE_CLS[it.state] || "unk"}" data-id="${esc(it.id)}" tabindex="0">` +
-      `<td style="padding-left:${8 + depth * 18}px">${depth ? "└ " : ""}<span class="kind">${esc(tr(it.kind))}</span> ${esc(it.title)}</td>` +
+      `<td style="padding-left:${8 + depth * 18}px">${depth ? "└ " : ""}<span class="kind">${esc(kindLabel(it.kind))}</span> ${esc(it.title)}</td>` +
       `<td>${esc(resLabel(r))}</td><td><span class="pill ${pillCls(it.state)}">${esc(STATE_GLYPH[it.state] + " " + tr(it.state))}</span></td><td class="t">${esc(elapsed(it))}</td></tr>`;
     for (const r of res) for (const it of r.roots) {
       h += row(it, r, 0);
@@ -356,7 +360,9 @@
       if (ERR) body += `<div class="muted" style="margin-top:4px">⚠ ${esc(tr("noConn"))}</div>`;
     }
     const keepFocus = document.activeElement && root.contains(document.activeElement) ? document.activeElement.getAttribute("data-id") || document.activeElement.getAttribute("data-view") : null;
+    const keepScroll = [...root.querySelectorAll(".nowscene, .nowtbl")].map((el) => [el.className, el.scrollLeft]);
     root.innerHTML = `<div class="nowhead"><div class="nowtabs" role="tablist" aria-label="${esc(tr("title"))}">${tabs}</div></div>${body}`;
+    for (const [cls, left] of keepScroll) { const el = root.querySelector("." + cls); if (el && left) el.scrollLeft = left; }
     if (keepFocus) {
       const el = root.querySelector(`[data-id="${CSS.escape(keepFocus)}"], [data-view="${CSS.escape(keepFocus)}"]`);
       if (el) el.focus({ preventScroll: true });
@@ -379,14 +385,14 @@
     const r = (DOC.resources || []).find((x) => x.id === it.resource);
     const rows = [
       [tr("kState"), `${STATE_GLYPH[it.state] || ""} ${tr(it.state)}`],
-      [tr("kKind"), tr(it.kind)],
+      [tr("kKind"), kindLabel(it.kind)],
       [tr("kWhere"), r ? resLabel(r) : ""],
       [tr("kOwner"), it.owner || ""],
       [tr("kTime"), elapsed(it)],
       [tr("kProgress"), it.progress ? `${it.progress.done}/${it.progress.total}${it.progress.label ? " " + it.progress.label : ""}` : ""],
       [tr("kDetail"), it.detail || ""],
     ].filter(([, v]) => v);
-    const kids = (it._kids || []).slice(0, 8).map((k) => `<li>${esc(STATE_GLYPH[k.state] || "")} ${esc(tr(k.kind))}: ${esc(k.title)} <span class="muted">${esc(elapsed(k))}</span></li>`).join("");
+    const kids = (it._kids || []).slice(0, 8).map((k) => `<li>${esc(STATE_GLYPH[k.state] || "")} ${esc(kindLabel(k.kind))}: ${esc(k.title)} <span class="muted">${esc(elapsed(k))}</span></li>`).join("");
     const p = popEl();
     p.innerHTML = `<div class="ph">${esc(it.title)}</div><dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
       (kids ? `<div class="pk">${esc(tr("kSub"))}</div><ul>${kids}</ul>` : "") + `<div class="hint">${esc(tr("pinHint"))}</div>`;
