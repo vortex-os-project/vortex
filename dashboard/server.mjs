@@ -1327,6 +1327,8 @@ function normalizeNowDoc(doc, src) {
     note: nowStr(r?.note, 160),
     meters: (Array.isArray(r?.meters) ? r.meters : []).slice(0, 6).map((m) => ({
       label: nowStr(m?.label, 30), value: nowNum(m?.value), max: nowNum(m?.max), unit: nowStr(m?.unit, 8),
+      // optional thresholds: at warn the tile says "warn", at crit "high" (colour never carries it alone)
+      warn: nowNum(m?.warn), crit: nowNum(m?.crit),
     })).filter((m) => m.label && m.value !== undefined),
     // priority lines in front of the resource, first = served first; items name one with `lane`
     lanes: (Array.isArray(r?.lanes) ? r.lanes : []).slice(0, 24).map((l) => ({

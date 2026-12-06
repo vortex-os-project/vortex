@@ -19,7 +19,7 @@
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `쉬는 세션 ${n}개는 숨김`,
       inLine: (n) => `줄 ${n}건`, slot: (n) => `칸${n}`, freeSlot: "빈 칸", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
       rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
-      laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
+      lvWarn: "주의", lvBad: "위험", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
       sumRun: "도는 일", sumLine: "줄", sumDone: "최근 끝남", sumSlots: (a, b) => `칸 ${a}/${b}`,
       moreSlots: (n, busy) => `칸 ${n}개 더${busy ? ` (도는 일 ${busy})` : ""}`,
     },
@@ -33,7 +33,7 @@
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
       inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "free", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
       rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
-      laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
+      lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
       moreSlots: (n, busy) => `+${n} more slots${busy ? ` (${busy} running)` : ""}`,
     },
@@ -127,16 +127,27 @@
   // ── svg helpers ──
   const T = (x, y, s, cls = "", anc = "start") => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anc}">${esc(s)}</text>`;
   const clip = (s, n) => { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
-  // width-aware clip: Hangul/CJK glyphs are about 1em wide, Latin about 0.6em
+  // Text width: measured with the page's real font on a canvas (bold and capitals are wider
+  // than any fixed guess); the estimate below is only the fallback when no canvas exists.
   const glyphW = (ch, px) => (ch.codePointAt(0) >= 0x1100 ? px : px * 0.6);
-  function clipW(str, maxPx, px = 12.5) {
+  // SAME family list as "#now svg text" in index.html - measure what is drawn. weight: 400 / 600 (.lbl) / 700 (.zt .lnt .mval)
+  const SVG_FONT = 'system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif';
+  let measureCtx = null;
+  try { measureCtx = document.createElement("canvas").getContext("2d"); } catch { measureCtx = null; }
+  const wt = (w) => (w === true ? 700 : Number(w) || 400);
+  const textW = (str, px = 12.5, weight = 400) => {
     const s = String(str || "");
-    if (textW(s, px) <= maxPx) return s;
-    let w = px * 0.8, out = ""; // room for the ellipsis
-    for (const ch of s) { w += glyphW(ch, px); if (w > maxPx) break; out += ch; }
-    return out + "…";
+    if (measureCtx) { measureCtx.font = `${wt(weight)} ${px}px ${SVG_FONT}`; return measureCtx.measureText(s).width; }
+    let w = 0; for (const ch of s) w += glyphW(ch, px) * (wt(weight) >= 600 ? 1.15 : 1); return w;
+  };
+  function clipW(str, maxPx, px = 12.5, weight = 400) {
+    const s = String(str || "");
+    if (textW(s, px, weight) <= maxPx) return s;
+    const chars = [...s];
+    let n = chars.length;
+    while (n > 0 && textW(chars.slice(0, n).join("") + "…", px, weight) > maxPx) n--;
+    return chars.slice(0, n).join("") + "…";
   }
-  const textW = (str, px = 12.5) => { let w = 0; for (const ch of String(str || "")) w += glyphW(ch, px); return w; };
   function G(it, inner, box) {
     const [x, y, w, h] = box;
     const aria = [it.title, tr(it.state), elapsed(it)].filter(Boolean).join(", ");
@@ -151,15 +162,56 @@
   const bodyCls = (it) => it.kind === "session" ? "body-sub" : it.state === "queued" ? "body-wait" : "body-bot";
   const kidsNote = (it) => { if (FLAT) return ""; const n = runningKids(it).length; return n ? ` +${n}` : ""; };
   const METERS_MAX = 6; // the server keeps at most 6 per resource; every one is drawn
-  function resMeters(r, x, y, w) {
+  // Meters as small tiles: a label, one big number, a thin bar. The number says what it means on
+  // its own ("5%", "79℃", "82/122GiB") - no "/100" on a percentage, no "/100" on a temperature.
+  // Colour changes only when the source gives thresholds (warn / crit), and always with a word,
+  // never colour alone; a busy machine is not a warning.
+  const TILE_H = 58, TILE_GAP = 8;
+  // 2 digits below 1 so a small value never reads "0.0"; 1 digit below 10; whole numbers above
+  const fmtNum = (v) => (Number.isInteger(v) || Math.abs(v) >= 10 ? String(Math.round(v)) : v.toFixed(Math.abs(v) >= 1 ? 1 : 2));
+  // temperature units take no "/max": ℃, ℉, °C, °F, or a bare C / F
+  const isTemp = (u) => /^(℃|℉|°?[CF])$/.test(u);
+  function meterText(m) {
+    const u = m.unit || "";
+    if (u === "%" || isTemp(u) || !m.max) return fmtNum(m.value) + u;
+    return `${fmtNum(m.value)}/${fmtNum(m.max)}${u}`;
+  }
+  // judged on the number the tile shows, so "90℃" never sits next to "warn" when 90 is the crit line
+  function meterLevel(m) {
+    const v = Number(fmtNum(m.value));
+    if (m.crit != null && v >= m.crit) return "bad";
+    if (m.warn != null && v >= m.warn) return "warn";
+    return "ok";
+  }
+  const tileW = (m) => Math.min(240, Math.max(96, textW(meterText(m), 19, 700) + 26, textW(m.label, 11.5) + 26 + (meterLevel(m) === "ok" ? 0 : 40)));
+  // layout only: how tall the tiles get inside maxW (wrapping to more rows)
+  function tilesLayout(r, maxW) {
+    const ms = (r.meters || []).slice(0, METERS_MAX);
+    const pos = [];
+    let x = 0, row = 0;
+    for (const m of ms) {
+      const w = tileW(m);
+      if (x && x + w > maxW) { x = 0; row++; }
+      pos.push({ m, x, row, w });
+      x += w + TILE_GAP;
+    }
+    const width = pos.reduce((a, p) => Math.max(a, p.x + p.w), 0);
+    return { pos, h: ms.length ? (row + 1) * (TILE_H + TILE_GAP) : 0, w: width };
+  }
+  function meterTiles(r, x, y, maxW) {
     let s = "";
-    (r.meters || []).slice(0, METERS_MAX).forEach((m, i) => {
-      const frac = m.max ? Math.max(0, Math.min(1, m.value / m.max)) : null;
-      const yy = y + i * 20;
-      s += T(x, yy + 9, clip(m.label, 10), "sm");
-      if (frac !== null) s += `<rect class="gtrack" x="${x + 70}" y="${yy}" width="${w - 170}" height="9" rx="2"/><rect class="gfill${frac > 0.9 ? " hot" : ""}" x="${x + 70}" y="${yy}" width="${((w - 170) * frac).toFixed(1)}" height="9" rx="2"/>`;
-      s += T(x + w - 4, yy + 9, `${m.value}${m.max ? "/" + m.max : ""}${m.unit || ""}`, "tm", "end");
-    });
+    for (const { m, x: dx, row, w } of tilesLayout(r, maxW).pos) {
+      const tx = x + dx, ty = y + row * (TILE_H + TILE_GAP), lv = meterLevel(m);
+      // the bar matches the number: a percentage is out of 100
+      const scale = m.unit === "%" ? 100 : m.max || 0;   // a percentage is always out of 100, whatever max says
+      const frac = scale ? Math.max(0, Math.min(1, m.value / scale)) : null;
+      s += `<rect class="mtile${lv === "ok" ? "" : " mt-" + lv}" x="${tx}" y="${ty}" width="${w}" height="${TILE_H}" rx="6"/>` +
+        T(tx + 10, ty + 16, clipW(m.label, w - 20 - (lv === "ok" ? 0 : 40), 11.5), "mlab") +
+        (lv === "ok" ? "" : T(tx + w - 10, ty + 16, tr(lv === "bad" ? "lvBad" : "lvWarn"), `mlv mlv-${lv}`, "end")) +
+        T(tx + 10, ty + 39, clipW(meterText(m), w - 20, 19, 700), "mval");
+      if (frac !== null) s += `<rect class="mtrack" x="${tx + 10}" y="${ty + 47}" width="${w - 20}" height="4" rx="2"/>` +
+        `<rect class="mfill mf-${lv}" x="${tx + 10}" y="${ty + 47}" width="${Math.max(frac > 0 ? 2 : 0, (w - 20) * frac).toFixed(1)}" height="4" rx="2"/>`;
+    }
     return s;
   }
   const resState = (r) => r.state && r.state !== "ok" && r.state !== "unknown" ? ` · ${r.state === "maint" ? "🔧 " : r.state === "down" ? "⛔ " : ""}${tr("rs_" + r.state)}` : "";
@@ -181,7 +233,7 @@
       return { it: g[0], n: g.length };
     }).sort((a, b) => String(b.it.endedAt || "").localeCompare(String(a.it.endedAt || ""))); // newest first, so a cut hides the oldest
   }
-  const doneTitle = (g, px, maxPx) => clipW(g.it.title, maxPx - (g.n > 1 ? textW(" ×" + g.n, px) : 0), px) + (g.n > 1 ? " ×" + g.n : "");
+  const doneTitle = (g, px, maxPx, weight = 400) => clipW(g.it.title, maxPx - (g.n > 1 ? textW(" ×" + g.n, px, weight) : 0), px, weight) + (g.n > 1 ? " ×" + g.n : "");
   const endedAgo = (it) => { const t = Date.parse(it.endedAt); return Number.isFinite(t) ? tr("endedAgo", dur(Date.now() - t)) : ""; };
   // priority lines: queued items go to the line they name; unknown or missing lines join the last one
   function laneRows(r) {
@@ -212,7 +264,7 @@
   }
   function laneRow(row, x, y, w) {
     w = Math.max(160, w);
-    let s = `<rect class="ln ln${row.i % 6}" x="${x}" y="${y}" width="64" height="28" rx="3"/>` + T(x + 32, y + 18, clipW(row.lane.label || row.lane.id, 58, 12), "lnt", "middle");
+    let s = `<rect class="ln ln${row.i % 6}" x="${x}" y="${y}" width="64" height="28" rx="3"/>` + T(x + 32, y + 18, clipW(row.lane.label || row.lane.id, 58, 12, 700), "lnt", "middle");
     s += `<rect class="lane" x="${x + 70}" y="${y + 2}" width="${w - 70}" height="24" rx="12"/>`;
     if (!row.items.length) return s + T(x + 84, y + 18, tr("laneEmpty"), "sm");
     const label = (it) => clipW(it.title, 150, 11.5) + " " + elapsed(it);
@@ -244,7 +296,7 @@
   // a resource's frame: title on the left, its note on the right, summary numbers between them
   function zoneR(r, x, y, w, h) {
     const title = resLabel(r) + resState(r), note = r.note ? clip(r.note, 60) : "";
-    return zone(x, y, w, h, title, note) + countChips(r, x + 24 + textW(title, 13), y + 20, x + w - 24 - (note ? textW(note, 11.5) : 0));
+    return zone(x, y, w, h, title, note) + countChips(r, x + 24 + textW(title, 13, 700), y + 20, x + w - 24 - (note ? textW(note, 11.5) : 0));
   }
   // a figure per kind of work: people for sessions and agents, objects for machine-like work
   function figure(it, cx, cy) {
@@ -267,7 +319,8 @@
         ? Math.max(150, Math.min(250, Math.floor((W - 120) / Math.min(slots, 4)) - 8))
         : Math.max(130, Math.min(200, Math.floor(560 / Math.min(slots, 4))));
       const rows = Math.ceil(slots / 4);
-      const meterH = (r.meters || []).length ? Math.min(METERS_MAX, r.meters.length) * 20 + 8 : 0;
+      const tl = tilesLayout(r, W - 96);
+      const meterH = tl.h ? tl.h + 6 : 0;
       const lanes = laneRows(r);
       const lanesH = lanes ? lanes.length * 36 + 8 : 0;
       const h = 80 + Math.max(rows * 128, lanesH) + meterH + (r.idle.length || r.finished.length ? 44 : 0);
@@ -291,7 +344,7 @@
         const inner = `<rect class="win" x="${wx}" y="${wy}" width="${winW}" height="120" rx="3"/>` +
           T(wx + 8, wy + 15, r.slots ? tr("slot", i + 1) : clipW(kindLabel(it.kind), winW - 84, 11), "sm") + badge(wx + winW - 6, wy + 15, it, "end") +
           figure(it, wx + winW / 2, wy + 34) +
-          T(wx + winW / 2, wy + 98, clipW(it.title + kidsNote(it), winW - 12), "lbl", "middle") +
+          T(wx + winW / 2, wy + 98, clipW(it.title + kidsNote(it), winW - 12, 12.5, 600), "lbl", "middle") +
           T(wx + winW / 2, wy + 113, elapsed(it), "tm", "middle") +
           (it.progress ? `<rect class="gtrack" x="${wx + 10}" y="${wy + 82}" width="${winW - 20}" height="5" rx="2"/><rect class="gfill" x="${wx + 10}" y="${wy + 82}" width="${((winW - 20) * Math.min(1, it.progress.done / it.progress.total)).toFixed(1)}" height="5" rx="2"/>` : "");
         s += G(it, inner, [wx, wy, winW, 120]);
@@ -306,12 +359,13 @@
         s += r.queued.length ? T(36, y + 44, tr("inLine", r.queued.length), "sm") : "";
         r.queued.slice(0, fit).forEach((it, k) => {
           const cx = mx - 40 - k * per;
-          s += G(it, person(cx, qy, "body-wait", false) + T(cx, qy + 62, clipW(it.title, per - 6), "lbl", "middle") +
+          s += G(it, person(cx, qy, "body-wait", false) + T(cx, qy + 62, clipW(it.title, per - 6, 12.5, 600), "lbl", "middle") +
             T(cx, qy + 76, (it.rank != null ? "#" + it.rank + " " : "") + elapsed(it), "tm", "middle"), [cx - 36, qy - 14, 72, 96]);
         });
         if (r.queued.length > fit) s += T(40, qy + 40, tr("more", r.queued.length - fit), "sm");
       }
-      if (meterH) { const mW = Math.max(mw, 420); s += resMeters(r, Math.min(mx, W - 48 - mW), my + Math.max(mh, lanesH) + 10, mW); }
+      // meter tiles right under the machine they belong to
+      if (meterH) s += meterTiles(r, Math.max(36, Math.min(mx, W - 48 - tl.w)), my + Math.max(mh, lanesH) + 10, W - 96);
       // idle / finished strip along the bottom (repeats folded into "×n")
       const sy = y + h - 30;
       const strip = [...r.idle.map((it) => ({ it, n: 1 })), ...groupDone(r.finished)];
@@ -339,8 +393,8 @@
       const lanes0 = laneRows(r);
       const lanes = lanes0 && r.idle.length ? [...lanes0, { lane: { id: "_held", label: tr("held") }, i: 5, items: r.idle }] : lanes0;
       const lanesH = lanes ? lanes.length * 36 : 0;
-      const meters = (r.meters || []).slice(0, METERS_MAX);
-      const meterH = meters.length ? meters.length * 20 + 4 : 0;
+      const tl = tilesLayout(r, W - 72);
+      const meterH = tl.h ? tl.h + 4 : 0;
       const bodyH = Math.max(stationH, lanesH, 120);
       const h = 44 + bodyH + 26 + meterH + 10;
       s += zoneR(r, 16, y, W - 32, h);
@@ -370,7 +424,7 @@
           s += G(it, `<rect class="win" x="${qx}" y="${qy}" width="${cw}" height="${ch}" rx="3"/>` + T(qx + 6, qy + 14, tr("slot", i + 1), "sm") +
             `<g class="${it.state === "running" ? "press-anim" : ""}"><rect class="piston" x="${cx - 4}" y="${qy + 20}" width="8" height="14"/><rect class="presshead" x="${cx - 22}" y="${qy + 32}" width="44" height="6" rx="1"/></g>` +
             `<rect class="box" x="${cx - 18}" y="${qy + 42}" width="36" height="26" rx="2"/><path class="boxtape" d="M${cx} ${qy + 42} L${cx} ${qy + 68}"/>` +
-            T(cx, qy + 84, clipW(it.title + kidsNote(it), cw - 10, 11.5), "lbl", "middle") + T(cx, qy + 99, elapsed(it), "tm", "middle"),
+            T(cx, qy + 84, clipW(it.title + kidsNote(it), cw - 10, 12.5, 600), "lbl", "middle") + T(cx, qy + 99, elapsed(it), "tm", "middle"),
             [qx, qy, cw, ch]);
         }
         // running items beyond every slot (a source reporting more work than it has slots)
@@ -383,7 +437,7 @@
           const cx = sx + (sw / n) * (i + 0.5);
           s += G(it, `<g class="${it.state === "running" ? "press-anim" : ""}"><rect class="piston" x="${cx - 4}" y="${top + 22}" width="8" height="18"/></g>` +
             `<rect class="box" x="${cx - 20}" y="${by - 30}" width="40" height="30" rx="2"/><path class="boxtape" d="M${cx} ${by - 30} L${cx} ${by}"/>` +
-            T(cx, by - 56, clipW(it.title + kidsNote(it), sw / n - 8), "lbl", "middle") + T(cx, by - 40, elapsed(it), "tm", "middle"),
+            T(cx, by - 56, clipW(it.title + kidsNote(it), sw / n - 8, 12.5, 600), "lbl", "middle") + T(cx, by - 40, elapsed(it), "tm", "middle"),
             [cx - sw / n / 2 + 4, top, sw / n - 8, by - top]);
         });
         if (r.running.length > 4) s += T(sx + sw, by + 30, tr("more", r.running.length - 4), "sm", "end");
@@ -409,11 +463,11 @@
           const ly = top + 24 + k * 36;
           s += G(g.it, `<rect class="box${g.it.state === "done" ? "" : " held"}" x="${fx}" y="${ly + 2}" width="22" height="18" rx="2"/>` +
             T(fx + 11, ly + 15, STATE_GLYPH[g.it.state] || "?", `sm b-${STATE_CLS[g.it.state] || "unk"}`, "middle") +
-            T(fx + 30, ly + 12, doneTitle(g, 12.5, fw - 32), "lbl") + T(fx + 30, ly + 27, endedAgo(g.it), "tm"), [fx - 2, ly, fw, 34]);
+            T(fx + 30, ly + 12, doneTitle(g, 12.5, fw - 32, 600), "lbl") + T(fx + 30, ly + 27, endedAgo(g.it), "tm"), [fx - 2, ly, fw, 34]);
         });
         if (groups.length > cap) s += T(fx + fw, top + bodyH - 2, tr("more", groups.length - cap), "sm", "end");
       }
-      if (meterH) s += resMeters(r, 36, by + 32, 560);
+      if (meterH) s += meterTiles(r, 36, by + 30, W - 72);
       y += h + 14;
     }
     return { svg: s, w: W, h: y };
@@ -430,17 +484,17 @@
     for (const r of res) {
       FLAT = r.flat;
       // meters hang on the wall above the shop floor, so the floor moves down by their height
-      const shift = Math.min(METERS_MAX, (r.meters || []).length) * 20;
+      const shift = tilesLayout(r, 410).h;
       const h = 232 + shift;
       s += `<rect class="wall" x="16" y="${y}" width="${W - 32}" height="${h}" rx="3"/>`;
       for (let x = 16, k = 0; x < W - 32; x += 40, k++) s += `<rect class="${k % 2 ? "aw1" : "aw2"}" x="${x}" y="${y}" width="${Math.min(40, W - 32 - x)}" height="18"/>`;
       const sign = resLabel(r) + resState(r);
-      const signW = Math.max(120, textW(sign) + 32);
+      const signW = Math.max(120, textW(sign, 12.5, 600) + 32);
       s += `<rect class="pxsign${r.state === "maint" ? " gold" : ""}" x="40" y="${y + 28}" width="${signW}" height="26"/>` + T(56, y + 46, sign, "lbl");
       if (r.note) s += T(W - 40, y + 46, clip(r.note, 60), "sm", "end");
       s += countChips(r, 52 + signW, y + 46, W - 60 - (r.note ? textW(clip(r.note, 60), 11.5) : 0));
       // meters on the wall, left of the counter
-      if ((r.meters || []).length) s += resMeters(r, 40, y + 62, 410);
+      if ((r.meters || []).length) s += meterTiles(r, 40, y + 62, 410);
       const cy = y + 168 + shift; // counter top
       const cx0 = 470;
       s += `<rect class="pxdesk" x="${cx0 - 20}" y="${cy}" width="${W - cx0 - 20}" height="14"/>`;
@@ -496,7 +550,7 @@
       else if (r.running.length) bits.push(`${tr("sumRun")} ${r.running.length}`);
       if (r.queued.length) bits.push(`${tr("sumLine")} ${r.queued.length}`);
       if (r.finished.length) bits.push(`${tr("sumDone")} ${r.finished.length}`);
-      for (const m of (r.meters || []).slice(0, 1)) bits.push(`${m.label} ${m.value}${m.max ? "/" + m.max : ""}${m.unit || ""}`);
+      for (const m of (r.meters || []).slice(0, 1)) bits.push(`${m.label} ${meterText(m)}`);
       if (bits.length) parts.push(`<span class="ms"><b>${esc(resLabel(r))}</b> ${esc(bits.join(" · "))}</span>`);
     }
     return parts.length ? `<div class="nowsum">${parts.join("")}</div>` : "";
