@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promis
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir } from "../dist/now-board.js";
+import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir, topicOf, PASTED_TOPIC } from "../dist/now-board.js";
 import { ensureVortexHooks, NOW_RECORD_COMMAND } from "../dist/ensure-hooks.js";
 
 const SID = "f590145d-cb63-471d-997a-2d3ba2c7b526";
@@ -387,17 +387,52 @@ test("Stops without a prompt id, or with an unknown one, behave as before", () =
   assert.ok(!s.supersededPrompts.some((x) => x.id === "../bad id") && s.promptId !== "../bad id");
 });
 
-test("round 1: an old-id Stop that is the LAST Stop (host merged the queued prompt) still idles the session after the window", () => {
+test("a superseded Stop keeps the session working however late it comes (a blocking Stop hook can stretch the old turn)", () => {
   let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
   s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
-  // merged turn ends 40 s later with A's id and nothing follows
+  // the old turn ends 40 s later (another Stop hook made it rewrite its answer)
   s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 50_000);
-  assert.equal(s.state, "idle", "outside the late-finish window the Stop is a real end");
-  // inside the window it is the previous turn's late finish
-  let u = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
-  u = applyNowEvent(u, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
-  u = applyNowEvent(u, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 11_000);
-  assert.equal(u.state, "working");
+  assert.equal(s.state, "working", "the queued prompt B is still to be answered");
+  // B's own Stop ends the work (a merged turn that never sends B's Stop is caught by the
+  // dashboard reading the transcript's end-of-turn record)
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-B", background_tasks: [] }), "/inst", T0 + 90_000);
+  assert.equal(s.state, "idle");
+});
+
+test("topic: a prompt that starts with pasted content takes the user's own words; harness turns are skipped", () => {
+  const P = '<pasted_content id="x1">\n| a | b |\n</pasted_content id="x1">';
+  assert.equal(topicOf(P + "\n\nwhich step next"), "which step next");
+  assert.equal(topicOf("look at this table\n" + P), "look at this table");
+  assert.equal(topicOf(P), PASTED_TOPIC);
+  assert.equal(topicOf("<task-notification>\n<task-id>x</task-id>\n</task-notification>"), undefined);
+  assert.equal(topicOf("<system-reminder>x</system-reminder>"), undefined);
+  assert.equal(topicOf("plain question"), "plain question");
+  // a paste that itself contains a block: nothing inside the outer paste becomes the title
+  const nested = '<pasted_content id="o">\nexample:\n<pasted_content id="i">x</pasted_content id="i">\nprivate note\n</pasted_content id="o">';
+  assert.equal(topicOf(nested), PASTED_TOPIC);
+  assert.equal(topicOf(nested + "\nmy ask"), "my ask");
+  // an opening tag with no closing tag: only the text before it counts
+  assert.equal(topicOf("before\n<pasted_content id=\"u\">\nsecret"), "before");
+  // the user's words BETWEEN two pastes are kept
+  assert.equal(topicOf(P + "\ncompare the two\n" + P.replace(/x1/g, "x2")), "compare the two");
+  // a closing tag with ANOTHER id inside a paste does not end it early
+  assert.equal(topicOf('<pasted_content id="outer">\n</pasted_content id="example">\nsample text\n</pasted_content id="outer">'), PASTED_TOPIC);
+  assert.equal(topicOf('<pasted_content id="outer">\n</pasted_content id="example">\nsample\n</pasted_content id="outer">\nmine'), "mine");
+  // a look-alike tag name is ordinary text, not a paste
+  assert.equal(topicOf("Explain <pasted_content_example> in the docs"), "Explain <pasted_content_example> in the docs");
+  // the outer block left open, an inner one closed: nothing after the inner close leaks
+  assert.equal(topicOf('ask\n<pasted_content id="o">\n<pasted_content id="i">x</pasted_content id="i">\nsecret'), "ask");
+  // a huge run of opening tags with no ">" is handled in linear time
+  const t0 = Date.now();
+  assert.equal(topicOf("hi " + "<pasted_content ".repeat(50_000)), "hi");
+  assert.ok(Date.now() - t0 < 1000, "linear on a huge unclosed input");
+  // a known wrapper name needs a boundary; a look-alike tag is not skipped as harness
+  assert.equal(topicOf("<system-reminder-example> hi"), undefined);   // still starts with "<": not a title
+  assert.equal(topicOf("<task-notification>\nx"), undefined);
+  // a prompt submitted through the board: the paste no longer hides the topic
+  let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "first", prompt_id: "p-1" })]);
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: P + "\n\nsecond", prompt_id: "p-2" }), "/inst", T0 + 5_000);
+  assert.equal(s.topic, "second");
 });
 
 test("round 1: a malformed supersededPrompts field in the board file does not break recording", () => {

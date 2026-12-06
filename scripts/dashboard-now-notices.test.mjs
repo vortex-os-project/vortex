@@ -1,6 +1,6 @@
 // Dashboard "running now": checks of the transcript notice reader nowTaskNotices (lifted from dashboard/server.mjs).
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
-import { rmSync, readFileSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, mkdtempSync } from "node:fs";
+import { rmSync, readFileSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, mkdtempSync, fstatSync, constants as fsConstants } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ const src = readFileSync(fileURLToPath(new URL("../dashboard/server.mjs", import
 const a = src.indexOf("const NOW_FIRST_READ_BYTES");
 const b = src.indexOf("const NOW_NOTICE_STATUS =");
 const body = src.slice(a, b) + "\nreturn { nowTaskNotices, nowNoticeCache };";
-const { nowTaskNotices, nowNoticeCache } = new Function("statSync", "openSync", "readSync", "closeSync", "Buffer", body)(statSync, openSync, readSync, closeSync, Buffer);
+const { nowTaskNotices, nowNoticeCache } = new Function("statSync", "openSync", "readSync", "closeSync", "Buffer", "fstatSync", "fsConstants", body)(statSync, openSync, readSync, closeSync, Buffer, fstatSync, fsConstants);
 
 const dir = mkdtempSync(join(tmpdir(), "vx-notices-"));
 const NL = "\n";

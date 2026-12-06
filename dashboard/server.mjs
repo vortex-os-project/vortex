@@ -15,7 +15,7 @@
 // ontos store functions instead of reading files/sqlite directly — see README.
 
 import http from "node:http";
-import { readFileSync, readdirSync, existsSync, statSync, realpathSync, openSync, readSync, closeSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, statSync, realpathSync, openSync, readSync, closeSync, writeFileSync, fstatSync, constants as fsConstants } from "node:fs";
 import { join, dirname, basename, resolve, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile, exec, execFileSync, spawn } from "node:child_process";
@@ -1189,9 +1189,22 @@ function nowRememberNotice(map, n) {
     for (const [k] of byAge.slice(0, map.size - NOW_NOTICE_MAX)) map.delete(k);
   }
 }
+// Open a transcript path taken from a board file for reading, only if it is a regular file.
+// Non-blocking open, THEN the type check on the open descriptor: a check before the open could
+// be raced by swapping the path for a FIFO with no writer, which would block the open (and with
+// it the whole dashboard). Returns the descriptor or throws.
+const NOW_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK || 0);
+function nowOpenRegular(path) {
+  const fd = openSync(path, NOW_OPEN_FLAGS);
+  try { if (fstatSync(fd).isFile()) return fd; } catch { /* fall through */ }
+  try { closeSync(fd); } catch { /* closed */ }
+  throw new Error("not a regular file");
+}
+
 function nowTaskNotices(path) {
   let st;
   try { st = statSync(path); } catch { return null; }
+  if (!st.isFile()) return null;   // cheap early skip; the open itself re-checks (nowOpenRegular)
   let c = nowNoticeCache.get(path);
   try {
     if (!c || st.size < c.offset) {
@@ -1201,7 +1214,7 @@ function nowTaskNotices(path) {
       let skipFirst = false;
       if (start > 0) {
         const one = Buffer.alloc(1);
-        const fd0 = openSync(path, "r");
+        const fd0 = nowOpenRegular(path);
         try { readSync(fd0, one, 0, 1, start - 1); } finally { closeSync(fd0); }
         skipFirst = one[0] !== 10;
       }
@@ -1210,7 +1223,7 @@ function nowTaskNotices(path) {
       if (nowNoticeCache.size > 32) nowNoticeCache.delete(nowNoticeCache.keys().next().value);
     }
     if (st.size === c.offset) return c.map;
-    const fd = openSync(path, "r");
+    const fd = nowOpenRegular(path);
     try {
       const buf = Buffer.alloc(NOW_READ_STEP_BYTES);
       while (c.offset < st.size) {
@@ -1244,6 +1257,36 @@ function nowTaskNotices(path) {
   return c ? c.map : null;
 }
 const NOW_NOTICE_STATUS = { completed: "done", failed: "failed", killed: "stopped", stopped: "stopped", cancelled: "stopped" };
+
+// When the transcript's LAST conversation record is an end-of-turn record, its time (ms);
+// otherwise 0. The end-of-turn record ("system" / "turn_duration") is written once per turn,
+// after any Stop hook that blocked and made the turn continue; a new turn starts with a
+// "user" record. Bookkeeping records (snapshots, queue operations, attachments) are skipped.
+const NOW_TAIL_BYTES = 64 * 1024;
+function nowTurnEndedAt(path) {
+  let fd;
+  try {
+    // the path comes from a board file: only a regular file is read (see nowOpenRegular)
+    fd = nowOpenRegular(path);
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, NOW_TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const l = lines[i];
+      if (!l || l[0] !== "{") continue;
+      let e;
+      try { e = JSON.parse(l); } catch { continue; }   // the cut first line of the tail, or a torn write
+      if (!e || (e.type !== "user" && e.type !== "assistant" && e.type !== "system")) continue;
+      if (e.type === "system" && e.subtype === "turn_duration") return Date.parse(e.timestamp) || 0;
+      if (e.type === "system") continue;   // stop-hook summaries and the like
+      return 0;
+    }
+    return 0;
+  } catch { return 0; }
+  finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+}
 
 function localNow(nowMs) {
   const out = { resources: [{ id: "local", label: "", kind: "pc", state: "ok" }], items: [], quiet: 0 };
@@ -1289,9 +1332,19 @@ function localNow(nowMs) {
       if (t.status !== "running" && nowMs - (Date.parse(t.endedAt || t.updatedAt) || 0) > NOW_KEEP_FINISHED_MS) tasks.splice(i, 1);
     }
     const running = tasks.filter((t) => t.status === "running");
-    if (s.state !== "working" && running.length === 0 && age > NOW_SESSION_QUIET_MS) { out.quiet++; continue; }
+    // "working" on the board but the transcript's last record is the end of a turn, written
+    // after the board last went working: the turn is over (e.g. a queued prompt the host
+    // merged into the previous turn, so its own Stop never comes) -> show idle
+    let boardWorking = s.state === "working";
+    if (boardWorking && typeof s.transcriptPath === "string") {
+      const ended = nowTurnEndedAt(s.transcriptPath);
+      const atState = s.at && typeof s.at.state === "number" ? s.at.state : 0;
+      const since = atState || (typeof s.since === "string" ? Date.parse(s.since) : 0) || 0;
+      if (ended && ended > since) boardWorking = false;
+    }
+    if (!boardWorking && running.length === 0 && age > NOW_SESSION_QUIET_MS) { out.quiet++; continue; }
     const sid = s.sessionId.slice(0, 8);
-    const state = s.state === "working" ? (age > NOW_SESSION_LOST_MS ? "unknown" : "running") : "waiting";
+    const state = boardWorking ? (age > NOW_SESSION_LOST_MS ? "unknown" : "running") : "waiting";
     const sessId = "local:s:" + sid;
     out.items.push({
       id: sessId, kind: "session", resource: "local", state,
