@@ -18,6 +18,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [Unreleased]
+
+### Added
+- **"Running now" can reach a status source behind an access proxy.** A source in `dashboard.now.sources` can list extra request `headers`, each mapped to the name of an environment variable holding the value (for example an access proxy's client id and secret), so the config file never holds a credential. A header the dashboard sets itself or a malformed name is ignored; an unset variable leaves the source unfetched with `missing env <NAME>`.
+- **Richer pictures for machines with slots.** A source can describe priority lines in front of a resource (`lanes`, with `lane` on each queued item), slots kept free (`reserved`) and a few summary numbers (`counts`). The machines view and the conveyor draw one row per line, mark reserved slots, and show the numbers next to the resource name; the conveyor draws a slotted machine as a press with one chamber per slot and lists finished work on the right; every view shows all of a resource's meters; background commands, cross-checks and scheduled prompts get their own figures (a screen, a magnifier, a bell); a summary line under the picture counts running, queued and recently finished work per resource.
+
+### Changed
+- **Repeated finished work is folded.** Finished items whose titles differ only in a number (a watcher re-armed each round) show as one entry `×n`, so they no longer look like duplicates; the pixel-shop view now names finished work instead of showing only a count.
+
+### Fixed
+- **A pasted table no longer spills out of the "current activity" card.** The topic line folds line breaks and long unbroken lines wrap inside the card.
+
 ## [@vortex-os/base 0.18.49] — 2026-12-06
 
 ### Fixed

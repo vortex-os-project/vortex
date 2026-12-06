@@ -1328,6 +1328,18 @@ function normalizeNowDoc(doc, src) {
     meters: (Array.isArray(r?.meters) ? r.meters : []).slice(0, 6).map((m) => ({
       label: nowStr(m?.label, 30), value: nowNum(m?.value), max: nowNum(m?.max), unit: nowStr(m?.unit, 8),
     })).filter((m) => m.label && m.value !== undefined),
+    // priority lines in front of the resource, first = served first; items name one with `lane`
+    lanes: (Array.isArray(r?.lanes) ? r.lanes : []).slice(0, 24).map((l) => ({
+      id: nowStr(nowIdText(l?.id), 24), label: nowStr(l?.label, 24),
+    })).filter((l) => l.id).slice(0, 6),
+    // slots kept free for something (1-based slot number)
+    reserved: (Array.isArray(r?.reserved) ? r.reserved : []).slice(0, 32).map((v) => ({
+      slot: Number.isInteger(v?.slot) && v.slot >= 1 && v.slot <= 32 ? v.slot : 0, label: nowStr(v?.label, 30),
+    })).filter((v) => v.slot),
+    // a few summary numbers ("checked 12", "warnings 1")
+    counts: (Array.isArray(r?.counts) ? r.counts : []).slice(0, 6).map((c) => ({
+      label: nowStr(c?.label, 24), value: nowNum(c?.value), level: ["ok", "warn", "bad", "info"].includes(c?.level) ? c.level : "info",
+    })).filter((c) => c.label && c.value !== undefined),
   })).filter((r) => r.id !== pre);
   const resIds = new Set(resources.map((r) => r.id));
   const items = (Array.isArray(doc?.items) ? doc.items : []).slice(0, 200).map((it) => {
@@ -1343,6 +1355,7 @@ function normalizeNowDoc(doc, src) {
       detail: nowStr(it?.detail, 240),
       owner: nowStr(it?.owner, 60),
       rank: nowNum(it?.rank),
+      lane: nowStr(nowIdText(it?.lane), 24) || undefined,
       startedAt: nowIso(it?.startedAt), queuedAt: nowIso(it?.queuedAt), endedAt: nowIso(it?.endedAt),
       progress: p && typeof p === "object" && nowNum(p.done) !== undefined && nowNum(p.total)
         ? { done: p.done, total: p.total, label: nowStr(p.label, 30) } : undefined,
@@ -1365,6 +1378,28 @@ function nowSourceErrorText(e) {
   return "unreachable";
 }
 
+// Extra request headers for a source (e.g. an access proxy's client id / secret). The config
+// names an ENVIRONMENT VARIABLE per header, never the value itself, so a config file that is
+// synced through git carries no credential. A header that is not a plain name, or one the
+// dashboard sets itself, is ignored; a named variable that is not set fails the source with a
+// fixed phrase (no request is sent half-authenticated).
+const NOW_HEADER_DENY = new Set(["host", "authorization", "accept", "content-length", "connection", "transfer-encoding", "cookie", "te", "upgrade", "proxy-authorization", "keep-alive", "trailer", "proxy-connection"]);
+function nowSourceHeaders(src) {
+  const out = {};
+  const h = src && typeof src.headers === "object" && !Array.isArray(src.headers) ? src.headers : null;
+  if (!h) return out;
+  for (const [name, envName] of Object.entries(h).slice(0, 8)) {
+    const key = String(name).toLowerCase();
+    if (!/^[a-z0-9-]{1,64}$/.test(key) || NOW_HEADER_DENY.has(key)) continue;
+    if (typeof envName !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(envName)) continue;
+    // own keys only: a name like "constructor" must not read an inherited property as a value
+    const v = Object.hasOwn(process.env, envName) ? process.env[envName] : "";
+    if (typeof v !== "string" || !v.trim()) throw new NowSourceError("missing env " + envName); // blank or whitespace-only = unset
+    out[key] = v;
+  }
+  return out;
+}
+
 async function fetchNowSource(src, nowMs) {
   const hit = nowRemoteCache.get(src.id);
   if (hit && hit.url === src.url && nowMs - hit.at < NOW_REMOTE_TTL_MS) return hit.result;
@@ -1372,9 +1407,10 @@ async function fetchNowSource(src, nowMs) {
   let result;
   try {
     const headers = { accept: "application/json" };
-    const token = typeof src.tokenEnv === "string" && process.env[src.tokenEnv] ? process.env[src.tokenEnv]
+    const token = typeof src.tokenEnv === "string" && Object.hasOwn(process.env, src.tokenEnv) && String(process.env[src.tokenEnv]).trim() ? process.env[src.tokenEnv]
       : typeof src.token === "string" ? src.token : "";
     if (token) headers.authorization = "Bearer " + token;
+    Object.assign(headers, nowSourceHeaders(src));
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), NOW_REMOTE_TIMEOUT_MS);
     let res, text;

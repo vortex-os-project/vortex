@@ -18,6 +18,12 @@ writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: {
   { id: "badtok", label: "badtok", url: `http://127.0.0.1:${PORT_SRC}/slots`, token: "abc" + String.fromCharCode(10) + "SECRETVALUE" },
   { id: "moved", label: "moved", url: `http://127.0.0.1:${PORT_SRC}/slots` },
   { id: "objid", label: "objid", url: `http://127.0.0.1:${PORT_SRC}/objid` },
+  // extra headers come from environment variables named in the config; a header the dashboard
+  // owns (Host) or a malformed name is ignored
+  { id: "hdr", label: "hdr", url: `http://127.0.0.1:${PORT_SRC}/hdr`,
+    headers: { "CF-Access-Client-Id": "NOW_TEST_CFID", "CF-Access-Client-Secret": "NOW_T_SEC", Host: "NOW_TEST_CFID", "bad name": "NOW_T_SEC", "X-Lit": "not a var name!", "Keep-Alive": "NOW_TEST_UNSET_VAR" } },
+  { id: "hdrmiss", label: "hdrmiss", url: `http://127.0.0.1:${PORT_SRC}/hdr`, headers: { "X-Need": "NOW_TEST_UNSET_VAR" } },
+  { id: "rich", label: "rich", url: `http://127.0.0.1:${PORT_SRC}/rich` },
 ] } } }));
 const t0 = Date.now() - 60_000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -58,13 +64,27 @@ writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s2.json"), JSON
   v: 1, host: "claude-code", sessionId: "sess-ended", project: "p", cwd: "p", state: "ended", since: iso(t0), updatedAt: iso(Date.now()), tasks: {}, ended: {}, at: {},
 }));
 
-let hugeBytesSent = 0;
+let hugeBytesSent = 0, hdrSeen = null;
 const src = http.createServer((req, res) => {
   if (req.url === "/objid") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: { toString: null } }, { id: "ok1", kind: "constructor" }], items: [{ id: { toString: null }, title: "x" }] }));
   }
   if (req.url === "/missing") { res.writeHead(404); return res.end(); }
+  if (req.url === "/hdr") {
+    hdrSeen = { id: req.headers["cf-access-client-id"], sec: req.headers["cf-access-client-secret"], host: req.headers.host, lit: req.headers["x-lit"], need: req.headers["x-need"] };
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: "h" }], items: [] }));
+  }
+  if (req.url === "/rich") {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(),
+      resources: [{ id: "g", slots: 2,
+        lanes: [{ id: "1", label: "Tier 1" }, { id: { x: 1 } }, ...Array.from({ length: 9 }, (_, i) => ({ id: "x" + i, label: "L" }))],
+        reserved: [{ slot: 2, label: "Tier 1" }, { slot: 0 }, { slot: 1.5 }, { slot: 99 }, { slot: "2" }],
+        counts: [{ label: "checked", value: 12, level: "warn" }, { label: "odd", value: 1, level: "<b>" }, { label: "nan", value: "x" }, { value: 3 }] }],
+      items: [{ id: "q", resource: "g", state: "queued", lane: "1", title: "waiting" }, { id: "q2", resource: "g", state: "queued", lane: { bad: 1 }, title: "w2" }] }));
+  }
   if (req.url === "/slots") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: "r", slots: 1e9 }, { id: "f", slots: 2.5 }], items: [] }));
@@ -84,7 +104,7 @@ const src = http.createServer((req, res) => {
   pump();
 }).listen(PORT_SRC, "127.0.0.1");
 
-const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore" });
+const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let doc;
 for (let i = 0; i < 40; i++) {
@@ -121,12 +141,35 @@ const raw = JSON.stringify(doc);
 ok(srcMeta("objid")?.ok === true && doc.resources.some((r) => r.id === "objid:ok1") && !doc.items.some((i) => i.id.startsWith("objid:")), "object-valued ids are dropped without breaking the source");
 ok(srcMeta("badtok")?.error === "invalid token header" && !raw.includes("SECRETVALUE"), `token never echoed in a source error (error=${srcMeta("badtok")?.error})`);
 ok(doc.resources.some((r) => r.id === "moved:r"), "moved source shows its data before the address changes");
+ok(hdrSeen?.id === "cfid-123" && hdrSeen?.sec === "sec-456", `headers are filled from the named environment variables (${JSON.stringify(hdrSeen)})`);
+ok(srcMeta("hdr")?.ok === true, `a hop-by-hop header (Keep-Alive) is ignored, not required (error=${srcMeta("hdr")?.error})`);
+ok(hdrSeen?.host === `127.0.0.1:${PORT_SRC}` && hdrSeen?.lit === undefined, "Host is never overridden; a value that is not a variable name is not sent");
+ok(srcMeta("hdrmiss")?.ok === false && srcMeta("hdrmiss")?.error === "missing env NOW_TEST_UNSET_VAR" && hdrSeen?.need === undefined, `an unset variable fails the source without sending (error=${srcMeta("hdrmiss")?.error})`);
+ok(!raw.includes("cfid-123") && !raw.includes("sec-456"), "header values never appear in /api/now");
+const rich = doc.resources.find((r) => r.id === "rich:g");
+ok(rich?.lanes?.length === 6 && rich.lanes[0].label === "Tier 1" && rich.lanes.every((l) => typeof l.id === "string" && l.id), `lanes clamped to 6, object ids dropped (${rich?.lanes?.length})`);
+ok(JSON.stringify(rich?.reserved) === JSON.stringify([{ slot: 2, label: "Tier 1" }]), `only whole slot numbers 1..32 are reserved (${JSON.stringify(rich?.reserved)})`);
+ok(rich?.counts?.length === 2 && rich.counts[1].level === "info" && rich.counts[0].level === "warn", `counts need a label and a number; unknown levels become info (${JSON.stringify(rich?.counts)})`);
+ok(doc.items.find((i) => i.id === "rich:q")?.lane === "1" && doc.items.find((i) => i.id === "rich:q2")?.lane === undefined, "item lane kept as text, object lane dropped");
 // change the address of an existing source to one that fails: the old address's data must not stay
 const cfg = JSON.parse(readFileSync(join(root, ".agent", "vortex.json"), "utf8"));
 cfg.dashboard.now.sources.find((x) => x.id === "moved").url = `http://127.0.0.1:${PORT_SRC}/missing`;
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
 doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
 ok(!doc.resources.some((r) => r.id === "moved:r") && srcMeta("moved")?.ok === false, `after an address change that fails, old data is gone (error=${srcMeta("moved")?.error})`);
+// inherited property names must read as unset, not as a function turned into text
+// (new url so the 10-second cache does not answer; at most 8 sources, so reuse one)
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.1:${PORT_SRC}/hdr?proto`;
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "constructor" };
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").tokenEnv = "toString";
+writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
+doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+ok(srcMeta("hdrmiss")?.error === "missing env constructor", `an inherited name such as constructor counts as unset (error=${srcMeta("hdrmiss")?.error})`);
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.1:${PORT_SRC}/hdr?blank`;
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "NOW_TEST_BLANK" };
+writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
+doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+ok(srcMeta("hdrmiss")?.error === "missing env NOW_TEST_BLANK", `a whitespace-only value counts as unset (error=${srcMeta("hdrmiss")?.error})`);
 dash.kill();
 src.closeAllConnections();
 // no process.exit(): on Windows it can abort inside libuv while fetch sockets close;
