@@ -331,7 +331,7 @@ test("lastRunningAt marks the last time a task was seen running and survives its
 
 test("a background command without a description is titled by its program name only; credential options are masked", () => {
   assert.equal(commandTitle("curl -u admin:hunter2 https://example.test/x"), "curl …");
-  assert.equal(commandTitle("API_KEY=abc123 /usr/local/bin/deploy --token xyz"), "deploy …");
+  assert.equal(commandTitle("API_KEY=abc123 /usr/local/bin/deploy --token xyz"), "command");
   assert.equal(commandTitle("watch.sh"), "watch.sh");
   const s = run([
     ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_C", tool_input: { command: "curl -u admin:hunter2 https://h/x", run_in_background: true },
@@ -343,14 +343,14 @@ test("a background command without a description is titled by its program name o
   assert.ok(!JSON.stringify(s).includes("hunter2") && !JSON.stringify(s).includes("s3cret"));
   // descriptions keep their text but credential shapes inside them are masked
   assert.equal(scrubLine("call api with -u admin:pw and --token abc"), "call api with -u … and --token …");
-  assert.equal(scrubLine("Authorization: Bearer abc.def"), "Authorization: Bearer …");
+  assert.equal(scrubLine("Authorization: Bearer abc.def"), "Authorization: …");
   assert.equal(scrubLine("fetch https://me:pw@host/x"), "fetch https://…@host/x");
 });
 
 test("round 6: quoted assignments are skipped whole, anything unparsed falls back to a fixed word, glued -u is masked", () => {
-  assert.equal(commandTitle('DEPLOY_TOKEN="fixture markerABC" sleep 5'), "sleep …");
-  assert.equal(commandTitle("PW='a b' curl x"), "curl …");
-  assert.equal(commandTitle('A="x \\" y" B=2 node run.js'), "node …");
+  assert.equal(commandTitle('DEPLOY_TOKEN="fixture markerABC" sleep 5'), "command");
+  assert.equal(commandTitle("PW='a b' curl x"), "command");
+  assert.equal(commandTitle('A="x \\" y" B=2 node run.js'), "command");
   assert.equal(commandTitle('"weird prog" arg'), "command");
   assert.equal(commandTitle("$(echo secret) go"), "command");
   assert.equal(commandTitle("TOKEN=abc"), "command");

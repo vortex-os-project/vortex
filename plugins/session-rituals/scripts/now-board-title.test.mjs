@@ -1,35 +1,69 @@
-// Titles for background commands without a description must never carry an
-// assignment's value (PR #11 review rounds 5-6). commandTitle drops leading
-// VAR=value assignments as whole units and falls back to a fixed word for any
-// first token that is not a plain program name.
+// Titles and scrubbing for what the "now" board stores (PR #11 review rounds 5-7).
+// commandTitle never parses shell: it shows only a plain program name and falls
+// back to a fixed word for anything else (an assignment, a quote, a substitution).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandTitle, COMMAND_FALLBACK_TITLE } from "../dist/now-board.js";
+import { commandTitle, scrubLine, COMMAND_FALLBACK_TITLE as FB } from "../dist/now-board.js";
 
 const B = "\\"; // one backslash
 
-const cases = [
-  [`VAR=a${B} b cmd`, "cmd"],                          // escaped space inside an unquoted value
-  [`A="x y"z B=1 run q`, "run …"],                      // quoted part glued to more text
-  [`VAR=a"b c" go`, "go"],                              // quote opening mid-value
-  [`DEPLOY_TOKEN="fixture markerABC" sleep 5`, "sleep …"],
-  [`PW='a b' curl x`, "curl …"],
-  [`A="x ${B}" y" B=2 node run.js`, "node …"],          // escaped quote inside double quotes
-  [`VAR="unterminated go`, COMMAND_FALLBACK_TITLE],     // broken quoting → never shown
-  [`$(echo secret) go`, COMMAND_FALLBACK_TITLE],
-  [`"weird prog" arg`, COMMAND_FALLBACK_TITLE],
-  [`TOKEN=abc`, COMMAND_FALLBACK_TITLE],
+const titleCases = [
+  // assignment first → fixed word, whatever follows
+  [`VAR=a${B} b cmd`, FB],
+  [`A="x y"z B=1 run q`, FB],
+  [`DEPLOY_TOKEN="fixture markerABC" sleep 5`, FB],
+  [`PW='a b' curl x`, FB],
+  [`PW=/tmp/fixturepw`, FB],
+  [`PW=$(echo fixturepw | tr a-z A-Z) sleep 5`, FB],
+  [`VAR="unterminated go`, FB],
+  [`TOKEN=abc`, FB],
+  // not a plain program name → fixed word
+  [`$(echo secret) go`, FB],
+  [`"weird prog" arg`, FB],
+  // plain program names (with or without a path) → name only
   [`/usr/local/bin/deploy --token xyz`, "deploy …"],
+  [`curl -u admin:fixturepw https://e.test`, "curl …"],
   [`env TOKEN=x curl y`, "env …"],
   [`watch.sh`, "watch.sh"],
 ];
+const secrets = ["markerABC", "fixturepw", "secret", "xyz", "a b", "unterminated", "admin"];
 
-for (const [cmd, want] of cases) {
+for (const [cmd, want] of titleCases) {
   test(`commandTitle(${JSON.stringify(cmd)})`, () => {
     const got = commandTitle(cmd);
     assert.equal(got, want);
-    for (const secret of ["markerABC", "secret", "xyz", "a b", "unterminated"]) {
-      if (cmd.includes(secret)) assert.ok(!got.includes(secret), `leaked ${secret}`);
-    }
+    for (const s of secrets) if (cmd.includes(s)) assert.ok(!got.includes(s), `leaked ${s}`);
   });
 }
+
+test("commandTitle stays fast on long assignment-only input (no backtracking)", () => {
+  const long = "A=" + "/a".repeat(5000);
+  const t0 = process.hrtime.bigint();
+  for (let i = 0; i < 50; i++) commandTitle(long);
+  for (let i = 0; i < 50; i++) scrubLine(long, 200);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 500, `took ${ms.toFixed(0)} ms`);
+});
+
+const scrubCases = [
+  [`curl -ubuild:fixturepw https://e.test`, "fixturepw"],
+  [`curl -u"build user:fixturepw" https://e.test`, "fixturepw"],
+  [`mysql --password="long fixturepw phrase" -h db`, "fixturepw"],
+  [`DEPLOY_TOKEN=fixturepw`, "fixturepw"],
+  [`db_password: fixturepw`, "fixturepw"],
+  [`Authorization: fixturepw rotate`, "fixturepw"],
+  [`Authorization: Bearer fixturepw`, "fixturepw"],
+  [`call with --token fixturepw now`, "fixturepw"],
+  [`fetch https://me:fixturepw@host/x`, "fixturepw"],
+];
+for (const [line, secret] of scrubCases) {
+  test(`scrubLine hides the value in ${JSON.stringify(line)}`, () => {
+    const got = scrubLine(line);
+    assert.ok(!got.includes(secret), `leaked in ${JSON.stringify(got)}`);
+    assert.ok(!got.includes("rotate") || !line.startsWith("Authorization"), "the rest of an Authorization line is hidden too");
+  });
+}
+
+test("scrubLine leaves ordinary text alone", () => {
+  for (const s of ["npm run build -- --use-x", "mkdir -p out/dir", "대시보드 고쳐줘", "PR #11 교차 검토"]) assert.equal(scrubLine(s), s);
+});
