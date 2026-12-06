@@ -104,7 +104,7 @@ const src = http.createServer((req, res) => {
   pump();
 }).listen(PORT_SRC, "127.0.0.1");
 
-const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "" } });
+const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let doc;
 for (let i = 0; i < 40; i++) {
@@ -165,6 +165,11 @@ cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").tokenEnv = "toString";
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
 doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
 ok(srcMeta("hdrmiss")?.error === "missing env constructor", `an inherited name such as constructor counts as unset (error=${srcMeta("hdrmiss")?.error})`);
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.1:${PORT_SRC}/hdr?blank`;
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "NOW_TEST_BLANK" };
+writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
+doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+ok(srcMeta("hdrmiss")?.error === "missing env NOW_TEST_BLANK", `a whitespace-only value counts as unset (error=${srcMeta("hdrmiss")?.error})`);
 dash.kill();
 src.closeAllConnections();
 // no process.exit(): on Windows it can abort inside libuv while fetch sockets close;

@@ -1394,7 +1394,7 @@ function nowSourceHeaders(src) {
     if (typeof envName !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(envName)) continue;
     // own keys only: a name like "constructor" must not read an inherited property as a value
     const v = Object.hasOwn(process.env, envName) ? process.env[envName] : "";
-    if (typeof v !== "string" || !v) throw new NowSourceError("missing env " + envName);
+    if (typeof v !== "string" || !v.trim()) throw new NowSourceError("missing env " + envName); // blank or whitespace-only = unset
     out[key] = v;
   }
   return out;
@@ -1407,7 +1407,7 @@ async function fetchNowSource(src, nowMs) {
   let result;
   try {
     const headers = { accept: "application/json" };
-    const token = typeof src.tokenEnv === "string" && Object.hasOwn(process.env, src.tokenEnv) && process.env[src.tokenEnv] ? process.env[src.tokenEnv]
+    const token = typeof src.tokenEnv === "string" && Object.hasOwn(process.env, src.tokenEnv) && String(process.env[src.tokenEnv]).trim() ? process.env[src.tokenEnv]
       : typeof src.token === "string" ? src.token : "";
     if (token) headers.authorization = "Bearer " + token;
     Object.assign(headers, nowSourceHeaders(src));
