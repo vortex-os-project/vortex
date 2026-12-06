@@ -62,7 +62,8 @@ first line of the latest prompt (control characters removed, long
 token-shaped strings masked), and its sub-agents, background commands,
 running `codex exec` cross-checks and scheduled prompts. The list comes from
 the `background_tasks` snapshot Claude Code passes to its Stop and
-SubagentStop hooks, from the Agent / Bash / TaskStop tool events in between,
+SubagentStop hooks, from the Agent / Bash / TaskStop tool events in between
+(including failed or interrupted calls),
 and — for a task that finishes in the middle of a long turn — from the
 `<task-notification>` that Claude Code writes into the conversation
 transcript (the dashboard reads the transcript's last 512 KB). Finished items

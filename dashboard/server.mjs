@@ -1342,6 +1342,17 @@ function normalizeNowDoc(doc, src) {
   return { resources, items, notices };
 }
 
+// The error shown for a source is one of a few FIXED phrases, never the raw exception text:
+// runtime messages can quote request data (an invalid header value carries the token itself).
+class NowSourceError extends Error {}
+function nowSourceErrorText(e) {
+  if (e instanceof NowSourceError) return e.message; // our own fixed phrases below
+  if (e?.name === "AbortError") return "timeout";
+  if (e instanceof SyntaxError) return "invalid JSON";
+  if (e instanceof TypeError && /header/i.test(String(e.message))) return "invalid token header";
+  return "unreachable";
+}
+
 async function fetchNowSource(src, nowMs) {
   const hit = nowRemoteCache.get(src.id);
   if (hit && hit.url === src.url && nowMs - hit.at < NOW_REMOTE_TTL_MS) return hit.result;
@@ -1357,9 +1368,9 @@ async function fetchNowSource(src, nowMs) {
     let res, text;
     try {
       res = await fetch(src.url, { headers, signal: ctl.signal, redirect: "error" });
-      if (!res.ok) { try { await res.body?.cancel(); } catch { /* closed */ } throw new Error("HTTP " + res.status); }
+      if (!res.ok) { try { await res.body?.cancel(); } catch { /* closed */ } throw new NowSourceError("HTTP " + res.status); }
       const len = Number(res.headers.get("content-length") || 0);
-      if (len > NOW_REMOTE_MAX_BYTES) { try { await res.body?.cancel(); } catch { /* closed */ } throw new Error("too large"); }
+      if (len > NOW_REMOTE_MAX_BYTES) { try { await res.body?.cancel(); } catch { /* closed */ } throw new NowSourceError("too large"); }
       // Count DECODED bytes while streaming and stop at the limit — a missing or lying
       // Content-Length (chunked, compressed) must not make us buffer the whole body.
       const chunks = [];
@@ -1369,27 +1380,30 @@ async function fetchNowSource(src, nowMs) {
         const { done, value } = await reader.read();
         if (done) break;
         got += value.byteLength;
-        if (got > NOW_REMOTE_MAX_BYTES) { try { await reader.cancel(); } catch { /* closed */ } throw new Error("too large"); }
+        if (got > NOW_REMOTE_MAX_BYTES) { try { await reader.cancel(); } catch { /* closed */ } throw new NowSourceError("too large"); }
         chunks.push(value);
       }
       text = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
     } finally { clearTimeout(timer); }
     const doc = JSON.parse(text);
-    if (doc?.schema !== NOW_SCHEMA) throw new Error("not " + NOW_SCHEMA);
+    if (doc?.schema !== NOW_SCHEMA) throw new NowSourceError("not " + NOW_SCHEMA);
     const gen = nowIso(doc.generatedAt);
     meta.ok = true;
     meta.generatedAt = gen;
     meta.stale = !gen || nowMs - Date.parse(gen) > NOW_FEED_STALE_MS;
     result = { meta, ...normalizeNowDoc(doc, src) };
   } catch (e) {
-    meta.error = nowStr(e?.name === "AbortError" ? "timeout" : String(e?.message || e), 80);
-    // keep showing the last good picture, marked stale, instead of an empty slot
-    const prev = hit?.result?.meta?.ok ? hit.result : (hit?.lastGood || null);
+    meta.error = nowSourceErrorText(e);
+    // keep showing the last good picture, marked stale, instead of an empty slot — but only
+    // one fetched from THIS url (an edited source must not keep showing the old address's data)
+    const same = hit && hit.url === src.url;
+    const prev = !same ? null : hit.result?.meta?.ok ? hit.result : (hit.lastGood || null);
     result = prev
       ? { ...prev, meta: { ...prev.meta, ok: false, stale: true, error: meta.error, fetchedAt: meta.fetchedAt } }
       : { meta, resources: [], items: [], notices: [] };
   }
-  nowRemoteCache.set(src.id, { url: src.url, at: nowMs, result, lastGood: result.meta.ok ? result : hit?.lastGood });
+  const lastGood = result.meta.ok ? result : hit && hit.url === src.url ? hit.lastGood : undefined;
+  nowRemoteCache.set(src.id, { url: src.url, at: nowMs, result, lastGood });
   return result;
 }
 

@@ -10,13 +10,13 @@ import { applyNowEvent, recordNowEvent, scrubLine, nowBoardDir } from "../dist/n
 import { ensureVortexHooks, NOW_RECORD_COMMAND } from "../dist/ensure-hooks.js";
 
 const SID = "f590145d-cb63-471d-997a-2d3ba2c7b526";
-const base = { session_id: SID, transcript_path: "C:\\t\\x.jsonl", cwd: "C:\\inst\\sub" };
+const base = { session_id: SID, transcript_path: "/t/x.jsonl", cwd: "/inst/sub" };
 const T0 = Date.parse("2026-12-06T08:00:00Z");
 const ev = (o) => ({ ...base, ...o });
 const run = (events, start = T0) => {
   let s = null;
   events.forEach((e, i) => {
-    const r = applyNowEvent(s, e, "C:\\inst", start + i * 1000);
+    const r = applyNowEvent(s, e, "/inst", start + i * 1000);
     if (r) s = r;
   });
   return s;
@@ -34,9 +34,9 @@ test("prompt marks working with a scrubbed topic; harness turns keep the old top
 });
 
 test("ordinary foreground Bash never writes", () => {
-  const r = applyNowEvent(null, ev({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "toolu_1", tool_input: { command: "ls" } }), "C:\\inst", T0);
+  const r = applyNowEvent(null, ev({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "toolu_1", tool_input: { command: "ls" } }), "/inst", T0);
   assert.equal(r, null);
-  const r2 = applyNowEvent(null, ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_1", tool_input: { command: "ls" }, tool_response: "{}" }), "C:\\inst", T0);
+  const r2 = applyNowEvent(null, ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_1", tool_input: { command: "ls" }, tool_response: "{}" }), "/inst", T0);
   assert.equal(r2, null);
 });
 
@@ -46,13 +46,13 @@ test("async agent: placeholder at Pre, re-keyed to agentId at Post, done at Suba
   ]);
   assert.equal(s.tasks["tu:toolu_A"].status, "running");
   s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "Agent", tool_use_id: "toolu_A", tool_input: { description: "훅 확인용 짧은 작업" },
-    tool_response: JSON.stringify({ isAsync: true, status: "async_launched", agentId: "a15eca" }) }), "C:\\inst", T0 + 1000);
+    tool_response: JSON.stringify({ isAsync: true, status: "async_launched", agentId: "a15eca" }) }), "/inst", T0 + 1000);
   assert.equal(s.tasks["tu:toolu_A"], undefined);
   assert.equal(s.tasks.a15eca.status, "running");
   assert.equal(s.tasks.a15eca.title, "훅 확인용 짧은 작업");
   assert.equal(s.tasks.a15eca.startedAt, new Date(T0).toISOString(), "start time carried from the placeholder");
   s = applyNowEvent(s, ev({ hook_event_name: "SubagentStop", agent_id: "a15eca",
-    background_tasks: [{ id: "a15eca", type: "subagent", status: "running", description: "훅 확인용 짧은 작업" }] }), "C:\\inst", T0 + 2000);
+    background_tasks: [{ id: "a15eca", type: "subagent", status: "running", description: "훅 확인용 짧은 작업" }] }), "/inst", T0 + 2000);
   assert.equal(s.tasks.a15eca.status, "done");
 });
 
@@ -79,7 +79,7 @@ test("background shell appears at Post and ends when the Stop snapshot drops it"
   ]);
   assert.equal(s.tasks.b3ey0k3y6.type, "shell");
   assert.equal(s.tasks.b3ey0k3y6.status, "running");
-  s = applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [] }), "C:\\inst", T0 + 5000);
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [] }), "/inst", T0 + 5000);
   assert.equal(s.tasks.b3ey0k3y6.status, "done");
   assert.equal(s.state, "idle");
 });
@@ -109,7 +109,7 @@ test("finished tasks are pruned after 15 minutes", () => {
     ev({ hook_event_name: "Stop", background_tasks: [{ id: "old", type: "shell", status: "completed", description: "끝" }] }),
   ]);
   assert.equal(s.tasks.old.status, "done");
-  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "다음" }), "C:\\inst", T0 + 16 * 60 * 1000);
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "다음" }), "/inst", T0 + 16 * 60 * 1000);
   assert.equal(s.tasks.old, undefined);
 });
 
@@ -144,7 +144,7 @@ test("recordNowEvent writes per-session files, honors the off switch, removes on
 
 test("init wires the recorder async on every board event, idempotently; global-setup does not", () => {
   const r = ensureVortexHooks({}, { guard: true });
-  for (const evn of ["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse"]) {
+  for (const evn of ["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
     const groups = r.settings.hooks[evn].filter((g) => g.hooks.some((h) => h.command === NOW_RECORD_COMMAND));
     assert.equal(groups.length, 1, evn);
     assert.equal(groups[0].hooks[0].async, true);
@@ -161,34 +161,34 @@ test("TaskStop marks the stopped task; unknown ids are ignored", () => {
     ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_S", tool_input: { command: "node server.mjs", description: "서버", run_in_background: true },
       tool_response: JSON.stringify({ backgroundTaskId: "srv1" }) }),
   ]);
-  s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "TaskStop", tool_use_id: "toolu_T", tool_input: { task_id: "srv1" }, tool_response: "{}" }), "C:\inst", T0 + 1000);
+  s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "TaskStop", tool_use_id: "toolu_T", tool_input: { task_id: "srv1" }, tool_response: "{}" }), "/inst", T0 + 1000);
   assert.equal(s.tasks.srv1.status, "stopped");
-  assert.equal(applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "TaskStop", tool_use_id: "toolu_U", tool_input: { task_id: "nope" } }), "C:\inst", T0 + 2000), null);
-  assert.equal(applyNowEvent(null, ev({ hook_event_name: "PreToolUse", tool_name: "TaskStop", tool_use_id: "toolu_V", tool_input: { task_id: "srv1" } }), "C:\inst", T0), null);
+  assert.equal(applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "TaskStop", tool_use_id: "toolu_U", tool_input: { task_id: "nope" } }), "/inst", T0 + 2000), null);
+  assert.equal(applyNowEvent(null, ev({ hook_event_name: "PreToolUse", tool_name: "TaskStop", tool_use_id: "toolu_V", tool_input: { task_id: "srv1" } }), "/inst", T0), null);
 });
 
 test("out-of-order async hooks: a late Post cannot revive a finished sub-agent; a late Stop cannot idle a working session", () => {
   let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "go" })]);
   // SubagentStop handled first (its hook started at T0+5s) …
-  s = applyNowEvent(s, ev({ hook_event_name: "SubagentStop", agent_id: "a1", background_tasks: [{ id: "a1", type: "subagent", status: "running", description: "x" }] }), "C:\\inst", T0 + 5000);
+  s = applyNowEvent(s, ev({ hook_event_name: "SubagentStop", agent_id: "a1", background_tasks: [{ id: "a1", type: "subagent", status: "running", description: "x" }] }), "/inst", T0 + 5000);
   assert.equal(s.tasks.a1.status, "done");
   // … then the Agent PostToolUse whose hook started earlier (T0+4s)
   const late = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "Agent", tool_use_id: "toolu_L", tool_input: { description: "x" },
-    tool_response: JSON.stringify({ isAsync: true, agentId: "a1" }) }), "C:\\inst", T0 + 4000);
+    tool_response: JSON.stringify({ isAsync: true, agentId: "a1" }) }), "/inst", T0 + 4000);
   assert.equal((late ?? s).tasks.a1.status, "done");
   // a new prompt at T0+10s, then the previous turn's Stop (started T0+9s) arrives
-  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "next" }), "C:\\inst", T0 + 10000);
-  s = applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [] }), "C:\\inst", T0 + 9000) ?? s;
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "next" }), "/inst", T0 + 10000);
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [] }), "/inst", T0 + 9000) ?? s;
   assert.equal(s.state, "working");
   assert.equal(s.topic, "next");
 });
 
 test("SessionEnd marks ended; earlier stragglers do not revive it, a later resume does", () => {
   let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "go" })]);
-  s = applyNowEvent(s, ev({ hook_event_name: "SessionEnd" }), "C:\\inst", T0 + 5000);
+  s = applyNowEvent(s, ev({ hook_event_name: "SessionEnd" }), "/inst", T0 + 5000);
   assert.equal(s.state, "ended");
-  assert.equal(applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [] }), "C:\\inst", T0 + 4000), null);
-  const back = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "resumed" }), "C:\\inst", T0 + 60000);
+  assert.equal(applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [] }), "/inst", T0 + 4000), null);
+  const back = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "resumed" }), "/inst", T0 + 60000);
   assert.equal(back.state, "working");
 });
 
@@ -198,7 +198,7 @@ test("over the cap, finished entries go first and a long-running task survives",
   const doneLater = tasks.map((x) => (x.id === "longrun" ? x : { ...x, status: "completed" }));
   let s = run([ev({ hook_event_name: "Stop", background_tasks: tasks }), ev({ hook_event_name: "Stop", background_tasks: doneLater })]);
   s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_N", tool_input: { command: "x", run_in_background: true },
-    tool_response: JSON.stringify({ backgroundTaskId: "newbg" }) }), "C:\\inst", T0 + 1000);
+    tool_response: JSON.stringify({ backgroundTaskId: "newbg" }) }), "/inst", T0 + 1000);
   assert.equal(s.tasks.longrun.status, "running");
   assert.equal(s.tasks.newbg.status, "running");
   assert.equal(Object.keys(s.tasks).length, 60);
@@ -232,31 +232,31 @@ test("a recorder entry in a non-canonical shape is moved back to one async group
 test("round-2 ordering gaps: a task first seen in an event older than a snapshot that omitted it is done; an older SubagentStop cannot finish a newer run", () => {
   let s = run([ev({ hook_event_name: "Stop", background_tasks: [] })], T0 + 5000);
   s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_O", tool_input: { command: "sleep 1", run_in_background: true },
-    tool_response: JSON.stringify({ backgroundTaskId: "b1" }) }), "C:\inst", T0 + 4000);
+    tool_response: JSON.stringify({ backgroundTaskId: "b1" }) }), "/inst", T0 + 4000);
   assert.equal(s.tasks.b1.status, "done");
   // a fresh background task after the snapshot is running
   s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_P", tool_input: { command: "sleep 9", run_in_background: true },
-    tool_response: JSON.stringify({ backgroundTaskId: "b2" }) }), "C:\inst", T0 + 6000);
+    tool_response: JSON.stringify({ backgroundTaskId: "b2" }) }), "/inst", T0 + 6000);
   assert.equal(s.tasks.b2.status, "running");
   // a1 resumed and recorded at T0+30s; a stale SubagentStop from T0+20s arrives
   s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "Agent", tool_use_id: "toolu_Q", tool_input: { description: "a" },
-    tool_response: JSON.stringify({ isAsync: true, agentId: "a1" }) }), "C:\inst", T0 + 30000);
-  s = applyNowEvent(s, ev({ hook_event_name: "SubagentStop", agent_id: "a1", background_tasks: [{ id: "a1", type: "subagent", status: "running" }] }), "C:\inst", T0 + 20000) ?? s;
+    tool_response: JSON.stringify({ isAsync: true, agentId: "a1" }) }), "/inst", T0 + 30000);
+  s = applyNowEvent(s, ev({ hook_event_name: "SubagentStop", agent_id: "a1", background_tasks: [{ id: "a1", type: "subagent", status: "running" }] }), "/inst", T0 + 20000) ?? s;
   assert.equal(s.tasks.a1.status, "running");
 });
 
 test("round-3: a late older snapshot cannot add tasks; pruned finished entries are not resurrected by later snapshots", () => {
   let s = run([ev({ hook_event_name: "Stop", background_tasks: [] })], T0 + 5000);
-  s = applyNowEvent(s, ev({ hook_event_name: "SubagentStop", agent_id: "a1", background_tasks: [{ id: "b1", type: "shell", status: "running", command: "sleep 1" }] }), "C:\inst", T0 + 4000) ?? s;
+  s = applyNowEvent(s, ev({ hook_event_name: "SubagentStop", agent_id: "a1", background_tasks: [{ id: "b1", type: "shell", status: "running", command: "sleep 1" }] }), "/inst", T0 + 4000) ?? s;
   assert.equal(s.tasks.b1, undefined);
   // finished at T, pruned after 16 minutes, then listed again as completed at 17 minutes
   let u = run([
     ev({ hook_event_name: "Stop", background_tasks: [{ id: "c1", type: "shell", status: "running", description: "x" }] }),
     ev({ hook_event_name: "Stop", background_tasks: [{ id: "c1", type: "shell", status: "completed", description: "x" }] }),
   ]);
-  u = applyNowEvent(u, ev({ hook_event_name: "UserPromptSubmit", prompt: "later" }), "C:\inst", T0 + 16 * 60_000);
+  u = applyNowEvent(u, ev({ hook_event_name: "UserPromptSubmit", prompt: "later" }), "/inst", T0 + 16 * 60_000);
   assert.equal(u.tasks.c1, undefined);
-  u = applyNowEvent(u, ev({ hook_event_name: "Stop", background_tasks: [{ id: "c1", type: "shell", status: "completed", description: "x" }] }), "C:\inst", T0 + 17 * 60_000);
+  u = applyNowEvent(u, ev({ hook_event_name: "Stop", background_tasks: [{ id: "c1", type: "shell", status: "completed", description: "x" }] }), "/inst", T0 + 17 * 60_000);
   assert.equal(u.tasks.c1, undefined);
 });
 
@@ -264,10 +264,23 @@ test("round-4: a stopped task pruned after 15 minutes is not revived by a much-d
   let s = run([
     ev({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "t1", tool_input: { command: "x", run_in_background: true }, tool_response: JSON.stringify({ backgroundTaskId: "A" }) }),
   ], T0);
-  s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "TaskStop", tool_use_id: "t2", tool_input: { task_id: "A" } }), "C:\inst", T0 + 2000);
-  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "next" }), "C:\inst", T0 + 16 * 60_000);
+  s = applyNowEvent(s, ev({ hook_event_name: "PostToolUse", tool_name: "TaskStop", tool_use_id: "t2", tool_input: { task_id: "A" } }), "/inst", T0 + 2000);
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "next" }), "/inst", T0 + 16 * 60_000);
   assert.equal(s.tasks.A, undefined);
-  s = applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [{ id: "A", type: "shell", status: "running" }] }), "C:\inst", T0 + 1000) ?? s;
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [{ id: "A", type: "shell", status: "running" }] }), "/inst", T0 + 1000) ?? s;
   assert.equal(s.tasks.A, undefined);
   assert.equal(s.state, "working");
+});
+
+test("PostToolUseFailure closes the entry its PreToolUse opened (failed, or stopped when interrupted)", () => {
+  let s = run([
+    ev({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "toolu_F1", tool_input: { description: "검토" } }),
+    ev({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "toolu_F2", tool_input: { command: "codex exec -s read-only x", description: "교차 검토" } }),
+  ]);
+  s = applyNowEvent(s, ev({ hook_event_name: "PostToolUseFailure", tool_name: "Agent", tool_use_id: "toolu_F1", tool_input: { description: "검토" }, error: "boom" }), "/inst", T0 + 5000);
+  s = applyNowEvent(s, ev({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_use_id: "toolu_F2", tool_input: { command: "codex exec -s read-only x" }, is_interrupt: true }), "/inst", T0 + 6000);
+  assert.equal(s.tasks["tu:toolu_F1"].status, "failed");
+  assert.equal(s.tasks["tu:toolu_F2"].status, "stopped");
+  // a failed ordinary command never touches the board
+  assert.equal(applyNowEvent(s, ev({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_use_id: "toolu_F3", tool_input: { command: "ls" } }), "/inst", T0 + 7000), null);
 });

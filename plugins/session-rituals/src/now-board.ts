@@ -33,7 +33,7 @@ export const NOW_RECORD_TOOL_MATCHER = "Agent|Task|Bash|TaskStop";
 /** Events wired without a matcher. */
 export const NOW_RECORD_EVENTS = ["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd"] as const;
 /** Events wired with NOW_RECORD_TOOL_MATCHER. */
-export const NOW_RECORD_TOOL_EVENTS = ["PreToolUse", "PostToolUse"] as const;
+export const NOW_RECORD_TOOL_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"] as const;
 
 export type TaskStatus = "running" | "done" | "failed" | "stopped";
 export interface NowTask {
@@ -238,14 +238,16 @@ function registerTask(s: NowSession, t: Omit<NowTask, "startedAt" | "updatedAt" 
 export function nowEventIrrelevant(p: Record<string, unknown>): boolean {
   if (typeof p.session_id !== "string" || !p.session_id) return true;
   const ev = String(p.hook_event_name ?? "");
-  if (!["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse"].includes(ev)) return true;
-  if (ev !== "PreToolUse" && ev !== "PostToolUse") return false;
+  if (!["UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"].includes(ev)) return true;
+  if (ev !== "PreToolUse" && ev !== "PostToolUse" && ev !== "PostToolUseFailure") return false;
   const tool = String(p.tool_name ?? "");
   const input = (p.tool_input && typeof p.tool_input === "object" ? p.tool_input : {}) as Record<string, unknown>;
   if (tool === "Agent" || tool === "Task") return false;
   if (tool === "TaskStop") return ev !== "PostToolUse";
   if (tool === "Bash") {
     const bg = input.run_in_background === true;
+    // a failed background launch never produced a task; a failed cross-check closes its entry
+    if (ev === "PostToolUseFailure") return bg || !isCrossCheck(String(input.command ?? ""));
     if (bg) return ev === "PreToolUse"; // the id arrives with Post
     return !isCrossCheck(String(input.command ?? ""));
   }
@@ -304,6 +306,12 @@ export function applyNowEvent(
     if (tool === "Bash") upsert(s, { id, type: "review", title: scrubLine(input.description) || "codex exec", status: "running" }, now);
     else upsert(s, { id, type: "subagent", title: scrubLine(input.description), status: "running" }, now);
     setState("working");
+  } else if (ev === "PostToolUseFailure") {
+    // the tool call failed or was interrupted: close the entry its PreToolUse opened
+    if (tuid) s.ended[tuid] = now;
+    const id = "tu:" + tuid;
+    if (!tuid || !s.tasks[id] || !newer(s, id, nowMs)) return null;
+    finish(s, id, p.is_interrupt === true ? "stopped" : "failed", now);
   } else {
     // PostToolUse
     if (tuid) s.ended[tuid] = now;

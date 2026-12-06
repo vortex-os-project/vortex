@@ -103,7 +103,9 @@
       r.finished = r.top.filter((i) => i.state === "done" || i.state === "failed" || i.state === "stopped");
     }
     // a resource with nothing to show is still drawn (an empty machine is information)
-    return res.filter((r) => r.top.length || r.kind !== "other");
+    // every real resource is drawn even when idle (an empty machine is information); only the
+    // synthetic bucket for items without a known resource is hidden when empty
+    return res.filter((r) => r.id !== "_other" || r.top.length);
   }
   const runningKids = (it) => it._kids.filter((k) => k.state === "running" || k.state === "unknown");
   let FLAT = false; // set per resource while drawing: children are drawn on their own, no "+n"
@@ -402,6 +404,10 @@
     if (pop) pop.hidden = true;
     document.querySelectorAll(`#${ROOT_ID} .it.active`).forEach((n) => n.classList.remove("active"));
   }
+  function togglePin(g) {
+    const id = g.getAttribute("data-id");
+    if (pinned === id) hidePop(true); else { pinned = id; showPop(g); }
+  }
   function wire() {
     const root = document.getElementById(ROOT_ID);
     if (!root || root.__nowWired) return;
@@ -417,7 +423,7 @@
       const g = itOf(e);
       if (!g) return;
       const id = g.getAttribute("data-id");
-      if (pinned === id) hidePop(true); else { pinned = id; showPop(g); }
+      togglePin(g);
     });
     root.addEventListener("keydown", (e) => {
       const tab = e.target.closest("[data-view]");
@@ -426,7 +432,8 @@
         VIEW = n; lsSet("vx.now.view", VIEW); render(); root.querySelector(`[data-view="${VIEW}"]`)?.focus(); e.preventDefault(); return;
       }
       const g = itOf(e);
-      if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); g.click(); }
+      // SVG <g> has no click(): pin directly (works for table rows too)
+      if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); togglePin(g); }
     });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") hidePop(true); });
     window.addEventListener("scroll", () => { if (!pinned) hidePop(false); }, { passive: true });

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- reviewed: 0.18.48 2026-12-06 (gate: fileMode, C1) -->
+<!-- reviewed: 0.18.48 2026-12-06 (gate: fileMode, C1; running-now board) -->
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -150,7 +150,7 @@
     <tr><td><code>_session-archive/</code></td><td>대화 원문 (recall의 검색 대상)</td><td>자동 (훅·틱)</td></tr>
     <tr><td><code>ontos/sync/</code></td><td>지식그래프 동기화(옵트인) — 추출 결과·판정 파일. 한 번 쓰면 안 고치는 파일이라 git 충돌 없이 다른 PC와 공유</td><td>자동 (ontos 명령 · 손으로 고치지 않음)</td></tr>
     <tr><td><code>ontos/local/</code></td><td>이 PC에만 남는 것 — 민감 후보·그 판정·이전 상태(<code>legacy.json</code>). 자체 <code>.gitignore</code>로 git 제외</td><td>자동 (ontos 명령)</td></tr>
-    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개) · 업데이트 점검 결과 <code>update-status.json</code>(상태줄·대시보드가 읽음)</td><td>자동 (배경 워커)</td></tr>
+    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개) · 업데이트 점검 결과 <code>update-status.json</code>(상태줄·대시보드가 읽음) · 지금 돌아가는 일 진행판 <code>now/sessions/</code>(세션마다 파일 하나, 대시보드가 읽음, 동기화 안 함)</td><td>자동 (배경 워커)</td></tr>
     <tr><td><code>secrets/</code></td><td>비밀값(토큰·키). <code>vortex init</code>이 만드는 기본 <code>.gitignore</code>가 제외해 <b>git에 올라가지 않음</b></td><td>사용자 (옵트인 시에만 추적)</td></tr>
     <tr><td><code>.vortex/</code></td><td>기계 장부 (소유 명세·상태바·코치 상태·업그레이드 백업 <code>backups/</code>)</td><td>자동 (기계 전용)</td></tr>
   </table>
