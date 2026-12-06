@@ -82,6 +82,7 @@ const src = http.createServer((req, res) => {
       resources: [{ id: "g", slots: 2,
         lanes: [{ id: "1", label: "Tier 1" }, { id: { x: 1 } }, ...Array.from({ length: 9 }, (_, i) => ({ id: "x" + i, label: "L" }))],
         reserved: [{ slot: 2, label: "Tier 1" }, { slot: 0 }, { slot: 1.5 }, { slot: 99 }, { slot: "2" }],
+        meters: [{ label: "Temp", value: 87, max: 100, unit: "C", warn: 85, crit: "90" }],
         counts: [{ label: "checked", value: 12, level: "warn" }, { label: "odd", value: 1, level: "<b>" }, { label: "nan", value: "x" }, { value: 3 }] }],
       items: [{ id: "q", resource: "g", state: "queued", lane: "1", title: "waiting" }, { id: "q2", resource: "g", state: "queued", lane: { bad: 1 }, title: "w2" }] }));
   }
@@ -150,6 +151,7 @@ const rich = doc.resources.find((r) => r.id === "rich:g");
 ok(rich?.lanes?.length === 6 && rich.lanes[0].label === "Tier 1" && rich.lanes.every((l) => typeof l.id === "string" && l.id), `lanes clamped to 6, object ids dropped (${rich?.lanes?.length})`);
 ok(JSON.stringify(rich?.reserved) === JSON.stringify([{ slot: 2, label: "Tier 1" }]), `only whole slot numbers 1..32 are reserved (${JSON.stringify(rich?.reserved)})`);
 ok(rich?.counts?.length === 2 && rich.counts[1].level === "info" && rich.counts[0].level === "warn", `counts need a label and a number; unknown levels become info (${JSON.stringify(rich?.counts)})`);
+ok(rich?.meters?.[0]?.warn === 85 && rich.meters[0].crit === undefined, `meter thresholds kept only as numbers (${JSON.stringify(rich?.meters?.[0])})`);
 ok(doc.items.find((i) => i.id === "rich:q")?.lane === "1" && doc.items.find((i) => i.id === "rich:q2")?.lane === undefined, "item lane kept as text, object lane dropped");
 // change the address of an existing source to one that fails: the old address's data must not stay
 const cfg = JSON.parse(readFileSync(join(root, ".agent", "vortex.json"), "utf8"));

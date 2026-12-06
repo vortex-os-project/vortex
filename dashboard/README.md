@@ -125,7 +125,8 @@ The shape (`vortex-now/1`):
   "resources": [
     { "id": "gpu", "label": "GPU box", "kind": "gpu", "slots": 2, "state": "busy",
       "note": "optional short line",
-      "meters": [{ "label": "Memory", "value": 61, "max": 128, "unit": "GB" }],
+      "meters": [{ "label": "Memory", "value": 61, "max": 128, "unit": "GB" },
+                 { "label": "GPU temp", "value": 71, "max": 100, "unit": "℃", "warn": 85, "crit": 90 }],
       "lanes": [{ "id": "1", "label": "Urgent" }, { "id": "2", "label": "Normal" }],
       "reserved": [{ "slot": 2, "label": "Urgent" }],
       "counts": [{ "label": "checked 1h", "value": 12 }, { "label": "warnings", "value": 1, "level": "warn" }] }
@@ -149,7 +150,7 @@ screen, a magnifier and a bell). Optional resource fields: `lanes` (up to 6
 priority lines in front of the resource, first served first — a queued item
 names its line with `lane`; an item naming no known line joins the last one),
 `reserved` (slots kept free for something, by 1-based slot number) and `counts`
-(up to 6 summary numbers, `level` `info` / `ok` / `warn` / `bad`). Finished items
+(up to 6 summary numbers, `level` `info` / `ok` / `warn` / `bad`). Meters are drawn as small tiles (one number each; a percentage or a temperature shows no "/100"); a meter's optional `warn` / `crit` thresholds turn its tile orange or red with the word "warn" or "high" - without thresholds a full meter is not treated as a warning. Finished items
 that differ only in a number (round 1, round 2) are folded into one entry
 `×n`. Strings are shortened and control characters removed; everything is
 drawn as text, never as HTML. Titles are shown to anyone who can open the
