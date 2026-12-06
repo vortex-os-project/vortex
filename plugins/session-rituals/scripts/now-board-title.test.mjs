@@ -64,6 +64,19 @@ for (const [line, secret] of scrubCases) {
   });
 }
 
+test("post-cap check: escaped quote inside a quoted value, secret-word in a URL password, long paths, long words", () => {
+  const esc = scrubLine(`mysql --password="long ${B}" fixturepw" -h db`);
+  assert.ok(!esc.includes("fixturepw"), esc);
+  const url = scrubLine("fetch https://build:fixturepw_api_token=abc@host/x");
+  assert.ok(!url.includes("fixturepw") && url.includes("…@host/x"), url);
+  assert.equal(commandTitle("/tmp/" + "a".repeat(196) + "/watch.sh 1"), "watch.sh …");
+  assert.equal(commandTitle(`C:${B}tools${B}deploy.exe --x`), FB); // drive colon is outside the plain-name shape: fail closed
+  const t0 = process.hrtime.bigint();
+  for (const w of ["a".repeat(20000), "pass".repeat(5000), "x=".repeat(10000)]) scrubLine(w);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 200, `took ${ms.toFixed(0)} ms`);
+});
+
 test("scrubLine leaves ordinary text alone", () => {
   for (const s of ["npm run build -- --use-x", "mkdir -p out/dir", "대시보드 고쳐줘", "PR #11 교차 검토"]) assert.equal(scrubLine(s), s);
 });

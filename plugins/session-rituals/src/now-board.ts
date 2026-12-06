@@ -68,24 +68,32 @@ export interface NowSession {
 const KEEP_FINISHED_MS = 15 * 60 * 1000;
 const MAX_TASKS = 60;
 const TITLE_MAX = 90;
+/** scrubLine works on at most this many characters (it only ever keeps a short line). */
+const SCRUB_INPUT_MAX = 1000;
 
 /** Short, single-line, with obvious secret shapes masked. Exported for tests. */
 export function scrubLine(s: unknown, max = TITLE_MAX): string {
   if (typeof s !== "string") return "";
   let t = s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
-  // A value is either quoted (spaces allowed inside, closing quote optional) or a
-  // bare run of non-space characters: (?:"[^"]*"?|'[^']*'?|\S+) below.
+  // Only a short line is ever kept, so cut BEFORE the patterns run: a pasted
+  // multi-kilobyte word must not make a hook spin (and hold the board lock).
+  const cut = t.length > SCRUB_INPUT_MAX;
+  if (cut) t = t.slice(0, SCRUB_INPUT_MAX);
+  // user:pass@host in URLs first — the password itself may contain "name=" shapes
+  t = t.replace(/\/\/[^/\s:@]+:[^/\s@]+@/g, "//…@");
+  // A value is either quoted (escaped quotes and spaces allowed inside, closing
+  // quote optional) or a bare run of non-space characters.
   // long opaque tokens (keys, hashes, JWT pieces)
   t = t.replace(/\b(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{24,}\b/g, "…");
   // NAME=value / NAME: value where the name contains a secret word (DEPLOY_TOKEN=…, db_password: …)
-  t = t.replace(/([A-Za-z0-9_-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|credential)[A-Za-z0-9_-]*)\s*[:=]\s*(?:"[^"]*"?|'[^']*'?|\S+)/gi, "$1=…");
+  t = t.replace(/([A-Za-z0-9_-]{0,40}(?:pass(?:word|wd)?|secret|token|api[_-]?key|credential)[A-Za-z0-9_-]{0,40})\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"?|'[^']*'?|\S+)/gi, "$1=…");
   // credential-carrying options: separated (--token x, --password="a b") or glued (-uuser:pw, -u"a b")
-  t = t.replace(/(^|\s)(-u|--user|--password|--passwd|--token|--api-key|--auth)(\s+|=)(?:"[^"]*"?|'[^']*'?|\S+)/gi, "$1$2$3…");
-  t = t.replace(/(^|\s)-u(?=[^\s-])(?:"[^"]*"?|'[^']*'?|\S+)/g, "$1-u…");
+  t = t.replace(/(^|\s)(-u|--user|--password|--passwd|--token|--api-key|--auth)(\s+|=)(?:"(?:[^"\\]|\\.)*"?|'[^']*'?|\S+)/gi, "$1$2$3…");
+  t = t.replace(/(^|\s)-u(?=[^\s-])(?:"(?:[^"\\]|\\.)*"?|'[^']*'?|\S+)/g, "$1-u…");
   // headers: everything after "Authorization:" is a credential; Bearer/Basic take the next word
   t = t.replace(/\b(authorization)\s*:.*$/gi, "$1: …");
   t = t.replace(/\b(bearer|basic)\s+\S+/gi, "$1 …");
-  t = t.replace(/\/\/[^/\s:@]+:[^/\s@]+@/g, "//…@"); // user:pass@host in URLs
+  if (cut) t += "…";
   if (t.length > max) t = t.slice(0, max - 1) + "…";
   return t;
 }
@@ -104,8 +112,8 @@ export function commandTitle(cmd: unknown): string {
   // (NAME=…), a quote, a substitution or anything but a plain program name gets
   // the fixed word. Only a plain name (optionally with a path) is ever shown.
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return COMMAND_FALLBACK_TITLE;
-  if (!/^[A-Za-z0-9._+\/\-]{1,200}$/.test(first)) return COMMAND_FALLBACK_TITLE;
-  const prog = first.split(/[\/]/).pop() ?? "";
+  if (!/^[A-Za-z0-9._+\/\\-]+$/.test(first)) return COMMAND_FALLBACK_TITLE;
+  const prog = first.split(/[\/\\]/).pop() ?? "";
   if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/.test(prog)) return COMMAND_FALLBACK_TITLE;
   return words.length > 1 ? `${prog} …` : prog;
 }
