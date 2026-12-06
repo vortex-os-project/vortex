@@ -81,7 +81,8 @@ async function main() {
   let dataDir;
   try {
     const ir = await import(pathToFileURL(join(HERE, "instance-root.mjs")).href);
-    dataDir = ir.resolveInstanceDataDir(resolve(process.cwd(), "data"));
+    // a UserPromptSubmit hook: read the instance the session started in, even after a cd
+    dataDir = ir.resolveInstanceDataDir(resolve(process.cwd(), "data"), { preferProjectDir: true });
   } catch {
     dataDir = resolve(process.cwd(), "data");
   }

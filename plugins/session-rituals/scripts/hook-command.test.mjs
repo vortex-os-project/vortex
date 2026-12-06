@@ -126,10 +126,11 @@ test("round 1: the CLI's target instance is CLAUDE_PROJECT_DIR when that is an i
     assert.equal(resolveRepoRoot(), b, "a command run directly (vortex update, init) targets the instance it is run in");
     assert.ok(isHookInvocation(["session-start"]) && isHookInvocation(["guard", "write"]) && isHookInvocation(["now-record"]));
     assert.ok(!isHookInvocation(["update"]) && !isHookInvocation(["init"]) && !isHookInvocation(["dashboard"]));
-    assert.equal(resolveInstanceDataDir("fallback"), join(a, "data"), "ontos reads that instance too");
+    assert.equal(resolveInstanceDataDir("fallback", { preferProjectDir: true }), join(a, "data"), "the ontos hook (prompt-context) reads that instance too");
+    assert.equal(resolveInstanceDataDir("fallback"), join(b, "data"), "ontos scripts run directly (rebuild-ontos …) read the instance they are run in");
     process.env.CLAUDE_PROJECT_DIR = plain; // session started outside any instance
     assert.equal(resolveRepoRoot({ preferProjectDir: true }), b, "a non-instance project dir falls back to the old lookup");
-    assert.equal(resolveInstanceDataDir("fallback"), join(b, "data"));
+    assert.equal(resolveInstanceDataDir("fallback", { preferProjectDir: true }), join(b, "data"));
   } finally {
     process.chdir(saved.cwd);
     if (saved.repo === undefined) delete process.env.VORTEX_REPO_ROOT; else process.env.VORTEX_REPO_ROOT = saved.repo;
