@@ -135,16 +135,25 @@ export function commandTitle(cmd: unknown): string {
 
 // Harness-injected turns are not the user's topic. Only these known wrappers are skipped: a
 // prompt that merely STARTS with pasted content is still the user's own request.
-const HARNESS_TURN = /^<(task-notification|agent-handback|local-command-|command-name|command-message|system-reminder)/;
-const PASTED_BLOCK = /<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g;
+const HARNESS_TURN = /^<(task-notification|agent-handback|local-command-[a-z]+|command-name|command-message|system-reminder)[\s>]/;
+const PASTE_OPEN = "<pasted_content";
+const PASTE_CLOSE = "</pasted_content";
 export const PASTED_TOPIC = "(pasted content)";
 export function topicOf(prompt: unknown): string | undefined {
   if (typeof prompt !== "string") return undefined;
   const first = prompt.trim();
   if (!first || HARNESS_TURN.test(first)) return undefined;
-  // the user's own words around pasted blocks are the topic; a paste alone gets a fixed label
-  const own = first.replace(PASTED_BLOCK, "\n").trim();
-  if (!own) return PASTED_TOPIC;
+  // the user's own words around pasted blocks are the topic: the text before the first
+  // opening tag and after the last closing tag. Everything between is dropped, so a paste
+  // that itself contains such tags never leaks into the title, and the cut is linear.
+  let own = first;
+  const open = first.indexOf(PASTE_OPEN);
+  if (open >= 0) {
+    const close = first.lastIndexOf(PASTE_CLOSE);
+    const tail = close > open ? first.slice(first.indexOf(">", close) + 1 || first.length) : "";
+    own = (first.slice(0, open) + "\n" + tail).trim();
+    if (!own) return PASTED_TOPIC;
+  }
   const line = own.split(/\r?\n/).find((l) => l.trim()) ?? "";
   if (line.trim().startsWith("<")) return undefined;
   return scrubLine(line, 80) || undefined;

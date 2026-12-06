@@ -1192,6 +1192,7 @@ function nowRememberNotice(map, n) {
 function nowTaskNotices(path) {
   let st;
   try { st = statSync(path); } catch { return null; }
+  if (!st.isFile()) return null;   // a FIFO or device would block the open below
   let c = nowNoticeCache.get(path);
   try {
     if (!c || st.size < c.offset) {
@@ -1253,6 +1254,9 @@ const NOW_TAIL_BYTES = 64 * 1024;
 function nowTurnEndedAt(path) {
   let fd;
   try {
+    // the path comes from a board file: only a regular file is opened (a FIFO with no writer
+    // would block the open, and with it the whole dashboard)
+    if (!statSync(path).isFile()) return 0;
     fd = openSync(path, "r");
     const size = fstatSync(fd).size;
     const len = Math.min(size, NOW_TAIL_BYTES);
@@ -1324,7 +1328,8 @@ function localNow(nowMs) {
     let boardWorking = s.state === "working";
     if (boardWorking && typeof s.transcriptPath === "string") {
       const ended = nowTurnEndedAt(s.transcriptPath);
-      const since = Number(s.at?.state) || Date.parse(s.since) || 0;
+      const atState = s.at && typeof s.at.state === "number" ? s.at.state : 0;
+      const since = atState || (typeof s.since === "string" ? Date.parse(s.since) : 0) || 0;
       if (ended && ended > since) boardWorking = false;
     }
     if (!boardWorking && running.length === 0 && age > NOW_SESSION_QUIET_MS) { out.quiet++; continue; }

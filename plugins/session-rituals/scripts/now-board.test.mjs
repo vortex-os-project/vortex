@@ -407,6 +407,16 @@ test("topic: a prompt that starts with pasted content takes the user's own words
   assert.equal(topicOf("<task-notification>\n<task-id>x</task-id>\n</task-notification>"), undefined);
   assert.equal(topicOf("<system-reminder>x</system-reminder>"), undefined);
   assert.equal(topicOf("plain question"), "plain question");
+  // a paste that itself contains a block: nothing inside the outer paste becomes the title
+  const nested = '<pasted_content id="o">\nexample:\n<pasted_content id="i">x</pasted_content id="i">\nprivate note\n</pasted_content id="o">';
+  assert.equal(topicOf(nested), PASTED_TOPIC);
+  assert.equal(topicOf(nested + "\nmy ask"), "my ask");
+  // an opening tag with no closing tag: only the text before it counts
+  assert.equal(topicOf("before\n<pasted_content id=\"u\">\nsecret"), "before");
+  assert.equal(topicOf("<pasted_content".repeat(50_000)), PASTED_TOPIC);
+  // a known wrapper name needs a boundary; a look-alike tag is not skipped as harness
+  assert.equal(topicOf("<system-reminder-example> hi"), undefined);   // still starts with "<": not a title
+  assert.equal(topicOf("<task-notification>\nx"), undefined);
   // a prompt submitted through the board: the paste no longer hides the topic
   let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "first", prompt_id: "p-1" })]);
   s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: P + "\n\nsecond", prompt_id: "p-2" }), "/inst", T0 + 5_000);

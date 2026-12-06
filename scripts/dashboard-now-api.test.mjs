@@ -63,6 +63,28 @@ writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s3.json"), JSON
 writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s2.json"), JSON.stringify({
   v: 1, host: "claude-code", sessionId: "sess-ended", project: "p", cwd: "p", state: "ended", since: iso(t0), updatedAt: iso(Date.now()), tasks: {}, ended: {}, at: {},
 }));
+// end-of-turn safety net: a "working" board whose transcript's last conversation record is a
+// turn end written AFTER the board went working shows idle ("waiting"); an older turn end does not
+const turnT = join(root, "turn.jsonl");
+const nowMs0 = Date.now();
+writeFileSync(turnT, [
+  { type: "user", timestamp: iso(nowMs0 - 60_000), message: { role: "user", content: "q" } },
+  { type: "assistant", timestamp: iso(nowMs0 - 50_000), message: { content: "a" } },
+  { type: "system", subtype: "stop_hook_summary", timestamp: iso(nowMs0 - 31_000) },
+  { type: "system", subtype: "turn_duration", timestamp: iso(nowMs0 - 30_000) },
+  { type: "queue-operation", operation: "dequeue", timestamp: iso(nowMs0 - 29_000) },
+].map((l) => JSON.stringify(l)).join("\n") + "\n");
+const workingBoard = (sessionId, transcriptPath, at) => JSON.stringify({
+  v: 1, host: "claude-code", sessionId, project: "p", cwd: "p", transcriptPath,
+  state: "working", since: iso(nowMs0 - 120_000), updatedAt: iso(nowMs0), tasks: {}, ended: {}, at,
+});
+const boards = join(root, "data", "_indexes", "now", "sessions");
+writeFileSync(join(boards, "t1.json"), workingBoard("turnendA", turnT, { state: nowMs0 - 40_000 }));
+writeFileSync(join(boards, "t2.json"), workingBoard("turnendB", turnT, { state: nowMs0 - 20_000 }));
+// a transcript path that is not a regular file (a FIFO on POSIX would block the open) is never opened
+writeFileSync(join(boards, "t3.json"), workingBoard("dirpath1", root, { state: nowMs0 - 40_000 }));
+// a malformed timestamp in the board file does not break the whole response
+writeFileSync(join(boards, "t4.json"), workingBoard("badat001", turnT, { state: { toString: null } }));
 
 let hugeBytesSent = 0, hdrSeen = null;
 const src = http.createServer((req, res) => {
@@ -126,6 +148,11 @@ ok(st("resumed1") === "running", `older notice does not finish a task updated la
 ok(!doc.items.some((i) => i.id.includes("sess-end")), "ended session hidden");
 ok(st("oldDone") === undefined && st("newDone") === "done", `finished 20 min ago hidden, 2 min ago shown (${st("oldDone")}, ${st("newDone")})`);
 ok(st("late1") === "running", "late1 running before its notice");
+const sst = (sid) => doc.items.find((i) => i.id === "local:s:" + sid)?.state;
+ok(sst("turnendA") === "waiting", `a turn end written after the board went working shows idle (state=${sst("turnendA")})`);
+ok(sst("turnendB") === "running", `a turn end older than the board's working mark does not (state=${sst("turnendB")})`);
+ok(sst("dirpath1") === "running", `a non-file transcript path is not opened and does not break the board (state=${sst("dirpath1")})`);
+ok(sst("badat001") === "waiting", `a malformed timestamp falls back to "since" instead of failing (state=${sst("badat001")})`);
 ok(st("failedThenDone") === "failed", `failure notice outranks a later snapshot "done" (state=${st("failedThenDone")})`);
 ok(st("onlyDone") === "failed", `notices are read even when every task of a session is already closed (state=${st("onlyDone")})`);
 ok(st("resumedDone") === "done", `an older failure notice does not touch a task that ran again after it (state=${st("resumedDone")})`);
