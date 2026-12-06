@@ -351,7 +351,7 @@
       // station: a press with one chamber per slot, or one open press for a resource without slots
       if (slotted) {
         s += `<rect class="machine${r.state === "down" || r.state === "maint" ? " off" : ""}" x="${sx}" y="${top}" width="${sw}" height="${stationH}" rx="6"/>` +
-          T(sx + 10, top + 18, `${resLabel(r)} · ${Math.min(r.running.length, r.slots)}/${r.slots}`, "sm");
+          T(sx + 10, top + 18, clipW(`${resLabel(r)} · ${Math.min(r.running.length, r.slots)}/${r.slots}`, sw - 20, 11.5), "sm");
         // the press shows up to 8 chambers; the rest are counted (with how many of them are busy)
         const plan = slotPlan(r, Math.min(32, r.slots));
         const hidden = plan.length - nSlots, hiddenBusy = plan.slice(nSlots).filter(Boolean).length;
@@ -377,7 +377,7 @@
         const over = r.running.length - plan.filter(Boolean).length;
         if (over > 0) s += T(sx + sw, top + stationH + 14, tr("more", over), "sm", "end");
       } else {
-        s += `<rect class="presshead" x="${sx}" y="${top}" width="${sw}" height="22" rx="3"/>` + T(sx + sw / 2, top + 15, `${resLabel(r)} · ${r.running.length}`, "sm", "middle");
+        s += `<rect class="presshead" x="${sx}" y="${top}" width="${sw}" height="22" rx="3"/>` + T(sx + sw / 2, top + 15, clipW(`${resLabel(r)} · ${r.running.length}`, sw - 16, 11.5), "sm", "middle");
         const n = Math.max(1, Math.min(4, r.running.length || 1));
         r.running.slice(0, 4).forEach((it, i) => {
           const cx = sx + (sw / n) * (i + 0.5);

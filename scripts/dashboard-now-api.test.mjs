@@ -157,6 +157,14 @@ cfg.dashboard.now.sources.find((x) => x.id === "moved").url = `http://127.0.0.1:
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
 doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
 ok(!doc.resources.some((r) => r.id === "moved:r") && srcMeta("moved")?.ok === false, `after an address change that fails, old data is gone (error=${srcMeta("moved")?.error})`);
+// inherited property names must read as unset, not as a function turned into text
+// (new url so the 10-second cache does not answer; at most 8 sources, so reuse one)
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.1:${PORT_SRC}/hdr?proto`;
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "constructor" };
+cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").tokenEnv = "toString";
+writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
+doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+ok(srcMeta("hdrmiss")?.error === "missing env constructor", `an inherited name such as constructor counts as unset (error=${srcMeta("hdrmiss")?.error})`);
 dash.kill();
 src.closeAllConnections();
 // no process.exit(): on Windows it can abort inside libuv while fetch sockets close;
