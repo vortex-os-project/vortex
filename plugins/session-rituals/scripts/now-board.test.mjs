@@ -357,3 +357,52 @@ test("round 6: quoted assignments are skipped whole, anything unparsed falls bac
   assert.equal(scrubLine("curl -ubuild:fixturepw https://e.test"), "curl -u… https://e.test");
   assert.equal(scrubLine("npm run build -- --use-x"), "npm run build -- --use-x");
 });
+
+test("a prompt queued while the previous turn finishes keeps the session working when that turn's late Stop arrives", () => {
+  let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "first", prompt_id: "p-1" })]);
+  // the user queues a second prompt (its hook fires at submission)…
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "second", prompt_id: "p-2" }), "/inst", T0 + 10_000);
+  // …then the FIRST turn ends; its Stop starts a second later and carries the first prompt's id
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-1", background_tasks: [{ id: "bg9", type: "shell", status: "running", description: "x" }] }), "/inst", T0 + 11_000);
+  assert.equal(s.state, "working", "the queued prompt's turn is in progress");
+  assert.equal(s.topic, "second");
+  assert.equal(s.tasks.bg9.status, "running", "the late Stop's snapshot is still applied");
+  // the second turn's own Stop does idle the session
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-2", background_tasks: [] }), "/inst", T0 + 20_000);
+  assert.equal(s.state, "idle");
+});
+
+test("Stops without a prompt id, or with an unknown one, behave as before", () => {
+  let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "a", prompt_id: "p-1" })]);
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", background_tasks: [] }), "/inst", T0 + 5_000);
+  assert.equal(s.state, "idle");
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "b", prompt_id: "p-2" }), "/inst", T0 + 6_000);
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-notification-turn", background_tasks: [] }), "/inst", T0 + 7_000);
+  assert.equal(s.state, "idle", "a turn we never saw start (e.g. a notification) still ends as idle");
+  // the superseded list stays bounded
+  for (let i = 3; i < 40; i++) s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "x", prompt_id: `p-${i}` }), "/inst", T0 + 10_000 + i);
+  assert.ok(s.supersededPrompts.length <= 20);
+  // odd-shaped ids are ignored
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "y", prompt_id: "../bad id" }), "/inst", T0 + 60_000);
+  assert.ok(!s.supersededPrompts.some((x) => x.id === "../bad id") && s.promptId !== "../bad id");
+});
+
+test("round 1: an old-id Stop that is the LAST Stop (host merged the queued prompt) still idles the session after the window", () => {
+  let s = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
+  // merged turn ends 40 s later with A's id and nothing follows
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 50_000);
+  assert.equal(s.state, "idle", "outside the late-finish window the Stop is a real end");
+  // inside the window it is the previous turn's late finish
+  let u = run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]);
+  u = applyNowEvent(u, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 10_000);
+  u = applyNowEvent(u, ev({ hook_event_name: "Stop", prompt_id: "p-A", background_tasks: [] }), "/inst", T0 + 11_000);
+  assert.equal(u.state, "working");
+});
+
+test("round 1: a malformed supersededPrompts field in the board file does not break recording", () => {
+  const broken = { ...run([ev({ hook_event_name: "UserPromptSubmit", prompt: "A", prompt_id: "p-A" })]), supersededPrompts: "oops" };
+  const s = applyNowEvent(broken, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 5_000);
+  assert.equal(s.promptId, "p-B");
+  assert.deepEqual(s.supersededPrompts.map((x) => x.id), ["p-A"]);
+});

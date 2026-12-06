@@ -63,9 +63,31 @@ export interface NowSession {
   ended: Record<string, string>;
   /** per key ("state", "crons", task id): start time of the hook process whose change it reflects */
   at: Record<string, number>;
+  /** the prompt the session is currently working on (Claude Code's prompt_id) */
+  promptId?: string;
+  /** earlier prompt ids replaced by a newer prompt, with when that happened — a Stop of
+   *  theirs arriving shortly after must not idle the session */
+  supersededPrompts?: { id: string; at: number }[];
 }
 
 const KEEP_FINISHED_MS = 15 * 60 * 1000;
+const SUPERSEDED_MAX = 20;
+/**
+ * How long after a newer prompt a superseded prompt's Stop is still treated as the
+ * previous turn's late finish (observed gap: about one second). A later Stop with the
+ * old id is a real end — e.g. a queued prompt the host merged into the running turn —
+ * and idles the session as before, so nothing can stay "working" forever.
+ */
+const SUPERSEDED_STOP_WINDOW_MS = 15_000;
+function supersededList(s: NowSession): { id: string; at: number }[] {
+  const v = s.supersededPrompts;
+  return Array.isArray(v) ? v.filter((x) => x && typeof x.id === "string" && typeof x.at === "number") : [];
+}
+/** Claude Code's prompt_id (a short opaque id), or "" when absent or odd-shaped. */
+function promptIdOf(p: Record<string, unknown>): string {
+  const v = p.prompt_id;
+  return typeof v === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(v) ? v : "";
+}
 const MAX_TASKS = 60;
 const TITLE_MAX = 90;
 /** scrubLine works on at most this many characters (it only ever keeps a short line). */
@@ -337,9 +359,26 @@ export function applyNowEvent(
     setState("working");
     const topic = topicOf(p.prompt);
     if (topic && s.at.state === nowMs) s.topic = topic;
+    // Remember which prompt is current. A prompt the user QUEUES while the previous
+    // turn is still finishing fires this hook before that turn's Stop; the earlier
+    // prompt id is kept as superseded so its late Stop does not mark us idle.
+    const pid = promptIdOf(p);
+    if (pid && s.at.state === nowMs) {
+      if (s.promptId && s.promptId !== pid) {
+        const prev = s.promptId;
+        s.supersededPrompts = [...supersededList(s).filter((x) => x.id !== prev), { id: prev, at: nowMs }].slice(-SUPERSEDED_MAX);
+      }
+      s.promptId = pid;
+    }
   } else if (ev === "Stop" || ev === "StopFailure") {
-    // StopFailure: the turn ended on an API error — the session is no longer working
-    setState("idle");
+    // StopFailure: the turn ended on an API error — the session is no longer working.
+    // A Stop that belongs to a turn already superseded by a newer prompt — and that
+    // started within a few seconds of it — is the previous turn's late finish, not
+    // the end of the current work: keep "working", still take its snapshot.
+    const pid = promptIdOf(p);
+    const sup = pid ? supersededList(s).find((x) => x.id === pid) : undefined;
+    const lateFinish = !!sup && nowMs >= sup.at && nowMs - sup.at <= SUPERSEDED_STOP_WINDOW_MS;
+    if (!lateFinish) setState("idle");
     applySnapshot(s, p, now, nowMs);
   } else if (ev === "SubagentStop") {
     applySnapshot(s, p, now, nowMs);
