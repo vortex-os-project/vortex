@@ -136,24 +136,32 @@ export function commandTitle(cmd: unknown): string {
 // Harness-injected turns are not the user's topic. Only these known wrappers are skipped: a
 // prompt that merely STARTS with pasted content is still the user's own request.
 const HARNESS_TURN = /^<(task-notification|agent-handback|local-command-[a-z]+|command-name|command-message|system-reminder)[\s>]/;
-const PASTE_OPEN = "<pasted_content";
-const PASTE_CLOSE = "</pasted_content";
+// A paste tag: the exact name followed by whitespace or ">" (a look-alike such as
+// <pasted_content_example> is ordinary text). An opening tag with no ">" runs to the end.
+const PASTE_TAG = /<(\/?)pasted_content(?=[\s>])[^>]*>?/g;
 export const PASTED_TOPIC = "(pasted content)";
+/** The prompt with every pasted block removed, counting nesting: only text outside all
+ *  blocks is kept (also text BETWEEN two blocks). An unclosed block drops the rest. Linear. */
+function withoutPastes(s: string): { own: string; pasted: boolean } {
+  let own = "", depth = 0, last = 0, pasted = false;
+  for (const m of s.matchAll(PASTE_TAG)) {
+    pasted = true;
+    if (depth === 0) own += s.slice(last, m.index);
+    if (m[1]) { if (depth > 0) depth--; } else depth++;
+    last = (m.index ?? 0) + m[0].length;
+    if (depth === 0) own += "\n";
+  }
+  if (depth === 0) own += s.slice(last);
+  return { own, pasted };
+}
 export function topicOf(prompt: unknown): string | undefined {
   if (typeof prompt !== "string") return undefined;
   const first = prompt.trim();
   if (!first || HARNESS_TURN.test(first)) return undefined;
-  // the user's own words around pasted blocks are the topic: the text before the first
-  // opening tag and after the last closing tag. Everything between is dropped, so a paste
-  // that itself contains such tags never leaks into the title, and the cut is linear.
-  let own = first;
-  const open = first.indexOf(PASTE_OPEN);
-  if (open >= 0) {
-    const close = first.lastIndexOf(PASTE_CLOSE);
-    const tail = close > open ? first.slice(first.indexOf(">", close) + 1 || first.length) : "";
-    own = (first.slice(0, open) + "\n" + tail).trim();
-    if (!own) return PASTED_TOPIC;
-  }
+  // the user's own words around pasted blocks are the topic; a paste alone gets a fixed label
+  const { own: rest, pasted } = withoutPastes(first);
+  const own = rest.trim();
+  if (pasted && !own) return PASTED_TOPIC;
   const line = own.split(/\r?\n/).find((l) => l.trim()) ?? "";
   if (line.trim().startsWith("<")) return undefined;
   return scrubLine(line, 80) || undefined;

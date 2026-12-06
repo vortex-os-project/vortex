@@ -15,7 +15,7 @@
 // ontos store functions instead of reading files/sqlite directly — see README.
 
 import http from "node:http";
-import { readFileSync, readdirSync, existsSync, statSync, realpathSync, openSync, readSync, closeSync, writeFileSync, fstatSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, statSync, realpathSync, openSync, readSync, closeSync, writeFileSync, fstatSync, constants as fsConstants } from "node:fs";
 import { join, dirname, basename, resolve, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile, exec, execFileSync, spawn } from "node:child_process";
@@ -1189,10 +1189,22 @@ function nowRememberNotice(map, n) {
     for (const [k] of byAge.slice(0, map.size - NOW_NOTICE_MAX)) map.delete(k);
   }
 }
+// Open a transcript path taken from a board file for reading, only if it is a regular file.
+// Non-blocking open, THEN the type check on the open descriptor: a check before the open could
+// be raced by swapping the path for a FIFO with no writer, which would block the open (and with
+// it the whole dashboard). Returns the descriptor or throws.
+const NOW_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK || 0);
+function nowOpenRegular(path) {
+  const fd = openSync(path, NOW_OPEN_FLAGS);
+  try { if (fstatSync(fd).isFile()) return fd; } catch { /* fall through */ }
+  try { closeSync(fd); } catch { /* closed */ }
+  throw new Error("not a regular file");
+}
+
 function nowTaskNotices(path) {
   let st;
   try { st = statSync(path); } catch { return null; }
-  if (!st.isFile()) return null;   // a FIFO or device would block the open below
+  if (!st.isFile()) return null;   // cheap early skip; the open itself re-checks (nowOpenRegular)
   let c = nowNoticeCache.get(path);
   try {
     if (!c || st.size < c.offset) {
@@ -1202,7 +1214,7 @@ function nowTaskNotices(path) {
       let skipFirst = false;
       if (start > 0) {
         const one = Buffer.alloc(1);
-        const fd0 = openSync(path, "r");
+        const fd0 = nowOpenRegular(path);
         try { readSync(fd0, one, 0, 1, start - 1); } finally { closeSync(fd0); }
         skipFirst = one[0] !== 10;
       }
@@ -1211,7 +1223,7 @@ function nowTaskNotices(path) {
       if (nowNoticeCache.size > 32) nowNoticeCache.delete(nowNoticeCache.keys().next().value);
     }
     if (st.size === c.offset) return c.map;
-    const fd = openSync(path, "r");
+    const fd = nowOpenRegular(path);
     try {
       const buf = Buffer.alloc(NOW_READ_STEP_BYTES);
       while (c.offset < st.size) {
@@ -1254,10 +1266,8 @@ const NOW_TAIL_BYTES = 64 * 1024;
 function nowTurnEndedAt(path) {
   let fd;
   try {
-    // the path comes from a board file: only a regular file is opened (a FIFO with no writer
-    // would block the open, and with it the whole dashboard)
-    if (!statSync(path).isFile()) return 0;
-    fd = openSync(path, "r");
+    // the path comes from a board file: only a regular file is read (see nowOpenRegular)
+    fd = nowOpenRegular(path);
     const size = fstatSync(fd).size;
     const len = Math.min(size, NOW_TAIL_BYTES);
     const buf = Buffer.alloc(len);

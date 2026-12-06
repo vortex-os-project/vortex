@@ -413,7 +413,16 @@ test("topic: a prompt that starts with pasted content takes the user's own words
   assert.equal(topicOf(nested + "\nmy ask"), "my ask");
   // an opening tag with no closing tag: only the text before it counts
   assert.equal(topicOf("before\n<pasted_content id=\"u\">\nsecret"), "before");
-  assert.equal(topicOf("<pasted_content".repeat(50_000)), PASTED_TOPIC);
+  // the user's words BETWEEN two pastes are kept
+  assert.equal(topicOf(P + "\ncompare the two\n" + P.replace(/x1/g, "x2")), "compare the two");
+  // a look-alike tag name is ordinary text, not a paste
+  assert.equal(topicOf("Explain <pasted_content_example> in the docs"), "Explain <pasted_content_example> in the docs");
+  // the outer block left open, an inner one closed: nothing after the inner close leaks
+  assert.equal(topicOf('ask\n<pasted_content id="o">\n<pasted_content id="i">x</pasted_content id="i">\nsecret'), "ask");
+  // a huge run of opening tags with no ">" is handled in linear time
+  const t0 = Date.now();
+  assert.equal(topicOf("hi " + "<pasted_content ".repeat(50_000)), "hi");
+  assert.ok(Date.now() - t0 < 1000, "linear on a huge unclosed input");
   // a known wrapper name needs a boundary; a look-alike tag is not skipped as harness
   assert.equal(topicOf("<system-reminder-example> hi"), undefined);   // still starts with "<": not a title
   assert.equal(topicOf("<task-notification>\nx"), undefined);

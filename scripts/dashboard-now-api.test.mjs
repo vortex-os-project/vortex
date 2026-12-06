@@ -1,7 +1,7 @@
 // Dashboard "running now": end-to-end checks of /api/now against a temporary instance and local fake sources.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,6 +85,15 @@ writeFileSync(join(boards, "t2.json"), workingBoard("turnendB", turnT, { state: 
 writeFileSync(join(boards, "t3.json"), workingBoard("dirpath1", root, { state: nowMs0 - 40_000 }));
 // a malformed timestamp in the board file does not break the whole response
 writeFileSync(join(boards, "t4.json"), workingBoard("badat001", turnT, { state: { toString: null } }));
+// POSIX: a real FIFO with no writer as the transcript path must not hang /api/now
+let fifoMade = false;
+if (process.platform !== "win32") {
+  try {
+    execFileSync("mkfifo", [join(root, "fifo.jsonl")]);
+    writeFileSync(join(boards, "t5.json"), workingBoard("fifopath", join(root, "fifo.jsonl"), { state: nowMs0 - 40_000 }));
+    fifoMade = true;
+  } catch { /* no mkfifo: covered by the directory case */ }
+}
 
 let hugeBytesSent = 0, hdrSeen = null;
 const src = http.createServer((req, res) => {
@@ -152,6 +161,8 @@ const sst = (sid) => doc.items.find((i) => i.id === "local:s:" + sid)?.state;
 ok(sst("turnendA") === "waiting", `a turn end written after the board went working shows idle (state=${sst("turnendA")})`);
 ok(sst("turnendB") === "running", `a turn end older than the board's working mark does not (state=${sst("turnendB")})`);
 ok(sst("dirpath1") === "running", `a non-file transcript path is not opened and does not break the board (state=${sst("dirpath1")})`);
+if (fifoMade) ok(sst("fifopath") === "running", `a FIFO transcript path does not hang the board (state=${sst("fifopath")})`);
+else console.log("SKIP FIFO case (no mkfifo on this platform)");
 ok(sst("badat001") === "waiting", `a malformed timestamp falls back to "since" instead of failing (state=${sst("badat001")})`);
 ok(st("failedThenDone") === "failed", `failure notice outranks a later snapshot "done" (state=${st("failedThenDone")})`);
 ok(st("onlyDone") === "failed", `notices are read even when every task of a session is already closed (state=${st("onlyDone")})`);
