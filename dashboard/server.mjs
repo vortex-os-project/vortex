@@ -350,14 +350,30 @@ async function readOntos() {
 }
 
 // ── failures: open count + top recurring keys ───────────────────────────────
+// Per-file parse cache keyed by (mtime, size) (2026-12-07): a ledger with hundreds of entries was
+// re-read twice per file (front matter + H1) on every status build, ~0.4 s of blocking per call.
+// An edited entry (status open → resolved) changes mtime/size and is re-read; removed files are pruned.
+const failureParseCache = new Map(); // path -> { mtimeMs, size, fm, title }
+function failureEntry(f) {
+  let st;
+  try { st = statSync(f); } catch { return { fm: {}, title: basename(f).replace(/\.md$/, "") }; }
+  const hit = failureParseCache.get(f);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+  const e = { mtimeMs: st.mtimeMs, size: st.size, fm: readFrontmatter(f), title: h1Title(f) };
+  failureParseCache.set(f, e);
+  return e;
+}
 function readFailures() {
   const res = { open: 0, topKeys: [] };
   if (!DATA_DIR) return res;
   const files = listMd(join(DATA_DIR, "_failures"));
+  const seen = new Set(files);
+  for (const k of failureParseCache.keys()) if (!seen.has(k)) failureParseCache.delete(k);
   const byKey = new Map();
   for (const f of files) {
     if (basename(f).startsWith("_INDEX")) continue;
-    const fm = readFrontmatter(f);
+    const ent = failureEntry(f);
+    const fm = ent.fm;
     if (fm.status && fm.status !== "open") continue;
     res.open++;
     const key = fm.recurrence_key || "(unkeyed)";
@@ -369,7 +385,7 @@ function readFailures() {
     // fixed in the ledger 2026-07-10, mirrored here).
     if (fm.signal === "guard_denied") cur.guardDenied++;
     // keep the most-recent occurrence's human (usually Korean) H1 + its path, as the readable "what"
-    if (created >= cur.last) { cur.last = created; cur.what = h1Title(f); cur.path = relPath(f); }
+    if (created >= cur.last) { cur.last = created; cur.what = ent.title; cur.path = relPath(f); }
     byKey.set(key, cur);
   }
   // Ladder stage mirrors the failure ledger: 1 recorded · 2 gate · 3+ promote (escalate),
@@ -770,21 +786,38 @@ function newestTranscript() {
 function codexSessionsDir() {
   return join(homedir(), ".codex", "sessions");
 }
+// The answer depends only on the transcript's FIRST line (session meta), which Codex never rewrites,
+// so it is memoized per path (2026-12-07: re-opening every session file on every status build was
+// ~0.4 s of blocking per call). Only a DEFINITE answer is memoized: a file whose first line is not
+// complete yet (just created, still being written) or cannot be read answers false WITHOUT being
+// remembered, so it is re-checked next time. Bounded; on overflow the map is dropped and rebuilt lazily.
+const codexProjectMemo = new Map();
 function codexSessionForThisProject(path) {
+  if (codexProjectMemo.has(path)) return codexProjectMemo.get(path);
+  const v = codexSessionForThisProjectUncached(path);
+  if (v === null) return false;
+  if (codexProjectMemo.size >= 20000) codexProjectMemo.clear();
+  codexProjectMemo.set(path, v);
+  return v;
+}
+// true / false when the first line is complete and parses; null when undecidable right now
+function codexSessionForThisProjectUncached(path) {
   try {
     const fd = openSync(path, "r");
     try {
       const buf = Buffer.alloc(Math.min(65536, statSync(path).size));
       const n = readSync(fd, buf, 0, buf.length, 0);
-      const first = buf.subarray(0, n).toString("utf8").split("\n")[0];
-      const o = JSON.parse(first);
+      const text = buf.subarray(0, n).toString("utf8");
+      const nl = text.indexOf("\n");
+      if (nl < 0) return null;   // first line not finished yet
+      const o = JSON.parse(text.slice(0, nl));
       const cwd = o?.payload?.cwd;
-      return cwd && INSTANCE_ROOT && resolve(cwd).toLowerCase() === resolve(INSTANCE_ROOT).toLowerCase();
+      return !!(cwd && INSTANCE_ROOT && resolve(cwd).toLowerCase() === resolve(INSTANCE_ROOT).toLowerCase());
     } finally {
       closeSync(fd);
     }
   } catch {
-    return false;
+    return null;
   }
 }
 function newestCodexTranscript() {
@@ -815,14 +848,27 @@ function newestCodexTranscript() {
 // A HUMAN-conversation codex session (TUI), as opposed to an agent-driven headless
 // `codex exec` run (cross-checks). The meta line stamps it: originator "codex-tui" /
 // source "cli" = interactive; "codex_exec" / "exec" = headless. Unreadable -> false.
+// Memoized per path like codexSessionForThisProject (same first-line-only answer, 2026-12-07);
+// an unfinished or unreadable first line answers false without being remembered.
+const codexInteractiveMemo = new Map();
 function codexSessionIsInteractive(path) {
+  if (codexInteractiveMemo.has(path)) return codexInteractiveMemo.get(path);
+  const v = codexSessionIsInteractiveUncached(path);
+  if (v === null) return false;
+  if (codexInteractiveMemo.size >= 20000) codexInteractiveMemo.clear();
+  codexInteractiveMemo.set(path, v);
+  return v;
+}
+function codexSessionIsInteractiveUncached(path) {
   try {
     const fd = openSync(path, "r");
     try {
       const buf = Buffer.alloc(Math.min(65536, statSync(path).size));
       const n = readSync(fd, buf, 0, buf.length, 0);
-      const first = buf.subarray(0, n).toString("utf8").split("\n")[0];
-      const o = JSON.parse(first);
+      const text = buf.subarray(0, n).toString("utf8");
+      const nl = text.indexOf("\n");
+      if (nl < 0) return null;   // first line not finished yet
+      const o = JSON.parse(text.slice(0, nl));
       const src = o?.payload?.source;
       const orig = String(o?.payload?.originator || "");
       if (src === "exec" || /exec/i.test(orig)) return false;
@@ -831,7 +877,7 @@ function codexSessionIsInteractive(path) {
       closeSync(fd);
     }
   } catch {
-    return false;
+    return null;
   }
 }
 // The token card's codex source (user decision 2026-07-09): "the codex a HUMAN is
@@ -1102,7 +1148,10 @@ const NOW_SCHEMA = "vortex-now/1";
 const NOW_ITEM_STATES = new Set(["running", "queued", "held", "waiting", "done", "failed", "stopped", "unknown"]);
 const NOW_RES_STATES = new Set(["ok", "busy", "maint", "down", "unknown"]);
 const NOW_REMOTE_TTL_MS = 10_000;
-const NOW_REMOTE_TIMEOUT_MS = 3_000;
+// 5 s (was 3 s, 2026-12-07): the abort timer is wall-clock, so any synchronous work elsewhere in this
+// process while a fetch is in flight eats into it. The main stall (blocking PowerShell in /api/status)
+// is gone, but a margin keeps a short remaining stall from flipping healthy sources to "unreachable".
+const NOW_REMOTE_TIMEOUT_MS = 5_000;
 const NOW_REMOTE_MAX_BYTES = 512 * 1024;
 const NOW_FEED_STALE_MS = 2 * 60_000;
 const NOW_SESSION_QUIET_MS = 30 * 60_000;   // idle session with nothing running → hidden after this
@@ -2516,17 +2565,33 @@ function readTokens() {
 // own count cache; Codex is counted from this project's recent session transcripts. Transcript mtime
 // is a rough liveness signal, but it is better for this dashboard than showing Claude-only zero while
 // Codex is actively writing. Kanban = hand-off checkbox items (`- [ ]` → todo, `- [x]` → done).
+//
+// psOutput is stale-while-revalidate and NEVER blocks the event loop (2026-12-07). It used to run
+// PowerShell with execFileSync; /api/status calls it ~4 times, so one status build froze the whole
+// server for 1-3 s (measured with --cpu-prof: spawnSync was the top self-time). Any remote /api/now
+// fetch in flight during that freeze hit its 3 s abort timer even though the response had already
+// arrived in ~0.2 s, so every remote source flipped to "unreachable (timeout)" together.
+// Now: return the last output for this exact script immediately, and if it is older than
+// PS_REFRESH_MS start ONE async refresh in the background (per script). The very first call returns
+// null (callers already treat null as "unknown → 0"), and a failed refresh stores null like before.
+const PS_REFRESH_MS = 2000;
+const PS_TIMEOUT_MS = 3000;
+const psCache = new Map(); // script -> { at, out, busy }
 function psOutput(script) {
   if (process.platform !== "win32") return null;
-  try {
-    return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      timeout: 3000,
-      encoding: "utf8",
-      windowsHide: true
-    }).trim();
-  } catch {
-    return null;
+  let c = psCache.get(script);
+  if (!c) { c = { at: 0, out: null, busy: false }; psCache.set(script, c); }
+  if (!c.busy && Date.now() - c.at >= PS_REFRESH_MS) {
+    c.busy = true;
+    try {
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+        { timeout: PS_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
+        (err, stdout) => { c.busy = false; c.at = Date.now(); c.out = err ? null : String(stdout).trim(); });
+    } catch {
+      c.busy = false; c.at = Date.now(); c.out = null;
+    }
   }
+  return c.out;
 }
 function psCount(script) {
   const out = psOutput(script);
