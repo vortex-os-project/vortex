@@ -629,8 +629,15 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
 export function renderAlwaysOnOnlyReport(ao: AlwaysOnSummary | null | undefined, error?: string | null, full = false): string {
   const lines = renderAlwaysOnLines(ao, error, full);
   if (lines.length === 0) return "";
+  // The banner must not claim a refresh that did not happen: the line below it
+  // would say the opposite.
+  const what = ao?.notRefreshed
+    ? "only the always-on rules bundle is handled, and this time it could NOT be refreshed (see the ❗ line)"
+    : ao
+      ? "only the always-on rules bundle was refreshed"
+      : "only the always-on rules bundle is handled, and it could not be built (see below)";
   return [
-    "> [VortEX: the session-start ritual is off (`autoRecord.sessionStart: false`) — only the always-on rules bundle was refreshed. Background context; nothing to relay unless a ❗ line is present (follow it, and tell the user what it says).]",
+    `> [VortEX: the session-start ritual is off (\`autoRecord.sessionStart: false\`) — ${what}. Background context; nothing to relay unless a ❗ line is present (follow it, and tell the user what it says).]`,
     ...lines,
   ].join("\n") + "\n";
 }

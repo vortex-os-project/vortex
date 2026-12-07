@@ -1454,6 +1454,28 @@ try {
       } else {
         log(`finding 11 (session-start-off-bundle) OK (bundle built, ${o.length}-char summary, ritual skipped)`);
       }
+      // finding 40 — the banner never claims a refresh that did not happen
+      {
+        const generated = await readFile(bundlePath, "utf8");
+        await writeFile(bundlePath, "a file of the user's own\n", "utf8");
+        const blocked = spawnSync(process.execPath, [join(repoRootForVerify(), "plugins", "session-rituals", "scripts", "vortex-cli.mjs"), "session-start"], {
+          encoding: "utf8",
+          cwd: offRoot,
+          input: "",
+          env: { ...process.env, VORTEX_REPO_ROOT: offRoot, CLAUDE_PROJECT_DIR: offRoot },
+          timeout: 120000,
+        });
+        const bo = blocked.stdout ?? "";
+        const banner = bo.split("\n")[0] ?? "";
+        await writeFile(bundlePath, generated, "utf8");
+        if (!banner.includes("could NOT be refreshed") || banner.includes("was refreshed") || !bo.includes("was NOT refreshed")) {
+          fail(`finding 40 (session-start-off-banner): with the bundle not refreshed the banner must say so, got:\n${bo.slice(0, 500)}`);
+        } else if (!o.split("\n")[0].includes("only the always-on rules bundle was refreshed")) {
+          fail(`finding 40 (session-start-off-banner): the normal banner changed unexpectedly: ${o.split("\n")[0]}`);
+        } else {
+          log("finding 40 (session-start-off-banner) OK (banner says NOT refreshed when the file was left alone, refreshed otherwise)");
+        }
+      }
       // finding 18 (round 3) — `--full` lists every bundle note on the minimal report too
       for (let i = 0; i < 8; i++) {
         await writeFile(join(offRoot, "data", "_memory", `circ-${i}.md`), "---\nscope: always\npriority: &a [*a]\n---\n\ncirc body\n", "utf8");
