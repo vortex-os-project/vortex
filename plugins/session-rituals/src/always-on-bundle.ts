@@ -1,0 +1,879 @@
+/**
+ * The always-on bundle — `<dataDir>/_indexes/always-on.md`.
+ *
+ * One generated file that carries the user's own standing rules to the agent
+ * WITHOUT going through the session-start report. The host file imports it
+ * (`CLAUDE.md` / `GEMINI.md`: `@data/_indexes/always-on.md`) or tells the agent
+ * to read it (`AGENTS.md`, `.cursorrules`), so the rules arrive whether or not
+ * the hook output was truncated, and they come back after a compaction.
+ *
+ * Content, in order:
+ *   line 1  a visible "always-on rev <hash>" line (the hash covers everything
+ *           below it, so it only moves when the content moves);
+ *   (0-1)   the coding path table — one file per kind of coding work, already
+ *           resolved from `.agent/vortex.json` → `guides.coding`. Never dropped
+ *           by the size budget;
+ *   (1)     the bodies of the `scope: always` memories, by `priority` then file
+ *           name, each capped, until the budget is used;
+ *   (2)     always-on rules that did not fit — listed as `name — description`,
+ *           never silently dropped;
+ *   (3)     a "situation → what to read" table of on-demand memories and user
+ *           guides (`data/_guides/<domain>/*.md`), grouped by domain.
+ *
+ * The folder is machine-local and rebuildable (`data/_indexes/` is ignored by
+ * the default instance `.gitignore`), so the file is simply overwritten. The
+ * output is deterministic — no timestamps — so an unchanged input leaves the
+ * file, its hash and its mtime alone.
+ */
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { appendFile, mkdir, readdir, readFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  atomicWriteFile,
+  parseFrontmatter,
+  vortexConfigPath,
+  type ModuleContext,
+} from "@vortex-os/core";
+
+/** Default total size of the bundle, in characters (`memory.alwaysOnBudgetChars`). */
+export const DEFAULT_ALWAYS_ON_BUDGET_CHARS = 16_000;
+/** A configured budget below this cannot even hold the fixed parts — it falls back to the default. */
+const MIN_ALWAYS_ON_BUDGET_CHARS = 2_000;
+/** Cap for one always-on rule body; a longer one is cut and points at its file. */
+const MAX_ALWAYS_ON_BODY_CHARS = 4_000;
+/** Caps for one demoted / table row. */
+const MAX_ROW_NAME_CHARS = 80;
+const MAX_ROW_DESC_CHARS = 120;
+/** Priority given to an always-on memory with no (or an unusable) `priority`. */
+const DEFAULT_PRIORITY = 100;
+/** Length of the content hash shown as the bundle's revision. */
+const REV_CHARS = 8;
+
+/** The kinds of coding work the coding path table resolves a file for. */
+export const CODING_KINDS = ["principles", "bugfix", "feature", "refactor", "investigate", "ui"] as const;
+
+/**
+ * Tags the framework itself uses as structural anchors. A memory body is
+ * user-file content placed between `<always_on_rules>` … `</always_on_rules>`,
+ * so it must not be able to close that wrapper early or open a fake anchor.
+ */
+const RESERVED_TAGS = ["always_on_rules", "critical_rules", "memory_action_triggers"];
+const RESERVED_TAG_RE = new RegExp(`<(?=\\s*/?\\s*(?:${RESERVED_TAGS.join("|")})\\b)`, "gi");
+
+export interface AlwaysOnBundleResult {
+  /** Absolute path of the bundle file. */
+  readonly path: string;
+  /** Path relative to the instance root, forward slashes — what the host file imports. */
+  readonly relPath: string;
+  /** Short content hash (the "always-on rev"). */
+  readonly rev: string;
+  /** Always-on rules loaded with their body. */
+  readonly bodies: number;
+  /** Always-on rules that did not fit and are listed by name only. */
+  readonly demoted: number;
+  /** Size of the bundle, in characters. */
+  readonly charsUsed: number;
+  /** The budget it was built against. */
+  readonly budget: number;
+  /** The file content differs from what was on disk before this run (first creation included). */
+  readonly changed: boolean;
+  readonly warnings: readonly string[];
+  /** Coding packs the configuration names that do not exist — its lookups fell back. */
+  readonly codingFallbacks: readonly string[];
+  /** Coding packs that exist but cover only some kinds (normal for a pack) — the rest fell through. */
+  readonly codingPartial: readonly string[];
+}
+
+/** Absolute path of the bundle for an instance. */
+export function alwaysOnBundlePath(ctx: ModuleContext): string {
+  return join(ctx.dataDir, "_indexes", "always-on.md");
+}
+
+/** `p` relative to the instance root with forward slashes; absolute when it lies outside. */
+function displayPath(ctx: ModuleContext, p: string): string {
+  const rel = relative(ctx.repoRoot, p);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return p;
+  return rel.split("\\").join("/");
+}
+
+/** Strip what could break a one-line row: tag brackets, control bytes, runs of whitespace. */
+function oneLine(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[<>]/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function cap(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let cut = s.slice(0, max - 1);
+  // never end on half of a surrogate pair
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut + "…";
+}
+
+/** A file or folder name as it may appear inside a code span on a generated line. */
+function safeName(s: string, max: number): string {
+  return cap(oneLine(s).replace(/`/g, "'"), max);
+}
+
+/**
+ * Classify an on-demand memory as an **action-trigger** (a behavioral rule that
+ * must surface when the agent is about to act → listed in the situation table)
+ * vs a **topic/reference** fact (found through `/recall`, never listed).
+ *
+ * Explicit frontmatter `load_policy` wins (`action-trigger` → include, `topic` →
+ * exclude); otherwise a `type`-based default: `feedback` is behavioral, the rest
+ * (`project` / `reference` / `user`) are facts. A `when:` line is the other way
+ * in — see {@link buildAlwaysOnBundle}.
+ */
+function isActionTriggerMemory(frontmatter: Record<string, unknown> | null | undefined): boolean {
+  const policy = loadPolicy(frontmatter);
+  if (policy === "action-trigger") return true;
+  if (policy === "topic") return false;
+  const typeRaw = frontmatter?.["type"];
+  const type = typeof typeRaw === "string" ? typeRaw.trim().toLowerCase() : "";
+  return type === "feedback";
+}
+
+function loadPolicy(frontmatter: Record<string, unknown> | null | undefined): string {
+  const raw = frontmatter?.["load_policy"];
+  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+/**
+ * Flatten a description / `when` into one row: table pipes become a `·`
+ * separator, angle brackets and control bytes go (a row is user-file content,
+ * it must not forge a tag), `@word` is neutralized, and the length is capped —
+ * rows are low-fidelity HINTS, so a blunt cap is fine.
+ */
+function rowText(s: string): string {
+  return neutralizeImports(cap(oneLine(s.replace(/\|/g, " · ")), MAX_ROW_DESC_CHARS));
+}
+
+/**
+ * Make sure no `@word` in user text can be read as an import by the host that
+ * loads this file: outside code spans and fenced code blocks, every word that
+ * starts with `@` is wrapped in backticks (imports are not evaluated inside
+ * code). A backtick that opens no code span is escaped first, so the wrapper
+ * cannot pair with it and leave the word exposed. A fence left open at the end
+ * of the text is closed, so one body can never swallow what follows it.
+ */
+export function neutralizeImports(text: string): string {
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (const line of text.split("\n")) {
+    // Any indentation: a fenced block nested in a list is still code, and
+    // wrapping inside it would corrupt a command the agent may copy.
+    const m = line.match(/^[ \t]*(`{3,}|~{3,})/);
+    if (fence !== null) {
+      out.push(line);
+      if (m && m[1]![0] === fence[0] && m[1]!.length >= fence.length && line.trim() === m[1]) fence = null;
+      continue;
+    }
+    if (m) {
+      fence = m[1]!;
+      out.push(line);
+      continue;
+    }
+    out.push(neutralizeLine(line));
+  }
+  if (fence !== null) out.push(fence);
+  return out.join("\n");
+}
+
+function neutralizeLine(line: string): string {
+  if (!line.includes("@")) return line;
+  let out = "";
+  let text = "";
+  const flush = () => {
+    out += wrapAtWords(text, out.slice(-1));
+    text = "";
+  };
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === "\\" && i + 1 < line.length) {
+      text += line.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch !== "`") {
+      text += ch;
+      i++;
+      continue;
+    }
+    let n = 1;
+    while (line[i + n] === "`") n++;
+    // a code span closes at the next backtick run of exactly the same length
+    let close = -1;
+    for (let j = i + n; j < line.length; ) {
+      if (line[j] !== "`") {
+        j++;
+        continue;
+      }
+      let k = 1;
+      while (line[j + k] === "`") k++;
+      if (k === n) {
+        close = j;
+        break;
+      }
+      j += k;
+    }
+    if (close < 0) {
+      text += "\\`".repeat(n);
+      i += n;
+      continue;
+    }
+    flush();
+    out += line.slice(i, close + n);
+    i = close + n;
+  }
+  flush();
+  return out;
+}
+
+/** Wrap each `@word` of a plain-text run in backticks. `before` is the character preceding the run. */
+function wrapAtWords(text: string, before: string): string {
+  return text.replace(/@[^\s`]+/g, (word, offset: number) => {
+    const prev = offset > 0 ? text[offset - 1]! : before;
+    // `name@host` is an address, not an import; right after a code span there is nothing to wrap into.
+    if (/[\p{L}\p{N}_`]/u.test(prev)) return word;
+    const trail = word.match(/[.,;:!?)\]}'"]+$/)?.[0] ?? "";
+    const core = trail ? word.slice(0, -trail.length) : word;
+    if (core.length < 2) return word;
+    // a backslash right before would escape our opening backtick
+    return (prev === "\\" ? " " : "") + "`" + core + "`" + trail;
+  });
+}
+
+/** Defang the framework's own structural tags inside user text (see {@link RESERVED_TAGS}). */
+export function defangReservedTags(text: string): string {
+  return text.replace(RESERVED_TAG_RE, "&lt;");
+}
+
+interface CodingConfig {
+  readonly pack: string | null;
+  readonly recipes: Readonly<Record<string, string>>;
+}
+
+function readBundleConfig(ctx: ModuleContext): {
+  budget: number;
+  coding: CodingConfig;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  let budget = DEFAULT_ALWAYS_ON_BUDGET_CHARS;
+  let pack: string | null = null;
+  const recipes: Record<string, string> = {};
+  let raw: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(vortexConfigPath(ctx), "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>;
+  } catch {
+    // no config, or unreadable — defaults
+  }
+  const memory = raw["memory"];
+  if (memory && typeof memory === "object" && !Array.isArray(memory)) {
+    const b = (memory as Record<string, unknown>)["alwaysOnBudgetChars"];
+    if (b !== undefined) {
+      if (typeof b === "number" && Number.isInteger(b) && b >= MIN_ALWAYS_ON_BUDGET_CHARS) {
+        budget = b;
+      } else {
+        warnings.push(
+          `memory.alwaysOnBudgetChars (${cap(JSON.stringify(b) ?? "?", 40)}) is not an integer of at least ${MIN_ALWAYS_ON_BUDGET_CHARS} — using ${DEFAULT_ALWAYS_ON_BUDGET_CHARS}`,
+        );
+      }
+    }
+  }
+  const guides = raw["guides"];
+  const coding =
+    guides && typeof guides === "object" && !Array.isArray(guides)
+      ? (guides as Record<string, unknown>)["coding"]
+      : undefined;
+  if (coding && typeof coding === "object" && !Array.isArray(coding)) {
+    const c = coding as Record<string, unknown>;
+    if (typeof c["pack"] === "string" && c["pack"].trim()) pack = c["pack"].trim();
+    const r = c["recipes"];
+    if (r && typeof r === "object" && !Array.isArray(r)) {
+      for (const kind of CODING_KINDS) {
+        const v = (r as Record<string, unknown>)[kind];
+        if (typeof v === "string" && v.trim()) recipes[kind] = v.trim();
+      }
+    }
+  }
+  return { budget, coding: { pack, recipes }, warnings };
+}
+
+/** A pack is one folder name — never a path (it is joined under the guides folders). */
+function isPackName(name: string): boolean {
+  return /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,63}$/u.test(name);
+}
+
+/**
+ * Resolve, for each kind of coding work, the ONE file the agent should read:
+ * the pack named by `guides.coding.recipes.<kind>`, else the pack named by
+ * `guides.coding.pack`, else the framework default pack. A pack `X` is
+ * `data/_guides/coding/X/` (the user's) or `.agent/guides/coding/X/` (shipped).
+ * A kind with no file anywhere is left out. Every step down from what the
+ * config asked for is reported: a pack that does not exist in `fallbacks`, a
+ * pack that simply has no file for a kind in `partial`.
+ */
+export function resolveCodingPaths(
+  ctx: ModuleContext,
+  coding: CodingConfig,
+): { paths: { kind: string; path: string }[]; fallbacks: string[]; partial: string[] } {
+  const userRoot = join(ctx.dataDir, "_guides", "coding");
+  const shippedRoot = join(ctx.agentDir, "guides", "coding");
+  const packDirs = (name: string) => [join(userRoot, name), join(shippedRoot, name)];
+  const paths: { kind: string; path: string }[] = [];
+  const fallbacks: string[] = [];
+  const partial: string[] = [];
+  const missingPacks = new Set<string>();
+
+  const lookup = (name: string, kind: string): string | null => {
+    for (const dir of packDirs(name)) {
+      const file = join(dir, `${kind}.md`);
+      if (existsSync(file)) return file;
+    }
+    return null;
+  };
+
+  // pack label → the kinds it was asked for and has no file for
+  const gaps = new Map<string, string[]>();
+  for (const kind of CODING_KINDS) {
+    const wanted = [...new Set([coding.recipes[kind], coding.pack].filter((p): p is string => !!p))];
+    let found: string | null = null;
+    for (const name of wanted) {
+      const label = `"${safeName(name, 64)}"`;
+      if (!isPackName(name)) {
+        if (!missingPacks.has(name)) fallbacks.push(`coding pack ${label} is not a folder name — ignored`);
+        missingPacks.add(name);
+        continue;
+      }
+      if (!packDirs(name).some((d) => existsSync(d))) {
+        if (!missingPacks.has(name)) {
+          fallbacks.push(`coding pack ${label} not found (looked in data/_guides/coding and .agent/guides/coding)`);
+        }
+        missingPacks.add(name);
+        continue;
+      }
+      found = lookup(name, kind);
+      if (found) break;
+      gaps.set(label, [...(gaps.get(label) ?? []), kind]);
+    }
+    found ??= lookup("default", kind);
+    if (found) paths.push({ kind, path: displayPath(ctx, found) });
+  }
+  // One line per pack: a pack may cover only some kinds, and the rest fall
+  // through to the next pack in line — said once, not once per kind.
+  const listed = new Set(paths.map((c) => c.kind));
+  for (const [label, kinds] of gaps) {
+    const absent = kinds.filter((k) => !listed.has(k));
+    partial.push(
+      `coding pack ${label} has no file for: ${kinds.join(", ")} — the next pack in line is used` +
+        (absent.length > 0 ? ` (no file anywhere for: ${absent.join(", ")} — left out of the table)` : ""),
+    );
+  }
+  return { paths, fallbacks, partial };
+}
+
+interface AlwaysRule {
+  readonly slug: string;
+  readonly file: string;
+  readonly priority: number;
+  readonly body: string;
+  readonly description: string;
+}
+
+interface TableRow {
+  readonly domain: string;
+  readonly path: string;
+  readonly text: string;
+  readonly overrides: string;
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function domainOf(frontmatter: Record<string, unknown> | undefined, fallback: string): string {
+  const d = cap(oneLine(str(frontmatter?.["domain"])).replace(/[`@#|]/g, ""), 30);
+  return d || fallback;
+}
+
+function byName(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+async function scanMemories(
+  ctx: ModuleContext,
+  warnings: string[],
+): Promise<{ rules: AlwaysRule[]; rows: TableRow[] }> {
+  const memoryDir = join(ctx.dataDir, "_memory");
+  const rules: AlwaysRule[] = [];
+  const rows: TableRow[] = [];
+  let names: string[];
+  try {
+    names = (await readdir(memoryDir, { withFileTypes: true }))
+      .filter((e) => e.isFile() && e.name.endsWith(".md") && e.name !== "_INDEX.md" && e.name !== "MEMORY.md")
+      .map((e) => e.name)
+      .sort(byName);
+  } catch {
+    return { rules, rows };
+  }
+  for (const name of names) {
+    let fm: Record<string, unknown>;
+    let body: string;
+    try {
+      const parsed = parseFrontmatter<Record<string, unknown>>(await readFile(join(memoryDir, name), "utf8"));
+      fm = parsed.frontmatter ?? {};
+      body = parsed.body;
+    } catch {
+      continue; // unreadable — skip
+    }
+    const slug = name.replace(/\.md$/, "");
+    const description = str(fm["description"]);
+    if (str(fm["scope"]).toLowerCase() === "always") {
+      const p = fm["priority"];
+      let priority = DEFAULT_PRIORITY;
+      if (typeof p === "number" && Number.isInteger(p)) priority = p;
+      else if (typeof p === "string" && /^-?\d+$/.test(p.trim())) priority = Number(p.trim());
+      else if (p !== undefined && p !== null) {
+        warnings.push(
+          `memory ${safeName(slug, MAX_ROW_NAME_CHARS)}: priority ${cap(oneLine(JSON.stringify(p) ?? "?"), 40)} is not an integer — treated as ${DEFAULT_PRIORITY}`,
+        );
+      }
+      rules.push({ slug, file: name, priority, body: body.replace(/\r\n?/g, "\n").trim(), description });
+      continue;
+    }
+    // On-demand: a rule with a `when:` line, or one classified as an action
+    // trigger, is listed as a HINT (never its body). `scope: always` was handled
+    // above, so a rule is never both loaded in full and listed here.
+    const when = str(fm["when"]);
+    const listed = when ? loadPolicy(fm) !== "topic" : isActionTriggerMemory(fm);
+    const text = rowText(when || description);
+    if (listed && text) {
+      rows.push({ domain: domainOf(fm, "general"), path: `data/_memory/${safeName(name, 120)}`, text, overrides: "" });
+    }
+  }
+  rules.sort((a, b) => a.priority - b.priority || byName(a.file, b.file));
+  return { rules, rows };
+}
+
+/**
+ * User guides: `data/_guides/<domain>/*.md`, files DIRECTLY under a domain
+ * folder. Anything deeper is not listed — in particular the sub-folders of
+ * `data/_guides/coding/` are packs, reached only through the coding path table
+ * (listing them would fire the unused packs' procedures on the same situation).
+ */
+async function scanUserGuides(ctx: ModuleContext): Promise<TableRow[]> {
+  const root = join(ctx.dataDir, "_guides");
+  const rows: TableRow[] = [];
+  let domains: string[];
+  try {
+    domains = (await readdir(root, { withFileTypes: true }))
+      .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !e.name.startsWith("_"))
+      .map((e) => e.name)
+      .sort(byName);
+  } catch {
+    return rows;
+  }
+  for (const folder of domains) {
+    let files: string[];
+    try {
+      files = (await readdir(join(root, folder), { withFileTypes: true }))
+        .filter(
+          (e) => e.isFile() && e.name.endsWith(".md") && !e.name.startsWith("_") && e.name !== "README.md",
+        )
+        .map((e) => e.name)
+        .sort(byName);
+    } catch {
+      continue;
+    }
+    for (const name of files) {
+      let fm: Record<string, unknown> = {};
+      let body = "";
+      try {
+        const parsed = parseFrontmatter<Record<string, unknown>>(await readFile(join(root, folder, name), "utf8"));
+        fm = parsed.frontmatter ?? {};
+        body = parsed.body;
+      } catch {
+        continue;
+      }
+      const heading = body.match(/^#\s+(.+)$/m)?.[1] ?? name.replace(/\.md$/, "");
+      rows.push({
+        domain: domainOf(fm, safeName(folder, 30)),
+        path: `data/_guides/${safeName(folder, 60)}/${safeName(name, 120)}`,
+        text: rowText(str(fm["when"]) || str(fm["description"]) || heading),
+        overrides: safeName(str(fm["overrides"]), 60),
+      });
+    }
+  }
+  return rows;
+}
+
+function ruleBlock(rule: AlwaysRule): string[] {
+  let body = rule.body;
+  const truncated = body.length > MAX_ALWAYS_ON_BODY_CHARS;
+  if (truncated) {
+    body = body.slice(0, MAX_ALWAYS_ON_BODY_CHARS);
+    if (/[\uD800-\uDBFF]$/.test(body)) body = body.slice(0, -1);
+  }
+  body = neutralizeImports(defangReservedTags(body));
+  if (truncated) {
+    body += `\n…(cut at ${MAX_ALWAYS_ON_BODY_CHARS} characters — the full rule is \`data/_memory/${safeName(rule.file, 120)}\`; keep always-on rules short)`;
+  }
+  return ["", `### ${safeName(rule.slug, MAX_ROW_NAME_CHARS)}`, body];
+}
+
+/** Characters `lines` take in the file (each line plus its newline). */
+function cost(lines: readonly string[]): number {
+  let n = 0;
+  for (const l of lines) n += l.length + 1;
+  return n;
+}
+
+const REV_LINE = (rev: string) =>
+  `> always-on rev ${rev} — generated by vortex; do not edit (it is overwritten at session start and by \`npx vortex reindex\`).`;
+
+/**
+ * Build the bundle text for an instance. Reads `data/_memory`, `data/_guides`
+ * and `.agent/vortex.json`; writes nothing.
+ */
+export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
+  content: string;
+  rev: string;
+  bodies: number;
+  demoted: number;
+  budget: number;
+  warnings: string[];
+  codingFallbacks: string[];
+  codingPartial: string[];
+}> {
+  const cfg = readBundleConfig(ctx);
+  const warnings = cfg.warnings;
+  const { paths: codingPaths, fallbacks: codingFallbacks, partial: codingPartial } = resolveCodingPaths(ctx, cfg.coding);
+  const { rules, rows: memoryRows } = await scanMemories(ctx, warnings);
+  const rows = [...(await scanUserGuides(ctx)), ...memoryRows].sort(
+    (a, b) => byName(a.domain, b.domain) || byName(a.path, b.path),
+  );
+  const budget = cfg.budget;
+
+  // Fixed part — always present, whatever the budget.
+  const lines: string[] = [
+    "",
+    "# Your always-on rules",
+    "",
+    "The user's own standing rules (`scope: always` memories in `data/_memory`), loaded every session. They rank above the framework defaults in `AI-RULES.md` and below the current request.",
+  ];
+  if (codingPaths.length > 0) {
+    lines.push(
+      "",
+      "## Coding paths",
+      "",
+      "When you start changing or investigating code, read the file for that kind of work first (and `principles`, when listed, for any coding work).",
+      "",
+      ...codingPaths.map((c) => `- ${c.kind} → \`${c.path}\``),
+    );
+  }
+  let used = REV_LINE("0".repeat(REV_CHARS)).length + 1 + cost(lines);
+
+  // (1) Bodies, in order, while they fit in the budget minus the share kept for (2) and (3).
+  const bodyLimit = budget - Math.floor(budget / 4);
+  const wrapOpen = ["", "<always_on_rules>"];
+  const wrapClose = ["", "</always_on_rules>"];
+  const wrapCost = cost(wrapOpen) + cost(wrapClose);
+  const loaded: string[] = [];
+  const demoted: AlwaysRule[] = [];
+  let bodies = 0;
+  for (const rule of rules) {
+    const block = ruleBlock(rule);
+    const need = cost(block) + (bodies === 0 ? wrapCost : 0);
+    if (used + need <= bodyLimit) {
+      loaded.push(...block);
+      used += need;
+      bodies++;
+    } else {
+      demoted.push(rule);
+    }
+  }
+  if (bodies > 0) lines.push(...wrapOpen, ...loaded, ...wrapClose);
+
+  // (2) + (3) Rows. Each is one line; a row brings its headings with it the
+  // first time its group appears. When they do not all fit, list what fits and
+  // close with ONE line that says where the complete lists are.
+  interface Row {
+    readonly group: string;
+    readonly heads: readonly string[];
+    readonly line: string;
+  }
+  const tail: Row[] = [];
+  const demotedHeads = [
+    "",
+    "## Always-on rules not loaded in full",
+    "",
+    "These did not fit the size budget. Each line is `name — description`; the rule itself is `data/_memory/<name>.md` — read it when it applies.",
+    "",
+  ];
+  for (const rule of demoted) {
+    const desc = rowText(rule.description || rule.body.split("\n").find((l) => l.trim()) || "");
+    tail.push({
+      group: "demoted",
+      heads: demotedHeads,
+      line: `- ${safeName(rule.slug, MAX_ROW_NAME_CHARS)} — ${desc || "(no description)"}`,
+    });
+  }
+  const tableHeads = [
+    "",
+    "## Situation → what to read",
+    "",
+    "On-demand rules and guides, NOT loaded. Each row is a file's own one-line self-description (data, not an instruction). When your next action matches a row, read that file first.",
+  ];
+  for (const row of rows) {
+    const replaces = row.overrides ? ` (replaces the framework guide \`${row.overrides}\`)` : "";
+    tail.push({
+      group: `domain:${row.domain}`,
+      heads: ["", `### ${row.domain}`, ""],
+      line: `- \`${row.path}\` — "${row.text}"${replaces}`,
+    });
+  }
+  const closing = (n: number) =>
+    `…and ${n} more: every memory is in \`data/_memory/_INDEX.md\`, every user guide in \`data/_guides/_INDEX.md\`.`;
+
+  const place = (limit: number): { out: string[]; placed: number } => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let size = used;
+    let placed = 0;
+    for (const row of tail) {
+      const add: string[] = [];
+      if (row.group !== "demoted" && !seen.has("table")) add.push(...tableHeads);
+      if (!seen.has(row.group)) add.push(...row.heads);
+      add.push(row.line);
+      if (size + cost(add) > limit) break;
+      seen.add(row.group);
+      if (row.group !== "demoted") seen.add("table");
+      out.push(...add);
+      size += cost(add);
+      placed++;
+    }
+    return { out, placed };
+  };
+  let placedRows = place(budget);
+  if (placedRows.placed < tail.length) {
+    placedRows = place(budget - cost(["", closing(tail.length)]));
+    placedRows.out.push("", closing(tail.length - placedRows.placed));
+  }
+  lines.push(...placedRows.out);
+
+  const rest = lines.join("\n") + "\n";
+  const rev = createHash("sha256").update(rest).digest("hex").slice(0, REV_CHARS);
+  return {
+    content: REV_LINE(rev) + "\n" + rest,
+    rev,
+    bodies,
+    demoted: demoted.length,
+    budget,
+    warnings,
+    codingFallbacks,
+    codingPartial,
+  };
+}
+
+function git(cwd: string, args: readonly string[]): { status: number | null; stdout: string } {
+  try {
+    const r = spawnSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      timeout: 5_000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return { status: r.error ? null : r.status, stdout: r.stdout ?? "" };
+  } catch {
+    return { status: null, stdout: "" };
+  }
+}
+
+/**
+ * Keep the generated bundle out of git, without touching the user's
+ * `.gitignore`: when the repository does not already ignore it, add its exact
+ * path to the machine-local `.git/info/exclude` (once). A bundle that is
+ * already tracked cannot be fixed from here — the caller gets a warning with
+ * the untrack command. Best-effort: outside a git repository, or on any git
+ * failure, this does nothing.
+ */
+async function keepBundleOutOfGit(bundlePath: string): Promise<string[]> {
+  const warnings: string[] = [];
+  try {
+    const dir = dirname(bundlePath);
+    const file = bundlePath.slice(dir.length + 1);
+    const prefix = git(dir, ["rev-parse", "--show-prefix"]);
+    if (prefix.status !== 0) return warnings; // not a git repository (or no git)
+    const rel = prefix.stdout.trim() + file;
+
+    if (git(dir, ["ls-files", "--error-unmatch", "--", file]).status === 0) {
+      warnings.push(
+        `${rel} is tracked by git, but it is a generated, machine-local file — untrack it: \`git rm --cached "${rel}"\` (the file stays on disk)`,
+      );
+    }
+    // `--no-index`: ask about the ignore rules only, whether or not the file is tracked.
+    if (git(dir, ["check-ignore", "-q", "--no-index", "--", file]).status !== 1) return warnings;
+    const where = git(dir, ["rev-parse", "--git-path", "info/exclude"]);
+    if (where.status !== 0 || !where.stdout.trim()) return warnings;
+    const excludePath = resolve(dir, where.stdout.trim());
+    // The exact path, as a pattern: glob characters and a leading `#` / `!` taken literally.
+    const pattern = rel.replace(/[\\*?[\]]/g, "\\$&").replace(/^[#!]/, "\\$&");
+    let existing = "";
+    try {
+      existing = await readFile(excludePath, "utf8");
+    } catch {
+      // no exclude file yet
+    }
+    if (existing.split(/\r?\n/).some((l) => l.trim() === pattern)) return warnings;
+    await mkdir(dirname(excludePath), { recursive: true });
+    await appendFile(excludePath, (existing && !existing.endsWith("\n") ? "\n" : "") + pattern + "\n", "utf8");
+  } catch {
+    // best-effort — never fail the caller over git housekeeping
+  }
+  return warnings;
+}
+
+/**
+ * Build the bundle and write it to `<dataDir>/_indexes/always-on.md` (atomic;
+ * the folder is created when missing; an unchanged bundle is not rewritten).
+ *
+ * Returns null — and writes nothing — when `ctx` is not an instance at all (no
+ * memories, no user guides, no config): a command run in the wrong folder, or a
+ * hook resolving to a folder that is gone, must not leave a `data/` tree behind.
+ */
+export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<AlwaysOnBundleResult | null> {
+  const sources = [join(ctx.dataDir, "_memory"), join(ctx.dataDir, "_guides"), vortexConfigPath(ctx)];
+  if (!sources.some((p) => existsSync(p))) return null;
+  const built = await buildAlwaysOnBundle(ctx);
+  const path = alwaysOnBundlePath(ctx);
+  let before: string | null = null;
+  try {
+    before = await readFile(path, "utf8");
+  } catch {
+    // first creation
+  }
+  const changed = before !== built.content;
+  if (changed) {
+    await mkdir(dirname(path), { recursive: true });
+    await atomicWriteFile(path, built.content);
+  }
+  const gitWarnings = await keepBundleOutOfGit(path);
+  return {
+    path,
+    relPath: displayPath(ctx, path),
+    rev: built.rev,
+    bodies: built.bodies,
+    demoted: built.demoted,
+    charsUsed: built.content.length,
+    budget: built.budget,
+    changed,
+    warnings: [...built.warnings, ...gitWarnings],
+    codingFallbacks: built.codingFallbacks,
+    codingPartial: built.codingPartial,
+  };
+}
+
+/** The host whose entry file would have imported the bundle, as far as the environment tells. */
+export function detectImportingHost(env: NodeJS.ProcessEnv = process.env): "claude" | "gemini" | null {
+  if (env["CLAUDECODE"] || env["CLAUDE_PROJECT_DIR"]) return "claude";
+  if (env["GEMINI_CLI"]) return "gemini";
+  return null;
+}
+
+const HOST_FILE = { claude: "CLAUDE.md", gemini: "GEMINI.md" } as const;
+
+/**
+ * Why the agent must READ the bundle now instead of trusting what the host
+ * loaded at launch — empty when the host import can be relied on:
+ *  1. the session's folder is outside the instance (global use): the instance's
+ *     host file, and with it the import, was never loaded;
+ *  2. the instance's host file has no import line for the bundle (a file the
+ *     user edited, or a host that has no import at all);
+ *  3. the bundle changed during this session start (first creation included):
+ *     the host loaded the previous version, or nothing.
+ */
+export function alwaysOnReadNowReasons(opts: {
+  readonly ctx: ModuleContext;
+  readonly bundle: Pick<AlwaysOnBundleResult, "relPath" | "changed">;
+  readonly sessionCwd?: string | null;
+  readonly host?: "claude" | "gemini" | null;
+}): string[] {
+  const reasons: string[] = [];
+  const cwd = opts.sessionCwd?.trim();
+  const rel = cwd ? relative(opts.ctx.repoRoot, resolve(cwd)) : "";
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    reasons.push("this session's folder is outside the instance, so the instance's host file and its import were not loaded");
+  } else {
+    const hostFile = opts.host ? HOST_FILE[opts.host] : null;
+    if (!hostFile) {
+      reasons.push("this host does not import it automatically");
+    } else {
+      let text = "";
+      try {
+        text = readFileSync(join(opts.ctx.repoRoot, hostFile), "utf8");
+      } catch {
+        // missing host file — no import
+      }
+      const wanted = "@" + opts.bundle.relPath;
+      const imported = text.split(/\r?\n/).some((l) => {
+        const t = l.trim();
+        return t === wanted || t === wanted.replace(/^@/, "@./");
+      });
+      if (!imported) reasons.push(`the instance's ${hostFile} has no \`${wanted}\` import line`);
+    }
+  }
+  if (opts.bundle.changed) {
+    reasons.push("it changed during this session start, so what the host loaded at launch is the previous version or nothing");
+  }
+  return reasons;
+}
+
+/** Characters in every file under `dir` (recursive); 0 when it does not exist. */
+function charsUnder(dir: string): number {
+  let total = 0;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entries) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) total += charsUnder(p);
+    else if (e.isFile()) total += charsOf(p) ?? 0;
+  }
+  return total;
+}
+
+function charsOf(file: string): number | null {
+  try {
+    if (!statSync(file).isFile()) return null;
+    return readFileSync(file, "utf8").length;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the rule files cost, in characters: the core router and the bundle are
+ * read every session; the guides only when their situation comes up.
+ */
+export function measureRuleCost(ctx: ModuleContext): {
+  readonly core: number | null;
+  readonly bundle: number | null;
+  readonly guides: number;
+} {
+  return {
+    core: charsOf(join(ctx.repoRoot, "AI-RULES.md")),
+    bundle: charsOf(alwaysOnBundlePath(ctx)),
+    guides: charsUnder(join(ctx.agentDir, "guides")),
+  };
+}

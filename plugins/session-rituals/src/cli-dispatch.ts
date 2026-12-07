@@ -67,6 +67,13 @@ import { parseHookStdin, readHookStream, waitForTranscriptStability, liveSkipFor
 import { pruneHandoffs } from "./handoff.js";
 import { resolveTemplatesDir } from "./commands/vortex.js";
 import { autoReindexMemory } from "./commands/reindex.js";
+import {
+  alwaysOnReadNowReasons,
+  detectImportingHost,
+  generateAlwaysOnBundle,
+  measureRuleCost,
+  type AlwaysOnBundleResult,
+} from "./always-on-bundle.js";
 import { frameworkBookkeepingPrefix, ownershipManifestRelPath, runTemplatesUpdate } from "./update.js";
 import { attemptArchiveOnlyAutoseal } from "./reconcile.js";
 export { attemptArchiveOnlyAutoseal };
@@ -629,7 +636,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
     // Ritual subcommands that run a hook-style report rather than a slash
     // command. These do NOT need the registry/embedder, so probe is skipped.
     if (argv[0] === "session-start") {
-      await runSessionStart(repoRoot, out);
+      await runSessionStart(repoRoot, out, { full: argv.includes("--full") });
       return 0;
     }
     if (argv[0] === "session-end") {
@@ -742,7 +749,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
         .join("\n");
       err(
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
-          `  session-start  —  emit the start-of-session boot report (git pull + data counts + archive sync)\n` +
+          `  session-start  —  emit the start-of-session boot report (git pull + data counts + archive sync; kept within the hook-output size budget — \`--full\` prints all of it)\n` +
           `  session-end    —  best-effort archive sync at wind-down, incl. the ending session itself when the host pipes its hook payload (crash-safe — session-start repeats it)\n` +
           `  session-tick   —  mid-session archive streaming (Stop hook; opt-in via autoRecord.archiveTickMinutes — throttled, archive-only push, never pulls)\n` +
           `  catch-up       —  explicit archive sync now (ingest closed sessions, sweep raw copies, auto-commit, opt-in push); run before a manual sync\n` +
@@ -1568,7 +1575,11 @@ export function parseStartSource(raw: string): string | null {
   }
 }
 
-async function runSessionStart(repoRoot: string, out: (s: string) => void): Promise<void> {
+async function runSessionStart(
+  repoRoot: string,
+  out: (s: string) => void,
+  opts: { readonly full?: boolean } = {},
+): Promise<void> {
   const ctx = makeContext(repoRoot);
   const config = loadVortexConfig(ctx);
   if (!config.autoRecord.sessionStart) return; // disabled via vortex.json
@@ -1685,6 +1696,31 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   // diverged — never write into a tree the user must reconcile first.
   if (config.autoRecord.reindex && !git?.conflict) {
     await autoReindexMemory(ctx);
+  }
+
+  // Rebuild the always-on bundle (the user's `scope: always` rules + the
+  // on-demand table the host file imports). After the pull and the memory
+  // reindex so it reflects what just arrived; NOT gated on a clean pull — the
+  // bundle lives in the machine-local, git-ignored `data/_indexes/`, so writing
+  // it never touches a tree the user must reconcile. When the host cannot have
+  // the current copy in context, the report tells the agent to read it now.
+  let alwaysOn: (AlwaysOnBundleResult & { readNow: string[] }) | null = null;
+  let alwaysOnError: string | null = null;
+  try {
+    const bundle = await generateAlwaysOnBundle(ctx);
+    alwaysOn = bundle && {
+      ...bundle,
+      readNow: alwaysOnReadNowReasons({
+        ctx,
+        bundle,
+        // The folder the host loaded its entry file from: the project dir the
+        // hook was started for, else wherever this command was run.
+        sessionCwd: process.env.CLAUDE_PROJECT_DIR?.trim() || process.cwd(),
+        host: detectImportingHost(),
+      }),
+    };
+  } catch (e) {
+    alwaysOnError = (e as Error)?.message ?? String(e);
   }
 
   const report = await collectSessionStartReport(ctx, { environment });
@@ -2246,6 +2282,10 @@ async function runSessionStart(repoRoot: string, out: (s: string) => void): Prom
   out(
     renderSessionStartReport(report, {
       git,
+      full: opts.full || undefined,
+      alwaysOn: alwaysOn ?? undefined,
+      alwaysOnError: alwaysOnError ?? undefined,
+      ruleCost: measureRuleCost(ctx),
       startSource,
       lockReclaimedMs: lockReclaimedMs ?? undefined,
       baseVersion,

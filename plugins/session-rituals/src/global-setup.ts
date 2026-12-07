@@ -173,6 +173,8 @@ export function renderGlobalBlock(instanceRoot: string): string {
     `A VortEX instance lives at: \`${instanceRoot}\``,
     "",
     "When doing VortEX work (worklog, decisions, recall, memory) — or any substantive coding you want VortEX's working rules for — read that instance's `AI-RULES.md` and follow it. Run `vortex` commands so they record to that instance (they resolve it automatically; or pass `VORTEX_REPO_ROOT=<instance path>`). Stay in the current folder — do not `cd` into the instance.",
+    "",
+    `This user's own always-on rules are in \`${join(instanceRoot, "data", "_indexes", "always-on.md")}\` (generated). Outside the instance folder nothing loads that file for you — read it when the session-start report tells you to, and before VortEX work.`,
     BLOCK_END,
   ].join("\n");
 }
