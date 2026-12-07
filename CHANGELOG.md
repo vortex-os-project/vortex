@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [Unreleased]
+
+### Changed
+- **Meter tiles on "Running now" are larger and mark a crossed threshold with a filled pill.** When a source gives `warn` / `crit` thresholds and a meter reaches one, the tile's border, its bar and a filled pill with the word ("warn" / "high"; Korean "주의" / "높음", was "위험") take the level colour, so a hot or full machine stands out at a glance. Tiles are taller with a bigger number. Utilisation meters without thresholds never change colour: a busy machine is not a warning.
+
 ## [@vortex-os/base 0.18.53] — 2026-12-07
 
 ### Fixed
