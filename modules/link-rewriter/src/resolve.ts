@@ -130,7 +130,9 @@ async function walk(
   for (const dirent of entries) {
     const name = dirent.name;
     if (dirent.isDirectory()) {
-      if (name.startsWith(".")) continue;
+      // `_indexes` holds machine-generated files (e.g. the always-on bundle, which
+      // repeats memory bodies): neither a link source nor a link target.
+      if (name.startsWith(".") || name === "_indexes") continue;
       await walk(rootDir, join(dir, name), byBasename, byRelPath, additionalExts);
       continue;
     }
