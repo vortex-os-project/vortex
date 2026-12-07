@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- reviewed: 0.18.50 2026-12-07 -->
+<!-- reviewed: 0.18.53 2026-12-07 -->
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -110,7 +110,7 @@
     <div class="branch"><div class="tag">에이전트가 실수할 때</div>
       <div class="node auto"><b>실패 장부</b> — 같은 실수 2회=규칙 게이트 의무화, 3회=기계적 방지책 제안(사다리).</div></div>
     <div class="branch"><div class="tag">턴과 도구 호출마다 (훅)</div>
-      <div class="node auto"><b>지금 돌아가는 일 기록</b> — <code>vortex now-record</code>. 요청, 턴 끝, 서브에이전트, 백그라운드 명령, <code>codex exec</code> 교차 검토, 예약 작업을 세션마다 작은 파일 하나에 비동기로 적고, 대시보드 맨 위 "지금 돌아가는 일" 칸이 읽음. 끄기: <code>dashboard.nowBoard: false</code>.</div></div>
+      <div class="node auto"><b>지금 돌아가는 일 기록</b> — <code>vortex now-record</code>. 요청, 턴 끝, 서브에이전트, 백그라운드 명령, <code>codex exec</code> 교차 검토, 예약 작업을 세션마다 작은 파일 하나에 비동기로 적고, 대시보드 맨 위 "지금 돌아가는 일" 칸이 읽음. 원격 출처는 우선순위 줄(<code>lanes</code>), 예약 칸(<code>reserved</code>), 요약 숫자(<code>counts</code>), 계기(<code>warn</code>/<code>crit</code> 기준을 넘을 때만 "주의"/"위험")를 보낼 수 있고, 숫자만 다른 끝난 일은 "×n"으로 묶여 보임. 끄기: <code>dashboard.nowBoard: false</code>.</div></div>
     <div class="branch"><div class="tag">과거를 언급할 때</div>
       <div class="node auto"><b>recall</b> — 키워드+의미 검색으로 지난 기록·대화를 한 문장으로 환기.</div></div>
   </div>
