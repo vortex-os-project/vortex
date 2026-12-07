@@ -44,6 +44,7 @@ import {
   ownershipManifestRelPath,
   parkForeignGuides,
   repairOwnershipManifest,
+  slotOccupied,
   runTemplatesUpdate,
   writeOwnershipManifest,
   type VortexUpdateResult,
@@ -526,7 +527,7 @@ async function installCommandTemplates(repoRoot: string, templatesDir: string | 
   for (const name of await readdir(commandsDir)) {
     if (!name.endsWith(".md")) continue;
     const dest = join(destDir, name);
-    if (existsSync(dest)) continue;
+    if (slotOccupied(dest)) continue;
     await copyFile(join(commandsDir, name), dest);
     written.push(dest);
   }
@@ -553,7 +554,7 @@ async function installGuideTemplates(repoRoot: string, templatesDir: string | nu
       if (e.isDirectory()) {
         await walk(src, dest);
       } else if (e.isFile() && e.name.endsWith(".md")) {
-        if (existsSync(dest)) continue;
+        if (slotOccupied(dest)) continue;
         await copyFile(src, dest);
         written.push(dest);
       }
@@ -592,7 +593,7 @@ async function installRouterTemplates(repoRoot: string, templatesDir: string | n
     const src = join(routersDir, name);
     if (!existsSync(src)) continue;
     const dest = join(repoRoot, name);
-    if (existsSync(dest)) continue;
+    if (slotOccupied(dest)) continue;
     await copyFile(src, dest);
     written.push(dest);
   }
@@ -1125,7 +1126,9 @@ async function runUpdate(
           ? `updated to @vortex-os/base ${result.toVersion} (from ${result.fromVersion ?? "?"}); `
           : "";
       const parts = [
-        `${refreshed} framework file${refreshed === 1 ? "" : "s"} refreshed, so your slash-commands, rules, and config now match the installed version`,
+        s.held > 0
+          ? `${refreshed} framework file${refreshed === 1 ? "" : "s"} refreshed; ${s.held} rules file${s.held === 1 ? " was" : "s were"} kept at ${s.held === 1 ? "its" : "their"} current version until the guides are resolved (see below)`
+          : `${refreshed} framework file${refreshed === 1 ? "" : "s"} refreshed, so your slash-commands, rules, and config now match the installed version`,
       ];
       if (s.conflicts > 0) {
         const one = s.conflicts === 1;

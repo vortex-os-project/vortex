@@ -211,6 +211,7 @@ export {
   buildOwnershipManifest,
   inspectOwnership,
   parkForeignGuides,
+  slotOccupied,
   isVortexScopedLockfileDiff,
   isVortexScopedPackageDiff,
   ownershipManifestPath,

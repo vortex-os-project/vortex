@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFile, copyFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -4174,6 +4174,66 @@ try {
       const e = (await manifestOf(ctx)).files.find((f) => f.path === ".agent/guides/worklog.md");
       expect(act(fixed, ".agent/guides/worklog.md")?.action === "unchanged" && fixed.guidesNotReady.length === 0 && e.installedSha256 === e.sourceSha256, "a file made identical to the template is tracked as stock again");
       return "edited guide parked, then re-tracked once it equals the template";
+    });
+
+    await scenario("row 2c: a guide edited and then put back is refreshed with the rules, never left behind", async (root, expect) => {
+      const { t1, t2, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, t1);
+      const worklog = join(inst, ".agent", "guides", "worklog.md");
+      await writeFile(worklog, "worklog guide v1\nmy edit\n", "utf8");
+      const dry = await runTemplatesUpdate(ctx, t2, { dryRun: true });
+      expect(dry.nextActions[0]?.includes("keep 2 rules file(s) at their current version"), `a dry run must say rules files would be kept: ${dry.nextActions[0]}`);
+      const first = await runTemplatesUpdate(ctx, t2, {}); // conflict: .new written, rules held
+      expect(act(first, ".agent/guides/worklog.md")?.action === "conflict" && act(first, "AI-RULES.md")?.action === "held", "setup: conflict + held");
+      await writeFile(worklog, G1["guides/worklog.md"], "utf8"); // the user puts the OLD stock version back
+      const second = await runTemplatesUpdate(ctx, t2, {});
+      expect(act(second, ".agent/guides/worklog.md")?.action === "replace" && (await read(worklog)) === G2["guides/worklog.md"], `the old stock guide must be refreshed, got ${act(second, ".agent/guides/worklog.md")?.action}`);
+      expect(act(second, "AI-RULES.md")?.action === "replace" && (await read(join(inst, "AI-RULES.md"))) === G2["routers/AI-RULES.md"], "the rules move only together with the guide");
+      expect(second.guidesNotReady.length === 0 && (await manifestOf(ctx)).baseVersion === "2.0.0", "gate clear, base advanced");
+      return "reverted guide refreshed in the same run as the rules";
+    });
+
+    await scenario("a link to nowhere in a slot is never written over or through", async (root, expect) => {
+      const { t1, t2, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, t1);
+      const handoff = join(inst, ".agent", "guides", "handoff.md"); // new in v2
+      const nowhere = join(root, "nowhere-target");
+      let linked = false;
+      try { symlinkSync(nowhere, handoff, "junction"); linked = true; } catch { /* cannot create a link here */ }
+      if (!linked) return "skipped — this machine cannot create the link";
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      let stillLink = false;
+      try { stillLink = (await lstat(handoff)).isSymbolicLink(); } catch { /* gone */ }
+      expect(stillLink && !existsSync(nowhere), "the link must be left as it is and nothing created behind it");
+      expect(act(res, ".agent/guides/handoff.md")?.action === "conflict" && (await read(handoff + ".new")) === G2["guides/handoff.md"], `the framework guide goes to .new, got ${act(res, ".agent/guides/handoff.md")?.action}`);
+      expect(act(res, "AI-RULES.md")?.action === "held", "and the rules wait");
+      // init's own installers skip an occupied slot too
+      const real = join(root, "real");
+      await mkdir(join(real, ".agent", "guides"), { recursive: true });
+      const target2 = join(root, "nowhere-2");
+      symlinkSync(target2, join(real, ".agent", "guides", "onboarding.md"), "junction");
+      await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(real) });
+      expect(!existsSync(target2), "`/vortex init` must not write through a link to nowhere");
+      try { unlinkSync(handoff); } catch { try { rmdirSync(handoff); } catch { /* ignore */ } }
+      try { unlinkSync(join(real, ".agent", "guides", "onboarding.md")); } catch { try { rmdirSync(join(real, ".agent", "guides", "onboarding.md")); } catch { /* ignore */ } }
+      return "link kept, framework version parked beside it, init skips it";
+    });
+
+    await scenario("a .new that could not be refreshed is not offered as the current framework copy", async (root, expect) => {
+      const { t1, t2, t3, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, t1);
+      const handoff = join(inst, ".agent", "guides", "handoff.md");
+      await writeFile(handoff, "mine\n", "utf8");
+      await runTemplatesUpdate(ctx, t2, {}); // parks handoff.md.new (v2)
+      // make the next refresh of that .new fail: its backup folder cannot be created
+      await rm(join(inst, "data", ".vortex", "backups"), RM_TMP);
+      await writeFile(join(inst, "data", ".vortex", "backups"), "not a folder\n", "utf8");
+      const res = await runTemplatesUpdate(ctx, t3, {}); // v3 template; the .new still holds v2
+      const g = res.guidesNotReady.find((x) => x.path === ".agent/guides/handoff.md");
+      expect(Boolean(act(res, ".agent/guides/handoff.md")?.error) && (await read(handoff + ".new")) === G2["guides/handoff.md"], `setup: the refresh must have failed, got ${JSON.stringify(act(res, ".agent/guides/handoff.md"))}`);
+      expect(g && g.frameworkCopy === null && g.reason === "failed", `an outdated .new must not be named as the framework copy: ${JSON.stringify(g)}`);
+      expect(act(res, "AI-RULES.md")?.action === "held", "rules held");
+      return "stale .new reported as not in place";
     });
 
     await scenario("row 3: rules file edited after install", async (root, expect) => {

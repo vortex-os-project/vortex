@@ -53,7 +53,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { atomicWriteFile, type ModuleContext } from "@vortex-os/core";
@@ -476,6 +476,22 @@ export function templateDestRelPath(templateRelPath: string): string | null {
   if (top === "config") return join(".agent", tail);
   if (top === "guides") return join(".agent", "guides", tail); // cross-agent on-demand guides (first-steps coach etc.)
   return null; // unknown layout — not managed
+}
+
+/**
+ * Whether anything occupies `p` — a file, a folder, or a symbolic link, including a
+ * link whose target is gone. `existsSync` follows links, so it reports such a
+ * link as "nothing there"; writing would then replace the link (a rename swaps
+ * the link itself) or write through it (a copy follows it). A slot that is
+ * occupied but cannot be read is treated as the user's: never written over.
+ */
+export function slotOccupied(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1150,8 +1166,11 @@ export async function runTemplatesUpdate(
     assertUnderRoot(ctx.repoRoot, destAbs);
     const path = toPosix(destRel);
     const templateId = idx.templateId;
-    const exists = existsSync(destAbs);
-    const curHash = exists ? await sha256File(destAbs) : null;
+    // `exists` is "something occupies the slot"; `curHash` stays null when it
+    // cannot be read as a file (a link to nowhere) — never equal to any template,
+    // so every branch below treats it as content of the user's own.
+    const exists = slotOccupied(destAbs);
+    const curHash = existsSync(destAbs) ? await sha256File(destAbs) : null;
     const prior = ownByTemplateId.get(templateId);
     const family: PlannedOp["family"] = isGuideTemplate(idx.path) ? "guide" : isRouterTemplate(idx.path) ? "router" : "other";
     const push = (op: Omit<PlannedOp, "family">): void => plan({ ...op, family });
@@ -1318,16 +1337,17 @@ export async function runTemplatesUpdate(
     const templateChanged = newSource !== prior.sourceSha256;
 
     if (pristine) {
-      if (!templateChanged) {
-        push({ action: { path, templateId, action: "unchanged" }, entry: { ...prior, sourceSha256: newSource } });
-      } else {
-        push({
-          action: { path, templateId, action: "replace", detail: `${fromVersion} → ${toVersion}` },
-          shippedAbs,
-          destAbs,
-          entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
-        });
-      }
+      // Still exactly what vortex installed, and (by the check above) not the
+      // current template: refresh it. Deliberately NOT gated on `templateChanged`:
+      // an earlier conflict already advanced the recorded source hash, so a file
+      // the user edited and then put back would look "untouched, template
+      // unchanged" while still holding the OLD version.
+      push({
+        action: { path, templateId, action: "replace", detail: `${fromVersion} → ${toVersion}` },
+        shippedAbs,
+        destAbs,
+        entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+      });
     } else {
       // User edited the file since install.
       if (!templateChanged && family === "guide" && !(await dotNewCurrent())) {
@@ -1434,7 +1454,9 @@ export async function runTemplatesUpdate(
         } else if (action.action === "restore" || action.action === "install") {
           // Re-check at write time: if the absent target reappeared and now
           // differs, park the template at `.new` rather than clobber it.
-          if (existsSync(destAbs) && (await sha256File(destAbs)) !== newSource) {
+          let sameAsTemplate = false;
+          if (existsSync(destAbs)) sameAsTemplate = (await sha256File(destAbs)) === newSource;
+          if (slotOccupied(destAbs) && !sameAsTemplate) {
             const backupPath = await writeDotNew(destAbs, content);
             action = {
               path: action.path,
@@ -1504,7 +1526,10 @@ export async function runTemplatesUpdate(
     const newAbs = op.destAbs ? op.destAbs + ".new" : join(ctx.repoRoot, r.action.path) + ".new";
     let frameworkCopy: string | null = null;
     try {
-      const wanted = r.entry?.sourceSha256 ?? op.entry?.sourceSha256;
+      // The planned new source — not the recorded one: after a failed write the
+      // record falls back to the previous version, and an OLD `.new` must not be
+      // offered as the current framework copy.
+      const wanted = op.entry?.sourceSha256 ?? r.entry?.sourceSha256;
       if (wanted && existsSync(newAbs) && (await sha256File(newAbs)) === wanted) {
         frameworkCopy = toPosix(relative(ctx.repoRoot, newAbs));
       }
@@ -1652,9 +1677,9 @@ function buildNextActions(
   if (dryRun) {
     const changes = summary.replaced + summary.restored + summary.installed + summary.adopted;
     out.push(
-      changes + summary.conflicts === 0
+      changes + summary.conflicts + summary.held === 0
         ? `Dry run: templates already current (base ${toVersion}). Nothing would change.`
-        : `Dry run (base ${fromVersion} → ${toVersion}): would update ${changes}, conflict ${summary.conflicts}. Re-run without --dry-run to apply.`,
+        : `Dry run (base ${fromVersion} → ${toVersion}): would update ${changes}, conflict ${summary.conflicts}${summary.held > 0 ? `, keep ${summary.held} rules file(s) at their current version` : ""}. Re-run without --dry-run to apply.`,
     );
   } else if (status === "ok") {
     out.push(`Templates already current (base ${toVersion}). Nothing to do.`);
