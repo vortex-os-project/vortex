@@ -18,6 +18,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.53] — 2026-12-07
+
+### Fixed
+- **Remote sources on "Running now" no longer flip to "unreachable (timeout)" together while they are healthy.** Building the status panel froze the whole dashboard server for 1-3 seconds on Windows: it ran PowerShell process listings synchronously (about four per build), re-read every failure-ledger entry twice, and re-opened every Codex session file. A remote source fetch that was in flight during that freeze hit its abort timer even though the response had arrived in a fraction of a second, so every remote source showed "unreachable" at the same moment and recovered together a little later. Measured on a real instance: a status build now blocks for well under a tenth of a second instead of about three seconds, and a remote fetch overlapped with a status build succeeds (4/4) where it used to time out (4/4).
+  - Process listings run in the background and the last result is reused for up to 2 seconds; the very first reading after the dashboard starts may count 0 sessions for a moment.
+  - Failure-ledger entries are re-read only when the file changed; Codex session files are checked once per file (a file whose first line is still being written is checked again later).
+  - The remote source timeout is 5 seconds (was 3) as a margin for any remaining short stall.
+
 ## [@vortex-os/base 0.18.52] — 2026-12-07
 
 ### Fixed
