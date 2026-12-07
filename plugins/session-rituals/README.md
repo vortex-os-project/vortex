@@ -6,7 +6,7 @@ Slash commands for the daily session loop. This is a **plugin**, not a module �
 
 | Command | What it does |
 |---|---|
-| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{memory,worklog,decision-log}`, plus two memory tiers — always-on rules (`scope: always`) injected in full, and on-demand action-trigger memories surfaced as a compact `slug — description` hint catalog. See [memory-tiers-design.md](../../docs/memory-tiers-design.md). Also auto-reindexes a stale `_memory/_INDEX.md` (idempotent, gated by `autoRecord.reindex`); otherwise read-only. |
+| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{memory,worklog,decision-log}`, plus a one-line summary of the always-on bundle. The memory tiers themselves — `scope: always` rule bodies and the on-demand "situation → what to read" table — are generated into `data/_indexes/always-on.md`, which the host file imports (see [memory-tiers-design.md](../../docs/memory-tiers-design.md)). The report is capped at 9,000 characters (`--full` prints everything). Also auto-reindexes a stale `_memory/_INDEX.md` (idempotent, gated by `autoRecord.reindex`) and rebuilds the bundle; otherwise read-only. |
 | `/reindex [dir]` | Regenerate `_INDEX.md` for one or all known data directories. Unchanged indexes are skipped. |
 | `/decision <slug> <title...>` | Create a new Decision Log entry from the template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite. |
 | `/log <section-title>` | Append a `## <section-title>` section to today's worklog entry. Errors if no entry exists for today (entry creation is the host's job). |
