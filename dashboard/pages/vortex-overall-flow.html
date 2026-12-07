@@ -132,7 +132,7 @@
     <div class="branch" style="max-width:480px"><div class="tag">규칙 구조 — 핵심 + 상황별 가이드</div>
       <div class="node quiet"><code>AI-RULES.md</code>는 핵심(16,000자 이하)만 담음 — 매 턴 필요한 태도, 그 순간의 의무, 그리고 "이런 순간이면 → 이 가이드를 먼저 읽는다"는 안내표. 절차는 <code>.agent/guides/*.md</code>로 옮겨 그 상황에서만 읽음(아래 표). 사용자 쪽도 같은 모양 — 짧은 규칙은 <code>data/_memory</code>, 긴 절차는 <code>data/_guides/&lt;분야&gt;/</code>이며, 사용자 가이드가 프레임워크 가이드를 대신하면 머리말에 <code>overrides: &lt;가이드 이름&gt;</code>. 코딩 묶음은 <code>.agent/vortex.json</code>의 <code>guides.coding.pack</code>(묶음 통째) 또는 <code>guides.coding.recipes</code>(일의 종류별)로 갈아 끼우고 <code>vortex reindex</code>.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">묻는 범위 — 묻는 것 vs 알아서 하는 것</div>
-      <div class="node quiet"><b>묻지 않고 하고 나서 알림</b>: 기술적인 선택, 승인된 계획의 다음 단계, 작업 산출물 저장. <b>한 번 묻기</b>: 공개 게시, 남에게 가는 메시지, 돈·계정·비밀값, 사용자 문서의 삭제·내용 변경, 운영 환경 변경, 의도가 갈리는 결정. 그 사이는 사용자가 한 번 고르는 3단계 — <b>조심스럽게</b>(기본, 커밋·올리기도 묻는다) · <b>보통</b>(자기 저장소의 커밋·올리기, PR, 교차 검토와 지적 수정은 묻지 않음) · <b>맡김</b>(보통 + 갈라진 인스턴스 저장소 합치기·머지 가능 판정 뒤의 머지와 배포·기계가 만든 찌꺼기 정리). 고른 결과는 <code>data/_memory/autonomy_scope.md</code>에 저장되고, 건너뛰면 "조심스럽게"로 기록해 다시 묻지 않음.</div></div>
+      <div class="node quiet"><b>묻지 않고 하고 나서 알림</b>기술적인 선택, 승인된 계획의 다음 단계, 작업 산출물 저장. <b>한 번 묻기</b>공개 게시, 남에게 가는 메시지, 돈·계정·비밀값, 사용자 문서의 삭제·내용 변경, 운영 환경 변경, 의도가 갈리는 결정. <b>그 사이는 사용자가 한 번 고르는 3단계</b>조심스럽게: 기본값, 커밋과 올리기도 묻는다.<br>보통: 자기 저장소의 커밋·올리기, PR, 교차 검토와 지적 수정은 묻지 않는다.<br>맡김: 보통에 더해 갈라진 인스턴스 저장소 합치기, 머지 가능 판정 뒤의 머지와 배포, 기계가 만든 찌꺼기 정리.<br>고른 결과는 <code>data/_memory/autonomy_scope.md</code>에 저장되고, 건너뛰면 "조심스럽게"로 기록해 다시 묻지 않음.</div></div>
   </div>
   <table style="margin-top:6px">
     <tr><th>가이드 (<code>.agent/guides/</code>)</th><th>읽는 상황</th></tr>
