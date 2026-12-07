@@ -655,6 +655,9 @@ export async function writeOwnershipManifest(
  */
 async function parkDotNew(ctx: ModuleContext, backupRoot: string, destAbs: string, content: string): Promise<string | undefined> {
   const newPath = destAbs + ".new";
+  if (slotOccupied(newPath) && !existsSync(newPath)) {
+    throw new Error("a link that leads nowhere sits at " + toPosix(relative(ctx.repoRoot, newPath)) + " — left as it is; remove it and run the update again");
+  }
   if (existsSync(newPath)) {
     if (normalizeEol(await readFile(newPath)) === normalizeEol(content)) return undefined; // already parked
     const backupAbs = join(backupRoot, toPosix(relative(ctx.repoRoot, newPath)));
@@ -1426,11 +1429,11 @@ export async function runTemplatesUpdate(
         const newSource = op.entry ? op.entry.sourceSha256 : sha256(content);
         if (action.action === "replace") {
           const prior = ownByTemplateId.get(action.templateId);
-          if (!existsSync(destAbs)) {
+          if (!slotOccupied(destAbs)) {
             // Vanished since planning — nothing to clobber; just write it.
             await mkdir(dirname(destAbs), { recursive: true });
             await atomicWriteFile(destAbs, content);
-          } else if ((await sha256File(destAbs)) === (prior?.installedSha256 ?? null)) {
+          } else if (existsSync(destAbs) && (await sha256File(destAbs)) === (prior?.installedSha256 ?? null)) {
             // Re-checked still pristine → safe to back up and replace.
             const backupAbs = join(backupRoot, action.path);
             await mkdir(dirname(backupAbs), { recursive: true });
@@ -1697,7 +1700,7 @@ function buildNextActions(
         : "Updated what was safe; the rules files were kept at their current version (see below).",
     );
     for (const a of actions) {
-      if (a.action === "conflict" && a.newFilePath) out.push(`  conflict: ${a.path} — review ${a.newFilePath} and merge by hand.`);
+      if (a.action === "conflict" && a.newFilePath && !a.error) out.push(`  conflict: ${a.path} — review ${a.newFilePath} and merge by hand.`);
     }
   }
   if (summary.adopted > 0) {

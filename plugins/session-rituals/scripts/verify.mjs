@@ -4233,7 +4233,22 @@ try {
       expect(Boolean(act(res, ".agent/guides/handoff.md")?.error) && (await read(handoff + ".new")) === G2["guides/handoff.md"], `setup: the refresh must have failed, got ${JSON.stringify(act(res, ".agent/guides/handoff.md"))}`);
       expect(g && g.frameworkCopy === null && g.reason === "failed", `an outdated .new must not be named as the framework copy: ${JSON.stringify(g)}`);
       expect(act(res, "AI-RULES.md")?.action === "held", "rules held");
-      return "stale .new reported as not in place";
+      expect(!res.nextActions.some((l) => l.includes("conflict: .agent/guides/handoff.md")) && res.nextActions.some((l) => l.includes("could not be placed") || l.includes("could not be written")), `the outdated .new must not be offered for merging either: ${JSON.stringify(res.nextActions.filter((l) => l.includes("handoff")))}`);
+
+      // a `.new` slot that holds a link to nowhere is left alone (and reported), not replaced
+      const worklogNew = join(inst, ".agent", "guides", "worklog.md.new");
+      await rm(join(inst, "data", ".vortex", "backups"), RM_TMP);
+      await writeFile(join(inst, ".agent", "guides", "worklog.md"), "worklog, edited by the user\n", "utf8");
+      let linked = false;
+      try { symlinkSync(join(root, "nowhere-new"), worklogNew, "junction"); linked = true; } catch { /* cannot create a link here */ }
+      if (linked) {
+        const again = await runTemplatesUpdate(ctx, t3, {});
+        let stillLink = false;
+        try { stillLink = (await lstat(worklogNew)).isSymbolicLink(); } catch { /* gone */ }
+        expect(stillLink && !existsSync(join(root, "nowhere-new")) && Boolean(act(again, ".agent/guides/worklog.md")?.error), `a link at the .new path must be left as it is and reported: ${JSON.stringify(act(again, ".agent/guides/worklog.md"))}`);
+        try { unlinkSync(worklogNew); } catch { try { rmdirSync(worklogNew); } catch { /* ignore */ } }
+      }
+      return "stale .new reported as not in place, never offered for merging; a link at the .new path left alone";
     });
 
     await scenario("row 3: rules file edited after install", async (root, expect) => {
