@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, relative } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadVortexConfig, parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import {
@@ -10,6 +10,7 @@ import {
   privacyValid,
   requireFrontmatter,
   wikiLinkResolves,
+  type LintRule,
 } from "@vortex-os/data-lint";
 import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
@@ -694,7 +695,7 @@ async function refreshAlwaysOnBundle(ctx: CommandInput["context"]): Promise<stri
     const b = await generateAlwaysOnBundle(ctx);
     if (!b) return [];
     return [
-      `Always-on bundle ${b.changed ? "written" : "already current"}: ${b.relPath} (rev ${b.rev} — ${b.bodies} rule(s) in full, ${b.demoted} by name only). Host files load it; it is generated, never edit it.`,
+      `Always-on bundle ${b.changed ? "written" : "already current"}: ${b.relPath} (rev ${b.rev} — ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only). Host files load it; it is generated, never edit it.`,
       ...[...b.warnings, ...b.codingFallbacks].map((w) => `⚠️ ${w}`),
       ...b.codingPartial.map((w) => `ℹ️ ${w}`),
     ];
@@ -2810,6 +2811,12 @@ async function checkWikilinks(
   }
 }
 
+/** `rule`, except for files under `dir`. */
+function exceptUnder(dir: string, rule: LintRule): LintRule {
+  const prefix = resolve(dir) + sep;
+  return { ...rule, check: (input) => (resolve(input.file).startsWith(prefix) ? [] : rule.check(input)) };
+}
+
 async function checkFrontmatterLint(
   dataDir: string,
   additionalExtensions: readonly string[] = [],
@@ -2818,7 +2825,9 @@ async function checkFrontmatterLint(
     const report = await lintDirectory({
       dir: dataDir,
       rules: [
-        requireFrontmatter({ required: ["type"] }),
+        // A user guide (`data/_guides/**`) is valid with only a title — its
+        // frontmatter (when/description/domain) is optional, `type` included.
+        exceptUnder(join(dataDir, "_guides"), requireFrontmatter({ required: ["type"] })),
         privacyValid(),
         memoryFrontmatter(),
         wikiLinkResolves({

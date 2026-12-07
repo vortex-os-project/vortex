@@ -70,8 +70,10 @@ export interface AlwaysOnBundleResult {
   readonly relPath: string;
   /** Short content hash (the "always-on rev"). */
   readonly rev: string;
-  /** Always-on rules loaded with their body. */
+  /** Always-on rules loaded with their body (in full or cut at the per-rule cap). */
   readonly bodies: number;
+  /** Of {@link bodies}, the ones cut at the per-rule cap (they point at their file). */
+  readonly truncated: number;
   /** Always-on rules that did not fit and are listed by name only. */
   readonly demoted: number;
   /** Size of the bundle, in characters. */
@@ -116,6 +118,11 @@ function cap(s: string, max: number): string {
 /** A file or folder name as it may appear inside a code span on a generated line. */
 function safeName(s: string, max: number): string {
   return cap(oneLine(s).replace(/`/g, "'"), max);
+}
+
+/** A file or folder name emitted as plain text (a heading, a list entry): {@link safeName}, then `@word` neutralized. */
+function safeText(s: string, max: number): string {
+  return neutralizeImports(safeName(s, max));
 }
 
 /**
@@ -394,6 +401,14 @@ interface TableRow {
   readonly overrides: string;
 }
 
+/** A frontmatter value for a warning — never serialized (it may be a cyclic YAML alias structure). */
+function describeValue(v: unknown): string {
+  if (typeof v === "string") return `"${safeName(v, 40)}"`;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  if (Array.isArray(v)) return "(a list)";
+  return `(${typeof v})`;
+}
+
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
 }
@@ -424,38 +439,37 @@ async function scanMemories(
     return { rules, rows };
   }
   for (const name of names) {
-    let fm: Record<string, unknown>;
-    let body: string;
+    const slug = name.replace(/\.md$/, "");
+    // One memory is one unit: whatever goes wrong with it (unreadable, odd
+    // frontmatter) costs that memory only, never the rest of the bundle.
     try {
       const parsed = parseFrontmatter<Record<string, unknown>>(await readFile(join(memoryDir, name), "utf8"));
-      fm = parsed.frontmatter ?? {};
-      body = parsed.body;
-    } catch {
-      continue; // unreadable — skip
-    }
-    const slug = name.replace(/\.md$/, "");
-    const description = str(fm["description"]);
-    if (str(fm["scope"]).toLowerCase() === "always") {
-      const p = fm["priority"];
-      let priority = DEFAULT_PRIORITY;
-      if (typeof p === "number" && Number.isInteger(p)) priority = p;
-      else if (typeof p === "string" && /^-?\d+$/.test(p.trim())) priority = Number(p.trim());
-      else if (p !== undefined && p !== null) {
-        warnings.push(
-          `memory ${safeName(slug, MAX_ROW_NAME_CHARS)}: priority ${cap(oneLine(JSON.stringify(p) ?? "?"), 40)} is not an integer — treated as ${DEFAULT_PRIORITY}`,
-        );
+      const fm: Record<string, unknown> = parsed.frontmatter ?? {};
+      const description = str(fm["description"]);
+      if (str(fm["scope"]).toLowerCase() === "always") {
+        const p = fm["priority"];
+        let priority = DEFAULT_PRIORITY;
+        if (typeof p === "number" && Number.isInteger(p)) priority = p;
+        else if (typeof p === "string" && /^-?\d+$/.test(p.trim())) priority = Number(p.trim());
+        else if (p !== undefined && p !== null) {
+          warnings.push(
+            `memory ${safeName(slug, MAX_ROW_NAME_CHARS)}: priority ${describeValue(p)} is not an integer — treated as ${DEFAULT_PRIORITY}`,
+          );
+        }
+        rules.push({ slug, file: name, priority, body: parsed.body.replace(/\r\n?/g, "\n").trim(), description });
+        continue;
       }
-      rules.push({ slug, file: name, priority, body: body.replace(/\r\n?/g, "\n").trim(), description });
-      continue;
-    }
-    // On-demand: a rule with a `when:` line, or one classified as an action
-    // trigger, is listed as a HINT (never its body). `scope: always` was handled
-    // above, so a rule is never both loaded in full and listed here.
-    const when = str(fm["when"]);
-    const listed = when ? loadPolicy(fm) !== "topic" : isActionTriggerMemory(fm);
-    const text = rowText(when || description);
-    if (listed && text) {
-      rows.push({ domain: domainOf(fm, "general"), path: `data/_memory/${safeName(name, 120)}`, text, overrides: "" });
+      // On-demand: a rule with a `when:` line, or one classified as an action
+      // trigger, is listed as a HINT (never its body). `scope: always` was handled
+      // above, so a rule is never both loaded in full and listed here.
+      const when = str(fm["when"]);
+      const listed = when ? loadPolicy(fm) !== "topic" : isActionTriggerMemory(fm);
+      const text = rowText(when || description);
+      if (listed && text) {
+        rows.push({ domain: domainOf(fm, "general"), path: `data/_memory/${safeName(name, 120)}`, text, overrides: "" });
+      }
+    } catch (e) {
+      warnings.push(`memory ${safeName(slug, MAX_ROW_NAME_CHARS)} skipped: ${safeName(String((e as Error)?.message ?? e), 120)}`);
     }
   }
   rules.sort((a, b) => a.priority - b.priority || byName(a.file, b.file));
@@ -514,18 +528,32 @@ async function scanUserGuides(ctx: ModuleContext): Promise<TableRow[]> {
   return rows;
 }
 
-function ruleBlock(rule: AlwaysRule): string[] {
-  let body = rule.body;
-  const truncated = body.length > MAX_ALWAYS_ON_BODY_CHARS;
-  if (truncated) {
-    body = body.slice(0, MAX_ALWAYS_ON_BODY_CHARS);
-    if (/[\uD800-\uDBFF]$/.test(body)) body = body.slice(0, -1);
+/**
+ * A rule's body as it is emitted: reserved tags defanged, `@word`s neutralized,
+ * and THEN capped — the cap bounds what lands in the file. A longer body is cut
+ * on the raw text (so a cut never splits a wrapped word or drops a fence the
+ * neutralizer closes) and shortened until its emitted form fits.
+ */
+function emittedBody(raw: string): { text: string; truncated: boolean } {
+  const emit = (s: string) => neutralizeImports(defangReservedTags(s));
+  const whole = emit(raw);
+  if (whole.length <= MAX_ALWAYS_ON_BODY_CHARS) return { text: whole, truncated: false };
+  let n = Math.min(raw.length, MAX_ALWAYS_ON_BODY_CHARS);
+  for (;;) {
+    let cut = raw.slice(0, n);
+    if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+    const text = emit(cut);
+    if (text.length <= MAX_ALWAYS_ON_BODY_CHARS || cut.length === 0) return { text, truncated: true };
+    n = Math.max(0, cut.length - Math.max(1, text.length - MAX_ALWAYS_ON_BODY_CHARS));
   }
-  body = neutralizeImports(defangReservedTags(body));
-  if (truncated) {
-    body += `\n…(cut at ${MAX_ALWAYS_ON_BODY_CHARS} characters — the full rule is \`data/_memory/${safeName(rule.file, 120)}\`; keep always-on rules short)`;
-  }
-  return ["", `### ${safeName(rule.slug, MAX_ROW_NAME_CHARS)}`, body];
+}
+
+function ruleBlock(rule: AlwaysRule): { lines: string[]; truncated: boolean } {
+  const { text, truncated } = emittedBody(rule.body);
+  const body = truncated
+    ? text + `\n…(cut at ${MAX_ALWAYS_ON_BODY_CHARS} characters — the full rule is \`data/_memory/${safeName(rule.file, 120)}\`; keep always-on rules short)`
+    : text;
+  return { lines: ["", `### ${safeText(rule.slug, MAX_ROW_NAME_CHARS)}`, body], truncated };
 }
 
 /** Characters `lines` take in the file (each line plus its newline). */
@@ -546,6 +574,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
   content: string;
   rev: string;
   bodies: number;
+  truncated: number;
   demoted: number;
   budget: number;
   warnings: string[];
@@ -588,13 +617,15 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
   const loaded: string[] = [];
   const demoted: AlwaysRule[] = [];
   let bodies = 0;
+  let truncated = 0;
   for (const rule of rules) {
     const block = ruleBlock(rule);
-    const need = cost(block) + (bodies === 0 ? wrapCost : 0);
+    const need = cost(block.lines) + (bodies === 0 ? wrapCost : 0);
     if (used + need <= bodyLimit) {
-      loaded.push(...block);
+      loaded.push(...block.lines);
       used += need;
       bodies++;
+      if (block.truncated) truncated++;
     } else {
       demoted.push(rule);
     }
@@ -622,7 +653,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
     tail.push({
       group: "demoted",
       heads: demotedHeads,
-      line: `- ${safeName(rule.slug, MAX_ROW_NAME_CHARS)} — ${desc || "(no description)"}`,
+      line: `- ${safeText(rule.slug, MAX_ROW_NAME_CHARS)} — ${desc || "(no description)"}`,
     });
   }
   const tableHeads = [
@@ -635,7 +666,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
     const replaces = row.overrides ? ` (replaces the framework guide \`${row.overrides}\`)` : "";
     tail.push({
       group: `domain:${row.domain}`,
-      heads: ["", `### ${row.domain}`, ""],
+      heads: ["", `### ${neutralizeImports(row.domain)}`, ""],
       line: `- \`${row.path}\` — "${row.text}"${replaces}`,
     });
   }
@@ -674,6 +705,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
     content: REV_LINE(rev) + "\n" + rest,
     rev,
     bodies,
+    truncated,
     demoted: demoted.length,
     budget,
     warnings,
@@ -771,6 +803,7 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
     relPath: displayPath(ctx, path),
     rev: built.rev,
     bodies: built.bodies,
+    truncated: built.truncated,
     demoted: built.demoted,
     charsUsed: built.content.length,
     budget: built.budget,
@@ -823,8 +856,20 @@ export function alwaysOnReadNowReasons(opts: {
         // missing host file — no import
       }
       const wanted = "@" + opts.bundle.relPath;
+      // An import is a line of its own OUTSIDE fenced code (inside a code span
+      // the line is not equal to it either): a fenced example imports nothing.
+      let fence: string | null = null;
       const imported = text.split(/\r?\n/).some((l) => {
         const t = l.trim();
+        const f = t.match(/^(`{3,}|~{3,})/);
+        if (fence !== null) {
+          if (f && f[1]![0] === fence[0] && f[1]!.length >= fence.length && t === f[1]) fence = null;
+          return false;
+        }
+        if (f) {
+          fence = f[1]!;
+          return false;
+        }
         return t === wanted || t === wanted.replace(/^@/, "@./");
       });
       if (!imported) reasons.push(`the instance's ${hostFile} has no \`${wanted}\` import line`);

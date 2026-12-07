@@ -292,7 +292,7 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
             entries: b.bodies,
             bytes: b.charsUsed,
             notes: [
-              `always-on rev ${b.rev}: ${b.bodies} rule(s) in full, ${b.demoted} by name only, ${b.charsUsed}/${b.budget} chars`,
+              `always-on rev ${b.rev}: ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only, ${b.charsUsed}/${b.budget} chars`,
               ...b.warnings,
               ...b.codingFallbacks,
               ...b.codingPartial,

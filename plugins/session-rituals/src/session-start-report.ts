@@ -533,6 +533,92 @@ function fitReport(sections: readonly ReportSection[], max: number): string {
   return head + tail;
 }
 
+/**
+ * The end of the one-time ontos verdict-conflict line. The line names the
+ * conflicts once; the caller records them as shown only when the text it
+ * actually emitted carries the WHOLE line (see {@link ontosConflictNoticeEmitted}).
+ */
+const ONTOS_CONFLICT_NOTICE_END = "shown once (`npx enrich-ontos --sync-status` lists all).";
+
+/** Did this emitted report carry the one-time verdict-conflict notice (not folded, not cut)? */
+export function ontosConflictNoticeEmitted(text: string): boolean {
+  return text.includes(ONTOS_CONFLICT_NOTICE_END);
+}
+
+/** The always-on bundle as the report summarizes it (see `always-on-bundle.ts`). */
+export interface AlwaysOnSummary {
+  readonly path: string;
+  readonly relPath: string;
+  readonly rev: string;
+  /** Rules loaded with their body — in full, or cut at the per-rule cap. */
+  readonly bodies: number;
+  /** Of `bodies`, the ones cut at the per-rule cap. */
+  readonly truncated?: number;
+  readonly demoted: number;
+  readonly charsUsed: number;
+  readonly budget: number;
+  readonly warnings: readonly string[];
+  readonly codingFallbacks: readonly string[];
+  readonly codingPartial?: readonly string[];
+  readonly readNow?: readonly string[];
+}
+
+/**
+ * The report lines for the always-on bundle: one summary line (with the rev,
+ * so the agent can tell a stale copy in its context from the current one),
+ * the READ-NOW directive when the host import cannot be relied on, and the
+ * bundle's notes. Shared by the full report and the minimal one printed when
+ * `autoRecord.sessionStart` is off.
+ */
+export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, error?: string | null): string[] {
+  const lines: string[] = [];
+  const num = (n: number) => n.toLocaleString("en-US");
+  if (ao) {
+    const cut = ao.truncated ?? 0;
+    const truncated = cut > 0 ? `, ${cut} truncated (cut at the per-rule cap — the bundle points at each file)` : "";
+    const demoted = ao.demoted > 0 ? `, ${ao.demoted} listed by name only (over budget)` : "";
+    lines.push(
+      `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted} · ${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
+    );
+    const why = (ao.readNow ?? []).map((r) => capLine(r, 200));
+    if (why.length > 0) {
+      lines.push(
+        `- ❗ READ \`${capLine(ao.path, 300)}\` NOW, before you reply — it holds this user's always-on rules, and your context does not have the current copy: ${why.join("; ")}.`,
+      );
+    }
+    const notes = [
+      ...ao.warnings.map((w) => `- ⚠️ always-on bundle: ${capLine(w, 240)}`),
+      ...ao.codingFallbacks.map((w) => `- ⚠️ coding paths: ${capLine(w, 240)}`),
+      ...(ao.codingPartial ?? []).map((w) => `- ℹ️ coding paths: ${capLine(w, 240)}`),
+    ];
+    const SHOWN_NOTES = 6;
+    lines.push(...notes.slice(0, SHOWN_NOTES));
+    if (notes.length > SHOWN_NOTES) {
+      lines.push(`- ℹ️ …(+${notes.length - SHOWN_NOTES} more bundle note(s) — \`npx vortex reindex\` prints them all)`);
+    }
+  } else if (error) {
+    lines.push(
+      `- ⚠️ always-on rules: the bundle could not be built (${capLine(error, 200)}) — read your \`scope: always\` memories in \`data/_memory/\` directly this session.`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * The whole output of `vortex session-start` when `autoRecord.sessionStart`
+ * is off: the ritual is skipped, but the always-on bundle was still rebuilt
+ * (hosts without an import directive run this command to get it), so its
+ * summary and any READ-NOW directive are printed. Empty when there is nothing.
+ */
+export function renderAlwaysOnOnlyReport(ao: AlwaysOnSummary | null | undefined, error?: string | null): string {
+  const lines = renderAlwaysOnLines(ao, error);
+  if (lines.length === 0) return "";
+  return [
+    "> [VortEX: the session-start ritual is off (`autoRecord.sessionStart: false`) — only the always-on rules bundle was refreshed. Background context; nothing to relay unless a ❗ READ line is present.]",
+    ...lines,
+  ].join("\n") + "\n";
+}
+
 /** Bound a dynamic string that enters the report (after neutralizing it as one line). */
 function capLine(s: string | null | undefined, max: number): string {
   const t = sanitizeReportText(String(s ?? ""));
@@ -566,19 +652,7 @@ export function renderSessionStartReport(
      * only summarizes it; `readNow` lists why the agent must READ the file now
      * instead of relying on the host's import (empty/absent = the import holds).
      */
-    readonly alwaysOn?: {
-      readonly path: string;
-      readonly relPath: string;
-      readonly rev: string;
-      readonly bodies: number;
-      readonly demoted: number;
-      readonly charsUsed: number;
-      readonly budget: number;
-      readonly warnings: readonly string[];
-      readonly codingFallbacks: readonly string[];
-      readonly codingPartial?: readonly string[];
-      readonly readNow?: readonly string[];
-    };
+    readonly alwaysOn?: AlwaysOnSummary;
     /** Why the bundle could not be built this session start (then `alwaysOn` is absent). */
     readonly alwaysOnError?: string;
     /** Size of the rule files, in characters (see `measureRuleCost`). */
@@ -860,6 +934,40 @@ export function renderSessionStartReport(
   );
   section("banner", 0).fold = "";
   lines.push(BOOT_BANNER);
+  // Privacy warnings — data that may leave this machine. Never folded, and
+  // placed BEFORE the status header (whose lists are unbounded): the final cut takes from the end, so it never reaches them.
+  section("privacy", RANK_KEEP);
+  // Standing privacy notice — only while the ontos graph is active. Relay it plainly in the
+  // user's language: cross-vendor verification is ON, so a small fragment (a triple + a short
+  // anchor quote) MAY be sent to a SECOND AI vendor; tell them to turn that vendor's model
+  // training OFF first (and, on consumer plans, to not rate the responses — feedback can route
+  // the whole conversation into training even with training off), and how to disable it.
+  if (extras?.ontos && extras?.ontosCrossVendorEgress) {
+    lines.push(
+      `- 🔐 cross-vendor verification is ON: a small fragment (one relation triple + a short anchor ` +
+        `quote, never the transcript) may be sent to a SECOND AI vendor to raise a candidate's trust. ` +
+        `Turn that vendor's model-training OFF first (and on a consumer plan, don't rate the responses — ` +
+        `feedback can feed the whole chat into training even with training off). Turn this off any time by ` +
+        `setting \`ontos.verify.crossVendorEgress: false\` in \`.agent/vortex.json\`. Relay this to the user plainly.`,
+    );
+  }
+
+  // Secrets policy: tracked secret files and the `secrets.trackInGit` choice
+  // must agree, and tracked secrets must not sit behind a public host.
+  const st = extras?.secretsTracking;
+  if (st?.trackedWithoutOptIn) {
+    lines.push(
+      `- ⚠️ ${st.trackedFiles} file(s) under \`data/secrets/\` are tracked by git, but \`secrets.trackInGit\` is off in .agent/vortex.json — ` +
+        `untrack them (\`git rm --cached -r data/secrets\`, the files stay on disk) or turn the option on deliberately.`,
+    );
+  }
+  if (st?.publicRemoteHost) {
+    lines.push(
+      `- ⚠️ secrets are tracked in git and a remote points at ${capLine(st.publicRemoteHost, 80)} (a public hosting service) — ` +
+        `keep secrets only on a private, self-hosted remote; check that repository is private and consider moving them.`,
+    );
+  }
+
   section("status", RANK_KEEP);
   const env = report.environment ? ` · env: ${envLabel(capLine(report.environment, 40))}` : "";
   lines.push(`- 🕐 time: ${report.localTime ?? report.time}${env}`);
@@ -900,34 +1008,8 @@ export function renderSessionStartReport(
   // line (with the bundle's rev, so the agent can tell a stale copy in its
   // context from the current one) and — only when the import cannot be relied
   // on — an explicit instruction to read the file now.
-  const ao = extras?.alwaysOn;
+  lines.push(...renderAlwaysOnLines(extras?.alwaysOn, extras?.alwaysOnError));
   const num = (n: number) => n.toLocaleString("en-US");
-  if (ao) {
-    const demoted = ao.demoted > 0 ? `, ${ao.demoted} listed by name only (over budget)` : "";
-    lines.push(
-      `- 📚 always-on rules: ${ao.bodies} loaded in full${demoted} · ${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
-    );
-    const why = (ao.readNow ?? []).map((r) => capLine(r, 200));
-    if (why.length > 0) {
-      lines.push(
-        `- ❗ READ \`${capLine(ao.path, 300)}\` NOW, before you reply — it holds this user's always-on rules, and your context does not have the current copy: ${why.join("; ")}.`,
-      );
-    }
-    const notes = [
-      ...ao.warnings.map((w) => `- ⚠️ always-on bundle: ${capLine(w, 240)}`),
-      ...ao.codingFallbacks.map((w) => `- ⚠️ coding paths: ${capLine(w, 240)}`),
-      ...(ao.codingPartial ?? []).map((w) => `- ℹ️ coding paths: ${capLine(w, 240)}`),
-    ];
-    const SHOWN_NOTES = 6;
-    lines.push(...notes.slice(0, SHOWN_NOTES));
-    if (notes.length > SHOWN_NOTES) {
-      lines.push(`- ℹ️ …(+${notes.length - SHOWN_NOTES} more bundle note(s) — \`npx vortex reindex\` prints them all)`);
-    }
-  } else if (extras?.alwaysOnError) {
-    lines.push(
-      `- ⚠️ always-on rules: the bundle could not be built (${capLine(extras.alwaysOnError, 200)}) — read your \`scope: always\` memories in \`data/_memory/\` directly this session.`,
-    );
-  }
   const rc = extras?.ruleCost;
   if (rc && (rc.core !== null || rc.bundle !== null)) {
     const size = (n: number | null) => (n === null ? "missing" : num(n));
@@ -1018,7 +1100,7 @@ export function renderSessionStartReport(
 
   const gaps = extras?.missingWorklogDays ?? [];
   if (gaps.length) {
-    const SHOWN_GAPS = 10;
+    const SHOWN_GAPS = extras?.full ? gaps.length : 10;
     const days = gaps.slice(0, SHOWN_GAPS).map((d) => capLine(d, 12)).join(", ");
     const moreDays = gaps.length > SHOWN_GAPS ? ` (+${gaps.length - SHOWN_GAPS} more)` : "";
     lines.push(`- ↩️ no worklog yet for: ${days}${moreDays} — backfill from that day's session archive or commits.`);
@@ -1045,21 +1127,6 @@ export function renderSessionStartReport(
   if (carry && carry.uncommitted > 0) {
     lines.push(
       `- ↩️ ${carry.uncommitted} uncommitted change(s) carried over from a prior session — likely normal work in progress.`,
-    );
-  }
-  // Secrets policy: tracked secret files and the `secrets.trackInGit` choice
-  // must agree, and tracked secrets must not sit behind a public host.
-  const st = extras?.secretsTracking;
-  if (st?.trackedWithoutOptIn) {
-    lines.push(
-      `- ⚠️ ${st.trackedFiles} file(s) under \`data/secrets/\` are tracked by git, but \`secrets.trackInGit\` is off in .agent/vortex.json — ` +
-        `untrack them (\`git rm --cached -r data/secrets\`, the files stay on disk) or turn the option on deliberately.`,
-    );
-  }
-  if (st?.publicRemoteHost) {
-    lines.push(
-      `- ⚠️ secrets are tracked in git and a remote points at ${capLine(st.publicRemoteHost, 80)} (a public hosting service) — ` +
-        `keep secrets only on a private, self-hosted remote; check that repository is private and consider moving them.`,
     );
   }
 
@@ -1170,7 +1237,7 @@ export function renderSessionStartReport(
       lines.push(
         `- ⚠️ ontos sync: ${sy.newConflicts.length} verdict conflict${sy.newConflicts.length === 1 ? "" : "s"} between machines (${shown}` +
           `${sy.newConflicts.length > 5 ? ", …" : ""}) — the EARLIEST verdict stands, later opposite ones were ignored. Tell the user ` +
-          "plainly and ask whether to keep it; shown once (`npx enrich-ontos --sync-status` lists all).",
+          `plainly and ask whether to keep it; ${ONTOS_CONFLICT_NOTICE_END}`,
       );
     }
     // Tiered extraction (2026-07-06 decision): curated extraction is the free always-on
@@ -1211,21 +1278,6 @@ export function renderSessionStartReport(
       `- 🧠 ontos: add-on installed but its index isn't built yet — bootstrap it ONCE now with ` +
         `\`npx rebuild-ontos\` (deterministic, read-only on your records). After that the 🧠 status + ` +
         `auto-extraction kick in on their own. Do this without asking — it is one-time plumbing.`,
-    );
-  }
-
-  // Standing privacy notice — only while the ontos graph is active. Relay it plainly in the
-  // user's language: cross-vendor verification is ON, so a small fragment (a triple + a short
-  // anchor quote) MAY be sent to a SECOND AI vendor; tell them to turn that vendor's model
-  // training OFF first (and, on consumer plans, to not rate the responses — feedback can route
-  // the whole conversation into training even with training off), and how to disable it.
-  if (extras?.ontos && extras?.ontosCrossVendorEgress) {
-    lines.push(
-      `- 🔐 cross-vendor verification is ON: a small fragment (one relation triple + a short anchor ` +
-        `quote, never the transcript) may be sent to a SECOND AI vendor to raise a candidate's trust. ` +
-        `Turn that vendor's model-training OFF first (and on a consumer plan, don't rate the responses — ` +
-        `feedback can feed the whole chat into training even with training off). Turn this off any time by ` +
-        `setting \`ontos.verify.crossVendorEgress: false\` in \`.agent/vortex.json\`. Relay this to the user plainly.`,
     );
   }
 

@@ -158,6 +158,8 @@ import { rangeAllows } from "../dist/addon-check.js";
 import { planTargets, changelogDigest, runUpgrade, cleanNpmEnv } from "../dist/upgrade.js";
 import { isTransientReconcileFailure, syncReconcileRetryDue, parseStartSource } from "../dist/cli-dispatch.js";
 import { isFreshStartSource, assessSecretsTracking } from "../dist/session-start-report.js";
+import * as reportModule from "../dist/session-start-report.js";
+const ontosConflictNoticeEmitted = reportModule.ontosConflictNoticeEmitted;
 // Temp-dir cleanup options: detached background workers that a session-start run
 // launches can hold a temp instance as their working directory for a moment
 // (Windows EBUSY), so cleanup retries instead of failing the suite.
@@ -784,6 +786,117 @@ try {
     }
   }
 
+  // always-on bundle — review findings (PR #19): user-controlled names never
+  // expose an `@import`, the per-rule cap holds after neutralization, one bad
+  // memory never sinks the bundle, a fenced import line is not an import.
+  {
+    // What a host would still read as an import: an `@word` at a line start or
+    // after whitespace, outside code spans and fenced blocks.
+    const exposedImports = (text) => {
+      const exposed = [];
+      let fence = null;
+      for (const line of text.split("\n")) {
+        const f = line.match(/^[ \t]*(`{3,}|~{3,})/);
+        if (fence) { if (f && f[1][0] === fence && line.trim() === f[1]) fence = null; continue; }
+        if (f) { fence = f[1][0]; continue; }
+        const bare = line.replace(/\\`/g, "").replace(/`[^`]*`/g, "");
+        if (/(^|\s)@\S/.test(bare)) exposed.push(line);
+      }
+      return exposed;
+    };
+    const fRoot = await mkdtemp(join(tmpdir(), "vortex-bundle-findings-"));
+    try {
+      const put = async (rel, text) => {
+        const p = join(fRoot, ...rel.split("/"));
+        await mkdir(dirname(p), { recursive: true });
+        await writeFile(p, text, "utf8");
+      };
+      const fCtx = makeContext(fRoot);
+      const build = async () => {
+        const b = await generateAlwaysOnBundle(fCtx);
+        return { b, text: await readFile(b.path, "utf8") };
+      };
+
+      // finding 4 — a memory / guide folder whose NAME starts with `@`
+      await put("data/_memory/@package-name.md", "---\nscope: always\npriority: 5\n---\n\nplain body\n");
+      await put("data/_memory/@fb-rule.md", "---\ntype: feedback\ndescription: a hint\n---\n\nb\n");
+      await put("data/_guides/@team/guide.md", "# Team guide\n");
+      const named = await build();
+      await put("data/_memory/@package-name.md", `---\nscope: always\npriority: 5\n---\n\n${"y".repeat(3000)}\n`);
+      await put(".agent/vortex.json", JSON.stringify({ memory: { alwaysOnBudgetChars: 2000 } }));
+      const demotedRun = await build();
+      const exposed4 = [...exposedImports(named.text), ...exposedImports(demotedRun.text)];
+      if (exposed4.length > 0 || !named.text.includes("### `@package-name`") || demotedRun.b.demoted < 1 || !demotedRun.text.includes("- `@package-name` — ")) {
+        fail(`finding 4 (bundle-at-names): headings, name-only rows and table cells must neutralize \`@\` names; exposed: ${JSON.stringify(exposed4)}`);
+      } else {
+        log("finding 4 (bundle-at-names) OK (heading, name-only list and table cells neutralized)");
+      }
+
+      // finding 9 — the 4,000-char cap holds AFTER neutralization; truncated bodies are counted apart
+      await rm(join(fRoot, "data"), RM_TMP);
+      await rm(join(fRoot, ".agent"), RM_TMP);
+      await put("data/_memory/widget.md", `---\nscope: always\n---\n\n${"Use @widget.\n".repeat(307)}`);
+      await put("data/_memory/short.md", "---\nscope: always\n---\n\nshort body\n");
+      const w = await build();
+      const after = w.text.slice(w.text.indexOf("### widget\n") + "### widget\n".length);
+      const bodyText = after.slice(0, after.search(/\n…\(cut at|\n\n### |\n\n<\/always_on_rules>/));
+      const rep9 = await collectSessionStartReport(fCtx, { environment: null });
+      const line9 = renderSessionStartReport(rep9, { alwaysOn: { ...w.b, readNow: [] } });
+      if (bodyText.length > 4000 || w.b.truncated !== 1 || !w.text.includes("full rule is `data/_memory/widget.md`")) {
+        fail(`finding 9 (bundle-cap-after-neutralize): body must be ≤ 4,000 after neutralization and counted as truncated with its pointer, got ${bodyText.length} chars, truncated=${w.b.truncated}`);
+      } else if (!line9.includes("1 loaded in full, 1 truncated")) {
+        fail(`finding 9 (bundle-cap-after-neutralize): the report must count truncated bodies apart:\n${line9.split("\n").find((l) => l.includes("always-on rules")) ?? "(no line)"}`);
+      } else {
+        log(`finding 9 (bundle-cap-after-neutralize) OK (neutralized body ${bodyText.length} chars, counted as truncated)`);
+      }
+
+      // finding 12 — a circular `priority` (YAML anchor/alias) must not sink the bundle
+      await put("data/_memory/circ.md", "---\nscope: always\npriority: &a [*a]\n---\n\ncirc body\n");
+      let circ = null;
+      let circErr = null;
+      try {
+        circ = await build();
+      } catch (e) {
+        circErr = e;
+      }
+      if (circErr || !circ.text.includes("short body") || !circ.b.warnings.some((x) => x.includes("circ"))) {
+        fail(`finding 12 (bundle-circular-priority): one bad memory must yield a warning, the rest must still be generated; got ${circErr ? `throw: ${circErr.message}` : JSON.stringify(circ.b.warnings)}`);
+      } else {
+        log("finding 12 (bundle-circular-priority) OK (warned, the rest of the bundle generated)");
+      }
+      await rm(join(fRoot, "data", "_memory", "circ.md"), RM_TMP);
+
+      // finding 6 — an import line inside a fenced code block is not an import
+      await put("CLAUDE.md", "# mine\n\n```\n@data/_indexes/always-on.md\n```\n");
+      await generateAlwaysOnBundle(fCtx);
+      const steady = await generateAlwaysOnBundle(fCtx);
+      const fenced = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady, sessionCwd: fRoot, host: "claude" });
+      await put("CLAUDE.md", "# mine\n\n```\nexample\n```\n\n@data/_indexes/always-on.md\n");
+      const real = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady, sessionCwd: fRoot, host: "claude" });
+      if (fenced.length !== 1 || !fenced[0].includes("has no `@data/_indexes/always-on.md` import line") || real.length !== 0) {
+        fail(`finding 6 (readnow-fenced-import): a fenced import line must not count, a real one after a fence must; got ${JSON.stringify({ fenced, real })}`);
+      } else {
+        log("finding 6 (readnow-fenced-import) OK (fenced line ignored, real line after a fence counted)");
+      }
+
+      // finding 15 — a title-only user guide passes doctor's frontmatter check
+      await rm(join(fRoot, "data"), RM_TMP);
+      await put("data/_guides/writing/plain.md", "# Plain guide title\n");
+      const doc15 = await runSlash("/vortex doctor", { registry: createRitualRegistry(), context: fCtx });
+      const fl15 = doc15.checks.find((c) => c.id === "frontmatter-lint");
+      await put("data/inbox/untyped.md", "# no type here\n");
+      const doc15b = await runSlash("/vortex doctor", { registry: createRitualRegistry(), context: fCtx });
+      const fl15b = doc15b.checks.find((c) => c.id === "frontmatter-lint");
+      if (fl15?.status !== "pass" || fl15b?.status !== "fail") {
+        fail(`finding 15 (doctor-title-only-guide): a guide under data/_guides may have no type (got ${fl15?.status}: ${fl15?.detail}); elsewhere it is still required (got ${fl15b?.status})`);
+      } else {
+        log("finding 15 (doctor-title-only-guide) OK (data/_guides exempt from the type check, the rest still checked)");
+      }
+    } finally {
+      await rm(fRoot, RM_TMP);
+    }
+  }
+
   // host templates point at the bundle: Claude/Gemini import it, Codex/Cursor
   // are told to read it, the core rules say how it arrives, and the global
   // block names the instance's copy.
@@ -929,6 +1042,27 @@ try {
       } else {
         log("session-start report budget OK (≤ 9,000 for adversarial input and on every start source, sections folded to pointers, final cut includes the notice, strings capped, --full untouched)");
       }
+      // finding 5 — folding the ontos section keeps the egress (privacy) notice,
+      // and the one-time conflict notice counts as shown only when it was emitted.
+      const EGRESS = "cross-vendor verification is ON";
+      if (!out.includes("details and any offer folded")) {
+        fail("finding 5 (report-fold-privacy) fixture: the adversarial report must fold the ontos section");
+      } else if (!out.includes(EGRESS) || !flood.includes(EGRESS)) {
+        fail("finding 5 (report-fold-privacy): the egress notice must never be folded or cut");
+      } else if (typeof ontosConflictNoticeEmitted !== "function" || ontosConflictNoticeEmitted(out) || !ontosConflictNoticeEmitted(full)) {
+        fail("finding 5 (report-fold-privacy): the conflict notice must count as shown only when it is in the emitted text (folded: no, --full: yes)");
+      } else {
+        log("finding 5 (report-fold-privacy) OK (egress notice kept through folding and the final cut; folded conflict notice not marked shown)");
+      }
+      // finding 10 — `--full` lists every day without a worklog
+      const days = Array.from({ length: 15 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`);
+      const gapFull = renderSessionStartReport(tRep, { ...tExtras, missingWorklogDays: days, full: true });
+      const gapCut = renderSessionStartReport(tRep, { ...tExtras, missingWorklogDays: days });
+      if (!gapFull.includes("2026-11-15") || gapFull.includes("(+5 more)") || !gapCut.includes("(+5 more)")) {
+        fail("finding 10 (report-full-gaps): --full must list all 15 gap days; the budgeted report keeps the cap of 10");
+      } else {
+        log("finding 10 (report-full-gaps) OK (--full lists every gap day, budgeted keeps 10)");
+      }
     } finally {
       await rm(rRoot, RM_TMP);
     }
@@ -1007,6 +1141,36 @@ try {
       }
     } finally {
       await rm(cliRoot, RM_TMP);
+    }
+  }
+
+  // finding 11 — `autoRecord.sessionStart: false` skips the ritual, but the
+  // bundle is still built and summarized (non-hook hosts run this command to get it).
+  {
+    const offRoot = await mkdtemp(join(tmpdir(), "vortex-ss-off-"));
+    try {
+      await mkdir(join(offRoot, ".agent"), { recursive: true });
+      await writeFile(join(offRoot, ".agent", "vortex.json"), JSON.stringify({ updates: { check: "off" }, autoRecord: { sessionStart: false } }), "utf8");
+      await mkdir(join(offRoot, "data", "_memory"), { recursive: true });
+      await writeFile(join(offRoot, "data", "_memory", "r.md"), "---\nscope: always\n---\n\nrule body\n", "utf8");
+      const res = spawnSync(process.execPath, [join(repoRootForVerify(), "plugins", "session-rituals", "scripts", "vortex-cli.mjs"), "session-start"], {
+        encoding: "utf8",
+        cwd: offRoot,
+        input: "",
+        env: { ...process.env, VORTEX_REPO_ROOT: offRoot, CLAUDE_PROJECT_DIR: offRoot },
+        timeout: 120000,
+      });
+      const o = res.stdout ?? "";
+      const bundlePath = join(offRoot, "data", "_indexes", "always-on.md");
+      if (!existsSync(bundlePath) || !o.includes("always-on rev") || !o.includes(`READ \`${bundlePath}\` NOW`)) {
+        fail(`finding 11 (session-start-off-bundle): with sessionStart off the bundle must still be built and summarized, got:\n${o.slice(0, 600)}`);
+      } else if (o.includes("🕐 time:") || o.length > 1500) {
+        fail(`finding 11 (session-start-off-bundle): with sessionStart off the rest of the ritual must be skipped (minimal output), got ${o.length} chars`);
+      } else {
+        log(`finding 11 (session-start-off-bundle) OK (bundle built, ${o.length}-char summary, ritual skipped)`);
+      }
+    } finally {
+      await rm(offRoot, RM_TMP);
     }
   }
 

@@ -88,6 +88,8 @@ import {
 import {
   collectSessionStartReport,
   renderSessionStartReport,
+  renderAlwaysOnOnlyReport,
+  ontosConflictNoticeEmitted,
   detectWorklogGaps,
   countUncommitted,
   gapWindowSinceArg,
@@ -1582,7 +1584,40 @@ async function runSessionStart(
 ): Promise<void> {
   const ctx = makeContext(repoRoot);
   const config = loadVortexConfig(ctx);
-  if (!config.autoRecord.sessionStart) return; // disabled via vortex.json
+
+  // Rebuild the always-on bundle (the user's `scope: always` rules + the
+  // on-demand table the host file imports). When the host cannot have the
+  // current copy in context, the report tells the agent to read it now.
+  const buildAlwaysOn = async (): Promise<{ alwaysOn: (AlwaysOnBundleResult & { readNow: string[] }) | null; alwaysOnError: string | null }> => {
+    try {
+      const bundle = await generateAlwaysOnBundle(ctx);
+      return {
+        alwaysOn: bundle && {
+          ...bundle,
+          readNow: alwaysOnReadNowReasons({
+            ctx,
+            bundle,
+            // The folder the host loaded its entry file from: the project dir the
+            // hook was started for, else wherever this command was run.
+            sessionCwd: process.env.CLAUDE_PROJECT_DIR?.trim() || process.cwd(),
+            host: detectImportingHost(),
+          }),
+        },
+        alwaysOnError: null,
+      };
+    } catch (e) {
+      return { alwaysOn: null, alwaysOnError: (e as Error)?.message ?? String(e) };
+    }
+  };
+
+  // Ritual disabled via vortex.json: skip all of it EXCEPT the bundle — hosts
+  // without an import directive run this command precisely to get it.
+  if (!config.autoRecord.sessionStart) {
+    const { alwaysOn, alwaysOnError } = await buildAlwaysOn();
+    const text = renderAlwaysOnOnlyReport(alwaysOn, alwaysOnError);
+    if (text) out(text);
+    return;
+  }
 
   // The host's hook payload says HOW the session opened (`source`:
   // startup / clear / resume / fork / compact). Read it bounded and only from
@@ -1698,30 +1733,11 @@ async function runSessionStart(
     await autoReindexMemory(ctx);
   }
 
-  // Rebuild the always-on bundle (the user's `scope: always` rules + the
-  // on-demand table the host file imports). After the pull and the memory
-  // reindex so it reflects what just arrived; NOT gated on a clean pull — the
-  // bundle lives in the machine-local, git-ignored `data/_indexes/`, so writing
-  // it never touches a tree the user must reconcile. When the host cannot have
-  // the current copy in context, the report tells the agent to read it now.
-  let alwaysOn: (AlwaysOnBundleResult & { readNow: string[] }) | null = null;
-  let alwaysOnError: string | null = null;
-  try {
-    const bundle = await generateAlwaysOnBundle(ctx);
-    alwaysOn = bundle && {
-      ...bundle,
-      readNow: alwaysOnReadNowReasons({
-        ctx,
-        bundle,
-        // The folder the host loaded its entry file from: the project dir the
-        // hook was started for, else wherever this command was run.
-        sessionCwd: process.env.CLAUDE_PROJECT_DIR?.trim() || process.cwd(),
-        host: detectImportingHost(),
-      }),
-    };
-  } catch (e) {
-    alwaysOnError = (e as Error)?.message ?? String(e);
-  }
+  // The always-on bundle: after the pull and the memory reindex so it reflects
+  // what just arrived; NOT gated on a clean pull — the bundle lives in the
+  // machine-local, git-ignored `data/_indexes/`, so writing it never touches a
+  // tree the user must reconcile.
+  const { alwaysOn, alwaysOnError } = await buildAlwaysOn();
 
   const report = await collectSessionStartReport(ctx, { environment });
 
@@ -1912,6 +1928,8 @@ async function runSessionStart(
     };
   } | null = null;
   let ontosNeedsBootstrap = false;
+  // Records the new verdict conflicts as shown — called only once the report carrying them is out.
+  let markConflictsShown: (() => void) | null = null;
   let ontosAutoRebuilt = false;
   // Whether cross-vendor egress (sending a triple + short quote to a SECOND vendor for
   // verification) is opted in. Surfaced as a standing privacy notice so the user always
@@ -2085,7 +2103,9 @@ async function runSessionStart(
             /* backlog probe failed — the report simply omits the mining line */
           }
         }
-        // Sync summary + conflicts not shown on this machine before (marked shown here — §16 once).
+        // Sync summary + conflicts not shown on this machine before. They are recorded as
+        // shown (§16 once) only AFTER the report is emitted, and only when the emitted text
+        // carries the notice — a folded or cut notice stays new for the next session.
         if (ontosStatus && ontosSyncOn) {
           try {
             const sy = (ontos as unknown as { sync?: Record<string, unknown> }).sync;
@@ -2095,12 +2115,22 @@ async function runSessionStart(
             const last = (typeof lastFn === "function" ? lastFn(ctx.dataDir) : null) as { committed?: unknown; error?: unknown; rejectedFiles?: unknown } | null;
             if (typeof statusFn === "function") {
               const st = statusFn(store, ctx.dataDir) as { sharedProposals?: unknown; localProposals?: unknown; legacyLocalVerdicts?: unknown; projectedAt?: unknown };
-              const fresh = (typeof takeFn === "function" ? takeFn(store, ctx.dataDir, { markShown: true }) : []) as {
+              const fresh = (typeof takeFn === "function" ? takeFn(store, ctx.dataDir) : []) as {
                 targetKind: string;
                 targetId: string;
                 winner: string;
                 losers: string[];
               }[];
+              if (typeof takeFn === "function" && Array.isArray(fresh) && fresh.length > 0) {
+                markConflictsShown = () => {
+                  const again = new ontos.sqlite.OntosStore(ontosDb);
+                  try {
+                    takeFn(again, ctx.dataDir, { markShown: true });
+                  } finally {
+                    again.close();
+                  }
+                };
+              }
               ontosStatus.sync = {
                 sharedProposals: typeof st.sharedProposals === "number" ? st.sharedProposals : 0,
                 localProposals: typeof st.localProposals === "number" ? st.localProposals : 0,
@@ -2279,8 +2309,7 @@ async function runSessionStart(
   // Installed framework version — local, network-free; always shown in the report.
   const baseVersion = readInstalledBaseVersion();
 
-  out(
-    renderSessionStartReport(report, {
+  const reportText = renderSessionStartReport(report, {
       git,
       full: opts.full || undefined,
       alwaysOn: alwaysOn ?? undefined,
@@ -2317,8 +2346,16 @@ async function runSessionStart(
       secretsTracking: secretsTracking ?? undefined,
       handoffPrune: handoffPrune ?? undefined,
       failures: failures ?? undefined,
-    }),
-  );
+  });
+  out(reportText);
+  // The one-time conflict notice reached the agent only if the emitted text carries it.
+  if (markConflictsShown && ontosConflictNoticeEmitted(reportText)) {
+    try {
+      markConflictsShown();
+    } catch {
+      /* best-effort — an unrecorded notice is simply shown again next session */
+    }
+  }
 }
 
 /**
