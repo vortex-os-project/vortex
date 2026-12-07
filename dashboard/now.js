@@ -19,7 +19,7 @@
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `쉬는 세션 ${n}개는 숨김`,
       inLine: (n) => `줄 ${n}건`, slot: (n) => `칸${n}`, freeSlot: "빈 칸", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
       rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
-      lvWarn: "주의", lvBad: "위험", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
+      lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
       sumRun: "도는 일", sumLine: "줄", sumDone: "최근 끝남", sumSlots: (a, b) => `칸 ${a}/${b}`,
       moreSlots: (n, busy) => `칸 ${n}개 더${busy ? ` (도는 일 ${busy})` : ""}`,
     },
@@ -166,7 +166,10 @@
   // its own ("5%", "79℃", "82/122GiB") - no "/100" on a percentage, no "/100" on a temperature.
   // Colour changes only when the source gives thresholds (warn / crit), and always with a word,
   // never colour alone; a busy machine is not a warning.
-  const TILE_H = 58, TILE_GAP = 8;
+  // Over a threshold the tile's border, its bar and a filled pill with the word ("warn" / "high")
+  // all take the level colour, so the tile reads at a glance without relying on colour alone.
+  const TILE_H = 70, TILE_GAP = 8, VAL_PX = 23, PILL_H = 18;
+  const pillW = (lv) => (lv === "ok" ? 0 : Math.ceil(textW(tr(lv === "bad" ? "lvBad" : "lvWarn"), 11, 700)) + 16);
   // 2 digits below 1 so a small value never reads "0.0"; 1 digit below 10; whole numbers above
   const fmtNum = (v) => (Number.isInteger(v) || Math.abs(v) >= 10 ? String(Math.round(v)) : v.toFixed(Math.abs(v) >= 1 ? 1 : 2));
   // temperature units take no "/max": ℃, ℉, °C, °F, or a bare C / F
@@ -183,7 +186,7 @@
     if (m.warn != null && v >= m.warn) return "warn";
     return "ok";
   }
-  const tileW = (m) => Math.min(240, Math.max(96, textW(meterText(m), 19, 700) + 26, textW(m.label, 11.5) + 26 + (meterLevel(m) === "ok" ? 0 : 40)));
+  const tileW = (m) => { const p = pillW(meterLevel(m)); return Math.min(260, Math.max(112, textW(meterText(m), VAL_PX, 700) + 30, textW(m.label, 12) + 30 + (p ? p + 8 : 0))); };
   // layout only: how tall the tiles get inside maxW (wrapping to more rows)
   function tilesLayout(r, maxW) {
     const ms = (r.meters || []).slice(0, METERS_MAX);
@@ -205,12 +208,14 @@
       // the bar matches the number: a percentage is out of 100
       const scale = m.unit === "%" ? 100 : m.max || 0;   // a percentage is always out of 100, whatever max says
       const frac = scale ? Math.max(0, Math.min(1, m.value / scale)) : null;
-      s += `<rect class="mtile${lv === "ok" ? "" : " mt-" + lv}" x="${tx}" y="${ty}" width="${w}" height="${TILE_H}" rx="6"/>` +
-        T(tx + 10, ty + 16, clipW(m.label, w - 20 - (lv === "ok" ? 0 : 40), 11.5), "mlab") +
-        (lv === "ok" ? "" : T(tx + w - 10, ty + 16, tr(lv === "bad" ? "lvBad" : "lvWarn"), `mlv mlv-${lv}`, "end")) +
-        T(tx + 10, ty + 39, clipW(meterText(m), w - 20, 19, 700), "mval");
-      if (frac !== null) s += `<rect class="mtrack" x="${tx + 10}" y="${ty + 47}" width="${w - 20}" height="4" rx="2"/>` +
-        `<rect class="mfill mf-${lv}" x="${tx + 10}" y="${ty + 47}" width="${Math.max(frac > 0 ? 2 : 0, (w - 20) * frac).toFixed(1)}" height="4" rx="2"/>`;
+      const pw = pillW(lv);
+      s += `<rect class="mtile${lv === "ok" ? "" : " mt-" + lv}" x="${tx}" y="${ty}" width="${w}" height="${TILE_H}" rx="10"/>` +
+        T(tx + 12, ty + 20, clipW(m.label, w - 24 - (pw ? pw + 8 : 0), 12), "mlab") +
+        (pw ? `<rect class="mpill mp-${lv}" x="${tx + w - 10 - pw}" y="${ty + 7}" width="${pw}" height="${PILL_H}" rx="${PILL_H / 2}"/>` +
+          T(tx + w - 10 - pw / 2, ty + 20, tr(lv === "bad" ? "lvBad" : "lvWarn"), "mlv", "middle") : "") +
+        T(tx + 12, ty + 48, clipW(meterText(m), w - 24, VAL_PX, 700), "mval");
+      if (frac !== null) s += `<rect class="mtrack" x="${tx + 12}" y="${ty + 57}" width="${w - 24}" height="5" rx="2.5"/>` +
+        `<rect class="mfill mf-${lv}" x="${tx + 12}" y="${ty + 57}" width="${Math.max(frac > 0 ? 2 : 0, (w - 24) * frac).toFixed(1)}" height="5" rx="2.5"/>`;
     }
     return s;
   }
