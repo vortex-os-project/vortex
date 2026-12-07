@@ -300,7 +300,9 @@ export async function runUpgrade(
         .filter((g) => typeof g.path === "string")
         .map((g) => ({ path: String(g.path), copy: typeof g.frameworkCopy === "string" ? g.frameworkCopy : null }))
     : [];
-  if (updOk && (held > 0 || notReady.length > 0)) {
+  // Not tied to `updOk`: a run with a per-file error can hold the rules files too,
+  // and the error line alone would hide that (and the way out).
+  if (upd.status === 0 && updStatus !== null && (held > 0 || notReady.length > 0)) {
     const shown = notReady.slice(0, 5).map((g) => (g.copy ? `${g.path} (framework version: ${g.copy})` : g.path));
     const more = notReady.length > 5 ? ` …(+${notReady.length - 5} more)` : "";
     lines.push(

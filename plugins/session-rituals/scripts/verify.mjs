@@ -5320,6 +5320,28 @@ try {
             fail(`runUpgrade held rules files: the report must say the rules were kept, why, and how to finish — ${JSON.stringify({ ch, sh })}`);
             ok = false;
           }
+          // …also when the same run had a per-file error (the error line alone would hide it)
+          const de = await mkInst();
+          const fe = fakeDeps(de);
+          fe.deps.vortex = (args) => {
+            fe.calls.push(["vortex", ...args]);
+            return {
+              status: 0,
+              stdout: JSON.stringify({
+                subcommand: "update",
+                status: "conflicts",
+                summary: { replaced: 0, installed: 0, conflicts: 0, held: 1, errors: 1 },
+                guidesNotReady: [{ path: ".agent/guides/worklog.md", frameworkCopy: null, reason: "failed" }],
+              }),
+            };
+          };
+          let se = "";
+          await runUpgrade(makeContext(de), [], fe.deps, (s) => (se += s), () => {});
+          if (!/could NOT be applied/.test(se) || !/Rules files: 1 kept at its current version/.test(se) || !/--adopt <guide path>/.test(se)) {
+            fail(`runUpgrade held + error: both the error and the held rules file must be reported — ${JSON.stringify({ se })}`);
+            ok = false;
+          }
+          await rm(de, RM_TMP);
           await rm(dh, RM_TMP);
         }
         // round 4: an unreadable update result is NOT a success (stderr braces must not confuse it)

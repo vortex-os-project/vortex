@@ -628,7 +628,7 @@ export async function writeOwnershipManifest(
     let existing = await readOwnershipManifest(ctx);
     if (!existing) {
       throw new Error(
-        "the existing ownership manifest (data/.vortex/ownership.json) cannot be read — it was left as it is; run `vortex doctor --repair-manifest`",
+        "the existing ownership manifest (data/.vortex/ownership.json) cannot be read — it was left as it is. Restore it from a backup or from git history, or delete it and run `vortex doctor --repair-manifest` to rebuild it from your current files",
       );
     }
     const wasLegacy = existing.schema === OWNERSHIP_SCHEMA_V1;
