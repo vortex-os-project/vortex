@@ -42,8 +42,10 @@ export async function lintDirectory(options: LintOptions): Promise<LintReport> {
 // Directories never worth linting: third-party deps and operational/VCS state. A project PoC
 // committed under data/ can carry a whole node_modules tree, and .vortex holds framework backups
 // (e.g. backups of CLAUDE.md, which legitimately have no `type:` frontmatter) — scanning either
-// floods the report with errors for files that are not the user's records.
-const IGNORE_DIRS = new Set(["node_modules", ".git", ".vortex"]);
+// floods the report with errors for files that are not the user's records. `_indexes` is the
+// machine-local, rebuildable folder (search index, caches, the generated always-on bundle — a
+// markdown file with no frontmatter by design).
+const IGNORE_DIRS = new Set(["node_modules", ".git", ".vortex", "_indexes"]);
 
 async function collectFiles(
   dir: string,

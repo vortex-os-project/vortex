@@ -9,7 +9,9 @@
 //      resolved; `git push` is never run here),
 //   4. auto-reindexes a stale memory index (idempotent, gated by
 //      `autoRecord.reindex`, skipped on a diverged pull),
-//   5. folds not-yet-archived transcripts into the local search archive
+//   5. rebuilds the always-on bundle (`data/_indexes/always-on.md` — the user's
+//      `scope: always` rules, imported by the host file; machine-local),
+//   5b. folds not-yet-archived transcripts into the local search archive
 //      (catch-up; gated by `autoRecord.archive`),
 //   6. emits the start-of-session report (data counts + most recent worklog) to
 //      stdout so the host injects it as session context.
@@ -31,6 +33,10 @@ import {
   detectWorklogGaps,
   gapWindowSinceArg,
   autoReindexMemory,
+  generateAlwaysOnBundle,
+  alwaysOnReadNowReasons,
+  detectImportingHost,
+  measureRuleCost,
   catchUpSessions,
   resolveRepoRoot,
 } from "@vortex-os/session-rituals";
@@ -84,6 +90,23 @@ if (config.autoRecord.reindex && !git?.conflict) {
   await autoReindexMemory(ctx);
 }
 
+// The user's always-on rules travel in the generated bundle, not in the report.
+let alwaysOn;
+try {
+  const bundle = await generateAlwaysOnBundle(ctx);
+  if (bundle) {
+    const readNow = alwaysOnReadNowReasons({
+      ctx,
+      bundle,
+      sessionCwd: process.env.CLAUDE_PROJECT_DIR?.trim() || process.cwd(),
+      host: detectImportingHost(),
+    });
+    alwaysOn = { ...bundle, readNow };
+  }
+} catch {
+  // best-effort — the report still renders
+}
+
 const report = await collectSessionStartReport(ctx, { environment });
 
 // Backfill detection: days with commits but no worklog (git-based; no LLM).
@@ -118,4 +141,6 @@ if (config.autoRecord.archive) {
   }
 }
 
-process.stdout.write(renderSessionStartReport(report, { git, missingWorklogDays, catchUp }));
+process.stdout.write(
+  renderSessionStartReport(report, { git, missingWorklogDays, catchUp, alwaysOn, ruleCost: measureRuleCost(ctx) }),
+);

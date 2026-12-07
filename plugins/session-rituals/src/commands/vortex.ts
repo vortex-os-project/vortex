@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, relative } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadVortexConfig, parseFrontmatter, serializeFrontmatter } from "@vortex-os/core";
 import {
@@ -10,6 +10,7 @@ import {
   privacyValid,
   requireFrontmatter,
   wikiLinkResolves,
+  type LintRule,
 } from "@vortex-os/data-lint";
 import { checkDirectory } from "@vortex-os/link-rewriter";
 import { WorklogStore } from "@vortex-os/worklog";
@@ -50,6 +51,7 @@ import { wireAddonMcpServers } from "../mcp-autowire.js";
 import { attemptArchiveOnlyAutoseal } from "../reconcile.js";
 import { archiveRelPath } from "../archive-sync.js";
 import { changedFrameworkPaths, commitFrameworkPaths, readHeadFileText } from "../git-commit.js";
+import { generateAlwaysOnBundle } from "../always-on-bundle.js";
 
 /**
  * `/vortex <sub>` — Root command for VortEX instance operations.
@@ -683,6 +685,27 @@ async function seedInstanceConfig(repoRoot: string, templatesDir: string | null)
   return written;
 }
 
+/**
+ * (Re)build the always-on bundle the host files import, and say what happened.
+ * `init` and `update` both call it so the import line they install always has a
+ * file behind it before the next session opens. Never throws.
+ */
+async function refreshAlwaysOnBundle(ctx: CommandInput["context"]): Promise<string[]> {
+  try {
+    const b = await generateAlwaysOnBundle(ctx);
+    if (!b) return [];
+    return [
+      b.notRefreshed
+        ? `⚠️ Always-on bundle NOT refreshed: ${b.relPath} — ${b.notRefreshed}. Nothing was changed, and the file does not hold the current rules. To fix it: ${b.notRefreshedFix}.`
+        : `Always-on bundle ${b.changed ? "written" : "already current"}: ${b.relPath} (rev ${b.rev} — ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only). Host files load it; it is generated, never edit it.`,
+      ...[...b.warnings, ...b.codingFallbacks].map((w) => `⚠️ ${w}`),
+      ...b.codingPartial.map((w) => `ℹ️ ${w}`),
+    ];
+  } catch (e) {
+    return [`⚠️ Could not build the always-on bundle: ${(e as Error)?.message ?? e}`];
+  }
+}
+
 async function runInit(
   input: CommandInput,
   tokens: readonly string[],
@@ -744,6 +767,7 @@ async function runInit(
           ? `Seeded ${scaffolded.length} missing scaffolding file(s): ${scaffolded.map((p) => p.replace(repoRoot, ".")).join(", ")}.`
           : "All scaffolding (routers, .agent/vortex.json, package.json) already present.",
         ...manifestNotes,
+        ...(await refreshAlwaysOnBundle(input.context)),
         "To re-run, pass `--force` (existing user_profile / first worklog will be overwritten).",
         "To check current state, try `/session-start`.",
       ],
@@ -910,6 +934,8 @@ async function runInit(
   } catch (e) {
     hookNotes.push(`⚠️ Could not write ownership manifest: ${(e as Error).message}`);
   }
+
+  hookNotes.push(...(await refreshAlwaysOnBundle(input.context)));
 
   const externalFolders = await detectExternalFolders(input.context.repoRoot);
 
@@ -1361,6 +1387,10 @@ async function runUpdate(
   // the template pass reported `no-manifest`/`no-templates` — the extras must
   // land regardless (see the statusline state note above).
   if (dryRun) return result;
+  // The refreshed host files import the always-on bundle — build it in this
+  // same run, so the next session has something to load. It lives in the
+  // git-ignored `data/_indexes/`, so it is not part of the commit below.
+  result = { ...result, nextActions: [...result.nextActions, ...(await refreshAlwaysOnBundle(input.context))] };
   if (!cfg.autoRecord.commitFrameworkChanges) return result;
   const fullRun = result.status !== "no-manifest" && result.status !== "no-templates";
   const candidates = new Set([
@@ -2583,12 +2613,12 @@ const CONTROL_SCAN_EXT = new Set([".md", ".json"]);
  * `\uXXXX` escape) makes the file "binary" to git/grep/editors and recurs
  * silently. Scans `.md`/`.json` only — binary attachments (.docx/.hwp/…)
  * legitimately contain NUL and are skipped, as are the derived
- * `_session-archive/` and framework `.vortex/` trees. `warn` (recoverable) when
+ * `_session-archive/` / `_indexes/` and framework `.vortex/` trees. `warn` (recoverable) when
  * any is found, naming the files; `pass` when clean.
  */
 async function checkControlBytes(dataDir: string): Promise<DoctorCheck> {
   const offenders: string[] = [];
-  const SKIP_DIRS = new Set(["_session-archive", ".vortex", "node_modules", ".git"]);
+  const SKIP_DIRS = new Set(["_session-archive", "_indexes", ".vortex", "node_modules", ".git"]);
   async function walk(dir: string): Promise<void> {
     let entries;
     try {
@@ -2783,6 +2813,12 @@ async function checkWikilinks(
   }
 }
 
+/** `rule`, except for files under `dir`. */
+function exceptUnder(dir: string, rule: LintRule): LintRule {
+  const prefix = resolve(dir) + sep;
+  return { ...rule, check: (input) => (resolve(input.file).startsWith(prefix) ? [] : rule.check(input)) };
+}
+
 async function checkFrontmatterLint(
   dataDir: string,
   additionalExtensions: readonly string[] = [],
@@ -2791,7 +2827,9 @@ async function checkFrontmatterLint(
     const report = await lintDirectory({
       dir: dataDir,
       rules: [
-        requireFrontmatter({ required: ["type"] }),
+        // A user guide (`data/_guides/**`) is valid with only a title — its
+        // frontmatter (when/description/domain) is optional, `type` included.
+        exceptUnder(join(dataDir, "_guides"), requireFrontmatter({ required: ["type"] })),
         privacyValid(),
         memoryFrontmatter(),
         wikiLinkResolves({

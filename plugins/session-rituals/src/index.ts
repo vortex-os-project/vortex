@@ -48,12 +48,27 @@ export type { SessionStartReport } from "./commands/session-start.js";
 export {
   collectSessionStartReport,
   renderSessionStartReport,
+  SESSION_REPORT_BUDGET_CHARS,
   isFreshStartSource,
   detectWorklogGaps,
   countUncommitted,
   DEFAULT_GAP_WINDOW_DAYS,
   gapWindowSinceArg,
 } from "./session-start-report.js";
+export {
+  generateAlwaysOnBundle,
+  buildAlwaysOnBundle,
+  alwaysOnBundlePath,
+  alwaysOnReadNowReasons,
+  detectImportingHost,
+  measureRuleCost,
+  resolveCodingPaths,
+  neutralizeImports,
+  defangReservedTags,
+  CODING_KINDS,
+  DEFAULT_ALWAYS_ON_BUDGET_CHARS,
+} from "./always-on-bundle.js";
+export type { AlwaysOnBundleResult } from "./always-on-bundle.js";
 export type {
   GitPullResult,
   RecentWorklog,

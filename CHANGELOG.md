@@ -18,6 +18,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base next] — unreleased
+
+### Changed
+- **Your always-on rules now reach the agent through a generated file, not the session-start report.** The report had grown to tens of thousands of characters, and Claude Code hands a model only the first ~2,000 characters of a hook output above 10,000 — so `scope: always` rules arrived only when the agent chose to open the spilled file. They are now gathered into `data/_indexes/always-on.md` (rebuilt at session start and by `vortex init` / `update` / `reindex`; machine-local, never committed), and `CLAUDE.md` / `GEMINI.md` import it while `AGENTS.md` / `.cursorrules` tell the agent to read it. Run `npx vortex update` to get the new host files; until then the report tells the agent to read the bundle itself.
+- **The always-on set has a size budget and an order.** Rules load in frontmatter `priority` order (an integer, lower first; default 100), then by file name, up to 16,000 characters in total (`memory.alwaysOnBudgetChars` in `.agent/vortex.json`). A rule that does not fit is no longer dropped: it is listed by name and description so the agent can open it. Before, only the first 16 rules by name were loaded and the rest silently left out.
+- **The bundle file is only ever replaced when it is the generated one.** `data/_indexes/always-on.md` is rewritten when it is missing or exactly as vortex wrote it. If anything else is found there (hand edits, a file of your own, something unreadable, a folder link that leads elsewhere), it is left untouched, nothing is copied, and the session-start report says so and tells the agent to read your `scope: always` memories directly until you move the file away.
+- **The session-start report is capped at 9,000 characters for any input.** When it would be longer, the least important sections fold to one line each and the report ends with a line saying so; `npx vortex session-start --full` prints everything.
+
+### Added
+- **User guides (`data/_guides/<domain>/*.md`).** Longer procedures of your own, read only when their situation comes up. The bundle ends with a "situation → what to read" table listing them together with on-demand memories (frontmatter `when:` / `domain:`); `vortex reindex` indexes the folder. Folders under `data/_guides/coding/` are *packs*: `guides.coding.pack` / `guides.coding.recipes` in `.agent/vortex.json` choose which pack's file is read for each kind of coding work, and the bundle lists the resolved paths.
+- **A rules-cost line in the session-start report**: the size of `AI-RULES.md`, of the always-on bundle and of `.agent/guides`.
+
+### Fixed
+- A memory body containing a bare `@name` (for example a package name) could be read as a file import by the host. The bundle wraps such words in backticks.
+
 ## [@vortex-os/base 0.18.54] — 2026-12-07
 
 ### Changed

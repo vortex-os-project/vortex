@@ -8,6 +8,10 @@ The rules shared by every agent in this instance live in `AI-RULES.md`, imported
 
 @AI-RULES.md
 
+Your own always-on rules (the `scope: always` memories in `data/_memory`, gathered into one generated file) load the same way:
+
+@data/_indexes/always-on.md
+
 This `GEMINI.md` holds only Gemini-specific supplements; everything shared is in `AI-RULES.md` (above).
 
 ## Gemini-specific config

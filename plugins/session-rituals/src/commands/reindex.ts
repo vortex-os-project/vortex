@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { renderIndex, scanDirectory } from "@vortex-os/index-generator";
 import type { Command, CommandInput } from "@vortex-os/slash-commands";
 import type { ModuleContext } from "@vortex-os/core";
+import { generateAlwaysOnBundle } from "../always-on-bundle.js";
 
 interface ReindexTarget {
   readonly dir: string;
@@ -25,6 +26,16 @@ const TARGETS: readonly ReindexTarget[] = [
     recursive: false,
     skipPrefixes: [],
     skipFilenames: ["MEMORY.md"],
+  },
+  {
+    dir: "_guides",
+    title: "User Guides",
+    description:
+      "Your own procedures and methods, read when their situation comes up — `<domain>/*.md`; folders under `coding/` are packs.",
+    privacy: "internal",
+    recursive: true,
+    skipPrefixes: [],
+    skipFilenames: [],
   },
   {
     dir: "worklog",
@@ -156,10 +167,22 @@ function resolveDataDir(dataDir: string, name: string): string | null {
 
 export interface ReindexResult {
   readonly dir: string;
-  readonly status: "written" | "unchanged" | "missing";
+  readonly status: "written" | "unchanged" | "missing" | "not-refreshed";
   readonly entries: number;
   readonly bytes: number;
+  /** Things the caller should relay (only the always-on bundle row sets this). */
+  readonly notes?: readonly string[];
 }
+
+/**
+ * The always-on bundle (`data/_indexes/always-on.md`) is not a `TARGETS` entry —
+ * it is not an `_INDEX.md`. It is built from `_memory` and `_guides` (plus the
+ * coding settings in `.agent/vortex.json`), so it is rebuilt whenever one of
+ * those — or everything — is reindexed, and on its own with `reindex always-on`.
+ * Its outcome comes back as one extra result row.
+ */
+const ALWAYS_ON_TARGET = "always-on";
+const BUNDLE_SOURCES: readonly string[] = ["_memory", "_guides", ALWAYS_ON_TARGET];
 
 /**
  * `/reindex [dir]` — Regenerate `_INDEX.md` for one or all known data
@@ -173,7 +196,7 @@ export interface ReindexResult {
 export const reindexCommand: Command<readonly ReindexResult[]> = {
   name: "reindex",
   description:
-    "Regenerate _INDEX.md for any configured target directory (or all targets when called with no argument). Idempotent — unchanged indexes are not rewritten.",
+    "Regenerate _INDEX.md for any configured target directory (or all targets when called with no argument), and rebuild the always-on bundle (data/_indexes/always-on.md) when its sources are among them. Idempotent — unchanged files are not rewritten.",
   args: [
     {
       name: "dir",
@@ -204,10 +227,11 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
       requestedNorm === undefined
         ? TARGETS
         : TARGETS.filter((t) => t.dir.toLowerCase() === requestedNorm);
+    const withBundle = requestedNorm === undefined || BUNDLE_SOURCES.includes(requestedNorm);
 
-    if (requestedNorm !== undefined && targets.length === 0) {
+    if (requestedNorm !== undefined && targets.length === 0 && !withBundle) {
       throw new Error(
-        `Unknown reindex target: "${requested}". Known: ${TARGETS.map((t) => t.dir).join(", ")}`,
+        `Unknown reindex target: "${requested}". Known: ${[...TARGETS.map((t) => t.dir), ALWAYS_ON_TARGET].join(", ")}`,
       );
     }
 
@@ -255,6 +279,37 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
         entries: entries.length,
         bytes: body.length,
       });
+    }
+    if (withBundle) {
+      // Best-effort like the indexes above: a bundle that cannot be built must
+      // not lose the index results — it is reported in its own row.
+      try {
+        const b = await generateAlwaysOnBundle(input.context);
+        if (b) {
+          results.push({
+            dir: b.relPath,
+            status: b.notRefreshed ? "not-refreshed" : b.changed ? "written" : "unchanged",
+            entries: b.bodies,
+            bytes: b.charsUsed,
+            notes: [
+              b.notRefreshed
+                ? `NOT refreshed — ${b.notRefreshed}. Nothing was changed, and the file does not hold the current rules. To fix it: ${b.notRefreshedFix}.`
+                : `always-on rev ${b.rev}: ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only, ${b.charsUsed}/${b.budget} chars`,
+              ...b.warnings,
+              ...b.codingFallbacks,
+              ...b.codingPartial,
+            ],
+          });
+        }
+      } catch (e) {
+        results.push({
+          dir: "data/_indexes/always-on.md",
+          status: "missing",
+          entries: 0,
+          bytes: 0,
+          notes: [`could not build the always-on bundle: ${(e as Error)?.message ?? e}`],
+        });
+      }
     }
     return results;
   },

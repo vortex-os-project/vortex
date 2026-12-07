@@ -13,6 +13,8 @@ The shared rules, default behaviors, `data/` layout, and commands for every agen
 
 👉 Read now: `./AI-RULES.md`
 
+👉 Then read: `./data/_indexes/always-on.md` — this user's own always-on rules (a generated file; if it is missing, run `npx vortex session-start` once, which builds it).
+
 > Codex CLI has no auto-import directive, so this instruction *is* the load mechanism — do not skip it. Any other `AGENTS.md`-aware tool that reads this file must do the same: treat `AI-RULES.md` as the shared source of truth.
 
 ## Codex-specific supplements
