@@ -12,5 +12,5 @@ The default does not change: when both sides moved, report it and let the user d
 
 1. Create a rollback branch at the current state first: `git branch backup/pre-merge-<YYYYMMDD-HHMM>`.
 2. Merge the upstream in (`git merge @{upstream}`). Never rebase, reset or force anything.
-3. A conflict → stop. Do not pick a side and do not discard either version: leave the files as git left them (or `git merge --abort`), say what conflicts, and ask.
-4. No conflict → push, and report in one line what was merged and the name of the rollback branch (it can be deleted once the user is satisfied).
+3. A conflict — or a merge that does not finish cleanly for any other reason (the command exits with an error) → stop. Do not push. Do not pick a side and do not discard either version: leave the files as git left them (or `git merge --abort`), say what happened, and ask.
+4. Only when the merge finished cleanly — check it, do not assume: `git rev-list --left-right --count HEAD...@{upstream}` shows 0 commits behind and no merge is in progress → push, and report in one line what was merged and the name of the rollback branch (it can be deleted once the user is satisfied).

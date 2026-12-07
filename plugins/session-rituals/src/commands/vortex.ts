@@ -301,14 +301,14 @@ export const vortexCommand: Command<VortexResult> = {
         subcommand: sub as PlannedSub,
         status: "not-implemented",
         message:
-          `\`/vortex ${sub}\` is reserved but not yet implemented. ` +
-          `Planned in a future phase. Run \`/vortex help\` for available subcommands.`,
+          `\`npx vortex ${sub}\` is reserved but not yet implemented. ` +
+          `Planned in a future phase. Run \`npx vortex help\` for available subcommands.`,
       };
     }
     return {
       subcommand: "unknown",
       status: "not-implemented",
-      message: `Unknown subcommand "${sub}". Run \`/vortex help\` for the list.`,
+      message: `Unknown subcommand "${sub}". Run \`npx vortex help\` for the list.`,
     };
   },
 };
@@ -769,7 +769,7 @@ async function runInit(
       const m = await writeOwnershipManifest(input.context, templatesDir);
       if (m) {
         scaffolded.push(m.path);
-        manifestNotes.push(`Reconciled ownership manifest (${m.fileCount} framework file(s)) — \`/vortex update\` is now available.`);
+        manifestNotes.push(`Reconciled ownership manifest (${m.fileCount} framework file(s)) — \`npx vortex update\` is now available.`);
       }
     } catch (e) {
       manifestNotes.push(`⚠️ Could not write ownership manifest: ${(e as Error).message}`);
@@ -787,7 +787,7 @@ async function runInit(
         ...parkedGuideNotes,
         ...(await refreshAlwaysOnBundle(input.context)),
         "To re-run, pass `--force` (existing user_profile / first worklog will be overwritten).",
-        "To check current state, try `/session-start`.",
+        "To check current state, try `npx vortex session-start`.",
       ],
     };
   }
@@ -947,7 +947,7 @@ async function runInit(
     const m = await writeOwnershipManifest(input.context, templatesDir);
     if (m) {
       created.push(m.path);
-      hookNotes.push(`Wrote ownership manifest tracking ${m.fileCount} framework file(s) (data/.vortex/ownership.json) — enables \`/vortex update\`.`);
+      hookNotes.push(`Wrote ownership manifest tracking ${m.fileCount} framework file(s) (data/.vortex/ownership.json) — enables \`npx vortex update\`.`);
     }
   } catch (e) {
     hookNotes.push(`⚠️ Could not write ownership manifest: ${(e as Error).message}`);
@@ -962,10 +962,10 @@ async function runInit(
     `Done. Created ${created.length} files.`,
     ...scaffoldNotes,
     ...hookNotes,
-    "Next 3 things you can try right now:",
-    "  /log <one-line update>       — append a section to today's worklog",
-    "  /decision <slug> <title>     — record a decision",
-    "  /session-start               — daily start-of-session report",
+    "Next 3 things you can try right now (or just ask your agent — it runs these for you):",
+    "  npx vortex log <one-line update>     — append a section to today's worklog",
+    "  npx vortex decision <slug> <title>   — record a decision",
+    "  npx vortex session-start             — daily start-of-session report",
     `Open ${worklogPath} to see your first worklog — it already names "${task}".`,
     "Hubs grow organically: once 3+ categories accumulate on the same topic, create `hubs/_HUB-<topic>.md` to cross-link them.",
     "",
@@ -1537,7 +1537,7 @@ updated: ${date}
 - **Role**: ${role}
 - **Initial focus**: ${task}
 
-This memory was created by \`/vortex init\` on ${date}. Edit freely as your role evolves.
+This memory was created by \`npx vortex init\` on ${date}. Edit freely as your role evolves.
 `;
 }
 
@@ -1567,7 +1567,7 @@ tags: [worklog, onboarding]
 
 # ${date} — Getting started with VortEX
 
-> First worklog, created by \`/vortex init\`. ${name} (${role}). Today's focus: ${task}
+> First worklog, created by \`npx vortex init\`. ${name} (${role}). Today's focus: ${task}
 
 ## What I'm working on
 
@@ -1575,13 +1575,13 @@ ${task}
 
 ## Notes
 
-(append more with \`/log <section-title>\`)
+(append more with \`npx vortex log <section-title>\`)
 
 ## Next
 
-- [ ] Try \`/decision <slug> <title>\` for your first decision record
+- [ ] Try \`npx vortex decision <slug> <title>\` for your first decision record
 - [ ] Add a memory by editing \`data/_memory/user_profile.md\` or creating new ones
-- [ ] Run \`/session-start\` tomorrow to see your accumulated state
+- [ ] Run \`npx vortex session-start\` tomorrow to see your accumulated state
 `;
 }
 
@@ -1737,7 +1737,7 @@ async function runStatus(input: CommandInput): Promise<VortexStatusResult> {
 
   const missing: string[] = [];
   if (!initialized) {
-    missing.push("_memory/user_profile.md — run `/vortex init`");
+    missing.push("_memory/user_profile.md — run `npx vortex init`");
   }
   for (const [key, count] of Object.entries(counts) as [
     keyof typeof counts,
@@ -1756,14 +1756,14 @@ async function runStatus(input: CommandInput): Promise<VortexStatusResult> {
 
   const nextActions: string[] = [];
   if (!initialized) {
-    nextActions.push("Run `/vortex init --name <name> --role <role>` to set up this instance (optional: add --task \"<first focus>\").");
+    nextActions.push("Run `npx vortex init --name <name> --role <role>` to set up this instance (optional: add --task \"<first focus>\").");
   } else {
     nextActions.push(
-      "Run `/session-start` for a fuller session-opening report.",
-      "Run `/log <section-title>` to append a section to today's worklog.",
+      "Run `npx vortex session-start` for a fuller session-opening report.",
+      "Run `npx vortex log <section-title>` to append a section to today's worklog.",
     );
     if (counts.decisionLog === 0) {
-      nextActions.push("Try `/decision <slug> <title>` to record your first decision.");
+      nextActions.push("Try `npx vortex decision <slug> <title>` to record your first decision.");
     }
   }
 
@@ -2099,7 +2099,7 @@ async function runImport(
       "This was a dry-run — no files were copied. Re-run without --dry-run to apply.",
     );
   } else {
-    nextActions.push("Run `/vortex status` to see the new counts.");
+    nextActions.push("Run `npx vortex status` to see the new counts.");
     if (stats.classified.preserved > 0) {
       nextActions.push(
         `${stats.classified.preserved} files preserved your original folder structure (under <dataDir>/<same-paths>).`,
@@ -2577,7 +2577,7 @@ async function runDoctor(
   }
   if (status === "ok") {
     nextActions.push(
-      "All checks pass. Run `/vortex status` for activity counts or `/log <section>` to keep working.",
+      "All checks pass. Run `npx vortex status` for activity counts or `npx vortex log <section>` to keep working.",
     );
   }
 
@@ -2603,7 +2603,7 @@ async function checkOwnershipManifest(ctx: CommandInput["context"]): Promise<Doc
       status: "warn",
       detail:
         "data/.vortex/ownership.json exists but is unreadable/corrupt. Restore it from " +
-        "data/.vortex/backups/, or delete it and run `/vortex doctor --repair-manifest` to re-adopt.",
+        "data/.vortex/backups/, or delete it and run `npx vortex doctor --repair-manifest` to re-adopt.",
     };
   }
   if (!d.present) {
@@ -2613,7 +2613,7 @@ async function checkOwnershipManifest(ctx: CommandInput["context"]): Promise<Doc
       status: "warn",
       detail:
         "No data/.vortex/ownership.json (this instance predates the update lifecycle). " +
-        "Run `/vortex doctor --repair-manifest` to adopt it — required before `/vortex update`.",
+        "Run `npx vortex doctor --repair-manifest` to adopt it — required before `npx vortex update`.",
     };
   }
   const counts =
@@ -2624,14 +2624,14 @@ async function checkOwnershipManifest(ctx: CommandInput["context"]): Promise<Doc
       id: "ownership-manifest",
       label: "update ownership manifest consistent",
       status: "warn",
-      detail: `${counts}. \`/vortex update\` will restore the missing framework file(s).`,
+      detail: `${counts}. \`npx vortex update\` will restore the missing framework file(s).`,
     };
   }
   return {
     id: "ownership-manifest",
     label: "update ownership manifest consistent",
     status: "pass",
-    detail: `${counts}. \`/vortex update\` refreshes the stock files and leaves your edits untouched.`,
+    detail: `${counts}. \`npx vortex update\` refreshes the stock files and leaves your edits untouched.`,
   };
 }
 
@@ -2709,7 +2709,7 @@ function checkSystemDirs(dataDir: string): DoctorCheck {
     id: "system-dirs",
     label: "vortex system directories present",
     status: "fail",
-    detail: `Missing: ${missing.join(", ")}. Run \`/vortex init\` or create them manually.`,
+    detail: `Missing: ${missing.join(", ")}. Run \`npx vortex init\` or create them manually.`,
   };
 }
 
@@ -2727,7 +2727,7 @@ function checkUserProfile(dataDir: string): DoctorCheck {
     label: "user_profile.md exists",
     status: "fail",
     detail:
-      "Missing _memory/user_profile.md. Run `/vortex init` to bootstrap the instance.",
+      "Missing _memory/user_profile.md. Run `npx vortex init` to bootstrap the instance.",
   };
 }
 
@@ -2750,7 +2750,7 @@ async function checkIndexes(dataDir: string): Promise<DoctorCheck> {
     id: "indexes",
     label: "_INDEX.md present in each system directory",
     status: "warn",
-    detail: `Missing: ${missing.join(", ")}. Run \`/reindex\` to generate them.`,
+    detail: `Missing: ${missing.join(", ")}. Run \`npx vortex reindex\` to generate them.`,
   };
 }
 
@@ -3287,7 +3287,7 @@ async function runSync(
     steps,
     nextActions: [
       `All ${ranCount} step(s) passed. Your framework checkout is up-to-date and verified.`,
-      "Run `/vortex status` for an instance-side snapshot.",
+      "Run `npx vortex status` for an instance-side snapshot.",
     ],
   };
 }

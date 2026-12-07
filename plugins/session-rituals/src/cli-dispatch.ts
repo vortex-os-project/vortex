@@ -761,7 +761,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  source-map     —  queryable map of your own source code (\`index\` rebuilds from .agent/vortex.json sourceMap.targets; \`find <term>\` answers "does my X do Y? where?"; \`stats\`)\n` +
           `  dashboard      —  local read-only status dashboard on 127.0.0.1 (\`status\`/\`stop\`; \`enable\`/\`disable\` = auto-launch at session start via .agent/vortex.json dashboard.autoLaunch)\n` +
           `  guard          —  deterministic hooks (\`write\` = PreToolUse control-byte deny; \`failure-admission\` = Stop self-admission nudge; wired by \`vortex init\`)\n\n` +
-          `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
+          `Instance shortcuts (also available as \`npx vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
           `  import —  bring an existing notes folder into data/\n` +

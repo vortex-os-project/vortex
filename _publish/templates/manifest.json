@@ -145,7 +145,7 @@
     {
       "templateId": "guides/session-start.md",
       "path": "guides/session-start.md",
-      "sha256": "ecd8fe433db232b456d7da1073219f33dd0f49541379e4338a9a29030b99f170"
+      "sha256": "25429f3d4bb4610c126a6179a81b2d142d28348c9b9a4564aaec012ad4b26207"
     },
     {
       "templateId": "guides/worklog.md",
@@ -165,7 +165,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "a0877671adcc6705f9bd46d4084868aaa1715e85344b82ade69779710da3af27"
+      "sha256": "033410443f8ce6dba6a20706919c725c81dd7d9e8f14e83da24cca4615bcbe21"
     },
     {
       "templateId": "routers/CLAUDE.md",

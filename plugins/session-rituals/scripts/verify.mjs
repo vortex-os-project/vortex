@@ -4428,12 +4428,24 @@ try {
       // a guide name mentioned anywhere in the core or in a guide must exist
       const known = new Set([...guideFiles, ...guideFiles.map((g) => g.split("/").pop())]);
       const NOT_GUIDES = new Set(["AI-RULES.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", "MEMORY.md", "README.md"]);
-      // A reference is a bare guide name (`worklog.md`) or a path inside the coding
-      // pack (`coding/README.md`); any other path is an example of the user's own files.
+      // A reference to a guide comes in three spellings: a bare name (`worklog.md`),
+      // a path inside the guides folder (`coding/README.md`, `roles/developer.md`),
+      // or the full instance path (`.agent/guides/cross-check.md`). Any other path
+      // is an example of the user's own files.
       const refsIn = (text) =>
-        [...text.matchAll(/`([a-z][a-z0-9/-]*\.md)`/g)]
+        [...text.matchAll(/`((?:\.agent\/guides\/)?[a-z][a-zA-Z0-9/_-]*\.md)`/g)]
           .map((m) => m[1])
-          .filter((r) => !NOT_GUIDES.has(r) && (!r.includes("/") || r.startsWith("coding/")));
+          .map((r) => ({ full: r.startsWith(".agent/guides/"), name: r.replace(/^\.agent\/guides\//, "") }))
+          .filter((r) => !NOT_GUIDES.has(r.name) || r.full)
+          .filter((r) => r.full || !r.name.includes("/") || r.name.startsWith("coding/") || r.name.startsWith("roles/"))
+          .map((r) => r.name);
+      // the extractor itself: each spelling of a missing guide must be caught
+      {
+        const probe = refsIn("see `nope-a.md`, `coding/nope-b.md`, `roles/nope-c.md` and `.agent/guides/nope-d.md`; not `data/_guides/mine.md`, `AI-RULES.md` or `x.md.new`");
+        if (JSON.stringify(probe) !== JSON.stringify(["nope-a.md", "coding/nope-b.md", "roles/nope-c.md", "nope-d.md"]) || probe.some((r) => known.has(r))) {
+          problems.push(`the guide-reference check does not catch every spelling of a missing guide: ${JSON.stringify(probe)}`);
+        }
+      }
       for (const r of refsIn(core)) if (!known.has(r)) problems.push(`AI-RULES.md points at \`${r}\`, which is not a shipped guide`);
       for (const g of guideFiles) {
         for (const r of refsIn(await readT("guides", ...g.split("/")))) {
@@ -5574,7 +5586,7 @@ try {
         fail(`agenda empty — expected isEmpty with nothing, got ${JSON.stringify(rep)}`);
       } else {
         const md = renderAgenda(rep);
-        if (!md.includes("fresh instance") || !md.includes("/vortex init")) {
+        if (!md.includes("fresh instance") || !md.includes("`npx vortex init`") || /`\/(vortex|log|session-start|decision|reindex)\b/.test(md)) {
           fail(`agenda empty render — missing getting-started nudge`);
         } else {
           log(`agenda empty OK (new instance → getting-started nudge)`);

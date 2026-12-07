@@ -84,7 +84,7 @@ export const logCommand: Command<WorklogAppendResult> = {
   handler: async (input: CommandInput): Promise<WorklogAppendResult> => {
     const raw = input.rest.trim();
     if (!raw) {
-      throw new Error("`/log` requires a section title.");
+      throw new Error("`npx vortex log` requires a section title.");
     }
     // A help flag (or any bare `-…`/`--…` token) is NOT a section title — earlier
     // it was taken literally and created a junk `## --help` entry. Reject it with
@@ -99,7 +99,7 @@ export const logCommand: Command<WorklogAppendResult> = {
 
     const sectionTitle = normalizeTitle(titleRaw);
     if (!sectionTitle) {
-      throw new Error("`/log` requires a section title.");
+      throw new Error("`npx vortex log` requires a section title.");
     }
     // A help flag (or any bare `-…`/`--…` token) is NOT a section title — earlier
     // it was taken literally and created a junk `## --help` entry. Reject it with

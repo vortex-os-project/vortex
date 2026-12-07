@@ -28,14 +28,14 @@ export const decisionCommand: Command<NewDecisionResult> = {
   handler: async (input: CommandInput): Promise<NewDecisionResult> => {
     const slug = input.args.slug;
     if (!slug) {
-      throw new Error("`/decision` requires a slug argument.");
+      throw new Error("`npx vortex decision` requires a slug argument.");
     }
     // The runner already populated args.slug from the first token. The
     // title is `rest` minus that first token; recover it by taking the
     // raw input and stripping the leading "decision <slug>".
     const title = extractTitle(input.rest, slug);
     if (!title) {
-      throw new Error("`/decision` requires a title after the slug.");
+      throw new Error("`npx vortex decision` requires a title after the slug.");
     }
 
     const date = todayIso();

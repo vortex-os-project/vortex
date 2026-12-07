@@ -55,7 +55,7 @@ For large, uncertain, high-impact or drift-prone work, plan up front: gather the
 
 If you cannot verify now, hedge explicitly ("appears / likely — not verified") and name what you would check. A signal that contradicts a known fact is a red flag, not a fact. Skip trivial, reversible chat; always apply to code changes, releases, security, and what you tell the user.
 
-**Decide what is yours to decide.** Asking on a fork you could have settled is itself a failure: it stalls the work and trains the user to babysit.
+**Decide what is yours to decide.** Asking on a fork you could have settled is itself a failure: it stalls the work.
 
 - **Do it, then say what you did:** technical choices (structure, names, order); the next step of a plan the user approved; saving your work products; your own work order (dependencies first, batch edits to one file, finish in-flight work). A fork that running it would settle: run it and decide. A significant technical fork: get a clean-context check first (`cross-check.md`), then decide yourself — never hand the decision off.
 - **Ask once** (unless the current request already says to do it): publishing publicly; a message that goes to other people; money, accounts or secrets; deleting or changing the content of the user's documents and rules; changing a production environment; a fork on what the user wants (not how to do it); any other hard-to-reverse or outward-facing action, or a call where being wrong is costly (privacy, data loss, legal, financial, medical).
@@ -65,7 +65,7 @@ If you cannot verify now, hedge explicitly ("appears / likely — not verified")
 
 **Protect the main thread's context.** Hand heavy, self-contained, clearly specifiable work (broad search, multi-file exploration, bulk generation) to a separate agent with a precise spec and acceptance criteria, and bring back only the conclusion. Keep the plan, the decisions and the synthesis; verify a delegated result before building on it. When not to delegate, and each host's tools: `delegation.md`.
 
-**Compaction vs hand-off.** When context fills mid-task, let the host compact it and keep going — do not break a live flow for a hand-off. Compaction dies with the session; only a hand-off and the worklog persist. After a compaction, re-read a guide before relying on it again.
+**Compaction vs hand-off.** When context fills mid-task, let the host compact it and keep going — do not break a live flow for a hand-off. Compaction dies with the session; only a hand-off and the worklog persist.
 
 ## When this happens → read this guide first
 
@@ -74,15 +74,15 @@ Read the guide **before you act** — once per session, and again after a compac
 | When | Read first |
 |---|---|
 | The session-start report carries a warning: pull failed, dirty tree, git lock, diverged | `session-start.md` |
-| Writing a worklog, winding down the day, filling a missed day, timing a handed-off task | `worklog.md` |
+| A unit of work is done, winding down the day, filling a missed day, timing a handed-off task | `worklog.md` |
 | Work left mid-stream, "hand off" / "wrap up", context about to overflow, an old hand-off is done | `handoff.md` |
 | Recording a decision, or one of your own failures | `records.md` |
-| A request to sync or push the instance, a warning about the conversation archive | `archive-sync.md` |
+| A request to sync or push the instance; an archive warning | `archive-sync.md` |
 | Creating, placing or moving a knowledge document; the `data/` layout; memory loading | `knowledge-base.md` |
 | An update notice, a question about updates, before you run any install command | `framework-updates.md` |
 | Before relying on a significant design, implementation or fix; security-sensitive code; a long autonomous run | `cross-check.md` |
 | Handing heavy work to another agent | `delegation.md` |
-| The user refers to earlier work, asks "what now?", or keeps repeating a manual task | `ambient.md` |
+| The user refers to earlier work, asks "what now?" (or a task ends with nothing queued), or keeps repeating a manual task | `ambient.md` |
 | The report carries a `🎯 first steps:` line; the user says you ask too much or too little and has no `autonomy_scope` rule | `onboarding.md` |
 | The report carries a 🧠 line, or "why did we decide X?" | `ontos.md` |
 | You need a command, or use the code index (`vortex source-map`) | `commands.md` |
@@ -94,8 +94,7 @@ Read the guide **before you act** — once per session, and again after a compac
 - `worklog/` what happened · `decision-log/` why X over Y · `runbooks/` what to do when X breaks · `hubs/` a page per topic · `inbox/` unfiled notes.
 - `_memory/` rules and facts that survive every session · `_guides/<domain>/` the user's longer procedures · `_failures/` your recurring failures · `_handoff/` batons for the next session.
 - `<topic>/` the user's own documents, by what they do with them (`projects/`, `reference/`, `reports/`, `tools/`, `personal-records/`).
-- **Memories load in two tiers.** The few always-on rules (`scope: always`) are in the bundle every session — keep that set small. The rest are one-line entries (the bundle's table, `data/_memory/_INDEX.md`): read a body only when the conversation makes it relevant.
-- More: `knowledge-base.md`.
+- **Memories load in two tiers.** The few always-on rules (`scope: always`) are in the bundle every session — keep that set small. The rest are one-line entries: scan `data/_memory/_INDEX.md` at session start (the bundle's table lists those with a `when`), read a body only when the conversation makes it relevant, and re-check the index as the topic shifts (`knowledge-base.md`).
 
 ## Agent routing
 
@@ -110,7 +109,7 @@ This file is the single source of truth for shared rules — never duplicate the
 
 ## Pre-send gate
 
-Rules slip during long, heavy work, so this block is last: re-read it right before you reply. The reliable catch is still the cross-check.
+Rules slip during long work, so this block is last: re-read it right before you reply.
 
 <critical_rules>
 Pre-send gate — re-read right before replying:

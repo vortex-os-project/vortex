@@ -314,7 +314,7 @@ export function renderAgenda(report: AgendaReport): string {
 
   if (report.isEmpty) {
     lines.push("- No worklog or decisions yet — this looks like a fresh instance.");
-    lines.push("- Start with `/vortex init` (if you haven't), then `/log <one-line update>` as you work.");
+    lines.push("- Start with `npx vortex init` (if you haven't), then `npx vortex log <one-line update>` as you work.");
     lines.push("- A worklog entry per working day is the seed; everything else grows from it.");
     return lines.join("\n") + "\n";
   }
