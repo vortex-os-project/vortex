@@ -832,6 +832,36 @@ try {
         log("finding 4 (bundle-at-names) OK (heading, name-only list and table cells neutralized)");
       }
 
+      // finding 4, round 2 — a NAME starting with `~~~` is one line of text, not a
+      // fence: it must not go out untouched, and it must not add a fence line.
+      const tildeRoot = await mkdtemp(join(tmpdir(), "vortex-bundle-tilde-"));
+      try {
+        const putT = async (rel, text) => {
+          const p = join(tildeRoot, ...rel.split("/"));
+          await mkdir(dirname(p), { recursive: true });
+          await writeFile(p, text, "utf8");
+        };
+        await putT("data/_memory/~~~ @tilde-rule.md", "---\nscope: always\npriority: 5\n---\n\nplain body\n");
+        await putT("data/_memory/~~~ @tilde-fb.md", "---\ntype: feedback\ndescription: ~~~ @tilde-desc hint\n---\n\nb\n");
+        await putT("data/_guides/~~~ @tilde-team/guide.md", "# Tilde guide\n");
+        const tb = await generateAlwaysOnBundle(makeContext(tildeRoot));
+        const tText = await readFile(tb.path, "utf8");
+        await putT("data/_memory/~~~ @tilde-rule.md", `---\nscope: always\npriority: 5\n---\n\n${"y".repeat(3000)}\n`);
+        await putT(".agent/vortex.json", JSON.stringify({ memory: { alwaysOnBudgetChars: 2000 } }));
+        const tb2 = await generateAlwaysOnBundle(makeContext(tildeRoot));
+        const tText2 = await readFile(tb2.path, "utf8");
+        const all = `${tText}\n${tText2}`;
+        const fenceLines = all.split("\n").filter((l) => /^[ \t]*(-[ \t]+)?~{3,}/.test(l));
+        const exposedT = [...exposedImports(tText), ...exposedImports(tText2)];
+        if (exposedT.length > 0 || fenceLines.length > 0 || !tText.includes("`@tilde-rule`") || !tText.includes("`@tilde-team`") || tb2.demoted < 1 || !tText2.includes("`@tilde-rule`")) {
+          fail(`finding 4 (bundle-tilde-names): a name starting with ~~~ must be neutralized as one line and add no fence; exposed: ${JSON.stringify(exposedT)}, fence lines: ${JSON.stringify(fenceLines)}`);
+        } else {
+          log("finding 4 (bundle-tilde-names) OK (heading, name-only list and table cells neutralized, no fence line added)");
+        }
+      } finally {
+        await rm(tildeRoot, { recursive: true, force: true });
+      }
+
       // finding 9 — the 4,000-char cap holds AFTER neutralization; truncated bodies are counted apart
       await rm(join(fRoot, "data"), RM_TMP);
       await rm(join(fRoot, ".agent"), RM_TMP);
@@ -1008,6 +1038,20 @@ try {
       const tRep = await collectSessionStartReport(tCtx, { now });
       const typical = renderSessionStartReport(tRep, tExtras);
       const typicalFull = renderSessionStartReport(tRep, { ...tExtras, full: true });
+      // finding 18 — --full lists every bundle note; the budgeted report keeps 6 and says how many more
+      {
+        const noteExtras = { ...tExtras, alwaysOn: { ...tBundle, readNow: [], warnings: Array.from({ length: 10 }, (_, i) => `bundle-note-marker-${i}`) } };
+        const notesFull = renderSessionStartReport(tRep, { ...noteExtras, full: true });
+        const notesBudgeted = renderSessionStartReport(tRep, noteExtras);
+        const inFull = Array.from({ length: 10 }, (_, i) => notesFull.includes(`bundle-note-marker-${i}`)).filter(Boolean).length;
+        if (inFull !== 10 || notesFull.includes("more bundle note(s)")) {
+          fail(`finding 18 (report-full-bundle-notes): --full must list every bundle note, got ${inFull}/10`);
+        } else if (!notesBudgeted.includes("bundle-note-marker-5") || notesBudgeted.includes("bundle-note-marker-6") || !notesBudgeted.includes("+4 more bundle note(s)")) {
+          fail("finding 18 (report-full-bundle-notes): the budgeted report must keep 6 notes and say +4 more");
+        } else {
+          log("finding 18 (report-full-bundle-notes) OK (--full lists all 10, budgeted keeps 6)");
+        }
+      }
       const out = renderSessionStartReport(rep, extras);
       const full = renderSessionStartReport(rep, { ...extras, full: true });
       const NOTICE = "this report was shortened to fit its size budget";
@@ -1088,17 +1132,26 @@ try {
       for (let i = 0; i < 8; i++) {
         await writeFile(join(d, "_memory", `rule-${i}-${"m".repeat(60)}.md`), `---\nscope: always\npriority: ${"bad".repeat(10)}\n---\n\nrule ${i}\n`, "utf8");
       }
+      // This block runs the REAL CLI on the REAL clock, so its fixtures are dated
+      // today: a hand-off older than the retention window (7 days) is swept to
+      // _archive before the report is built, and a fixed date made this check
+      // fail a week after it was written (PR #19 review, finding 19).
+      const cliNow = new Date();
+      const p2 = (n) => String(n).padStart(2, "0");
+      const cliYear = String(cliNow.getFullYear());
+      const cliMonth = p2(cliNow.getMonth() + 1);
+      const cliDay = `${cliYear}-${cliMonth}-${p2(cliNow.getDate())}`;
       await mkdir(join(d, "_handoff"), { recursive: true });
       for (let i = 0; i < 6; i++) {
         await writeFile(
-          join(d, "_handoff", `2026-12-08_08${String(i).padStart(2, "0")}.md`),
+          join(d, "_handoff", `${cliDay}_00${String(i).padStart(2, "0")}.md`),
           `# ${"H".repeat(300)}\n\n## 다음 작업\n\n- [ ] ${"a".repeat(300)}\n- [ ] ${"b".repeat(300)}\n- [ ] ${"c".repeat(300)}\n`,
           "utf8",
         );
       }
-      await mkdir(join(d, "worklog", "2026", "12"), { recursive: true });
+      await mkdir(join(d, "worklog", cliYear, cliMonth), { recursive: true });
       for (let i = 0; i < 8; i++) {
-        await writeFile(join(d, "worklog", "2026", "12", `2026-12-08-${"k".repeat(110)}-${i}.md`), `# ${"W".repeat(300)}\n`, "utf8");
+        await writeFile(join(d, "worklog", cliYear, cliMonth, `${cliDay}-${"k".repeat(110)}-${i}.md`), `# ${"W".repeat(300)}\n`, "utf8");
       }
       for (let i = 0; i < 12; i++) {
         const key = `cause-${String(i).padStart(2, "0")}-${"x".repeat(50)}`;

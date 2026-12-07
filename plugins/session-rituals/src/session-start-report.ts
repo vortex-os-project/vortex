@@ -570,7 +570,7 @@ export interface AlwaysOnSummary {
  * bundle's notes. Shared by the full report and the minimal one printed when
  * `autoRecord.sessionStart` is off.
  */
-export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, error?: string | null): string[] {
+export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, error?: string | null, full = false): string[] {
   const lines: string[] = [];
   const num = (n: number) => n.toLocaleString("en-US");
   if (ao) {
@@ -591,7 +591,7 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
       ...ao.codingFallbacks.map((w) => `- ⚠️ coding paths: ${capLine(w, 240)}`),
       ...(ao.codingPartial ?? []).map((w) => `- ℹ️ coding paths: ${capLine(w, 240)}`),
     ];
-    const SHOWN_NOTES = 6;
+    const SHOWN_NOTES = full ? notes.length : 6; // --full lists every bundle note (PR #19 review, finding 18)
     lines.push(...notes.slice(0, SHOWN_NOTES));
     if (notes.length > SHOWN_NOTES) {
       lines.push(`- ℹ️ …(+${notes.length - SHOWN_NOTES} more bundle note(s) — \`npx vortex reindex\` prints them all)`);
@@ -1008,7 +1008,7 @@ export function renderSessionStartReport(
   // line (with the bundle's rev, so the agent can tell a stale copy in its
   // context from the current one) and — only when the import cannot be relied
   // on — an explicit instruction to read the file now.
-  lines.push(...renderAlwaysOnLines(extras?.alwaysOn, extras?.alwaysOnError));
+  lines.push(...renderAlwaysOnLines(extras?.alwaysOn, extras?.alwaysOnError, extras?.full === true));
   const num = (n: number) => n.toLocaleString("en-US");
   const rc = extras?.ruleCost;
   if (rc && (rc.core !== null || rc.bundle !== null)) {

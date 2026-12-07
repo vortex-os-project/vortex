@@ -120,9 +120,22 @@ function safeName(s: string, max: number): string {
   return cap(oneLine(s).replace(/`/g, "'"), max);
 }
 
-/** A file or folder name emitted as plain text (a heading, a list entry): {@link safeName}, then `@word` neutralized. */
+/**
+ * ONE line of user text emitted as plain text (a heading, a list entry, a table
+ * cell): `@word` neutralized with {@link neutralizeLine}, never with the
+ * multi-line {@link neutralizeImports} — that one tracks fenced blocks, and a
+ * one-line name starting with `~~~` looked like an opening fence to it, so the
+ * name went out untouched with its `@word` exposed (PR #19 review, finding 4).
+ * A run of 3+ tildes is shortened to two, so the emitted line (`- ~~~ x`) cannot
+ * open a fenced block either; backtick runs are handled by `neutralizeLine`.
+ */
+function inlineText(s: string): string {
+  return neutralizeLine(s.replace(/~{3,}/g, "~~"));
+}
+
+/** A file or folder name emitted as plain text (a heading, a list entry): {@link safeName}, then {@link inlineText}. */
 function safeText(s: string, max: number): string {
-  return neutralizeImports(safeName(s, max));
+  return inlineText(safeName(s, max));
 }
 
 /**
@@ -156,7 +169,7 @@ function loadPolicy(frontmatter: Record<string, unknown> | null | undefined): st
  * rows are low-fidelity HINTS, so a blunt cap is fine.
  */
 function rowText(s: string): string {
-  return neutralizeImports(cap(oneLine(s.replace(/\|/g, " · ")), MAX_ROW_DESC_CHARS));
+  return inlineText(cap(oneLine(s.replace(/\|/g, " · ")), MAX_ROW_DESC_CHARS));
 }
 
 /**
@@ -666,7 +679,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
     const replaces = row.overrides ? ` (replaces the framework guide \`${row.overrides}\`)` : "";
     tail.push({
       group: `domain:${row.domain}`,
-      heads: ["", `### ${neutralizeImports(row.domain)}`, ""],
+      heads: ["", `### ${inlineText(oneLine(row.domain))}`, ""],
       line: `- \`${row.path}\` — "${row.text}"${replaces}`,
     });
   }
