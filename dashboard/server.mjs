@@ -130,25 +130,31 @@ function countMd(sub, opts) {
   if (!DATA_DIR) return 0;
   return listMd(join(DATA_DIR, sub), opts).filter((p) => !basename(p).startsWith("_INDEX")).length;
 }
+// Text parsers (split out 2026-12-07 so a caller that already read the file parses it without a 2nd read)
+function frontmatterOf(txt) {
+  const m = txt.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return {};
+  const fm = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+    if (kv) fm[kv[1]] = kv[2].trim();
+  }
+  return fm;
+}
+function h1Of(txt, path) {
+  const m = txt.match(/^#\s+(.+)$/m);
+  return m ? m[1].trim() : basename(path).replace(/\.md$/, "");
+}
 function readFrontmatter(path) {
   try {
-    const txt = readFileSync(path, "utf8");
-    const m = txt.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    if (!m) return {};
-    const fm = {};
-    for (const line of m[1].split(/\r?\n/)) {
-      const kv = line.match(/^([A-Za-z0-9_]+):\s*(.*)$/);
-      if (kv) fm[kv[1]] = kv[2].trim();
-    }
-    return fm;
+    return frontmatterOf(readFileSync(path, "utf8"));
   } catch {
     return {};
   }
 }
 function h1Title(path) {
   try {
-    const m = readFileSync(path, "utf8").match(/^#\s+(.+)$/m);
-    return m ? m[1].trim() : basename(path).replace(/\.md$/, "");
+    return h1Of(readFileSync(path, "utf8"), path);
   } catch {
     return basename(path);
   }
@@ -354,12 +360,18 @@ async function readOntos() {
 // re-read twice per file (front matter + H1) on every status build, ~0.4 s of blocking per call.
 // An edited entry (status open → resolved) changes mtime/size and is re-read; removed files are pruned.
 const failureParseCache = new Map(); // path -> { mtimeMs, size, fm, title }
+// The file is read ONCE and only a SUCCESSFUL read is cached: a read that fails (file locked, access
+// denied) answers like the old readFrontmatter/h1Title did ({} / file name) but is not remembered, so
+// it is retried on the next build instead of freezing wrong counts until the file changes (PR #17 review 5).
 function failureEntry(f) {
+  const fallback = { fm: {}, title: basename(f) };
   let st;
-  try { st = statSync(f); } catch { return { fm: {}, title: basename(f).replace(/\.md$/, "") }; }
+  try { st = statSync(f); } catch { return fallback; }
   const hit = failureParseCache.get(f);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
-  const e = { mtimeMs: st.mtimeMs, size: st.size, fm: readFrontmatter(f), title: h1Title(f) };
+  let txt;
+  try { txt = readFileSync(f, "utf8"); } catch { failureParseCache.delete(f); return fallback; }
+  const e = { mtimeMs: st.mtimeMs, size: st.size, fm: frontmatterOf(txt), title: h1Of(txt, f) };
   failureParseCache.set(f, e);
   return e;
 }

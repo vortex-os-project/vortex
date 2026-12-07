@@ -110,7 +110,7 @@ is not set, the source is not fetched and shows `missing env <NAME>`. The
 dashboard server reads these variables (and `tokenEnv`) from its own
 environment, so after setting them restart it from a shell that has them
 (`vortex dashboard stop`, then `vortex dashboard`).
-At most 8 sources; each is fetched by the dashboard server with a 3-second
+At most 8 sources; each is fetched by the dashboard server with a 5-second
 timeout, a 512 KB limit and a 10-second cache. A source that fails keeps its
 last good picture marked stale; a source whose `generatedAt` is missing or more
 than 2 minutes old is shown as stale too, and every source shows when it was
