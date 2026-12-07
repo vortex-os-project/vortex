@@ -186,7 +186,7 @@
     if (m.warn != null && v >= m.warn) return "warn";
     return "ok";
   }
-  const tileW = (m) => { const p = pillW(meterLevel(m)); return Math.min(260, Math.max(112, textW(meterText(m), VAL_PX, 700) + 30, textW(m.label, 12) + 30 + (p ? p + 8 : 0))); };
+  const tileW = (m) => { const p = pillW(meterLevel(m)); return Math.min(320, Math.max(112, textW(meterText(m), VAL_PX, 700) + 30, textW(m.label, 12) + 30 + (p ? p + 8 : 0))); };
   // layout only: how tall the tiles get inside maxW (wrapping to more rows)
   function tilesLayout(r, maxW) {
     const ms = (r.meters || []).slice(0, METERS_MAX);
@@ -205,8 +205,9 @@
     let s = "";
     for (const { m, x: dx, row, w } of tilesLayout(r, maxW).pos) {
       const tx = x + dx, ty = y + row * (TILE_H + TILE_GAP), lv = meterLevel(m);
-      // the bar matches the number: a percentage is out of 100
-      const scale = m.unit === "%" ? 100 : m.max || 0;   // a percentage is always out of 100, whatever max says
+      // the bar matches the number: a percentage is out of 100; a temperature without max is out of
+      // 100 too (or its crit line if higher), so a hot reading still draws a coloured bar
+      const scale = m.unit === "%" ? 100 : m.max || (isTemp(m.unit || "") ? Math.max(100, Number(m.crit) || 0) : 0);
       const frac = scale ? Math.max(0, Math.min(1, m.value / scale)) : null;
       const pw = pillW(lv);
       s += `<rect class="mtile${lv === "ok" ? "" : " mt-" + lv}" x="${tx}" y="${ty}" width="${w}" height="${TILE_H}" rx="10"/>` +
