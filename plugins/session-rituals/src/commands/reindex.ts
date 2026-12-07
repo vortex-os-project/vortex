@@ -167,7 +167,7 @@ function resolveDataDir(dataDir: string, name: string): string | null {
 
 export interface ReindexResult {
   readonly dir: string;
-  readonly status: "written" | "unchanged" | "missing";
+  readonly status: "written" | "unchanged" | "missing" | "not-refreshed";
   readonly entries: number;
   readonly bytes: number;
   /** Things the caller should relay (only the always-on bundle row sets this). */
@@ -288,12 +288,12 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
         if (b) {
           results.push({
             dir: b.relPath,
-            status: b.changed ? "written" : "unchanged",
+            status: b.notRefreshed ? "not-refreshed" : b.changed ? "written" : "unchanged",
             entries: b.bodies,
             bytes: b.charsUsed,
             notes: [
               b.notRefreshed
-                ? `NOT refreshed — ${b.notRefreshed}. The file was left as it is and does not hold the current rules; move it away (or delete it), then run this again.`
+                ? `NOT refreshed — ${b.notRefreshed}. Nothing was changed, and the file does not hold the current rules. To fix it: ${b.notRefreshedFix}.`
                 : `always-on rev ${b.rev}: ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only, ${b.charsUsed}/${b.budget} chars`,
               ...b.warnings,
               ...b.codingFallbacks,

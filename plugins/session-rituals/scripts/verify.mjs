@@ -26,21 +26,27 @@ const repoRootForVerify = () => join(dirname(fileURLToPath(import.meta.url)), ".
  * whitespace, outside code spans and fenced blocks. Written independently of the
  * production predicate. CommonMark: a backtick fence's info string may not contain
  * a backtick ("```@x``` and @y" is inline code, not a fence); a tilde fence's may.
+ * A top-level fence (≤ 3 columns in) closes only on a fence line ≤ 3 columns in;
+ * a deeper one (in a list item) also ends at the first line indented less than it.
  */
 const exposedImports = (text) => {
   const exposed = [];
-  let fence = null;
+  const col = (line) => line.replace(/\t/g, "    ").search(/[^ ]|$/); // tabs as 4 columns (enough for the fixtures)
+  let fence = null; // { run, col }
   for (const line of text.split("\n")) {
     const f = line.match(/^[ \t]*(`{3,}|~{3,})([\s\S]*)$/);
     if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && line.trim() === f[1]) fence = null;
-      continue;
+      const closing = f && f[1][0] === fence.run[0] && f[1].length >= fence.run.length && /^[ \t]*$/.test(f[2]) && col(line) <= fence.col + 3;
+      if (closing) { fence = null; continue; }
+      const left = fence.col > 3 && /\S/.test(line) && col(line) < fence.col;
+      if (!left) continue;
+      fence = null;
     }
-    if (f && !(f[1][0] === "`" && f[2].includes("`"))) { fence = f[1]; continue; }
+    if (f && !(f[1][0] === "`" && f[2].includes("`"))) { fence = { run: f[1], col: col(line) }; continue; }
     const bare = line.replace(/\\`/g, "").replace(/`[^`]*`/g, "");
     if (/(^|\s)@\S/.test(bare)) exposed.push(line);
   }
-  exposed.openFence = fence; // a fence still open at the end of the text
+  exposed.openFence = fence ? fence.run : null; // a fence still open at the end of the text
   return exposed;
 };
 import {
@@ -51,6 +57,7 @@ import {
   generateAlwaysOnBundle,
   neutralizeImports,
   alwaysOnReadNowReasons,
+  measureRuleCost,
   detectImportingHost,
   detectWorklogGaps,
   autoReindexMemory,
@@ -1007,6 +1014,8 @@ try {
           fail(`findings 22/30-32 (bundle-write-rule): once the path is free the bundle must be written again; got ${JSON.stringify({ notRefreshed: back.b.notRefreshed, changed: back.b.changed })}`);
         } else if (!blockedOk(linkRun) || outsideText !== "notes kept outside\n" || !blockedOk(linkEmpty) || outsideNames !== "") {
           fail(`finding sec-2 (bundle-redirected-folder): a redirected \`_indexes\` must not be written through; got ${JSON.stringify({ withFile: linkRun?.notRefreshed, outsideText, empty: linkEmpty?.notRefreshed, outsideNames })}`);
+        } else if (!/remove the link/.test(linkRun.notRefreshedFix ?? "") || /delete/.test(linkRun.notRefreshedFix ?? "") || !/remove the link/.test(linkEmpty.notRefreshedFix ?? "") || !/somewhere else/.test(hand.b.notRefreshedFix ?? "") || !handReport.includes("To fix it: move")) {
+          fail(`finding sec-4 (bundle-fix-advice): for a redirected folder the advice is to remove the LINK (never to delete the file behind it); for a foreign file, to move it; got ${JSON.stringify({ link: linkRun.notRefreshedFix, file: hand.b.notRefreshedFix })}`);
         } else if (restored.b.notRefreshed !== null || restored.text !== fresh) {
           fail(`finding sec-2 (bundle-redirected-folder): with the link gone the bundle must be written into the real folder; got ${JSON.stringify({ notRefreshed: restored.b.notRefreshed })}`);
         } else {
@@ -1027,7 +1036,7 @@ try {
         const fenced34 = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady34, sessionCwd: fRoot, host: "claude" });
         await put("CLAUDE.md", "# mine\n\n" + nbsp + "@data/_indexes/always-on.md\n");
         const nbspLine34 = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady34, sessionCwd: fRoot, host: "claude" });
-        await put("CLAUDE.md", "# mine\n\n \t@data/_indexes/always-on.md \n");
+        await put("CLAUDE.md", "# mine\n\n  @data/_indexes/always-on.md \t\n");
         const blankPadded34 = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady34, sessionCwd: fRoot, host: "claude" });
         if (!out34.includes("npm install @scope/example") || !out34.includes("after `@z`")) {
           fail(`finding 34 (fence-nbsp): a no-break-space line must not close a fence — the command inside stays untouched and the text after the real close is neutralized; got ${JSON.stringify(out34)}`);
@@ -1035,6 +1044,75 @@ try {
           fail(`finding 34 (fence-nbsp): an import line inside the fence, or one starting with a no-break space, is not an import; one padded with spaces and tabs is; got ${JSON.stringify({ fenced34, nbspLine34, blankPadded34 })}`);
         } else {
           log("finding 34 (fence-nbsp) OK (no-break space is text: it neither closes a fence nor pads an import line)");
+        }
+      }
+
+      // findings 25 / 34 / 41 — one rule for a structural line (fence, import):
+      // top level only, i.e. at most three spaces of indentation. A line indented
+      // further is plain text: it neither opens nor closes a fence, nor imports.
+      {
+        const inFence = "~~~\n    ~~~\nnpm install @scope/example\n~~~\nafter @z\n";
+        const out41 = neutralizeImports(inFence);
+        const notAFence = neutralizeImports("    ```\n@evil\n");
+        const threeSpaces = neutralizeImports("   ```\n@kept\n   ```\nafter @w\n");
+        const nested = neutralizeImports("- item\n    ```sh\n    npm i @pkg/x\n    ```\nafter @q\n");
+        const nestedOpen = neutralizeImports("- item\n    ```\n    @inside\n@outside\n");
+        await generateAlwaysOnBundle(fCtx);
+        const steady41 = await generateAlwaysOnBundle(fCtx);
+        const reasons = async (hostText) => {
+          await put("CLAUDE.md", hostText);
+          return alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady41, sessionCwd: fRoot, host: "claude" }).length;
+        };
+        const fenced41 = await reasons("# mine\n\n~~~\n    ~~~\n@data/_indexes/always-on.md\n~~~\n");
+        const fourSpaces = await reasons("# mine\n\n    @data/_indexes/always-on.md\n");
+        const tabbed = await reasons("# mine\n\n\t@data/_indexes/always-on.md\n");
+        const upToThree = await reasons("# mine\n\n   @data/_indexes/always-on.md \t\n");
+        if (!out41.includes("npm install @scope/example") || !out41.includes("after `@z`")) {
+          fail(`finding 41 (fence-indent): a line indented four spaces does not close a fence — the command inside stays untouched; got ${JSON.stringify(out41)}`);
+        } else if (!notAFence.includes("`@evil`")) {
+          fail(`finding 41 (fence-indent): a deeper-indented fence ends at the first line indented less than it, so that line's @word must be wrapped; got ${JSON.stringify(notAFence)}`);
+        } else if (!threeSpaces.includes("\n@kept\n") || !threeSpaces.includes("after `@w`")) {
+          fail(`finding 41 (fence-indent): up to three spaces of indentation is still a fence (opening and closing); got ${JSON.stringify(threeSpaces)}`);
+        } else if (!nested.includes("\n    npm i @pkg/x\n") || !nested.includes("after `@q`") || !nestedOpen.includes("\n    @inside\n") || !nestedOpen.includes("\n`@outside`")) {
+          fail(`finding 41 (fence-indent): a fence nested in a list keeps its content untouched, closes on its own fence line, and ends when the indentation drops; got ${JSON.stringify({ nested, nestedOpen })}`);
+        } else if (fenced41 !== 1 || fourSpaces !== 1 || tabbed !== 1 || upToThree !== 0) {
+          fail(`finding 41 (fence-indent): an import line counts only at the top level (≤ 3 spaces, outside a fence); got ${JSON.stringify({ fenced41, fourSpaces, tabbed, upToThree })}`);
+        } else {
+          log("findings 25/34/41 (structural lines) OK (fences and import lines are recognized at the top level only — ≤ 3 spaces; deeper indentation is text)");
+        }
+      }
+
+      // finding 37 — "generated" is decided on BYTES: a file in another encoding
+      // whose decoded text happens to equal a generated bundle is not replaced.
+      {
+        const repl = String.fromCharCode(0xfffd);
+        await put("data/_memory/rule37.md", `---\nscope: always\n---\n\ncaf${repl} rule v1\n`);
+        const first = await build();
+        const bytes = await readFile(first.b.path);
+        const at = bytes.indexOf(Buffer.from([0xef, 0xbf, 0xbd]));
+        const edited = Buffer.concat([bytes.subarray(0, at), Buffer.from([0xe9]), bytes.subarray(at + 3)]);
+        await writeFile(first.b.path, edited);
+        await put("data/_memory/rule37.md", `---\nscope: always\n---\n\ncaf${repl} rule v2\n`);
+        const run = await generateAlwaysOnBundle(fCtx);
+        const after = await readFile(first.b.path);
+        const cost = measureRuleCost(fCtx);
+        const reidx = await runSlash("/reindex _memory", { registry: createRitualRegistry(), context: fCtx });
+        const reidxText = JSON.stringify(reidx);
+        await rm(first.b.path, RM_TMP);
+        await rm(join(fRoot, "data", "_memory", "rule37.md"), RM_TMP);
+        const back37 = await build();
+        if (at < 0) {
+          fail("finding 37 (bundle-bytes): setup — the bundle should carry the replacement character");
+        } else if (run.notRefreshed === null || !after.equals(edited)) {
+          fail(`finding 37 (bundle-bytes): a file whose bytes are not a generated bundle must be left byte-for-byte as it is; got ${JSON.stringify({ notRefreshed: run.notRefreshed, kept: after.equals(edited) })}`);
+        } else if (cost.bundle !== null) {
+          fail(`finding 40 (not-refreshed-consistency): the rules-cost line must not count a file that is not the generated bundle, got ${cost.bundle}`);
+        } else if (!reidxText.includes("\"not-refreshed\"") || !reidxText.includes("To fix it")) {
+          fail(`finding 40 (not-refreshed-consistency): \`reindex\` must report the bundle row as not-refreshed with the fix; got ${reidxText.slice(0, 600)}`);
+        } else if (back37.b.notRefreshed !== null || measureRuleCost(fCtx).bundle !== back37.text.length) {
+          fail("finding 37/40: once the file is gone the bundle is written and counted again");
+        } else {
+          log("findings 37/40 (bundle-bytes, not-refreshed-consistency) OK (bytes decide; a foreign file is not counted as the bundle; reindex says not-refreshed with the fix)");
         }
       }
 

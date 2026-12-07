@@ -80,6 +80,12 @@ export interface AlwaysOnBundleResult {
    * is false, so nothing reports a bundle that is not on disk.
    */
   readonly notRefreshed: string | null;
+  /**
+   * What the user should do about it — said with the reason, never a generic
+   * "delete it": for a redirected folder the thing to remove is the LINK, and
+   * deleting "the file" would delete someone else's file behind it.
+   */
+  readonly notRefreshedFix: string | null;
   /** Always-on rules loaded with their body (in full or cut at the per-rule cap). */
   readonly bodies: number;
   /** Of {@link bodies}, the ones cut at the per-rule cap (they point at their file). */
@@ -191,53 +197,101 @@ function rowText(s: string): string {
  * of the text is closed, so one body can never swallow what follows it.
  */
 export function neutralizeImports(text: string): string {
-  const out: string[] = [];
-  let fence: string | null = null;
-  for (const line of text.split("\n")) {
-    // Inside a fence nothing is touched: wrapping there would corrupt a command the agent may copy.
-    if (fence !== null) {
-      out.push(line);
-      if (closesFence(line, fence)) fence = null;
-      continue;
-    }
-    fence = openingFence(line);
-    if (fence !== null) {
-      out.push(line);
-      continue;
-    }
-    out.push(neutralizeLine(line));
-  }
-  if (fence !== null) out.push(fence);
+  const lines = text.split("\n");
+  const { inCode, open } = fencedCodeLines(lines);
+  // Inside a fence nothing is touched: wrapping there would corrupt a command the agent may copy.
+  const out = lines.map((line, i) => (inCode[i] ? line : neutralizeLine(line)));
+  if (open !== null) out.push(" ".repeat(open.indent) + open.marker);
   return out.join("\n");
 }
 
-/**
- * The fence a line opens — its backtick or tilde run — or null when it opens
- * none. Any indentation counts: a fenced block nested in a list is still code.
- * CommonMark: a backtick fence's info string may not contain a backtick, so
- * "```@x``` and @y" is inline code, not a fence; a tilde fence's info string
- * may. The one fence test for every reader of user text in this module.
+/*
+ * Which lines are fenced code — the ONE scanner every reader of user text in
+ * this module uses (the bundle's neutralizer and the host-file import check),
+ * so the two can never disagree about where a block ends.
+ *
+ * The rules are CommonMark's, as far as a line scanner can know them:
+ *  - only spaces and tabs are blanks (a no-break space is text); a tab advances
+ *    to the next multiple of four columns;
+ *  - a fence is three or more backticks or tildes; a backtick fence's info
+ *    string holds no backtick ("```@x``` and @y" is inline code);
+ *  - a fence at the top level (indented at most three columns) is closed only
+ *    by a fence line of the same character, at least as long, itself indented
+ *    at most three columns;
+ *  - a fence indented deeper sits inside a list item. It is closed by such a
+ *    fence line indented no more than three columns beyond it — and ALSO ends,
+ *    unclosed, at the first non-blank line indented less than it: that line
+ *    has left the list item, and the block with it.
+ * Where a line could be read either way, it is read as text. That errs on the
+ * safe side in both uses — the bundle wraps an `@word` it did not need to, the
+ * import check asks for a re-read it did not need — never the reverse.
  */
-export function openingFence(line: string): string | null {
-  const m = line.match(/^[ \t]*(`{3,}|~{3,})([\s\S]*)$/);
+
+/** A fence that is open: its backtick or tilde run and the column it starts at. */
+export interface OpenFence {
+  readonly marker: string;
+  readonly indent: number;
+}
+
+/** Width, in columns, of a run of spaces and tabs at the start of a line. */
+function indentWidth(blanks: string): number {
+  let n = 0;
+  for (const ch of blanks) n = ch === "\t" ? n + 4 - (n % 4) : n + 1;
+  return n;
+}
+
+/** The fence a line opens, or null when it opens none. */
+export function openingFence(line: string): OpenFence | null {
+  const m = line.match(/^([ \t]*)(`{3,}|~{3,})([\s\S]*)$/);
   if (!m) return null;
-  if (m[1]![0] === "`" && m[2]!.includes("`")) return null;
-  return m[1]!;
+  if (m[2]![0] === "`" && m[3]!.includes("`")) return null;
+  return { marker: m[2]!, indent: indentWidth(m[1]!) };
+}
+
+/** Whether `line` closes `fence`: the same character, at least as long, nothing after it but blanks, not indented too far. */
+export function closesFence(line: string, fence: OpenFence): boolean {
+  const m = line.match(/^([ \t]*)(`+|~+)[ \t]*$/);
+  if (!m || m[2]![0] !== fence.marker[0] || m[2]!.length < fence.marker.length) return false;
+  return indentWidth(m[1]!) <= Math.max(fence.indent, 0) + 3;
+}
+
+/** Whether `line` has left the list item a deeper-indented `fence` sits in (which ends the block without a closing fence). */
+function leavesFence(line: string, fence: OpenFence): boolean {
+  if (fence.indent <= 3) return false;
+  const m = line.match(/^([ \t]*)\S/);
+  return m !== null && indentWidth(m[1]!) < fence.indent;
 }
 
 /**
- * `line` without its leading and trailing spaces and tabs — the only blanks
- * Markdown ignores around a fence or an import line. Not `trim()`: that also
- * strips a no-break space, which is ordinary text here.
+ * For each line: whether it is fenced code (a fence line or a line inside a
+ * block). `open` is the fence still open after the last line, if any.
  */
-export function stripBlanks(line: string): string {
-  return line.replace(/^[ \t]+|[ \t]+$/g, "");
+export function fencedCodeLines(lines: readonly string[]): { inCode: boolean[]; open: OpenFence | null } {
+  const inCode: boolean[] = [];
+  let fence: OpenFence | null = null;
+  for (const line of lines) {
+    if (fence !== null) {
+      if (closesFence(line, fence)) {
+        inCode.push(true);
+        fence = null;
+        continue;
+      }
+      if (!leavesFence(line, fence)) {
+        inCode.push(true);
+        continue;
+      }
+      fence = null; // this line is outside the block: classify it afresh
+    }
+    fence = openingFence(line);
+    inCode.push(fence !== null);
+  }
+  return { inCode, open: fence };
 }
 
-/** Whether `line` closes the block `fence` opened: the same character, at least as long, nothing else on the line. */
-export function closesFence(line: string, fence: string): boolean {
-  const t = stripBlanks(line);
-  return t.length >= fence.length && t[0] === fence[0] && /^(?:`+|~+)$/.test(t);
+/** `line` when it is a top-level line holding nothing but its text (blanks around it dropped); null when it is indented further. */
+export function topLevelText(line: string): string | null {
+  const m = line.match(/^ {0,3}(\S[\s\S]*?)[ \t]*$/);
+  return m ? m[1]! : null;
 }
 
 function neutralizeLine(line: string): string {
@@ -856,7 +910,8 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
       path,
       relPath: displayPath(ctx, path),
       rev: "",
-      notRefreshed: blocked,
+      notRefreshed: blocked.reason,
+      notRefreshedFix: blocked.fix,
       bodies: built.bodies,
       truncated: built.truncated,
       demoted: built.demoted,
@@ -879,6 +934,7 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
     relPath: displayPath(ctx, path),
     rev: built.rev,
     notRefreshed: null,
+    notRefreshedFix: null,
     bodies: built.bodies,
     truncated: built.truncated,
     demoted: built.demoted,
@@ -893,7 +949,7 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
 
 async function isCurrentBundle(path: string, content: string): Promise<boolean> {
   try {
-    return (await readFile(path, "utf8")) === content;
+    return (await readFile(path)).equals(Buffer.from(content, "utf8"));
   } catch {
     return false;
   }
@@ -917,15 +973,26 @@ async function realOrNull(p: string): Promise<string | null> {
  *  - the file is neither the bundle being written nor a bundle exactly as
  *    generated — hand edits, or a file of the user's own.
  */
-async function bundleWriteBlocker(ctx: ModuleContext, path: string, content: string): Promise<string | null> {
+async function bundleWriteBlocker(
+  ctx: ModuleContext,
+  path: string,
+  content: string,
+): Promise<{ reason: string; fix: string } | null> {
   const dir = dirname(path);
+  const rel = displayPath(ctx, path);
+  const relDir = displayPath(ctx, dir);
+  // The fix names the right object. For a redirected folder that is the link
+  // itself — never "the file", which lives in someone else's folder.
+  const unlinkFolder = `remove the link at \`${relDir}\` itself (not what it points to — that folder and its files are not vortex's), then run \`npx vortex reindex\`: a real folder is created in its place`;
+  const moveFile = `move \`${rel}\` somewhere else (or delete it if you do not need it), then run \`npx vortex reindex\``;
+  const checkFolder = `check \`${relDir}\` (it should be a plain folder you can write to), then run \`npx vortex reindex\``;
   const realData = await realOrNull(ctx.dataDir);
   const realDir = await realOrNull(dir);
   if (realDir !== null) {
     const expected = realData === null ? null : join(realData, "_indexes");
     const same = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
     if (expected === null || !same(realDir, expected)) {
-      return "its folder is a link that leads outside the data folder";
+      return { reason: "its folder is a link that leads outside the data folder", fix: unlinkFolder };
     }
   } else {
     // Nothing resolvable there. A folder that does not exist yet is created by
@@ -933,9 +1000,9 @@ async function bundleWriteBlocker(ctx: ModuleContext, path: string, content: str
     // entered) is not a place to write into.
     try {
       await lstat(dir);
-      return "its folder cannot be resolved (a broken link, or no access)";
+      return { reason: "its folder cannot be resolved (a broken link, or no access)", fix: checkFolder };
     } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return "its folder cannot be checked";
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return { reason: "its folder cannot be checked", fix: checkFolder };
     }
   }
   let st;
@@ -943,17 +1010,22 @@ async function bundleWriteBlocker(ctx: ModuleContext, path: string, content: str
     st = await lstat(path);
   } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null; // first creation
-    return `the file cannot be checked (${(e as NodeJS.ErrnoException)?.code ?? "error"})`;
+    return { reason: `the file cannot be checked (${(e as NodeJS.ErrnoException)?.code ?? "error"})`, fix: moveFile };
   }
-  if (!st.isFile()) return "the path is not a regular file";
-  let before: string;
+  if (!st.isFile()) return { reason: "the path is not a regular file", fix: moveFile };
+  let raw: Buffer;
   try {
-    before = await readFile(path, "utf8");
+    raw = await readFile(path);
   } catch (e) {
-    return `the file cannot be read (${(e as NodeJS.ErrnoException)?.code ?? "error"})`;
+    return { reason: `the file cannot be read (${(e as NodeJS.ErrnoException)?.code ?? "error"})`, fix: moveFile };
   }
-  if (before === content || isPristineBundle(before)) return null;
-  return "it holds content that is not a generated bundle (hand edits, or a file of your own)";
+  // Compared as BYTES: decoding first would turn any invalid sequence into the
+  // same replacement character, and a file in another encoding could then pass
+  // for the generated one and be overwritten.
+  if (raw.equals(Buffer.from(content, "utf8"))) return null;
+  const before = raw.toString("utf8");
+  if (Buffer.from(before, "utf8").equals(raw) && isPristineBundle(before)) return null;
+  return { reason: "it holds content that is not a generated bundle (hand edits, or a file of your own)", fix: moveFile };
 }
 
 /** The host whose entry file would have imported the bundle, as far as the environment tells. */
@@ -1003,15 +1075,11 @@ export function alwaysOnReadNowReasons(opts: {
       const wanted = "@" + opts.bundle.relPath;
       // An import is a line of its own OUTSIDE fenced code (inside a code span
       // the line is not equal to it either): a fenced example imports nothing.
-      let fence: string | null = null;
-      const imported = text.split(/\r?\n/).some((l) => {
-        if (fence !== null) {
-          if (closesFence(l, fence)) fence = null;
-          return false;
-        }
-        fence = openingFence(l);
-        if (fence !== null) return false;
-        const t = stripBlanks(l);
+      const hostLines = text.split(/\r?\n/);
+      const { inCode } = fencedCodeLines(hostLines);
+      const imported = hostLines.some((l, i) => {
+        if (inCode[i]) return false;
+        const t = topLevelText(l);
         return t === wanted || t === wanted.replace(/^@/, "@./");
       });
       if (!imported) reasons.push(`the instance's ${hostFile} has no \`${wanted}\` import line`);
@@ -1049,6 +1117,18 @@ function charsOf(file: string): number | null {
   }
 }
 
+/** Size of the bundle file when it IS a generated bundle; null when it is missing or holds something else. */
+function generatedBundleChars(file: string): number | null {
+  try {
+    if (!statSync(file).isFile()) return null;
+    const raw = readFileSync(file);
+    const text = raw.toString("utf8");
+    return Buffer.from(text, "utf8").equals(raw) && isPristineBundle(text) ? text.length : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What the rule files cost, in characters: the core router and the bundle are
  * read every session; the guides only when their situation comes up.
@@ -1060,7 +1140,7 @@ export function measureRuleCost(ctx: ModuleContext): {
 } {
   return {
     core: charsOf(join(ctx.repoRoot, "AI-RULES.md")),
-    bundle: charsOf(alwaysOnBundlePath(ctx)),
+    bundle: generatedBundleChars(alwaysOnBundlePath(ctx)),
     guides: charsUnder(join(ctx.agentDir, "guides")),
   };
 }

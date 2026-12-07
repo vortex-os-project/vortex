@@ -563,6 +563,8 @@ export interface AlwaysOnSummary {
   readonly readNow?: readonly string[];
   /** Why the file on disk was not replaced by this run's bundle (it does not hold the current rules). */
   readonly notRefreshed?: string | null;
+  /** What the user should do about it (names the right object: the file, or the link). */
+  readonly notRefreshedFix?: string | null;
 }
 
 /**
@@ -586,8 +588,8 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
       // A line of its own, ahead of the notes, so it is never folded away.
       lines.push(
         `- ❗ always-on rules: \`${capLine(ao.relPath, 200)}\` was NOT refreshed — ${capLine(ao.notRefreshed, lim(200))}. It does not hold the current rules: ` +
-          "read this user's `scope: always` memories in `data/_memory/` directly, before you reply, and tell the user — nothing was changed or copied; " +
-          "once they move that file away (or delete it), `npx vortex reindex` writes the bundle again.",
+          "read this user's `scope: always` memories in `data/_memory/` directly, before you reply, and tell the user — nothing was changed or copied. " +
+          `To fix it: ${capLine(ao.notRefreshedFix || "run `npx vortex reindex` and follow what it says", lim(400))}.`,
       );
     } else {
       lines.push(
@@ -628,7 +630,7 @@ export function renderAlwaysOnOnlyReport(ao: AlwaysOnSummary | null | undefined,
   const lines = renderAlwaysOnLines(ao, error, full);
   if (lines.length === 0) return "";
   return [
-    "> [VortEX: the session-start ritual is off (`autoRecord.sessionStart: false`) — only the always-on rules bundle was refreshed. Background context; nothing to relay unless a ❗ READ line is present.]",
+    "> [VortEX: the session-start ritual is off (`autoRecord.sessionStart: false`) — only the always-on rules bundle was refreshed. Background context; nothing to relay unless a ❗ line is present (follow it, and tell the user what it says).]",
     ...lines,
   ].join("\n") + "\n";
 }
@@ -1038,7 +1040,7 @@ export function renderSessionStartReport(
   if (rc && (rc.core !== null || rc.bundle !== null)) {
     const size = (n: number | null) => (n === null ? "missing" : num(n));
     lines.push(
-      `- 📏 rules cost (chars): AI-RULES.md ${size(rc.core)} · always-on bundle ${size(rc.bundle)} — both read every session; .agent/guides ${num(rc.guides)} — read on demand`,
+      `- 📏 rules cost (chars): AI-RULES.md ${size(rc.core)} · always-on bundle ${rc.bundle === null ? "not in place" : num(rc.bundle)} — both read every session; .agent/guides ${num(rc.guides)} — read on demand`,
     );
   }
   if (report.memoryIndexStale) {
