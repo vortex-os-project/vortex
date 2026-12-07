@@ -26,11 +26,18 @@ Entries are in reverse-chronological order (newest first).
 - **The bundle file is only ever replaced when it is the generated one.** `data/_indexes/always-on.md` is rewritten when it is missing or exactly as vortex wrote it. If anything else is found there (hand edits, a file of your own, something unreadable, a folder link that leads elsewhere), it is left untouched, nothing is copied, and the session-start report says so and tells the agent to read your `scope: always` memories directly until you move the file away.
 - **The session-start report is capped at 9,000 characters for any input.** When it would be longer, the least important sections fold to one line each and the report ends with a line saying so; `npx vortex session-start --full` prints everything.
 
+- **Rules files and guides now move together on `vortex update`.** A rules file (`AI-RULES.md`, `CLAUDE.md`, …) is only refreshed once every guide under `.agent/guides/` is the framework's own version. If a guide's place holds a file of yours, or you edited a guide, nothing is overwritten: the framework's version is written beside it as `<guide>.new` (and kept current), the rules files stay at their present version, and the session-start report says which file holds the procedure until you resolve it (`vortex update --adopt <guide>` — yours is backed up — then `vortex update`). `vortex init` does the same instead of silently skipping such a guide.
+- **A file made identical to the current template is tracked as stock again**, so copying `<file>.new` over your file settles a conflict for good.
+
 ### Added
+- **Old stock files are recognized when the install record is gone.** The package now ships the content hashes of every earlier version of each template (`templates/history.json`). A framework file with no install record that is byte-for-byte an earlier version is reported by `vortex update` and at session start with the exact `--adopt` command; it is never replaced without you saying so.
 - **User guides (`data/_guides/<domain>/*.md`).** Longer procedures of your own, read only when their situation comes up. The bundle ends with a "situation → what to read" table listing them together with on-demand memories (frontmatter `when:` / `domain:`); `vortex reindex` indexes the folder. Folders under `data/_guides/coding/` are *packs*: `guides.coding.pack` / `guides.coding.recipes` in `.agent/vortex.json` choose which pack's file is read for each kind of coding work, and the bundle lists the resolved paths.
 - **A rules-cost line in the session-start report**: the size of `AI-RULES.md`, of the always-on bundle and of `.agent/guides`.
 
 ### Fixed
+- Re-running `vortex init` after installing a newer package (before `vortex update`) rewrote the install record from the new templates, marking every untouched framework file as "not ours" — they then never updated again. An existing record is no longer rewritten; only templates it does not know yet are added.
+- A framework file recorded as "not ours" that is not on disk at all (a copy that failed at init) was never installed. It is installed now.
+- `vortex update` reported a diverged guide as "your settings file". Only `.agent/vortex.json` is.
 - A memory body containing a bare `@name` (for example a package name) could be read as a file import by the host. The bundle wraps such words in backticks.
 
 ## [@vortex-os/base 0.18.54] — 2026-12-07

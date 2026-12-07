@@ -35,6 +35,10 @@ process.stdout.write(`[prepare-assets] copied templates -> ${dest}\n`);
 
 // --- template index (manifest.json) ---
 const MANIFEST_NAME = "manifest.json";
+// `history.json` (hashes of every earlier version of each template — see
+// update-template-history.mjs) ships beside the index. Like the index it is NOT
+// a template: it is copied with the folder above but never listed in the index.
+const HISTORY_NAME = "history.json";
 
 /** Walk `dir` and return `{ path, sha256 }` for every file (forward-slash paths, sorted). */
 async function indexFiles(dir, rel = "") {
@@ -43,7 +47,7 @@ async function indexFiles(dir, rel = "") {
     const relPath = rel ? `${rel}/${e.name}` : e.name;
     if (e.isDirectory()) {
       out.push(...(await indexFiles(join(dir, e.name), relPath)));
-    } else if (e.isFile() && relPath !== MANIFEST_NAME) {
+    } else if (e.isFile() && relPath !== MANIFEST_NAME && relPath !== HISTORY_NAME) {
       const buf = await readFile(join(dir, e.name));
       // Hash CONTENT, not line-ending encoding, so the shipped index agrees with
       // the runtime guard's EOL-normalized hashing (all templates are text).

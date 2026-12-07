@@ -629,8 +629,15 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
 export function renderAlwaysOnOnlyReport(ao: AlwaysOnSummary | null | undefined, error?: string | null, full = false): string {
   const lines = renderAlwaysOnLines(ao, error, full);
   if (lines.length === 0) return "";
+  // The banner must not claim a refresh that did not happen: the line below it
+  // would say the opposite.
+  const what = ao?.notRefreshed
+    ? "only the always-on rules bundle is handled, and this time it could NOT be refreshed (see the ❗ line)"
+    : ao
+      ? "only the always-on rules bundle was refreshed"
+      : "only the always-on rules bundle is handled, and it could not be built (see below)";
   return [
-    "> [VortEX: the session-start ritual is off (`autoRecord.sessionStart: false`) — only the always-on rules bundle was refreshed. Background context; nothing to relay unless a ❗ line is present (follow it, and tell the user what it says).]",
+    `> [VortEX: the session-start ritual is off (\`autoRecord.sessionStart: false\`) — ${what}. Background context; nothing to relay unless a ❗ line is present (follow it, and tell the user what it says).]`,
     ...lines,
   ].join("\n") + "\n";
 }
@@ -859,6 +866,16 @@ export function renderSessionStartReport(
       readonly pending: number;
       readonly conflicts: number;
       readonly toVersion?: string;
+      /** Rules files an update would keep at their current version (a guide is not ready). */
+      readonly held?: readonly string[];
+      /**
+       * Guides under `.agent/guides/` that are not the framework's own version.
+       * `frameworkCopy` is the `<path>.new` holding the framework's version, or
+       * null when it is not there yet (`vortex update` writes it).
+       */
+      readonly guidesNotReady?: readonly { readonly path: string; readonly frameworkCopy: string | null }[];
+      /** Files with no install record that are unmodified copies of an earlier shipped version. */
+      readonly legacyStock?: readonly string[];
     };
     /**
      * Update lifecycle "signal 2" (network): a newer `@vortex-os/base` is
@@ -1041,6 +1058,30 @@ export function renderSessionStartReport(
     const size = (n: number | null) => (n === null ? "missing" : num(n));
     lines.push(
       `- 📏 rules cost (chars): AI-RULES.md ${size(rc.core)} · always-on bundle ${rc.bundle === null ? "not in place" : num(rc.bundle)} — both read every session; .agent/guides ${num(rc.guides)} — read on demand`,
+    );
+  }
+  // Guide check: the rules point into `.agent/guides/`. A guide that is not the
+  // framework's own version (a file of the user's in its place, or one they
+  // edited) is never overwritten — its framework version sits beside it as
+  // `<file>.new`. Said every session until resolved, and never folded: the
+  // agent must know where the procedure actually is.
+  const gnr = extras?.templateUpdate?.guidesNotReady ?? [];
+  if (gnr.length > 0) {
+    const SHOWN_GUIDES = lim(3);
+    const parts = gnr.slice(0, SHOWN_GUIDES).map((g) =>
+      g.frameworkCopy
+        ? `\`${capLine(g.path, 100)}\` → read \`${capLine(g.frameworkCopy, 104)}\``
+        : `\`${capLine(g.path, 100)}\` → its framework version is not on disk yet (run \`npx vortex update\`)`,
+    );
+    const more = gnr.length > SHOWN_GUIDES ? `, …(+${gnr.length - SHOWN_GUIDES} more — \`npx vortex update --dry-run\` lists them)` : "";
+    const held = extras?.templateUpdate?.held ?? [];
+    const heldNote =
+      held.length > 0
+        ? ` Until then the rules file(s) ${held.slice(0, 5).map((h) => capLine(h, 40)).join(", ")} stay at their current version (still complete).`
+        : "";
+    lines.push(
+      `- 📖 ${gnr.length} guide(s) in .agent/guides/ are NOT the framework's version (the user's own file is kept there). When the rules send you to one of them, read the framework's procedure from the file named here, and let the user's file win where the two differ: ${parts.join("; ")}${more}.` +
+        `${heldNote} Tell the user once; to take the framework's version: \`npx vortex update --adopt <path>\` (theirs is backed up first), then \`npx vortex update\`.`,
     );
   }
   if (report.memoryIndexStale) {
@@ -1335,6 +1376,19 @@ export function renderSessionStartReport(
       `- 📦 ${n} framework template update(s) ready to apply${ver} — run \`npx vortex update\` to ACTIVATE them. ` +
         "A version bump via `npm i` alone does NOT apply templates, so the new features stay inactive until you do " +
         `(this is why "I bumped the version but nothing changed" happens; \`--dry-run\` to preview)${conflictNote}`,
+    );
+  }
+
+  // Files with no install record that are byte-for-byte an EARLIER shipped
+  // version: recognized, never replaced unasked (the agent asks once).
+  const ls = tu?.legacyStock ?? [];
+  if (ls.length > 0) {
+    const SHOWN_STOCK = lim(5);
+    const shown = ls.slice(0, SHOWN_STOCK).map((p) => capLine(p, 100));
+    const more = ls.length > SHOWN_STOCK ? ` …(+${ls.length - SHOWN_STOCK} more)` : "";
+    lines.push(
+      `- 🗃️ ${ls.length} framework file(s) are unmodified copies of an earlier version, but this instance has no record that vortex installed them, so updates skip them: ${shown.join(", ")}${more} — ` +
+        `ask the user once, then refresh them with \`npx vortex update ${shown.map((p) => `--adopt ${p}`).join(" ")}\` (each is backed up first)`,
     );
   }
 
