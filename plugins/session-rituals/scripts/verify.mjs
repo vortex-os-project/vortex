@@ -4375,6 +4375,75 @@ try {
       else log(`template history OK (current version of every non-config template listed; ${Object.keys(hist.files).length} templates)`);
     }
 
+    // the rules files stay small, and the core's guide table and the guide files
+    // agree in both directions — enforced here so they cannot grow back or drift
+    {
+      const tdir = join(repoRootForVerify(), "plugins", "session-rituals", "templates");
+      const readT = async (...rel) => (await readFile(join(tdir, ...rel), "utf8")).replace(/\r\n/g, "\n");
+      const core = await readT("routers", "AI-RULES.md");
+      const claude = await readT("routers", "CLAUDE.md");
+      const problems = [];
+      const CORE_CHARS = 16_000; const CORE_LINES = 220; const CORE_LINE_CHARS = 600; const CLAUDE_CHARS = 3_000; const GUIDE_LINES = 400;
+      const coreLines = core.split("\n");
+      if (core.length > CORE_CHARS) problems.push(`AI-RULES.md is ${core.length} chars (budget ${CORE_CHARS}) — move detail into a guide instead of raising the budget`);
+      if (coreLines.length > CORE_LINES) problems.push(`AI-RULES.md has ${coreLines.length} lines (budget ${CORE_LINES})`);
+      const longLine = coreLines.findIndex((l) => l.length > CORE_LINE_CHARS);
+      if (longLine >= 0) problems.push(`AI-RULES.md line ${longLine + 1} is ${coreLines[longLine].length} chars (budget ${CORE_LINE_CHARS})`);
+      if (claude.length > CLAUDE_CHARS) problems.push(`CLAUDE.md is ${claude.length} chars (budget ${CLAUDE_CHARS})`);
+      if (core.trimEnd().split("\n").pop() !== "</critical_rules>") problems.push("AI-RULES.md must END with the <critical_rules> block (closest to what the agent writes next)");
+      for (const imp of ["@AI-RULES.md", "@data/_indexes/always-on.md"]) {
+        if (!claude.split("\n").includes(imp)) problems.push(`CLAUDE.md lost its \`${imp}\` import line`);
+      }
+
+      // every guide file on disk, by its path under guides/
+      const guideFiles = [];
+      const walkG = async (dir, rel = "") => {
+        for (const e of await readdir(dir, { withFileTypes: true })) {
+          const r = rel ? `${rel}/${e.name}` : e.name;
+          if (e.isDirectory()) await walkG(join(dir, e.name), r);
+          else if (e.isFile() && e.name.endsWith(".md")) guideFiles.push(r);
+        }
+      };
+      await walkG(join(tdir, "guides"));
+      for (const g of guideFiles) {
+        const n = (await readT("guides", ...g.split("/"))).split("\n").length;
+        if (n > GUIDE_LINES) problems.push(`guides/${g} has ${n} lines (budget ${GUIDE_LINES})`);
+      }
+
+      // the table: the section between its heading and the next heading
+      const tableStart = coreLines.findIndex((l) => l.startsWith("## When this happens"));
+      const tableEnd = coreLines.findIndex((l, i) => i > tableStart && l.startsWith("## "));
+      const tableRows = tableStart < 0 ? [] : coreLines.slice(tableStart, tableEnd < 0 ? undefined : tableEnd).filter((l) => l.startsWith("| "));
+      const named = new Set(tableRows.flatMap((l) => [...l.matchAll(/`([a-z][a-z0-9/-]*\.md)`/g)].map((m) => m[1])));
+      if (tableStart < 0 || named.size === 0) problems.push("AI-RULES.md has no guide table (\"## When this happens …\")");
+      for (const g of named) if (!guideFiles.includes(g)) problems.push(`the guide table names \`${g}\`, which is not shipped under templates/guides/`);
+      // every top-level guide must be reachable from the table (role playbooks are reached through onboarding.md)
+      for (const g of guideFiles) if (!g.includes("/") && !named.has(g)) problems.push(`guides/${g} is shipped but no row of the guide table sends the agent to it`);
+      // the coding pack: one file per kind the bundle resolves, plus its README
+      if (!guideFiles.includes("coding/README.md")) problems.push("coding/README.md is missing — the guide table sends the agent there when the coding path table is not in view");
+      if (!core.includes("`coding/README.md`")) problems.push("the guide table no longer names `coding/README.md`");
+      for (const kind of ["principles", "bugfix", "feature", "refactor", "investigate", "ui"]) {
+        if (!guideFiles.includes(`coding/default/${kind}.md`)) problems.push(`the default coding pack has no ${kind}.md`);
+      }
+      // a guide name mentioned anywhere in the core or in a guide must exist
+      const known = new Set([...guideFiles, ...guideFiles.map((g) => g.split("/").pop())]);
+      const NOT_GUIDES = new Set(["AI-RULES.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", "MEMORY.md", "README.md"]);
+      // A reference is a bare guide name (`worklog.md`) or a path inside the coding
+      // pack (`coding/README.md`); any other path is an example of the user's own files.
+      const refsIn = (text) =>
+        [...text.matchAll(/`([a-z][a-z0-9/-]*\.md)`/g)]
+          .map((m) => m[1])
+          .filter((r) => !NOT_GUIDES.has(r) && (!r.includes("/") || r.startsWith("coding/")));
+      for (const r of refsIn(core)) if (!known.has(r)) problems.push(`AI-RULES.md points at \`${r}\`, which is not a shipped guide`);
+      for (const g of guideFiles) {
+        for (const r of refsIn(await readT("guides", ...g.split("/")))) {
+          if (!known.has(r) && !/^(user_|goal_|autonomy_)/.test(r)) problems.push(`guides/${g} points at \`${r}\`, which is not a shipped guide`);
+        }
+      }
+      if (problems.length > 0) fail(`rules structure: ${problems.join(" | ")}`);
+      else log(`rules structure OK (AI-RULES.md ${core.length}/${CORE_CHARS} chars, ${coreLines.length}/${CORE_LINES} lines; CLAUDE.md ${claude.length}/${CLAUDE_CHARS}; ${named.size} guides in the table, all shipped and all reachable; ${guideFiles.length} guide files within ${GUIDE_LINES} lines; coding pack complete)`);
+    }
+
     // the report lines the session start prints from the same dry run
     {
       const root = await mkdtemp(join(tmpdir(), "vortex-migrate-report-"));

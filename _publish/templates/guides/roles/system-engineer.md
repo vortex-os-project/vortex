@@ -30,7 +30,7 @@ Material for YOU to localize and adapt — never quote verbatim.
 Mission shape (all): read the file/log they point you at, or interview with ONE
 small choice batch → draft IN CHAT with explicit "unknown — verify" marks → show
 it → **propose saving the result as their first `data/` record**, in the right
-place (see AI-RULES → "Knowledge-base documentation"): the config walkthrough or
+place (see `knowledge-base.md`): the config walkthrough or
 security findings under `reference/`; the script under `tools/`; the diagnostic
 checklist as a `runbooks/` entry (a fixed category, not a topic bucket) → write
 only after they accept.

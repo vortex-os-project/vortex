@@ -110,7 +110,7 @@ try {
 const report = await collectSessionStartReport(ctx, { environment });
 
 // Backfill detection: days with commits but no worklog (git-based; no LLM).
-// The agent reconstructs those worklogs (AI-RULES.md "Default behaviors").
+// The agent reconstructs those worklogs (`.agent/guides/worklog.md`).
 // Gated on worklog + backfill being on and a clean pull.
 let missingWorklogDays = [];
 if (config.autoRecord.worklog && config.autoRecord.backfill && !git?.conflict) {

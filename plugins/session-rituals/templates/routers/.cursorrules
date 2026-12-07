@@ -1,8 +1,9 @@
 VortEX Instance — Multi-Agent Personal AI Work OS
 
 When working in this repository, you (Cursor) MUST read AI-RULES.md first. AI-RULES.md is the
-single source of truth for shared behavior across all agents: the data/ layout, conventions,
-default behaviors, and the commands available.
+single source of truth for shared behavior across all agents. It is the core: it carries a table
+that says which guide under .agent/guides/ to read in each situation. Read that guide before
+acting — the procedures are there, not in the core.
 
 Right after AI-RULES.md, also read data/_indexes/always-on.md: this user's own always-on rules
 (a generated file; if it is missing, run `npx vortex session-start` once, which builds it).

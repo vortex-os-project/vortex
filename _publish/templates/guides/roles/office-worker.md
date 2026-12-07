@@ -35,8 +35,7 @@ Material for YOU to localize — never quote verbatim.
 
 Mission shape (all): take what they paste/drag, or interview with ONE small
 choice batch → draft IN CHAT → show it → **propose saving it as their first
-`data/` record**, in the right place (see AI-RULES → "Knowledge-base
-documentation"): the context note as a `data/_memory/` memory; a brief or
+`data/` record**, in the right place (see `knowledge-base.md`): the context note as a `data/_memory/` memory; a brief or
 minutes under `reports/`; a reusable checklist as a `runbooks/` entry; pure
 reference material under `reference/` → write only after they accept. The quick
 win is the hook; the saved record is the flywheel seed.

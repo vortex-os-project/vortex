@@ -856,7 +856,7 @@ async function runInit(
   const worklogPath = join(worklogDir, `${today}-vortex-init.md`);
   await writeFile(
     worklogPath,
-    renderFirstWorklog(name, role, task, today),
+    renderFirstWorklog(name, role, task, today, localClock(new Date())),
     "utf8",
   );
   created.push(worklogPath);
@@ -1541,17 +1541,27 @@ This memory was created by \`/vortex init\` on ${date}. Edit freely as your role
 `;
 }
 
+/** Local wall-clock `HH:MM` — the form the worklog timing fields use. */
+function localClock(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
 function renderFirstWorklog(
   name: string,
   role: string,
   task: string,
   date: string,
+  time: string,
 ): string {
   return `---
 type: worklog
 status: active
 created: ${date}
 updated: ${date}
+started: "${time}"
+finished: ""
+spans: []
 tags: [worklog, onboarding]
 ---
 

@@ -23,7 +23,7 @@
  *    the ROOT CAUSE (e.g. `literal-control-bytes`), not the symptom of the day.
  *    Same cause → same key, that is what makes counting honest.
  *  - Recording is an agent ritual (auto, append-only, one-line note to the
- *    user — AI-RULES "Default behaviors"); deterministic guards may also append
+ *    user — `.agent/guides/records.md`); deterministic guards may also append
  *    here directly so counting never depends on the failing agent noticing.
  *  - The session-start report surfaces groups at 2+ open occurrences with their
  *    ladder stage, so escalation never depends on human memory either.

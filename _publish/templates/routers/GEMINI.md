@@ -12,7 +12,7 @@ Your own always-on rules (the `scope: always` memories in `data/_memory`, gather
 
 @data/_indexes/always-on.md
 
-This `GEMINI.md` holds only Gemini-specific supplements; everything shared is in `AI-RULES.md` (above).
+This `GEMINI.md` holds only Gemini-specific supplements; everything shared is in `AI-RULES.md` (above), and the procedures it points to are in `.agent/guides/` — read the guide its table names before acting in that situation.
 
 ## Gemini-specific config
 

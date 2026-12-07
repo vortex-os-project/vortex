@@ -113,13 +113,16 @@ const PAGE_SOURCES = {
     "core/src/config.ts",
     "modules/computer-use/scripts/voice-schedule.mjs",
     ...[
-      "cli-dispatch", "session-start-report", "ensure-hooks", "guard", "guard-risky",
+      "cli-dispatch", "session-start-report", "always-on-bundle", "ensure-hooks", "guard", "guard-risky",
       "prompt-router", "update-check", "update-status", "upgrade", "dashboard",
       "archive-sync", "catch-up", "reconcile", "statusline", "vectorize", "session-end-detach",
     ].map((f) => "plugins/session-rituals/src/" + f + ".ts"),
   ],
   "dashboard/pages/vortex-overall-flow.html": [
     "plugins/session-rituals/templates/routers/AI-RULES.md",
+    "plugins/session-rituals/templates/guides/", // the rules structure: the core points into these
+    "plugins/session-rituals/src/always-on-bundle.ts",
+    "_publish/scripts/verify-tarball.mjs",
     ...["require-changelog", "require-docs-current", "require-dashboard-docs-current",
       "require-release-verification", "require-tarball-verification", "scan-leaks", "stamp-release"]
       .map((f) => "_publish/scripts/" + f + ".mjs"),
@@ -137,7 +140,8 @@ const PAGE_SOURCES = {
     "modules/ontos/scripts/enrich-conversation.mjs", // the conversation-mining chunking the page describes
   ],
   "dashboard/pages/vortex-coach-flow.html": [
-    "plugins/session-rituals/templates/guides/",
+    "plugins/session-rituals/templates/guides/onboarding.md",
+    "plugins/session-rituals/templates/guides/roles/",
     "plugins/session-rituals/src/session-start-report.ts", // the coach decisions (goal check, deferral cap)
   ],
   "dashboard/pages/vortex-ontos-extraction-flow.html": ["modules/ontos/src/", "modules/ontos/scripts/"],

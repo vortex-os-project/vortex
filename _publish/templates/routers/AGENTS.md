@@ -9,7 +9,7 @@ This is the file Codex CLI auto-loads in this VortEX instance. It holds only Cod
 
 ## CRITICAL — load the shared rules first
 
-The shared rules, default behaviors, `data/` layout, and commands for every agent in this instance are defined in **`AI-RULES.md`**. You MUST read and follow `./AI-RULES.md` **before responding to any request** — it is required reading, not optional.
+The shared rules for every agent in this instance are defined in **`AI-RULES.md`** (the core) and the guides it points to under `.agent/guides/`. You MUST read and follow `./AI-RULES.md` **before responding to any request** — it is required reading, not optional.
 
 👉 Read now: `./AI-RULES.md`
 
@@ -22,8 +22,6 @@ The shared rules, default behaviors, `data/` layout, and commands for every agen
 - Dedicated dir: `.codex/`
 - Shared dir: `.agent/`
 
-## Cross-check tool (per `AI-RULES.md` → "Cross-check significant decisions")
+## Guides
 
-For a **cross-model** check, Codex can call Claude Code headless: `claude -p "<prompt>"`. Otherwise use a clean-context Codex sub-task with only the relevant facts. Return only the verdict — you still decide and close by verifying against the code/tests. When you shell out to `claude -p`: close stdin (`< /dev/null`) so it doesn't wait ~3s for input, and set your own timeout.
-
-For the **security-review** lens (per `AI-RULES.md` → "Security-review code changes"), run the same kind of pass but focused on security — path traversal / arbitrary write, command / SQL / template injection, secret leakage, SSRF, unsafe deserialization, missing input validation — via `claude -p` (cross-model) or a clean-context Codex sub-task given only the diff + the threat surface.
+`AI-RULES.md` is the core: it carries a table that says which guide under `.agent/guides/` to read in each situation. Read that guide **before acting** — the procedures are there, not in the core. Codex's own tools for the cross-check and the security review (`claude -p` for a cross-model check, a clean-context sub-task otherwise) are in `.agent/guides/cross-check.md` → Codex CLI.

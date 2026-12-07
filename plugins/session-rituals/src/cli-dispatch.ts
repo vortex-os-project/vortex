@@ -1742,7 +1742,7 @@ async function runSessionStart(
   const report = await collectSessionStartReport(ctx, { environment });
 
   // Backfill detection: days with commits but no worklog (git-based; no LLM) —
-  // the agent reconstructs those worklogs (AI-RULES.md "Default behaviors").
+  // the agent reconstructs those worklogs (`.agent/guides/worklog.md`).
   // Gated on worklog + backfill being on, and on a clean pull (don't surface a
   // backfill target while the tree is diverged; the same day may already be
   // logged on the unmerged side).
@@ -1909,7 +1909,7 @@ async function runSessionStart(
   // the add-on is installed AND its index exists; best-effort — a missing/broken add-on
   // (or a corrupt index) degrades to no line. Gate on existsSync FIRST so an absent index
   // is free AND the OntosStore constructor (which CREATES the db) is never called for a
-  // missing index. The agent acts on the line per the AI-RULES ontos guidance.
+  // missing index. The agent acts on the line per `.agent/guides/ontos.md`.
   let ontosStatus: {
     objects: number;
     relations: number;

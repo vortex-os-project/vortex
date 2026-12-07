@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- reviewed: 0.18.54 2026-12-07 -->
+<!-- reviewed: 0.18.55 2026-12-08 -->
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -96,7 +96,7 @@
     <div class="step"><div class="stepnum v">3</div>
       <div class="node hook"><b>지난 대화 거둬들이기(catch-up)</b> — 끝났지만 아직 보관 안 된 대화들을 <code>_session-archive/</code>로 접어 넣고 그 경로만 자동 커밋. 검색 색인 반영은 배경 워커가 조용히 처리(시작을 막지 않음).</div></div>
     <div class="step"><div class="stepnum v">4</div>
-      <div class="node hook"><b>시작 보고 생성 → 에이전트 컨텍스트에 주입</b> — 시각·버전·최근 작업·핸드오프·항상-켜짐 규칙·실패 경고·업데이트 알림·<b>🧠 지식그래프 상태</b>·<b>⛏️ 워크로그 채굴 제안</b>·<b>🎯 코치 신호</b>·<b>⚠️ 시크릿 정책 경고</b>까지 이모지 섹션으로 묶어 한 보고로. <small>화면에 안 보임 — 다음 단계가 필요한 이유.</small></div></div>
+      <div class="node hook"><b>시작 보고 생성 → 에이전트 컨텍스트에 주입</b> — 시각·버전·최근 작업·핸드오프·실패 경고·업데이트 알림·<b>🧠 지식그래프 상태</b>·<b>⛏️ 워크로그 채굴 제안</b>·<b>🎯 코치 신호</b>·<b>⚠️ 시크릿 정책 경고</b>까지 이모지 섹션으로 묶어 한 보고로. 항상-켜짐 규칙 본문은 보고에 싣지 않고 세션 시작이 다시 만드는 상시 규칙 묶음 <code>data/_indexes/always-on.md</code>로 전달하며(<code>CLAUDE.md</code>·<code>GEMINI.md</code>가 import, <code>AGENTS.md</code>·<code>.cursorrules</code>는 읽으라고 지시), 보고에는 요약 한 줄만 남음. 보고는 어떤 경우에도 <b>9,000자 이하</b>(넘으면 덜 중요한 구역부터 한 줄로 접음, 줄이지 않은 전체는 <code>npx vortex session-start --full</code>)이고, 가이드 점검 줄(📖)은 접히지 않음. <small>화면에 안 보임 — 다음 단계가 필요한 이유.</small></div></div>
     <div class="step"><div class="stepnum g">5</div>
       <div class="node auto"><b>에이전트가 첫 응답에서 사용자에게 전달</b> — "최근엔 이걸 했고, 다음 할 일은 이것" + 경고·제안. 🎯 신호가 있으면 발들이기 코치 가동(별도 순서도 참조). <small>새로 시작한 세션(처음 실행·<code>/clear</code>)에서만 전달 — 이어가기·분기·컨텍스트 압축으로 열린 세션엔 같은 보고가 배경 정보로만 들어가고 다시 낭독하지 않음.</small></div></div>
   </div>
@@ -124,10 +124,26 @@
     <div class="branch" style="max-width:480px"><div class="tag">중간 아카이브 틱 (옵트인, 기본 꺼짐)</div>
       <div class="node quiet"><code>autoRecord.archiveTickMinutes</code>(예: 15)를 켜고 <code>vortex update</code>를 돌리면, 대화 턴이 끝날 때마다 최대 N분에 1회 진행 중 대화를 미리 보관·커밋(<code>sync.autoPush</code>면 push). 사람 커밋이 안 올라간 상태면 push는 <b>보류</b>하고 보고만 — 사람 작업은 사람 손으로만 나감. 끄면 세션 경계(시작·종료)에서만 보관.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">품질 의례 (무거운 작업일 때)</div>
-      <div class="node quiet">탐색·대량 생성은 서브에이전트에 위임(컨텍스트 절약) · 중요한 설계/수정은 독립 검토로 확인 — 코드를 읽는 검토자(가능하면 다른 모델, 예: Codex)와 실제로 돌려 보는 검토자를 함께 쓰고, 재현되거나 코드로 짚을 수 있는 지적만 고친 뒤 다시 확인(최대 7회, 4회차부터는 중대한 지적이 남았을 때만) · 보안 면이 있으면 보안 렌즈 추가.</div></div>
+      <div class="node quiet">탐색·대량 생성은 서브에이전트에 위임(컨텍스트 절약) · 중요한 설계/수정은 독립 검토로 확인 — 코드를 읽는 검토자(가능하면 다른 모델, 예: Codex)와 실제로 돌려 보는 검토자를 함께 쓰고, 재현되거나 코드로 짚을 수 있는 지적만 고친 뒤 다시 확인(최대 7회 — 1~3회차는 확인된 지적을 모두 고치고, 4~5회차는 확인된 BLOCKER나 SHOULD-FIX가 남았을 때만, 6~7회차는 확인된 BLOCKER가 열려 있을 때만) · 보안 면이 있으면 보안 렌즈 추가.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">상태줄 (옵션)</div>
       <div class="node quiet">⧉ 동시 세션 수는 <b>사람 세션만</b> 셈 — 데몬·추출 워커 같은 배경 claude 프로세스는 흐린 <b>+N</b> 접미로 분리 표시. 더 새로운 base가 나와 있으면 굵은 <b>⬆ &lt;버전&gt; available</b> 배지(애드온만이면 <b>⬆ N add-on</b>), 업데이트 점검이 실패했으면 흐린 <b>? update check failed</b> — 세션 시작 점검이 남긴 <code>_indexes/update-status.json</code>만 읽고 네트워크에는 접속하지 않음.</div></div>
   </div>
+  <div class="branches flat">
+    <div class="branch" style="max-width:480px"><div class="tag">규칙 구조 — 핵심 + 상황별 가이드</div>
+      <div class="node quiet"><code>AI-RULES.md</code>는 핵심(16,000자 이하)만 담음 — 매 턴 필요한 태도, 그 순간의 의무, 그리고 "이런 순간이면 → 이 가이드를 먼저 읽는다"는 안내표. 절차는 <code>.agent/guides/*.md</code>로 옮겨 그 상황에서만 읽음(아래 표). 사용자 쪽도 같은 모양 — 짧은 규칙은 <code>data/_memory</code>, 긴 절차는 <code>data/_guides/&lt;분야&gt;/</code>이며, 사용자 가이드가 프레임워크 가이드를 대신하면 머리말에 <code>overrides: &lt;가이드 이름&gt;</code>. 코딩 묶음은 <code>.agent/vortex.json</code>의 <code>guides.coding.pack</code>(묶음 통째) 또는 <code>guides.coding.recipes</code>(일의 종류별)로 갈아 끼우고 <code>vortex reindex</code>.</div></div>
+    <div class="branch" style="max-width:480px"><div class="tag">묻는 범위 — 묻는 것 vs 알아서 하는 것</div>
+      <div class="node quiet"><b>묻지 않고 하고 나서 알림</b>: 기술적인 선택, 승인된 계획의 다음 단계, 작업 산출물 저장. <b>한 번 묻기</b>: 공개 게시, 남에게 가는 메시지, 돈·계정·비밀값, 사용자 문서의 삭제·내용 변경, 운영 환경 변경, 의도가 갈리는 결정. 그 사이는 사용자가 한 번 고르는 3단계 — <b>조심스럽게</b>(기본, 커밋·올리기도 묻는다) · <b>보통</b>(자기 저장소의 커밋·올리기, PR, 교차 검토와 지적 수정은 묻지 않음) · <b>맡김</b>(보통 + 갈라진 인스턴스 저장소 합치기·머지 가능 판정 뒤의 머지와 배포·기계가 만든 찌꺼기 정리). 고른 결과는 <code>data/_memory/autonomy_scope.md</code>에 저장되고, 건너뛰면 "조심스럽게"로 기록해 다시 묻지 않음.</div></div>
+  </div>
+  <table style="margin-top:6px">
+    <tr><th>가이드 (<code>.agent/guides/</code>)</th><th>읽는 상황</th></tr>
+    <tr><td><code>session-start</code></td><td>세션 시작 보고에 경고가 있을 때(받아오기 실패, 정리 안 된 변경, 깃 잠금, 갈라짐)</td></tr>
+    <tr><td><code>worklog</code> · <code>handoff</code> · <code>records</code></td><td>작업 기록, 인수인계, 결정·실패 기록을 남길 때</td></tr>
+    <tr><td><code>archive-sync</code> · <code>framework-updates</code></td><td>대화 보관·동기화, 프레임워크 업데이트를 다룰 때</td></tr>
+    <tr><td><code>knowledge-base</code> · <code>ontos</code> · <code>ambient</code></td><td>지식 문서, 지식그래프, 지난 기록 환기·안건 제안을 다룰 때</td></tr>
+    <tr><td><code>cross-check</code> · <code>delegation</code></td><td>독립 검토를 받을 때, 서브에이전트에 맡길 때</td></tr>
+    <tr><td><code>onboarding</code> · <code>commands</code> · <code>adopt-rules</code></td><td>보고에 🎯 첫걸음 줄이 있을 때, 명령이 필요할 때, 사용자가 규칙이나 방법론을 들여오라고 할 때</td></tr>
+    <tr><td><code>coding/README.md</code> · <code>coding/default/</code></td><td>코딩 작업(<code>principles</code>, <code>bugfix</code>, <code>feature</code>, <code>refactor</code>, <code>investigate</code>, <code>ui</code>)</td></tr>
+  </table>
 
   <h2>3. 세션 마무리 — 사용자가 "끝내자" 신호를 줄 때</h2>
   <div class="steps">
@@ -145,6 +161,7 @@
     <tr><td><code>worklog/</code></td><td>오늘 무슨 일이 있었나</td><td>자동 (에이전트)</td></tr>
     <tr><td><code>decision-log/</code></td><td>왜 X를 선택했나</td><td>자동 (실질 결정만)</td></tr>
     <tr><td><code>_memory/</code></td><td>세션을 넘어 살아야 할 규칙·사실 (항상-켜짐 / 필요시 로드 2계층 · <code>kind: goal</code> = 코치의 목표)</td><td>자동+제안</td></tr>
+    <tr><td><code>_guides/&lt;분야&gt;/</code></td><td>사용자의 긴 절차 가이드 (짧은 규칙은 <code>_memory/</code>)</td><td>사용자 · 제안 후 작성</td></tr>
     <tr><td><code>runbooks/</code></td><td>X가 고장나면 어떤 절차인가 — 문서이자 <b>실행 가능한</b> 절차</td><td>제안 후 작성</td></tr>
     <tr><td><code>&lt;주제&gt;/ · hubs/</code></td><td>주제별 지식 문서</td><td><b>항상 제안 후 작성</b> (사용자 소유)</td></tr>
     <tr><td><code>_handoff/</code></td><td>다음 세션이 어디서 이어받나</td><td>자동 (마무리 시)</td></tr>
@@ -152,7 +169,7 @@
     <tr><td><code>_session-archive/</code></td><td>대화 원문 (recall의 검색 대상)</td><td>자동 (훅·틱)</td></tr>
     <tr><td><code>ontos/sync/</code></td><td>지식그래프 동기화(옵트인) — 추출 결과·판정 파일. 한 번 쓰면 안 고치는 파일이라 git 충돌 없이 다른 PC와 공유</td><td>자동 (ontos 명령 · 손으로 고치지 않음)</td></tr>
     <tr><td><code>ontos/local/</code></td><td>이 PC에만 남는 것 — 민감 후보·그 판정·이전 상태(<code>legacy.json</code>). 자체 <code>.gitignore</code>로 git 제외</td><td>자동 (ontos 명령)</td></tr>
-    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개) · 업데이트 점검 결과 <code>update-status.json</code>(상태줄·대시보드가 읽음) · 지금 돌아가는 일 진행판 <code>now/sessions/</code>(세션마다 파일 하나, 대시보드가 읽음, 동기화 안 함)</td><td>자동 (배경 워커, 진행판은 훅)</td></tr>
+    <tr><td><code>_indexes/</code></td><td>기계 색인 — recall 검색 색인 · 지식그래프(<code>ontos.sqlite</code> — 동기화 ON이면 위 파일들로 다시 만드는 "투영") · 첫 전환 백업 <code>ontos.pre-sync-*.sqlite</code>(최신 3개) · 상시 규칙 묶음 <code>always-on.md</code>(세션 시작이 다시 만드는 생성 파일, git 제외) · 업데이트 점검 결과 <code>update-status.json</code>(상태줄·대시보드가 읽음) · 지금 돌아가는 일 진행판 <code>now/sessions/</code>(세션마다 파일 하나, 대시보드가 읽음, 동기화 안 함)</td><td>자동 (배경 워커, 진행판은 훅)</td></tr>
     <tr><td><code>secrets/</code></td><td>비밀값(토큰·키). <code>vortex init</code>이 만드는 기본 <code>.gitignore</code>가 제외해 <b>git에 올라가지 않음</b></td><td>사용자 (옵트인 시에만 추적)</td></tr>
     <tr><td><code>.vortex/</code></td><td>기계 장부 (소유 명세·상태바·코치 상태·업그레이드 백업 <code>backups/</code>)</td><td>자동 (기계 전용)</td></tr>
   </table>
@@ -178,7 +195,7 @@
     <div class="step"><div class="stepnum a">2</div>
       <div class="node human">사용자 승인 → <code>npx vortex upgrade</code> 한 번 — base와 설치된 애드온을 정확한 최신 판으로 함께 올림(0.x 판 범위에 막히던 애드온도 함께). 실행 중인 대시보드는 잠시 멈췄다가 다시 켬. 설치 전 <code>package.json</code>·<code>package-lock.json</code>을 <code>data/.vortex/backups/upgrade-&lt;시각&gt;/</code>에 백업하고, 설치가 실패하면 그대로 되돌림. 끝나면 판 변화·보안 경고 수 전후·변경 기록 제목을 짧게 요약. (pnpm·yarn·전역 설치는 안내된 설치 명령 + <code>vortex update</code>)</div></div>
     <div class="step"><div class="stepnum g">3</div>
-      <div class="node auto"><b>update가 해시 가드로 템플릿 갱신</b>(<code>upgrade</code>가 마지막에 새 판의 <code>update</code>를 부름) — 사용자가 고친 파일은 절대 덮지 않고 <code>.new</code>로 옆에 둠. 자기가 만진 모든 변경은 커밋 1개로 정리(잔여물 0). 다른 PC가 같은 업데이트를 이미 올려 두었으면 그 커밋은 중복으로 보고 자동 정리(백업 브랜치 먼저). 충돌로 깨진 <code>ownership.json</code>은 git의 정상본으로 복구한 뒤 진행.</div></div>
+      <div class="node auto"><b>update가 해시 가드로 템플릿 갱신</b>(<code>upgrade</code>가 마지막에 새 판의 <code>update</code>를 부름) — 가이드를 먼저 적용하고 <b>모든 가이드가 프레임워크 판일 때만</b> 규칙 파일(<code>AI-RULES.md</code>·<code>CLAUDE.md</code> 등)을 새 판으로 바꿈 — 가이드 자리에 사용자의 파일이 있거나 사용자가 고쳤으면 덮지 않고 프레임워크 판을 <code>&lt;가이드&gt;.new</code>로 옆에 두며 규칙 파일은 옛 판 그대로 "보류"(해결은 <code>vortex update --adopt &lt;가이드 경로&gt;</code> 뒤 <code>vortex update</code>, 시작 보고의 📖 줄이 알려 줌). 그 밖에도 사용자가 고친 파일은 절대 덮지 않고 <code>.new</code>로 옆에 둠. 자기가 만진 모든 변경은 커밋 1개로 정리(잔여물 0). 다른 PC가 같은 업데이트를 이미 올려 두었으면 그 커밋은 중복으로 보고 자동 정리(백업 브랜치 먼저). 충돌로 깨진 <code>ownership.json</code>은 git의 정상본으로 복구한 뒤 진행.</div></div>
   </div>
 
   <h2>7. 프레임워크 배포 — 개발자(메인테이너) 쪽 루프</h2>
@@ -190,7 +207,7 @@
     <div class="step"><div class="stepnum a">3</div>
       <div class="node human"><b>도장 날인</b> — 무엇을 어디서 검증했는지 적어야만 찍힘(기계·시각 자동 기록, 기계별 누적).</div></div>
     <div class="step"><div class="stepnum v">4</div>
-      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 차례로 검사: 변경 기록·README 판 도장·대시보드 설명서 최신 여부(설명 페이지마다 그 페이지가 설명하는 코드를 정해 두고, 그 코드가 페이지보다 나중에 바뀌었으면 멈춤 — 고칠 것이 없으면 페이지의 <code>reviewed</code> 도장을 올려 확인했음을 남김), 검증 도장(버전 불일치·내용 없음·옛 형식이면 거부), 빌드 뒤 실제로 설치해 검증한 묶음과 같은지, 개인정보 유출 검사. 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
+      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 차례로 검사: 변경 기록·README 판 도장·대시보드 설명서 최신 여부(설명 페이지마다 그 페이지가 설명하는 코드를 정해 두고, 그 코드가 페이지보다 나중에 바뀌었으면 멈춤 — 고칠 것이 없으면 페이지의 <code>reviewed</code> 도장을 올려 확인했음을 남김), 검증 도장(버전 불일치·내용 없음·옛 형식이면 거부), 빌드 뒤 실제로 설치해 검증한 묶음과 같은지, 개인정보 유출 검사, 규칙 구조(크기 예산·안내표와 가이드의 양방향 대응)와 템플릿 과거 해시 목록(<code>history.json</code>)이 현재 판을 모두 담는지, 설치된 패키지 안의 템플릿이 원본과 빠짐없이 같고 색인(<code>manifest.json</code>)·해시가 맞는지(과거 해시 목록 갱신은 <code>node _publish/scripts/update-template-history.mjs</code>). 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
     <div class="step"><div class="stepnum g">5</div>
       <div class="node auto"><b>npm 게시</b> → 각 인스턴스의 다음 세션 시작이 6번 루프로 알림 → 순환.</div></div>
   </div>
