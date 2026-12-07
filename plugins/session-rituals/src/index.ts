@@ -210,6 +210,7 @@ export type {
 export {
   buildOwnershipManifest,
   inspectOwnership,
+  parkForeignGuides,
   isVortexScopedLockfileDiff,
   isVortexScopedPackageDiff,
   ownershipManifestPath,

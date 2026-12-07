@@ -157,6 +157,45 @@ try {
   }
   checks.push("`source-map find` returns the fixture symbol with a file:line pointer");
 
+  // Templates: `update` works from the template INDEX, not from the folder — a
+  // template missing from the index (or from the tarball) is never installed
+  // into an instance, and the rules that point at it would be pointing at
+  // nothing. So the INSTALLED package must hold every source template, list
+  // each one in its index with the right hash, and ship the version history
+  // with every current hash in it.
+  const normHash = (buf) => createHash("sha256").update(buf.toString("utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n")).digest("hex");
+  const walk = (dir, rel = "") => {
+    const out = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) out.push(...walk(join(dir, e.name), r));
+      else if (e.isFile()) out.push(r);
+    }
+    return out;
+  };
+  const NOT_TEMPLATES = new Set(["manifest.json", "history.json"]);
+  const installedTemplates = join(fixture, "node_modules", "@vortex-os", "base", "templates");
+  const sourceTemplates = join(publishRoot, "..", "plugins", "session-rituals", "templates");
+  const tIndex = JSON.parse(readFileSync(join(installedTemplates, "manifest.json"), "utf8"));
+  const tHistory = JSON.parse(readFileSync(join(installedTemplates, "history.json"), "utf8"));
+  const indexed = new Map(tIndex.files.map((f) => [f.path, f.sha256]));
+  const shipped = walk(installedTemplates).filter((r) => !NOT_TEMPLATES.has(r));
+  const expected = walk(sourceTemplates).filter((r) => !NOT_TEMPLATES.has(r));
+  const problems = [];
+  for (const r of expected) if (!shipped.includes(r)) problems.push(`source template not in the tarball: ${r}`);
+  for (const r of shipped) {
+    const h = normHash(readFileSync(join(installedTemplates, ...r.split("/"))));
+    if (!indexed.has(r)) problems.push(`shipped template not in the index: ${r}`);
+    else if (indexed.get(r) !== h) problems.push(`index hash differs from the shipped file: ${r}`);
+    if (!r.startsWith("config/") && !(Array.isArray(tHistory.files?.[r]) && tHistory.files[r].includes(h))) {
+      problems.push(`history.json does not list the current version of ${r} — run \`node _publish/scripts/update-template-history.mjs\``);
+    }
+  }
+  for (const r of indexed.keys()) if (!shipped.includes(r)) problems.push(`index lists a file that is not shipped: ${r}`);
+  if (tIndex.baseVersion !== version) problems.push(`template index is for base ${tIndex.baseVersion}, the package is ${version}`);
+  if (problems.length > 0) fail(`template set is not consistent:\n  - ${problems.join("\n  - ")}`);
+  checks.push(`templates: ${shipped.length} file(s) shipped, each in the index with the right hash and in history.json`);
+
   writeFileSync(
     stampPath,
     JSON.stringify(

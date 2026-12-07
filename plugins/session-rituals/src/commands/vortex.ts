@@ -42,6 +42,7 @@ import {
   isVortexScopedLockfileDiff,
   isVortexScopedPackageDiff,
   ownershipManifestRelPath,
+  parkForeignGuides,
   repairOwnershipManifest,
   runTemplatesUpdate,
   writeOwnershipManifest,
@@ -735,6 +736,21 @@ async function runInit(
   } catch {
     // guide copies are best-effort — update can restore them later
   }
+  // A guide whose place holds a file of the user's own is not overwritten —
+  // the framework's version goes beside it as `<file>.new`, and the
+  // session-start report points the agent at it until that is resolved.
+  let parkedGuides: string[] = [];
+  try {
+    parkedGuides = await parkForeignGuides(input.context, templatesDir);
+  } catch {
+    // best-effort — the session-start guide check still reports it
+  }
+  const parkedGuideNotes =
+    parkedGuides.length > 0
+      ? [
+          `⚠️ ${parkedGuides.length} guide(s) under .agent/guides/ already held a file of your own, so they were left untouched and the framework's version was written beside each as \`<file>.new\`: ${parkedGuides.join(", ")}. To take the framework's version: \`vortex update --adopt <path>\` (yours is backed up first); keep a procedure of your own under data/_guides/ instead.`,
+        ]
+      : [];
   try {
     scaffolded.push(...(await seedInstanceConfig(repoRoot, templatesDir)));
   } catch {
@@ -767,6 +783,7 @@ async function runInit(
           ? `Seeded ${scaffolded.length} missing scaffolding file(s): ${scaffolded.map((p) => p.replace(repoRoot, ".")).join(", ")}.`
           : "All scaffolding (routers, .agent/vortex.json, package.json) already present.",
         ...manifestNotes,
+        ...parkedGuideNotes,
         ...(await refreshAlwaysOnBundle(input.context)),
         "To re-run, pass `--force` (existing user_profile / first worklog will be overwritten).",
         "To check current state, try `/session-start`.",
@@ -935,6 +952,7 @@ async function runInit(
     hookNotes.push(`⚠️ Could not write ownership manifest: ${(e as Error).message}`);
   }
 
+  hookNotes.push(...parkedGuideNotes);
   hookNotes.push(...(await refreshAlwaysOnBundle(input.context)));
 
   const externalFolders = await detectExternalFolders(input.context.repoRoot);

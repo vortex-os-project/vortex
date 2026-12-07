@@ -94,6 +94,7 @@ import {
   runCurateDecline,
   buildOwnershipManifest,
   inspectOwnership,
+  parkForeignGuides,
   isVortexScopedLockfileDiff,
   isVortexScopedPackageDiff,
   changedFrameworkPaths,
@@ -4029,6 +4030,280 @@ try {
       else log("update orphan OK (removed-upstream: file kept on disk, dropped from manifest)");
     } finally {
       await rm(root, RM_TMP);
+    }
+  }
+
+  // ── migration paths (design §6): every row of the table, on a temp instance.
+  //    The rules files (`routers/*`) point into the guides, so they only move
+  //    to a newer version once every guide is the framework's own. ──
+  {
+    const G1 = {
+      "routers/AI-RULES.md": "core v1 — the full rules\n",
+      "routers/CLAUDE.md": "claude v1\n",
+      "guides/worklog.md": "worklog guide v1\n",
+      "guides/roles/dev.md": "dev guide v1\n",
+      "config/vortex.json": "{}\n",
+    };
+    const G2 = {
+      "routers/AI-RULES.md": "core v2 — slim, points at the guides\n",
+      "routers/CLAUDE.md": "claude v2\n",
+      "guides/worklog.md": "worklog guide v2\n",
+      "guides/roles/dev.md": "dev guide v1\n",
+      "guides/handoff.md": "handoff guide v2\n",
+      "config/vortex.json": "{}\n",
+    };
+    const G3 = { ...G2, "guides/handoff.md": "handoff guide v3\n" };
+    const writeHistory = (dir, files) =>
+      writeFile(join(dir, "history.json"), JSON.stringify({ schema: "vortex-template-history/1", files }, null, 2) + "\n", "utf8");
+    const read = (p) => readFile(p, "utf8");
+    const manifestOf = async (ctx) => JSON.parse(await read(ownershipManifestPath(ctx)));
+    const act = (res, path) => res.actions.find((a) => a.path === path);
+    const scenario = async (name, fn) => {
+      const root = await mkdtemp(join(tmpdir(), "vortex-migrate-"));
+      const problems = [];
+      const expect = (cond, what) => { if (!cond) problems.push(what); };
+      try {
+        const summary = await fn(root, expect);
+        if (problems.length > 0) fail(`migration (${name}): ${problems.join(" | ")}`);
+        else log(`migration (${name}) OK (${summary})`);
+      } catch (e) {
+        fail(`migration (${name}): threw ${e?.stack ?? e}`);
+      } finally {
+        await rm(root, RM_TMP);
+      }
+    };
+    const setup = async (root, files = G1) => {
+      const t1 = join(root, "t1"); const t2 = join(root, "t2"); const t3 = join(root, "t3"); const inst = join(root, "inst");
+      await writeTemplates(t1, "1.0.0", G1);
+      await writeTemplates(t2, "2.0.0", G2);
+      await writeTemplates(t3, "3.0.0", G3);
+      await mkdir(inst, { recursive: true });
+      await installInto(inst, t1, files);
+      return { t1, t2, t3, inst, ctx: makeContext(inst) };
+    };
+
+    if (templateDestRelPath("history.json") !== null) fail("templateDestRelPath(history.json) must be null — it is not a template");
+
+    await scenario("row 1: untouched rules + every guide installed", async (root, expect) => {
+      const { t2, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, join(root, "t1"));
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      expect(res.status === "updated", `status ${res.status}`);
+      expect(act(res, "AI-RULES.md")?.action === "replace" && (await read(join(inst, "AI-RULES.md"))) === G2["routers/AI-RULES.md"], "core not replaced");
+      expect(act(res, ".agent/guides/handoff.md")?.action === "install" && act(res, ".agent/guides/worklog.md")?.action === "replace", "guides not installed/refreshed");
+      expect(res.guidesNotReady.length === 0 && res.summary.held === 0, `gate: ${JSON.stringify(res.guidesNotReady)}`);
+      expect((await manifestOf(ctx)).baseVersion === "2.0.0", "base version not advanced");
+      return "core replaced once all guides are the framework's";
+    });
+
+    await scenario("row 2: a file of the user's in a guide's place", async (root, expect) => {
+      const { t2, t3, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, join(root, "t1"));
+      const mine = "my own handoff notes\n";
+      const handoff = join(inst, ".agent", "guides", "handoff.md");
+      await writeFile(handoff, mine, "utf8");
+
+      const dry = await runTemplatesUpdate(ctx, t2, { dryRun: true });
+      expect(dry.guidesNotReady.length === 1 && dry.guidesNotReady[0].frameworkCopy === null && !existsSync(handoff + ".new"), `dry run: ${JSON.stringify(dry.guidesNotReady)}`);
+      expect(act(dry, "AI-RULES.md")?.action === "held", `dry run core: ${act(dry, "AI-RULES.md")?.action}`);
+
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      expect(res.status === "conflicts", `status ${res.status}`);
+      expect((await read(handoff)) === mine && (await read(handoff + ".new")) === G2["guides/handoff.md"], "user's guide must stay; framework version in .new");
+      expect(act(res, "AI-RULES.md")?.action === "held" && act(res, "CLAUDE.md")?.action === "held", `rules files must be held: ${act(res, "AI-RULES.md")?.action}/${act(res, "CLAUDE.md")?.action}`);
+      expect((await read(join(inst, "AI-RULES.md"))) === G1["routers/AI-RULES.md"], "the old core must stay on disk");
+      expect((await read(join(inst, ".agent", "guides", "worklog.md"))) === G2["guides/worklog.md"], "the other guides must still be refreshed");
+      expect(res.guidesNotReady.length === 1 && res.guidesNotReady[0].path === ".agent/guides/handoff.md" && res.guidesNotReady[0].frameworkCopy === ".agent/guides/handoff.md.new" && res.guidesNotReady[0].reason === "foreign", `guidesNotReady ${JSON.stringify(res.guidesNotReady)}`);
+      expect(res.nextActions.some((l) => l.includes("AI-RULES.md") && l.includes("kept at")) && res.nextActions.some((l) => l.includes("--adopt")), "next actions must say why the rules were kept and how to finish");
+      expect(!res.nextActions.some((l) => l.includes("user-owned file(s) (your settings)")), "a guide must not be reported as the user's settings file");
+      expect((await manifestOf(ctx)).baseVersion === "1.0.0", "base version must not advance while a rules file is held");
+
+      const again = await runTemplatesUpdate(ctx, t2, {});
+      expect(act(again, ".agent/guides/handoff.md")?.action === "unmanaged" && again.summary.conflicts === 0 && again.summary.held === 2, `second run: ${act(again, ".agent/guides/handoff.md")?.action}, ${JSON.stringify(again.summary)}`);
+      expect(again.guidesNotReady[0]?.frameworkCopy === ".agent/guides/handoff.md.new", "second run must still point at .new");
+
+      // a later version changes that guide's template → the parked copy follows it
+      const v3 = await runTemplatesUpdate(ctx, t3, {});
+      expect((await read(handoff + ".new")) === G3["guides/handoff.md"] && (await read(handoff)) === mine, "the parked .new must be refreshed when the template moves");
+      expect(act(v3, ".agent/guides/handoff.md")?.backupPath && act(v3, "AI-RULES.md")?.action === "held", "the older .new is backed up; rules still held");
+
+      // resolving it: take the framework's version → the rules move in the SAME run
+      const done = await runTemplatesUpdate(ctx, t3, { adopt: new Set([".agent/guides/handoff.md"]) });
+      expect(act(done, ".agent/guides/handoff.md")?.action === "adopt" && (await read(handoff)) === G3["guides/handoff.md"], "adopt must install the framework guide");
+      expect(act(done, "AI-RULES.md")?.action === "replace" && (await read(join(inst, "AI-RULES.md"))) === G3["routers/AI-RULES.md"], `core must be replaced once the guide is resolved: ${act(done, "AI-RULES.md")?.action}`);
+      expect(done.guidesNotReady.length === 0 && (await manifestOf(ctx)).baseVersion === "3.0.0", "gate must clear and the base version advance");
+      const backup = act(done, ".agent/guides/handoff.md")?.backupPath;
+      expect(backup && (await read(join(inst, backup))) === mine, "the user's guide must be backed up by adopt");
+      return "guide kept + .new parked and refreshed, rules held, adopt releases them in one run";
+    });
+
+    await scenario("row 2b: a guide the user edited, and resolving by copying .new over it", async (root, expect) => {
+      const { t1, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, t1);
+      const worklog = join(inst, ".agent", "guides", "worklog.md");
+      await writeFile(worklog, "worklog guide v1\nplus my edit\n", "utf8");
+      const res = await runTemplatesUpdate(ctx, t1, {}); // same version: nothing to refresh
+      expect(act(res, ".agent/guides/worklog.md")?.action === "conflict" && (await read(worklog + ".new")) === G1["guides/worklog.md"], "an edited guide gets its framework version in .new");
+      expect(res.guidesNotReady[0]?.reason === "edited" && res.summary.held === 0, `not ready (edited), nothing held when no rules file moves: ${JSON.stringify(res.guidesNotReady)}`);
+      const again = await runTemplatesUpdate(ctx, t1, {});
+      expect(act(again, ".agent/guides/worklog.md")?.action === "locally-modified" && again.status === "ok" && again.guidesNotReady.length === 1, `second run is quiet but still not ready: ${again.status}`);
+      await copyFile(worklog + ".new", worklog);
+      const fixed = await runTemplatesUpdate(ctx, t1, {});
+      const e = (await manifestOf(ctx)).files.find((f) => f.path === ".agent/guides/worklog.md");
+      expect(act(fixed, ".agent/guides/worklog.md")?.action === "unchanged" && fixed.guidesNotReady.length === 0 && e.installedSha256 === e.sourceSha256, "a file made identical to the template is tracked as stock again");
+      return "edited guide parked, then re-tracked once it equals the template";
+    });
+
+    await scenario("row 3: rules file edited after install", async (root, expect) => {
+      const { t1, t2, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, t1);
+      const edited = "core v1 — the full rules\nmy own rule\n";
+      await writeFile(join(inst, "AI-RULES.md"), edited, "utf8");
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      expect(act(res, "AI-RULES.md")?.action === "conflict" && (await read(join(inst, "AI-RULES.md"))) === edited && (await read(join(inst, "AI-RULES.md.new"))) === G2["routers/AI-RULES.md"], "an edited core is kept, the new one goes to .new");
+      expect(act(res, ".agent/guides/handoff.md")?.action === "install" && res.guidesNotReady.length === 0, "the guides are installed all the same");
+      return "old core kept, new one in .new, guides installed";
+    });
+
+    await scenario("rows 4 + 7: no install record — an old stock copy is recognized, never replaced unasked", async (root, expect) => {
+      const { t2, inst, ctx } = await setup(root); // disk = v1 stock, NO manifest
+      await writeFile(join(inst, "CLAUDE.md"), "claude, rewritten by the user\n", "utf8");
+      await writeHistory(t2, {
+        "routers/AI-RULES.md": [sha(G1["routers/AI-RULES.md"]), sha(G2["routers/AI-RULES.md"])],
+        "routers/CLAUDE.md": [sha(G1["routers/CLAUDE.md"]), sha(G2["routers/CLAUDE.md"])],
+        "guides/worklog.md": [sha(G1["guides/worklog.md"]), sha(G2["guides/worklog.md"])],
+        "config/vortex.json": [sha("{\"old\":true}\n")],
+      });
+      await writeFile(join(inst, ".agent", "vortex.json"), "{\"old\":true}\n", "utf8");
+      const none = await runTemplatesUpdate(ctx, t2, {});
+      expect(none.status === "no-manifest", `without a manifest: ${none.status}`);
+      await writeOwnershipManifest(ctx, t2); // what `init` does: everything that differs is recorded as "not ours"
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      expect((await read(join(inst, "AI-RULES.md"))) === G1["routers/AI-RULES.md"], "an untracked old core must NOT be replaced automatically");
+      expect(act(res, "AI-RULES.md")?.action === "unmanaged" && act(res, "AI-RULES.md")?.legacyStock === true, `core: ${JSON.stringify(act(res, "AI-RULES.md"))}`);
+      expect(act(res, "CLAUDE.md")?.action === "unmanaged" && !act(res, "CLAUDE.md")?.legacyStock, "a rewritten file is not an old stock copy");
+      expect(!act(res, ".agent/vortex.json")?.legacyStock, "the settings file is never offered for adoption");
+      expect(JSON.stringify([...res.legacyStock].sort()) === JSON.stringify([".agent/guides/worklog.md", "AI-RULES.md"]), `legacyStock ${JSON.stringify(res.legacyStock)}`);
+      expect(res.nextActions.some((l) => l.includes("EARLIER framework version") && l.includes("--adopt AI-RULES.md")), "next actions must offer --adopt for the recognized files");
+      expect(res.nextActions.some((l) => l.includes("diverged: CLAUDE.md")) && !res.nextActions.some((l) => l.includes("diverged: AI-RULES.md")), "a recognized file is listed once, not also as diverged");
+      const adopted = await runTemplatesUpdate(ctx, t2, { adopt: new Set(res.legacyStock) });
+      expect((await read(join(inst, "AI-RULES.md"))) === G2["routers/AI-RULES.md"] && adopted.legacyStock.length === 0 && adopted.guidesNotReady.length === 0, "adopting the recognized files brings them current");
+      return "recognized via history.json, reported, replaced only by --adopt";
+    });
+
+    await scenario("row 5: recorded as not ours, and not on disk", async (root, expect) => {
+      const { t1, inst, ctx } = await setup(root, { "routers/AI-RULES.md": 1, "routers/CLAUDE.md": 1, "guides/roles/dev.md": 1, "config/vortex.json": 1 });
+      await writeOwnershipManifest(ctx, t1); // guides/worklog.md was never copied → recorded with installedSha256 null
+      const before = (await manifestOf(ctx)).files.find((f) => f.path === ".agent/guides/worklog.md");
+      const res = await runTemplatesUpdate(ctx, t1, {});
+      const after = (await manifestOf(ctx)).files.find((f) => f.path === ".agent/guides/worklog.md");
+      expect(before.installedSha256 === null, "setup: the missing guide must be recorded as not ours");
+      expect(act(res, ".agent/guides/worklog.md")?.action === "install" && (await read(join(inst, ".agent", "guides", "worklog.md"))) === G1["guides/worklog.md"], `must be installed: ${act(res, ".agent/guides/worklog.md")?.action}`);
+      expect(after.installedSha256 === after.sourceSha256 && res.guidesNotReady.length === 0, "and tracked afterwards");
+      return "installed instead of stranded";
+    });
+
+    await scenario("row 6: init re-run after a newer package, before update", async (root, expect) => {
+      const { t1, t2, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, t1);
+      const first = await manifestOf(ctx);
+      const rerun = await writeOwnershipManifest(ctx, t2); // init again, with the NEW templates
+      const second = await manifestOf(ctx);
+      const core1 = first.files.find((f) => f.path === "AI-RULES.md");
+      const core2 = second.files.find((f) => f.path === "AI-RULES.md");
+      expect(JSON.stringify(core1) === JSON.stringify(core2) && core2.installedSha256 === sha(G1["routers/AI-RULES.md"]), `a recorded entry must not be rewritten: ${JSON.stringify(core2)}`);
+      expect(second.baseVersion === "1.0.0" && rerun.added === 1 && second.files.some((f) => f.path === ".agent/guides/handoff.md"), `only the new template is added: ${JSON.stringify({ base: second.baseVersion, added: rerun?.added })}`);
+      const res = await runTemplatesUpdate(ctx, t2, {});
+      expect(act(res, "AI-RULES.md")?.action === "replace" && (await read(join(inst, "AI-RULES.md"))) === G2["routers/AI-RULES.md"], `the core must still be refreshed by update: ${act(res, "AI-RULES.md")?.action}`);
+      expect(act(res, ".agent/guides/handoff.md")?.action === "install", "the new guide is installed by update");
+      // an unreadable manifest is left alone, not rebuilt
+      await writeFile(ownershipManifestPath(ctx), "{ not json", "utf8");
+      let threw = false;
+      try { await writeOwnershipManifest(ctx, t2); } catch { threw = true; }
+      expect(threw && (await read(ownershipManifestPath(ctx))) === "{ not json", "an unreadable manifest must be left as it is");
+      return "recorded entries kept, base version kept, update still refreshes";
+    });
+
+    await scenario("row 8: init with a file of the user's in a guide's place", async (root, expect) => {
+      const { t1, t2, inst, ctx } = await setup(root);
+      await writeOwnershipManifest(ctx, t1);
+      const handoff = join(inst, ".agent", "guides", "handoff.md");
+      await writeFile(handoff, "mine\n", "utf8");
+      const parked = await parkForeignGuides(ctx, t2); // init with the newer package
+      expect(JSON.stringify(parked) === JSON.stringify([".agent/guides/handoff.md"]) && (await read(handoff + ".new")) === G2["guides/handoff.md"] && (await read(handoff)) === "mine\n", `the user's guide gets .new: ${JSON.stringify(parked)}`);
+      expect(!existsSync(join(inst, ".agent", "guides", "worklog.md.new")), "an older STOCK guide is not parked — update refreshes it");
+      expect(!existsSync(join(inst, ".agent", "guides", "roles", "dev.md.new")), "an identical guide is not parked");
+      expect((await parkForeignGuides(ctx, t2)).length === 1 && !existsSync(join(inst, "data", ".vortex", "backups")), "running it again changes nothing");
+      await writeOwnershipManifest(ctx, t2);
+      const dry = await runTemplatesUpdate(ctx, t2, { dryRun: true });
+      expect(dry.guidesNotReady.length === 1 && dry.guidesNotReady[0].frameworkCopy === ".agent/guides/handoff.md.new", `the session-start check must point at it: ${JSON.stringify(dry.guidesNotReady)}`);
+
+      // the real command, on the real shipped templates
+      const real = join(root, "real");
+      await mkdir(join(real, ".agent", "guides"), { recursive: true });
+      await writeFile(join(real, ".agent", "guides", "onboarding.md"), "my onboarding\n", "utf8");
+      const out = await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(real) });
+      const shipped = await read(join(repoRootForVerify(), "plugins", "session-rituals", "templates", "guides", "onboarding.md"));
+      expect((await read(join(real, ".agent", "guides", "onboarding.md"))) === "my onboarding\n" && existsSync(join(real, ".agent", "guides", "onboarding.md.new")) && (await read(join(real, ".agent", "guides", "onboarding.md.new"))).replace(/\r\n/g, "\n") === shipped.replace(/\r\n/g, "\n"), "`/vortex init` must park the framework guide beside the user's");
+      expect(JSON.stringify(out).includes("onboarding.md") && JSON.stringify(out).includes(".new"), "`/vortex init` must say so");
+      return "user's guide kept, framework version parked, stock guides left to update";
+    });
+
+    // the shipped history must list the CURRENT version of every template, so a
+    // template change cannot ship without re-running update-template-history.mjs
+    {
+      const tdir = join(repoRootForVerify(), "plugins", "session-rituals", "templates");
+      const norm = (buf) => createHash("sha256").update(buf.toString("utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n")).digest("hex");
+      const walkT = async (dir, rel = "") => {
+        const out = [];
+        for (const e of await readdir(dir, { withFileTypes: true })) {
+          const r = rel ? `${rel}/${e.name}` : e.name;
+          if (e.isDirectory()) out.push(...(await walkT(join(dir, e.name), r)));
+          else if (e.isFile() && r !== "history.json" && r !== "manifest.json") out.push(r);
+        }
+        return out;
+      };
+      let hist = null;
+      try { hist = JSON.parse(await readFile(join(tdir, "history.json"), "utf8")); } catch { /* reported below */ }
+      const missing = [];
+      for (const r of await walkT(tdir)) {
+        if (r.startsWith("config/")) continue;
+        const h = norm(await readFile(join(tdir, ...r.split("/"))));
+        if (!Array.isArray(hist?.files?.[r]) || !hist.files[r].includes(h)) missing.push(r);
+      }
+      const HOW = "run `node _publish/scripts/update-template-history.mjs` and commit the result";
+      if (hist?.schema !== "vortex-template-history/1") fail(`templates/history.json is missing or has an unknown schema — ${HOW}`);
+      else if (missing.length > 0) fail(`templates/history.json does not list the current version of: ${missing.join(", ")} — ${HOW}`);
+      else if (Object.keys(hist.files).some((k) => k.startsWith("config/"))) fail("templates/history.json must not list config/ (the user's settings file is never offered for adoption)");
+      else log(`template history OK (current version of every non-config template listed; ${Object.keys(hist.files).length} templates)`);
+    }
+
+    // the report lines the session start prints from the same dry run
+    {
+      const root = await mkdtemp(join(tmpdir(), "vortex-migrate-report-"));
+      try {
+        const rctx = makeContext(root);
+        await mkdir(join(root, "data", "_memory"), { recursive: true });
+        const rep = await collectSessionStartReport(rctx, { environment: null });
+        const many = Array.from({ length: 50 }, (_, i) => ({ path: `.agent/guides/guide-${i}.md`, frameworkCopy: i === 1 ? null : `.agent/guides/guide-${i}.md.new` }));
+        const text = renderSessionStartReport(rep, {
+          templateUpdate: { pending: 0, conflicts: 0, held: ["AI-RULES.md", "CLAUDE.md"], guidesNotReady: many, legacyStock: ["AGENTS.md", ".agent/guides/onboarding.md"] },
+        });
+        const guideLine = text.split("\n").find((l) => l.startsWith("- 📖")) ?? "";
+        const stockLine = text.split("\n").find((l) => l.startsWith("- 🗃️")) ?? "";
+        const quiet = renderSessionStartReport(rep, { templateUpdate: { pending: 1, conflicts: 0 } });
+        if (!guideLine.includes("50 guide(s)") || !guideLine.includes("`.agent/guides/guide-0.md.new`") || !guideLine.includes("not on disk yet") || !guideLine.includes("+47 more") || !guideLine.includes("AI-RULES.md, CLAUDE.md") || !guideLine.includes("--adopt")) {
+          fail(`migration (report): the guide-check line must name where to read each guide, cap the list, and say the rules files wait; got ${JSON.stringify(guideLine)}`);
+        } else if (!stockLine.includes("--adopt AGENTS.md --adopt .agent/guides/onboarding.md") || !stockLine.includes("ask the user once")) {
+          fail(`migration (report): the old-stock line must offer --adopt for each file; got ${JSON.stringify(stockLine)}`);
+        } else if (text.length > SESSION_REPORT_BUDGET_CHARS || quiet.includes("📖") || quiet.includes("🗃️")) {
+          fail(`migration (report): the lines must fit the budget and stay out of a normal report; length ${text.length}`);
+        } else {
+          log("migration (report) OK (guide-check line names the .new to read, caps at 3, says which rules files wait; old-stock line offers --adopt; absent otherwise)");
+        }
+      } finally {
+        await rm(root, RM_TMP);
+      }
     }
   }
 

@@ -32,6 +32,20 @@
 // force-refreshes a named diverged file to the template (backing up the prior
 // bytes first) and re-tracks it — config files are user-owned and refused.
 //
+// Three more rules keep an instance from losing rules when a version moves
+// content out of the rules files and into the guides (design: "migration
+// paths"):
+//   - guides first, rules files last — a rules file (`routers/*`) is refreshed
+//     only when every guide is the framework's own version; otherwise it is
+//     `held` at its current version and retried on the next run;
+//   - a guide's slot holds the framework's version, or `<guide>.new` beside it
+//     does (written for a foreign file and for an edited guide, refreshed when
+//     the template moves) — so the procedure is always readable somewhere;
+//   - the record is evidence — an entry already in the manifest is never
+//     re-derived from disk (`writeOwnershipManifest`), and a file with NO
+//     record is at most RECOGNIZED as an older stock copy (`history.json`),
+//     never replaced on that evidence.
+//
 // `--templates-only` is local and needs no network: the "newer templates" come
 // from the currently-installed package's `templates/` dir (the same dir `init`
 // copies from). Package upgrade + re-exec + version awareness are later build-
@@ -40,7 +54,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { atomicWriteFile, type ModuleContext } from "@vortex-os/core";
 import { detectInterruptedGitOp } from "./archive-sync.js";
@@ -103,6 +117,7 @@ export type UpdateFileActionKind =
   | "unmanaged" // foreign slot (installedSha256 === null) → skipped
   | "adopt" // user named it in --adopt → overwritten with the template and re-tracked
   | "removed-upstream" // template no longer shipped → file kept, dropped from manifest
+  | "held" // rules file kept at its current version until every guide is the framework's own
   | "unchanged"; // already matches the current template
 
 export interface UpdateFileAction {
@@ -116,6 +131,32 @@ export interface UpdateFileAction {
   readonly newFilePath?: string;
   /** Set when applying this file threw — the file was NOT changed destructively. */
   readonly error?: string;
+  /**
+   * The on-disk file is byte-for-byte an EARLIER shipped version of this
+   * template, but the instance has no record that vortex installed it. It is
+   * only recognized, never replaced on that evidence: equal content says where
+   * the file came from, not that the user wants it refreshed. The agent asks
+   * once and runs `update --adopt <path>`.
+   */
+  readonly legacyStock?: boolean;
+}
+
+/** A guide under `.agent/guides/` that is not the framework's own version. */
+export interface GuideNotReady {
+  /** Instance path, repoRoot-relative, forward-slashed. */
+  readonly path: string;
+  /**
+   * `<path>.new` when that file holds the current framework version of the
+   * guide (so the agent can read the procedure there); null when it does not
+   * exist yet or is out of date — `vortex update` writes it.
+   */
+  readonly frameworkCopy: string | null;
+  /**
+   * foreign: a file vortex never installed sits in the slot;
+   * edited: vortex installed it and it was changed since;
+   * failed: installing or refreshing it failed in this run.
+   */
+  readonly reason: "foreign" | "edited" | "failed";
 }
 
 export interface VortexUpdateResult {
@@ -145,13 +186,27 @@ export interface VortexUpdateResult {
     readonly adopted: number;
     readonly locallyModified: number;
     readonly removedUpstream: number;
+    /** Rules files kept at their current version because a guide is not ready. */
+    readonly held: number;
     /** Files whose apply threw (left unchanged) — surfaces a partial run. */
     readonly errors: number;
   };
+  /**
+   * Guides that are not the framework's own version after this run (in a dry
+   * run: as things stand). While any is listed, the rules files that point into
+   * the guides (`routers/*`) are not moved to a newer version.
+   */
+  readonly guidesNotReady: readonly GuideNotReady[];
+  /** Paths recognized as unmodified copies of an earlier shipped version (see `UpdateFileAction.legacyStock`). */
+  readonly legacyStock: readonly string[];
   readonly nextActions: readonly string[];
 }
 
 const MANIFEST_NAME = "manifest.json";
+/** Hashes of every earlier shipped version of each template (see `readTemplateHistory`). */
+const HISTORY_NAME = "history.json";
+/** Schema tag of `templates/history.json`. */
+export const TEMPLATE_HISTORY_SCHEMA = "vortex-template-history/1";
 
 /** Absolute path of the instance ownership manifest. */
 export function ownershipManifestPath(ctx: ModuleContext): string {
@@ -452,6 +507,37 @@ async function readTemplateIndex(templatesDir: string): Promise<TemplateIndex | 
 }
 
 /**
+ * The shipped list of content hashes each template has ever had
+ * (`templates/history.json`, written from the framework's git history at
+ * release time; EOL-normalized like every other hash here). It answers one
+ * question for a file the instance holds NO record of: "is this an unmodified
+ * copy of an earlier version?" Missing or malformed → empty (nothing is
+ * recognized, which is the conservative answer).
+ */
+async function readTemplateHistory(templatesDir: string): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  try {
+    const parsed = JSON.parse(await readFile(join(templatesDir, HISTORY_NAME), "utf8")) as {
+      schema?: unknown;
+      files?: unknown;
+    };
+    if (!parsed || parsed.schema !== TEMPLATE_HISTORY_SCHEMA || !isPlainObject(parsed.files)) return out;
+    for (const [templateId, hashes] of Object.entries(parsed.files)) {
+      if (!Array.isArray(hashes)) continue;
+      out.set(templateId, new Set(hashes.filter((h): h is string => typeof h === "string")));
+    }
+  } catch {
+    // no history shipped (older package, dev tree) — recognize nothing
+  }
+  return out;
+}
+
+const isGuideTemplate = (templatePath: string): boolean => templatePath.startsWith("guides/");
+/** The rules files: the core router and the per-host files. They point into the guides. */
+const isRouterTemplate = (templatePath: string): boolean => templatePath.startsWith("routers/");
+const isConfigTemplate = (templatePath: string): boolean => templatePath.startsWith("config/");
+
+/**
  * Reconcile the shipped template index against what is currently on disk and
  * produce an ownership manifest. For each framework-owned file:
  *   - `sourceSha256` is the hash of the actual shipped template file (computed
@@ -500,22 +586,139 @@ export async function buildOwnershipManifest(
 }
 
 /**
- * Build and atomically write the ownership manifest for this instance. Called
- * by `vortex init` (best-effort — a failure never blocks init). Returns the
+ * Write the ownership manifest for this instance, atomically. Called by
+ * `vortex init` (best-effort — a failure never blocks init). Returns the
  * written path and file count, or `null` when there is no template index to
  * reconcile against (a dev tree without a built `templates/manifest.json`).
+ *
+ * An entry that is ALREADY recorded is never rewritten. The record is the only
+ * evidence of what vortex installed: re-deriving it from disk after a newer
+ * package was installed (and before `update` ran) would compare the old stock
+ * files to the NEW templates, find them different, and mark every one of them
+ * "not ours" — stranding them from updates for good. So when a manifest exists,
+ * only templates it has no entry for are added, and its base version is kept
+ * (it still describes the version the recorded files came from). A manifest
+ * that exists but cannot be read is left alone and reported (throws).
  */
 export async function writeOwnershipManifest(
   ctx: ModuleContext,
   templatesDir: string | null,
-): Promise<{ path: string; fileCount: number } | null> {
+): Promise<{ path: string; fileCount: number; added: number } | null> {
   if (!templatesDir) return null;
-  const manifest = await buildOwnershipManifest(ctx, templatesDir);
-  if (!manifest) return null;
+  const built = await buildOwnershipManifest(ctx, templatesDir);
+  if (!built) return null;
   const mp = ownershipManifestPath(ctx);
+  if (existsSync(mp)) {
+    let existing = await readOwnershipManifest(ctx);
+    if (!existing) {
+      throw new Error(
+        "the existing ownership manifest (data/.vortex/ownership.json) cannot be read — it was left as it is; run `vortex doctor --repair-manifest`",
+      );
+    }
+    const wasLegacy = existing.schema === OWNERSHIP_SCHEMA_V1;
+    if (wasLegacy) existing = await migrateOwnershipToV2(existing, ctx, templatesDir);
+    const haveIds = new Set(existing.files.map((e) => e.templateId));
+    const havePaths = new Set(existing.files.map((e) => e.path));
+    const added = built.files.filter((e) => !haveIds.has(e.templateId) && !havePaths.has(e.path));
+    const files = [...existing.files, ...added].sort((a, b) => a.path.localeCompare(b.path));
+    if (added.length > 0 || wasLegacy) {
+      const merged: OwnershipManifest = { schema: OWNERSHIP_SCHEMA, baseVersion: existing.baseVersion, files };
+      await atomicWriteFile(mp, JSON.stringify(merged, null, 2) + "\n");
+    }
+    return { path: mp, fileCount: files.length, added: added.length };
+  }
   await mkdir(join(ctx.dataDir, ".vortex"), { recursive: true });
-  await atomicWriteFile(mp, JSON.stringify(manifest, null, 2) + "\n");
-  return { path: mp, fileCount: manifest.files.length };
+  await atomicWriteFile(mp, JSON.stringify(built, null, 2) + "\n");
+  return { path: mp, fileCount: built.files.length, added: built.files.length };
+}
+
+/**
+ * Put `content` at `<destAbs>.new` without losing a different `.new` that is
+ * already there: an identical one is left alone, a different one is copied
+ * under `backupRoot` first. Returns that backup's repoRoot-relative path.
+ */
+async function parkDotNew(ctx: ModuleContext, backupRoot: string, destAbs: string, content: string): Promise<string | undefined> {
+  const newPath = destAbs + ".new";
+  if (existsSync(newPath)) {
+    if (normalizeEol(await readFile(newPath)) === normalizeEol(content)) return undefined; // already parked
+    const backupAbs = join(backupRoot, toPosix(relative(ctx.repoRoot, newPath)));
+    await mkdir(dirname(backupAbs), { recursive: true });
+    await copyFile(newPath, backupAbs);
+    await atomicWriteFile(newPath, content);
+    return toPosix(relative(ctx.repoRoot, backupAbs));
+  }
+  await mkdir(dirname(newPath), { recursive: true });
+  await atomicWriteFile(newPath, content);
+  return undefined;
+}
+
+function newBackupRoot(ctx: ModuleContext): string {
+  return join(ctx.dataDir, ".vortex", "backups", new Date().toISOString().replace(/[:.]/g, "-"));
+}
+
+/**
+ * For `vortex init`: a guide's place may already hold a file of the user's
+ * own. `init` never overwrites it — but skipping it silently would leave the
+ * rules pointing at a procedure that is not there. So the framework's version
+ * is parked beside it as `<file>.new` (the same outcome `update` gives), and
+ * the session-start report tells the agent to read that until it is resolved.
+ *
+ * A guide that is still exactly what vortex last installed is NOT parked: it is
+ * a stock copy of an older version, and the next `update` simply refreshes it.
+ * Returns the instance paths (repoRoot-relative) whose `.new` now holds the
+ * framework's version. Call it BEFORE `writeOwnershipManifest`.
+ */
+export async function parkForeignGuides(ctx: ModuleContext, templatesDir: string | null): Promise<string[]> {
+  if (!templatesDir) return [];
+  // Walk the shipped `guides/` folder itself — the same source `init` copies
+  // from — rather than the template index: a dev tree has no built index, and
+  // this must hold wherever `init` can install a guide.
+  const guidePaths: string[] = [];
+  const walk = async (dir: string, rel: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return; // no guides shipped
+    }
+    for (const e of entries) {
+      const r = `${rel}/${e.name}`;
+      if (e.isDirectory()) await walk(join(dir, e.name), r);
+      else if (e.isFile() && e.name.endsWith(".md")) guidePaths.push(r);
+    }
+  };
+  await walk(join(templatesDir, "guides"), "guides");
+  guidePaths.sort();
+  const own = await readOwnershipManifest(ctx);
+  const ownById = new Map((own?.files ?? []).map((e) => [e.templateId, e]));
+  const legacy = own?.schema === OWNERSHIP_SCHEMA_V1;
+  const backupRoot = newBackupRoot(ctx);
+  const parked: string[] = [];
+  for (const templatePath of guidePaths) {
+    const idx = { path: templatePath, templateId: templatePath };
+    const destRel = templateDestRelPath(idx.path);
+    if (!destRel) continue;
+    const shippedAbs = join(templatesDir, idx.path);
+    const destAbs = join(ctx.repoRoot, destRel);
+    assertUnderRoot(ctx.repoRoot, destAbs);
+    if (!existsSync(shippedAbs) || !existsSync(destAbs)) continue;
+    try {
+      const content = await readFile(shippedAbs, "utf8");
+      const diskBuf = await readFile(destAbs);
+      if (sha256(diskBuf) === sha256(content)) continue; // the framework's version already
+      const prior = ownById.get(idx.templateId);
+      if (prior && prior.installedSha256 !== null) {
+        const stock = legacy ? matchesLegacyRawHash(prior.installedSha256, diskBuf) : sha256(diskBuf) === prior.installedSha256;
+        if (stock) continue; // an older stock copy — `update` refreshes it
+      }
+      await parkDotNew(ctx, backupRoot, destAbs, content);
+      parked.push(toPosix(destRel));
+    } catch {
+      // best-effort, like the rest of init's scaffolding — the session-start
+      // check still reports a guide that is not the framework's version
+    }
+  }
+  return parked;
 }
 
 /** Read-only health snapshot of the ownership manifest vs what's on disk. */
@@ -827,6 +1030,10 @@ interface PlannedOp {
   readonly destAbs?: string;
   /** Manifest entry to record after this op (null ⇒ drop from manifest). */
   readonly entry: OwnershipEntry | null;
+  /** Which family the template belongs to — guides are applied first, rules files last. */
+  readonly family?: "guide" | "router" | "other";
+  /** For a guide that is not the framework's version: why (see `GuideNotReady.reason`). */
+  readonly guideReason?: "foreign" | "edited";
 }
 
 /**
@@ -845,7 +1052,7 @@ export async function runTemplatesUpdate(
   // force-refresh to the template and re-track, even if foreign/edited. Empty by
   // default — adoption only ever happens on an explicit `--adopt`.
   const adopt = options.adopt ?? new Set<string>();
-  const base: Omit<VortexUpdateResult, "status" | "actions" | "summary" | "nextActions"> = {
+  const base: Omit<VortexUpdateResult, "status" | "actions" | "summary" | "nextActions" | "guidesNotReady" | "legacyStock"> = {
     subcommand: "update",
     mode: "templates-only",
     dryRun,
@@ -875,6 +1082,8 @@ export async function runTemplatesUpdate(
       status: "no-manifest",
       actions: [],
       summary: emptySummary(),
+      guidesNotReady: [],
+      legacyStock: [],
       nextActions: unreadable
         ? [
             "The ownership manifest (data/.vortex/ownership.json) exists but cannot be read, and no clean copy could be recovered from git automatically.",
@@ -894,6 +1103,8 @@ export async function runTemplatesUpdate(
       status: "no-templates",
       actions: [],
       summary: emptySummary(),
+      guidesNotReady: [],
+      legacyStock: [],
       nextActions: [
         "No shipped template index found — the installed @vortex-os/base may be incomplete.",
         "Reinstall the package (`npm i @vortex-os/base`) and retry.",
@@ -918,8 +1129,13 @@ export async function runTemplatesUpdate(
   const adoptMatched = new Set<string>();
   const adoptRefusedConfig: string[] = [];
 
+  const history = await readTemplateHistory(templatesDir);
+
   // ── PLAN ──
   const ops: PlannedOp[] = [];
+  const plan = (op: PlannedOp): void => {
+    ops.push(op);
+  };
   for (const idx of index.files) {
     const destRel = templateDestRelPath(idx.path);
     if (!destRel) continue;
@@ -937,6 +1153,23 @@ export async function runTemplatesUpdate(
     const exists = existsSync(destAbs);
     const curHash = exists ? await sha256File(destAbs) : null;
     const prior = ownByTemplateId.get(templateId);
+    const family: PlannedOp["family"] = isGuideTemplate(idx.path) ? "guide" : isRouterTemplate(idx.path) ? "router" : "other";
+    const push = (op: Omit<PlannedOp, "family">): void => plan({ ...op, family });
+    // A file with no record that is byte-for-byte an earlier shipped version.
+    // Config is the user's settings file — never offered for adoption.
+    const legacyStock =
+      exists && curHash !== null && curHash !== newSource && !isConfigTemplate(idx.path) && (history.get(templateId)?.has(curHash) ?? false);
+    const stockNote = legacyStock ? " (an unmodified copy of an earlier framework version — `--adopt` refreshes it)" : "";
+    const newFilePath = toPosix(relative(ctx.repoRoot, destAbs + ".new"));
+    // Guides keep one invariant: the slot holds the framework's version, or
+    // `<file>.new` beside it does — so the procedure is always readable.
+    const dotNewCurrent = async (): Promise<boolean> => {
+      try {
+        return existsSync(destAbs + ".new") && (await sha256File(destAbs + ".new")) === newSource;
+      } catch {
+        return false;
+      }
+    };
 
     // Explicit `--adopt <path>`: the user chose to force this file back to the
     // shipped template and re-track it, whatever its current state (foreign,
@@ -947,12 +1180,12 @@ export async function runTemplatesUpdate(
       if (!idx.path.startsWith("config/")) {
         if (exists && curHash === newSource) {
           // Already identical to the template — nothing to overwrite; just track.
-          ops.push({
+          push({
             action: { path, templateId, action: "unchanged", detail: "already matches the template — re-tracked" },
             entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
           });
         } else {
-          ops.push({
+          push({
             action: { path, templateId, action: "adopt", detail: "re-adopted to the template — your version is backed up" },
             shippedAbs,
             destAbs,
@@ -967,30 +1200,32 @@ export async function runTemplatesUpdate(
     // New framework file in this version (no prior manifest entry).
     if (!prior) {
       if (!exists) {
-        ops.push({
+        push({
           action: { path, templateId, action: "install", detail: "new framework file — written" },
           shippedAbs,
           destAbs,
           entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
         });
       } else if (curHash === newSource) {
-        ops.push({
+        push({
           action: { path, templateId, action: "unchanged" },
           entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
         });
       } else {
         // A foreign file already sits in a newly-shipped slot — never clobber.
-        ops.push({
+        push({
           action: {
             path,
             templateId,
             action: "conflict",
-            detail: "a file already exists in a newly-shipped slot — wrote .new",
-            newFilePath: toPosix(relative(ctx.repoRoot, destAbs + ".new")),
+            detail: "a file already exists in a newly-shipped slot — wrote .new" + stockNote,
+            newFilePath,
+            ...(legacyStock ? { legacyStock: true } : {}),
           },
           shippedAbs,
           destAbs,
           entry: { templateId, path, sourceSha256: newSource, installedSha256: null },
+          guideReason: "foreign",
         });
       }
       continue;
@@ -1004,25 +1239,76 @@ export async function runTemplatesUpdate(
     // which the old `=== null` short-circuit stranded from updates forever.
     if (prior.installedSha256 === null) {
       if (exists && curHash === newSource) {
-        ops.push({
+        push({
           action: { path, templateId, action: "unchanged", detail: "matches the template — re-tracked" },
           entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
         });
         continue;
       }
-      ops.push({
-        action: { path, templateId, action: "unmanaged", detail: "on-disk file diverges from the template — left untouched" },
+      if (!exists) {
+        // Recorded as "not ours", yet nothing is on disk (a copy that failed at
+        // init, or a manifest rebuilt while the file was missing): there is
+        // nothing to protect, so install it instead of stranding the slot.
+        push({
+          action: { path, templateId, action: "install", detail: "framework file was never installed here — written" },
+          shippedAbs,
+          destAbs,
+          entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+        });
+        continue;
+      }
+      if (family === "guide" && !(await dotNewCurrent())) {
+        // Your file stays; the framework's version of the procedure is parked
+        // beside it (and refreshed here whenever the template moves).
+        push({
+          action: {
+            path,
+            templateId,
+            action: "conflict",
+            detail: "a file of your own is in this guide's place — framework version written to .new; your file is untouched" + stockNote,
+            newFilePath,
+            ...(legacyStock ? { legacyStock: true } : {}),
+          },
+          shippedAbs,
+          destAbs,
+          entry: { ...prior, sourceSha256: newSource },
+          guideReason: "foreign",
+        });
+        continue;
+      }
+      push({
+        action: {
+          path,
+          templateId,
+          action: "unmanaged",
+          detail:
+            (family === "guide"
+              ? "a file of your own is in this guide's place — left untouched; the framework version is beside it as .new"
+              : "on-disk file diverges from the template — left untouched") + stockNote,
+          ...(legacyStock ? { legacyStock: true } : {}),
+        },
         entry: { ...prior, sourceSha256: newSource },
+        ...(family === "guide" ? { guideReason: "foreign" as const } : {}),
       });
       continue;
     }
 
     // Tracked file that has gone missing → restore it (nothing to clobber).
     if (!exists) {
-      ops.push({
+      push({
         action: { path, templateId, action: "restore", detail: "framework file was missing — restored" },
         shippedAbs,
         destAbs,
+        entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
+      });
+      continue;
+    }
+
+    // Already the current template (e.g. the user copied `<file>.new` over
+    // it): nothing to lose and nothing to merge — track it as stock again.
+    if (curHash === newSource) {
+      push({
+        action: { path, templateId, action: "unchanged" },
         entry: { templateId, path, sourceSha256: newSource, installedSha256: newSource },
       });
       continue;
@@ -1033,9 +1319,9 @@ export async function runTemplatesUpdate(
 
     if (pristine) {
       if (!templateChanged) {
-        ops.push({ action: { path, templateId, action: "unchanged" }, entry: { ...prior, sourceSha256: newSource } });
+        push({ action: { path, templateId, action: "unchanged" }, entry: { ...prior, sourceSha256: newSource } });
       } else {
-        ops.push({
+        push({
           action: { path, templateId, action: "replace", detail: `${fromVersion} → ${toVersion}` },
           shippedAbs,
           destAbs,
@@ -1044,24 +1330,40 @@ export async function runTemplatesUpdate(
       }
     } else {
       // User edited the file since install.
-      if (!templateChanged) {
-        ops.push({
+      if (!templateChanged && family === "guide" && !(await dotNewCurrent())) {
+        push({
+          action: {
+            path,
+            templateId,
+            action: "conflict",
+            detail: "you edited this guide — framework version written to .new; your file is untouched",
+            newFilePath,
+          },
+          shippedAbs,
+          destAbs,
+          entry: { ...prior, sourceSha256: newSource },
+          guideReason: "edited",
+        });
+      } else if (!templateChanged) {
+        push({
           action: { path, templateId, action: "locally-modified", detail: "you edited this; template unchanged — left as-is" },
           entry: { ...prior, sourceSha256: newSource },
+          ...(family === "guide" ? { guideReason: "edited" as const } : {}),
         });
       } else {
-        ops.push({
+        push({
           action: {
             path,
             templateId,
             action: "conflict",
             detail: "you edited this and the template changed — wrote .new; your file is untouched",
-            newFilePath: toPosix(relative(ctx.repoRoot, destAbs + ".new")),
+            newFilePath,
           },
           shippedAbs,
           destAbs,
           // installedSha256 stays the prior value: the user's file is unchanged.
           entry: { templateId, path, sourceSha256: newSource, installedSha256: prior.installedSha256 },
+          guideReason: "edited",
         });
       }
     }
@@ -1087,27 +1389,14 @@ export async function runTemplatesUpdate(
   // applied file into a phantom conflict next run.
   const appliedActions: UpdateFileAction[] = [];
   const finalEntries: OwnershipEntry[] = [];
-  const backupRoot = join(ctx.dataDir, ".vortex", "backups", new Date().toISOString().replace(/[:.]/g, "-"));
+  const backupRoot = newBackupRoot(ctx);
   let applyError = false;
 
-  // Write `<dest>.new` without clobbering a `.new` the user may be merging: if
-  // one already exists and differs, back it up first; if identical, skip.
-  // Returns the backup path (if a divergent `.new` was preserved).
-  const writeDotNew = async (destAbs: string, content: string): Promise<string | undefined> => {
-    const newPath = destAbs + ".new";
-    if (existsSync(newPath)) {
-      if ((await readFile(newPath, "utf8")) === content) return undefined; // already parked
-      const backupAbs = join(backupRoot, toPosix(relative(ctx.repoRoot, newPath)));
-      await mkdir(dirname(backupAbs), { recursive: true });
-      await copyFile(newPath, backupAbs);
-      await atomicWriteFile(newPath, content);
-      return toPosix(relative(ctx.repoRoot, backupAbs));
-    }
-    await atomicWriteFile(newPath, content);
-    return undefined;
-  };
+  // Write `<dest>.new` without clobbering a different `.new` already there (it is
+  // backed up first; an identical one is skipped). Returns that backup's path.
+  const writeDotNew = (destAbs: string, content: string): Promise<string | undefined> => parkDotNew(ctx, backupRoot, destAbs, content);
 
-  for (const op of allOps) {
+  const applyOp = async (op: PlannedOp): Promise<{ action: UpdateFileAction; entry: OwnershipEntry | null }> => {
     let action = op.action;
     let entry = op.entry; // the state to record (default: no-write outcome)
     if (!dryRun && op.shippedAbs && op.destAbs) {
@@ -1178,7 +1467,6 @@ export async function runTemplatesUpdate(
           await atomicWriteFile(destAbs, content);
         }
       } catch (e) {
-        applyError = true;
         action = { ...action, error: (e as Error).message };
         // Record the PRIOR entry (or null when there is none) so the manifest
         // stays truthful AND the failed op is retried next run. The dest was
@@ -1190,8 +1478,73 @@ export async function runTemplatesUpdate(
         entry = ownByTemplateId.get(action.templateId) ?? null;
       }
     }
-    appliedActions.push(action);
-    if (entry) finalEntries.push(entry);
+    return { action, entry };
+  };
+
+  // Order matters for one reason: the rules files (`routers/*`) point into the
+  // guides, so a rules file only moves to a newer version once EVERY guide is
+  // the framework's own. Guides are therefore applied first, and the rules
+  // files last, when the outcome of the guides is known. Results are reported
+  // in plan order.
+  const results: ({ action: UpdateFileAction; entry: OwnershipEntry | null } | undefined)[] = new Array(allOps.length);
+  const indexesOf = (pred: (op: PlannedOp) => boolean): number[] =>
+    allOps.map((op, i) => (pred(op) ? i : -1)).filter((i) => i >= 0);
+  for (const i of indexesOf((op) => op.family === "guide")) results[i] = await applyOp(allOps[i]!);
+
+  // A guide is the framework's own after: unchanged / replace / restore /
+  // install / adopt without an error. Anything else — a file of the user's in
+  // its place, an edited guide, a failed write — leaves it not ready.
+  const READY_OUTCOMES: ReadonlySet<UpdateFileActionKind> = new Set(["unchanged", "replace", "restore", "install", "adopt"]);
+  const guidesNotReady: GuideNotReady[] = [];
+  for (let i = 0; i < allOps.length; i++) {
+    const op = allOps[i]!;
+    const r = results[i];
+    if (op.family !== "guide" || !r) continue;
+    if (!r.action.error && READY_OUTCOMES.has(r.action.action)) continue;
+    const newAbs = op.destAbs ? op.destAbs + ".new" : join(ctx.repoRoot, r.action.path) + ".new";
+    let frameworkCopy: string | null = null;
+    try {
+      const wanted = r.entry?.sourceSha256 ?? op.entry?.sourceSha256;
+      if (wanted && existsSync(newAbs) && (await sha256File(newAbs)) === wanted) {
+        frameworkCopy = toPosix(relative(ctx.repoRoot, newAbs));
+      }
+    } catch {
+      // unreadable .new — reported as missing
+    }
+    guidesNotReady.push({
+      path: r.action.path,
+      frameworkCopy,
+      reason: r.action.error ? "failed" : (op.guideReason ?? "foreign"),
+    });
+  }
+
+  for (const i of indexesOf((op) => op.family !== "guide" && op.family !== "router")) results[i] = await applyOp(allOps[i]!);
+
+  for (const i of indexesOf((op) => op.family === "router")) {
+    const op = allOps[i]!;
+    // Only a REFRESH is held: a missing rules file is still written (there is
+    // no older one to keep), and `--adopt` is the user's explicit choice.
+    if (guidesNotReady.length > 0 && op.action.action === "replace") {
+      results[i] = {
+        action: {
+          path: op.action.path,
+          templateId: op.action.templateId,
+          action: "held",
+          detail: `kept at its current version — ${guidesNotReady.length} guide(s) under .agent/guides/ are not the framework's version yet`,
+        },
+        // The prior entry, un-advanced: the refresh is planned again next run.
+        entry: ownByTemplateId.get(op.action.templateId) ?? null,
+      };
+      continue;
+    }
+    results[i] = await applyOp(op);
+  }
+
+  for (const r of results) {
+    if (!r) continue;
+    if (r.action.error) applyError = true;
+    appliedActions.push(r.action);
+    if (r.entry) finalEntries.push(r.entry);
   }
 
   // ── Manifest LAST — reflects real disk state; written only when it changed ──
@@ -1204,7 +1557,10 @@ export async function runTemplatesUpdate(
   const entriesChanged = JSON.stringify(newEntries) !== JSON.stringify(priorSorted);
   // On a partial failure keep the recorded baseVersion (still mid-migration);
   // only advance it when the whole reconcile to the shipped version succeeded.
-  const newBaseVersion = applyError ? fromVersion : toVersion;
+  const summary = summarize(appliedActions);
+  // …and the same when a rules file was held back: the instance is not fully at
+  // the shipped version until the guides are resolved and the refresh lands.
+  const newBaseVersion = applyError || summary.held > 0 ? fromVersion : toVersion;
   if (!dryRun && (entriesChanged || newBaseVersion !== fromVersion || migratedFromLegacy)) {
     const manifest: OwnershipManifest = {
       schema: OWNERSHIP_SCHEMA,
@@ -1215,11 +1571,10 @@ export async function runTemplatesUpdate(
     await atomicWriteFile(ownershipManifestPath(ctx), JSON.stringify(manifest, null, 2) + "\n");
   }
 
-  const summary = summarize(appliedActions);
   const changes = summary.replaced + summary.restored + summary.installed + summary.adopted;
   const status: VortexUpdateResult["status"] = dryRun
     ? "dry-run"
-    : summary.conflicts > 0
+    : summary.conflicts > 0 || summary.held > 0
       ? "conflicts"
       : changes > 0
         ? "updated"
@@ -1232,24 +1587,35 @@ export async function runTemplatesUpdate(
     toVersion,
     actions: appliedActions,
     summary,
+    guidesNotReady,
+    legacyStock: appliedActions.filter((a) => a.legacyStock).map((a) => a.path),
     nextActions: [
       ...recoveryNotes,
-      ...buildNextActions(status, summary, appliedActions, dryRun, fromVersion, toVersion, {
-        adoptRefusedConfig,
-        adoptUnknown: [...adopt].filter((p) => !adoptMatched.has(p)),
-      }),
+      ...buildNextActions(
+        status,
+        summary,
+        appliedActions,
+        dryRun,
+        fromVersion,
+        toVersion,
+        {
+          adoptRefusedConfig,
+          adoptUnknown: [...adopt].filter((p) => !adoptMatched.has(p)),
+        },
+        guidesNotReady,
+      ),
     ],
   };
 }
 
 function emptySummary(): VortexUpdateResult["summary"] {
-  return { replaced: 0, restored: 0, installed: 0, conflicts: 0, unchanged: 0, unmanaged: 0, adopted: 0, locallyModified: 0, removedUpstream: 0, errors: 0 };
+  return { replaced: 0, restored: 0, installed: 0, conflicts: 0, unchanged: 0, unmanaged: 0, adopted: 0, locallyModified: 0, removedUpstream: 0, held: 0, errors: 0 };
 }
 
 function summarize(actions: readonly UpdateFileAction[]): VortexUpdateResult["summary"] {
   const s = {
     replaced: 0, restored: 0, installed: 0, conflicts: 0,
-    unchanged: 0, unmanaged: 0, adopted: 0, locallyModified: 0, removedUpstream: 0, errors: 0,
+    unchanged: 0, unmanaged: 0, adopted: 0, locallyModified: 0, removedUpstream: 0, held: 0, errors: 0,
   };
   for (const a of actions) {
     // An errored apply did NOT change the file destructively — count it as an
@@ -1264,6 +1630,7 @@ function summarize(actions: readonly UpdateFileAction[]): VortexUpdateResult["su
     else if (a.action === "adopt") s.adopted++;
     else if (a.action === "locally-modified") s.locallyModified++;
     else if (a.action === "removed-upstream") s.removedUpstream++;
+    else if (a.action === "held") s.held++;
   }
   return s;
 }
@@ -1279,6 +1646,7 @@ function buildNextActions(
     adoptRefusedConfig: [],
     adoptUnknown: [],
   },
+  guidesNotReady: readonly GuideNotReady[] = [],
 ): string[] {
   const out: string[] = [];
   if (dryRun) {
@@ -1298,7 +1666,11 @@ function buildNextActions(
         : `Refreshed ${n} framework file(s) to base ${toVersion}. Backups under data/.vortex/backups/.`,
     );
   } else if (status === "conflicts") {
-    out.push(`Updated what was safe; ${summary.conflicts} file(s) you edited were left untouched — the new template is alongside as \`<file>.new\`.`);
+    out.push(
+      summary.conflicts > 0
+        ? `Updated what was safe; ${summary.conflicts} file(s) you edited were left untouched — the new template is alongside as \`<file>.new\`.`
+        : "Updated what was safe; the rules files were kept at their current version (see below).",
+    );
     for (const a of actions) {
       if (a.action === "conflict" && a.newFilePath) out.push(`  conflict: ${a.path} — review ${a.newFilePath} and merge by hand.`);
     }
@@ -1316,9 +1688,37 @@ function buildNextActions(
   // Divergent foreign files split into two kinds with different remedies: framework
   // files the user can re-adopt to the template, and user-owned config that is
   // intentionally never updated (new options fall back to defaults instead).
-  const unmanaged = actions.filter((a) => a.action === "unmanaged");
-  const adoptable = unmanaged.filter((a) => !a.path.startsWith(".agent/"));
-  const userOwned = unmanaged.filter((a) => a.path.startsWith(".agent/"));
+  // The guides, and the rules files that wait for them.
+  if (guidesNotReady.length > 0) {
+    const held = actions.filter((a) => a.action === "held").map((a) => a.path);
+    out.push(
+      `${guidesNotReady.length} guide(s) under .agent/guides/ are not the framework's version — your files were left untouched:`,
+    );
+    for (const g of guidesNotReady) {
+      const why = g.reason === "failed" ? "could not be written" : g.reason === "edited" ? "you edited it" : "a file of your own is in its place";
+      out.push(`  guide: ${g.path} — ${why}${g.frameworkCopy ? `; the framework's version is ${g.frameworkCopy}` : dryRun ? "" : "; its framework version could not be placed beside it"}`);
+    }
+    if (held.length > 0) {
+      out.push(
+        `Because the rules files point into the guides, ${held.join(", ")} ${held.length === 1 ? "was" : "were"} ${dryRun ? "would be " : ""}kept at ${held.length === 1 ? "its" : "their"} current version (still complete) instead of being refreshed.`,
+      );
+    }
+    out.push(
+      "To finish: for each guide, take the framework's version with `vortex update --adopt <path>` (yours is backed up first; keep a procedure of your own under data/_guides/ instead), then run `vortex update` again.",
+    );
+  }
+  // Files with no record that are unmodified copies of an earlier version: recognized, never replaced unasked.
+  const stock = actions.filter((a) => a.legacyStock);
+  if (stock.length > 0) {
+    out.push(
+      `${stock.length} file(s) are unmodified copies of an EARLIER framework version, but this instance has no record that vortex installed them, so they are not refreshed automatically. Ask the user once; to refresh them (each is backed up first): \`vortex update ${stock.map((a) => `--adopt ${a.path}`).join(" ")}\``,
+    );
+  }
+  // User-owned means the settings file (`config/*`), not everything under
+  // `.agent/` — the guides live there too and ARE framework files.
+  const unmanaged = actions.filter((a) => a.action === "unmanaged" && !a.legacyStock);
+  const adoptable = unmanaged.filter((a) => !isConfigTemplate(a.templateId) && !isGuideTemplate(a.templateId));
+  const userOwned = unmanaged.filter((a) => isConfigTemplate(a.templateId));
   if (adoptable.length > 0) {
     out.push(
       `${adoptable.length} framework file(s) diverge from the template and are NOT getting updates — run \`vortex update --adopt <path>\` to refresh one to the template (your version is backed up first):`,

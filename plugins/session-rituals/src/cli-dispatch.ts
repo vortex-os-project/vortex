@@ -2184,15 +2184,31 @@ async function runSessionStart(
   // template updates the installed package has but this instance hasn't applied
   // yet? A dry-run of the templates update is a cheap local hash compare; shown
   // once per session so an available `vortex update` is never silently missed.
-  let templateUpdate: { pending: number; conflicts: number; toVersion?: string } | null = null;
+  let templateUpdate: {
+    pending: number;
+    conflicts: number;
+    toVersion?: string;
+    held?: readonly string[];
+    guidesNotReady?: readonly { path: string; frameworkCopy: string | null }[];
+    legacyStock?: readonly string[];
+  } | null = null;
   try {
     const td = resolveTemplatesDir();
     if (td) {
       const dry = await runTemplatesUpdate(ctx, td, { dryRun: true });
       if (dry.status !== "no-manifest" && dry.status !== "no-templates") {
         const pending = dry.summary.replaced + dry.summary.restored + dry.summary.installed;
-        if (pending > 0 || dry.summary.conflicts > 0) {
-          templateUpdate = { pending, conflicts: dry.summary.conflicts, toVersion: dry.toVersion };
+        // The same dry run answers the guide check (is every guide the
+        // framework's own version?) and recognizes untracked stock files.
+        if (pending > 0 || dry.summary.conflicts > 0 || dry.guidesNotReady.length > 0 || dry.legacyStock.length > 0) {
+          templateUpdate = {
+            pending,
+            conflicts: dry.summary.conflicts,
+            toVersion: dry.toVersion,
+            held: dry.actions.filter((a) => a.action === "held").map((a) => a.path),
+            guidesNotReady: dry.guidesNotReady.map((g) => ({ path: g.path, frameworkCopy: g.frameworkCopy })),
+            legacyStock: dry.legacyStock,
+          };
         }
       }
     }
