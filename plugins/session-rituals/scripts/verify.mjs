@@ -5298,6 +5298,30 @@ try {
         let su = "";
         const cu = await runUpgrade(makeContext(dd), [], fu.deps, (s) => (su += s), () => {});
         if (cu !== 1 || !/NOT applied/.test(su) || !/no-manifest/.test(su)) { fail(`runUpgrade no-manifest: ${JSON.stringify({ cu, su })}`); ok = false; }
+        // rules files held back by a guide: the upgrade report says so, with the way out
+        {
+          const dh = await mkInst();
+          const fh = fakeDeps(dh);
+          fh.deps.vortex = (args) => {
+            fh.calls.push(["vortex", ...args]);
+            return {
+              status: 0,
+              stdout: JSON.stringify({
+                subcommand: "update",
+                status: "conflicts",
+                summary: { replaced: 1, installed: 2, conflicts: 1, held: 2, errors: 0 },
+                guidesNotReady: [{ path: ".agent/guides/worklog.md", frameworkCopy: ".agent/guides/worklog.md.new", reason: "edited" }],
+              }),
+            };
+          };
+          let sh = "";
+          const ch = await runUpgrade(makeContext(dh), [], fh.deps, (s) => (sh += s), () => {});
+          if (ch !== 0 || !/Rules files: 2 kept at their current version/.test(sh) || !sh.includes(".agent/guides/worklog.md (framework version: .agent/guides/worklog.md.new)") || !/--adopt <guide path>/.test(sh)) {
+            fail(`runUpgrade held rules files: the report must say the rules were kept, why, and how to finish — ${JSON.stringify({ ch, sh })}`);
+            ok = false;
+          }
+          await rm(dh, RM_TMP);
+        }
         // round 4: an unreadable update result is NOT a success (stderr braces must not confuse it)
         {
           const d4 = await mkInst();

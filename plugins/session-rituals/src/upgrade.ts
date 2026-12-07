@@ -116,12 +116,12 @@ export function changelogDigest(changelog: string, targets: readonly UpgradeTarg
 }
 
 /** `vortex update`'s JSON result object (from stdout), or null when it cannot be read. Pure. */
-export function updateResultOf(stdout: string): { status?: unknown; summary?: unknown } | null {
+export function updateResultOf(stdout: string): { status?: unknown; summary?: unknown; guidesNotReady?: unknown } | null {
   const a = stdout.indexOf("{"), b = stdout.lastIndexOf("}");
   if (a < 0 || b <= a) return null;
   try {
     const j = JSON.parse(stdout.slice(a, b + 1)) as unknown;
-    return j && typeof j === "object" && !Array.isArray(j) ? (j as { status?: unknown; summary?: unknown }) : null;
+    return j && typeof j === "object" && !Array.isArray(j) ? (j as { status?: unknown; summary?: unknown; guidesNotReady?: unknown }) : null;
   } catch {
     return null;
   }
@@ -290,6 +290,28 @@ export async function runUpgrade(
             : `Framework files: NOT applied (\`vortex update\` reported "${updStatus}") — run \`npx vortex update\` (or \`npx vortex init\` if this instance was never initialised).`
         : `Framework files: \`vortex update\` FAILED (exit ${upd.status}) — run \`npx vortex update\` once by hand.\n  ${upd.output.trim().split(/\r?\n/).slice(-3).join("\n  ")}`,
   );
+  // The update keeps the rules files at their current version while any guide is
+  // not the framework's own — say so here, with the reason and the way out, not
+  // only in the next session's report.
+  const held = n("held");
+  const notReady = Array.isArray(updJson?.guidesNotReady)
+    ? (updJson.guidesNotReady as unknown[])
+        .map((g) => (g && typeof g === "object" ? (g as { path?: unknown; frameworkCopy?: unknown }) : {}))
+        .filter((g) => typeof g.path === "string")
+        .map((g) => ({ path: String(g.path), copy: typeof g.frameworkCopy === "string" ? g.frameworkCopy : null }))
+    : [];
+  if (updOk && (held > 0 || notReady.length > 0)) {
+    const shown = notReady.slice(0, 5).map((g) => (g.copy ? `${g.path} (framework version: ${g.copy})` : g.path));
+    const more = notReady.length > 5 ? ` …(+${notReady.length - 5} more)` : "";
+    lines.push(
+      (held > 0
+        ? `Rules files: ${held} kept at ${held === 1 ? "its" : "their"} current version (still complete), not refreshed — `
+        : "Guides: ") +
+        `${notReady.length} guide(s) under .agent/guides/ ${notReady.length === 1 ? "is" : "are"} not the framework's version` +
+        (shown.length > 0 ? `: ${shown.join(", ")}${more}` : "") +
+        ". Your files were left untouched. To finish: `npx vortex update --adopt <guide path>` for each (yours is backed up first), then `npx vortex update`.",
+    );
+  }
   lines.push(`Security warnings (npm audit): before ${fmtAudit(auditBefore)} → after ${fmtAudit(auditAfter)}; audit fix ${auditFix}.`);
   if (restart) {
     lines.push(
