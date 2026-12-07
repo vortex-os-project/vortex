@@ -292,7 +292,9 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
             entries: b.bodies,
             bytes: b.charsUsed,
             notes: [
-              `always-on rev ${b.rev}: ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only, ${b.charsUsed}/${b.budget} chars`,
+              b.notRefreshed
+                ? `NOT refreshed — ${b.notRefreshed}. The file was left as it is and does not hold the current rules; move it away (or delete it), then run this again.`
+                : `always-on rev ${b.rev}: ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only, ${b.charsUsed}/${b.budget} chars`,
               ...b.warnings,
               ...b.codingFallbacks,
               ...b.codingPartial,

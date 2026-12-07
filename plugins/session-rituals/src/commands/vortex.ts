@@ -695,7 +695,9 @@ async function refreshAlwaysOnBundle(ctx: CommandInput["context"]): Promise<stri
     const b = await generateAlwaysOnBundle(ctx);
     if (!b) return [];
     return [
-      `Always-on bundle ${b.changed ? "written" : "already current"}: ${b.relPath} (rev ${b.rev} — ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only). Host files load it; it is generated, never edit it.`,
+      b.notRefreshed
+        ? `⚠️ Always-on bundle NOT refreshed: ${b.relPath} — ${b.notRefreshed}. The file was left as it is and does not hold the current rules; move it away (or delete it), then run \`npx vortex reindex\`.`
+        : `Always-on bundle ${b.changed ? "written" : "already current"}: ${b.relPath} (rev ${b.rev} — ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only). Host files load it; it is generated, never edit it.`,
       ...[...b.warnings, ...b.codingFallbacks].map((w) => `⚠️ ${w}`),
       ...b.codingPartial.map((w) => `ℹ️ ${w}`),
     ];

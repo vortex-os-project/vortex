@@ -10,7 +10,7 @@
 //   node plugins/session-rituals/scripts/verify.mjs
 
 import { createHash } from "node:crypto";
-import { existsSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFile, copyFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -928,41 +928,114 @@ try {
       }
       await rm(join(fRoot, "data", "_memory", "inline-fence.md"), RM_TMP);
 
-      // finding 22 — a hand-edited bundle is saved aside once, then the fresh bundle is written
+      // findings 22 / 30 / 31 / 32 / 35 / sec-2 — the one write rule: only a missing
+      // file or a bundle exactly as generated is replaced. Anything else at that
+      // path is left byte-for-byte as it is (no copy beside it), and reported.
       {
         const idx = join(fRoot, "data", "_indexes");
-        const edited = async () => (await readdir(idx)).filter((n) => /^always-on\.edited-\d{8}-\d{6}\.md$/.test(n));
+        const names = async (d) => (await readdir(d)).sort().join(",");
         await put("data/_memory/rule22.md", "---\nscope: always\n---\n\nrule 22 v1\n");
         await build();
         await put("data/_memory/rule22.md", "---\nscope: always\n---\n\nrule 22 v2\n");
         const pristine = await build();
-        const afterPristine = await edited();
         const fresh = pristine.text;
-        await writeFile(pristine.b.path, fresh + "\nmy hand edit\n", "utf8");
-        const handRun = await build();
-        const copies = await edited();
-        const copyText = copies.length === 1 ? await readFile(join(idx, copies[0]), "utf8") : "";
-        const w22 = handRun.b.warnings.find((x) => x.includes("hand edits")) ?? "";
-        for (const c of copies) await rm(join(idx, c), RM_TMP);
-        await writeFile(pristine.b.path, "my own notes, no generated first line\n", "utf8");
-        const noHead = await build();
-        const copies2 = await edited();
-        const copy2Text = copies2.length === 1 ? await readFile(join(idx, copies2[0]), "utf8") : "";
-        const doc22 = await runSlash("/vortex doctor", { registry: createRitualRegistry(), context: fCtx });
-        const docMentions = JSON.stringify(doc22).includes("always-on.edited-");
-        for (const c of copies2) await rm(join(idx, c), RM_TMP);
-        if (afterPristine.length !== 0 || pristine.b.warnings.some((x) => x.includes("hand edits"))) {
-          fail(`finding 22 (bundle-hand-edits): a pristine bundle must be overwritten with no copy and no warning, got ${JSON.stringify({ afterPristine, warnings: pristine.b.warnings })}`);
-        } else if (copies.length !== 1 || !copyText.includes("my hand edit") || !w22.includes(copies[0]) || !w22.includes("data/_memory") || handRun.text !== fresh) {
-          fail(`finding 22 (bundle-hand-edits): a hand-edited bundle must be saved aside once (with its edits), warned about, and replaced by the fresh bundle; got ${JSON.stringify({ copies, warning: w22, freshWritten: handRun.text === fresh })}`);
-        } else if (copies2.length !== 1 || !copy2Text.includes("my own notes") || !noHead.b.warnings.some((x) => x.includes("hand edits")) || noHead.text !== fresh) {
-          fail(`finding 22 (bundle-hand-edits): a file without the generated first line counts as hand-edited; got ${JSON.stringify({ copies2, warnings: noHead.b.warnings })}`);
-        } else if (docMentions) {
-          fail("finding 22 (bundle-hand-edits): the saved-aside copy under data/_indexes must not be picked up by doctor");
+        const bundlePath = pristine.b.path;
+        const namesBefore = await names(idx);
+        const rep22 = await collectSessionStartReport(fCtx, { environment: null });
+        const reportFor = (b) =>
+          renderSessionStartReport(rep22, {
+            alwaysOn: {
+              ...b,
+              warnings: [...b.warnings, ...Array.from({ length: 10 }, (_, i) => `filler note ${i}`)],
+              readNow: alwaysOnReadNowReasons({ ctx: fCtx, bundle: { ...b, changed: true }, sessionCwd: fRoot, host: "claude" }),
+            },
+          });
+
+        // hand edits: kept as they are, nothing written next to them
+        const handText = fresh + "\nmy hand edit\n";
+        await writeFile(bundlePath, handText, "utf8");
+        const hand = await build();
+        const handReport = reportFor(hand.b);
+        // a file of the user's own, in an encoding that is not UTF-8: bytes untouched
+        const rawBytes = Buffer.from([0x6e, 0x6f, 0x74, 0x65, 0x20, 0xe9, 0x0a]);
+        await writeFile(bundlePath, rawBytes);
+        const raw = await generateAlwaysOnBundle(fCtx);
+        const rawAfter = await readFile(bundlePath);
+        // something unreadable at the path (a folder): not "first creation"
+        await rm(bundlePath, RM_TMP);
+        await mkdir(bundlePath);
+        const unreadable = await generateAlwaysOnBundle(fCtx);
+        const stillFolder = (await stat(bundlePath)).isDirectory();
+        const namesBlocked = await names(idx);
+        await rm(bundlePath, RM_TMP);
+        // missing again → written
+        const back = await build();
+
+        // sec-2: `_indexes` redirected to a folder outside the data folder
+        const outside = await mkdtemp(join(tmpdir(), "vortex-bundle-outside-"));
+        let linkRun = null; let linkEmpty = null; let outsideText = ""; let outsideNames = "";
+        try {
+          await rm(idx, RM_TMP);
+          await writeFile(join(outside, "always-on.md"), "notes kept outside\n", "utf8");
+          symlinkSync(outside, idx, "junction"); // "junction" == dir symlink on POSIX
+          linkRun = await generateAlwaysOnBundle(fCtx);
+          outsideText = await readFile(join(outside, "always-on.md"), "utf8");
+          await rm(join(outside, "always-on.md"), RM_TMP);
+          linkEmpty = await generateAlwaysOnBundle(fCtx);
+          outsideNames = await names(outside);
+        } finally {
+          try { unlinkSync(idx); } catch { try { rmdirSync(idx); } catch { /* already gone */ } }
+          await rm(outside, RM_TMP);
+        }
+        const restored = await build();
+
+        const blockedOk = (r) => r && typeof r.notRefreshed === "string" && r.notRefreshed.length > 0 && r.changed === false && r.rev === "" && r.charsUsed === 0;
+        const firstBundleLine = handReport.split("\n").find((l) => l.includes("always-on")) ?? "";
+        if (pristine.b.notRefreshed !== null || !pristine.b.changed || namesBefore !== "always-on.md") {
+          fail(`findings 22/30-32 (bundle-write-rule): a generated bundle must be replaced silently, with nothing else in the folder; got ${JSON.stringify({ notRefreshed: pristine.b.notRefreshed, changed: pristine.b.changed, namesBefore })}`);
+        } else if (!blockedOk(hand.b) || hand.text !== handText) {
+          fail(`findings 22/30-32 (bundle-write-rule): a hand-edited bundle must be left as it is and reported as not refreshed (no rev, no size); got ${JSON.stringify({ notRefreshed: hand.b.notRefreshed, changed: hand.b.changed, rev: hand.b.rev, kept: hand.text === handText })}`);
+        } else if (!blockedOk(raw) || !rawAfter.equals(rawBytes)) {
+          fail(`finding 30 (bundle-write-rule): a non-UTF-8 file at the bundle path must keep its exact bytes; got ${JSON.stringify({ notRefreshed: raw?.notRefreshed, bytes: [...rawAfter] })}`);
+        } else if (!blockedOk(unreadable) || !stillFolder) {
+          fail(`finding 30 (bundle-write-rule): an unreadable path is not "first creation" — it must be left alone and reported; got ${JSON.stringify({ notRefreshed: unreadable?.notRefreshed, stillFolder })}`);
+        } else if (namesBlocked !== "always-on.md") {
+          fail(`finding 31 (bundle-write-rule): no copy may be written beside the bundle; folder holds ${namesBlocked}`);
+        } else if (!firstBundleLine.includes("was NOT refreshed") || !handReport.includes("`scope: always` memories") || handReport.includes("always-on rev") || /READ `[^`]*always-on\.md` NOW/.test(handReport)) {
+          fail(`findings 32/35 (bundle-write-rule): the report must lead its bundle lines with "NOT refreshed", send the agent to the memories, and show neither a rev nor "READ the bundle NOW"; first bundle line: ${JSON.stringify(firstBundleLine)}`);
+        } else if (back.b.notRefreshed !== null || !back.b.changed || back.text !== fresh) {
+          fail(`findings 22/30-32 (bundle-write-rule): once the path is free the bundle must be written again; got ${JSON.stringify({ notRefreshed: back.b.notRefreshed, changed: back.b.changed })}`);
+        } else if (!blockedOk(linkRun) || outsideText !== "notes kept outside\n" || !blockedOk(linkEmpty) || outsideNames !== "") {
+          fail(`finding sec-2 (bundle-redirected-folder): a redirected \`_indexes\` must not be written through; got ${JSON.stringify({ withFile: linkRun?.notRefreshed, outsideText, empty: linkEmpty?.notRefreshed, outsideNames })}`);
+        } else if (restored.b.notRefreshed !== null || restored.text !== fresh) {
+          fail(`finding sec-2 (bundle-redirected-folder): with the link gone the bundle must be written into the real folder; got ${JSON.stringify({ notRefreshed: restored.b.notRefreshed })}`);
         } else {
-          log(`finding 22 (bundle-hand-edits) OK (pristine overwritten silently; hand edits saved as ${copies[0]} + warning; a file without the generated line treated as edited; doctor ignores the copy)`);
+          log("findings 22/30/31/32/35/sec-2 (bundle-write-rule) OK (generated file replaced; hand edits, non-UTF-8 bytes, an unreadable path and a redirected folder left untouched with no copy; report leads with NOT refreshed, no rev, no READ-the-bundle)");
         }
         await rm(join(fRoot, "data", "_memory", "rule22.md"), RM_TMP);
+      }
+
+      // finding 34 — only spaces and tabs are ignored around a fence or an import
+      // line: a line starting with a no-break space does not close a fence.
+      {
+        const nbsp = String.fromCharCode(0xa0);
+        const body34 = "```\n" + nbsp + "```\nnpm install @scope/example\n```\nafter @z\n";
+        const out34 = neutralizeImports(body34);
+        await generateAlwaysOnBundle(fCtx);
+        const steady34 = await generateAlwaysOnBundle(fCtx);
+        await put("CLAUDE.md", "# mine\n\n```\n" + nbsp + "```\n@data/_indexes/always-on.md\n```\n");
+        const fenced34 = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady34, sessionCwd: fRoot, host: "claude" });
+        await put("CLAUDE.md", "# mine\n\n" + nbsp + "@data/_indexes/always-on.md\n");
+        const nbspLine34 = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady34, sessionCwd: fRoot, host: "claude" });
+        await put("CLAUDE.md", "# mine\n\n \t@data/_indexes/always-on.md \n");
+        const blankPadded34 = alwaysOnReadNowReasons({ ctx: fCtx, bundle: steady34, sessionCwd: fRoot, host: "claude" });
+        if (!out34.includes("npm install @scope/example") || !out34.includes("after `@z`")) {
+          fail(`finding 34 (fence-nbsp): a no-break-space line must not close a fence — the command inside stays untouched and the text after the real close is neutralized; got ${JSON.stringify(out34)}`);
+        } else if (fenced34.length !== 1 || nbspLine34.length !== 1 || blankPadded34.length !== 0) {
+          fail(`finding 34 (fence-nbsp): an import line inside the fence, or one starting with a no-break space, is not an import; one padded with spaces and tabs is; got ${JSON.stringify({ fenced34, nbspLine34, blankPadded34 })}`);
+        } else {
+          log("finding 34 (fence-nbsp) OK (no-break space is text: it neither closes a fence nor pads an import line)");
+        }
       }
 
       // finding 15 — a title-only user guide passes doctor's frontmatter check

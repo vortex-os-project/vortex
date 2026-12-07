@@ -21,8 +21,10 @@
  *           guides (`data/_guides/<domain>/*.md`), grouped by domain.
  *
  * The folder is machine-local and rebuildable (`data/_indexes/` is ignored by
- * the default instance `.gitignore`), so the file is overwritten — after a
- * hand-edited one is saved aside as `always-on.edited-<time>.md`. The
+ * the default instance `.gitignore`). The write rule is one sentence: only a
+ * missing file or a bundle exactly as generated is replaced; anything else at
+ * that path (hand edits, a foreign file, an unreadable one, a redirected
+ * folder) is left untouched and reported, never copied or overwritten. The
  * output is deterministic — no timestamps — so an unchanged input leaves the
  * file, its hash and its mtime alone.
  */
@@ -30,7 +32,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   atomicWriteFile,
@@ -69,8 +71,15 @@ export interface AlwaysOnBundleResult {
   readonly path: string;
   /** Path relative to the instance root, forward slashes — what the host file imports. */
   readonly relPath: string;
-  /** Short content hash (the "always-on rev"). */
+  /** Short content hash (the "always-on rev"); empty when the file was not refreshed. */
   readonly rev: string;
+  /**
+   * Why the file on disk was NOT replaced by the bundle built in this run —
+   * null when it was written or was already current. When set, the file does
+   * not hold the current rules: `rev` is empty, `charsUsed` is 0 and `changed`
+   * is false, so nothing reports a bundle that is not on disk.
+   */
+  readonly notRefreshed: string | null;
   /** Always-on rules loaded with their body (in full or cut at the per-rule cap). */
   readonly bodies: number;
   /** Of {@link bodies}, the ones cut at the per-rule cap (they point at their file). */
@@ -216,9 +225,18 @@ export function openingFence(line: string): string | null {
   return m[1]!;
 }
 
+/**
+ * `line` without its leading and trailing spaces and tabs — the only blanks
+ * Markdown ignores around a fence or an import line. Not `trim()`: that also
+ * strips a no-break space, which is ordinary text here.
+ */
+export function stripBlanks(line: string): string {
+  return line.replace(/^[ \t]+|[ \t]+$/g, "");
+}
+
 /** Whether `line` closes the block `fence` opened: the same character, at least as long, nothing else on the line. */
 export function closesFence(line: string, fence: string): boolean {
-  const t = line.trim();
+  const t = stripBlanks(line);
   return t.length >= fence.length && t[0] === fence[0] && /^(?:`+|~+)$/.test(t);
 }
 
@@ -829,34 +847,28 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
   if (!sources.some((p) => existsSync(p))) return null;
   const built = await buildAlwaysOnBundle(ctx);
   const path = alwaysOnBundlePath(ctx);
-  let before: string | null = null;
-  try {
-    before = await readFile(path, "utf8");
-  } catch {
-    // first creation
+  // The one write rule: replace only a missing file or a bundle exactly as
+  // generated. Anything else at that path is not ours to touch — it is left as
+  // it is (no copy, no overwrite) and reported.
+  const blocked = await bundleWriteBlocker(ctx, path, built.content);
+  if (blocked) {
+    return {
+      path,
+      relPath: displayPath(ctx, path),
+      rev: "",
+      notRefreshed: blocked,
+      bodies: built.bodies,
+      truncated: built.truncated,
+      demoted: built.demoted,
+      charsUsed: 0,
+      budget: built.budget,
+      changed: false,
+      warnings: built.warnings,
+      codingFallbacks: built.codingFallbacks,
+      codingPartial: built.codingPartial,
+    };
   }
-  // The file is generated, but a person may have edited it anyway. Never lose
-  // that text, and never keep serving stale rules because of it: save a
-  // non-pristine file aside (exclusive create — never over an earlier copy),
-  // then write the fresh bundle. If the copy cannot be made, leave the file.
-  const editWarnings: string[] = [];
-  let changed = before !== built.content;
-  if (changed && before !== null && !isPristineBundle(before)) {
-    const d = new Date();
-    const p2 = (n: number) => String(n).padStart(2, "0");
-    const name = `always-on.edited-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.md`;
-    try {
-      await writeFile(join(dirname(path), name), before, { encoding: "utf8", flag: "wx" });
-      editWarnings.push(
-        `the bundle file had hand edits; saved as ${name} — it is generated, edit the source memories under data/_memory instead`,
-      );
-    } catch (e) {
-      changed = false;
-      editWarnings.push(
-        `the bundle file has hand edits and could not be saved aside as ${name} (${(e as NodeJS.ErrnoException)?.code ?? "error"}), so it was NOT refreshed — move it away, then run \`npx vortex reindex\``,
-      );
-    }
-  }
+  const changed = !(await isCurrentBundle(path, built.content));
   if (changed) {
     await mkdir(dirname(path), { recursive: true });
     await atomicWriteFile(path, built.content);
@@ -866,16 +878,82 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
     path,
     relPath: displayPath(ctx, path),
     rev: built.rev,
+    notRefreshed: null,
     bodies: built.bodies,
     truncated: built.truncated,
     demoted: built.demoted,
     charsUsed: built.content.length,
     budget: built.budget,
     changed,
-    warnings: [...built.warnings, ...editWarnings, ...gitWarnings],
+    warnings: [...built.warnings, ...gitWarnings],
     codingFallbacks: built.codingFallbacks,
     codingPartial: built.codingPartial,
   };
+}
+
+async function isCurrentBundle(path: string, content: string): Promise<boolean> {
+  try {
+    return (await readFile(path, "utf8")) === content;
+  } catch {
+    return false;
+  }
+}
+
+/** `p` with symlinks and junctions resolved; null when it does not exist (or cannot be resolved). */
+async function realOrNull(p: string): Promise<string | null> {
+  try {
+    return await realpath(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why the bundle must NOT be written to `path` — null when writing is safe:
+ *  - the `_indexes` folder is redirected (a symlink or junction), so a write
+ *    would land outside the instance's data folder;
+ *  - something that is not a regular file sits at the path;
+ *  - the file cannot be read (any error but "does not exist");
+ *  - the file is neither the bundle being written nor a bundle exactly as
+ *    generated — hand edits, or a file of the user's own.
+ */
+async function bundleWriteBlocker(ctx: ModuleContext, path: string, content: string): Promise<string | null> {
+  const dir = dirname(path);
+  const realData = await realOrNull(ctx.dataDir);
+  const realDir = await realOrNull(dir);
+  if (realDir !== null) {
+    const expected = realData === null ? null : join(realData, "_indexes");
+    const same = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+    if (expected === null || !same(realDir, expected)) {
+      return "its folder is a link that leads outside the data folder";
+    }
+  } else {
+    // Nothing resolvable there. A folder that does not exist yet is created by
+    // the write; anything else (a link to nowhere, a folder that cannot be
+    // entered) is not a place to write into.
+    try {
+      await lstat(dir);
+      return "its folder cannot be resolved (a broken link, or no access)";
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return "its folder cannot be checked";
+    }
+  }
+  let st;
+  try {
+    st = await lstat(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null; // first creation
+    return `the file cannot be checked (${(e as NodeJS.ErrnoException)?.code ?? "error"})`;
+  }
+  if (!st.isFile()) return "the path is not a regular file";
+  let before: string;
+  try {
+    before = await readFile(path, "utf8");
+  } catch (e) {
+    return `the file cannot be read (${(e as NodeJS.ErrnoException)?.code ?? "error"})`;
+  }
+  if (before === content || isPristineBundle(before)) return null;
+  return "it holds content that is not a generated bundle (hand edits, or a file of your own)";
 }
 
 /** The host whose entry file would have imported the bundle, as far as the environment tells. */
@@ -899,10 +977,13 @@ const HOST_FILE = { claude: "CLAUDE.md", gemini: "GEMINI.md" } as const;
  */
 export function alwaysOnReadNowReasons(opts: {
   readonly ctx: ModuleContext;
-  readonly bundle: Pick<AlwaysOnBundleResult, "relPath" | "changed">;
+  readonly bundle: Pick<AlwaysOnBundleResult, "relPath" | "changed"> & { readonly notRefreshed?: string | null };
   readonly sessionCwd?: string | null;
   readonly host?: "claude" | "gemini" | null;
 }): string[] {
+  // A file that was not refreshed does not hold the current rules: there is
+  // nothing to read there. The report sends the agent to the memories instead.
+  if (opts.bundle.notRefreshed) return [];
   const reasons: string[] = [];
   const cwd = opts.sessionCwd?.trim();
   const rel = cwd ? relative(opts.ctx.repoRoot, resolve(cwd)) : "";
@@ -930,7 +1011,7 @@ export function alwaysOnReadNowReasons(opts: {
         }
         fence = openingFence(l);
         if (fence !== null) return false;
-        const t = l.trim();
+        const t = stripBlanks(l);
         return t === wanted || t === wanted.replace(/^@/, "@./");
       });
       if (!imported) reasons.push(`the instance's ${hostFile} has no \`${wanted}\` import line`);

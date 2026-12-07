@@ -561,6 +561,8 @@ export interface AlwaysOnSummary {
   readonly codingFallbacks: readonly string[];
   readonly codingPartial?: readonly string[];
   readonly readNow?: readonly string[];
+  /** Why the file on disk was not replaced by this run's bundle (it does not hold the current rules). */
+  readonly notRefreshed?: string | null;
 }
 
 /**
@@ -578,10 +580,21 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
     const cut = ao.truncated ?? 0;
     const truncated = cut > 0 ? `, ${cut} truncated (cut at the per-rule cap — the bundle points at each file)` : "";
     const demoted = ao.demoted > 0 ? `, ${ao.demoted} listed by name only (over budget)` : "";
-    lines.push(
-      `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted} · ${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
-    );
-    const why = (ao.readNow ?? []).map((r) => capLine(r, lim(200)));
+    if (ao.notRefreshed) {
+      // The file was left as it is, so it is NOT the current rules: no rev, no
+      // "read the bundle" — the rules are read from their sources this session.
+      // A line of its own, ahead of the notes, so it is never folded away.
+      lines.push(
+        `- ❗ always-on rules: \`${capLine(ao.relPath, 200)}\` was NOT refreshed — ${capLine(ao.notRefreshed, lim(200))}. It does not hold the current rules: ` +
+          "read this user's `scope: always` memories in `data/_memory/` directly, before you reply, and tell the user — nothing was changed or copied; " +
+          "once they move that file away (or delete it), `npx vortex reindex` writes the bundle again.",
+      );
+    } else {
+      lines.push(
+        `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted} · ${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
+      );
+    }
+    const why = ao.notRefreshed ? [] : (ao.readNow ?? []).map((r) => capLine(r, lim(200)));
     if (why.length > 0) {
       lines.push(
         `- ❗ READ \`${capLine(ao.path, 300)}\` NOW, before you reply — it holds this user's always-on rules, and your context does not have the current copy: ${why.join("; ")}.`,
