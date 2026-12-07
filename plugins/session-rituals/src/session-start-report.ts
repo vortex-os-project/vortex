@@ -573,6 +573,7 @@ export interface AlwaysOnSummary {
 export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, error?: string | null, full = false): string[] {
   const lines: string[] = [];
   const num = (n: number) => n.toLocaleString("en-US");
+  const lim = fullLimit(full);
   if (ao) {
     const cut = ao.truncated ?? 0;
     const truncated = cut > 0 ? `, ${cut} truncated (cut at the per-rule cap — the bundle points at each file)` : "";
@@ -580,25 +581,25 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
     lines.push(
       `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted} · ${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
     );
-    const why = (ao.readNow ?? []).map((r) => capLine(r, 200));
+    const why = (ao.readNow ?? []).map((r) => capLine(r, lim(200)));
     if (why.length > 0) {
       lines.push(
         `- ❗ READ \`${capLine(ao.path, 300)}\` NOW, before you reply — it holds this user's always-on rules, and your context does not have the current copy: ${why.join("; ")}.`,
       );
     }
     const notes = [
-      ...ao.warnings.map((w) => `- ⚠️ always-on bundle: ${capLine(w, 240)}`),
-      ...ao.codingFallbacks.map((w) => `- ⚠️ coding paths: ${capLine(w, 240)}`),
-      ...(ao.codingPartial ?? []).map((w) => `- ℹ️ coding paths: ${capLine(w, 240)}`),
+      ...ao.warnings.map((w) => `- ⚠️ always-on bundle: ${capLine(w, lim(240))}`),
+      ...ao.codingFallbacks.map((w) => `- ⚠️ coding paths: ${capLine(w, lim(240))}`),
+      ...(ao.codingPartial ?? []).map((w) => `- ℹ️ coding paths: ${capLine(w, lim(240))}`),
     ];
-    const SHOWN_NOTES = full ? notes.length : 6; // --full lists every bundle note (PR #19 review, finding 18)
+    const SHOWN_NOTES = lim(6);
     lines.push(...notes.slice(0, SHOWN_NOTES));
     if (notes.length > SHOWN_NOTES) {
       lines.push(`- ℹ️ …(+${notes.length - SHOWN_NOTES} more bundle note(s) — \`npx vortex reindex\` prints them all)`);
     }
   } else if (error) {
     lines.push(
-      `- ⚠️ always-on rules: the bundle could not be built (${capLine(error, 200)}) — read your \`scope: always\` memories in \`data/_memory/\` directly this session.`,
+      `- ⚠️ always-on rules: the bundle could not be built (${capLine(error, lim(200))}) — read your \`scope: always\` memories in \`data/_memory/\` directly this session.`,
     );
   }
   return lines;
@@ -610,13 +611,22 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
  * (hosts without an import directive run this command to get it), so its
  * summary and any READ-NOW directive are printed. Empty when there is nothing.
  */
-export function renderAlwaysOnOnlyReport(ao: AlwaysOnSummary | null | undefined, error?: string | null): string {
-  const lines = renderAlwaysOnLines(ao, error);
+export function renderAlwaysOnOnlyReport(ao: AlwaysOnSummary | null | undefined, error?: string | null, full = false): string {
+  const lines = renderAlwaysOnLines(ao, error, full);
   if (lines.length === 0) return "";
   return [
     "> [VortEX: the session-start ritual is off (`autoRecord.sessionStart: false`) — only the always-on rules bundle was refreshed. Background context; nothing to relay unless a ❗ READ line is present.]",
     ...lines,
   ].join("\n") + "\n";
+}
+
+/**
+ * The one switch `--full` flips: a list or status-line cap `n` in the budgeted
+ * report, no cap at all in the full one ("the whole report"). Caps on a single
+ * identifier-like field (a path, a key, a version) are not routed through it.
+ */
+function fullLimit(full: boolean | undefined): (n: number) => number {
+  return (n) => (full ? Infinity : n);
 }
 
 /** Bound a dynamic string that enters the report (after neutralizing it as one line). */
@@ -969,6 +979,7 @@ export function renderSessionStartReport(
   }
 
   section("status", RANK_KEEP);
+  const lim = fullLimit(extras?.full);
   const env = report.environment ? ` · env: ${envLabel(capLine(report.environment, 40))}` : "";
   lines.push(`- 🕐 time: ${report.localTime ?? report.time}${env}`);
 
@@ -976,8 +987,8 @@ export function renderSessionStartReport(
   if (git?.ran) {
     lines.push(
       git.conflict
-        ? `- 🔄 git: ⚠️ ${capLine(git.summary, 300)} — nothing was changed automatically; offer to show the user what differs and help reconcile.`
-        : `- 🔄 git: ${capLine(git.summary, 300)}`,
+        ? `- 🔄 git: ⚠️ ${capLine(git.summary, lim(300))} — nothing was changed automatically; offer to show the user what differs and help reconcile.`
+        : `- 🔄 git: ${capLine(git.summary, lim(300))}`,
     );
   }
 
@@ -1037,7 +1048,7 @@ export function renderSessionStartReport(
     );
   } else if (report.firstSteps === "goals-active") {
     const shown = report.goals
-      .map((g) => sanitizeReportText(g.replace(/[<>|]/g, " ")).trim().slice(0, 60))
+      .map((g) => sanitizeReportText(g.replace(/[<>|]/g, " ")).trim().slice(0, lim(60)))
       .filter(Boolean)
       .join(" · ");
     const over = report.goalsOmitted > 0 ? ` (+${report.goalsOmitted} more)` : "";
@@ -1085,7 +1096,7 @@ export function renderSessionStartReport(
   if (recentTotal > 1) {
     const day = report.recentWorklog?.path.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? "the latest day";
     lines.push(`- ✅ recent: ${recentTotal} worklogs on ${day}:`);
-    const SHOWN = 8;
+    const SHOWN = lim(8);
     // Show the lexically-greatest (most "recent" by keyword, incl. the
     // representative) when the day has more than SHOWN — not the first few.
     const shown = recentGroup.slice(Math.max(0, recentGroup.length - SHOWN));
@@ -1100,7 +1111,7 @@ export function renderSessionStartReport(
 
   const gaps = extras?.missingWorklogDays ?? [];
   if (gaps.length) {
-    const SHOWN_GAPS = extras?.full ? gaps.length : 10;
+    const SHOWN_GAPS = lim(10);
     const days = gaps.slice(0, SHOWN_GAPS).map((d) => capLine(d, 12)).join(", ");
     const moreDays = gaps.length > SHOWN_GAPS ? ` (+${gaps.length - SHOWN_GAPS} more)` : "";
     lines.push(`- ↩️ no worklog yet for: ${days}${moreDays} — backfill from that day's session archive or commits.`);
@@ -1136,7 +1147,7 @@ export function renderSessionStartReport(
   const fl = extras?.failures;
   if (fl && fl.warnings.length > 0) {
     lines.push(`- 🔁 recurring failures (open ledger entries: ${fl.totalOpen}):`);
-    const SHOWN_FAILURES = 12;
+    const SHOWN_FAILURES = lim(12);
     for (const w of fl.warnings.slice(0, SHOWN_FAILURES)) {
       const stageText =
         w.stage === "promote"
@@ -1177,7 +1188,7 @@ export function renderSessionStartReport(
   }
   if (as && !as.pushed && as.pushSkipped && as.pushSkipped !== "off" && as.pushSkipped !== "no-commit") {
     lines.push(
-      `- ⚠️ auto-push is on but could not push (${capLine(as.pushSkipped, 80)}) — push manually or check the remote.`,
+      `- ⚠️ auto-push is on but could not push (${capLine(as.pushSkipped, lim(80))}) — push manually or check the remote.`,
     );
   }
 
@@ -1221,7 +1232,7 @@ export function renderSessionStartReport(
     // nothing was reset — say so plainly; the graph shown is the previous projection.
     if (sy?.lastError) {
       lines.push(
-        `- ⚠️ ontos sync: the last reconcile did NOT run to completion (${capLine(sy.lastError, 200)}) — nothing was reset or lost; ` +
+        `- ⚠️ ontos sync: the last reconcile did NOT run to completion (${capLine(sy.lastError, lim(200))}) — nothing was reset or lost; ` +
           "tell the user and run `npx rebuild-ontos` to see the details.",
       );
     }
@@ -1233,10 +1244,10 @@ export function renderSessionStartReport(
     }
     // §16: a verdict conflict between machines is surfaced ONCE (the add-on recorded it as shown).
     if (sy && sy.newConflicts.length > 0) {
-      const shown = sy.newConflicts.slice(0, 5).map((c) => `${capLine(c.targetKind, 30)} \`${capLine(c.targetId, 80)}\``).join(", ");
+      const shown = sy.newConflicts.slice(0, lim(5)).map((c) => `${capLine(c.targetKind, 30)} \`${capLine(c.targetId, 80)}\``).join(", ");
       lines.push(
         `- ⚠️ ontos sync: ${sy.newConflicts.length} verdict conflict${sy.newConflicts.length === 1 ? "" : "s"} between machines (${shown}` +
-          `${sy.newConflicts.length > 5 ? ", …" : ""}) — the EARLIEST verdict stands, later opposite ones were ignored. Tell the user ` +
+          `${sy.newConflicts.length > lim(5) ? ", …" : ""}) — the EARLIEST verdict stands, later opposite ones were ignored. Tell the user ` +
           `plainly and ask whether to keep it; ${ONTOS_CONFLICT_NOTICE_END}`,
       );
     }
@@ -1295,7 +1306,7 @@ export function renderSessionStartReport(
   }
 
   if (extras?.dashboardLaunch) {
-    lines.push(`- 📊 dashboard: ${capLine(extras.dashboardLaunch, 400)}`);
+    lines.push(`- 📊 dashboard: ${capLine(extras.dashboardLaunch, lim(400))}`);
   }
 
   const updatesSection = section("updates and offers", 40);
@@ -1319,7 +1330,7 @@ export function renderSessionStartReport(
   if (uc && uc.newer && uc.latest) {
     lines.push(
       `- ⬆️ update available: ${capLine(uc.package, 60)} ${capLine(uc.installed ?? "?", 40)} → ${capLine(uc.latest, 40)} (checked ${capLine(uc.registry, 120)}) — ` +
-        `ask the user, then to apply: ${capLine(uc.command, 240)}`,
+        `ask the user, then to apply: ${capLine(uc.command, lim(240))}`,
     );
   }
 
@@ -1328,7 +1339,7 @@ export function renderSessionStartReport(
   // blocking the update (the 0.x caret trap). The agent asks before updating.
   const ab = extras?.addonsBehind;
   if (ab && ab.length > 0) {
-    const SHOWN_ADDONS = 8;
+    const SHOWN_ADDONS = lim(8);
     const parts = ab.slice(0, SHOWN_ADDONS).map((s) => {
       const name = capLine(s.pkg.replace("@vortex-os/", ""), 60);
       const note =

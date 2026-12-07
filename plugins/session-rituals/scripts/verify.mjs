@@ -21,12 +21,35 @@ import { runSlash, runSlashArgv } from "@vortex-os/slash-commands";
 import { sqlite as ontosSqlite, sync as ontosSync } from "@vortex-os/ontos";
 /** The monorepo root (this file lives at plugins/session-rituals/scripts/). */
 const repoRootForVerify = () => join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+/**
+ * What a host would still read as an import: an `@word` at a line start or after
+ * whitespace, outside code spans and fenced blocks. Written independently of the
+ * production predicate. CommonMark: a backtick fence's info string may not contain
+ * a backtick ("```@x``` and @y" is inline code, not a fence); a tilde fence's may.
+ */
+const exposedImports = (text) => {
+  const exposed = [];
+  let fence = null;
+  for (const line of text.split("\n")) {
+    const f = line.match(/^[ \t]*(`{3,}|~{3,})([\s\S]*)$/);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && line.trim() === f[1]) fence = null;
+      continue;
+    }
+    if (f && !(f[1][0] === "`" && f[2].includes("`"))) { fence = f[1]; continue; }
+    const bare = line.replace(/\\`/g, "").replace(/`[^`]*`/g, "");
+    if (/(^|\s)@\S/.test(bare)) exposed.push(line);
+  }
+  exposed.openFence = fence; // a fence still open at the end of the text
+  return exposed;
+};
 import {
   createRitualRegistry,
   collectSessionStartReport,
   renderSessionStartReport,
   SESSION_REPORT_BUDGET_CHARS,
   generateAlwaysOnBundle,
+  neutralizeImports,
   alwaysOnReadNowReasons,
   detectImportingHost,
   detectWorklogGaps,
@@ -527,25 +550,15 @@ try {
       const first = await generateAlwaysOnBundle(oCtx);
       const text = await readFile(first.path, "utf8");
       const order = ["### zz-first", "### aa-default", "### mm-invalid", "### bb-late", "### cc-huge", "### dd-at"].map((h) => text.indexOf(h));
-      // What a host would still read as an import: an `@word` at a line start or
-      // after whitespace, outside code spans and fenced blocks.
-      const exposed = [];
-      let fence = null;
-      for (const line of text.split("\n")) {
-        const f = line.match(/^[ \t]*(`{3,}|~{3,})/);
-        if (fence) { if (f && f[1][0] === fence && line.trim() === f[1]) fence = null; continue; }
-        if (f) { fence = f[1][0]; continue; }
-        const bare = line.replace(/\\`/g, "").replace(/`[^`]*`/g, "");
-        if (/(^|\s)@\S/.test(bare)) exposed.push(line);
-      }
+      const exposed = exposedImports(text);
       if (order.some((i) => i < 0) || order.some((v, i) => i > 0 && v < order[i - 1])) {
         fail(`always-on bodies must be ordered by priority then file name, got offsets ${JSON.stringify(order)}`);
       } else if (first.warnings.length !== 1 || !first.warnings[0].includes("mm-invalid") || !first.warnings[0].includes("not an integer")) {
         fail(`an invalid priority must yield exactly one warning naming the memory, got ${JSON.stringify(first.warnings)}`);
       } else if (text.includes("x".repeat(4001)) || !text.includes("full rule is `data/_memory/cc-huge.md`")) {
         fail("a body over 4,000 chars must be cut and point at its file");
-      } else if (exposed.length > 0 || fence !== null) {
-        fail(`an \`@word\` outside code must be wrapped in backticks; still exposed: ${JSON.stringify(exposed)} (open fence: ${fence})`);
+      } else if (exposed.length > 0 || exposed.openFence !== null) {
+        fail(`an \`@word\` outside code must be wrapped in backticks; still exposed: ${JSON.stringify(exposed)} (open fence: ${exposed.openFence})`);
       } else if (!text.includes("`@vortex-os/ontos` here") || !text.includes("(`@scoped/pkg`).") || !text.includes("`@line-start` is wrapped")) {
         fail("wrapped `@word`s must keep the surrounding text and punctuation intact");
       } else if (!text.includes("`@in-span` and mail someone@example.com.") || !text.includes("\n@inside-fence stays\n") || !text.includes("\n    npm i @nested/in-list\n")) {
@@ -790,20 +803,6 @@ try {
   // expose an `@import`, the per-rule cap holds after neutralization, one bad
   // memory never sinks the bundle, a fenced import line is not an import.
   {
-    // What a host would still read as an import: an `@word` at a line start or
-    // after whitespace, outside code spans and fenced blocks.
-    const exposedImports = (text) => {
-      const exposed = [];
-      let fence = null;
-      for (const line of text.split("\n")) {
-        const f = line.match(/^[ \t]*(`{3,}|~{3,})/);
-        if (fence) { if (f && f[1][0] === fence && line.trim() === f[1]) fence = null; continue; }
-        if (f) { fence = f[1][0]; continue; }
-        const bare = line.replace(/\\`/g, "").replace(/`[^`]*`/g, "");
-        if (/(^|\s)@\S/.test(bare)) exposed.push(line);
-      }
-      return exposed;
-    };
     const fRoot = await mkdtemp(join(tmpdir(), "vortex-bundle-findings-"));
     try {
       const put = async (rel, text) => {
@@ -907,6 +906,63 @@ try {
         fail(`finding 6 (readnow-fenced-import): a fenced import line must not count, a real one after a fence must; got ${JSON.stringify({ fenced, real })}`);
       } else {
         log("finding 6 (readnow-fenced-import) OK (fenced line ignored, real line after a fence counted)");
+      }
+
+      // finding 25 — a backtick run followed by another backtick on the same line
+      // is inline code, not a fence (CommonMark); a tilde fence may carry backticks.
+      await put("data/_memory/inline-fence.md", "---\nscope: always\n---\n\n```@x``` and @y\nnext line @z\n");
+      const f25 = await build();
+      const exposed25 = exposedImports(f25.text);
+      const tildeKept = "~~~ js `x`\n@inside\n~~~";
+      await put("CLAUDE.md", "# mine\n\n```@x``` inline, not a fence\n\n@data/_indexes/always-on.md\n");
+      const real25 = alwaysOnReadNowReasons({ ctx: fCtx, bundle: { ...f25.b, changed: false }, sessionCwd: fRoot, host: "claude" });
+      const afterInline = f25.text.split("```@x``` and")[1] ?? "";
+      if (exposed25.length > 0 || !f25.text.includes("`@y`") || !f25.text.includes("`@z`") || /\n```\n/.test(afterInline)) {
+        fail(`finding 25 (bundle-inline-backtick-fence): an inline-code line is not a fence — @y/@z must be wrapped and no fence appended; exposed: ${JSON.stringify(exposed25)}`);
+      } else if (neutralizeImports(tildeKept) !== tildeKept) {
+        fail(`finding 25 (bundle-inline-backtick-fence): a tilde fence with a backtick in its info string is still a fence, got ${JSON.stringify(neutralizeImports(tildeKept))}`);
+      } else if (real25.length !== 0) {
+        fail(`finding 25 (bundle-inline-backtick-fence): an inline-code line must not hide the import line after it, got ${JSON.stringify(real25)}`);
+      } else {
+        log("finding 25 (bundle-inline-backtick-fence) OK (inline backticks are not a fence in the bundle or the import check; a tilde fence with a backtick still is)");
+      }
+      await rm(join(fRoot, "data", "_memory", "inline-fence.md"), RM_TMP);
+
+      // finding 22 — a hand-edited bundle is saved aside once, then the fresh bundle is written
+      {
+        const idx = join(fRoot, "data", "_indexes");
+        const edited = async () => (await readdir(idx)).filter((n) => /^always-on\.edited-\d{8}-\d{6}\.md$/.test(n));
+        await put("data/_memory/rule22.md", "---\nscope: always\n---\n\nrule 22 v1\n");
+        await build();
+        await put("data/_memory/rule22.md", "---\nscope: always\n---\n\nrule 22 v2\n");
+        const pristine = await build();
+        const afterPristine = await edited();
+        const fresh = pristine.text;
+        await writeFile(pristine.b.path, fresh + "\nmy hand edit\n", "utf8");
+        const handRun = await build();
+        const copies = await edited();
+        const copyText = copies.length === 1 ? await readFile(join(idx, copies[0]), "utf8") : "";
+        const w22 = handRun.b.warnings.find((x) => x.includes("hand edits")) ?? "";
+        for (const c of copies) await rm(join(idx, c), RM_TMP);
+        await writeFile(pristine.b.path, "my own notes, no generated first line\n", "utf8");
+        const noHead = await build();
+        const copies2 = await edited();
+        const copy2Text = copies2.length === 1 ? await readFile(join(idx, copies2[0]), "utf8") : "";
+        const doc22 = await runSlash("/vortex doctor", { registry: createRitualRegistry(), context: fCtx });
+        const docMentions = JSON.stringify(doc22).includes("always-on.edited-");
+        for (const c of copies2) await rm(join(idx, c), RM_TMP);
+        if (afterPristine.length !== 0 || pristine.b.warnings.some((x) => x.includes("hand edits"))) {
+          fail(`finding 22 (bundle-hand-edits): a pristine bundle must be overwritten with no copy and no warning, got ${JSON.stringify({ afterPristine, warnings: pristine.b.warnings })}`);
+        } else if (copies.length !== 1 || !copyText.includes("my hand edit") || !w22.includes(copies[0]) || !w22.includes("data/_memory") || handRun.text !== fresh) {
+          fail(`finding 22 (bundle-hand-edits): a hand-edited bundle must be saved aside once (with its edits), warned about, and replaced by the fresh bundle; got ${JSON.stringify({ copies, warning: w22, freshWritten: handRun.text === fresh })}`);
+        } else if (copies2.length !== 1 || !copy2Text.includes("my own notes") || !noHead.b.warnings.some((x) => x.includes("hand edits")) || noHead.text !== fresh) {
+          fail(`finding 22 (bundle-hand-edits): a file without the generated first line counts as hand-edited; got ${JSON.stringify({ copies2, warnings: noHead.b.warnings })}`);
+        } else if (docMentions) {
+          fail("finding 22 (bundle-hand-edits): the saved-aside copy under data/_indexes must not be picked up by doctor");
+        } else {
+          log(`finding 22 (bundle-hand-edits) OK (pristine overwritten silently; hand edits saved as ${copies[0]} + warning; a file without the generated line treated as edited; doctor ignores the copy)`);
+        }
+        await rm(join(fRoot, "data", "_memory", "rule22.md"), RM_TMP);
       }
 
       // finding 15 — a title-only user guide passes doctor's frontmatter check
@@ -1050,6 +1106,30 @@ try {
           fail("finding 18 (report-full-bundle-notes): the budgeted report must keep 6 notes and say +4 more");
         } else {
           log("finding 18 (report-full-bundle-notes) OK (--full lists all 10, budgeted keeps 6)");
+        }
+      }
+      // finding 26 — --full is the whole report: no list or status-line cap applies
+      {
+        const longGit = `pulled ${"x".repeat(400)} git-summary-end`;
+        const longNote = `${"n".repeat(300)} bundle-note-end`;
+        const capExtras = {
+          ...tExtras,
+          git: { ran: true, summary: longGit, conflict: false },
+          alwaysOn: { ...tBundle, readNow: [], warnings: [longNote] },
+          failures: { totalOpen: 15, omitted: 0, warnings: Array.from({ length: 15 }, (_, i) => ({ key: `fail-key-${i}`, count: 2, stage: "gate", lastDate: "2026-12-01" })) },
+          addonsBehind: Array.from({ length: 10 }, (_, i) => ({ pkg: `@vortex-os/addon-${i}`, installed: "0.1.0", latest: "0.2.0", range: "^0.1.0", pinBlocks: null })),
+          missingWorklogDays: Array.from({ length: 12 }, (_, i) => `2026-11-${String(10 + i).padStart(2, "0")}`),
+          dashboardLaunch: `${"d".repeat(450)} dashboard-end`,
+        };
+        const capFull = renderSessionStartReport(tRep, { ...capExtras, full: true });
+        const missing26 = [
+          "git-summary-end", "bundle-note-end", "fail-key-14", "addon-9", "2026-11-21", "dashboard-end",
+        ].filter((m) => !capFull.includes(m));
+        const leftover26 = ["(+3 more", "(+2 more", "…(+"].filter((m) => capFull.includes(m));
+        if (missing26.length > 0 || leftover26.length > 0) {
+          fail(`finding 26 (report-full-no-caps): --full must not cut any list or status line; missing ${JSON.stringify(missing26)}, overflow markers ${JSON.stringify(leftover26)}`);
+        } else {
+          log("finding 26 (report-full-no-caps) OK (git summary, bundle notes, failures, add-ons, gap days, dashboard line all whole under --full)");
         }
       }
       const out = renderSessionStartReport(rep, extras);
@@ -1221,6 +1301,28 @@ try {
         fail(`finding 11 (session-start-off-bundle): with sessionStart off the rest of the ritual must be skipped (minimal output), got ${o.length} chars`);
       } else {
         log(`finding 11 (session-start-off-bundle) OK (bundle built, ${o.length}-char summary, ritual skipped)`);
+      }
+      // finding 18 (round 3) — `--full` lists every bundle note on the minimal report too
+      for (let i = 0; i < 8; i++) {
+        await writeFile(join(offRoot, "data", "_memory", `circ-${i}.md`), "---\nscope: always\npriority: &a [*a]\n---\n\ncirc body\n", "utf8");
+      }
+      const runOff = (args) =>
+        spawnSync(process.execPath, [join(repoRootForVerify(), "plugins", "session-rituals", "scripts", "vortex-cli.mjs"), "session-start", ...args], {
+          encoding: "utf8",
+          cwd: offRoot,
+          input: "",
+          env: { ...process.env, VORTEX_REPO_ROOT: offRoot, CLAUDE_PROJECT_DIR: offRoot },
+          timeout: 120000,
+        }).stdout ?? "";
+      const offFull = runOff(["--full"]);
+      const offBudgeted = runOff([]);
+      const notesIn = (t) => Array.from({ length: 8 }, (_, i) => t.includes(`circ-${i}`)).filter(Boolean).length;
+      if (notesIn(offFull) !== 8 || offFull.includes("more bundle note(s)")) {
+        fail(`finding 18 (session-start-off-full-notes): with sessionStart off, --full must list all 8 bundle notes, got ${notesIn(offFull)}:\n${offFull.slice(0, 1200)}`);
+      } else if (notesIn(offBudgeted) !== 6 || !offBudgeted.includes("+2 more bundle note(s)")) {
+        fail(`finding 18 (session-start-off-full-notes): without --full the minimal report keeps 6 notes and says +2 more, got ${notesIn(offBudgeted)}`);
+      } else {
+        log("finding 18 (session-start-off-full-notes) OK (sessionStart off: --full lists all 8 notes, default keeps 6 + count)");
       }
     } finally {
       await rm(offRoot, RM_TMP);

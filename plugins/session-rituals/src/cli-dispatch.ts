@@ -1614,7 +1614,7 @@ async function runSessionStart(
   // without an import directive run this command precisely to get it.
   if (!config.autoRecord.sessionStart) {
     const { alwaysOn, alwaysOnError } = await buildAlwaysOn();
-    const text = renderAlwaysOnOnlyReport(alwaysOn, alwaysOnError);
+    const text = renderAlwaysOnOnlyReport(alwaysOn, alwaysOnError, opts.full === true);
     if (text) out(text);
     return;
   }
