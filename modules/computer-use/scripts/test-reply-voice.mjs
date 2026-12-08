@@ -365,6 +365,37 @@ check('over the length cap, the reply is cut at a blank line, never inside a spa
     spoken('안내입니다. ' + Array.from({ length: 300 }, (_, i) => `[문서${i}](https://example.invalid/${i})`).join(' ')).includes('안내입니다'));
 }
 
+// --- PR 22 bot review round 5 reproductions ---
+check('S29 image alt text resolves its code and links',
+  !spoken('![Figure `OpaqueValue9`](u) 끝.').includes('OpaqueValue9') && spoken('![Figure `OpaqueValue9`](u) 끝.').includes('Figure')
+  && !spoken('![a [b](https://x.invalid/OpaqueValue9)](u) 끝.').includes('OpaqueValue9'));
+check('S30 hex fragments inside paths and UUIDs are masked',
+  !spoken('Inspect `/tmp/cafebabe12` later.').includes('cafebabe12')
+  && !/e89b|42d3|a456/.test(spoken('Request ID is `123e4567-e89b-42d3-a456-426614174000`.')));
+check('S31 a long word with a digit tail is not read whole',
+  !spoken('Value is `Qvsobcarlxozlbixelkfvixricprz42`. Done.').includes('Qvsobcarlxozlbixelkfvixricprz42')
+  && !spoken('Value is `/opt/x/Qvsobcarlxozlbixelkfvixricprz42`. Done.').includes('Qvsobcarlxozlbixelkfvixricprz42'));
+check('S32 inline <pre>/<code>/<kbd> bodies are not read',
+  !spoken('Summary. <pre>BUILD_MODE=example</pre> Done.').includes('BUILD_MODE')
+  && !spoken('값은 <code>OpaqueValue9</code> 입니다.').includes('OpaqueValue9')
+  && spoken('Summary. <pre>BUILD_MODE=example</pre> Done.').includes('Done'));
+check('S33 a leading indented code block in a transcript stays code', (() => {
+  const line = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '    BUILD_MODE=example\n\nDone.' }] } });
+  const turn = parseTurn([line]);
+  return !composeSpokenReply(turn.text, 400).includes('BUILD_MODE');
+})());
+check('R5-16 bold list items read as text, not titles',
+  spoken('- **Backup failed.**\n- **Migration stopped.**').includes('Backup failed'));
+check('R5-16 a bold title with the colon outside is a title',
+  spoken('앞입니다.\n\n**Deployment**:\nThe server restarted.').includes('Deployment'));
+check('R5-16 a bold title with code inside is a title', parseBlocks('**`config` 수정**\n\n본문.')[0].type === 'heading');
+check('R5-17 a link whose text is a file name reads the name', spoken('See [package.json](./package.json) for settings.').includes('package.json'));
+check('R5-18 CRLF or space-only blank lines still allow the cap cut',
+  spoken('Summary.\r\n\r\n' + '이 문장은 길게 이어집니다. '.repeat(1800)).includes('Summary')
+  && spoken('Summary.\n  \n' + '이 문장은 길게 이어집니다. '.repeat(1800)).includes('Summary'));
+check('R5-19 checked and unchecked boxes read differently',
+  spoken('상태.\n\n- [x] Installed.\n- [ ] Deployed.') !== spoken('상태.\n\n- [ ] Installed.\n- [x] Deployed.'));
+
 // Opaque values in every code form must never be voiced, not even in part.
 {
   let seed = 20261208;

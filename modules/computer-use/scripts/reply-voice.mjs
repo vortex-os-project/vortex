@@ -155,8 +155,11 @@ function urlLike(raw) {
   const labels = host.replace(/:\d+$/, '').split('.').filter(Boolean);
   return labels.length >= 2 && /\p{L}/u.test(labels[labels.length - 1]);
 }
-const isSuffixed = (p) => /^[A-Za-z][a-z]+\d{1,2}$/.test(p) && /[aeiouy]/i.test(p);
-const readable = (p) => isWord(p) || isAcronym(p) || isSuffixed(p) || isMix(p);
+const isSuffixed = (p) => p.length <= 15 && /^[A-Za-z][a-z]+\d{1,2}$/.test(p) && /[aeiouy]/i.test(p);
+// A piece made only of hex digits (with a digit) is an id fragment — a UUID part, a hash prefix
+// (cafebabe12, e89b, 42d3) — and is masked like the whole id would be.
+const isHexPiece = (p) => p.length >= 4 && /^[0-9a-f]+$/i.test(p) && /\d/.test(p);
+const readable = (p) => !isHexPiece(p) && (isWord(p) || isAcronym(p) || isSuffixed(p) || isMix(p));
 // The readable pieces of one name ("pre-merge-20261208-202748" -> "pre merge"). The part after the first dot
 // counts only when the part before it reads too, so "20261208-130323.out.h" does not become "out h".
 function namePieces(seg) {
@@ -207,7 +210,9 @@ const MAX_BRACKETS = 400;
 function capMarkdown(md) {
   const s = String(md || '');
   if (s.length <= MAX_MD_CHARS) return s;
-  const cut = s.lastIndexOf('\n\n', MAX_MD_CHARS);
+  // The last blank line before the cap — CRLF and whitespace-only lines count as blank too.
+  let cut = -1;
+  for (const m of s.slice(0, MAX_MD_CHARS).matchAll(/\n[ \t]*\r?\n/g)) cut = m.index;
   return cut > 0 ? s.slice(0, cut) : '';
 }
 
@@ -226,6 +231,15 @@ function renderInline(tokens, state = { lines: [[]], cut: false }, strong = fals
   };
   for (const t of tokens || []) {
     if (state.cut) break;
+    // Inside inline <pre>/<code>/<kbd>/<samp>/<tt>/<var> the screen shows code: read nothing until it closes.
+    if (t.type === 'html') {
+      const open = /^<(pre|code|kbd|samp|tt|var)\b[^>]*>$/i.exec(t.text.trim());
+      const close = /^<\/(pre|code|kbd|samp|tt|var)\s*>$/i.exec(t.text.trim());
+      if (open) state.skip = open[1].toLowerCase();
+      else if (close && state.skip === close[1].toLowerCase()) state.skip = null;
+      continue;
+    }
+    if (state.skip) continue;
     switch (t.type) {
       case 'text':
         if (t.tokens) { renderInline(t.tokens, state, strong); break; }
@@ -237,10 +251,12 @@ function renderInline(tokens, state = { lines: [[]], cut: false }, strong = fals
       case 'link': {
         const inner = renderInline(t.tokens, { lines: [[]], cut: false }, strong);
         const text = inner.lines.map((l) => l.map((p) => p.text).join('')).join(' ').trim();
-        push(` ${text === t.href || urlLike(text) ? '주소' : text} `, true);
+        // "주소" only for a link whose text is the URL itself (auto/bare links); [package.json](./x) reads its text.
+        const isUrlText = text === t.href || /^(?:[a-z][a-z0-9+.-]*:|www\.|\/\/)/i.test(text);
+        push(` ${isUrlText ? '주소' : text} `, true);
         break;
       }
-      case 'image': push(` ${t.text || ''} `); break;
+      case 'image': push(` ${scrubInline(t.text || '')} `, true); break;   // alt text, its code and links resolved
       case 'strong': renderInline(t.tokens, state, true); break;
       case 'em': case 'del': renderInline(t.tokens, state, strong); break;
       case 'br': push('\n'); break;
@@ -308,19 +324,25 @@ export function parseBlocks(md) {
   const blocks = [];
   let para = [];
   const flush = () => { const t = para.join(' ').replace(/\s+/g, ' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
-  const inlineBlock = (tokens) => {
+  // A bold-only line is a section title, as before: every part of the line is bold (code inside the bold
+  // counts), with at least one plain-text part, up to 80 chars, an optional ":" after the bold. A line where
+  // code sits OUTSIDE the bold ("`x` **완료?**") is not a title, and list items are never titles (they read
+  // as text, as they always did).
+  const inlineBlock = (tokens, inList = false) => {
     const { lines } = renderInline(tokens);
     for (const line of lines) {
-      const real = line.filter((p) => p.text.trim() || p.other);
-      if (real.length === 1 && real[0].strong && !real[0].other && real[0].text.trim().length <= 80) {
+      const real = line.filter((p) => (p.text.trim() || p.other) && !(p.text.trim() === ':' && !p.strong));
+      const title = real.map((p) => p.text).join('').replace(/\s+/g, ' ').trim().replace(/:$/, '');
+      if (!inList && real.length && real.every((p) => p.strong) && real.some((p) => !p.other)
+        && title && title.length <= 80) {
         flush();
-        blocks.push({ type: 'heading', text: real[0].text.trim().replace(/:$/, '') });
+        blocks.push({ type: 'heading', text: title });
       } else {
         para.push(lineText(line));
       }
     }
   };
-  const walk = (tokens) => {
+  const walk = (tokens, inList = false) => {
     for (const t of tokens || []) {
       switch (t.type) {
         case 'heading': {
@@ -329,10 +351,16 @@ export function parseBlocks(md) {
           if (text) blocks.push({ type: 'heading', text });
           break;
         }
-        case 'paragraph': flush(); inlineBlock(t.tokens); flush(); break;
-        case 'text': inlineBlock(t.tokens || [{ type: 'text', text: t.text }]); break;   // tight list item
-        case 'list': for (const item of t.items) walk(item.tokens); flush(); break;
-        case 'blockquote': walk(t.tokens); break;
+        case 'paragraph': flush(); inlineBlock(t.tokens, inList); flush(); break;
+        case 'text': inlineBlock(t.tokens || [{ type: 'text', text: t.text }], inList); break;   // tight list item
+        case 'list':
+          for (const item of t.items) {
+            if (item.task) para.push(item.checked ? '완료:' : '미완료:');   // [x] / [ ] change the meaning
+            walk(item.tokens, true);
+          }
+          flush();
+          break;
+        case 'blockquote': walk(t.tokens, inList); break;
         default: flush(); break;                       // code, table, hr, html, def, space
       }
     }
@@ -481,7 +509,10 @@ export function parseTurn(lines) {
           }
         }
       }
-      const t = content.filter((b) => b && b.type === 'text' && b.text).map((b) => b.text).join('\n').trim();
+      // Trim trailing space and leading BLANK LINES only: a first line indented 4 spaces is an indented code
+      // block, and trimming its indent turned the code into plain text (review round 5).
+      const t = content.filter((b) => b && b.type === 'text' && b.text).map((b) => b.text).join('\n')
+        .replace(/^(?:[ \t]*\r?\n)+/, '').replace(/\s+$/, '');
       if (!found) {
         if (t) { text = t; found = true; closing = !toolMet && !hasToolUse; }
         else if (hasToolUse) toolMet = true;
