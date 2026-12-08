@@ -133,10 +133,10 @@ function nameCode(raw) {
 // Anything else is still dropped. Slash notations that are not paths (1/2, 2026/12/08, TCP/IP, and/or)
 // are not treated as paths.
 const HEX_ID = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i;
-const DRIVE = /^[A-Za-z]:[\\/]/;
+const DRIVE = /^[A-Za-z]:[\\/](?![\\/])/;            // C:\x or C:/x — one separator only
 const ANCHOR = /^(?:[A-Za-z]:|~|\.{1,2})?[\\/]/;      // C:\  C:/  /  \  ~/  ./  ../
 function urlLike(raw) {
-  if (DRIVE.test(raw)) return false;                  // C://Users/... is a path
+  if (DRIVE.test(raw)) return false;
   // scheme: followed directly by // or a host (https://x, https:x.example/...), not a header (X-Id: 123)
   return /^[a-z][a-z0-9+.-]*:(?:[\\/]{2}|[a-z0-9-]+\.[a-z])/i.test(raw) || /^[\\/]{2}/.test(raw)
     || /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[\\/]/i.test(raw);
@@ -147,13 +147,16 @@ function pathName(raw) {
   if (!anchored && /\s/.test(raw)) return '';         // spaces only inside an anchored path (C:\Program Files\...)
   const segs = raw.replace(/^(?:[A-Za-z]:|~|\.{1,2})(?=[\\/])/, '').split(/[\\/]+/).filter(Boolean);
   if (!segs.length) return '';
-  if (segs.some((g) => /^\d+$/.test(g) || /^[A-Z]{1,5}$/.test(g))) return '';                    // 1/2, TCP/IP
-  if (!anchored && segs.length < 3 && !segs.some((g) => /[._-]/.test(g))) return '';            // and/or
+  if (!anchored) {                                    // slash notations that are not paths: 1/2, TCP/IP, and/or
+    if (segs.some((g) => /^\d+$/.test(g) || /^[A-Z]{1,5}$/.test(g))) return '';
+    if (segs.length < 3 && !segs.some((g) => /[._-]/.test(g))) return '';
+  }
   const names = segs.map((g) => nameCode(g.replace(/^[._]+/, '')));
   return names.every(Boolean) ? names[names.length - 1] : '경로';
 }
 function standIn(raw) {
   if (HEX_ID.test(raw)) return '번호';
+  if (/^[A-Za-z]:[\\/]{2}/.test(raw)) return '경로';  // x://… could be a scheme or a drive: read no part of it
   if (urlLike(raw)) return '주소';
   return pathName(raw);
 }
@@ -163,16 +166,21 @@ export function speakableCode(code) {
   return nameCode(raw) || standIn(raw);
 }
 
+const CODE_SPAN = /(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g;
+
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
 export function scrubInline(s) {
   s = String(s || '');
-  // Inline code spans as markdown pairs them: a run of N backticks closes only on a run of exactly N, so
-  // ```x``` and ``x`` are spans too (a 3-backtick span used to slip past and be read raw).
-  s = s.replace(/(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (_, _ticks, code) => ` ${speakableCode(code)} `);
+  // Links/images -> their text, FIRST: a backtick inside a link target must not cut the link open below.
+  s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+  // Inline code spans as markdown pairs them: a WHOLE run of N backticks (never the middle of a longer run)
+  // closes only on a run of exactly N, so ``x`` and ```x``` are spans too.
+  s = s.replace(CODE_SPAN, (_, _ticks, code) => ` ${speakableCode(code)} `);
   // An unpaired backtick (an unclosed span, or one cut by the length cap) drops everything after it: the
-  // text there is code whose end we cannot see, so none of it is safe to read.
+  // text there is code whose end we cannot see, so none of it is safe to read. (parseBlocks also drops the
+  // following lines up to the next blank line, so the span cannot resume in a later block.)
   s = s.replace(/`[\s\S]*$/, ' ');
-  s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');  // links/images -> their text
+  s = s.replace(/!?\[[^\]]*\]\([^)]*$/, ' ');       // a link left open by a cut: never read its target
   s = s.replace(/[*_~]+/g, '');                     // bold/italic/strike marks
   s = s.replace(/\s+/g, ' ').trim();
   return s;
@@ -222,19 +230,25 @@ function takeTail(text, maxSent, maxChars) {
 // (the reply style uses them as section titles).
 export function parseBlocks(md) {
   const blocks = [];
-  // A fence closes only on the SAME character, at least as long, with nothing after it (markdown's rule):
-  // a ~~~ inside a ``` block used to close it early and expose the code below.
+  // A fence (at any indent, so one inside a list item counts) closes only on the SAME character, at least
+  // as long, with nothing after it: a ~~~ inside a ``` block used to close it early and expose the code.
   let fence = null;
+  // A line with an unpaired backtick opens code whose end we cannot see: every following line up to the
+  // next blank line is dropped (table-shaped and heading lines too), so the span cannot resume in a later
+  // block. The line itself is cut at that backtick by scrubInline.
+  let spanOpen = false;
   let para = [];
   const flush = () => { const t = para.join(' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
   for (const line of String(md || '').slice(0, 24000).split(/\r?\n/)) {
-    const f = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    const f = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
     if (fence) {
       if (f && f[1][0] === fence.ch && f[1].length >= fence.len && !f[2].trim()) fence = null;
       continue;
     }
     if (f && !(f[1][0] === '`' && f[2].includes('`'))) { flush(); fence = { ch: f[1][0], len: f[1].length }; continue; }
-    if (!line.trim()) { flush(); continue; }
+    if (!line.trim()) { flush(); spanOpen = false; continue; }
+    if (spanOpen) continue;
+    if (line.includes('`') && line.replace(CODE_SPAN, '').includes('`')) spanOpen = true;
     if (/^\s*\|/.test(line)) { flush(); continue; }                 // table row
     if (/^\s*[-*_]{3,}\s*$/.test(line)) { flush(); continue; }      // horizontal rule
     const h = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);

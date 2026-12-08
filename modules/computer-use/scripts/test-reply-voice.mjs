@@ -259,13 +259,32 @@ for (const c of ['MAVE-ROTA', 'HELLOWORLD', 'KQTMEBZ']) check(`S2 random capital
 check('S3 triple-backtick span is a span', !scrubInline('본문 ```https://example.invalid/reset/keydemo``` 완료.').includes('keydemo'));
 for (const c of ['https:example.invalid/reset/keydemo', '//example.invalid/reset/keydemo', 'example.invalid/reset/keydemo'])
   check(`S4 URL variant read as 주소: ${c}`, speakableCode(c) === '주소');
-check('S4 drive path with // is a path', speakableCode('C://Users/me/notes.md') === 'notes.md');
+check('S4/S11 x:// reads no part of it', speakableCode('C://Users/me/notes.md') === '경로' && speakableCode('x://host/path/keydemo') === '경로');
 check('S5 a ~~~ inside a ``` block does not close it',
   !composeSpokenReply(['```', '예제', '~~~', 'qZmvXkRpTs', '```', '안녕.'].join('\n'), 240).includes('qZmvXkRpTs'));
 check('S5 a line like ```code``` is an inline span, not a fence',
   composeSpokenReply('```x``` 앞에서 끝.\n\n다음 문단.', 240).includes('다음 문단'));
 check('S6 an unclosed span cut by the length cap reads nothing after the backtick',
   !composeSpokenReply('값은 `qZmvXkRpTs ' + 'x'.repeat(25000), 2000).includes('qZmvXkRpTs'));
+
+// --- PR 22 bot review round 2 reproductions ---
+check('S8 a fence indented 4 spaces inside a list item still hides its code',
+  !composeSpokenReply(['- 단계', '    ~~~', '    AbC4dszNGes70HIJK12L6DRx', '    ~~~', '끝.'].join('\n'), 240).includes('AbC4dszNGes70HIJK12L6DRx'));
+check('S8 same with a blank line inside the indented block',
+  !composeSpokenReply(['- 단계', '    ```', '', '    AbC4dszNGes70HIJK12L6DRx', '    ```', '끝.'].join('\n'), 240).includes('AbC4dszNGes70HIJK12L6DRx'));
+check('S9 a backtick inside a link target does not expose the target',
+  !composeSpokenReply('문서는 [설명](https://example.invalid/reset/AbC4dszNGes70HIJK12L6DRx`x) 마지막 문장입니다.', 240).includes('AbC4dszNGes70HIJK12L6DRx'));
+check('S6 an unpaired backtick silences the following lines up to a blank line',
+  !composeSpokenReply(['값은 `시작', '| stdout', 'AbC4dszNGes70HIJK12L6DRx.', '` 끝.', '', '다음 문단.'].join('\n'), 400).includes('AbC4dszNGes70HIJK12L6DRx'));
+check('S6 ...and reading resumes after the blank line',
+  composeSpokenReply(['값은 `시작', '| stdout', 'AbC4dszNGes70HIJK12L6DRx.', '', '다음 문단.'].join('\n'), 400).includes('다음 문단'));
+check('R2-5 anchored path with a number segment', speakableCode('/var/log/2026/app.log') === '경로');
+check('R2-5 anchored path with a capitals segment', speakableCode('/etc/TODO') === 'TODO');
+{
+  const t0 = Date.now();
+  composeSpokenReply('`'.repeat(23997), 400);
+  check('R2-9 a long run of backticks stays fast', Date.now() - t0 < 200);
+}
 
 // Secret-shaped values in every code form must never be voiced, not even in part.
 {
@@ -279,13 +298,15 @@ check('S6 an unclosed span cut by the length cap reads nothing after the backtic
     let sec = pick(U) + pick(L) + pick(D);
     while (sec.length < n) sec += pick(U + L + D);
     const forms = ['`' + sec + '`', '``' + sec + '``', '```' + sec + '```', '`/home/' + sec + '/a.md`', '`' + sec + '/keydemo`',
-      '`https://h.example/' + sec + '`', '`//h.example/' + sec + '`', '`C:\\x\\' + sec + '\\y.md`', '`' + sec + ' tail'];
+      '`https://h.example/' + sec + '`', '`//h.example/' + sec + '`', '`C:\\x\\' + sec + '\\y.md`', '`' + sec + ' tail',
+      '[링크](https://h.example/' + sec + '`x)', '`x://h/' + sec + '/keydemo`',
+      '\n- 단계\n    ~~~\n    ' + sec + '\n    ~~~\n', '`열림\n| ' + sec + '\n' + sec + '.'];
     for (const f of forms) {
       const out = composeSpokenReply('결과는 ' + f + ' 입니다.', 400);
       if (out.includes(sec) || out.includes(sec.slice(0, 8)) || out.includes('keydemo')) leaks++;
     }
   }
-  check('fuzz: 27,000 secret-shaped code forms, none voiced even in part', leaks === 0);
+  check('fuzz: 39,000 secret-shaped code forms, none voiced even in part', leaks === 0);
 }
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('값은 `in_flight=0` 입니다') === '값은 입니다');
