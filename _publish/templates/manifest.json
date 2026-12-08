@@ -120,7 +120,7 @@
     {
       "templateId": "guides/ontos.md",
       "path": "guides/ontos.md",
-      "sha256": "0f0874eb00999646098393bc569f18574d0b45d8028032e5d618f08f83b2783e"
+      "sha256": "869579537e886bad74ccfe36e5df4afc5292efcd336757087f380a7568ebab0e"
     },
     {
       "templateId": "guides/records.md",
@@ -145,7 +145,7 @@
     {
       "templateId": "guides/session-start.md",
       "path": "guides/session-start.md",
-      "sha256": "e930b566e50ec24d6dd6b284842aeee598ded80b6e4b5cba1905e5c90be0d7aa"
+      "sha256": "2ca541646545fcc4c7eb9045c8b77c1ef0cab3d116e0ab6504fd1dde531fba51"
     },
     {
       "templateId": "guides/worklog.md",
