@@ -13,7 +13,7 @@ The framework code (`@vortex-os/base`) lives in `node_modules/@vortex-os/`; you 
 
 ## First thing to check
 
-If `data/_memory/user_profile.md` is missing, the instance is not set up yet. Run `npx vortex init --name "<your name>" --role "<your role>"` (add `--task "<current work>"` to seed the first worklog).
+If `data/_memory/user_profile.md` is missing, the instance is not set up yet. Run `npx vortex init --name "<your name>" --role "<your role>"` (optional: `--task "<current work>"`).
 
 ## Operating principle — auto the plumbing, propose the prose
 
@@ -75,11 +75,11 @@ Read the guide **before you act** — once per session, and again after a compac
 |---|---|
 | The session-start report carries a warning or a line to explain: pull failed, dirty tree, git lock, diverged, carried-over changes (↩️), stale index (ℹ️) | `session-start.md` |
 | A unit of work is done, winding down the day, filling a missed day, timing a handed-off task | `worklog.md` |
-| Work left mid-stream, "hand off" / "wrap up", context about to overflow, an old hand-off is done | `handoff.md` |
-| Recording a decision, or one of your own failures | `records.md` |
-| A request to sync or push the instance; an archive warning; before recommending `sync.autoPush` or the mid-session tick | `archive-sync.md` |
+| Work left mid-stream, "hand off" / "wrap up", context about to overflow, an old hand-off is done or duplicated | `handoff.md` |
+| Recording a decision or one of your failures | `records.md` |
+| A request to sync or push the instance; an archive line in the report to explain; before recommending `sync.autoPush` or the mid-session tick | `archive-sync.md` |
 | Creating, placing or moving a knowledge document; the `data/` layout; memory loading | `knowledge-base.md` |
-| An update notice, a question about updates, before you run any install command | `framework-updates.md` |
+| An update notice, a question about updates, before any install command | `framework-updates.md` |
 | Before relying on a significant design, implementation or fix; security-sensitive code; a long autonomous run | `cross-check.md` |
 | Handing heavy work to another agent | `delegation.md` |
 | The user refers to earlier work, asks "what now?" (or a task ends with nothing queued), or keeps repeating a manual task | `ambient.md` |

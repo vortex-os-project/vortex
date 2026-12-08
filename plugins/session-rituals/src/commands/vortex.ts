@@ -339,7 +339,7 @@ function runHelp(): VortexHelpResult {
       {
         name: "doctor",
         description:
-          "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote, update ownership manifest, stray control bytes in text files). Pass --repair-manifest to adopt an instance created before the update lifecycle (writes the ownership manifest so /vortex update works).",
+          "Diagnose instance health (system dirs, profile, indexes, wiki links, frontmatter, runbook freshness, node version, git remote, update ownership manifest, stray control bytes in text files). Pass --repair-manifest to adopt an instance created before the update lifecycle (writes the ownership manifest so `npx vortex update` works).",
         state: "active",
       },
       {

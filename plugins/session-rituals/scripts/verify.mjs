@@ -4346,6 +4346,48 @@ try {
       return "user's guide kept, framework version parked, stock guides left to update";
     });
 
+    // What the user is told to type must exist. Only five slash commands are
+    // installed (`templates/commands/`); `vortex`, `log`, `session-start`,
+    // `decision` and `reindex` are CLI commands, so a slash spelling of them in
+    // anything the user or the agent reads is a command that is not there.
+    {
+      const base = join(repoRootForVerify(), "plugins", "session-rituals");
+      const NOT_SLASH = /(^|[^a-zA-Z0-9_.:\/-])\/(vortex|log|session-start|decision|reindex)(?![a-zA-Z0-9_-])/;
+      const files = [];
+      const walkS = async (dir, exts) => {
+        for (const e of await readdir(dir, { withFileTypes: true })) {
+          const p = join(dir, e.name);
+          if (e.isDirectory()) await walkS(p, exts);
+          else if (e.isFile() && exts.some((x) => e.name.endsWith(x))) files.push(p);
+        }
+      };
+      await walkS(join(base, "src"), [".ts"]);
+      await walkS(join(base, "templates"), [".md", ".cursorrules"]);
+      const hits = [];
+      for (const f of files) {
+        const isCode = f.endsWith(".ts");
+        (await readFile(f, "utf8")).split("\n").forEach((line, i) => {
+          const t = line.trimStart();
+          // comments describe the internal command registry (where the names do carry a slash)
+          if (isCode && (t.startsWith("*") || t.startsWith("//") || t.startsWith("/*"))) return;
+          if (NOT_SLASH.test(line)) hits.push(`${f.slice(base.length + 1).split("\\").join("/")}:${i + 1}`);
+        });
+      }
+      const installed = (await readdir(join(base, "templates", "commands"))).filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3)).sort();
+      // …and the two the messages now point at instead must really run
+      let helpOut = "";
+      const helpCode = await runVortexCli(["help"], { stdout: (s) => (helpOut += s), stderr: (s) => (helpOut += s) });
+      if (hits.length > 0) {
+        fail(`slash spelling of a command that is not installed as a slash command (write \`npx vortex …\`): ${hits.slice(0, 12).join(", ")}`);
+      } else if (JSON.stringify(installed) !== JSON.stringify(["agenda", "curate", "handoff", "recall", "resume"])) {
+        fail(`the installed slash commands changed (${installed.join(", ")}) — update this check and \`guides/commands.md\` together`);
+      } else if (helpCode !== 0 || !/update/.test(helpOut) || /Unknown command/i.test(helpOut)) {
+        fail(`\`npx vortex help\` is what the messages point at, so it must list the instance commands; got code ${helpCode}: ${helpOut.slice(0, 200)}`);
+      } else {
+        log(`command spellings OK (${files.length} source and template files carry no slash spelling of a CLI-only command; \`vortex help\` runs)`);
+      }
+    }
+
     // the shipped history must list the CURRENT version of every template, so a
     // template change cannot ship without re-running update-template-history.mjs
     {

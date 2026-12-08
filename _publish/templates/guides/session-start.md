@@ -1,6 +1,6 @@
 # Session start — the ritual and its warnings
 
-Read this when the session-start report carries a warning (a failed pull, a dirty tree, a git lock, "diverged"), or when no hook ran and you perform the start ritual yourself. Relaying the report on a fresh start is a core obligation (`AI-RULES.md`); this guide is the detail behind it.
+Read this when the session-start report carries a warning (a failed pull, a dirty tree, a git lock, "diverged"), including carried-over changes (↩️) or a stale index (ℹ️) you need to explain. Relaying the report on a fresh start is a core obligation (`AI-RULES.md`), and so is running `npx vortex session-start` yourself when no hook ran — that command performs the ritual; this guide is the detail behind what its report flags.
 
 ## The start ritual
 

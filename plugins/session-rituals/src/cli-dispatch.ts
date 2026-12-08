@@ -241,7 +241,7 @@ function resolveOntosRebuildScript(repoRoot: string): string | null {
   }
 }
 
-const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup", "ontos"] as const;
+const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup", "ontos", "help"] as const;
 
 export interface CliIo {
   /** Write a chunk to stdout. Default: `process.stdout.write`. */
@@ -761,11 +761,12 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  source-map     —  queryable map of your own source code (\`index\` rebuilds from .agent/vortex.json sourceMap.targets; \`find <term>\` answers "does my X do Y? where?"; \`stats\`)\n` +
           `  dashboard      —  local read-only status dashboard on 127.0.0.1 (\`status\`/\`stop\`; \`enable\`/\`disable\` = auto-launch at session start via .agent/vortex.json dashboard.autoLaunch)\n` +
           `  guard          —  deterministic hooks (\`write\` = PreToolUse control-byte deny; \`failure-admission\` = Stop self-admission nudge; wired by \`vortex init\`)\n\n` +
-          `Instance shortcuts (also available as \`npx vortex <sub>\`):\n` +
+          `Instance commands (\`npx vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
           `  import —  bring an existing notes folder into data/\n` +
           `  doctor —  health diagnosis\n` +
+          `  help   —  list these with a one-line description each\n` +
           `  update —  refresh framework templates from the installed package (hash-guarded; --dry-run to preview; --adopt <path> to re-adopt a file you edited)\n\n` +
           `Usage: vortex <command> [args...]\n`,
       );
