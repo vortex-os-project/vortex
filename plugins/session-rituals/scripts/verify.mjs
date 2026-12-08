@@ -4390,12 +4390,28 @@ try {
         await runVortexCli(["--list"], { stdout: (s) => (listOut += s), stderr: (s) => (listOut += s) }); // the list goes to stderr
         const guide = (await readFile(join(base, "templates", "guides", "commands.md"), "utf8")).replace(/\r\n/g, "\n");
         const tableStart = guide.indexOf("## The CLI");
-        const named = [...guide.slice(tableStart).matchAll(/^\| `vortex ([a-z-]+)/gm)].map((m) => m[1]);
-        const unlisted = named.filter((n) => !new RegExp(`(^|\\n)\\s+${n}\\s+—`).test(listOut));
-        if (named.length < 8 || unlisted.length > 0) {
+        const inList = (n) => new RegExp(`(^|\\n)\\s+${n}\\s+—`).test(listOut);
+        // (1) every command the guide's CLI table names — ALL of a row's first cell
+        //     (`vortex init` · `status` · …), not only the first
+        const named = [...guide.slice(tableStart).matchAll(/^\| ([^|]+) \|/gm)]
+          .flatMap((m) => [...m[1].matchAll(/`(?:vortex )?([a-z][a-z-]*)(?: [^`]*)?`/g)].map((x) => x[1]));
+        const unlisted = [...new Set(named)].filter((n) => !inList(n));
+        // (2) every command the CLI actually dispatches — read from the source, so a
+        //     new one cannot be added without listing it or declaring it plumbing
+        const src = await readFile(join(base, "src", "cli-dispatch.ts"), "utf8");
+        const dispatched = new Set([...src.matchAll(/\b(?:name|cmd|argv\[0\]) === "([a-z][a-z-]*)"/g)].map((m) => m[1]));
+        const subs = (src.match(/const VORTEX_SUBCOMMANDS = \[([^\]]*)\]/)?.[1] ?? "").match(/[a-z][a-z-]*/g) ?? [];
+        for (const s of subs) dispatched.add(s);
+        // called by hooks and slash commands, never typed by a person
+        const PLUMBING = new Set(["now-record", "curate-candidates", "curate-preview", "curate-accept", "curate-decline", "vortex"]);
+        const undeclared = [...dispatched].filter((n) => !PLUMBING.has(n) && !inList(n)).sort();
+        const stalePlumbing = [...PLUMBING].filter((n) => !dispatched.has(n));
+        if (named.length < 12 || unlisted.length > 0) {
           fail(`commands.md names CLI commands that \`vortex --list\` does not print: ${unlisted.join(", ") || "(table not found)"}`);
+        } else if (dispatched.size < 15 || subs.length < 5 || undeclared.length > 0 || stalePlumbing.length > 0) {
+          fail(`\`vortex --list\` must print every command the CLI dispatches, except declared plumbing — not listed: ${undeclared.join(", ") || "-"}; plumbing no longer dispatched: ${stalePlumbing.join(", ") || "-"} (found ${dispatched.size} dispatched)`);
         } else {
-          log(`command spellings OK (${files.length} source and template files carry no slash spelling of a CLI-only command; \`vortex help\` runs; the ${named.length} commands the guide's CLI table leads with are all in \`--list\`)`);
+          log(`command spellings OK (${files.length} source and template files carry no slash spelling of a CLI-only command; \`vortex help\` runs; all ${new Set(named).size} commands the guide's CLI table names and all ${dispatched.size - PLUMBING.size} hand-run commands the CLI dispatches are in \`--list\`)`);
         }
       }
     }

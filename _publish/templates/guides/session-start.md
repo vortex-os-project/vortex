@@ -10,7 +10,8 @@ Read this when the session-start report carries a warning (a failed pull, a dirt
 
 The default does not change: when both sides moved, report it and let the user decide. Only when the user's own scope rule (the `autonomy_scope` memory) hands diverged merges to you, do it this way, so that nothing can be lost:
 
-1. Create a rollback branch at the current state first: `git branch backup/pre-merge-<YYYYMMDD-HHMM>`.
-2. Merge the upstream in (`git merge @{upstream}`). Never rebase, reset or force anything.
-3. A conflict — or a merge that does not finish cleanly for any other reason (the command exits with an error) → stop. Do not push. Do not pick a side and do not discard either version: leave the files as git left them (or `git merge --abort`), say what happened, and ask.
-4. Only when the merge finished cleanly — check it, do not assume: `git rev-list --left-right --count HEAD...@{upstream}` shows 0 commits behind and no merge is in progress → push, and report in one line what was merged and the name of the rollback branch (it can be deleted once the user is satisfied).
+1. Start only from a clean working tree: `git status --porcelain` prints nothing. If anything is uncommitted, do not merge — say what is uncommitted and ask. (Merging over local changes makes git set them aside and re-apply them afterwards, and that re-apply can conflict even though the merge itself succeeded.)
+2. Create a rollback branch at the current state: `git branch backup/pre-merge-<YYYYMMDD-HHMM>`.
+3. Merge the upstream in: `git merge "@{upstream}"` (keep the quotes — PowerShell reads a bare `@{…}` as its own syntax). Never rebase, reset or force anything.
+4. A conflict — or a merge that does not finish cleanly for any other reason (the command exits with an error) → stop. Do not push. Do not pick a side and do not discard either version: leave the files as git left them (or `git merge --abort`), say what happened, and ask.
+5. Push only after checking all three — do not assume: `git status --porcelain` still prints nothing (no unmerged or leftover files), `git rev-list --left-right --count "HEAD...@{upstream}"` shows 0 commits behind, and no merge is in progress. Then push, and report in one line what was merged and the name of the rollback branch (it can be deleted once the user is satisfied).

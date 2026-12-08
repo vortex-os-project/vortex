@@ -769,6 +769,8 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  import —  bring an existing notes folder into data/\n` +
           `  doctor —  health diagnosis\n` +
           `  help   —  list these with a one-line description each\n` +
+          `  ontos  —  the optional knowledge-graph add-on (\`check\` = status; \`why <object>\` = the decision trail behind it)\n` +
+          `  sync   —  framework-developer workflow (git pull, npm install, build, verify); not needed on an npm install\n` +
           `  global-setup  —  use VortEX from any folder (merges an instance pointer and the session hooks into ~/.claude; \`--decline\` dismisses the offer)\n` +
           `  update —  refresh framework templates from the installed package (hash-guarded; --dry-run to preview; --adopt <path> to re-adopt a file you edited)\n\n` +
           `Usage: vortex <command> [args...]\n`,

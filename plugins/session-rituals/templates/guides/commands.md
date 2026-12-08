@@ -20,14 +20,15 @@ Everything else is run directly: `npx vortex <command> [args]`. `npx vortex --li
 
 | Command | What it does |
 |---|---|
-| `vortex init` · `status` · `import` · `doctor` · `update` · `help` | Instance operations: first-time setup, state report, bringing an existing notes folder into `data/`, health diagnosis, refreshing the framework templates (`--dry-run`, `--adopt <path>` — see `framework-updates.md`). |
+| `vortex init` · `status` · `import` · `doctor` · `update` · `help` | Instance operations: first-time setup, state report, bringing an existing notes folder into `data/`, health diagnosis, refreshing the framework templates (`--dry-run`, `--adopt <path>` — see `framework-updates.md`), listing these. |
+| `vortex ontos check` · `ontos why <object>` | The optional knowledge-graph add-on: its status, and the decision trail behind an object (`ontos.md`). |
 | `vortex global-setup` | Use VortEX from **any** folder — merges an instance pointer and the session hooks into the global `~/.claude` (merge-safe, idempotent; `--decline` to dismiss the offer). |
 | `vortex session-start [--full]` | The start-of-session report — recent work, current counts, the time. `--full` prints it without the size budget. |
 | `vortex log <section>` | Append a section to today's worklog (creates the entry if needed). The body is read from stdin (pipe it in); without one only the heading is added, and you write the body into the file. |
 | `vortex handoff "<title>"` | Create a hand-off file under `data/_handoff/` and return its path to fill in. |
 | `vortex decision <slug> <title>` | Create a new decision-log entry from the template. |
 | `vortex agenda` | The synthesis behind `/agenda`. |
-| `vortex reindex [dir]` | Regenerate `_INDEX.md` for a category (or all), and rebuild the always-on bundle. Idempotent. |
+| `vortex reindex [dir]` | Regenerate `_INDEX.md` for a category (or all). The always-on bundle is rebuilt too when no category is given, or when it is `_memory` or `_guides`. Idempotent. |
 | `vortex check-updates` | Ask the npm registry whether a newer `@vortex-os/base` exists (read-only; prints the exact update command). |
 | `vortex upgrade [--dry-run]` | Install the newest `@vortex-os/base` and add-ons, then apply their templates: backs up first, stops and restarts the dashboard, and restores the previous version if the install fails. Ask the user before running it (`framework-updates.md`). |
 | `vortex vectorize` | Build or refresh the conversation search index now (normally the session-start background worker does it; needs the `memory-extended` add-on). |
