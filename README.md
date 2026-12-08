@@ -20,7 +20,7 @@ VortEX gives your coding agents (Claude Code, Codex CLI, Gemini CLI, Cursor) a s
 
 ## What you get
 
-- **One rule file, many agents.** `AI-RULES.md` is the single source of truth; each agent auto-loads a thin entry file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`) that points back to it.
+- **A small core, guides on demand, many agents.** `AI-RULES.md` is the single source of truth: a core of under 16,000 characters — what applies on every turn, plus a table that says which guide under `.agent/guides/` to read in which situation. Each agent auto-loads a thin entry file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`) that points back to it. Your own rules live beside it in `data/` (short ones as memories, longer procedures as user guides) and are never touched by an update.
 - **Session rituals.** A session-start report (recent work, open hand-offs, warnings, update notices), automatic worklog timing, session hand-offs, a decision log, and `/agenda` and `/resume` for picking the thread back up.
 - **Two-tier memory.** `scope: always` rules load every session; everything else stays a one-line index entry until it becomes relevant.
 - **Conversation archive.** Finished sessions are normalized into `data/_session-archive/` and can be searched later.
@@ -60,7 +60,7 @@ claude                                                   # or codex, gemini, cur
 
 `npx vortex init` is non-destructive (it skips existing files) and creates:
 
-- the per-agent entry files `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, all pointing at `AI-RULES.md`;
+- the per-agent entry files `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, all pointing at `AI-RULES.md`, and the on-demand guides it routes to in `.agent/guides/`;
 - the `data/` skeleton, a user-profile memory and today's first worklog;
 - `.claude/settings.json` with the session hooks (`npx vortex session-start` / `session-end`) and a write guard, plus the slash commands in `.claude/commands/`;
 - `.agent/vortex.json` (your settings) and a minimal `package.json`.

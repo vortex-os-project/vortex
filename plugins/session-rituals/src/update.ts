@@ -1110,7 +1110,7 @@ export async function runTemplatesUpdate(
           ]
         : [
             "This instance has no ownership manifest (data/.vortex/ownership.json).",
-            "Run `/vortex init` to write one (non-destructive — it reconciles against your current files).",
+            "Run `npx vortex init` to write one (non-destructive — it reconciles against your current files).",
           ],
     };
   }

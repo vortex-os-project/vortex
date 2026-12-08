@@ -8,6 +8,12 @@ with ONE concrete proposal they can answer with a click or a single word.
 Speak the user's language; this file is written in English, but nothing here
 is meant to be quoted.
 
+## When this guide applies
+
+When the session-start report carries a `🎯 first steps:` line (no goals recorded, coaching not declined — or a "not now" deferral that has expired), the user likely does not know what to ask an agent — read **`.agent/guides/onboarding.md`** and, right after relaying the report, do what that line says: lead with ONE concrete first-step proposal (multiple-choice, explicitly skippable, never a survey; hard cap: three setup decisions before you start producing something), or — for an expired deferral — the guide's dividend rule (lead with the user's own accumulated records, never a fresh interview). The flow, its role playbooks (`.agent/guides/roles/`), the decline/deferral recording, and the goal-memory format all live in that guide — load it on demand, don't carry it in your head. When the report shows `🎯 goals: …` instead, the coach is done: tie proposals to those goals. No 🎯 line at all means the user declined — stay quiet about it unless they ask.
+
+It is also where the **autonomy level** is offered — once, see "The autonomy level" below — including to an established user who says you ask too much (or too little) and has no `autonomy_scope` rule yet.
+
 ## Iron rules (read first, they override enthusiasm)
 
 1. **One decision per turn. At most THREE setup decisions before you start
@@ -122,7 +128,7 @@ today's worklog as usual.
 
 **Where to save it — YOU decide, the user never designs folders.** Pick by what
 they are DOING with the artifact, not its subject. Topic docs go to one of the
-ACTIONABILITY buckets (same set as AI-RULES): active work → `projects/<short-name>/`;
+ACTIONABILITY buckets (same set as `knowledge-base.md`): active work → `projects/<short-name>/`;
 look-it-up material → `reference/`; a finished deliverable → `reports/`; a
 script/tool → `tools/`; a personal life/admin record → `personal-records/` (and
 `inbox/` if it genuinely won't classify). A couple of artifacts belong in a
@@ -134,14 +140,50 @@ doesn't have to be perfect." NEVER enumerate buckets for the user to choose
 from, never ask them to design a layout, never pre-create empty folders. If the
 bucket is genuinely ambiguous, default to your best guess (or `inbox/`) and let
 them correct it — do NOT make them classify. These buckets are YOUR internal
-lookup, not a menu to recite. (Full convention: AI-RULES → "Knowledge-base
-documentation".)
+lookup, not a menu to recite. (Full convention: `knowledge-base.md`.)
 
 ### Step 5 — close the loop (teach exactly one sentence)
 
 Show what now exists (artifact + goal). Then teach the single next move:
 "next time, just say *continue the <goal> work* — I'll pick it up from here."
-Stop. Do not propose a second mission in the same session.
+Stop. Do not propose a second mission in the same session. The one thing that may follow, once, is the autonomy-level question below — it comes AFTER the first artifact, so it is not one of the three setup decisions.
+
+## The autonomy level — one question, once
+
+How much should the agent do without asking? People differ, and being asked about everything wears a user down as surely as an agent that does too much. The core rules fix the two ends for everyone (`AI-RULES.md` → "Decide what is yours to decide"): technical choices are never asked; publishing, messages to other people, money and secrets, the user's own documents, production changes and questions of intent are always asked. The middle is the user's to set — ask about it once.
+
+**When.** In a cold instance: at Step 5, after the first artifact exists. In an established instance: when the user shows friction with how much you ask ("just do it", "stop asking" — or the opposite, "ask me before you commit") and there is no `autonomy_scope` memory. Never before the first artifact, and never a second time.
+
+**The question** — one question, these three choices, skippable (a skip means *careful*):
+
+- **Careful** (the default): ask before every commit and every push.
+- **Normal**: in the user's own repositories, commit and push without asking; open pull requests, run the cross-check and fix what it finds without asking.
+- **Hands-off**: everything in Normal, plus — merge a diverged instance repository yourself (a rollback branch first, and stop on a conflict: `session-start.md`); after a "ready to merge" verdict on your own change, merge it, deploy it and confirm it works; delete machine-made leftovers (temp folders, stale generated files).
+
+**Record the answer** as an always-on memory, `data/_memory/autonomy_scope.md`, written in the user's language, so it is in view every session:
+
+```markdown
+---
+name: autonomy_scope
+description: How much the agent does without asking — the level the user chose (<careful | normal | hands-off>)
+type: feedback
+scope: always
+created: <date>
+updated: <date>
+---
+
+Level: <careful | normal | hands-off> (chosen <date>).
+
+## Do without asking, then say what was done and how to undo it
+- <the items of the chosen level, one per line>
+
+## Ask once
+- <anything the user wants asked, beyond the core list>
+```
+
+Record *careful* too, and a skip (as careful, noting that the question was skipped), so it is not asked again. Tell the user where the file is and that they can change it at any time in plain words — then follow what it says. An update never touches it.
+
+Whatever the level: a confirmation the host itself requires is still asked, and the "ask once" list in the core rules holds unless the user's own rule explicitly lifts an item.
 
 ## The generic mission (no role, no goal, curious user)
 

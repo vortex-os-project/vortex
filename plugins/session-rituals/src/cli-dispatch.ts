@@ -241,7 +241,7 @@ function resolveOntosRebuildScript(repoRoot: string): string | null {
   }
 }
 
-const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup", "ontos"] as const;
+const VORTEX_SUBCOMMANDS = ["init", "status", "import", "doctor", "update", "sync", "global-setup", "ontos", "help"] as const;
 
 export interface CliIo {
   /** Write a chunk to stdout. Default: `process.stdout.write`. */
@@ -756,16 +756,22 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  session-tick   —  mid-session archive streaming (Stop hook; opt-in via autoRecord.archiveTickMinutes — throttled, archive-only push, never pulls)\n` +
           `  catch-up       —  explicit archive sync now (ingest closed sessions, sweep raw copies, auto-commit, opt-in push); run before a manual sync\n` +
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
+          `  upgrade        —  install the newest @vortex-os/base and add-ons, then apply their templates (backs up first, restores on a failed install; \`--dry-run\` prints the plan)\n` +
+          `  vectorize      —  build or refresh the conversation search index now (the session-start background worker normally does this)\n` +
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
           `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
           `  source-map     —  queryable map of your own source code (\`index\` rebuilds from .agent/vortex.json sourceMap.targets; \`find <term>\` answers "does my X do Y? where?"; \`stats\`)\n` +
           `  dashboard      —  local read-only status dashboard on 127.0.0.1 (\`status\`/\`stop\`; \`enable\`/\`disable\` = auto-launch at session start via .agent/vortex.json dashboard.autoLaunch)\n` +
           `  guard          —  deterministic hooks (\`write\` = PreToolUse control-byte deny; \`failure-admission\` = Stop self-admission nudge; wired by \`vortex init\`)\n\n` +
-          `Instance shortcuts (also available as \`/vortex <sub>\`):\n` +
+          `Instance commands (\`npx vortex <sub>\`):\n` +
           `  init   —  first-time setup: routers + data/ + hooks + slash-commands\n` +
           `  status —  instance state report\n` +
           `  import —  bring an existing notes folder into data/\n` +
           `  doctor —  health diagnosis\n` +
+          `  help   —  list these with a one-line description each\n` +
+          `  ontos  —  the optional knowledge-graph add-on (\`check\` = status; \`why <object>\` = the decision trail behind it)\n` +
+          `  sync   —  framework-developer workflow (git pull, npm install, build, verify); not needed on an npm install\n` +
+          `  global-setup  —  use VortEX from any folder (merges an instance pointer and the session hooks into ~/.claude; \`--decline\` dismisses the offer)\n` +
           `  update —  refresh framework templates from the installed package (hash-guarded; --dry-run to preview; --adopt <path> to re-adopt a file you edited)\n\n` +
           `Usage: vortex <command> [args...]\n`,
       );
@@ -1742,7 +1748,7 @@ async function runSessionStart(
   const report = await collectSessionStartReport(ctx, { environment });
 
   // Backfill detection: days with commits but no worklog (git-based; no LLM) —
-  // the agent reconstructs those worklogs (AI-RULES.md "Default behaviors").
+  // the agent reconstructs those worklogs (`.agent/guides/worklog.md`).
   // Gated on worklog + backfill being on, and on a clean pull (don't surface a
   // backfill target while the tree is diverged; the same day may already be
   // logged on the unmerged side).
@@ -1909,7 +1915,7 @@ async function runSessionStart(
   // the add-on is installed AND its index exists; best-effort — a missing/broken add-on
   // (or a corrupt index) degrades to no line. Gate on existsSync FIRST so an absent index
   // is free AND the OntosStore constructor (which CREATES the db) is never called for a
-  // missing index. The agent acts on the line per the AI-RULES ontos guidance.
+  // missing index. The agent acts on the line per `.agent/guides/ontos.md`.
   let ontosStatus: {
     objects: number;
     relations: number;

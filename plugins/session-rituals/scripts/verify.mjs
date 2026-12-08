@@ -4346,6 +4346,76 @@ try {
       return "user's guide kept, framework version parked, stock guides left to update";
     });
 
+    // What the user is told to type must exist. Only five slash commands are
+    // installed (`templates/commands/`); `vortex`, `log`, `session-start`,
+    // `decision` and `reindex` are CLI commands, so a slash spelling of them in
+    // anything the user or the agent reads is a command that is not there.
+    {
+      const base = join(repoRootForVerify(), "plugins", "session-rituals");
+      const NOT_SLASH = /(^|[^a-zA-Z0-9_.:\/-])\/(vortex|log|session-start|decision|reindex)(?![a-zA-Z0-9_-])/;
+      const files = [];
+      const walkS = async (dir, exts) => {
+        for (const e of await readdir(dir, { withFileTypes: true })) {
+          const p = join(dir, e.name);
+          if (e.isDirectory()) await walkS(p, exts);
+          else if (e.isFile() && exts.some((x) => e.name.endsWith(x))) files.push(p);
+        }
+      };
+      await walkS(join(base, "src"), [".ts"]);
+      await walkS(join(base, "templates"), [".md", ".cursorrules"]);
+      const hits = [];
+      for (const f of files) {
+        const isCode = f.endsWith(".ts");
+        (await readFile(f, "utf8")).split("\n").forEach((line, i) => {
+          const t = line.trimStart();
+          // comments describe the internal command registry (where the names do carry a slash)
+          if (isCode && (t.startsWith("*") || t.startsWith("//") || t.startsWith("/*"))) return;
+          if (NOT_SLASH.test(line)) hits.push(`${f.slice(base.length + 1).split("\\").join("/")}:${i + 1}`);
+        });
+      }
+      const installed = (await readdir(join(base, "templates", "commands"))).filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3)).sort();
+      // …and the two the messages now point at instead must really run
+      let helpOut = "";
+      const helpCode = await runVortexCli(["help"], { stdout: (s) => (helpOut += s), stderr: (s) => (helpOut += s) });
+      if (hits.length > 0) {
+        fail(`slash spelling of a command that is not installed as a slash command (write \`npx vortex …\`): ${hits.slice(0, 12).join(", ")}`);
+      } else if (JSON.stringify(installed) !== JSON.stringify(["agenda", "curate", "handoff", "recall", "resume"])) {
+        fail(`the installed slash commands changed (${installed.join(", ")}) — update this check and \`guides/commands.md\` together`);
+      } else if (helpCode !== 0 || !/update/.test(helpOut) || /Unknown command/i.test(helpOut)) {
+        fail(`\`npx vortex help\` is what the messages point at, so it must list the instance commands; got code ${helpCode}: ${helpOut.slice(0, 200)}`);
+      } else {
+        // every command the commands guide's CLI table names must be in `--list`
+        // (the guide tells the agent that `--list` prints the hand-run commands)
+        let listOut = "";
+        await runVortexCli(["--list"], { stdout: (s) => (listOut += s), stderr: (s) => (listOut += s) }); // the list goes to stderr
+        const guide = (await readFile(join(base, "templates", "guides", "commands.md"), "utf8")).replace(/\r\n/g, "\n");
+        const tableStart = guide.indexOf("## The CLI");
+        const inList = (n) => new RegExp(`(^|\\n)\\s+${n}\\s+—`).test(listOut);
+        // (1) every command the guide's CLI table names — ALL of a row's first cell
+        //     (`vortex init` · `status` · …), not only the first
+        const named = [...guide.slice(tableStart).matchAll(/^\| ([^|]+) \|/gm)]
+          .flatMap((m) => [...m[1].matchAll(/`(?:vortex )?([a-z][a-z-]*)(?: [^`]*)?`/g)].map((x) => x[1]));
+        const unlisted = [...new Set(named)].filter((n) => !inList(n));
+        // (2) every command the CLI actually dispatches — read from the source, so a
+        //     new one cannot be added without listing it or declaring it plumbing
+        const src = await readFile(join(base, "src", "cli-dispatch.ts"), "utf8");
+        const dispatched = new Set([...src.matchAll(/\b(?:name|cmd|argv\[0\]) === "([a-z][a-z-]*)"/g)].map((m) => m[1]));
+        const subs = (src.match(/const VORTEX_SUBCOMMANDS = \[([^\]]*)\]/)?.[1] ?? "").match(/[a-z][a-z-]*/g) ?? [];
+        for (const s of subs) dispatched.add(s);
+        // called by hooks and slash commands, never typed by a person
+        const PLUMBING = new Set(["now-record", "curate-candidates", "curate-preview", "curate-accept", "curate-decline", "vortex"]);
+        const undeclared = [...dispatched].filter((n) => !PLUMBING.has(n) && !inList(n)).sort();
+        const stalePlumbing = [...PLUMBING].filter((n) => !dispatched.has(n));
+        if (named.length < 12 || unlisted.length > 0) {
+          fail(`commands.md names CLI commands that \`vortex --list\` does not print: ${unlisted.join(", ") || "(table not found)"}`);
+        } else if (dispatched.size < 15 || subs.length < 5 || undeclared.length > 0 || stalePlumbing.length > 0) {
+          fail(`\`vortex --list\` must print every command the CLI dispatches, except declared plumbing — not listed: ${undeclared.join(", ") || "-"}; plumbing no longer dispatched: ${stalePlumbing.join(", ") || "-"} (found ${dispatched.size} dispatched)`);
+        } else {
+          log(`command spellings OK (${files.length} source and template files carry no slash spelling of a CLI-only command; \`vortex help\` runs; all ${new Set(named).size} commands the guide's CLI table names and all ${dispatched.size - PLUMBING.size} hand-run commands the CLI dispatches are in \`--list\`)`);
+        }
+      }
+    }
+
     // the shipped history must list the CURRENT version of every template, so a
     // template change cannot ship without re-running update-template-history.mjs
     {
@@ -4373,6 +4443,112 @@ try {
       else if (missing.length > 0) fail(`templates/history.json does not list the current version of: ${missing.join(", ")} — ${HOW}`);
       else if (Object.keys(hist.files).some((k) => k.startsWith("config/"))) fail("templates/history.json must not list config/ (the user's settings file is never offered for adoption)");
       else log(`template history OK (current version of every non-config template listed; ${Object.keys(hist.files).length} templates)`);
+    }
+
+    // the rules files stay small, and the core's guide table and the guide files
+    // agree in both directions — enforced here so they cannot grow back or drift
+    {
+      const tdir = join(repoRootForVerify(), "plugins", "session-rituals", "templates");
+      const readT = async (...rel) => (await readFile(join(tdir, ...rel), "utf8")).replace(/\r\n/g, "\n");
+      const core = await readT("routers", "AI-RULES.md");
+      const claude = await readT("routers", "CLAUDE.md");
+      const problems = [];
+      const CORE_CHARS = 16_000; const CORE_LINES = 220; const CORE_LINE_CHARS = 600; const CLAUDE_CHARS = 3_000; const GUIDE_LINES = 400;
+      const coreLines = core.split("\n");
+      if (core.length > CORE_CHARS) problems.push(`AI-RULES.md is ${core.length} chars (budget ${CORE_CHARS}) — move detail into a guide instead of raising the budget`);
+      if (coreLines.length > CORE_LINES) problems.push(`AI-RULES.md has ${coreLines.length} lines (budget ${CORE_LINES})`);
+      const longLine = coreLines.findIndex((l) => l.length > CORE_LINE_CHARS);
+      if (longLine >= 0) problems.push(`AI-RULES.md line ${longLine + 1} is ${coreLines[longLine].length} chars (budget ${CORE_LINE_CHARS})`);
+      if (claude.length > CLAUDE_CHARS) problems.push(`CLAUDE.md is ${claude.length} chars (budget ${CLAUDE_CHARS})`);
+      // the pre-send block: one whole block, with its checks in it, as the last thing in the file
+      {
+        const open = coreLines.indexOf("<critical_rules>");
+        const close = coreLines.lastIndexOf("</critical_rules>");
+        const lastLine = core.trimEnd().split("\n").pop();
+        const checks = open >= 0 && close > open ? coreLines.slice(open + 1, close).filter((l) => l.startsWith("- ")).length : 0;
+        if (lastLine !== "</critical_rules>" || open < 0 || close < open || coreLines.filter((l) => l === "<critical_rules>").length !== 1 || checks < 5) {
+          problems.push(`AI-RULES.md must END with one whole <critical_rules> block holding its checks (found ${checks} check line(s); closest to what the agent writes next)`);
+        }
+      }
+      for (const imp of ["@AI-RULES.md", "@data/_indexes/always-on.md"]) {
+        if (!claude.split("\n").includes(imp)) problems.push(`CLAUDE.md lost its \`${imp}\` import line`);
+      }
+
+      // every guide file on disk, by its path under guides/
+      const guideFiles = [];
+      const walkG = async (dir, rel = "") => {
+        for (const e of await readdir(dir, { withFileTypes: true })) {
+          const r = rel ? `${rel}/${e.name}` : e.name;
+          if (e.isDirectory()) await walkG(join(dir, e.name), r);
+          else if (e.isFile() && e.name.endsWith(".md")) guideFiles.push(r);
+        }
+      };
+      await walkG(join(tdir, "guides"));
+      for (const g of guideFiles) {
+        const n = (await readT("guides", ...g.split("/"))).split("\n").length;
+        if (n > GUIDE_LINES) problems.push(`guides/${g} has ${n} lines (budget ${GUIDE_LINES})`);
+      }
+
+      // the table: the section between its heading and the next heading
+      const tableStart = coreLines.findIndex((l) => l.startsWith("## When this happens"));
+      const tableEnd = coreLines.findIndex((l, i) => i > tableStart && l.startsWith("## "));
+      const tableRows = tableStart < 0 ? [] : coreLines.slice(tableStart, tableEnd < 0 ? undefined : tableEnd).filter((l) => l.startsWith("| "));
+      const named = new Set(tableRows.flatMap((l) => [...l.matchAll(/`([a-z][a-z0-9/-]*\.md)`/g)].map((m) => m[1])));
+      if (tableStart < 0 || named.size === 0) problems.push("AI-RULES.md has no guide table (\"## When this happens …\")");
+      for (const g of named) if (!guideFiles.includes(g)) problems.push(`the guide table names \`${g}\`, which is not shipped under templates/guides/`);
+      // every top-level guide must be reachable from the table (role playbooks are reached through onboarding.md)
+      for (const g of guideFiles) if (!g.includes("/") && !named.has(g)) problems.push(`guides/${g} is shipped but no row of the guide table sends the agent to it`);
+      // the coding pack: one file per kind the bundle resolves, plus its README
+      if (!guideFiles.includes("coding/README.md")) problems.push("coding/README.md is missing — the guide table sends the agent there when the coding path table is not in view");
+      if (!core.includes("`coding/README.md`")) problems.push("the guide table no longer names `coding/README.md`");
+      for (const kind of ["principles", "bugfix", "feature", "refactor", "investigate", "ui"]) {
+        if (!guideFiles.includes(`coding/default/${kind}.md`)) problems.push(`the default coding pack has no ${kind}.md`);
+      }
+      // a guide name mentioned anywhere in the core or in a guide must exist
+      const NOT_GUIDES = new Set(["AI-RULES.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", "MEMORY.md", "README.md"]);
+      // Where a reference leads. A path (`coding/README.md`, `.agent/guides/x.md`)
+      // must be that exact file. A bare name is a top-level guide, or a file in
+      // the referring file's own folder or below it (a pack's files name each other).
+      const resolves = (ref, fromDir) => {
+        if (ref.full || ref.name.includes("/")) return guideFiles.includes(ref.name);
+        if (guideFiles.includes(ref.name)) return true;
+        return fromDir !== "" && guideFiles.some((g) => g.startsWith(fromDir + "/") && g.split("/").pop() === ref.name);
+      };
+      // A reference to a guide comes in three spellings: a bare name (`worklog.md`),
+      // a path inside the guides folder (`coding/README.md`, `roles/developer.md`),
+      // or the full instance path (`.agent/guides/cross-check.md`). Any other path
+      // is an example of the user's own files.
+      const refsIn = (text) =>
+        [...text.matchAll(/`((?:\.agent\/guides\/)?[a-z][a-zA-Z0-9/_-]*\.md)`/g)]
+          .map((m) => m[1])
+          .map((r) => ({ full: r.startsWith(".agent/guides/"), name: r.replace(/^\.agent\/guides\//, "") }))
+          .filter((r) => !NOT_GUIDES.has(r.name) || r.full)
+          .filter((r) => r.full || !r.name.includes("/") || r.name.startsWith("coding/") || r.name.startsWith("roles/"));
+      // the check itself: every spelling of a missing guide is caught, and a real
+      // name in the WRONG folder is not accepted for the right one
+      {
+        const probe = refsIn("see `nope-a.md`, `coding/nope-b.md`, `roles/nope-c.md` and `.agent/guides/nope-d.md`; not `data/_guides/mine.md`, `AI-RULES.md` or `x.md.new`");
+        const wrongFolder = refsIn("`.agent/guides/bugfix.md` `bugfix.md` `coding/bugfix.md`"); // the file is coding/default/bugfix.md
+        const rightOnes = refsIn("`.agent/guides/coding/default/bugfix.md` `coding/README.md` `worklog.md`");
+        if (
+          JSON.stringify(probe.map((r) => r.name)) !== JSON.stringify(["nope-a.md", "coding/nope-b.md", "roles/nope-c.md", "nope-d.md"]) ||
+          probe.some((r) => resolves(r, "")) ||
+          wrongFolder.length !== 3 || wrongFolder.some((r) => resolves(r, "")) ||
+          rightOnes.length !== 3 || !rightOnes.every((r) => resolves(r, "")) ||
+          !resolves({ full: false, name: "bugfix.md" }, "coding") || !resolves({ full: false, name: "principles.md" }, "coding/default")
+        ) {
+          problems.push(`the guide-reference check is not sound: ${JSON.stringify({ probe, wrongFolder: wrongFolder.map((r) => resolves(r, "")), rightOnes: rightOnes.map((r) => resolves(r, "")) })}`);
+        }
+      }
+      for (const r of refsIn(core)) if (!resolves(r, "")) problems.push(`AI-RULES.md points at \`${r.name}\`, which is not a shipped guide at that path`);
+      for (const g of guideFiles) {
+        const fromDir = g.includes("/") ? g.slice(0, g.lastIndexOf("/")) : "";
+        for (const r of refsIn(await readT("guides", ...g.split("/")))) {
+          if (!resolves(r, fromDir) && !/^(user_|goal_|autonomy_)/.test(r.name)) problems.push(`guides/${g} points at \`${r.name}\`, which is not a shipped guide at that path`);
+        }
+      }
+      if (problems.length > 0) fail(`rules structure: ${problems.join(" | ")}`);
+      else log(`rules structure OK (AI-RULES.md ${core.length}/${CORE_CHARS} chars, ${coreLines.length}/${CORE_LINES} lines; CLAUDE.md ${claude.length}/${CLAUDE_CHARS}; ${named.size} guides in the table, all shipped and all reachable; ${guideFiles.length} guide files within ${GUIDE_LINES} lines; coding pack complete)`);
     }
 
     // the report lines the session start prints from the same dry run
@@ -5505,7 +5681,7 @@ try {
         fail(`agenda empty — expected isEmpty with nothing, got ${JSON.stringify(rep)}`);
       } else {
         const md = renderAgenda(rep);
-        if (!md.includes("fresh instance") || !md.includes("/vortex init")) {
+        if (!md.includes("fresh instance") || !md.includes("`npx vortex init`") || /`\/(vortex|log|session-start|decision|reindex)\b/.test(md)) {
           fail(`agenda empty render — missing getting-started nudge`);
         } else {
           log(`agenda empty OK (new instance → getting-started nudge)`);
@@ -7964,8 +8140,8 @@ async function verifyVortex(log, fail) {
         fail(`/vortex init (detect) should have detected mock obsidian-vault, got externalFolders=${JSON.stringify(detect.externalFolders)}`);
       } else if (!detect.externalFolders.some((f) => f.basename === "obsidian-vault" && f.mdCount === 2)) {
         fail(`/vortex init (detect) expected obsidian-vault with mdCount=2, got: ${JSON.stringify(detect.externalFolders)}`);
-      } else if (!detect.nextActions.some((a) => a.includes("/vortex import --from"))) {
-        fail(`/vortex init (detect) nextActions should include /vortex import hint`);
+      } else if (!detect.nextActions.some((a) => a.includes("npx vortex import --from")) || detect.nextActions.some((a) => /(^|\s)\/vortex /.test(a))) {
+        fail(`/vortex init (detect) nextActions should include the \`npx vortex import\` hint (and no slash spelling of a command that is not installed as one)`);
       } else {
         log(`/vortex init (detect) OK (detected obsidian-vault with 2 .md files, import hint present)`);
       }

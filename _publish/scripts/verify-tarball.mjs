@@ -193,6 +193,13 @@ try {
   }
   for (const r of indexed.keys()) if (!shipped.includes(r)) problems.push(`index lists a file that is not shipped: ${r}`);
   if (tIndex.baseVersion !== version) problems.push(`template index is for base ${tIndex.baseVersion}, the package is ${version}`);
+  // The rules files are read on every turn: the shipped ones must be within
+  // budget (the plugin verify checks the source; this checks the artifact).
+  const shippedChars = (rel) => readFileSync(join(installedTemplates, ...rel.split("/")), "utf8").replace(/\r\n/g, "\n").length;
+  for (const [rel, budget] of [["routers/AI-RULES.md", 16_000], ["routers/CLAUDE.md", 3_000]]) {
+    const n = shippedChars(rel);
+    if (n > budget) problems.push(`${rel} is ${n} chars, over its budget of ${budget}`);
+  }
   if (problems.length > 0) fail(`template set is not consistent:\n  - ${problems.join("\n  - ")}`);
   checks.push(`templates: ${shipped.length} file(s) shipped, each in the index with the right hash and in history.json`);
 

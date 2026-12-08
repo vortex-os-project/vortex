@@ -33,49 +33,149 @@
       "sha256": "95a0be5c447beefcf274108e45ed76644222bf6c16ab85cbb9fe8e77ab6778d2"
     },
     {
+      "templateId": "guides/adopt-rules.md",
+      "path": "guides/adopt-rules.md",
+      "sha256": "fd4cb02463d982d45b898fb529444591a9908b2ae0c4d244eb56a266ca5d33aa"
+    },
+    {
+      "templateId": "guides/ambient.md",
+      "path": "guides/ambient.md",
+      "sha256": "7590009e872dd45ee84f2a03095a2a05f561c9f097b97f3a95d273c9366a3d32"
+    },
+    {
+      "templateId": "guides/archive-sync.md",
+      "path": "guides/archive-sync.md",
+      "sha256": "e4245b5a82d2782be40f18eba00aef7415df94d81b7ac18622c519aec3853a3a"
+    },
+    {
+      "templateId": "guides/coding/default/bugfix.md",
+      "path": "guides/coding/default/bugfix.md",
+      "sha256": "33e5f2892dacaf586f6e79ce0d1875f59ca97fe2fd3c9a73c216e673ad3024c8"
+    },
+    {
+      "templateId": "guides/coding/default/feature.md",
+      "path": "guides/coding/default/feature.md",
+      "sha256": "eb0a0c0bf3bfe294af3deee5138b8a80f9f31e843321891421b7e351e63a5168"
+    },
+    {
+      "templateId": "guides/coding/default/investigate.md",
+      "path": "guides/coding/default/investigate.md",
+      "sha256": "e84699789f5987bb97dec9586a510204ad8b23d93f54fd15f3a0acd883f9bde2"
+    },
+    {
+      "templateId": "guides/coding/default/principles.md",
+      "path": "guides/coding/default/principles.md",
+      "sha256": "1e95ded9a5d7b0a11826568e5e994b33c2ed74cd187230b5b60aa4e59f889dc6"
+    },
+    {
+      "templateId": "guides/coding/default/refactor.md",
+      "path": "guides/coding/default/refactor.md",
+      "sha256": "558ac70ea49b8cde70f01a176eaac265550462ad8333988a14cab75bfdb67a9e"
+    },
+    {
+      "templateId": "guides/coding/default/ui.md",
+      "path": "guides/coding/default/ui.md",
+      "sha256": "6b2a69c2b252100362fedffe1d76b030b19875c24f964f7ab29ee0dd10cbef24"
+    },
+    {
+      "templateId": "guides/coding/README.md",
+      "path": "guides/coding/README.md",
+      "sha256": "c058d9415a6e15b39d8f07e92ceaeca6af515a7323a8f0e913f55062f9cdc59d"
+    },
+    {
+      "templateId": "guides/commands.md",
+      "path": "guides/commands.md",
+      "sha256": "c6a03249e62c5048d7c393fc60d9dd10f579cdcce5e05eb75c4ee8d28efef948"
+    },
+    {
+      "templateId": "guides/cross-check.md",
+      "path": "guides/cross-check.md",
+      "sha256": "085e1b91bc4005bba683bcd79e3e1614afc0c0bc15d512a6a247ece5abf0fc5a"
+    },
+    {
+      "templateId": "guides/delegation.md",
+      "path": "guides/delegation.md",
+      "sha256": "85fd64291447cb5dc918760c86f8207916f55851ceecabb3eb3bb492ee68e35a"
+    },
+    {
+      "templateId": "guides/framework-updates.md",
+      "path": "guides/framework-updates.md",
+      "sha256": "6dce1e47dcee7d5060c5976d1f49ec449f13d83fe8ae23a568377406763013af"
+    },
+    {
+      "templateId": "guides/handoff.md",
+      "path": "guides/handoff.md",
+      "sha256": "03848b7bac662e95c79c1cb511f564a8b7e13a5246f88d3e832ea10c9bf69810"
+    },
+    {
+      "templateId": "guides/knowledge-base.md",
+      "path": "guides/knowledge-base.md",
+      "sha256": "7990ae6fe030412aadbdc1f6d3433296fde7775efea6cc4ab211904b4126ec63"
+    },
+    {
       "templateId": "guides/onboarding.md",
       "path": "guides/onboarding.md",
-      "sha256": "26029f7cc6646bcf640b3ef57f969af1e965bd7b5b98d4475d9daf0f909f2168"
+      "sha256": "8f701d41ca2d5e78ad8af9d7e5e1bf8de4c3d81feccf94d977c9984aaa4fc992"
+    },
+    {
+      "templateId": "guides/ontos.md",
+      "path": "guides/ontos.md",
+      "sha256": "869579537e886bad74ccfe36e5df4afc5292efcd336757087f380a7568ebab0e"
+    },
+    {
+      "templateId": "guides/records.md",
+      "path": "guides/records.md",
+      "sha256": "bce7892a3d0fff97ba4a45d45f6aa729ff82ddae82b03a6d6b69ebffb5871255"
     },
     {
       "templateId": "guides/roles/developer.md",
       "path": "guides/roles/developer.md",
-      "sha256": "aa6f533d1a2572447e2623e8347949e12e5ed603012a5f4ea69277cee132f11f"
+      "sha256": "2025387e84a9dadb0818c502991cb3831924581ef09c885e89142ee6b7e2006b"
     },
     {
       "templateId": "guides/roles/office-worker.md",
       "path": "guides/roles/office-worker.md",
-      "sha256": "12458e94f138d3e11199e30a1668585fe765c2c664558c57b9d3243141bff83f"
+      "sha256": "cc2a1e0cfc2f752bc0f3653fb250a47efa6d8db6fef752b473a409c74b1512ab"
     },
     {
       "templateId": "guides/roles/system-engineer.md",
       "path": "guides/roles/system-engineer.md",
-      "sha256": "2c9a46272fc785a87529b1f8ca7212c2e4a4327f6321c8d6d07cecab9286a0f8"
+      "sha256": "dfa9f5c09895e61f779206997b197d7aa3e8c8626faad5d9d69a8c4b3614fa2f"
+    },
+    {
+      "templateId": "guides/session-start.md",
+      "path": "guides/session-start.md",
+      "sha256": "1dfb696be9fe7219c642edd279db9a544ae76a947aa8edf62cbbed3125a0fe5b"
+    },
+    {
+      "templateId": "guides/worklog.md",
+      "path": "guides/worklog.md",
+      "sha256": "74fb6a0580dfec6d89209107034fe02a15a2e186c976b9e779e0993a19acb97b"
     },
     {
       "templateId": "routers/.cursorrules",
       "path": "routers/.cursorrules",
-      "sha256": "7c65d1e3b1072ed31607f91db790a24d45dbf6c5c81da94a9f036e7220479192"
+      "sha256": "dbe69b8da1353ecc36dbd3d86a8967a20342858c2dd3dc30e0082fb3db76591e"
     },
     {
       "templateId": "routers/AGENTS.md",
       "path": "routers/AGENTS.md",
-      "sha256": "d4a0c19db3bc0825c266c0113d873b97b758268b7d0661df739f87498d642e68"
+      "sha256": "06a8c4de51f3b68515722d3c58e16c512e50199e8e2151b0b24595893ee2eeea"
     },
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "c042fb81bc14465b7c7906d10579868a268ef84b83de9db8c2554711d24da097"
+      "sha256": "c5eba94b43c8c4ddb717414474f5d821e9167039544d54c8804debabc97b34be"
     },
     {
       "templateId": "routers/CLAUDE.md",
       "path": "routers/CLAUDE.md",
-      "sha256": "13701c5d35de096dd10353fba1c8d6df80255db909ada229e0ab35716fb2f250"
+      "sha256": "43cf28b8fd6241b6529812f00e7fadee6b1f247cbc7ebdbb377591383619aea6"
     },
     {
       "templateId": "routers/GEMINI.md",
       "path": "routers/GEMINI.md",
-      "sha256": "3d9cebec69c2ed6802cdd1b7e0ae89c122ee782508441dfb2fe35add55b9eb5e"
+      "sha256": "41b3dc02715fee43221ec627108b1c79001b5280069226885b6252935ce955fd"
     }
   ]
 }

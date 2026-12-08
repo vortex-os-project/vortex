@@ -26,7 +26,7 @@ localize and adapt — never quote verbatim.
 Mission shape (all): read what they point you at, or interview with ONE small
 choice batch → draft IN CHAT with explicit "unknown — verify" marks → show it →
 **propose saving the result as their first `data/` record**, in the right
-actionability bucket (see AI-RULES → "Knowledge-base documentation"): the code
+actionability bucket (see `knowledge-base.md`): the code
 overview under `projects/<name>/` (or `reference/` if it's pure look-up); the
 root-cause note under `reference/`. Tests and the commit message live in their
 own git repo, so don't file those — just note in the worklog that you did them.

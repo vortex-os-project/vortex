@@ -6,7 +6,7 @@ import type { ModuleContext } from "./types.js";
  * Instance configuration for VortEX, read from `<agentDir>/vortex.json`.
  *
  * The config exists to give the user control over the **auto-maintained**
- * operational behaviors (see `AI-RULES.md` → "Default behaviors") without
+ * operational behaviors (see `AI-RULES.md` → "Operating principle") without
  * touching code: toggle any auto-record off, and declare how this machine's
  * environment is detected. A fresh instance has no config file — everything
  * is on, no environment — so the framework works out of the box and the file
@@ -173,8 +173,8 @@ export interface AutoRecordConfig {
   /**
    * Auto-backfill a missed worklog. When a past day had commits but no worklog,
    * the in-session agent reconstructs and writes it at the next session start
-   * (zero-worklog days only, capped, labeled as reconstructed — see AI-RULES.md
-   * "Default behaviors"). Gated by `worklog` as well: turning `worklog` off
+   * (zero-worklog days only, capped, labeled as reconstructed — see
+   * `.agent/guides/worklog.md`). Gated by `worklog` as well: turning `worklog` off
    * suppresses backfill too. On by default; off → the start report still flags
    * the gap but the agent leaves it for you.
    */

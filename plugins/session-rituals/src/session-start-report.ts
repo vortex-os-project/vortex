@@ -10,7 +10,7 @@ import { scanHandoffs } from "./handoff.js";
  * hook and rendered into the session context.
  *
  * This is the operational session ritual (auto, not proposed — see
- * `AI-RULES.md` "Default behaviors"). This collector is **read-only**: it counts
+ * `AI-RULES.md` and `.agent/guides/session-start.md`). This collector is **read-only**: it counts
  * the data tree, finds the most recent worklog, lists recent worklog dates
  * (for gap detection), and accepts an optional environment label. `git` is
  * the hook's job (pull, and commit-day lookup for gap detection); this never
@@ -752,7 +752,7 @@ export function renderSessionStartReport(
      * Ontos knowledge-graph status (optional `@vortex-os/ontos` add-on). Present ONLY
      * when the add-on is installed AND its index exists — absent otherwise (no line).
      * `proposals` is the pending (unconfirmed) count. Rendered as one ambient line; the
-     * agent acts on it per the AI-RULES ontos guidance (auto-extract new closed sessions
+     * agent acts on it per `.agent/guides/ontos.md` (auto-extract new closed sessions
      * with `enrich-conversation --scan`; answer "why this?" from the decision chain).
      */
     readonly ontos?: {
@@ -1393,7 +1393,7 @@ export function renderSessionStartReport(
   }
 
   // Signal 2 (network): a newer @vortex-os/base is published. Shown only when
-  // genuinely newer; the agent asks before installing (see AI-RULES.md). The host
+  // genuinely newer; the agent asks before installing (see `.agent/guides/framework-updates.md`). The host
   // contacted is named for disclosure.
   const uc = extras?.updateCheck;
   if (uc && uc.newer && uc.latest) {
