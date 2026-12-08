@@ -240,7 +240,7 @@ check('full sha read as 번호', speakableCode('0f9186e3a1b2c3d4e5f60718293a4b5c
 check('path read by its last name', speakableCode('/etc/systemd/system/app.service.d/override.conf') === 'override.conf');
 check('relative path read by its last name', speakableCode('data/Projects/x.md') === 'x.md');
 check('two-segment names are read whole, leading underscore dropped', speakableCode('data/_memory') === 'data memory');
-check('owner/repo, dir/ and branch names are read', speakableCode('Incept5-AI/inferd') === 'Incept5 AI inferd'
+check('owner/repo, dir/ and branch names are read', speakableCode('Incept5-AI/inferd') === 'Incept5-AI inferd'
   && speakableCode('backends/') === 'backends' && speakableCode('backup/pre-merge-20261208-202748') === 'backup pre merge');
 check('a long digit-only file name in a deep path reads as 경로',
   speakableCode('/home/agent/codex-reviews/20261208-203339-130323.out.h') === '경로');
@@ -395,6 +395,24 @@ check('R5-18 CRLF or space-only blank lines still allow the cap cut',
   && spoken('Summary.\n  \n' + '이 문장은 길게 이어집니다. '.repeat(1800)).includes('Summary'));
 check('R5-19 checked and unchecked boxes read differently',
   spoken('상태.\n\n- [x] Installed.\n- [ ] Deployed.') !== spoken('상태.\n\n- [ ] Installed.\n- [x] Deployed.'));
+
+// --- PR 22 bot review round 6 reproductions ---
+check('S30 a hex fragment is masked even when the whole name looks like a name',
+  !spoken('Inspect `/tmp/run-e89b.csv` later.').includes('e89b') && speakableCode('a1b2-c3d4-e5f6-a7b8') === ''
+  && !spoken('`/tmp/a1b2-c3d4-e5f6-a7b8.log`에 있습니다.').includes('a1b2'));
+check('S32 an inner code tag does not end the outer silence; ">" in an attribute does not hide the tag',
+  !spoken('Before <code>outer <kbd>inner</kbd> code sample</code> after.').includes('code sample')
+  && !spoken('값 <code title="A>B">code sample</code> 끝.').includes('code sample'));
+check('R6-22 a link text starting with "Word:" is read, not turned into 주소',
+  spoken('[Status: Backup failed](https://example.invalid). Restore from disk.').includes('Backup failed'));
+check('R6-16 a bold line holding only code is still a title',
+  parseBlocks('Summary.\n\n**`config`**\n\nBackup failed.').some((b) => b.type === 'heading'));
+{
+  const t0 = Date.now();
+  const line = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '끝.' + ' '.repeat(100000) }] } });
+  parseTurn([line]);
+  check('R6-23 a long run of trailing spaces is trimmed fast', Date.now() - t0 < 300);
+}
 
 // Opaque values in every code form must never be voiced, not even in part.
 {

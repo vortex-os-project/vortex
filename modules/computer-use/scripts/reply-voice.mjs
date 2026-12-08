@@ -114,9 +114,11 @@ const isWord = (p) => p.length <= 15 && (/^[가-힣]+$/.test(p) || CAPS_NAMES.ha
 const isAcronym = (p) => /^[A-Z]{1,3}$/.test(p);
 const isMix = (p) => /^[a-z0-9]{1,5}$/.test(p) && /[a-z]/.test(p) && /\d/.test(p);
 const isNum = (p) => /^\d{1,3}$/.test(p);
+// One judgement of "readable piece" for whole names and for pieces alike (readable() below), so a hex
+// fragment is masked whichever path a name takes (review round 6: "run-e89b.csv" was read whole).
 function nameShaped(t) {
   const pieces = t.split(/[\s._+-]+/).filter(Boolean);
-  return pieces.length > 0 && pieces.every((p) => isWord(p) || isAcronym(p) || isMix(p) || isNum(p))
+  return pieces.length > 0 && pieces.every((p) => readable(p) || isNum(p))
     && pieces.some((p) => !isNum(p));
 }
 function nameCode(raw) {
@@ -232,11 +234,15 @@ function renderInline(tokens, state = { lines: [[]], cut: false }, strong = fals
   for (const t of tokens || []) {
     if (state.cut) break;
     // Inside inline <pre>/<code>/<kbd>/<samp>/<tt>/<var> the screen shows code: read nothing until it closes.
+    // Only the OUTERMOST code tag ends the silence (an inner <kbd> closing must not), same-name nesting is
+    // counted, and an opening tag is recognised by its name alone (an attribute may hold ">").
     if (t.type === 'html') {
-      const open = /^<(pre|code|kbd|samp|tt|var)\b[^>]*>$/i.exec(t.text.trim());
-      const close = /^<\/(pre|code|kbd|samp|tt|var)\s*>$/i.exec(t.text.trim());
-      if (open) state.skip = open[1].toLowerCase();
-      else if (close && state.skip === close[1].toLowerCase()) state.skip = null;
+      const s = t.text.trim();
+      const open = /^<(pre|code|kbd|samp|tt|var)(?![\w-])/i.exec(s);
+      const close = /^<\/(pre|code|kbd|samp|tt|var)\s*>/i.exec(s);
+      if (open && !state.skip) { state.skip = open[1].toLowerCase(); state.skipDepth = 1; }
+      else if (open && open[1].toLowerCase() === state.skip) state.skipDepth++;
+      else if (close && close[1].toLowerCase() === state.skip && --state.skipDepth === 0) state.skip = null;
       continue;
     }
     if (state.skip) continue;
@@ -252,7 +258,7 @@ function renderInline(tokens, state = { lines: [[]], cut: false }, strong = fals
         const inner = renderInline(t.tokens, { lines: [[]], cut: false }, strong);
         const text = inner.lines.map((l) => l.map((p) => p.text).join('')).join(' ').trim();
         // "주소" only for a link whose text is the URL itself (auto/bare links); [package.json](./x) reads its text.
-        const isUrlText = text === t.href || /^(?:[a-z][a-z0-9+.-]*:|www\.|\/\/)/i.test(text);
+        const isUrlText = text === t.href || /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|\/\/)/i.test(text);   // not "Status: …"
         push(` ${isUrlText ? '주소' : text} `, true);
         break;
       }
@@ -333,8 +339,7 @@ export function parseBlocks(md) {
     for (const line of lines) {
       const real = line.filter((p) => (p.text.trim() || p.other) && !(p.text.trim() === ':' && !p.strong));
       const title = real.map((p) => p.text).join('').replace(/\s+/g, ' ').trim().replace(/:$/, '');
-      if (!inList && real.length && real.every((p) => p.strong) && real.some((p) => !p.other)
-        && title && title.length <= 80) {
+      if (!inList && real.length && real.every((p) => p.strong) && title && title.length <= 80) {
         flush();
         blocks.push({ type: 'heading', text: title });
       } else {
@@ -512,7 +517,7 @@ export function parseTurn(lines) {
       // Trim trailing space and leading BLANK LINES only: a first line indented 4 spaces is an indented code
       // block, and trimming its indent turned the code into plain text (review round 5).
       const t = content.filter((b) => b && b.type === 'text' && b.text).map((b) => b.text).join('\n')
-        .replace(/^(?:[ \t]*\r?\n)+/, '').replace(/\s+$/, '');
+        .replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();   // trimEnd: linear (a /\s+$/ regex was quadratic)
       if (!found) {
         if (t) { text = t; found = true; closing = !toolMet && !hasToolUse; }
         else if (hasToolUse) toolMet = true;
