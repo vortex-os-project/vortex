@@ -316,6 +316,40 @@ check('R3-10 a backtick inside a link target does not drop the next line',
   check('R3-12 many [ stay fast', Date.now() - t0 < 500);
 }
 
+// --- PR 22 bot review round 4 reproductions (now parsed by marked) ---
+check('S19 an unpaired backtick in a heading does not pair with the next line',
+  !spoken('# 표기 `\n값은 `' + SEC + '`. 끝.').includes(SEC) && !spoken('- 값 `\n- 토큰은 `' + SEC + '`').includes(SEC));
+check('S20 a backtick pair inside a link target does not resume reading the target',
+  !spoken('안내 [설명](https://example.invalid/reset/`x`/' + SEC + ') 끝.').includes(SEC));
+check('S21 a link text over 1,000 chars still hides the target',
+  !spoken('안내 [설명' + ' '.repeat(1001) + '](https://example.invalid/reset/' + SEC + ') 끝.').includes(SEC)
+  && !spoken('안내 [' + '가'.repeat(1001) + '](https://example.invalid/reset/' + SEC + ') 끝.').includes(SEC));
+check('S24 a tab-indented or U+2028-trailed fence-shaped line does not close the block early',
+  !spoken(['~~~md', '\t~~~', 'TOKEN=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC)
+  && !spoken(['~~~md', '~~~ ', 'TOKEN=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC));
+check('S25 a fence inside a quote or right after a list marker hides its code',
+  !spoken(['> ~~~text', '> TOKEN=' + SEC, '> ~~~', '', '끝.'].join('\n')).includes(SEC)
+  && !spoken(['- ~~~text', '  TOKEN=' + SEC, '  ~~~', '', '끝.'].join('\n')).includes(SEC));
+check('S26 angle-bracket targets and titles with ) are never read',
+  !spoken('안내 [설명](<https://example.invalid/reset)/' + SEC + '>) 끝.').includes(SEC)
+  && !spoken('안내 [설명](https://example.invalid/ "note ) ' + SEC + '") 끝.').includes(SEC));
+check('S27 an escaped backtick does not open a span',
+  !spoken('앞 \\` 그리고 `' + SEC + '` 끝.').includes(SEC) && spoken('앞 \\` 그리고 `' + SEC + '` 끝.').includes('앞'));
+check('S28 a reference definition is not read',
+  !spoken('[설명][ref]\n\n[ref]: https://example.invalid/reset/' + SEC).includes(SEC));
+check('R4-14 a line whose code is gone is not mistaken for a title or a table row',
+  spoken('앞입니다.\n\n`in_flight=0` **완료했습니까?**').includes('완료했습니까'));
+check('R4-15 SHA-256 and long digit ids read as 번호', speakableCode('a'.repeat(63) + '1') === '번호' && speakableCode('1'.repeat(41)) === '번호');
+check('an auto link reads as 주소, not the URL', spoken('주소는 https://example.com/' + SEC + ' 입니다.').includes('주소') === true
+  && !spoken('주소는 <https://example.com/' + SEC + '> 입니다.').includes(SEC));
+check('over the length cap, the reply is cut at a blank line, never inside a span',
+  !spoken('앞.\n\n값은 `' + SEC + ' ' + 'x'.repeat(25000) + '`').includes(SEC));
+{
+  const t0 = Date.now();
+  spoken('시작 `' + ' '.repeat(23970) + 'token` 끝.');
+  check('R4-13 a long run of spaces in a code span stays fast', Date.now() - t0 < 500);
+}
+
 // Secret-shaped values in every code form must never be voiced, not even in part.
 {
   let seed = 20261208;
@@ -331,13 +365,14 @@ check('R3-10 a backtick inside a link target does not drop the next line',
       '`https://h.example/' + sec + '`', '`//h.example/' + sec + '`', '`C:\\x\\' + sec + '\\y.md`', '`' + sec + ' tail',
       '[링크](https://h.example/' + sec + '`x)', '`x://h/' + sec + '/keydemo`',
       '\n- 단계\n    ~~~\n    ' + sec + '\n    ~~~\n', '`열림\n| ' + sec + '\n' + sec + '.',
-      '[`a[0]`](https://h.example/(x)/' + sec + ')', '`[s](a`) 값 `' + sec + '`'];
+      '[`a[0]`](https://h.example/(x)/' + sec + ')', '`[s](a`) 값 `' + sec + '`',
+      '[설명](<https://h.example/a)/' + sec + '>)', '\n> ~~~\n> ' + sec + '\n> ~~~\n', '\n[r]: https://h.example/' + sec + '\n'];
     for (const f of forms) {
       const out = composeSpokenReply('결과는 ' + f + ' 입니다.', 400);
       if (out.includes(sec) || out.includes(sec.slice(0, 8)) || out.includes('keydemo')) leaks++;
     }
   }
-  check('fuzz: 45,000 secret-shaped code forms, none voiced even in part', leaks === 0);
+  check('fuzz: 54,000 secret-shaped code forms, none voiced even in part', leaks === 0);
 }
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('값은 `in_flight=0` 입니다') === '값은 입니다');

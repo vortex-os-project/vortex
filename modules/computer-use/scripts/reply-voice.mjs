@@ -8,6 +8,8 @@
 // spoken-time budget (seconds → chars via the calibrated speech rate). One knob, graceful degradation: a small
 // budget naturally collapses to conclusion+question; a large one approaches a full outline.
 
+import { Lexer } from 'marked';
+
 // ── speech-rate calibration ──
 // supertonic: measured on the shipped Supertonic model (ko, speed 1.0) by rendering a 167-char Korean sample
 // to WAV via `speak-supertonic.mjs --to-wav` and dividing chars by audio duration (2026-07-14: 167 chars /
@@ -133,7 +135,7 @@ function nameCode(raw) {
 // Anything else is still dropped. Slash notations that are not paths (1/2, 2026/12/08, TCP/IP, and/or)
 // are not treated as paths.
 // A digit is required (letters-only "faacaae" stays a would-be name, as before); digits-only ids count too.
-const HEX_ID = /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i;
+const HEX_ID = /^(?=[0-9a-f]*\d)[0-9a-f]{7,128}$/i;  // short commit id … SHA-512
 const DRIVE = /^[A-Za-z]:[\\/](?![\\/])/;            // C:\x or C:/x — one separator only
 const ANCHOR = /^(?:[A-Za-z]:|~|\.{1,2})?[\\/]/;      // C:\  C:/  /  \  ~/  ./  ../
 function urlLike(raw) {
@@ -172,118 +174,73 @@ export function speakableCode(code) {
   return nameCode(raw) || standIn(raw);
 }
 
-// Code and links, in ONE left-to-right pass (rebuilt after three review rounds of layered regexes kept
-// opening holes where one rule undid another). The promise: text that is code on screen, or a link
-// target, is never voiced — not even in part — except through speakableCode's stand-ins.
-//   - A run of N backticks opens a code span that closes on the next run of exactly N (a whole run, never
-//     the middle of a longer one). Code binds tighter than links: a span that starts first wins.
-//   - [text](target): the text is kept (itself sanitized), the target dropped. The target is found by
-//     counting parentheses. A backtick run inside a target that pairs with a later run makes the whole
-//     stretch code (markdown's precedence), so it is dropped through that later run.
-//   - Anything whose end cannot be found — an unpaired backtick run, a link target that never closes —
-//     drops the REST of the text (cut: true). Callers run this on a whole blank-line-delimited chunk, so a
-//     span may cross lines and table-shaped lines cannot split it.
-// Line breaks inside a code span read as spaces (markdown does the same).
-const LINK_TEXT_MAX = 1000;
-const LINK_TARGET_MAX = 2000;
-export function sanitizeInline(text) {
-  const s = String(text || '');
-  const n = s.length;
-  const runsByLen = new Map();                        // run length -> sorted start positions
-  for (let i = 0; i < n;) {
-    if (s[i] !== '`') { i++; continue; }
-    let j = i;
-    while (j < n && s[j] === '`') j++;
-    if (!runsByLen.has(j - i)) runsByLen.set(j - i, []);
-    runsByLen.get(j - i).push(i);
-    i = j;
-  }
-  const runLen = (i) => { let j = i; while (j < n && s[j] === '`') j++; return j - i; };
-  const closeOf = (after, len) => {                   // first run of exactly `len` starting after `after`
-    const list = runsByLen.get(len) || [];
-    let lo = 0, hi = list.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] <= after) lo = mid + 1; else hi = mid; }
-    return lo < list.length ? list[lo] : -1;
-  };
-  const lastClose = s.lastIndexOf(']');
-
-  // [text](target) starting at `at` (the '['): { end, text } | { cut, text } | null (not a link).
-  function link(at) {
-    if (lastClose <= at) return null;
-    let depth = 0;
-    let k = at;
-    for (; k < n && k - at <= LINK_TEXT_MAX; k++) {
-      const c = s[k];
-      if (c === '`') {
-        const len = runLen(k);
-        const close = closeOf(k, len);
-        if (close < 0) return null;                   // unpaired inside the text: not a link (the caller cuts)
-        k = close + len - 1;
-        continue;
-      }
-      if (c === '\\') { k++; continue; }
-      if (c === '[') depth++;
-      else if (c === ']' && --depth === 0) break;
-    }
-    if (k >= n || s[k] !== ']' || s[k + 1] !== '(') return null;
-    const inner = sanitizeInline(s.slice(at + 1, k)).text;
-    let pd = 0;
-    for (let j = k + 1; j < n; j++) {
-      if (j - k > LINK_TARGET_MAX) return { cut: true, text: inner };
-      const c = s[j];
-      if (c === '`') {
-        const len = runLen(j);
-        const close = closeOf(j, len);
-        if (close >= 0) {
-          // Does the target close before this run's partner? If not, the run is a code span that swallows
-          // the rest of the "link": drop everything through its closing run.
-          let p = pd, end = -1;
-          for (let q = j + len; q < close; q++) { if (s[q] === '(') p++; else if (s[q] === ')' && --p === 0) { end = q; break; } }
-          if (end < 0) return { end: close + len, text: '' };
-        }
-        j += len - 1;
-        continue;
-      }
-      if (c === '\\') { j++; continue; }
-      if (c === '(') pd++;
-      else if (c === ')' && --pd === 0) return { end: j + 1, text: inner };
-    }
-    return { cut: true, text: inner };                // target never closes: read none of what follows
-  }
-
-  let out = '';
-  for (let i = 0; i < n;) {
-    const c = s[i];
-    if (c === '`') {
-      const len = runLen(i);
-      const close = closeOf(i, len);
-      if (close < 0) return { text: out, cut: true };
-      out += ` ${speakableCode(s.slice(i + len, close).replace(/\s*\n\s*/g, ' '))} `;
-      i = close + len;
-      continue;
-    }
-    if (c === '[' || (c === '!' && s[i + 1] === '[')) {
-      const at = c === '!' ? i + 1 : i;
-      const l = link(at);
-      if (l) {
-        out += ` ${l.text} `;
-        if (l.cut) return { text: out, cut: true };
-        i = l.end;
-        continue;
-      }
-    }
-    out += c;
-    i++;
-  }
-  return { text: out, cut: false };
+// Markdown structure comes from `marked` (the same CommonMark/GFM parsing a screen renderer does), not from
+// hand-written regexes: four review rounds of hand parsing kept opening holes where one rule undid another
+// (a backtick inside a link target, a fence in a quote, an escaped backtick, a reference definition...).
+// What marked calls code is code; what it calls a link target is never read. On top of marked, two
+// deliberately conservative rules: a LITERAL backtick left in text (an unpaired one marked shows as-is)
+// silences the rest of its paragraph, and a reply over the length cap is cut at a blank line, never inside
+// a paragraph — so a span cut in half can never be read as plain text.
+//   codespan       -> speakableCode (a short name, a stand-in such as "번호"/"주소"/"경로", or nothing)
+//   link           -> its text; a bare/auto link whose text is the URL -> "주소"; the target never
+//   image          -> its alt text
+//   html, def, code, table, hr -> nothing
+const MAX_MD_CHARS = 24000;
+function capMarkdown(md) {
+  const s = String(md || '');
+  if (s.length <= MAX_MD_CHARS) return s;
+  const cut = s.lastIndexOf('\n\n', MAX_MD_CHARS);
+  return cut > 0 ? s.slice(0, cut) : '';
 }
 
-// Strip inline markup only (line-level markers are handled while blocks are parsed).
+// Render inline tokens to lines of parts; each part is { text, strong } so a line made of one bold run can
+// be recognised as a section title AFTER code has been resolved (a line "`x` **완료?**" is not a title).
+// Returns { lines, cut }: cut=true when a literal backtick ended the text early.
+function renderInline(tokens, state = { lines: [[]], cut: false }, strong = false) {
+  // `other` marks a part that came from something other than plain text (code, a link): even when it
+  // reads as nothing, its line is not a bold-only title line.
+  const push = (text, other = false) => {
+    const parts = String(text).split('\n');
+    parts.forEach((p, i) => {
+      if (i > 0) state.lines.push([]);
+      if (p) state.lines[state.lines.length - 1].push({ text: p, strong, other });
+    });
+  };
+  for (const t of tokens || []) {
+    if (state.cut) break;
+    switch (t.type) {
+      case 'text':
+        if (t.tokens) { renderInline(t.tokens, state, strong); break; }
+        if (t.text.includes('`')) { push(t.text.slice(0, t.text.indexOf('`'))); state.cut = true; break; }
+        push(t.text);
+        break;
+      case 'escape': push(t.text); break;
+      case 'codespan': push(` ${speakableCode(t.text.replace(/\s+/g, ' '))} `, true); break;
+      case 'link': {
+        const inner = renderInline(t.tokens, { lines: [[]], cut: false }, strong);
+        const text = inner.lines.map((l) => l.map((p) => p.text).join('')).join(' ').trim();
+        push(` ${text === t.href || urlLike(text) ? '주소' : text} `, true);
+        break;
+      }
+      case 'image': push(` ${t.text || ''} `); break;
+      case 'strong': renderInline(t.tokens, state, true); break;
+      case 'em': case 'del': renderInline(t.tokens, state, strong); break;
+      case 'br': push('\n'); break;
+      default: break;                                 // html and anything unknown: not read
+    }
+  }
+  return state;
+}
+const lineText = (line) => line.map((p) => p.text).join('');
+
+// Block texts from parseBlocks are already plain (code, links and markup resolved once, by marked); the
+// composer only normalises their spacing — re-parsing rendered text as markdown could misread it.
+const plain = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+// Strip inline markup only (block structure is handled by parseBlocks).
 export function scrubInline(s) {
-  s = sanitizeInline(s).text;
-  s = s.replace(/[*_~]+/g, '');                     // bold/italic/strike marks
-  s = s.replace(/\s+/g, ' ').trim();
-  return s;
+  const { lines } = renderInline(Lexer.lexInline(String(s || ''), { gfm: true }));
+  return lines.map(lineText).join(' ').replace(/\s+/g, ' ').trim();
 }
 
 export function sentences(text) {
@@ -325,48 +282,45 @@ function takeTail(text, maxSent, maxChars) {
   return out.join(' ').trim();
 }
 
-// Parse markdown into speakable blocks: paragraphs and headings survive; fenced code, tables and rules are
-// dropped whole (inherently unreadable aloud — the screen keeps them). Bold-only lines count as headings
-// (the reply style uses them as section titles).
+// Parse markdown into speakable blocks: paragraphs and headings survive; fenced/indented code, tables, rules,
+// html and link definitions are dropped whole (inherently unreadable aloud — the screen keeps them). A line
+// that is one bold run counts as a heading (the reply style uses them as section titles). List items and
+// block quotes read as paragraph text, as before.
 export function parseBlocks(md) {
   const blocks = [];
   let para = [];
-  const flush = () => { const t = para.join(' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
-  const classify = (line) => {
-    if (!line.trim()) { flush(); return; }
-    if (/^\s*\|/.test(line)) { flush(); return; }                   // table row
-    if (/^\s*[-*_]{3,}\s*$/.test(line)) { flush(); return; }        // horizontal rule
-    const h = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
-    if (h) { flush(); blocks.push({ type: 'heading', text: h[1].trim() }); return; }
-    const b = line.match(/^\s*\*\*([^*]{1,80})\*\*:?\s*$/);
-    if (b) { flush(); blocks.push({ type: 'heading', text: b[1].trim() }); return; }
-    para.push(line.replace(/^\s*>\s?/, '').replace(/^\s*[-*+]\s+/, '').replace(/^\s*\d+[.)]\s+/, ''));
-  };
-  // Code and links are resolved over a whole blank-line-delimited chunk BEFORE its lines are classified, so
-  // a span may cross lines and a table-shaped line inside it cannot split it; a chunk whose code or link
-  // never closes is cut there (see sanitizeInline).
-  let chunk = [];
-  const emitChunk = () => {
-    if (chunk.length) for (const l of sanitizeInline(chunk.join('\n')).text.split('\n')) classify(l);
-    chunk = [];
-    flush();
-  };
-  // A fence (at any indent, so one inside a list item counts) closes only on the SAME character, at least
-  // as long, with nothing after it, and indented at most 3 more than its opener — so a fence-shaped line
-  // nested deeper inside the block does not end it. `[\s\S]` so an odd separator (U+2028) in the info
-  // string cannot hide the fence.
-  let fence = null;
-  for (const line of String(md || '').slice(0, 24000).split(/\r?\n/)) {
-    const f = line.match(/^([ \t]*)(`{3,}|~{3,})([\s\S]*)$/);
-    if (fence) {
-      if (f && f[2][0] === fence.ch && f[2].length >= fence.len && !f[3].trim() && f[1].length <= fence.indent + 3) fence = null;
-      continue;
+  const flush = () => { const t = para.join(' ').replace(/\s+/g, ' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
+  const inlineBlock = (tokens) => {
+    const { lines } = renderInline(tokens);
+    for (const line of lines) {
+      const real = line.filter((p) => p.text.trim() || p.other);
+      if (real.length === 1 && real[0].strong && !real[0].other && real[0].text.trim().length <= 80) {
+        flush();
+        blocks.push({ type: 'heading', text: real[0].text.trim().replace(/:$/, '') });
+      } else {
+        para.push(lineText(line));
+      }
     }
-    if (f && !(f[2][0] === '`' && f[3].includes('`'))) { emitChunk(); fence = { ch: f[2][0], len: f[2].length, indent: f[1].length }; continue; }
-    if (!line.trim()) { emitChunk(); continue; }
-    chunk.push(line);
-  }
-  emitChunk();
+  };
+  const walk = (tokens) => {
+    for (const t of tokens || []) {
+      switch (t.type) {
+        case 'heading': {
+          flush();
+          const text = renderInline(t.tokens).lines.map(lineText).join(' ').replace(/\s+/g, ' ').trim();
+          if (text) blocks.push({ type: 'heading', text });
+          break;
+        }
+        case 'paragraph': flush(); inlineBlock(t.tokens); flush(); break;
+        case 'text': inlineBlock(t.tokens || [{ type: 'text', text: t.text }]); break;   // tight list item
+        case 'list': for (const item of t.items) walk(item.tokens); flush(); break;
+        case 'blockquote': walk(t.tokens); break;
+        default: flush(); break;                       // code, table, hr, html, def, space
+      }
+    }
+  };
+  walk(Lexer.lex(capMarkdown(md), { gfm: true }));
+  flush();
   return blocks;
 }
 
@@ -383,16 +337,16 @@ export function composeSpokenReply(md, budget) {
   if (!paras.length) {
     // Code-/table-only reply: nothing a voice can carry (matches the old lead-reader, which also went silent on
     // code-only text). Headings, if any, are read; otherwise the caller records an empty-composition diagnostic.
-    return blocks.map((x) => scrubInline(x.text)).filter(Boolean).join('. ').slice(0, budget).trim();
+    return blocks.map((x) => plain(x.text)).filter(Boolean).join('. ').slice(0, budget).trim();
   }
 
-  const first = scrubInline(paras[0].text);
+  const first = plain(paras[0].text);
 
   // The closing ask: detected FIRST so its room can be reserved. Capped relative to the budget so a tiny budget
   // cannot be blown past by a long ask (the whole-sentence rule above then drops what can't fit).
   let question = '';
   const questionCap = Math.min(170, Math.floor(budget * 0.6));
-  const lastScrub = scrubInline(paras[paras.length - 1].text);
+  const lastScrub = plain(paras[paras.length - 1].text);
   if (paras.length > 1) {
     if (/[??]/.test(lastScrub)) question = takeTail(lastScrub, 2, questionCap);
   } else if (/[??]/.test(first)) {
@@ -410,7 +364,7 @@ export function composeSpokenReply(md, budget) {
   // it did before this change.
   const firstParaIdx = blocks.findIndex((x) => x.type === 'para');
   const leadTitleIdx = firstParaIdx > 0 && blocks[firstParaIdx - 1].type === 'heading' ? firstParaIdx - 1 : -1;
-  const leadTitle = leadTitleIdx >= 0 ? scrubInline(blocks[leadTitleIdx].text) : '';
+  const leadTitle = leadTitleIdx >= 0 ? plain(blocks[leadTitleIdx].text) : '';
 
   const conclusionCap = Math.max(80, Math.min(Math.floor(budget * 0.55), bodyBudget));
   const titleRoom = leadTitle ? leadTitle.length + 2 : 0;   // +2 for the ". " separator
@@ -428,10 +382,10 @@ export function composeSpokenReply(md, budget) {
   for (let i = 0; i < blocks.length; i++) {
     if (i === leadTitleIdx) continue;   // already spoken as the conclusion's headline
     if (blocks[i].type !== 'heading') continue;
-    const title = scrubInline(blocks[i].text);
+    const title = plain(blocks[i].text);
     if (!title) continue;
     let firstSent = '';
-    if (i + 1 < blocks.length && blocks[i + 1].type === 'para') firstSent = takeLead(scrubInline(blocks[i + 1].text), 1, 150, true);
+    if (i + 1 < blocks.length && blocks[i + 1].type === 'para') firstSent = takeLead(plain(blocks[i + 1].text), 1, 150, true);
     if (firstSent) outline.push(joinSpoken(title, firstSent));
   }
   for (const item of outline) {
@@ -445,7 +399,7 @@ export function composeSpokenReply(md, budget) {
     // all got dropped deliberately does NOT fall through to this: untitled body sentences read as disconnected —
     // conclusion+question is the cleaner collapse.
     for (let k = 1; k < paras.length - (question ? 1 : 0); k++) {
-      const lead = takeLead(scrubInline(paras[k].text), 2, 170, true);
+      const lead = takeLead(plain(paras[k].text), 2, 170, true);
       if (!lead || lead.length + 1 > remaining) break;
       parts.push(lead); remaining -= lead.length + 1;
     }

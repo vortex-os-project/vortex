@@ -94,5 +94,8 @@
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "marked": "^16.4.2"
   }
 }
