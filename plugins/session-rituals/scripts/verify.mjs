@@ -4384,7 +4384,19 @@ try {
       } else if (helpCode !== 0 || !/update/.test(helpOut) || /Unknown command/i.test(helpOut)) {
         fail(`\`npx vortex help\` is what the messages point at, so it must list the instance commands; got code ${helpCode}: ${helpOut.slice(0, 200)}`);
       } else {
-        log(`command spellings OK (${files.length} source and template files carry no slash spelling of a CLI-only command; \`vortex help\` runs)`);
+        // every command the commands guide's CLI table names must be in `--list`
+        // (the guide tells the agent that `--list` prints the hand-run commands)
+        let listOut = "";
+        await runVortexCli(["--list"], { stdout: (s) => (listOut += s), stderr: (s) => (listOut += s) }); // the list goes to stderr
+        const guide = (await readFile(join(base, "templates", "guides", "commands.md"), "utf8")).replace(/\r\n/g, "\n");
+        const tableStart = guide.indexOf("## The CLI");
+        const named = [...guide.slice(tableStart).matchAll(/^\| `vortex ([a-z-]+)/gm)].map((m) => m[1]);
+        const unlisted = named.filter((n) => !new RegExp(`(^|\\n)\\s+${n}\\s+—`).test(listOut));
+        if (named.length < 8 || unlisted.length > 0) {
+          fail(`commands.md names CLI commands that \`vortex --list\` does not print: ${unlisted.join(", ") || "(table not found)"}`);
+        } else {
+          log(`command spellings OK (${files.length} source and template files carry no slash spelling of a CLI-only command; \`vortex help\` runs; the ${named.length} commands the guide's CLI table leads with are all in \`--list\`)`);
+        }
       }
     }
 

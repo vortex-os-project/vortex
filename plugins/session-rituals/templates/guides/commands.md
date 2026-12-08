@@ -16,7 +16,7 @@ Read this when you need a command, or when you use the code index (`vortex sourc
 
 ## The CLI
 
-Everything else is run directly: `npx vortex <command> [args]` (`npx vortex --list` prints them all).
+Everything else is run directly: `npx vortex <command> [args]`. `npx vortex --list` prints the commands meant to be run by hand; the ones that hooks and slash commands call for you (`session-end`, `session-tick`, `now-record`, the `curate-*` steps) are plumbing.
 
 | Command | What it does |
 |---|---|
@@ -29,6 +29,8 @@ Everything else is run directly: `npx vortex <command> [args]` (`npx vortex --li
 | `vortex agenda` | The synthesis behind `/agenda`. |
 | `vortex reindex [dir]` | Regenerate `_INDEX.md` for a category (or all), and rebuild the always-on bundle. Idempotent. |
 | `vortex check-updates` | Ask the npm registry whether a newer `@vortex-os/base` exists (read-only; prints the exact update command). |
+| `vortex upgrade [--dry-run]` | Install the newest `@vortex-os/base` and add-ons, then apply their templates: backs up first, stops and restarts the dashboard, and restores the previous version if the install fails. Ask the user before running it (`framework-updates.md`). |
+| `vortex vectorize` | Build or refresh the conversation search index now (normally the session-start background worker does it; needs the `memory-extended` add-on). |
 | `vortex dashboard` | A local read-only status dashboard on 127.0.0.1 (`status` / `stop`; `enable` / `disable` for auto-launch at session start). |
 
 Also CLI-only:

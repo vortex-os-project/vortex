@@ -756,6 +756,8 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  session-tick   —  mid-session archive streaming (Stop hook; opt-in via autoRecord.archiveTickMinutes — throttled, archive-only push, never pulls)\n` +
           `  catch-up       —  explicit archive sync now (ingest closed sessions, sweep raw copies, auto-commit, opt-in push); run before a manual sync\n` +
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
+          `  upgrade        —  install the newest @vortex-os/base and add-ons, then apply their templates (backs up first, restores on a failed install; \`--dry-run\` prints the plan)\n` +
+          `  vectorize      —  build or refresh the conversation search index now (the session-start background worker normally does this)\n` +
           `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
           `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
           `  source-map     —  queryable map of your own source code (\`index\` rebuilds from .agent/vortex.json sourceMap.targets; \`find <term>\` answers "does my X do Y? where?"; \`stats\`)\n` +
@@ -767,6 +769,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  import —  bring an existing notes folder into data/\n` +
           `  doctor —  health diagnosis\n` +
           `  help   —  list these with a one-line description each\n` +
+          `  global-setup  —  use VortEX from any folder (merges an instance pointer and the session hooks into ~/.claude; \`--decline\` dismisses the offer)\n` +
           `  update —  refresh framework templates from the installed package (hash-guarded; --dry-run to preview; --adopt <path> to re-adopt a file you edited)\n\n` +
           `Usage: vortex <command> [args...]\n`,
       );

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- reviewed: 0.18.55 2026-12-08 -->
+<!-- reviewed: 0.18.55 2026-12-08 10:15 (rules guides, command list, update gate) -->
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -136,10 +136,10 @@
   </div>
   <table style="margin-top:6px">
     <tr><th>가이드 (<code>.agent/guides/</code>)</th><th>읽는 상황</th></tr>
-    <tr><td><code>session-start</code></td><td>세션 시작 보고에 경고가 있을 때(받아오기 실패, 정리 안 된 변경, 깃 잠금, 갈라짐)</td></tr>
-    <tr><td><code>worklog</code> · <code>handoff</code> · <code>records</code></td><td>작업 기록, 인수인계, 결정·실패 기록을 남길 때</td></tr>
-    <tr><td><code>archive-sync</code> · <code>framework-updates</code></td><td>대화 보관·동기화, 프레임워크 업데이트를 다룰 때</td></tr>
-    <tr><td><code>knowledge-base</code> · <code>ontos</code> · <code>ambient</code></td><td>지식 문서, 지식그래프, 지난 기록 환기·안건 제안을 다룰 때</td></tr>
+    <tr><td><code>session-start</code></td><td>세션 시작 보고에 경고나 설명이 필요한 줄이 있을 때(받아오기 실패, 정리 안 된 변경, 깃 잠금, 갈라짐, 이월 변경, 낡은 색인)</td></tr>
+    <tr><td><code>worklog</code> · <code>handoff</code> · <code>records</code></td><td>작업 단위를 끝냈거나 하루를 마칠 때, 일이 중간에 남았거나 지난 인수인계가 끝났거나 겹칠 때, 결정·실패를 기록할 때</td></tr>
+    <tr><td><code>archive-sync</code> · <code>framework-updates</code></td><td>동기화나 올리기 요청, 보고의 보관 줄 설명, 자동 올리기(<code>sync.autoPush</code>)를 권하기 전 / 업데이트 알림이 있거나 설치 명령을 돌리기 전</td></tr>
+    <tr><td><code>knowledge-base</code> · <code>ontos</code> · <code>ambient</code></td><td>지식 문서를 만들거나 옮길 때, 보고에 🧠 줄이 있거나 "왜 그렇게 정했지"를 물을 때, 지난 일을 말하거나 대기 작업 없이 일이 끝났을 때</td></tr>
     <tr><td><code>cross-check</code> · <code>delegation</code></td><td>독립 검토를 받을 때, 서브에이전트에 맡길 때</td></tr>
     <tr><td><code>onboarding</code> · <code>commands</code> · <code>adopt-rules</code></td><td>보고에 🎯 첫걸음 줄이 있을 때, 명령이 필요할 때, 사용자가 규칙이나 방법론을 들여오라고 할 때</td></tr>
     <tr><td><code>coding/README.md</code> · <code>coding/default/</code></td><td>코딩 작업(<code>principles</code>, <code>bugfix</code>, <code>feature</code>, <code>refactor</code>, <code>investigate</code>, <code>ui</code>)</td></tr>
