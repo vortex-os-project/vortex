@@ -241,12 +241,52 @@ check('path read by its last name', speakableCode('/etc/systemd/system/app.servi
 check('relative path read by its last name', speakableCode('data/Projects/x.md') === 'x.md');
 check('leading underscore of the last name dropped', speakableCode('data/_memory') === 'memory');
 check('Windows path read by its last name', speakableCode('C:\\Users\\me\\notes.md') === 'notes.md');
-check('path with an unspeakable last name read as 경로', speakableCode('keys/AbC4dszNGes70HIJK12L6DRx') === '경로');
+check('path with an unspeakable last name read as 경로', speakableCode('/keys/AbC4dszNGes70HIJK12L6DRx') === '경로');
 check('URL read as 주소', speakableCode('https://example.com/a?token=AbC4dszNGes70HIJK12L6DRx') === '주소');
 check('upper-case word with vowels is read', speakableCode('MEMORY.md') === 'MEMORY.md' && speakableCode('README') === 'README');
 check('random capitals still dropped', speakableCode('XQMP') === '');
 check('digits only are no hex id', speakableCode('1796529208123') === '');
 check('sentence keeps its shape', scrubInline('커밋 `cfbd50c7`로 올렸습니다').replace(/\s+/g, ' ').trim() === '커밋 번호 로 올렸습니다');
+
+// --- PR 22 bot review round 1 reproductions ---
+for (const c of ['1/2', '2026/12/08', 'TCP/IP', 'and/or']) check(`R1-1 slash notation is not a path: ${c}`, speakableCode(c) === '');
+check('R1-2 Windows path with spaces', speakableCode('C:\\Program Files\\App\\start.exe') === 'start.exe');
+check('R1-2 long path has no length cap', speakableCode('/' + 'dir/'.repeat(60) + 'final.md') === 'final.md');
+check('R1-3 upper-case hex id', speakableCode('ABC12EF') === '번호' && speakableCode('AbC12eF') === '번호');
+check('S1 secret in an earlier segment keeps the path silent', speakableCode('AbC4dszNGes70HIJK12L6DRx/keydemo') === ''
+  && speakableCode('a1b2c3/Qx') === '' && speakableCode('/AbC4dszNGes70HIJK12L6DRx/keydemo') === '경로');
+for (const c of ['MAVE-ROTA', 'HELLOWORLD', 'KQTMEBZ']) check(`S2 random capitals not read: ${c}`, speakableCode(c) === '');
+check('S3 triple-backtick span is a span', !scrubInline('본문 ```https://example.invalid/reset/keydemo``` 완료.').includes('keydemo'));
+for (const c of ['https:example.invalid/reset/keydemo', '//example.invalid/reset/keydemo', 'example.invalid/reset/keydemo'])
+  check(`S4 URL variant read as 주소: ${c}`, speakableCode(c) === '주소');
+check('S4 drive path with // is a path', speakableCode('C://Users/me/notes.md') === 'notes.md');
+check('S5 a ~~~ inside a ``` block does not close it',
+  !composeSpokenReply(['```', '예제', '~~~', 'qZmvXkRpTs', '```', '안녕.'].join('\n'), 240).includes('qZmvXkRpTs'));
+check('S5 a line like ```code``` is an inline span, not a fence',
+  composeSpokenReply('```x``` 앞에서 끝.\n\n다음 문단.', 240).includes('다음 문단'));
+check('S6 an unclosed span cut by the length cap reads nothing after the backtick',
+  !composeSpokenReply('값은 `qZmvXkRpTs ' + 'x'.repeat(25000), 2000).includes('qZmvXkRpTs'));
+
+// Secret-shaped values in every code form must never be voiced, not even in part.
+{
+  let seed = 20261208;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pick = (s) => s[Math.floor(rnd() * s.length)];
+  const U = 'ABCDEFGHJKLMNPQRSTUVWXYZ', L = 'abcdefghijkmnopqrstuvwxyz', D = '23456789';
+  let leaks = 0;
+  for (let k = 0; k < 3000; k++) {
+    const n = 10 + Math.floor(rnd() * 20);
+    let sec = pick(U) + pick(L) + pick(D);
+    while (sec.length < n) sec += pick(U + L + D);
+    const forms = ['`' + sec + '`', '``' + sec + '``', '```' + sec + '```', '`/home/' + sec + '/a.md`', '`' + sec + '/keydemo`',
+      '`https://h.example/' + sec + '`', '`//h.example/' + sec + '`', '`C:\\x\\' + sec + '\\y.md`', '`' + sec + ' tail'];
+    for (const f of forms) {
+      const out = composeSpokenReply('결과는 ' + f + ' 입니다.', 400);
+      if (out.includes(sec) || out.includes(sec.slice(0, 8)) || out.includes('keydemo')) leaks++;
+    }
+  }
+  check('fuzz: 27,000 secret-shaped code forms, none voiced even in part', leaks === 0);
+}
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('값은 `in_flight=0` 입니다') === '값은 입니다');
 check('path code is read by its last name', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 x.conf 입니다');

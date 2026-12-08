@@ -103,11 +103,12 @@ export function applyLexicon(text, lexicon) {
 // qZmvXkRpTs, 2f7a9c4e8b1d6a3 and bare version numbers are dropped. Underscores are read as spaces
 // (later markup stripping would otherwise glue build_cache into "buildcache"), and periods that could
 // end the sentence (trailing, or followed by a space after that) are dropped.
-// Upper-case words (MEMORY, README, CHANGELOG) are words too, under the same vowel test, so random
-// capitals (XQMP) still are not.
+// All-capital words are NOT words in general (KQTMEBZ, MAVE-ROTA could be secrets); only the document
+// names that are conventionally written in capitals are.
 const SPEAKABLE_CODE = /^[A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*(?: [A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*){0,2}$/;
-const isWord = (p) => p.length <= 15 && (/^[가-힣]+$/.test(p)
-  || ((/^[a-z]+$/.test(p) || /^[A-Z][a-z]+$/.test(p) || /^[A-Z]{4,}$/.test(p)) && (p.length < 4 || /[aeiouy]/i.test(p))));
+const CAPS_NAMES = new Set(['README', 'CHANGELOG', 'LICENSE', 'MEMORY', 'AGENTS', 'CLAUDE', 'GEMINI', 'TODO', 'NOTICE', 'CONTRIBUTING', 'SECURITY', 'INDEX']);
+const isWord = (p) => p.length <= 15 && (/^[가-힣]+$/.test(p) || CAPS_NAMES.has(p)
+  || ((/^[a-z]+$/.test(p) || /^[A-Z][a-z]+$/.test(p)) && (p.length < 4 || /[aeiouy]/i.test(p))));
 const isAcronym = (p) => /^[A-Z]{1,3}$/.test(p);
 const isMix = (p) => /^[a-z0-9]{1,5}$/.test(p) && /[a-z]/.test(p) && /\d/.test(p);
 const isNum = (p) => /^\d{1,3}$/.test(p);
@@ -124,20 +125,37 @@ function nameCode(raw) {
 }
 
 // A dropped code left a hole in the sentence ("커밋 cfbd50c7로" was heard as "커밋 로"). The common kinds
-// get a spoken stand-in that reveals nothing a secret could hide in: a hex id (commit, hash) is read as
-// "번호", a URL as "주소", and a path by its last name ("data/_memory" -> "memory") — or as "경로" when
-// that name is not name-shaped either. Anything else is still dropped.
-const HEX_ID = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
-const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
-const PATH_LIKE = /^[^\s\\/]*(?:[\\/][^\s\\/]*)+$/;
+// get a spoken stand-in that reveals nothing a secret could hide in:
+//   hex id (commit, hash; any case)            -> "번호"
+//   URL (scheme:, //host, or host.tld/...)     -> "주소" (never any part of it: a path or query may hold a token)
+//   path                                       -> its last name, but only when EVERY segment is name-shaped;
+//                                                 otherwise "경로" (a secret in any segment keeps all of it silent)
+// Anything else is still dropped. Slash notations that are not paths (1/2, 2026/12/08, TCP/IP, and/or)
+// are not treated as paths.
+const HEX_ID = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i;
+const DRIVE = /^[A-Za-z]:[\\/]/;
+const ANCHOR = /^(?:[A-Za-z]:|~|\.{1,2})?[\\/]/;      // C:\  C:/  /  \  ~/  ./  ../
+function urlLike(raw) {
+  if (DRIVE.test(raw)) return false;                  // C://Users/... is a path
+  // scheme: followed directly by // or a host (https://x, https:x.example/...), not a header (X-Id: 123)
+  return /^[a-z][a-z0-9+.-]*:(?:[\\/]{2}|[a-z0-9-]+\.[a-z])/i.test(raw) || /^[\\/]{2}/.test(raw)
+    || /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[\\/]/i.test(raw);
+}
+function pathName(raw) {
+  if (!/[\\/]/.test(raw)) return '';
+  const anchored = ANCHOR.test(raw);
+  if (!anchored && /\s/.test(raw)) return '';         // spaces only inside an anchored path (C:\Program Files\...)
+  const segs = raw.replace(/^(?:[A-Za-z]:|~|\.{1,2})(?=[\\/])/, '').split(/[\\/]+/).filter(Boolean);
+  if (!segs.length) return '';
+  if (segs.some((g) => /^\d+$/.test(g) || /^[A-Z]{1,5}$/.test(g))) return '';                    // 1/2, TCP/IP
+  if (!anchored && segs.length < 3 && !segs.some((g) => /[._-]/.test(g))) return '';            // and/or
+  const names = segs.map((g) => nameCode(g.replace(/^[._]+/, '')));
+  return names.every(Boolean) ? names[names.length - 1] : '경로';
+}
 function standIn(raw) {
   if (HEX_ID.test(raw)) return '번호';
-  if (URL_LIKE.test(raw)) return '주소';
-  if (raw.length <= 200 && PATH_LIKE.test(raw)) {
-    const last = raw.split(/[\\/]+/).filter(Boolean).pop() || '';
-    return nameCode(last.replace(/^[._]+/, '')) || '경로';
-  }
-  return '';
+  if (urlLike(raw)) return '주소';
+  return pathName(raw);
 }
 
 export function speakableCode(code) {
@@ -148,9 +166,12 @@ export function speakableCode(code) {
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
 export function scrubInline(s) {
   s = String(s || '');
-  s = s.replace(/``(.+?)``/g, (_, code) => ` ${speakableCode(code)} `); // double-backtick code: same allow-list
-  s = s.replace(/`([^`]*)`/g, (_, code) => ` ${speakableCode(code)} `); // inline code: keep short names, drop the rest
-  s = s.replace(/`/g, ' ');                         // a stray backtick left by unbalanced code
+  // Inline code spans as markdown pairs them: a run of N backticks closes only on a run of exactly N, so
+  // ```x``` and ``x`` are spans too (a 3-backtick span used to slip past and be read raw).
+  s = s.replace(/(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (_, _ticks, code) => ` ${speakableCode(code)} `);
+  // An unpaired backtick (an unclosed span, or one cut by the length cap) drops everything after it: the
+  // text there is code whose end we cannot see, so none of it is safe to read.
+  s = s.replace(/`[\s\S]*$/, ' ');
   s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');  // links/images -> their text
   s = s.replace(/[*_~]+/g, '');                     // bold/italic/strike marks
   s = s.replace(/\s+/g, ' ').trim();
@@ -201,12 +222,18 @@ function takeTail(text, maxSent, maxChars) {
 // (the reply style uses them as section titles).
 export function parseBlocks(md) {
   const blocks = [];
-  let fence = false;
+  // A fence closes only on the SAME character, at least as long, with nothing after it (markdown's rule):
+  // a ~~~ inside a ``` block used to close it early and expose the code below.
+  let fence = null;
   let para = [];
   const flush = () => { const t = para.join(' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
   for (const line of String(md || '').slice(0, 24000).split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) { flush(); fence = !fence; continue; }
-    if (fence) continue;
+    const f = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (f && f[1][0] === fence.ch && f[1].length >= fence.len && !f[2].trim()) fence = null;
+      continue;
+    }
+    if (f && !(f[1][0] === '`' && f[2].includes('`'))) { flush(); fence = { ch: f[1][0], len: f[1].length }; continue; }
     if (!line.trim()) { flush(); continue; }
     if (/^\s*\|/.test(line)) { flush(); continue; }                 // table row
     if (/^\s*[-*_]{3,}\s*$/.test(line)) { flush(); continue; }      // horizontal rule
