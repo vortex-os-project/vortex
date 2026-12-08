@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/computer-use 0.11.4] — unreleased
+
+### Fixed
+- **A spoken reply no longer has holes where inline code was.** The reply-voice hook reads short name-shaped code (`deploy-tool`, `reply-voice.mjs`) and drops anything that could hide a secret — but the dropped code left a gap in the sentence ("커밋 `cfbd50c7`로 올렸습니다" was heard as "커밋 로 올렸습니다"). Common kinds now get a stand-in that reveals nothing: a hex id (commit, hash) is read as "번호", a URL as "주소", and a path by its last name (`data/_memory` → "memory"), or as "경로" when that name is not speakable either. Upper-case words with vowels (`MEMORY.md`, `README`) are read like other words; random capitals (`XQMP`) are still dropped.
+
 ## [@vortex-os/base 0.18.55] — 2026-12-08
 
 ### Changed

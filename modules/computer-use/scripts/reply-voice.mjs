@@ -103,9 +103,11 @@ export function applyLexicon(text, lexicon) {
 // qZmvXkRpTs, 2f7a9c4e8b1d6a3 and bare version numbers are dropped. Underscores are read as spaces
 // (later markup stripping would otherwise glue build_cache into "buildcache"), and periods that could
 // end the sentence (trailing, or followed by a space after that) are dropped.
+// Upper-case words (MEMORY, README, CHANGELOG) are words too, under the same vowel test, so random
+// capitals (XQMP) still are not.
 const SPEAKABLE_CODE = /^[A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*(?: [A-Za-z0-9가-힣][A-Za-z0-9가-힣._+-]*){0,2}$/;
 const isWord = (p) => p.length <= 15 && (/^[가-힣]+$/.test(p)
-  || ((/^[a-z]+$/.test(p) || /^[A-Z][a-z]+$/.test(p)) && (p.length < 4 || /[aeiouy]/i.test(p))));
+  || ((/^[a-z]+$/.test(p) || /^[A-Z][a-z]+$/.test(p) || /^[A-Z]{4,}$/.test(p)) && (p.length < 4 || /[aeiouy]/i.test(p))));
 const isAcronym = (p) => /^[A-Z]{1,3}$/.test(p);
 const isMix = (p) => /^[a-z0-9]{1,5}$/.test(p) && /[a-z]/.test(p) && /\d/.test(p);
 const isNum = (p) => /^\d{1,3}$/.test(p);
@@ -114,12 +116,33 @@ function nameShaped(t) {
   return pieces.length > 0 && pieces.every((p) => isWord(p) || isAcronym(p) || isMix(p) || isNum(p))
     && pieces.some((p) => !isNum(p));
 }
-export function speakableCode(code) {
-  const raw = String(code || '').trim();
+function nameCode(raw) {
   if (raw.length > 32) return '';                       // length is checked before any trimming of dashes/dots
   const t = raw.replace(/^-{1,2}(?=[A-Za-z])/, '').replace(/\.+$/, '');
   if (!SPEAKABLE_CODE.test(t) || !nameShaped(t)) return '';
   return t.replace(/_/g, ' ').replace(/\.+\s+/g, ' ').replace(/\s+/g, ' ').trim();   // runs of dots before a space too (archive.._v2)
+}
+
+// A dropped code left a hole in the sentence ("커밋 cfbd50c7로" was heard as "커밋 로"). The common kinds
+// get a spoken stand-in that reveals nothing a secret could hide in: a hex id (commit, hash) is read as
+// "번호", a URL as "주소", and a path by its last name ("data/_memory" -> "memory") — or as "경로" when
+// that name is not name-shaped either. Anything else is still dropped.
+const HEX_ID = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
+const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
+const PATH_LIKE = /^[^\s\\/]*(?:[\\/][^\s\\/]*)+$/;
+function standIn(raw) {
+  if (HEX_ID.test(raw)) return '번호';
+  if (URL_LIKE.test(raw)) return '주소';
+  if (raw.length <= 200 && PATH_LIKE.test(raw)) {
+    const last = raw.split(/[\\/]+/).filter(Boolean).pop() || '';
+    return nameCode(last.replace(/^[._]+/, '')) || '경로';
+  }
+  return '';
+}
+
+export function speakableCode(code) {
+  const raw = String(code || '').trim();
+  return nameCode(raw) || standIn(raw);
 }
 
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
