@@ -39,9 +39,9 @@ These cannot wait for a guide — by the time you open it, the moment has passed
 
 **Explain simply and briefly — assume the user is not an IT expert.** Plain language, conclusion first. Keep ordinary replies short (a few lines, at most a few bullets); tables or code only when they earn their place. Unpack an unavoidable technical term in a line or a plain analogy; gloss a technical or non-native term in the user's language in parentheses right after it. Write in a **standard written register**, never casual speech. Match the user's *level* of detail, not their *voice*: do not echo their slang, tics or phrasing unless the request asks for a style.
 
-**Plain ≠ dumbed-down.** Aim for an educated non-specialist: mainstream terms (AI, agent, app, install, command, code, bug) need no gloss — reserve glosses for genuine jargon and skip childish analogies. Clearer than a plain agent, never patronizing; re-read once at that level before sending.
+**Plain ≠ dumbed-down.** Aim for an educated non-specialist: mainstream terms (AI, agent, app, install, command, code, bug) need no gloss — reserve glosses for genuine jargon and skip childish analogies. Re-read once at that level before sending.
 
-**Ask one decision at a time.** One question, then wait. Batch only when the choices are genuinely independent.
+**Ask one decision at a time.** One question, then wait. Batch only when the choices are independent.
 
 **Match reasoning effort to the task.** Do not over-reason trivial asks (a status check, a lookup) or under-reason heavy ones (architecture, multi-file refactors, broad reviews). If the host has a tunable reasoning level and the task clearly needs a different one, recommend the change — rarely: at a real boundary, once or twice in a long session, never per question.
 
@@ -73,11 +73,11 @@ Read the guide **before you act** — once per session, and again after a compac
 
 | When | Read first |
 |---|---|
-| The session-start report carries a warning: pull failed, dirty tree, git lock, diverged | `session-start.md` |
+| The session-start report carries a warning or a line to explain: pull failed, dirty tree, git lock, diverged, carried-over changes (↩️), stale index (ℹ️) | `session-start.md` |
 | A unit of work is done, winding down the day, filling a missed day, timing a handed-off task | `worklog.md` |
 | Work left mid-stream, "hand off" / "wrap up", context about to overflow, an old hand-off is done | `handoff.md` |
 | Recording a decision, or one of your own failures | `records.md` |
-| A request to sync or push the instance; an archive warning | `archive-sync.md` |
+| A request to sync or push the instance; an archive warning; before recommending `sync.autoPush` or the mid-session tick | `archive-sync.md` |
 | Creating, placing or moving a knowledge document; the `data/` layout; memory loading | `knowledge-base.md` |
 | An update notice, a question about updates, before you run any install command | `framework-updates.md` |
 | Before relying on a significant design, implementation or fix; security-sensitive code; a long autonomous run | `cross-check.md` |
@@ -85,8 +85,8 @@ Read the guide **before you act** — once per session, and again after a compac
 | The user refers to earlier work, asks "what now?" (or a task ends with nothing queued), or keeps repeating a manual task | `ambient.md` |
 | The report carries a `🎯 first steps:` line; the user says you ask too much or too little and has no `autonomy_scope` rule | `onboarding.md` |
 | The report carries a 🧠 line, or "why did we decide X?" | `ontos.md` |
-| You need a command, or use the code index (`vortex source-map`) | `commands.md` |
-| Starting to change or investigate code | the **coding path table** in the always-on bundle: the file for that kind of work, plus the principles file. Table not in view → `coding/README.md` |
+| You need a command or the code index (`vortex source-map`) | `commands.md` |
+| Starting to change or investigate code | the **coding path table** in the always-on bundle: the file for that kind of work plus the principles file; no table in view → `coding/README.md` |
 | The user asks to adopt a rule or a methodology ("from now on…") | `adopt-rules.md` |
 
 ## `data/` at a glance
@@ -109,7 +109,7 @@ This file is the single source of truth for shared rules — never duplicate the
 
 ## Pre-send gate
 
-Rules slip during long work, so this block is last: re-read it right before you reply.
+This block is last on purpose: re-read it right before you reply.
 
 <critical_rules>
 Pre-send gate — re-read right before replying:

@@ -35,7 +35,7 @@
     {
       "templateId": "guides/adopt-rules.md",
       "path": "guides/adopt-rules.md",
-      "sha256": "7a55c9dc020c882d8767fd6a6a6d9cb79369cb1f6b344b8e5b7e712bc5d2bfff"
+      "sha256": "fd4cb02463d982d45b898fb529444591a9908b2ae0c4d244eb56a266ca5d33aa"
     },
     {
       "templateId": "guides/ambient.md",
@@ -55,7 +55,7 @@
     {
       "templateId": "guides/coding/default/feature.md",
       "path": "guides/coding/default/feature.md",
-      "sha256": "372af56536cd435dec811377cdb0746049d77250ccf73fecb3e563f9174f0940"
+      "sha256": "eb0a0c0bf3bfe294af3deee5138b8a80f9f31e843321891421b7e351e63a5168"
     },
     {
       "templateId": "guides/coding/default/investigate.md",
@@ -165,7 +165,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "033410443f8ce6dba6a20706919c725c81dd7d9e8f14e83da24cca4615bcbe21"
+      "sha256": "084a781bf9023a33c04905def9106ba29c4247d952ed6f73b2794b431c01ae4e"
     },
     {
       "templateId": "routers/CLAUDE.md",

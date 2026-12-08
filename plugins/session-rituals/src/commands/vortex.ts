@@ -820,7 +820,7 @@ async function runInit(
       missingInputs: missing,
       nextActions: [
         "Ask the user the prompts in `missingInputs`, then re-run with the answers:",
-        '  /vortex init --name "<name>" --role "<role>"',
+        '  npx vortex init --name "<name>" --role "<role>"',
         'Optional: add --task "<one sentence>" to seed your first worklog; omit it and it defaults to "Setting up my VortEX instance".',
         "Optional: append `--force` to overwrite an already-initialized instance.",
       ],
@@ -983,7 +983,7 @@ async function runInit(
     }
     importPrompt.push("  Import any of them now with:");
     for (const f of externalFolders) {
-      importPrompt.push(`    /vortex import --from "${f.path}"`);
+      importPrompt.push(`    npx vortex import --from "${f.path}"`);
     }
     importPrompt.push(
       "  (Append --dry-run first to preview without copying. You can also do this later — these folders are not modified.)",
@@ -1525,7 +1525,7 @@ function renderUserProfile(
 ): string {
   return `---
 name: user-profile
-description: Operator profile captured by /vortex init.
+description: Operator profile captured by vortex init.
 type: user
 created: ${date}
 updated: ${date}
@@ -1658,7 +1658,7 @@ async function runOntos(input: CommandInput, rest: readonly string[]): Promise<V
     if (sub === "why") {
       const target = rest.slice(1).join(" ").trim();
       if (!target) {
-        return { subcommand: "ontos", status: "error", action: "why", message: "usage: /vortex ontos why <object-id-or-name>" };
+        return { subcommand: "ontos", status: "error", action: "why", message: "usage: npx vortex ontos why <object-id-or-name>" };
       }
       const resolved = store.resolveAlias(target) ?? target;
       const steps = ontos.actions.why(store, resolved, 3);
@@ -2003,7 +2003,7 @@ async function runImport(
       ],
       nextActions: [
         "Re-run with the path:",
-        '  /vortex import --from "<absolute path>"',
+        '  npx vortex import --from "<absolute path>"',
         "Optional: append --dry-run to preview without copying.",
       ],
     };

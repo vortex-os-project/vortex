@@ -8,6 +8,6 @@ Read this when you are about to add behavior. Read `principles.md` with it.
 4. **Check whether it can be split.** What must come first, which parts are independent, which share state. A heavy independent part can be handed off (`delegation.md`); parts that write the same thing are divided before they are run side by side (principle 13).
 5. **Build it in verifiable units** (principle 4), writing down for each: the path, the shape of the data, and how you will know it works.
 6. **Check it in the real environment**, not only in tests — run the thing the user will run.
-7. **Commit in small, ordered steps**, each one working on its own.
+7. **Keep the change in small, ordered steps**, each one working on its own — and commit them that way *when committing is yours to do* (the user asked for it, or their scope rule hands it to you). Otherwise leave the steps ready and say they are not committed.
 
-Before you rely on it, a significant feature goes through `cross-check.md` — including the security review when it touches file writes, the shell, the network, secrets or untrusted input. Opening a pull request, pushing and merging follow the user's scope rule (`AI-RULES.md` → "Decide what is yours to decide").
+Before you rely on it, a significant feature goes through `cross-check.md` — including the security review when it touches file writes, the shell, the network, secrets or untrusted input. Committing, opening a pull request, pushing and merging follow the user's scope rule (`AI-RULES.md` → "Decide what is yours to decide").

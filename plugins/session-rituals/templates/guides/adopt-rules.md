@@ -19,7 +19,7 @@ The aim is that the new rule is **actually in effect** in later sessions, at the
 
 ## A methodology for coding
 
-A coding methodology becomes a **pack**: a folder under `data/_guides/coding/<pack name>/` with the same file names the default pack uses (`principles.md`, `bugfix.md`, `feature.md`, `refactor.md`, `investigate.md`, `ui.md` — only the ones it covers). It is switched on in `.agent/vortex.json` (`guides.coding.pack`, or per kind of work with `guides.coding.recipes`) and `npx vortex reindex`. See `coding/README.md`.
+A coding methodology becomes a **pack**: a folder under `data/_guides/coding/<pack name>/` with the same file names the default pack uses — one Markdown file per kind of work: principles, bugfix, feature, refactor, investigate, ui (only the ones it covers; see `coding/default/principles.md` and its neighbours for the shape). It is switched on in `.agent/vortex.json` (`guides.coding.pack`, or per kind of work with `guides.coding.recipes`) and `npx vortex reindex`. See `coding/README.md`.
 
 ## What stays the user's call
 

@@ -4390,7 +4390,16 @@ try {
       const longLine = coreLines.findIndex((l) => l.length > CORE_LINE_CHARS);
       if (longLine >= 0) problems.push(`AI-RULES.md line ${longLine + 1} is ${coreLines[longLine].length} chars (budget ${CORE_LINE_CHARS})`);
       if (claude.length > CLAUDE_CHARS) problems.push(`CLAUDE.md is ${claude.length} chars (budget ${CLAUDE_CHARS})`);
-      if (core.trimEnd().split("\n").pop() !== "</critical_rules>") problems.push("AI-RULES.md must END with the <critical_rules> block (closest to what the agent writes next)");
+      // the pre-send block: one whole block, with its checks in it, as the last thing in the file
+      {
+        const open = coreLines.indexOf("<critical_rules>");
+        const close = coreLines.lastIndexOf("</critical_rules>");
+        const lastLine = core.trimEnd().split("\n").pop();
+        const checks = open >= 0 && close > open ? coreLines.slice(open + 1, close).filter((l) => l.startsWith("- ")).length : 0;
+        if (lastLine !== "</critical_rules>" || open < 0 || close < open || coreLines.filter((l) => l === "<critical_rules>").length !== 1 || checks < 5) {
+          problems.push(`AI-RULES.md must END with one whole <critical_rules> block holding its checks (found ${checks} check line(s); closest to what the agent writes next)`);
+        }
+      }
       for (const imp of ["@AI-RULES.md", "@data/_indexes/always-on.md"]) {
         if (!claude.split("\n").includes(imp)) problems.push(`CLAUDE.md lost its \`${imp}\` import line`);
       }
@@ -4426,8 +4435,15 @@ try {
         if (!guideFiles.includes(`coding/default/${kind}.md`)) problems.push(`the default coding pack has no ${kind}.md`);
       }
       // a guide name mentioned anywhere in the core or in a guide must exist
-      const known = new Set([...guideFiles, ...guideFiles.map((g) => g.split("/").pop())]);
       const NOT_GUIDES = new Set(["AI-RULES.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", "MEMORY.md", "README.md"]);
+      // Where a reference leads. A path (`coding/README.md`, `.agent/guides/x.md`)
+      // must be that exact file. A bare name is a top-level guide, or a file in
+      // the referring file's own folder or below it (a pack's files name each other).
+      const resolves = (ref, fromDir) => {
+        if (ref.full || ref.name.includes("/")) return guideFiles.includes(ref.name);
+        if (guideFiles.includes(ref.name)) return true;
+        return fromDir !== "" && guideFiles.some((g) => g.startsWith(fromDir + "/") && g.split("/").pop() === ref.name);
+      };
       // A reference to a guide comes in three spellings: a bare name (`worklog.md`),
       // a path inside the guides folder (`coding/README.md`, `roles/developer.md`),
       // or the full instance path (`.agent/guides/cross-check.md`). Any other path
@@ -4437,19 +4453,28 @@ try {
           .map((m) => m[1])
           .map((r) => ({ full: r.startsWith(".agent/guides/"), name: r.replace(/^\.agent\/guides\//, "") }))
           .filter((r) => !NOT_GUIDES.has(r.name) || r.full)
-          .filter((r) => r.full || !r.name.includes("/") || r.name.startsWith("coding/") || r.name.startsWith("roles/"))
-          .map((r) => r.name);
-      // the extractor itself: each spelling of a missing guide must be caught
+          .filter((r) => r.full || !r.name.includes("/") || r.name.startsWith("coding/") || r.name.startsWith("roles/"));
+      // the check itself: every spelling of a missing guide is caught, and a real
+      // name in the WRONG folder is not accepted for the right one
       {
         const probe = refsIn("see `nope-a.md`, `coding/nope-b.md`, `roles/nope-c.md` and `.agent/guides/nope-d.md`; not `data/_guides/mine.md`, `AI-RULES.md` or `x.md.new`");
-        if (JSON.stringify(probe) !== JSON.stringify(["nope-a.md", "coding/nope-b.md", "roles/nope-c.md", "nope-d.md"]) || probe.some((r) => known.has(r))) {
-          problems.push(`the guide-reference check does not catch every spelling of a missing guide: ${JSON.stringify(probe)}`);
+        const wrongFolder = refsIn("`.agent/guides/bugfix.md` `bugfix.md` `coding/bugfix.md`"); // the file is coding/default/bugfix.md
+        const rightOnes = refsIn("`.agent/guides/coding/default/bugfix.md` `coding/README.md` `worklog.md`");
+        if (
+          JSON.stringify(probe.map((r) => r.name)) !== JSON.stringify(["nope-a.md", "coding/nope-b.md", "roles/nope-c.md", "nope-d.md"]) ||
+          probe.some((r) => resolves(r, "")) ||
+          wrongFolder.length !== 3 || wrongFolder.some((r) => resolves(r, "")) ||
+          rightOnes.length !== 3 || !rightOnes.every((r) => resolves(r, "")) ||
+          !resolves({ full: false, name: "bugfix.md" }, "coding") || !resolves({ full: false, name: "principles.md" }, "coding/default")
+        ) {
+          problems.push(`the guide-reference check is not sound: ${JSON.stringify({ probe, wrongFolder: wrongFolder.map((r) => resolves(r, "")), rightOnes: rightOnes.map((r) => resolves(r, "")) })}`);
         }
       }
-      for (const r of refsIn(core)) if (!known.has(r)) problems.push(`AI-RULES.md points at \`${r}\`, which is not a shipped guide`);
+      for (const r of refsIn(core)) if (!resolves(r, "")) problems.push(`AI-RULES.md points at \`${r.name}\`, which is not a shipped guide at that path`);
       for (const g of guideFiles) {
+        const fromDir = g.includes("/") ? g.slice(0, g.lastIndexOf("/")) : "";
         for (const r of refsIn(await readT("guides", ...g.split("/")))) {
-          if (!known.has(r) && !/^(user_|goal_|autonomy_)/.test(r)) problems.push(`guides/${g} points at \`${r}\`, which is not a shipped guide`);
+          if (!resolves(r, fromDir) && !/^(user_|goal_|autonomy_)/.test(r.name)) problems.push(`guides/${g} points at \`${r.name}\`, which is not a shipped guide at that path`);
         }
       }
       if (problems.length > 0) fail(`rules structure: ${problems.join(" | ")}`);
@@ -8045,8 +8070,8 @@ async function verifyVortex(log, fail) {
         fail(`/vortex init (detect) should have detected mock obsidian-vault, got externalFolders=${JSON.stringify(detect.externalFolders)}`);
       } else if (!detect.externalFolders.some((f) => f.basename === "obsidian-vault" && f.mdCount === 2)) {
         fail(`/vortex init (detect) expected obsidian-vault with mdCount=2, got: ${JSON.stringify(detect.externalFolders)}`);
-      } else if (!detect.nextActions.some((a) => a.includes("/vortex import --from"))) {
-        fail(`/vortex init (detect) nextActions should include /vortex import hint`);
+      } else if (!detect.nextActions.some((a) => a.includes("npx vortex import --from")) || detect.nextActions.some((a) => /(^|\s)\/vortex /.test(a))) {
+        fail(`/vortex init (detect) nextActions should include the \`npx vortex import\` hint (and no slash spelling of a command that is not installed as one)`);
       } else {
         log(`/vortex init (detect) OK (detected obsidian-vault with 2 .md files, import hint present)`);
       }
