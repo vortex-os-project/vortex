@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
-## [@vortex-os/computer-use 0.11.4] — unreleased
+## [@vortex-os/computer-use 0.11.4] — 2026-12-08
 
 ### Fixed
 - **A spoken reply no longer has holes where inline code was.** The reply-voice hook reads short name-shaped code (`deploy-tool`, `reply-voice.mjs`) and drops anything that could hide a secret — but the dropped code left a gap in the sentence ("커밋 `cfbd50c7`로 올렸습니다" was heard as "커밋 로 올렸습니다"). The policy is now: read what reads as words, mask only random-looking pieces (the shape of a key or token) — the voice goes to the user's own speakers, and a user who finds that risky turns it off. A hex id (commit, hash, any case) is read as "번호", a URL as "주소". Names and paths are read by their word pieces, with long digit runs and random-looking pieces left out: `Incept5-AI/inferd` → "Incept5 AI inferd", `backends/` → "backends", `backup/pre-merge-20261208-202748` → "backup pre merge", `data/_memory` → "data memory"; a deeper path is read by its last name (`C:\Program Files\App\start.exe` → "start.exe"), or as "경로" when nothing readable is left. Expressions and commands (`in_flight=0`, `npm i x`) are still not split into words. Document names conventionally written in capitals (`README`, `CHANGELOG`, `MEMORY.md`, …) are read; other all-capital words are not.
