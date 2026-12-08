@@ -186,6 +186,7 @@ export function speakableCode(code) {
 //   image          -> its alt text
 //   html, def, code, table, hr -> nothing
 const MAX_MD_CHARS = 24000;
+const MAX_BRACKETS = 400;
 function capMarkdown(md) {
   const s = String(md || '');
   if (s.length <= MAX_MD_CHARS) return s;
@@ -319,7 +320,12 @@ export function parseBlocks(md) {
       }
     }
   };
-  walk(Lexer.lex(capMarkdown(md), { gfm: true }));
+  const text = capMarkdown(md);
+  // marked's link parsing slows down sharply on many unclosed link openers ("[a](" repeated: 4,800 chars took
+  // ~1.7 s, doubling the input took ~7x longer — review round 5). No real reply carries hundreds of brackets,
+  // so such a text is not voiced at all: silence is the safe failure.
+  if (text.split('[').length - 1 > MAX_BRACKETS) return [];
+  walk(Lexer.lex(text, { gfm: true }));
   flush();
   return blocks;
 }

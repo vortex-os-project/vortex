@@ -349,6 +349,14 @@ check('over the length cap, the reply is cut at a blank line, never inside a spa
   spoken('시작 `' + ' '.repeat(23970) + 'token` 끝.');
   check('R4-13 a long run of spaces in a code span stays fast', Date.now() - t0 < 500);
 }
+{
+  // Review round 5 (GB10 reviewer): marked slows down sharply on many unclosed link openers.
+  const t0 = Date.now();
+  for (const md of ['[a]('.repeat(6000), '![a]('.repeat(4800), '[a]('.repeat(400) + ' 문장.', '값 [a](`v`\n'.repeat(2900)]) spoken(md);
+  check('R5 many unclosed link openers stay fast', Date.now() - t0 < 1500);
+  check('R5 a reply with a few hundred links is still read',
+    spoken('안내입니다. ' + Array.from({ length: 300 }, (_, i) => `[문서${i}](https://example.invalid/${i})`).join(' ')).includes('안내입니다'));
+}
 
 // Opaque values in every code form must never be voiced, not even in part.
 {
