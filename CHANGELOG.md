@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
-## [@vortex-os/base next] — unreleased
+## [@vortex-os/base 0.18.55] — 2026-12-08
 
 ### Changed
 - **`AI-RULES.md` is now a small core, and the procedures moved into on-demand guides.** The rules file every agent reads on every turn went from about 76,000 characters to under 16,000: what applies on every turn, the obligations that cannot wait (relaying the session-start report, taking the clock at the start and end of a unit of work, checking a repository is current, recording decisions and failures), and a table that says which guide to read in which situation. The procedures themselves — worklog, hand-off, records, archive sync, knowledge base, framework updates, cross-check, delegation, ambient help, the knowledge graph, commands — are in `.agent/guides/` and are read only when their situation comes up. `CLAUDE.md` shrank from about 8,200 characters to under 2,000 (its Codex and sub-agent how-tos are in the `cross-check` and `delegation` guides). Nothing was dropped: `docs/rules-migration-map.md` records where each part went. `vortex update` installs the guides first and only then replaces the rules files.
