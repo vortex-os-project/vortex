@@ -239,9 +239,14 @@ check('commit id read as 번호', speakableCode('cfbd50c7') === '번호');
 check('full sha read as 번호', speakableCode('0f9186e3a1b2c3d4e5f60718293a4b5c6d7e8f90') === '번호');
 check('path read by its last name', speakableCode('/etc/systemd/system/app.service.d/override.conf') === 'override.conf');
 check('relative path read by its last name', speakableCode('data/Projects/x.md') === 'x.md');
-check('leading underscore of the last name dropped', speakableCode('data/_memory') === 'memory');
+check('two-segment names are read whole, leading underscore dropped', speakableCode('data/_memory') === 'data memory');
+check('owner/repo, dir/ and branch names are read', speakableCode('Incept5-AI/inferd') === 'Incept5 AI inferd'
+  && speakableCode('backends/') === 'backends' && speakableCode('backup/pre-merge-20261208-202748') === 'backup pre merge');
+check('a long digit-only file name in a deep path reads as 경로',
+  speakableCode('/home/agent/codex-reviews/20261208-203339-130323.out.h') === '경로');
 check('Windows path read by its last name', speakableCode('C:\\Users\\me\\notes.md') === 'notes.md');
-check('path with an unspeakable last name read as 경로', speakableCode('/keys/AbC4dszNGes70HIJK12L6DRx') === '경로');
+check('an opaque last name is masked, the folder is read', speakableCode('/keys/AbC4dszNGes70HIJK12L6DRx') === 'keys'
+  && speakableCode('/a/b/AbC4dszNGes70HIJK12L6DRx') === '경로');
 check('URL read as 주소', speakableCode('https://example.com/a?token=AbC4dszNGes70HIJK12L6DRx') === '주소');
 check('upper-case word with vowels is read', speakableCode('MEMORY.md') === 'MEMORY.md' && speakableCode('README') === 'README');
 check('random capitals still dropped', speakableCode('XQMP') === '');
@@ -250,12 +255,14 @@ check('R3-11 digits-only ids of 7+ read as 번호, never their digits', speakabl
 check('sentence keeps its shape', scrubInline('커밋 `cfbd50c7`로 올렸습니다').replace(/\s+/g, ' ').trim() === '커밋 번호 로 올렸습니다');
 
 // --- PR 22 bot review round 1 reproductions ---
-for (const c of ['1/2', '2026/12/08', 'TCP/IP', 'and/or']) check(`R1-1 slash notation is not a path: ${c}`, speakableCode(c) === '');
+for (const c of ['1/2', '2026/12/08']) check(`R1-1 number slash notation is dropped: ${c}`, speakableCode(c) === '');
+check('R1-1 word slash notations read both words', speakableCode('TCP/IP') === 'TCP IP' && speakableCode('and/or') === 'and or');
 check('R1-2 Windows path with spaces', speakableCode('C:\\Program Files\\App\\start.exe') === 'start.exe');
 check('R1-2 long path has no length cap', speakableCode('/' + 'dir/'.repeat(60) + 'final.md') === 'final.md');
 check('R1-3 upper-case hex id', speakableCode('ABC12EF') === '번호' && speakableCode('AbC12eF') === '번호');
-check('S1 an opaque earlier segment keeps the path silent', speakableCode('AbC4dszNGes70HIJK12L6DRx/leafname') === ''
-  && speakableCode('a1b2c3/Qx') === '' && speakableCode('/AbC4dszNGes70HIJK12L6DRx/leafname') === '경로');
+// Policy 2026-12-08: names are read, random-looking pieces are masked (the opaque piece itself is never said).
+check('S1 an opaque segment is masked, the name beside it is read', speakableCode('AbC4dszNGes70HIJK12L6DRx/leafname') === 'leafname'
+  && speakableCode('/AbC4dszNGes70HIJK12L6DRx/leafname') === 'leafname');
 for (const c of ['MAVE-ROTA', 'HELLOWORLD', 'KQTMEBZ']) check(`S2 random capitals not read: ${c}`, speakableCode(c) === '');
 check('S3 triple-backtick span is a span', !scrubInline('본문 ```https://example.invalid/docs/leafname``` 완료.').includes('leafname'));
 for (const c of ['https:example.invalid/docs/leafname', '//example.invalid/docs/leafname', 'example.invalid/docs/leafname'])
@@ -279,8 +286,8 @@ check('S6 an unpaired backtick silences the following lines up to a blank line',
   !composeSpokenReply(['값은 `시작', '| stdout', 'AbC4dszNGes70HIJK12L6DRx.', '` 끝.', '', '다음 문단.'].join('\n'), 400).includes('AbC4dszNGes70HIJK12L6DRx'));
 check('S6 ...and reading resumes after the blank line',
   composeSpokenReply(['값은 `시작', '| stdout', 'AbC4dszNGes70HIJK12L6DRx.', '', '다음 문단.'].join('\n'), 400).includes('다음 문단'));
-check('R2-5 anchored path with a number segment', speakableCode('/var/log/2026/app.log') === '경로');
-check('R2-5 anchored path with a capitals segment', speakableCode('/etc/TODO') === 'TODO');
+check('R2-5 anchored path with a number segment', speakableCode('/var/log/2026/app.log') === 'app.log');
+check('R2-5 anchored path with a capitals segment', speakableCode('/etc/TODO') === 'etc TODO');
 {
   const t0 = Date.now();
   composeSpokenReply('`'.repeat(23997), 400);
@@ -377,18 +384,18 @@ check('over the length cap, the reply is cut at a blank line, never inside a spa
       '[설명](<https://h.example/a)/' + sec + '>)', '\n> ~~~\n> ' + sec + '\n> ~~~\n', '\n[r]: https://h.example/' + sec + '\n'];
     for (const f of forms) {
       const out = composeSpokenReply('결과는 ' + f + ' 입니다.', 400);
-      if (out.includes(sec) || out.includes(sec.slice(0, 8)) || out.includes('leafname')) shown++;
+      if (out.includes(sec) || out.includes(sec.slice(0, 8))) shown++;
     }
   }
   check('fuzz: 54,000 opaque code forms, none voiced even in part', shown === 0);
 }
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('값은 `in_flight=0` 입니다') === '값은 입니다');
-check('path code is read by its last name', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 x.conf 입니다');
+check('path code is read by its names', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 etc x.conf 입니다');
 for (const c of ['AbC4dszNGes70HIJK12L6DRx', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`random-looking dropped: ${c}`, speakableCode(c) === '');
 check('underscores read as spaces, not glued', scrubInline('`my_var` and `build_cache.json`') === 'my var and build cache.json');
 check('trailing period does not end the sentence', speakableCode('www.example.com.') === 'www.example.com');
-check('length checked before dash trimming', speakableCode('--experimental-network-inspection') === '');
+check('a long option name is read by its words', speakableCode('--experimental-network-inspection') === 'experimental network inspection');
 check('name with short number still read', speakableCode('node-24') === 'node-24' && speakableCode('gb10-busy'.replace('gb10','x64')) === 'x64-busy');
 check('hex-looking value is read as 번호, never its digits', speakableCode('2f7a9c4e8b1d6a3') === '번호');
 for (const c of ['482731', 'Ab3cD4eF-Gh5iJ6kL', '8q3mn7v5한2r9kx4p6', '2.1.337', '2+2', 'abcdefghijklmnopq', 'A7K3-XQMP', 'qZmvXkRpTs', 'PIN 0427', 'HTTP']) check(`not name-shaped, dropped: ${c}`, speakableCode(c) === '');

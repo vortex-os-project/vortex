@@ -126,14 +126,20 @@ function nameCode(raw) {
   return t.replace(/_/g, ' ').replace(/\.+\s+/g, ' ').replace(/\s+/g, ' ').trim();   // runs of dots before a space too (archive.._v2)
 }
 
-// A dropped code left a hole in the sentence ("커밋 cfbd50c7로" was heard as "커밋 로"). The common kinds
-// get a spoken stand-in that reveals nothing a secret could hide in:
-//   hex id (commit, hash; any case)            -> "번호"
-//   URL (scheme:, //host, or host.tld/...)     -> "주소" (never any part of it: a path or query may hold a token)
-//   path                                       -> its last name, but only when EVERY segment is name-shaped;
-//                                                 otherwise "경로" (a secret in any segment keeps all of it silent)
-// Anything else is still dropped. Slash notations that are not paths (1/2, 2026/12/08, TCP/IP, and/or)
-// are not treated as paths.
+// A dropped code left a hole in the sentence ("커밋 cfbd50c7로" was heard as "커밋 로"). Policy (owner
+// decision 2026-12-08): READ what reads as words, mask only random-looking pieces. The voice goes to the
+// user's own speakers, and a user who finds that risky turns the voice off; what is still never voiced is a
+// random-looking piece (the shape of a key or token).
+//   hex id (commit, hash; any case)   -> "번호"
+//   URL (scheme:, //host, host.tld/)  -> "주소"
+//   anything with / or \              -> the readable word pieces of its segments (all segments when there are
+//                                        at most two — owner/repo, dir/, branch/name — else the last one), with
+//                                        long digit runs and random-looking pieces left out; "경로" when an
+//                                        anchored path has no readable piece left
+//   other code                        -> its readable pieces when it has some, else nothing
+// A readable piece: a word (lower-case, Capitalized, Hangul, a conventional all-caps document name), an
+// acronym of up to 3 capitals, a word with a 1-2 digit suffix (Incept5, Qwen4), a short letter+digit mix
+// (gb10), or a number of up to 3 digits next to a word.
 // A digit is required (letters-only "faacaae" stays a would-be name, as before); digits-only ids count too.
 const HEX_ID = /^(?=[0-9a-f]*\d)[0-9a-f]{7,128}$/i;  // short commit id … SHA-512
 const DRIVE = /^[A-Za-z]:[\\/](?![\\/])/;            // C:\x or C:/x — one separator only
@@ -149,29 +155,40 @@ function urlLike(raw) {
   const labels = host.replace(/:\d+$/, '').split('.').filter(Boolean);
   return labels.length >= 2 && /\p{L}/u.test(labels[labels.length - 1]);
 }
-function pathName(raw) {
-  if (!/[\\/]/.test(raw)) return '';
+const isSuffixed = (p) => /^[A-Za-z][a-z]+\d{1,2}$/.test(p) && /[aeiouy]/i.test(p);
+const readable = (p) => isWord(p) || isAcronym(p) || isSuffixed(p) || isMix(p);
+// The readable pieces of one name ("pre-merge-20261208-202748" -> "pre merge"). The part after the first dot
+// counts only when the part before it reads too, so "20261208-130323.out.h" does not become "out h".
+function namePieces(seg) {
+  const whole = nameCode(seg.replace(/^[._]+/, ''));
+  if (whole) return whole;
+  const stem = seg.replace(/^[._]+/, '').split('.')[0];
+  const pieces = stem.split(/[\s_+-]+/).filter(Boolean);
+  const kept = pieces.filter((p) => readable(p) || isNum(p));
+  return kept.some(readable) ? kept.join(' ') : '';
+}
+function readPieces(raw) {
+  // Pieces are read only from names and paths. An expression or a command (in_flight=0, a.b(c), npm i x,
+  // "PIN 0427") is not split into words: it is dropped as before.
+  if (!/[\\/]/.test(raw) && !/^[\p{L}\p{N}._-]+$/u.test(raw)) return '';
   const anchored = ANCHOR.test(raw);
-  if (!anchored && /\s/.test(raw)) return '';         // spaces only inside an anchored path (C:\Program Files\...)
+  if (/\s/.test(raw) && !anchored) return '';          // spaces only inside an anchored path (C:\Program Files\...)
   const segs = raw.replace(/^(?:[A-Za-z]:|~|\.{1,2})(?=[\\/])/, '').split(/[\\/]+/).filter(Boolean);
   if (!segs.length) return '';
-  if (!anchored) {                                    // slash notations that are not paths: 1/2, TCP/IP, and/or
-    if (segs.some((g) => /^\d+$/.test(g) || /^[A-Z]{1,5}$/.test(g))) return '';
-    if (segs.length < 3 && !segs.some((g) => /[._-]/.test(g))) return '';
-  }
-  const names = segs.map((g) => nameCode(g.replace(/^[._]+/, '')));
-  return names.every(Boolean) ? names[names.length - 1] : '경로';
-}
-function standIn(raw) {
-  if (HEX_ID.test(raw)) return '번호';
-  if (/^[A-Za-z]:[\\/]{2}/.test(raw)) return '경로';  // x://… could be a scheme or a drive: read no part of it
-  if (urlLike(raw)) return '주소';
-  return pathName(raw);
+  const pick = segs.length <= 2 ? segs : segs.slice(-1);
+  const said = pick.map(namePieces).filter(Boolean).join(' ');
+  if (said) return said;
+  return /[\\/]/.test(raw) && anchored ? '경로' : '';
 }
 
 export function speakableCode(code) {
   const raw = String(code || '').trim();
-  return nameCode(raw) || standIn(raw);
+  const name = nameCode(raw);
+  if (name) return name;
+  if (HEX_ID.test(raw)) return '번호';
+  if (/^[A-Za-z]:[\\/]{2}/.test(raw)) return '경로';  // x://… could be a scheme or a drive
+  if (urlLike(raw)) return '주소';
+  return readPieces(raw);
 }
 
 // Markdown structure comes from `marked` (the same CommonMark/GFM parsing a screen renderer does), not from
