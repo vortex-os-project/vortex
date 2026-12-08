@@ -165,6 +165,7 @@ const readable = (p) => !isHexPiece(p) && (isWord(p) || isAcronym(p) || isSuffix
 // The readable pieces of one name ("pre-merge-20261208-202748" -> "pre merge"). The part after the first dot
 // counts only when the part before it reads too, so "20261208-130323.out.h" does not become "out h".
 function namePieces(seg) {
+  if (UUID.test(seg)) return '';                      // a name holding a UUID: no piece of it is read
   const whole = nameCode(seg.replace(/^[._]+/, ''));
   if (whole) return whole;
   const stem = seg.replace(/^[._]+/, '').split('.')[0];
@@ -186,8 +187,12 @@ function readPieces(raw) {
   return /[\\/]/.test(raw) && anchored ? '경로' : '';
 }
 
+// A UUID is an id as a whole: its letters-only groups (eabc, beef) must not pass as words (review round 7).
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
 export function speakableCode(code) {
   const raw = String(code || '').trim();
+  if (new RegExp(`^${UUID.source}$`, 'i').test(raw)) return '번호';
   const name = nameCode(raw);
   if (name) return name;
   if (HEX_ID.test(raw)) return '번호';
@@ -221,7 +226,23 @@ function capMarkdown(md) {
 // Render inline tokens to lines of parts; each part is { text, strong } so a line made of one bold run can
 // be recognised as a section title AFTER code has been resolved (a line "`x` **완료?**" is not a title).
 // Returns { lines, cut }: cut=true when a literal backtick ended the text early.
-function renderInline(tokens, state = { lines: [[]], cut: false }, strong = false) {
+// Tags whose body the screen shows as code or does not show at all: read nothing until the outermost one
+// closes. Only the OUTERMOST tag ends the silence (an inner <kbd> closing must not), same-name nesting is
+// counted, an opening tag is recognised by its name alone (an attribute may hold ">"), and the silence
+// carries ACROSS blocks (html: one object shared by every block of a reply) — "<figure><pre>" + blank line
+// + code + blank line + "</pre></figure>" is split into several blocks by markdown (review round 7).
+const SILENT_TAG = /<(\/?)(pre|code|kbd|samp|tt|var|script|style|textarea|template|noscript)(?![\w-])[^>]*>?/gi;
+function trackTags(text, html) {
+  for (const m of String(text).replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').matchAll(SILENT_TAG)) {   // not in comments
+    const name = m[2].toLowerCase();
+    if (!m[1]) {
+      if (!html.skip) { html.skip = name; html.depth = 1; } else if (name === html.skip) html.depth++;
+    } else if (name === html.skip && --html.depth === 0) html.skip = null;
+  }
+}
+const newHtml = () => ({ skip: null, depth: 0 });
+
+function renderInline(tokens, state = { lines: [[]], cut: false, html: newHtml() }, strong = false) {
   // `other` marks a part that came from something other than plain text (code, a link): even when it
   // reads as nothing, its line is not a bold-only title line.
   const push = (text, other = false) => {
@@ -233,29 +254,25 @@ function renderInline(tokens, state = { lines: [[]], cut: false }, strong = fals
   };
   for (const t of tokens || []) {
     if (state.cut) break;
-    // Inside inline <pre>/<code>/<kbd>/<samp>/<tt>/<var> the screen shows code: read nothing until it closes.
-    // Only the OUTERMOST code tag ends the silence (an inner <kbd> closing must not), same-name nesting is
-    // counted, and an opening tag is recognised by its name alone (an attribute may hold ">").
-    if (t.type === 'html') {
-      const s = t.text.trim();
-      const open = /^<(pre|code|kbd|samp|tt|var)(?![\w-])/i.exec(s);
-      const close = /^<\/(pre|code|kbd|samp|tt|var)\s*>/i.exec(s);
-      if (open && !state.skip) { state.skip = open[1].toLowerCase(); state.skipDepth = 1; }
-      else if (open && open[1].toLowerCase() === state.skip) state.skipDepth++;
-      else if (close && close[1].toLowerCase() === state.skip && --state.skipDepth === 0) state.skip = null;
-      continue;
-    }
-    if (state.skip) continue;
+    if (t.type === 'html') { trackTags(t.text, state.html); continue; }
+    if (state.html.skip) continue;
     switch (t.type) {
       case 'text':
         if (t.tokens) { renderInline(t.tokens, state, strong); break; }
-        if (t.text.includes('`')) { push(t.text.slice(0, t.text.indexOf('`'))); state.cut = true; break; }
+        // A literal backtick or a "~~~" left in TEXT means markdown did not see code where the screen may
+        // (an unpaired span, a fence swallowed into a list item): read nothing after it.
+        // ("~~~" only at a line start, where a fence could be: "좋아요~~~ 다음…" is decoration.)
+        {
+          const fence = /(?:^|\n)[ \t>]*~~~/.exec(t.text);
+          const at = [t.text.indexOf('`'), fence ? fence.index : -1].filter((i) => i >= 0);
+          if (at.length) { push(t.text.slice(0, Math.min(...at))); state.cut = true; break; }
+        }
         push(t.text);
         break;
       case 'escape': push(t.text); break;
       case 'codespan': push(` ${speakableCode(t.text.replace(/\s+/g, ' '))} `, true); break;
       case 'link': {
-        const inner = renderInline(t.tokens, { lines: [[]], cut: false }, strong);
+        const inner = renderInline(t.tokens, { lines: [[]], cut: false, html: state.html }, strong);
         const text = inner.lines.map((l) => l.map((p) => p.text).join('')).join(' ').trim();
         // "주소" only for a link whose text is the URL itself (auto/bare links); [package.json](./x) reads its text.
         const isUrlText = text === t.href || /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|\/\/)/i.test(text);   // not "Status: …"
@@ -328,6 +345,7 @@ function takeTail(text, maxSent, maxChars) {
 // block quotes read as paragraph text, as before.
 export function parseBlocks(md) {
   const blocks = [];
+  const html = newHtml();                          // code-tag silence shared by every block of the reply
   let para = [];
   const flush = () => { const t = para.join(' ').replace(/\s+/g, ' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
   // A bold-only line is a section title, as before: every part of the line is bold (code inside the bold
@@ -335,7 +353,7 @@ export function parseBlocks(md) {
   // code sits OUTSIDE the bold ("`x` **완료?**") is not a title, and list items are never titles (they read
   // as text, as they always did).
   const inlineBlock = (tokens, inList = false) => {
-    const { lines } = renderInline(tokens);
+    const { lines } = renderInline(tokens, { lines: [[]], cut: false, html });
     for (const line of lines) {
       const real = line.filter((p) => (p.text.trim() || p.other) && !(p.text.trim() === ':' && !p.strong));
       const title = real.map((p) => p.text).join('').replace(/\s+/g, ' ').trim().replace(/:$/, '');
@@ -343,16 +361,31 @@ export function parseBlocks(md) {
         flush();
         blocks.push({ type: 'heading', text: title });
       } else {
-        para.push(lineText(line));
+        // A reference-definition-shaped line ("[x]: target") is never read, even when markdown did not take
+        // it as a definition (a trailing tab, review round 7): its target is a link target.
+        // Only a line that is a label plus ONE target (and an optional title): "[Note]: Please restart." is prose.
+        if (!/^\s*\[[^\]]+\]:\s*\S+\s*(?:"[^"]*"|'[^']*'|\([^)]*\))?\s*$/.test(lineText(line))) para.push(lineText(line));
       }
     }
   };
+  // A fence that markdown ended without a closing line (inside a list item or quote, markdown closes it at
+  // the container's end) may still be open on screen: read nothing more until the next blank line
+  // (review round 7: "- Intro.\n> ~~~\n> VALUE=… ~~~" read the value).
+  let fenceOpen = false;
+  const unclosedFence = (t) => {
+    const fences = String(t.raw || '').split('\n').filter((l) => /^\s*(?:`{3,}|~{3,})/.test(l));
+    return /^\s*(?:`{3,}|~{3,})/.test(String(t.raw || '')) && fences.length < 2;
+  };
   const walk = (tokens, inList = false) => {
     for (const t of tokens || []) {
+      if (t.type === 'space') { flush(); fenceOpen = false; continue; }
+      if (t.type === 'heading') fenceOpen = false;    // a heading is structure, never code continuing
+      if (fenceOpen) continue;
+      if (t.type === 'code' && unclosedFence(t)) { flush(); fenceOpen = true; continue; }
       switch (t.type) {
         case 'heading': {
           flush();
-          const text = renderInline(t.tokens).lines.map(lineText).join(' ').replace(/\s+/g, ' ').trim();
+          const text = renderInline(t.tokens, { lines: [[]], cut: false, html }).lines.map(lineText).join(' ').replace(/\s+/g, ' ').trim();
           if (text) blocks.push({ type: 'heading', text });
           break;
         }
@@ -366,6 +399,7 @@ export function parseBlocks(md) {
           flush();
           break;
         case 'blockquote': walk(t.tokens, inList); break;
+        case 'html': trackTags(t.text, html); flush(); break;
         default: flush(); break;                       // code, table, hr, html, def, space
       }
     }

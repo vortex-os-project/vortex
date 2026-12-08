@@ -414,6 +414,30 @@ check('R6-16 a bold line holding only code is still a title',
   check('R6-23 a long run of trailing spaces is trimmed fast', Date.now() - t0 < 300);
 }
 
+// --- PR 22 bot review round 7 reproductions ---
+check('S39 a ~~~ fence swallowed into a list item is not read',
+  !spoken('- Intro.\n> ~~~\n> VALUE=qZmvXkRpTs9 ~~~\n\nDone.').includes('qZmvXkRpTs9'));
+check('S39 a strikethrough ~~ is not mistaken for a fence', spoken('이것은 ~~지운 말~~ 입니다. 끝.').includes('끝'));
+check('S40 a definition line with a trailing tab is not read',
+  !spoken('Read [docs].\n\n[docs]: /downloads/qZmvXkRpTs9\t\n\nDone.').includes('qZmvXkRpTs9'));
+check('S41 a wrapped <pre> split by blank lines stays silent across blocks',
+  !spoken('<figure><pre>\n\nVALUE=qZmvXkRpTs9\n\n</pre></figure>\n\nDone.').includes('qZmvXkRpTs9')
+  && spoken('<figure><pre>\n\nVALUE=qZmvXkRpTs9\n\n</pre></figure>\n\nDone.').includes('Done'));
+for (const tag of ['script', 'style', 'textarea', 'template', 'noscript'])
+  check(`S42 inline <${tag}> body is not read`, !spoken(`Before <${tag}>{"v":"qZmvXkRpTs9"}</${tag}> after.`).includes('qZmvXkRpTs9'));
+check('S43 a UUID with letters-only groups reads as 번호',
+  speakableCode('123e4567-eabc-42d3-beef-426614174000') === '번호'
+  && !/eabc|beef/.test(spoken('Request ID is `123e4567-eabc-42d3-beef-426614174000`. Done.'))
+  && !/eabc|beef/.test(spoken('`/tmp/123e4567-eabc-42d3-beef-426614174000.log` 확인.')));
+
+// --- round 7 rebuttal check (Codex): ordinary replies must not lose text ---
+check('R7c decorative tildes in Korean prose do not cut the sentence', spoken('좋아요~~~ 다음 단계로 넘어가세요.').includes('다음 단계로'));
+check('R7c a bracketed label with a sentence is prose, not a definition', spoken('안내.\n\n- [Note]: Please restart the app.').includes('restart'));
+check('R7c a tag name inside an html comment does not silence the reply',
+  spoken('<!-- Wrap the example in <pre> -->\n\n**Deployment complete**\n\n본문입니다.').includes('Deployment complete'));
+check('R7c a heading right after an unclosed fence in a quote is kept',
+  parseBlocks('앞입니다.\n\n> ```sh\necho hello\n## Next steps').some((b) => b.type === 'heading' && b.text === 'Next steps'));
+
 // Opaque values in every code form must never be voiced, not even in part.
 {
   let seed = 20261208;
