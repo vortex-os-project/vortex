@@ -132,14 +132,20 @@ function nameCode(raw) {
 //                                                 otherwise "경로" (a secret in any segment keeps all of it silent)
 // Anything else is still dropped. Slash notations that are not paths (1/2, 2026/12/08, TCP/IP, and/or)
 // are not treated as paths.
-const HEX_ID = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i;
+// A digit is required (letters-only "faacaae" stays a would-be name, as before); digits-only ids count too.
+const HEX_ID = /^(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/i;
 const DRIVE = /^[A-Za-z]:[\\/](?![\\/])/;            // C:\x or C:/x — one separator only
 const ANCHOR = /^(?:[A-Za-z]:|~|\.{1,2})?[\\/]/;      // C:\  C:/  /  \  ~/  ./  ../
 function urlLike(raw) {
   if (DRIVE.test(raw)) return false;
   // scheme: followed directly by // or a host (https://x, https:x.example/...), not a header (X-Id: 123)
-  return /^[a-z][a-z0-9+.-]*:(?:[\\/]{2}|[a-z0-9-]+\.[a-z])/i.test(raw) || /^[\\/]{2}/.test(raw)
-    || /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[\\/]/i.test(raw);
+  if (/^[a-z][a-z0-9+.-]*:(?:[\\/]{2}|[\p{L}\p{N}-]+\.\p{L})/iu.test(raw) || /^[\\/]{2}/.test(raw)) return true;
+  // host/... : a first segment with a dot whose last label has a letter (example.com/, example.com./,
+  // docs.한국/, localhost.dev:8080/). Not a dot-file (.agent/).
+  const host = raw.split(/[\\/]/)[0];
+  if (!host.includes('.') || host.startsWith('.') || !/^[\p{L}\p{N}.-]+(?::\d+)?$/u.test(host)) return false;
+  const labels = host.replace(/:\d+$/, '').split('.').filter(Boolean);
+  return labels.length >= 2 && /\p{L}/u.test(labels[labels.length - 1]);
 }
 function pathName(raw) {
   if (!/[\\/]/.test(raw)) return '';
@@ -166,21 +172,115 @@ export function speakableCode(code) {
   return nameCode(raw) || standIn(raw);
 }
 
-const CODE_SPAN = /(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g;
+// Code and links, in ONE left-to-right pass (rebuilt after three review rounds of layered regexes kept
+// opening holes where one rule undid another). The promise: text that is code on screen, or a link
+// target, is never voiced — not even in part — except through speakableCode's stand-ins.
+//   - A run of N backticks opens a code span that closes on the next run of exactly N (a whole run, never
+//     the middle of a longer one). Code binds tighter than links: a span that starts first wins.
+//   - [text](target): the text is kept (itself sanitized), the target dropped. The target is found by
+//     counting parentheses. A backtick run inside a target that pairs with a later run makes the whole
+//     stretch code (markdown's precedence), so it is dropped through that later run.
+//   - Anything whose end cannot be found — an unpaired backtick run, a link target that never closes —
+//     drops the REST of the text (cut: true). Callers run this on a whole blank-line-delimited chunk, so a
+//     span may cross lines and table-shaped lines cannot split it.
+// Line breaks inside a code span read as spaces (markdown does the same).
+const LINK_TEXT_MAX = 1000;
+const LINK_TARGET_MAX = 2000;
+export function sanitizeInline(text) {
+  const s = String(text || '');
+  const n = s.length;
+  const runsByLen = new Map();                        // run length -> sorted start positions
+  for (let i = 0; i < n;) {
+    if (s[i] !== '`') { i++; continue; }
+    let j = i;
+    while (j < n && s[j] === '`') j++;
+    if (!runsByLen.has(j - i)) runsByLen.set(j - i, []);
+    runsByLen.get(j - i).push(i);
+    i = j;
+  }
+  const runLen = (i) => { let j = i; while (j < n && s[j] === '`') j++; return j - i; };
+  const closeOf = (after, len) => {                   // first run of exactly `len` starting after `after`
+    const list = runsByLen.get(len) || [];
+    let lo = 0, hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] <= after) lo = mid + 1; else hi = mid; }
+    return lo < list.length ? list[lo] : -1;
+  };
+  const lastClose = s.lastIndexOf(']');
+
+  // [text](target) starting at `at` (the '['): { end, text } | { cut, text } | null (not a link).
+  function link(at) {
+    if (lastClose <= at) return null;
+    let depth = 0;
+    let k = at;
+    for (; k < n && k - at <= LINK_TEXT_MAX; k++) {
+      const c = s[k];
+      if (c === '`') {
+        const len = runLen(k);
+        const close = closeOf(k, len);
+        if (close < 0) return null;                   // unpaired inside the text: not a link (the caller cuts)
+        k = close + len - 1;
+        continue;
+      }
+      if (c === '\\') { k++; continue; }
+      if (c === '[') depth++;
+      else if (c === ']' && --depth === 0) break;
+    }
+    if (k >= n || s[k] !== ']' || s[k + 1] !== '(') return null;
+    const inner = sanitizeInline(s.slice(at + 1, k)).text;
+    let pd = 0;
+    for (let j = k + 1; j < n; j++) {
+      if (j - k > LINK_TARGET_MAX) return { cut: true, text: inner };
+      const c = s[j];
+      if (c === '`') {
+        const len = runLen(j);
+        const close = closeOf(j, len);
+        if (close >= 0) {
+          // Does the target close before this run's partner? If not, the run is a code span that swallows
+          // the rest of the "link": drop everything through its closing run.
+          let p = pd, end = -1;
+          for (let q = j + len; q < close; q++) { if (s[q] === '(') p++; else if (s[q] === ')' && --p === 0) { end = q; break; } }
+          if (end < 0) return { end: close + len, text: '' };
+        }
+        j += len - 1;
+        continue;
+      }
+      if (c === '\\') { j++; continue; }
+      if (c === '(') pd++;
+      else if (c === ')' && --pd === 0) return { end: j + 1, text: inner };
+    }
+    return { cut: true, text: inner };                // target never closes: read none of what follows
+  }
+
+  let out = '';
+  for (let i = 0; i < n;) {
+    const c = s[i];
+    if (c === '`') {
+      const len = runLen(i);
+      const close = closeOf(i, len);
+      if (close < 0) return { text: out, cut: true };
+      out += ` ${speakableCode(s.slice(i + len, close).replace(/\s*\n\s*/g, ' '))} `;
+      i = close + len;
+      continue;
+    }
+    if (c === '[' || (c === '!' && s[i + 1] === '[')) {
+      const at = c === '!' ? i + 1 : i;
+      const l = link(at);
+      if (l) {
+        out += ` ${l.text} `;
+        if (l.cut) return { text: out, cut: true };
+        i = l.end;
+        continue;
+      }
+    }
+    out += c;
+    i++;
+  }
+  return { text: out, cut: false };
+}
 
 // Strip inline markup only (line-level markers are handled while blocks are parsed).
 export function scrubInline(s) {
-  s = String(s || '');
-  // Links/images -> their text, FIRST: a backtick inside a link target must not cut the link open below.
-  s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
-  // Inline code spans as markdown pairs them: a WHOLE run of N backticks (never the middle of a longer run)
-  // closes only on a run of exactly N, so ``x`` and ```x``` are spans too.
-  s = s.replace(CODE_SPAN, (_, _ticks, code) => ` ${speakableCode(code)} `);
-  // An unpaired backtick (an unclosed span, or one cut by the length cap) drops everything after it: the
-  // text there is code whose end we cannot see, so none of it is safe to read. (parseBlocks also drops the
-  // following lines up to the next blank line, so the span cannot resume in a later block.)
-  s = s.replace(/`[\s\S]*$/, ' ');
-  s = s.replace(/!?\[[^\]]*\]\([^)]*$/, ' ');       // a link left open by a cut: never read its target
+  s = sanitizeInline(s).text;
   s = s.replace(/[*_~]+/g, '');                     // bold/italic/strike marks
   s = s.replace(/\s+/g, ' ').trim();
   return s;
@@ -230,34 +330,43 @@ function takeTail(text, maxSent, maxChars) {
 // (the reply style uses them as section titles).
 export function parseBlocks(md) {
   const blocks = [];
-  // A fence (at any indent, so one inside a list item counts) closes only on the SAME character, at least
-  // as long, with nothing after it: a ~~~ inside a ``` block used to close it early and expose the code.
-  let fence = null;
-  // A line with an unpaired backtick opens code whose end we cannot see: every following line up to the
-  // next blank line is dropped (table-shaped and heading lines too), so the span cannot resume in a later
-  // block. The line itself is cut at that backtick by scrubInline.
-  let spanOpen = false;
   let para = [];
   const flush = () => { const t = para.join(' ').trim(); if (t) blocks.push({ type: 'para', text: t }); para = []; };
+  const classify = (line) => {
+    if (!line.trim()) { flush(); return; }
+    if (/^\s*\|/.test(line)) { flush(); return; }                   // table row
+    if (/^\s*[-*_]{3,}\s*$/.test(line)) { flush(); return; }        // horizontal rule
+    const h = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
+    if (h) { flush(); blocks.push({ type: 'heading', text: h[1].trim() }); return; }
+    const b = line.match(/^\s*\*\*([^*]{1,80})\*\*:?\s*$/);
+    if (b) { flush(); blocks.push({ type: 'heading', text: b[1].trim() }); return; }
+    para.push(line.replace(/^\s*>\s?/, '').replace(/^\s*[-*+]\s+/, '').replace(/^\s*\d+[.)]\s+/, ''));
+  };
+  // Code and links are resolved over a whole blank-line-delimited chunk BEFORE its lines are classified, so
+  // a span may cross lines and a table-shaped line inside it cannot split it; a chunk whose code or link
+  // never closes is cut there (see sanitizeInline).
+  let chunk = [];
+  const emitChunk = () => {
+    if (chunk.length) for (const l of sanitizeInline(chunk.join('\n')).text.split('\n')) classify(l);
+    chunk = [];
+    flush();
+  };
+  // A fence (at any indent, so one inside a list item counts) closes only on the SAME character, at least
+  // as long, with nothing after it, and indented at most 3 more than its opener — so a fence-shaped line
+  // nested deeper inside the block does not end it. `[\s\S]` so an odd separator (U+2028) in the info
+  // string cannot hide the fence.
+  let fence = null;
   for (const line of String(md || '').slice(0, 24000).split(/\r?\n/)) {
-    const f = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    const f = line.match(/^([ \t]*)(`{3,}|~{3,})([\s\S]*)$/);
     if (fence) {
-      if (f && f[1][0] === fence.ch && f[1].length >= fence.len && !f[2].trim()) fence = null;
+      if (f && f[2][0] === fence.ch && f[2].length >= fence.len && !f[3].trim() && f[1].length <= fence.indent + 3) fence = null;
       continue;
     }
-    if (f && !(f[1][0] === '`' && f[2].includes('`'))) { flush(); fence = { ch: f[1][0], len: f[1].length }; continue; }
-    if (!line.trim()) { flush(); spanOpen = false; continue; }
-    if (spanOpen) continue;
-    if (line.includes('`') && line.replace(CODE_SPAN, '').includes('`')) spanOpen = true;
-    if (/^\s*\|/.test(line)) { flush(); continue; }                 // table row
-    if (/^\s*[-*_]{3,}\s*$/.test(line)) { flush(); continue; }      // horizontal rule
-    const h = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
-    if (h) { flush(); blocks.push({ type: 'heading', text: h[1].trim() }); continue; }
-    const b = line.match(/^\s*\*\*([^*]{1,80})\*\*:?\s*$/);
-    if (b) { flush(); blocks.push({ type: 'heading', text: b[1].trim() }); continue; }
-    para.push(line.replace(/^\s*>\s?/, '').replace(/^\s*[-*+]\s+/, '').replace(/^\s*\d+[.)]\s+/, ''));
+    if (f && !(f[2][0] === '`' && f[3].includes('`'))) { emitChunk(); fence = { ch: f[2][0], len: f[2].length, indent: f[1].length }; continue; }
+    if (!line.trim()) { emitChunk(); continue; }
+    chunk.push(line);
   }
-  flush();
+  emitChunk();
   return blocks;
 }
 

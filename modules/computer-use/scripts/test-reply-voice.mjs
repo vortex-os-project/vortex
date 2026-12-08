@@ -245,7 +245,8 @@ check('path with an unspeakable last name read as 경로', speakableCode('/keys/
 check('URL read as 주소', speakableCode('https://example.com/a?token=AbC4dszNGes70HIJK12L6DRx') === '주소');
 check('upper-case word with vowels is read', speakableCode('MEMORY.md') === 'MEMORY.md' && speakableCode('README') === 'README');
 check('random capitals still dropped', speakableCode('XQMP') === '');
-check('digits only are no hex id', speakableCode('1796529208123') === '');
+check('R3-11 digits-only ids of 7+ read as 번호, never their digits', speakableCode('1796529208123') === '번호'
+  && speakableCode('0487605') === '번호' && speakableCode('482731') === '');
 check('sentence keeps its shape', scrubInline('커밋 `cfbd50c7`로 올렸습니다').replace(/\s+/g, ' ').trim() === '커밋 번호 로 올렸습니다');
 
 // --- PR 22 bot review round 1 reproductions ---
@@ -286,6 +287,35 @@ check('R2-5 anchored path with a capitals segment', speakableCode('/etc/TODO') =
   check('R2-9 a long run of backticks stays fast', Date.now() - t0 < 200);
 }
 
+// --- PR 22 bot review round 3 reproductions ---
+const SEC = 'PLACEHOLDERvalue9';
+const spoken = (md) => composeSpokenReply(md, 600);
+check('S13 a link inside a code span does not shift the pairing',
+  !spoken('시작 `[s](fake`) 값은 `' + SEC + '` 끝.').includes(SEC));
+check('S14 a ] inside code in the link text does not expose the target',
+  !spoken('문서는 [`list[0]`](https://example.invalid/reset/AbC4dszNGes70HIJK12L6DRx) 입니다.').includes('AbC4dszNGes70HIJK12L6DRx'));
+check('S15 parentheses inside a link target are counted',
+  !spoken('안내 [설명](https://example.invalid/reset/(x)/' + SEC + ') 끝.').includes(SEC)
+  && spoken('안내 [설명](https://example.invalid/reset/(x)/' + SEC + ') 끝.').includes('끝'));
+check('S16 a deeper fence-shaped line does not close the outer fence',
+  !spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    TOKEN=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes(SEC)
+  && spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    TOKEN=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes('끝났습니다'));
+check('S17 U+2028 in a fence info string still opens the fence',
+  !spoken(['~~~text example', SEC, '~~~', '마지막.'].join('\n')).includes(SEC));
+for (const c of ['example.com./reset/fixture', 'docs.한국/reset/fixture', 'localhost.dev:8080/a/b'])
+  check(`S18 host forms read as 주소: ${c}`, speakableCode(c) === '주소');
+check('S18 a dot-folder path is still a path', speakableCode('.agent/guides/x.md') === 'x.md');
+check('R3-10 a code span may cross lines', spoken('`deploy\ntool` 실행을 완료했습니다.').includes('실행을 완료했습니다'));
+check('R3-10 a backtick inside a link target does not drop the next line',
+  spoken('설명은 [문서](https://sample.invalid/path`section)입니다.\n정상 문장.').includes('정상 문장'));
+{
+  const t0 = Date.now();
+  spoken('`' + '['.repeat(23950) + '` 끝.');
+  spoken('['.repeat(24000));
+  spoken('['.repeat(23000) + ']' + '('.repeat(900));
+  check('R3-12 many [ stay fast', Date.now() - t0 < 500);
+}
+
 // Secret-shaped values in every code form must never be voiced, not even in part.
 {
   let seed = 20261208;
@@ -300,18 +330,19 @@ check('R2-5 anchored path with a capitals segment', speakableCode('/etc/TODO') =
     const forms = ['`' + sec + '`', '``' + sec + '``', '```' + sec + '```', '`/home/' + sec + '/a.md`', '`' + sec + '/keydemo`',
       '`https://h.example/' + sec + '`', '`//h.example/' + sec + '`', '`C:\\x\\' + sec + '\\y.md`', '`' + sec + ' tail',
       '[링크](https://h.example/' + sec + '`x)', '`x://h/' + sec + '/keydemo`',
-      '\n- 단계\n    ~~~\n    ' + sec + '\n    ~~~\n', '`열림\n| ' + sec + '\n' + sec + '.'];
+      '\n- 단계\n    ~~~\n    ' + sec + '\n    ~~~\n', '`열림\n| ' + sec + '\n' + sec + '.',
+      '[`a[0]`](https://h.example/(x)/' + sec + ')', '`[s](a`) 값 `' + sec + '`'];
     for (const f of forms) {
       const out = composeSpokenReply('결과는 ' + f + ' 입니다.', 400);
       if (out.includes(sec) || out.includes(sec.slice(0, 8)) || out.includes('keydemo')) leaks++;
     }
   }
-  check('fuzz: 39,000 secret-shaped code forms, none voiced even in part', leaks === 0);
+  check('fuzz: 45,000 secret-shaped code forms, none voiced even in part', leaks === 0);
 }
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('값은 `in_flight=0` 입니다') === '값은 입니다');
 check('path code is read by its last name', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 x.conf 입니다');
-for (const c of ['AbC4dszNGes70HIJK12L6DRx', '1796529208123', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`secret-looking dropped: ${c}`, speakableCode(c) === '');
+for (const c of ['AbC4dszNGes70HIJK12L6DRx', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`secret-looking dropped: ${c}`, speakableCode(c) === '');
 check('underscores read as spaces, not glued', scrubInline('`my_var` and `build_cache.json`') === 'my var and build cache.json');
 check('trailing period does not end the sentence', speakableCode('www.example.com.') === 'www.example.com');
 check('length checked before dash trimming', speakableCode('--experimental-network-inspection') === '');
