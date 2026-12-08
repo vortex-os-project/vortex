@@ -234,7 +234,7 @@ check('option dashes not voiced', speakableCode('--parallel 2') === 'parallel 2'
 check('file name is read', speakableCode('reply-voice.mjs') === 'reply-voice.mjs');
 check('Korean token is read', speakableCode('대장') === '대장');
 for (const c of ['in_flight=0', 'a.b(c)', 'npm i @vortex-os/base@latest', 'X-Request-Deadline: 1796529208123', 'one two three four', '']) check(`dropped: ${JSON.stringify(c)}`, speakableCode(c) === '');
-// A dropped code must not leave a hole: hex ids, URLs and paths get a stand-in that reveals no secret.
+// A dropped code must not leave a hole: hex ids, URLs and paths get a stand-in that reveals nothing of the value.
 check('commit id read as 번호', speakableCode('cfbd50c7') === '번호');
 check('full sha read as 번호', speakableCode('0f9186e3a1b2c3d4e5f60718293a4b5c6d7e8f90') === '번호');
 check('path read by its last name', speakableCode('/etc/systemd/system/app.service.d/override.conf') === 'override.conf');
@@ -254,13 +254,13 @@ for (const c of ['1/2', '2026/12/08', 'TCP/IP', 'and/or']) check(`R1-1 slash not
 check('R1-2 Windows path with spaces', speakableCode('C:\\Program Files\\App\\start.exe') === 'start.exe');
 check('R1-2 long path has no length cap', speakableCode('/' + 'dir/'.repeat(60) + 'final.md') === 'final.md');
 check('R1-3 upper-case hex id', speakableCode('ABC12EF') === '번호' && speakableCode('AbC12eF') === '번호');
-check('S1 secret in an earlier segment keeps the path silent', speakableCode('AbC4dszNGes70HIJK12L6DRx/keydemo') === ''
-  && speakableCode('a1b2c3/Qx') === '' && speakableCode('/AbC4dszNGes70HIJK12L6DRx/keydemo') === '경로');
+check('S1 an opaque earlier segment keeps the path silent', speakableCode('AbC4dszNGes70HIJK12L6DRx/leafname') === ''
+  && speakableCode('a1b2c3/Qx') === '' && speakableCode('/AbC4dszNGes70HIJK12L6DRx/leafname') === '경로');
 for (const c of ['MAVE-ROTA', 'HELLOWORLD', 'KQTMEBZ']) check(`S2 random capitals not read: ${c}`, speakableCode(c) === '');
-check('S3 triple-backtick span is a span', !scrubInline('본문 ```https://example.invalid/reset/keydemo``` 완료.').includes('keydemo'));
-for (const c of ['https:example.invalid/reset/keydemo', '//example.invalid/reset/keydemo', 'example.invalid/reset/keydemo'])
+check('S3 triple-backtick span is a span', !scrubInline('본문 ```https://example.invalid/docs/leafname``` 완료.').includes('leafname'));
+for (const c of ['https:example.invalid/docs/leafname', '//example.invalid/docs/leafname', 'example.invalid/docs/leafname'])
   check(`S4 URL variant read as 주소: ${c}`, speakableCode(c) === '주소');
-check('S4/S11 x:// reads no part of it', speakableCode('C://Users/me/notes.md') === '경로' && speakableCode('x://host/path/keydemo') === '경로');
+check('S4/S11 x:// reads no part of it', speakableCode('C://Users/me/notes.md') === '경로' && speakableCode('x://host/path/leafname') === '경로');
 check('S5 a ~~~ inside a ``` block does not close it',
   !composeSpokenReply(['```', '예제', '~~~', 'qZmvXkRpTs', '```', '안녕.'].join('\n'), 240).includes('qZmvXkRpTs'));
 check('S5 a line like ```code``` is an inline span, not a fence',
@@ -274,7 +274,7 @@ check('S8 a fence indented 4 spaces inside a list item still hides its code',
 check('S8 same with a blank line inside the indented block',
   !composeSpokenReply(['- 단계', '    ```', '', '    AbC4dszNGes70HIJK12L6DRx', '    ```', '끝.'].join('\n'), 240).includes('AbC4dszNGes70HIJK12L6DRx'));
 check('S9 a backtick inside a link target does not expose the target',
-  !composeSpokenReply('문서는 [설명](https://example.invalid/reset/AbC4dszNGes70HIJK12L6DRx`x) 마지막 문장입니다.', 240).includes('AbC4dszNGes70HIJK12L6DRx'));
+  !composeSpokenReply('문서는 [설명](https://example.invalid/docs/AbC4dszNGes70HIJK12L6DRx`x) 마지막 문장입니다.', 240).includes('AbC4dszNGes70HIJK12L6DRx'));
 check('S6 an unpaired backtick silences the following lines up to a blank line',
   !composeSpokenReply(['값은 `시작', '| stdout', 'AbC4dszNGes70HIJK12L6DRx.', '` 끝.', '', '다음 문단.'].join('\n'), 400).includes('AbC4dszNGes70HIJK12L6DRx'));
 check('S6 ...and reading resumes after the blank line',
@@ -288,21 +288,21 @@ check('R2-5 anchored path with a capitals segment', speakableCode('/etc/TODO') =
 }
 
 // --- PR 22 bot review round 3 reproductions ---
-const SEC = 'PLACEHOLDERvalue9';
+const SEC = 'OpaqueValue9';
 const spoken = (md) => composeSpokenReply(md, 600);
 check('S13 a link inside a code span does not shift the pairing',
   !spoken('시작 `[s](fake`) 값은 `' + SEC + '` 끝.').includes(SEC));
 check('S14 a ] inside code in the link text does not expose the target',
-  !spoken('문서는 [`list[0]`](https://example.invalid/reset/AbC4dszNGes70HIJK12L6DRx) 입니다.').includes('AbC4dszNGes70HIJK12L6DRx'));
+  !spoken('문서는 [`list[0]`](https://example.invalid/docs/AbC4dszNGes70HIJK12L6DRx) 입니다.').includes('AbC4dszNGes70HIJK12L6DRx'));
 check('S15 parentheses inside a link target are counted',
-  !spoken('안내 [설명](https://example.invalid/reset/(x)/' + SEC + ') 끝.').includes(SEC)
-  && spoken('안내 [설명](https://example.invalid/reset/(x)/' + SEC + ') 끝.').includes('끝'));
+  !spoken('안내 [설명](https://example.invalid/docs/(x)/' + SEC + ') 끝.').includes(SEC)
+  && spoken('안내 [설명](https://example.invalid/docs/(x)/' + SEC + ') 끝.').includes('끝'));
 check('S16 a deeper fence-shaped line does not close the outer fence',
-  !spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    TOKEN=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes(SEC)
-  && spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    TOKEN=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes('끝났습니다'));
+  !spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    VALUE=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes(SEC)
+  && spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    VALUE=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes('끝났습니다'));
 check('S17 U+2028 in a fence info string still opens the fence',
   !spoken(['~~~text example', SEC, '~~~', '마지막.'].join('\n')).includes(SEC));
-for (const c of ['example.com./reset/fixture', 'docs.한국/reset/fixture', 'localhost.dev:8080/a/b'])
+for (const c of ['example.com./docs/fixture', 'docs.한국/docs/fixture', 'localhost.dev:8080/a/b'])
   check(`S18 host forms read as 주소: ${c}`, speakableCode(c) === '주소');
 check('S18 a dot-folder path is still a path', speakableCode('.agent/guides/x.md') === 'x.md');
 check('R3-10 a code span may cross lines', spoken('`deploy\ntool` 실행을 완료했습니다.').includes('실행을 완료했습니다'));
@@ -320,23 +320,23 @@ check('R3-10 a backtick inside a link target does not drop the next line',
 check('S19 an unpaired backtick in a heading does not pair with the next line',
   !spoken('# 표기 `\n값은 `' + SEC + '`. 끝.').includes(SEC) && !spoken('- 값 `\n- 토큰은 `' + SEC + '`').includes(SEC));
 check('S20 a backtick pair inside a link target does not resume reading the target',
-  !spoken('안내 [설명](https://example.invalid/reset/`x`/' + SEC + ') 끝.').includes(SEC));
+  !spoken('안내 [설명](https://example.invalid/docs/`x`/' + SEC + ') 끝.').includes(SEC));
 check('S21 a link text over 1,000 chars still hides the target',
-  !spoken('안내 [설명' + ' '.repeat(1001) + '](https://example.invalid/reset/' + SEC + ') 끝.').includes(SEC)
-  && !spoken('안내 [' + '가'.repeat(1001) + '](https://example.invalid/reset/' + SEC + ') 끝.').includes(SEC));
+  !spoken('안내 [설명' + ' '.repeat(1001) + '](https://example.invalid/docs/' + SEC + ') 끝.').includes(SEC)
+  && !spoken('안내 [' + '가'.repeat(1001) + '](https://example.invalid/docs/' + SEC + ') 끝.').includes(SEC));
 check('S24 a tab-indented or U+2028-trailed fence-shaped line does not close the block early',
-  !spoken(['~~~md', '\t~~~', 'TOKEN=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC)
-  && !spoken(['~~~md', '~~~ ', 'TOKEN=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC));
+  !spoken(['~~~md', '\t~~~', 'VALUE=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC)
+  && !spoken(['~~~md', '~~~ ', 'VALUE=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC));
 check('S25 a fence inside a quote or right after a list marker hides its code',
-  !spoken(['> ~~~text', '> TOKEN=' + SEC, '> ~~~', '', '끝.'].join('\n')).includes(SEC)
-  && !spoken(['- ~~~text', '  TOKEN=' + SEC, '  ~~~', '', '끝.'].join('\n')).includes(SEC));
+  !spoken(['> ~~~text', '> VALUE=' + SEC, '> ~~~', '', '끝.'].join('\n')).includes(SEC)
+  && !spoken(['- ~~~text', '  VALUE=' + SEC, '  ~~~', '', '끝.'].join('\n')).includes(SEC));
 check('S26 angle-bracket targets and titles with ) are never read',
-  !spoken('안내 [설명](<https://example.invalid/reset)/' + SEC + '>) 끝.').includes(SEC)
+  !spoken('안내 [설명](<https://example.invalid/docs)/' + SEC + '>) 끝.').includes(SEC)
   && !spoken('안내 [설명](https://example.invalid/ "note ) ' + SEC + '") 끝.').includes(SEC));
 check('S27 an escaped backtick does not open a span',
   !spoken('앞 \\` 그리고 `' + SEC + '` 끝.').includes(SEC) && spoken('앞 \\` 그리고 `' + SEC + '` 끝.').includes('앞'));
 check('S28 a reference definition is not read',
-  !spoken('[설명][ref]\n\n[ref]: https://example.invalid/reset/' + SEC).includes(SEC));
+  !spoken('[설명][ref]\n\n[ref]: https://example.invalid/docs/' + SEC).includes(SEC));
 check('R4-14 a line whose code is gone is not mistaken for a title or a table row',
   spoken('앞입니다.\n\n`in_flight=0` **완료했습니까?**').includes('완료했습니까'));
 check('R4-15 SHA-256 and long digit ids read as 번호', speakableCode('a'.repeat(63) + '1') === '번호' && speakableCode('1'.repeat(41)) === '번호');
@@ -350,34 +350,34 @@ check('over the length cap, the reply is cut at a blank line, never inside a spa
   check('R4-13 a long run of spaces in a code span stays fast', Date.now() - t0 < 500);
 }
 
-// Secret-shaped values in every code form must never be voiced, not even in part.
+// Opaque values in every code form must never be voiced, not even in part.
 {
   let seed = 20261208;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const pick = (s) => s[Math.floor(rnd() * s.length)];
   const U = 'ABCDEFGHJKLMNPQRSTUVWXYZ', L = 'abcdefghijkmnopqrstuvwxyz', D = '23456789';
-  let leaks = 0;
+  let shown = 0;
   for (let k = 0; k < 3000; k++) {
     const n = 10 + Math.floor(rnd() * 20);
     let sec = pick(U) + pick(L) + pick(D);
     while (sec.length < n) sec += pick(U + L + D);
-    const forms = ['`' + sec + '`', '``' + sec + '``', '```' + sec + '```', '`/home/' + sec + '/a.md`', '`' + sec + '/keydemo`',
+    const forms = ['`' + sec + '`', '``' + sec + '``', '```' + sec + '```', '`/home/' + sec + '/a.md`', '`' + sec + '/leafname`',
       '`https://h.example/' + sec + '`', '`//h.example/' + sec + '`', '`C:\\x\\' + sec + '\\y.md`', '`' + sec + ' tail',
-      '[링크](https://h.example/' + sec + '`x)', '`x://h/' + sec + '/keydemo`',
+      '[링크](https://h.example/' + sec + '`x)', '`x://h/' + sec + '/leafname`',
       '\n- 단계\n    ~~~\n    ' + sec + '\n    ~~~\n', '`열림\n| ' + sec + '\n' + sec + '.',
       '[`a[0]`](https://h.example/(x)/' + sec + ')', '`[s](a`) 값 `' + sec + '`',
       '[설명](<https://h.example/a)/' + sec + '>)', '\n> ~~~\n> ' + sec + '\n> ~~~\n', '\n[r]: https://h.example/' + sec + '\n'];
     for (const f of forms) {
       const out = composeSpokenReply('결과는 ' + f + ' 입니다.', 400);
-      if (out.includes(sec) || out.includes(sec.slice(0, 8)) || out.includes('keydemo')) leaks++;
+      if (out.includes(sec) || out.includes(sec.slice(0, 8)) || out.includes('leafname')) shown++;
     }
   }
-  check('fuzz: 54,000 secret-shaped code forms, none voiced even in part', leaks === 0);
+  check('fuzz: 54,000 opaque code forms, none voiced even in part', shown === 0);
 }
 check('33+ chars dropped', speakableCode('a'.repeat(33)) === '');
 check('dropped code leaves no double space', scrubInline('값은 `in_flight=0` 입니다') === '값은 입니다');
 check('path code is read by its last name', scrubInline('경로는 `/etc/x.conf` 입니다') === '경로는 x.conf 입니다');
-for (const c of ['AbC4dszNGes70HIJK12L6DRx', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`secret-looking dropped: ${c}`, speakableCode(c) === '');
+for (const c of ['AbC4dszNGes70HIJK12L6DRx', 'abcdefghijklmnopq', 'xK9mQ2wErT7y', 'token AbCdEf1234Gh']) check(`random-looking dropped: ${c}`, speakableCode(c) === '');
 check('underscores read as spaces, not glued', scrubInline('`my_var` and `build_cache.json`') === 'my var and build cache.json');
 check('trailing period does not end the sentence', speakableCode('www.example.com.') === 'www.example.com');
 check('length checked before dash trimming', speakableCode('--experimental-network-inspection') === '');
