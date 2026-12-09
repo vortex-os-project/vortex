@@ -22,6 +22,9 @@ const MTIME_SLACK_MS = 2000;
 
 const zero = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
 const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+// Date.parse coerces objects (a {"toString": null} timestamp throws), so only strings are parsed
+const tsOf = (v) => (typeof v === "string" ? Date.parse(v) : NaN);
+const idPart = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 const pad = (n) => String(n).padStart(2, "0");
 const dayDir = (d) => join(String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
 const midnight = (ms, plusDays = 0) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + plusDays).getTime(); };
@@ -155,10 +158,11 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
     try { row = JSON.parse(line); } catch { return; }
     const u = row?.message?.usage;
     if (!u || typeof u !== "object") return;
-    const ts = Date.parse(row.timestamp);
+    const ts = tsOf(row.timestamp);
     if (!(ts >= ds) || ts >= de || ts > cutoff) return;
     // the same message is written on several rows (and in several files); a row without an id gets its own key
-    const key = row.message.id != null ? `${row.message.id}|${row.requestId}` : `${path}@${off}`;
+    const mid = idPart(row.message.id);
+    const key = mid ? `${mid}|${idPart(row.requestId)}` : `${path}@${off}`;
     if (claudeKeys.has(key)) return;
     claudeKeys.set(key, path); st.keys.add(key);
     st.sums.input += num(u.input_tokens); st.sums.output += num(u.output_tokens);
@@ -172,7 +176,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
     try { row = JSON.parse(line); } catch { return; }
     const p = row?.payload;
     if (p?.type !== "token_count") return;
-    const ts = Date.parse(row.timestamp);
+    const ts = tsOf(row.timestamp);
     if (!Number.isFinite(ts) || ts > cutoff) return;
     const tu = p.info?.total_token_usage;
     if (tu && typeof tu === "object") {
@@ -235,7 +239,8 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
         if (!st) { claudeBad = true; continue; }
         if (prev && st !== prev) dropClaude(prev);
         claudeFiles.set(f, st);
-        const r = await readNew(f, st, budget, (l, off) => claudeLine(f, st, l, off, ds, de, cutoff));
+        // one malformed row must never abort the read: the position has already moved past this chunk
+        const r = await readNew(f, st, budget, (l, off) => { try { claudeLine(f, st, l, off, ds, de, cutoff); } catch { /* skip the row */ } });
         if (r.more || r.bad) claudeBad = true;
       }
       for (const [k, st] of [...claudeFiles]) if (!seen.has(k)) { dropClaude(st); claudeFiles.delete(k); }
@@ -271,7 +276,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
         const st = await stateFor(f, codexFiles.get(f), () => ({ before: null, after: null, quota: null }));
         if (!st) { codexFiles.delete(f); return { more: false, bad: true }; }
         codexFiles.set(f, st);
-        return readNew(f, st, budget, (l) => codexLine(st, l, ds, de, cutoff));
+        return readNew(f, st, budget, (l) => { try { codexLine(st, l, ds, de, cutoff); } catch { /* skip the row */ } });
       };
       for (const { path: f } of todays) { const r = await readCodex(f); if (r.more || r.bad) codexBad = true; }
       for (const k of [...codexFiles.keys()]) if (!keep.has(k)) codexFiles.delete(k);

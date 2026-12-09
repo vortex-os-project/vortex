@@ -175,6 +175,16 @@ try {
     const c = await cl(createUsage({ home: h, now: () => clock }));
     check("claude dedupe works across files, and rows without an id each count", c.tokensToday.input === 13, JSON.stringify(c.tokensToday));
   }
+  // 39: one row whose timestamp (or id) is an object that throws on string conversion must not abort the read
+  {
+    const h = mkHome("u39"); const clock = at(12, 0, 0);
+    const bad = { type: "assistant", timestamp: { toString: null }, requestId: "q2", message: { id: "e2", usage: { input_tokens: 99 } } };
+    const badId = { type: "assistant", timestamp: iso(at(11, 1, 30)), requestId: { toString: null }, message: { id: { toString: null }, usage: { input_tokens: 5 } } };
+    claudeFile(h, "a.jsonl", [usageRow("e1", "q1", at(11, 0, 0), { input_tokens: 1 }), bad, badId, usageRow("e3", "q3", at(11, 2, 0), { input_tokens: 9 })], clock);
+    const u = createUsage({ home: h, now: () => clock });
+    const c = await cl(u);
+    check("a row with a throwing timestamp is skipped and later rows still count (object ids fall back to the row key)", c.tokensStatus === "ok" && c.tokensToday.input === 15, `${c.tokensStatus} ${JSON.stringify(c.tokensToday)}`);
+  }
   // 5: a file truncated and regrown past its old size is re-read from the start
   {
     const h = mkHome("u5"); let clock = at(12, 0, 0);
