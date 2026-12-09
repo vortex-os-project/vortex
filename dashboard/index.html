@@ -1000,6 +1000,11 @@ function usageIsStale(data, okAt, nowMs) {
   const d = new Date(nowMs);
   return data.dayStart !== new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
+// the weekly quota to show: none when stale, absent, or its reset time has already passed
+function usageQuotaOf(p, stale, nowMs) {
+  const q = !stale && p.quota;
+  return q && Number.isFinite(q.weekUsedPct) && Number.isFinite(q.weekResetAt) && q.weekResetAt > nowMs ? q : null;
+}
 function usageTokensHtml(p, stale, unk) {
   const tt = p.tokensToday, num = (v) => Number(v || 0).toLocaleString(LOCALE);
   if (stale || !tt || p.tokensStatus === "unknown") return unk;
@@ -1015,7 +1020,7 @@ function renderUsage() {
   const ps = stale ? [{ id: "claude" }, { id: "codex" }] : (usageData.providers || []);
   $("usage").innerHTML = ps.map((p) => {
     const tk = usageTokensHtml(p, stale, unk);
-    const q = !stale && p.quota && Number.isFinite(p.quota.weekUsedPct) ? p.quota : null;
+    const q = usageQuotaOf(p, stale, Date.now());
     const wk = q ? `<span class="n">${esc(Math.max(0, Math.min(100, Math.round(100 - q.weekUsedPct))))}%</span>` : unk;
     const rs = q ? ` ${esc(t("usage.resets"))} <span class="n">${esc(fmtTime(q.weekResetAt))}</span>` : "";
     return `<span class="u"><b>${esc(names[p.id] || p.id)}</b><span>${esc(t("usage.today"))} ${tk}</span><span>${esc(t("usage.weekLeft"))} ${wk}${rs}</span></span>`;
@@ -1032,6 +1037,7 @@ async function pollUsage() {
   renderUsage();
 }
 setInterval(pollUsage, 60_000);
+setInterval(renderUsage, 60_000); // re-check stale / day / reset time even when no new response arrives
 async function poll() {
   try {
     const r = await fetch("/api/status");

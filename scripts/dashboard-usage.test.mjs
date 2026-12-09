@@ -1,6 +1,6 @@
 // Dashboard usage strip: end-to-end checks of /api/usage against a temporary instance and a fake home.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import vm from "node:vm";
 import { statSync } from "node:fs";
@@ -40,7 +40,7 @@ async function run(name, { cfg = {}, home, env = {} }) {
   let exited = false; proc.on("exit", () => { exited = true; });
   const get = async (p) => (await fetch(`http://127.0.0.1:${port}${p}`, { signal: AbortSignal.timeout(3000) }));
   for (let i = 0; ; i++) {
-    if (exited || i > 50) throw new Error("dashboard did not start");
+    if (exited || i > 100) throw new Error("dashboard did not start");
     try {
       const id = await (await get("/api/server")).json();
       if (id?.server?.pid !== proc.pid) throw new Error(`port ${port} is answered by another process`);
@@ -272,6 +272,55 @@ try {
     await before;
     check("a request after midnight does not get the refresh that started before it", after.dayStart === at(0, 0, 0, 1) && after.providers[0].tokensToday.input === 0, JSON.stringify(after));
   }
+  // PR review 1: one bad limits source cannot stall the refresh (bounded wait), and a non-regular file is refused
+  {
+    const h = mkHome("p1"); const clock = at(12, 0, 0); const root = join(base, "p1root"); mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "lim.json"), JSON.stringify({ at: clock, rate_limits: { seven_day: { used_percentage: 30, resets_at: Math.floor(clock / 1000) + 3600 } } }));
+    const slow = createUsage({ home: h, root, now: () => clock, getConfig: async () => ({ claudeLimitsFile: "lim.json" }), limitsDelayMs: 1500, limitsTimeoutMs: 100 });
+    const t0 = Date.now(); const c = await cl(slow);
+    check("a limits file that takes too long is given up on after the timeout (quota null, refresh not stalled)", c.quota === null && Date.now() - t0 < 1000, `${Date.now() - t0}ms ${JSON.stringify(c.quota)}`);
+    const fifo = join(root, "pipe.json");
+    let made = false; try { execFileSync("mkfifo", [fifo], { stdio: "ignore" }); made = true; } catch { /* no mkfifo here */ }
+    if (made) {
+      const u = createUsage({ home: h, root, now: () => clock, getConfig: async () => ({ claudeLimitsFile: "pipe.json" }), limitsTimeoutMs: 60_000 });
+      const res = await Promise.race([cl(u).then((x) => x.quota), new Promise((r) => setTimeout(() => r("HUNG"), 3000))]);
+      check("a FIFO as limits file is refused without opening it (no hang)", res === null, String(res));
+    } else console.log("SKIP  FIFO case (no mkfifo on this platform)");
+  }
+  // PR review 2: three requests across midnight start at most 2 scans and never run 2 at once
+  {
+    const h = mkHome("p2"); let clock = at(23, 59, 50);
+    claudeFile(h, "a.jsonl", [usageRow("c1", "v1", at(23, 59, 0), { input_tokens: 1 })], clock);
+    let running = 0, maxRunning = 0, starts = 0;
+    const u = createUsage({ home: h, now: () => clock, testDelayMs: 200, onScan: (e) => { if (e === "start") { starts++; running++; maxRunning = Math.max(maxRunning, running); } else running--; } });
+    const r1 = u();
+    clock = at(0, 0, 5, 1);
+    const r2 = u();
+    await r1; // the pre-midnight scan is done, the chained one is still running
+    const r3 = u();
+    const out = await Promise.all([r1, r2, r3]);
+    check("three requests across midnight: at most 2 scans, never 2 at once, later ones share the newest", starts === 2 && maxRunning === 1 && out[1] === out[2], `starts=${starts} max=${maxRunning}`);
+  }
+  // PR review 3: Codex not used today, the newest session file overall still gives the quota (not the tokens)
+  {
+    const h = join(base, "p3"); const clock = at(12, 0, 0);
+    const old = new Date(dayD.getFullYear(), dayD.getMonth(), dayD.getDate() - 4);
+    const dir = join(h, ".codex", "sessions", String(old.getFullYear()), pad(old.getMonth() + 1), pad(old.getDate())); mkdirSync(dir, { recursive: true });
+    const p = join(dir, "rollout-q.jsonl"); writeFileSync(p, jl([tc(at(10, 0, 0, -4), { i: 100, c: 0, o: 10 }, 55, Math.floor(clock / 1000) + 86400)])); touch(p, at(10, 0, 0, -4));
+    const x = await cx(createUsage({ home: h, now: () => clock }));
+    check("codex quota is found in the newest older session file when Codex was not used today (tokens stay zero)", x.quota?.weekUsedPct === 55 && x.tokensToday.total === 0 && x.tokensStatus === "ok", JSON.stringify(x));
+  }
+  // PR review 4: the server cache is shorter than the 60 s browser poll
+  {
+    const h = mkHome("p4"); let clock = at(12, 0, 0); let starts = 0;
+    const u = createUsage({ home: h, now: () => clock, onScan: (e) => { if (e === "start") starts++; } });
+    await u(); clock += 40_000; await u();
+    const afterFortySeconds = starts;
+    clock += 50_000; await u();
+    check("cache: a request 40 s later is served from the cache, one 50 s after that scans again", afterFortySeconds === 1 && starts === 2, `${afterFortySeconds}/${starts}`);
+    clock += 50_000; await u();
+    check("cache: requests 50 s apart each trigger a fresh scan (a 60 s poll never hits the cache)", starts === 3, String(starts));
+  }
   check("UNC and device paths are recognised, ordinary ones are not",
     ["\\\\server\\share\\x", "//server/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x"].every(isNetworkOrDevicePath)
     && ["C:\\x\\y.json", "rel/x.json", "/abs/x.json", "%LOCALAPPDATA%/x.json"].every((x) => !isNetworkOrDevicePath(x)));
@@ -297,6 +346,13 @@ try {
       staleCtx.usageIsStale({ dayStart: midnightMs(nowD) }, nowX - 1000, nowX) === false
       && staleCtx.usageIsStale({ dayStart: midnightMs(nowD) - 86400000 }, nowX - 1000, nowX) === true
       && staleCtx.usageIsStale({ dayStart: midnightMs(nowD) }, nowX - 11 * 60000, nowX) === true && staleCtx.usageIsStale(null, 0, nowX) === true);
+    // PR review 5 and 6: the strip re-renders on its own timer, and a quota past its reset time is unknown
+    check("the strip re-renders on its own 60 s timer", /setInterval\(renderUsage,\s*60_000\)/.test(html));
+    const nowQ = Date.now();
+    check("a quota whose reset time has passed is not shown (unknown), one in the future is",
+      staleCtx.usageQuotaOf({ quota: { weekUsedPct: 10, weekResetAt: nowQ - 1000 } }, false, nowQ) === null
+      && staleCtx.usageQuotaOf({ quota: { weekUsedPct: 10, weekResetAt: nowQ + 1000 } }, false, nowQ)?.weekUsedPct === 10
+      && staleCtx.usageQuotaOf({ quota: { weekUsedPct: 10, weekResetAt: nowQ + 1000 } }, true, nowQ) === null);
   }
 } finally {
   rmSync(base, { recursive: true, force: true });

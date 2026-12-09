@@ -7,7 +7,8 @@
 import { open, readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-const CACHE_MS = 60_000;
+const CACHE_MS = 45_000;           // shorter than the browser's 60 s poll, so every poll gets a fresh scan
+const LIMITS_TIMEOUT_MS = 2000;
 const MAX_READ_BYTES = 64 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
 const MAX_LINE = 4 * 1024 * 1024;   // a longer line is dropped (and the provider reported partial)
@@ -107,31 +108,40 @@ export const isNetworkOrDevicePath = (p) => /^[\\/]{2}/.test(p);
 
 // Weekly quota written by Claude Code's status hook: a JSON file named in the config. Relative paths are
 // taken from the instance root; network (UNC) and device paths are refused; only a small regular file is read.
-async function readLimitsFile(p, cfg, root) {
+async function readLimitsFile(p, cfg, root, { timeoutMs = LIMITS_TIMEOUT_MS, delayMs = 0 } = {}) {
   if (typeof p !== "string" || !p) return null;
   const lad = typeof cfg.localAppData === "string" && cfg.localAppData ? cfg.localAppData : process.env.LOCALAPPDATA;
   if (p.startsWith("%LOCALAPPDATA%")) { if (!lad) return null; p = lad + p.slice("%LOCALAPPDATA%".length); }
   if (isNetworkOrDevicePath(p)) return null;
   const full = root ? resolve(root, p) : resolve(p);
   if (isNetworkOrDevicePath(full)) return null;
-  let fh;
-  try {
-    fh = await open(full, "r");
-    const s = await fh.stat();
-    if (!s.isFile() || s.size > LIMITS_MAX_BYTES) return null;
-    const b = Buffer.alloc(s.size);
-    const { bytesRead } = await fh.read(b, 0, s.size, 0);
-    return JSON.parse(b.subarray(0, bytesRead).toString("utf8"));
-  } catch { return null; }
-  finally { try { await fh?.close(); } catch { /* ignore */ } }
+  // one bad source (a FIFO, a stalled mount) must never stall the refresh: bounded wait, and stat before open
+  // so a non-regular file is refused without being opened (opening a FIFO blocks)
+  let timer;
+  const work = (async () => {
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs)); // test hook
+    const s0 = await stat(full);
+    if (!s0.isFile() || s0.size > LIMITS_MAX_BYTES) return null;
+    let fh;
+    try {
+      fh = await open(full, "r");
+      const s = await fh.stat();
+      if (!s.isFile() || s.size > LIMITS_MAX_BYTES) return null;
+      const b = Buffer.alloc(s.size);
+      const { bytesRead } = await fh.read(b, 0, s.size, 0);
+      return JSON.parse(b.subarray(0, bytesRead).toString("utf8"));
+    } finally { try { await fh?.close(); } catch { /* ignore */ } }
+  })().catch(() => null);
+  const limit = new Promise((r) => { timer = setTimeout(() => r(null), timeoutMs); });
+  try { return await Promise.race([work, limit]); } finally { clearTimeout(timer); }
 }
 
-export function createUsage({ home, root = null, getConfig = async () => ({}), now = () => Date.now(), maxReadBytes = MAX_READ_BYTES, testDelayMs = 0 }) {
+export function createUsage({ home, root = null, getConfig = async () => ({}), now = () => Date.now(), maxReadBytes = MAX_READ_BYTES, testDelayMs = 0, limitsTimeoutMs = LIMITS_TIMEOUT_MS, limitsDelayMs = 0, onScan = null }) {
   let dayStart = 0;
   let claudeFiles = new Map(); // path -> state
   let claudeKeys = new Map();  // message key -> owning file (provider-wide dedupe)
   let codexFiles = new Map();
-  let cache = null, cacheAt = 0, inflight = null, inflightDay = 0;
+  let cache = null, cacheAt = 0, inflight = null, inflightDay = 0, quotaFallback = null;
   // Accepted limits: a duplicate row is not re-counted if the file owning its key is later deleted, and a file
   // rewritten in place (same inode) that keeps its first 64 bytes is not noticed.
 
@@ -173,7 +183,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
   }
 
   async function claudeQuota(cfg, nowMs) {
-    const j = await readLimitsFile(cfg.claudeLimitsFile, cfg, root);
+    const j = await readLimitsFile(cfg.claudeLimitsFile, cfg, root, { timeoutMs: limitsTimeoutMs, delayMs: limitsDelayMs });
     const w = j?.rate_limits?.seven_day, f = j?.rate_limits?.five_hour;
     if (!w || !Number.isFinite(w.used_percentage) || !Number.isFinite(w.resets_at)) return null;
     const weekResetAt = w.resets_at * 1000;
@@ -187,6 +197,11 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
     const nowMs = now();
     const ds = midnight(nowMs), de = midnight(nowMs, 1);
     if (ds !== dayStart) { dayStart = ds; claudeFiles = new Map(); claudeKeys = new Map(); codexFiles = new Map(); }
+    onScan?.("start"); // test hook
+    try { return await compute2(nowMs, ds, de); } finally { onScan?.("end"); }
+  }
+
+  async function compute2(nowMs, ds, de) {
     if (testDelayMs) await new Promise((r) => setTimeout(r, testDelayMs)); // test hook: makes the scan observably slow
     const cutoff = nowMs + FUTURE_SLACK_MS;
     const cfg = (await getConfig()) || {};
@@ -229,10 +244,10 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
     const sessions = join(home, ".codex", "sessions");
     const codex = { id: "codex", tokensToday: null, tokensStatus: "unknown", quota: null };
     if (await isDir(sessions)) {
-      const files = [];
+      const files = [], everyFile = [];
       const yesterdayDir = join(sessions, dayDir(new Date(midnight(nowMs, -1) + 12 * 3600_000)));
       for (const dir of await codexDayDirs(sessions)) {
-        for (const f of await jsonlFiles(dir, 0)) if (dir === yesterdayDir || f.mtimeMs >= ds) files.push(f);
+        for (const f of await jsonlFiles(dir, 0)) { everyFile.push(f); if (dir === yesterdayDir || f.mtimeMs >= ds) files.push(f); }
       }
       // newest first, so when the read budget runs out the freshest quota has already been read
       files.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -259,6 +274,22 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
         }
         if (st.quota && (!quota || st.quota.observedAt > quota.observedAt)) quota = st.quota;
       }
+      // Codex not used today: the newest session file overall still carries the latest weekly quota (read for the
+      // quota only, never for tokens; remembered while the file is unchanged)
+      if (!quota && !codexBad && everyFile.length) {
+        const newest = everyFile.reduce((a, b) => (b.mtimeMs > a.mtimeMs ? b : a));
+        if (!seen.has(newest.path)) {
+          if (!(quotaFallback && quotaFallback.path === newest.path && quotaFallback.mtimeMs === newest.mtimeMs)) {
+            const tmp = await stateFor(newest.path, null, () => ({ before: null, after: null, quota: null }));
+            if (tmp) {
+              const r = await readNew(newest.path, tmp, budget, (l) => codexLine(tmp, l, ds, de, cutoff));
+              if (r.more || r.bad) codexBad = true;
+              else quotaFallback = { path: newest.path, mtimeMs: newest.mtimeMs, quota: tmp.quota };
+            } else codexBad = true;
+          }
+          if (!codexBad && quotaFallback?.path === newest.path) quota = quotaFallback.quota;
+        }
+      }
       codex.tokensToday = sum;
       codex.tokensStatus = codexBad || [...codexFiles.values()].some((f) => f.dropped) ? "partial" : "ok";
       // unread files may hold a newer quota, so an incomplete scan reports none rather than a possibly stale one
@@ -271,18 +302,15 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
   return async function getUsage() {
     if (cache && cache.dayStart === midnight(now()) && now() - cacheAt < CACHE_MS) return cache;
     const today = midnight(now());
-    // a refresh that started before midnight is not handed to a request made after it: run a new one after it ends
-    if (inflight && inflightDay !== today) {
-      const prev = inflight;
+    // inflight is always the LATEST refresh and is cleared only by that same promise. A refresh that started
+    // before midnight is not handed to a request made after it: a new one is chained after it.
+    if (!inflight || inflightDay !== today) {
+      const after = inflight;
       inflightDay = today;
-      inflight = prev.then(() => compute()).then((r) => { cache = r; cacheAt = now(); return r; })
-        .catch(() => ({ generatedAt: now(), dayStart: today, providers: [] }))
-        .finally(() => { inflight = null; });
-    } else if (!inflight) {
-      inflightDay = today;
-      inflight = compute().then((r) => { cache = r; cacheAt = now(); return r; })
+      const me = (after ? after.then(() => compute()) : compute()).then((r) => { cache = r; cacheAt = now(); return r; })
         .catch(() => (cache && cache.dayStart === midnight(now()) ? cache : { generatedAt: now(), dayStart: midnight(now()), providers: [] }))
-        .finally(() => { inflight = null; });
+        .finally(() => { if (inflight === me) inflight = null; });
+      inflight = me;
     }
     return inflight;
   };
