@@ -21,6 +21,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile, exec, execFileSync, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
+import { createUsage } from "./usage.mjs";
+import { readFile as readFileAsync } from "node:fs/promises";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -3238,6 +3240,16 @@ async function codeMapGraph(projectId, symbolId, hops) {
   }
 }
 
+// Usage strip (/api/usage): see usage.mjs. VORTEX_USAGE_HOME overrides the home directory (tests).
+const getUsage = createUsage({
+  home: process.env.VORTEX_USAGE_HOME || homedir(),
+  root: INSTANCE_ROOT,
+  testDelayMs: Number(process.env.VORTEX_USAGE_TEST_DELAY_MS) || 0, // test hook only
+  getConfig: async () => {
+    try { return JSON.parse(await readFileAsync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"))?.dashboard?.usage || {}; } catch { return {}; }
+  },
+});
+
 function send(res, code, body, type = "application/json") {
   // Shared hamburger menu on EVERY served HTML page: inject /menu.js into successful full-page
   // HTML responses (dashboard, /graph, /concepts, /extraction, /pages/*) so the left drawer
@@ -4004,6 +4016,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, r3.error ? 500 : 202, JSON.stringify(r3.error ? r3 : { started: true, job: cmJobPublic() }));
     }
     if (url === "/api/status") return send(res, 200, JSON.stringify(await buildStatus()));
+    if (url === "/api/usage") return send(res, 200, JSON.stringify(await getUsage()));
     if (url === "/api/now") return send(res, 200, JSON.stringify(await buildNow()));
     // Cheap launcher probe — identity only, none of buildStatus's file-system sweep.
     if (url === "/api/server") return send(res, 200, JSON.stringify({ server: serverIdentity() }));

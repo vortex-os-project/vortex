@@ -40,6 +40,11 @@
   }
   header h1 { font-size:17px; margin:0; }
   header .spacer { flex:1; }
+  /* usage strip: tokens used today + weekly quota left, per provider */
+  #usage { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; color:var(--dim); min-width:0; }
+  #usage .u { display:inline-flex; flex-wrap:wrap; gap:0 8px; align-items:baseline; font-variant-numeric:tabular-nums; }
+  #usage .u b { color:var(--txt); font-weight:600; }
+  #usage .u .n { color:var(--txt); font-family:var(--mono); }
   .live { font-size:12px; color:var(--dim); display:inline-flex; align-items:center; gap:6px; }
   .dot { width:8px; height:8px; border-radius:50%; background:var(--ok); }
   .dot.off { background:var(--bad); }
@@ -239,6 +244,7 @@
   html[data-vx-theme="ucf"] .pill.info { background:color-mix(in srgb,var(--accent) var(--pillmix),transparent); color:var(--acc2); opacity:1 !important; }
   html[data-vx-theme="ucf"] #now .nowtabs button[aria-selected="true"] { color:var(--acc2); }
   /* tables wrap the classic way: whole Latin words, CJK between characters (keep-all would stop unspaced titles) */
+  html[data-vx-theme="ucf"] #usage .u .n { font-family:inherit; font-variant-numeric:tabular-nums; }
   html[data-vx-theme="ucf"] table { word-break:normal; overflow-wrap:normal; }
 </style>
 </head>
@@ -246,6 +252,7 @@
 <header>
   <h1 data-i18n="app.title">🌀 VortEX Command Center</h1>
   <span class="live"><span class="dot" id="dot"></span><span id="updated" data-i18n="hdr.connecting">…</span></span>
+  <div id="usage" aria-live="off"></div>
   <span class="spacer"></span>
   <span class="ctrl"><button id="refreshBtn" data-i18n="hdr.refresh" data-i18n-title="hdr.refresh">↻</button></span>
   <span class="ctrl"><button id="pauseBtn">⏸</button></span>
@@ -338,6 +345,7 @@ function lsSet(k,v){ try { localStorage.setItem(k,v); } catch { /* storage block
 // ── i18n catalog (UI chrome only; user data — worklog/handoff titles, record text — stays in its original language) ──
 const I18N = {
   en: {
+    "usage.today":"Tokens today","usage.weekLeft":"Week left","usage.resets":"Resets","usage.unknown":"unknown","usage.partial":"still counting","usage.breakdown":"input {0}, output {1}, cache write {2}, cache read {3} (not counted)",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"Connecting…","hdr.refresh":"↻ Refresh","hdr.pause":"⏸ Pause","hdr.resume":"▶ Resume",
     "hdr.interval":"Interval","hdr.lang":"Language","hdr.theme":"Theme","theme.classic":"Classic","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
     "sec.now":"Active Workloads","sec.activity":"Current activity (agent · transcript)","sec.workers":"Background work (workers)","sec.attn":"Needs attention",
@@ -384,6 +392,7 @@ const I18N = {
     "foot":"127.0.0.1 only · Viewing never changes your records (with extraction sync on, opening the extraction view may start a background rebuild that, the first time, exports existing verdicts to data/ontos/sync/); only explicit buttons act — health fixes (npm audit fix, reindex, rebuild-ontos), knowledge-graph extraction runs (spend LLM tokens), and code-map register / analyze / remove. Click an item to open the source file read-only.",
   },
   ko: {
+    "usage.today":"오늘 토큰","usage.weekLeft":"주간 남음","usage.resets":"초기화","usage.unknown":"확인 불가","usage.partial":"집계 중","usage.breakdown":"입력 {0}, 출력 {1}, 캐시 쓰기 {2}, 캐시 읽기 {3}(합계에서 뺌)",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"연결 중…","hdr.refresh":"↻ 갱신","hdr.pause":"⏸ 일시정지","hdr.resume":"▶ 재개",
     "hdr.interval":"주기","hdr.lang":"언어","hdr.theme":"테마","theme.classic":"기존","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
     "sec.now":"작업 현황","sec.activity":"현재 활동 (에이전트 · transcript)","sec.workers":"백그라운드 작업 (워커)","sec.attn":"주의 필요",
@@ -430,6 +439,7 @@ const I18N = {
     "foot":"127.0.0.1 전용 · 화면을 보기만 해서는 기록이 바뀌지 않습니다(추출 동기화를 켠 경우 추출 화면을 열면 백그라운드 재구성이 시작될 수 있고, 처음 한 번은 기존 판정을 data/ontos/sync/로 내보냅니다). 명시적인 버튼만 동작합니다 — 점검 수정(npm audit fix · 재색인 · rebuild-ontos), 지식그래프 추출 실행(LLM 토큰 사용), 코드맵 등록·분석·삭제. 항목 클릭 시 원본 파일을 읽기 전용으로 엽니다(뒤로가기로 복귀).",
   },
   ja: {
+    "usage.today":"今日のトークン","usage.weekLeft":"週の残り","usage.resets":"リセット","usage.unknown":"確認不可","usage.partial":"集計中","usage.breakdown":"入力 {0}、出力 {1}、キャッシュ書込 {2}、キャッシュ読込 {3}（合計外）",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"接続中…","hdr.refresh":"↻ 更新","hdr.pause":"⏸ 一時停止","hdr.resume":"▶ 再開",
     "hdr.interval":"間隔","hdr.lang":"言語","hdr.theme":"テーマ","theme.classic":"クラシック","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
     "sec.now":"作業状況","sec.activity":"現在の活動（エージェント・transcript）","sec.workers":"バックグラウンド処理（ワーカー）","sec.attn":"要注意",
@@ -474,6 +484,7 @@ const I18N = {
     "foot":"127.0.0.1 のみ · 閲覧するだけでは記録は変わりません（抽出同期を有効にしている場合、抽出画面を開くとバックグラウンドの再構築が始まることがあり、初回は既存の判定を data/ontos/sync/ に書き出します）。明示的なボタンだけが動作します — 点検の修正（npm audit fix・再インデックス・rebuild-ontos）、知識グラフ抽出の実行（LLM トークンを使用）、コードマップの登録・分析・削除。項目をクリックすると元ファイルを読み取り専用で開きます（戻るで復帰）。",
   },
   zh: {
+    "usage.today":"今日令牌","usage.weekLeft":"本周剩余","usage.resets":"重置","usage.unknown":"无法确认","usage.partial":"统计中","usage.breakdown":"输入 {0}，输出 {1}，缓存写入 {2}，缓存读取 {3}（不计入）",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"连接中…","hdr.refresh":"↻ 刷新","hdr.pause":"⏸ 暂停","hdr.resume":"▶ 继续",
     "hdr.interval":"间隔","hdr.lang":"语言","hdr.theme":"主题","theme.classic":"经典","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
     "sec.now":"工作负载","sec.activity":"当前活动（智能体 · transcript）","sec.workers":"后台任务（worker）","sec.attn":"需要关注",
@@ -648,7 +659,7 @@ $("theme").onchange = (e) => {
   const u = new URL(location.href);
   if (u.searchParams.has("theme")) { u.searchParams.delete("theme"); history.replaceState(history.state, "", u); }
 };
-$("lang").onchange = (e) => { LANG = e.target.value; LOCALE = LOCALES[LANG] || "en-US"; lsSet("vx_lang", LANG); applyStaticI18n(); if (online && lastStatus) renderStatus(lastStatus); else if (!online) showDisconnected(); if (lastHealth) renderHealth(lastHealth); };
+$("lang").onchange = (e) => { LANG = e.target.value; LOCALE = LOCALES[LANG] || "en-US"; lsSet("vx_lang", LANG); applyStaticI18n(); renderUsage(); if (online && lastStatus) renderStatus(lastStatus); else if (!online) showDisconnected(); if (lastHealth) renderHealth(lastHealth); };
 
 // ── Needs Attention ──────────────────────────────────────────────────────
 function renderAttn(s) {
@@ -978,6 +989,55 @@ function renderStatus(s) {
 
 let lastStatus = null, lastHealth = null, online = true;
 function showDisconnected() { $("dot").className = "dot off"; $("updated").textContent = t("hdr.disconnected"); }
+// ── Usage strip (/api/usage): polled every 60 s; the server caches, so this is cheap ──
+const USAGE_STALE_MS = 10 * 60_000;
+let usageData = null, usageOkAt = 0, usageSeq = 0, usageApplied = 0;
+// <usage-tokens> (pure: the test runs this block on its own)
+// headline = input + output + cache writes; cache reads (re-used context, the bulk of a long session) go to the tooltip
+// stale = no data yet, last good data older than 10 minutes, or data for another local day (past midnight)
+function usageIsStale(data, okAt, nowMs) {
+  if (!data || nowMs - okAt > USAGE_STALE_MS) return true;
+  const d = new Date(nowMs);
+  return data.dayStart !== new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+// the weekly quota to show: none when stale, absent, or its reset time has already passed
+function usageQuotaOf(p, stale, nowMs) {
+  const q = !stale && p.quota;
+  return q && Number.isFinite(q.weekUsedPct) && Number.isFinite(q.weekResetAt) && q.weekResetAt > nowMs ? q : null;
+}
+function usageTokensHtml(p, stale, unk) {
+  const tt = p.tokensToday, num = (v) => Number(v || 0).toLocaleString(LOCALE);
+  if (stale || !tt || p.tokensStatus === "unknown") return unk;
+  const tip = esc(t("usage.breakdown", num(tt.input), num(tt.output), num(tt.cacheWrite), num(tt.cacheRead)));
+  return `<span class="n" title="${tip}">${esc(num((tt.input || 0) + (tt.output || 0) + (tt.cacheWrite || 0)))}</span>${p.tokensStatus === "partial" ? ` <span class="muted">(${esc(t("usage.partial"))})</span>` : ""}`;
+}
+// </usage-tokens>
+function renderUsage() {
+  const names = { claude: "Claude", codex: "Codex" };
+  const stale = usageIsStale(usageData, usageOkAt, Date.now());
+  const unk = esc(t("usage.unknown"));
+  const fmtTime = (ms) => new Date(ms).toLocaleString(LOCALE, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const ps = stale ? [{ id: "claude" }, { id: "codex" }] : (usageData.providers || []);
+  $("usage").innerHTML = ps.map((p) => {
+    const tk = usageTokensHtml(p, stale, unk);
+    const q = usageQuotaOf(p, stale, Date.now());
+    const wk = q ? `<span class="n">${esc(Math.max(0, Math.min(100, Math.round(100 - q.weekUsedPct))))}%</span>` : unk;
+    const rs = q ? ` ${esc(t("usage.resets"))} <span class="n">${esc(fmtTime(q.weekResetAt))}</span>` : "";
+    return `<span class="u"><b>${esc(names[p.id] || p.id)}</b><span>${esc(t("usage.today"))} ${tk}</span><span>${esc(t("usage.weekLeft"))} ${wk}${rs}</span></span>`;
+  }).join("");
+}
+async function pollUsage() {
+  const seq = ++usageSeq;
+  try {
+    const r = await fetch("/api/usage");
+    if (!r.ok) throw new Error("usage " + r.status);
+    const j = await r.json();
+    if (seq > usageApplied) { usageApplied = seq; usageData = j; usageOkAt = Date.now(); } // ignore an older response arriving late
+  } catch { /* keep the previous values; renderUsage marks them stale after 10 minutes */ }
+  renderUsage();
+}
+setInterval(pollUsage, 60_000);
+setInterval(renderUsage, 60_000); // re-check stale / day / reset time even when no new response arrives
 async function poll() {
   try {
     const r = await fetch("/api/status");
@@ -1042,6 +1102,7 @@ $("theme").value = document.documentElement.getAttribute("data-vx-theme") === "u
 applyStaticI18n();
 applyControls();
 poll();
+pollUsage();
 </script>
 <script src="/now.js" defer></script>
 </body>
