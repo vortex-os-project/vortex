@@ -222,6 +222,7 @@
       --ok:#066128; --warn:#8f4b00; --bad:#a51f16; --info:#0e7c86;
       --hdrbg:rgba(227,232,238,.92); --pillmix:10%; /* badge text >= 4.5:1 on its tint (ok 5.9, warn 5.1, bad 5.7, accent 5.4) */
       --machine:#d5dce5; --machine2:#c9d2dd; --win:#f6f8fb; --shadow:rgba(20,26,34,.18);
+      --c1:#7d5d00; /* reservation gold: readable on the light window/panel (5.7 / 5.5) */
     }
     html[data-vx-theme="ucf"] #now .mlv { fill:#fff; }
   }
@@ -235,8 +236,8 @@
   html[data-vx-theme="ucf"] .pill.bad { background:color-mix(in srgb,var(--bad) var(--pillmix),transparent); }
   html[data-vx-theme="ucf"] .pill.info { background:color-mix(in srgb,var(--accent) var(--pillmix),transparent); color:var(--acc2); opacity:1 !important; }
   html[data-vx-theme="ucf"] #now .nowtabs button[aria-selected="true"] { color:var(--acc2); }
-  /* long unbroken titles may wrap anywhere, but table columns keep whole words */
-  html[data-vx-theme="ucf"] table { overflow-wrap:normal; }
+  /* tables wrap the classic way: whole Latin words, CJK between characters (keep-all would stop unspaced titles) */
+  html[data-vx-theme="ucf"] table { word-break:normal; overflow-wrap:normal; }
 </style>
 </head>
 <body>

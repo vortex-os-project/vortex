@@ -26,9 +26,9 @@ async function getPage() {
     if (exited) throw new Error("dashboard process exited before it answered");
     try {
       // answer only from the process this test started (another dashboard may own the port)
-      const id = await (await fetch(`http://127.0.0.1:${PORT}/api/server`)).json();
+      const id = await (await fetch(`http://127.0.0.1:${PORT}/api/server`, { signal: AbortSignal.timeout(3000) })).json();
       if (id?.server?.pid !== proc.pid) throw new Error(`port ${PORT} is answered by another process`);
-      const r = await fetch(`http://127.0.0.1:${PORT}/`);
+      const r = await fetch(`http://127.0.0.1:${PORT}/`, { signal: AbortSignal.timeout(3000) });
       if (r.ok) return await r.text();
     } catch (e) { if (String(e?.message).includes("another process")) throw e; /* not up yet */ }
     await new Promise((r) => setTimeout(r, 200));
@@ -96,7 +96,16 @@ try {
   const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
   const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   const tint = (c, pct, bg) => c.map((v, i) => Math.round(v * pct + bg[i] * (1 - pct)));
-  for (const [mode, tk] of [["dark", tokens(darkBlock)], ["light", { ...tokens(darkBlock), ...tokens(lightBlock) }]]) {
+  // tokens ucf does not override (e.g. --c1, the reservation gold) come from the classic :root blocks
+  const classicCss = css.slice(0, css.indexOf('/* ── Theme "ucf"'));
+  const rootTokens = tokens([...classicCss.matchAll(/:root\s*\{([^}]*)\}/g)].map((m) => m[1]).join(";"));
+  // meter value text color as served: classic rule in dark ucf, the light-mode override in light ucf
+  const meterDark = (classicCss.match(/#now \.mlv\s*\{[^}]*fill:\s*(#[0-9a-fA-F]{6})/) || [])[1];
+  const lightMedia = (ucfCss.match(/@media\s*\(prefers-color-scheme:\s*light\)\s*\{([\s\S]*?)\n  \}/) || [])[1] || "";
+  const meterLight = (lightMedia.match(/#now \.mlv\s*\{\s*fill:\s*(#[0-9a-fA-F]{3,6})/) || [])[1] || meterDark;
+  const hex6 = (h) => (h && h.length === 4 ? "#" + [...h.slice(1)].map((c) => c + c).join("") : h);
+  const dark = { ...rootTokens, ...tokens(darkBlock) };
+  for (const [mode, tk, meter] of [["dark", dark, meterDark], ["light", { ...dark, ...tokens(lightBlock) }, hex6(meterLight)]]) {
     const T = (k) => rgb(tk[k]); const mix = parseFloat(tk.pillmix) / 100; const panel = T("panel");
     const pairs = [
       ["body text on bg", T("txt"), T("bg")], ["secondary text on panel", T("dim"), panel],
@@ -104,8 +113,8 @@ try {
       ["bad badge", T("bad"), tint(T("bad"), mix, panel)], ["info badge", T("acc2"), tint(T("accent"), mix, panel)],
       ["selected tab", T("acc2"), tint(T("accent"), 0.12, T("panel2"))],
     ];
-    if (mode === "dark") pairs.push(["meter value on warn fill", rgb("#1a1206"), T("warn")], ["meter value on bad fill", rgb("#1a1206"), T("bad")]);
-    if (mode === "light") pairs.push(["meter value on warn fill", [255, 255, 255], T("warn")], ["meter value on bad fill", [255, 255, 255], T("bad")]);
+    pairs.push(["meter value on warn fill", rgb(meter || "#000000"), T("warn")], ["meter value on bad fill", rgb(meter || "#000000"), T("bad")],
+      ["reservation text (--c1) on window", T("c1"), T("win")], ["reservation text (--c1) on panel", T("c1"), panel]);
     const low = pairs.map(([n, f, b]) => [n, ratio(f, b)]).filter(([, r]) => !(r >= 4.5));
     check(`ucf ${mode}: every recolored text pair is at least 4.5:1`, Object.keys(tk).length > 5 && low.length === 0, low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", "));
   }
