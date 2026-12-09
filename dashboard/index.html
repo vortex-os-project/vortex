@@ -4,6 +4,17 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>VortEX Dashboard</title>
+<script>
+  // Theme choice is applied before the stylesheet paints, so a saved "ucf" never flashes the classic look first.
+  // ?theme=ucf|classic in the URL wins for this load (and is remembered), so a link or a test can pick it.
+  (function () {
+    let want = new URLSearchParams(location.search).get("theme");
+    try {
+      if (want === "ucf" || want === "classic") localStorage.setItem("vx_theme", want); else want = localStorage.getItem("vx_theme");
+    } catch { /* storage blocked: the URL choice still applies to this load */ }
+    if (want === "ucf") document.documentElement.setAttribute("data-vx-theme", "ucf");
+  })();
+</script>
 <style>
   /* Redesign: angular console (radius 3px + top accent line) · teal accent · monospace numerals.
      Self-contained — no external fonts/CDN (loopback-only local dashboard, must work offline).
@@ -193,6 +204,42 @@
   #nowpop dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:2px 10px; } #nowpop dt { color:var(--dim); } #nowpop dd { margin:0; overflow-wrap:anywhere; }
   #nowpop .pk { color:var(--dim); margin-top:6px; } #nowpop ul { margin:2px 0 0; padding-left:16px; }
   #nowpop .hint { color:var(--dim); font-size:11px; margin-top:6px; }
+  /* ── Theme "ucf" (ucf-dark design system). Everything below applies only under html[data-vx-theme="ucf"];
+     the classic theme above is untouched. Fonts are used only if installed locally (dashboard must work offline).
+     The running-now SVG keeps its font (now.js measures text width with it); only its colors change. */
+  html[data-vx-theme="ucf"] {
+    --bg:#14181d; --panel:#1b2027; --panel2:#161a20; --line:#2a313b;
+    --txt:#e9eef4; --dim:#aab4c0; --accent:#3d86e8; --acc2:#6aa3ee;
+    --ok:#35d65a; --warn:#f0943a; --bad:#ff6b73; --info:#3ddbd9;
+    --mono:"JetBrains Mono","Noto Sans KR",ui-monospace,"Cascadia Mono",Consolas,monospace; --rad:10px;
+    --hdrbg:rgba(20,24,29,.92); --pillmix:18%;
+    --machine:#20262e; --machine2:#262d36; --win:#11151a; --shadow:rgba(0,0,0,.4);
+  }
+  @media (prefers-color-scheme: light) {
+    html[data-vx-theme="ucf"] {
+      --bg:#e3e8ee; --panel:#f0f3f7; --panel2:#e8edf3; --line:#cbd3de;
+      --txt:#141a22; --dim:#44505e; --accent:#1a55b3; --acc2:#1a55b3;
+      --ok:#066128; --warn:#8f4b00; --bad:#a51f16; --info:#0e7c86;
+      --hdrbg:rgba(227,232,238,.92); --pillmix:10%; /* badge text >= 4.5:1 on its tint (ok 5.9, warn 5.1, bad 5.7, accent 5.4) */
+      --machine:#d5dce5; --machine2:#c9d2dd; --win:#f6f8fb; --shadow:rgba(20,26,34,.18);
+      --c1:#7d5d00; /* reservation gold: readable on the light window/panel (5.7 / 5.5) */
+    }
+    html[data-vx-theme="ucf"] #now .mlv { fill:#fff; }
+  }
+  html[data-vx-theme="ucf"] body { font-family:"Noto Sans KR",system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; word-break:keep-all; overflow-wrap:anywhere; background-image:none; }
+  html[data-vx-theme="ucf"] header { background:var(--hdrbg); }
+  /* on very short windows the sticky header would cover the page; classic keeps its sticky header unchanged */
+  @media (max-height:480px) { html[data-vx-theme="ucf"] header { position:static; } }
+  html[data-vx-theme="ucf"] #now svg .tm, html[data-vx-theme="ucf"] #now svg .tm2 {
+    font-family:ui-monospace,"JetBrains Mono","Cascadia Mono","Cascadia Code",Consolas,"D2Coding",monospace; }
+  html[data-vx-theme="ucf"] .mono, html[data-vx-theme="ucf"] .card .n, html[data-vx-theme="ucf"] .bar .v { font-variant-numeric:tabular-nums; }
+  html[data-vx-theme="ucf"] .pill.ok { background:color-mix(in srgb,var(--ok) var(--pillmix),transparent); }
+  html[data-vx-theme="ucf"] .pill.warn { background:color-mix(in srgb,var(--warn) var(--pillmix),transparent); }
+  html[data-vx-theme="ucf"] .pill.bad { background:color-mix(in srgb,var(--bad) var(--pillmix),transparent); }
+  html[data-vx-theme="ucf"] .pill.info { background:color-mix(in srgb,var(--accent) var(--pillmix),transparent); color:var(--acc2); opacity:1 !important; }
+  html[data-vx-theme="ucf"] #now .nowtabs button[aria-selected="true"] { color:var(--acc2); }
+  /* tables wrap the classic way: whole Latin words, CJK between characters (keep-all would stop unspaced titles) */
+  html[data-vx-theme="ucf"] table { word-break:normal; overflow-wrap:normal; }
 </style>
 </head>
 <body>
@@ -202,15 +249,21 @@
   <span class="spacer"></span>
   <span class="ctrl"><button id="refreshBtn" data-i18n="hdr.refresh" data-i18n-title="hdr.refresh">↻</button></span>
   <span class="ctrl"><button id="pauseBtn">⏸</button></span>
-  <span class="ctrl"><span data-i18n="hdr.interval">interval</span>
+  <span class="ctrl"><label for="interval" data-i18n="hdr.interval">interval</label>
     <select id="interval"></select>
   </span>
-  <span class="ctrl"><span data-i18n="hdr.lang">language</span>
+  <span class="ctrl"><label for="lang" data-i18n="hdr.lang">language</label>
     <select id="lang">
       <option value="en">English</option>
       <option value="ko">한국어</option>
       <option value="ja">日本語</option>
       <option value="zh">中文</option>
+    </select>
+  </span>
+  <span class="ctrl"><label for="theme" data-i18n="hdr.theme">theme</label>
+    <select id="theme" autocomplete="off">
+      <option value="classic" data-i18n="theme.classic">Classic</option>
+      <option value="ucf">UCF</option>
     </select>
   </span>
 </header>
@@ -286,7 +339,7 @@ function lsSet(k,v){ try { localStorage.setItem(k,v); } catch { /* storage block
 const I18N = {
   en: {
     "app.title":"🌀 VortEX","hdr.connecting":"Connecting…","hdr.refresh":"↻ Refresh","hdr.pause":"⏸ Pause","hdr.resume":"▶ Resume",
-    "hdr.interval":"Interval","hdr.lang":"Language","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
+    "hdr.interval":"Interval","hdr.lang":"Language","hdr.theme":"Theme","theme.classic":"Classic","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
     "sec.now":"Running now","sec.activity":"Current activity (agent · transcript)","sec.workers":"Background work (workers)","sec.attn":"Needs attention",
     "sec.glance":"At a glance","sec.ontos":"Ontology (ontos)","link.graph":"🕸 View knowledge graph →","link.concepts":"📖 Concept guide →","sec.sessions":"Conversation sessions",
     "sec.failures":"Recurring failures (ladder)","sec.handoffs":"Active hand-offs (next steps)","sec.worklogs":"Recent worklogs",
@@ -332,7 +385,7 @@ const I18N = {
   },
   ko: {
     "app.title":"🌀 VortEX 상태","hdr.connecting":"연결 중…","hdr.refresh":"↻ 갱신","hdr.pause":"⏸ 일시정지","hdr.resume":"▶ 재개",
-    "hdr.interval":"주기","hdr.lang":"언어","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
+    "hdr.interval":"주기","hdr.lang":"언어","hdr.theme":"테마","theme.classic":"기존","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
     "sec.now":"지금 돌아가는 일","sec.activity":"현재 활동 (에이전트 · transcript)","sec.workers":"백그라운드 작업 (워커)","sec.attn":"주의 필요",
     "sec.glance":"한눈에","sec.ontos":"온톨로지 (ontos)","link.graph":"🕸 지식 그래프 보기 →","link.concepts":"📖 개념 가이드 →","sec.sessions":"대화 세션",
     "sec.failures":"반복 실패 (사다리)","sec.handoffs":"활성 핸드오프 (다음 단계)","sec.worklogs":"최근 워크로그",
@@ -378,7 +431,7 @@ const I18N = {
   },
   ja: {
     "app.title":"🌀 VortEX","hdr.connecting":"接続中…","hdr.refresh":"↻ 更新","hdr.pause":"⏸ 一時停止","hdr.resume":"▶ 再開",
-    "hdr.interval":"間隔","hdr.lang":"言語","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
+    "hdr.interval":"間隔","hdr.lang":"言語","hdr.theme":"テーマ","theme.classic":"クラシック","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
     "sec.now":"実行中の作業","sec.activity":"現在の活動（エージェント・transcript）","sec.workers":"バックグラウンド処理（ワーカー）","sec.attn":"要注意",
     "sec.glance":"ひと目で","sec.ontos":"オントロジー（ontos）","link.graph":"🕸 ナレッジグラフを見る →","link.concepts":"📖 コンセプトガイド →","sec.sessions":"会話セッション",
     "sec.failures":"繰り返す失敗（ラダー）","sec.handoffs":"アクティブな引き継ぎ（次のステップ）","sec.worklogs":"最近のワークログ",
@@ -422,7 +475,7 @@ const I18N = {
   },
   zh: {
     "app.title":"🌀 VortEX","hdr.connecting":"连接中…","hdr.refresh":"↻ 刷新","hdr.pause":"⏸ 暂停","hdr.resume":"▶ 继续",
-    "hdr.interval":"间隔","hdr.lang":"语言","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
+    "hdr.interval":"间隔","hdr.lang":"语言","hdr.theme":"主题","theme.classic":"经典","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
     "sec.now":"正在运行","sec.activity":"当前活动（智能体 · transcript）","sec.workers":"后台任务（worker）","sec.attn":"需要关注",
     "sec.glance":"概览","sec.ontos":"本体（ontos）","link.graph":"🕸 查看知识图谱 →","link.concepts":"📖 概念指南 →","sec.sessions":"对话会话",
     "sec.failures":"重复失败（阶梯）","sec.handoffs":"活动交接（后续步骤）","sec.worklogs":"最近的工作日志",
@@ -588,6 +641,13 @@ function applyControls() {
 $("pauseBtn").onclick = () => { paused = !paused; lsSet("vx_paused", paused ? "1" : "0"); applyControls(); if (!paused) poll(); };
 $("interval").onchange = (e) => { intervalMs = Number(e.target.value); lsSet("vx_interval", String(intervalMs)); applyControls(); };
 $("refreshBtn").onclick = () => poll();
+$("theme").onchange = (e) => {
+  const ucf = e.target.value === "ucf";
+  if (ucf) document.documentElement.setAttribute("data-vx-theme", "ucf"); else document.documentElement.removeAttribute("data-vx-theme");
+  lsSet("vx_theme", ucf ? "ucf" : "classic");
+  const u = new URL(location.href);
+  if (u.searchParams.has("theme")) { u.searchParams.delete("theme"); history.replaceState(history.state, "", u); }
+};
 $("lang").onchange = (e) => { LANG = e.target.value; LOCALE = LOCALES[LANG] || "en-US"; lsSet("vx_lang", LANG); applyStaticI18n(); if (online && lastStatus) renderStatus(lastStatus); else if (!online) showDisconnected(); if (lastHealth) renderHealth(lastHealth); };
 
 // ── Needs Attention ──────────────────────────────────────────────────────
@@ -978,6 +1038,7 @@ document.querySelectorAll(".fixbtn").forEach((b) => {
 
 // ── boot ───────────────────────────────────────────────────────────────────
 $("lang").value = LANG;
+$("theme").value = document.documentElement.getAttribute("data-vx-theme") === "ucf" ? "ucf" : "classic";
 applyStaticI18n();
 applyControls();
 poll();
