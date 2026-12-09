@@ -118,7 +118,7 @@ try {
       // running-now SVG labels (.sm, .lbl) sit on the machine bodies; text also sits on panel2 and the window
       ["text on machine", T("txt"), T("machine")], ["secondary text on machine", T("dim"), T("machine")],
       ["text on machine2", T("txt"), T("machine2")], ["secondary text on machine2", T("dim"), T("machine2")],
-      ["text on panel2", T("txt"), T("panel2")], ["secondary text on panel2", T("dim"), T("panel2")], ["text on window", T("txt"), T("win")]);
+      ["text on panel2", T("txt"), T("panel2")], ["secondary text on panel2", T("dim"), T("panel2")], ["text on window", T("txt"), T("win")], ["secondary text on window", T("dim"), T("win")]);
     const low = pairs.map(([n, f, b]) => [n, ratio(f, b)]).filter(([, r]) => !(r >= 4.5));
     check(`ucf ${mode}: every recolored text pair is at least 4.5:1`, Object.keys(tk).length > 5 && low.length === 0, low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", "));
   }

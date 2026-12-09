@@ -39,8 +39,6 @@
     display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:12px 22px; border-bottom:1px solid var(--line);
   }
   header h1 { font-size:17px; margin:0; }
-  /* on very short windows the sticky header (now taller with the theme picker) would cover the page */
-  @media (max-height:480px) { header { position:static; } }
   header .spacer { flex:1; }
   .live { font-size:12px; color:var(--dim); display:inline-flex; align-items:center; gap:6px; }
   .dot { width:8px; height:8px; border-radius:50%; background:var(--ok); }
@@ -230,6 +228,8 @@
   }
   html[data-vx-theme="ucf"] body { font-family:"Noto Sans KR",system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; word-break:keep-all; overflow-wrap:anywhere; background-image:none; }
   html[data-vx-theme="ucf"] header { background:var(--hdrbg); }
+  /* on very short windows the sticky header would cover the page; classic keeps its sticky header unchanged */
+  @media (max-height:480px) { html[data-vx-theme="ucf"] header { position:static; } }
   html[data-vx-theme="ucf"] #now svg .tm, html[data-vx-theme="ucf"] #now svg .tm2 {
     font-family:ui-monospace,"JetBrains Mono","Cascadia Mono","Cascadia Code",Consolas,"D2Coding",monospace; }
   html[data-vx-theme="ucf"] .mono, html[data-vx-theme="ucf"] .card .n, html[data-vx-theme="ucf"] .bar .v { font-variant-numeric:tabular-nums; }
