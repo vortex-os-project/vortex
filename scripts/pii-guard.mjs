@@ -123,6 +123,14 @@ function textLike(path, buf) {
   for (const ch of UTF8_LENIENT.decode(b)) if (ch === String.fromCharCode(0xfffd)) bad++;
   return bad < 0.01 * b.length;
 }
+// Paths an interpreter or compiler reads as UTF-8 code.
+const CODE_EXT = new Set(("js mjs cjs ts mts cts tsx jsx mjsx cjsx sh bash zsh fish ps1 psm1 py rb go rs java kt c h cc cpp hpp cs php " +
+  "lua pl pm r dart swift scala groovy gradle bat cmd vue svelte astro nix").split(" "));
+function isCodePath(path) {
+  const name = String(path).split(String.fromCharCode(92)).join("/").split("/").pop().toLowerCase();
+  const dot = name.lastIndexOf(".");
+  return dot !== -1 && CODE_EXT.has(name.slice(dot + 1));
+}
 const UTF8_LENIENT = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
 
 const startsWith = (b, ...bytes) => b.length >= bytes.length && bytes.every((x, i) => b[i] === x);
@@ -135,10 +143,11 @@ function isPlainUtf8(b) {
 }
 
 /** Decodes bytes as described above: { text, alt?, readings? }, or null for binary content. `readings` (BOM files) are extra readings for the hidden-character check only. */
-function decodeBlob(buf, textPath = false) {
+function decodeBlob(buf, textPath = false, codePath = false, listed = true) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let text;
   let alt;
+  let altRegex = true; // false: the auxiliary reading is one origin/main never scanned (hidden characters and literals only)
   // A UTF-16/32 byte-order mark is a strong text signal, and the BOM decides the encoding: only what it names is read.
   //   fe ff → UTF-16BE; ff fe (not followed by 00 00) → UTF-16LE (lenient: a trailing odd byte is ignored, unpaired surrogates stay)
   //   00 00 fe ff → UTF-32BE (lenient: whole units only, a bad unit becomes U+FFFD)
@@ -150,8 +159,14 @@ function decodeBlob(buf, textPath = false) {
   if (bomLE16 || bomBE16 || bomBE32) {
     const body16 = b.subarray(2);
     // The BOM names the encoding, but an attacker can put a UTF-8 body after it (a shell skips the junk first line and runs the rest).
-    // The UTF-8 reading of the bytes after the BOM is checked too, only when it is STRICTLY valid UTF-8: real UTF-16 Korean/CJK text never is.
-    const utf8 = (rest) => { try { return [{ name: "UTF-8", text: UTF8_STRICT.decode(rest) }]; } catch { return []; } };
+    // The UTF-8 reading of the bytes after the BOM is checked too. For a CODE path it is the LENIENT reading (an invalid byte
+    // becomes U+FFFD): interpreters and compilers read code as UTF-8, and real UTF-16 code files essentially do not exist, so one
+    // stray byte must not hide the rest. For other (prose/data) paths it is checked only when STRICTLY valid UTF-8, because real
+    // UTF-16 Korean/CJK prose never is (a lenient reading of it would be noise).
+    const utf8 = (rest) => {
+      if (codePath) return [{ name: "UTF-8", text: UTF8_LENIENT.decode(rest) }];
+      try { return [{ name: "UTF-8", text: UTF8_STRICT.decode(rest) }]; } catch { return []; }
+    };
     const extra = utf8(bomBE32 ? b.subarray(4) : body16);
     if (bomBE32) return { text: decode32(b.subarray(4), false) ?? decode32Lenient(b.subarray(4), false), alt, readings: extra };
     const u16 = (bomBE16 ? swap16(body16) : body16.subarray(0, body16.length & ~1)).toString("utf16le");
@@ -170,7 +185,7 @@ function decodeBlob(buf, textPath = false) {
         // A UTF-16 look-alike is only an extra reading for the semantic text; it never replaces the UTF-8 one for the keyword layer.
         const lenient = UTF8_LENIENT.decode(body);
         if (utf16 === null) text = lenient;
-        else { text = utf16; alt = lenient; }
+        else { text = utf16; alt = lenient; altRegex = listed; }
       } else if (utf16 === null) return null; // NUL and no UTF-16 pattern: binary
       else text = utf16;
     } else {
@@ -179,7 +194,7 @@ function decodeBlob(buf, textPath = false) {
   }
   if (!textPath && text.includes(String.fromCharCode(0))) return null;
   // A byte BOM was consumed above; only ONE leading BOM is allowed, so a U+FEFF that follows it stays in the text.
-  return { text, alt };
+  return { text, alt, altRegex };
 }
 
 // --text / --msg: read a file the way an editor would (see above). Content
@@ -187,7 +202,7 @@ function decodeBlob(buf, textPath = false) {
 // (the UTF-8 reading of a Latin-1 file) is for the keyword layer only.
 function readTextFile(path) {
   const buf = readFileSync(path);
-  return decodeBlob(buf, textLike(path, buf)) ?? { text: buf.toString("utf8") };
+  return decodeBlob(buf, textLike(path, buf), isCodePath(path), isTextPath(path)) ?? { text: buf.toString("utf8") };
 }
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -445,9 +460,10 @@ function scanLine(line, where, termsToo = true, hiddenToo = true) {
   if (termsToo) scanTerms(line, where);
 }
 
-function scanTerms(line, where) {
+function scanTerms(line, where, regexToo = true) {
   const lower = line.toLowerCase();
   for (const lit of deny.literals) if (lower.includes(lit)) findings.push(`personal/company term "${lit}" — ${where}`);
+  if (!regexToo) return;
   for (const re of deny.patterns) if (re.test(line)) findings.push(`denylist pattern /${re.source}/ — ${where}`);
   // Check EVERY occurrence: a dummy earlier on the line must not hide a real
   // token after it.
@@ -462,61 +478,42 @@ function scanReadings(readings, label) {
   for (const r of readings ?? []) for (const h of hiddenCharsInText(r.text)) findings.push(`${h.finding} — ${label}:${h.line} (as ${r.name})`);
 }
 
-// An auxiliary reading (`alt`) of a big file: the hidden check runs single-pass and the term checks run over the WHOLE
-// text at once (a prefilter finds the candidate lines; only those lines get the exact per-line check), so a file of
-// millions of short lines stays cheap.
-function candidateLines(text, termsToo) {
+// An auxiliary reading (`alt`) of a big file: the hidden check runs single-pass; the term checks run line by line exactly
+// like the main reading (a regex sees one line, never the whole text, so "(?<!\s)" and "^" mean what they mean on main and
+// "\s" cannot cross a newline), streaming the lines without storing records. `regexToo` false (a reading main never scanned):
+// only the denylist LITERALS run, and they run over the whole text at once to find the lines worth a look.
+function literalLines(text) {
   const lines = new Set();
-  if (!text) return lines;
-  // number of the line holding index i of `src`; indexes must not decrease between calls of one counter
-  const counter = (src) => {
-    let pos = 0;
-    let n = 1;
-    return (i) => {
-      for (let nl = src.indexOf(LF, pos); nl !== -1 && nl < i; nl = src.indexOf(LF, pos)) { n++; pos = nl + 1; }
-      return n;
-    };
-  };
-  const lineEnd = (src, i) => { const e = src.indexOf(LF, i); return e === -1 ? src.length : e; };
   const lower = text.toLowerCase();
+  const lineEnd = (src, i) => { const e = src.indexOf(LF, i); return e === -1 ? src.length : e; };
   for (const lit of deny.literals) {
     if (!lit) continue;
-    const at = counter(lower);
+    let pos = 0;
+    let n = 1;
     for (let i = lower.indexOf(lit); i !== -1; i = lower.indexOf(lit, lineEnd(lower, i) + 1)) {
-      lines.add(at(i));
+      for (let nl = lower.indexOf(LF, pos); nl !== -1 && nl < i; nl = lower.indexOf(LF, pos)) { n++; pos = nl + 1; }
+      lines.add(n);
       if (lineEnd(lower, i) >= lower.length) break;
     }
   }
-  const sweep = (re) => {
-    const g = new RegExp(re.source, [...new Set((re.flags + "gm").split(""))].join(""));
-    const at = counter(text);
-    for (let m = g.exec(text); m; m = g.exec(text)) {
-      lines.add(at(m.index));
-      const next = lineEnd(text, m.index) + 1;
-      if (next > text.length) break;
-      g.lastIndex = next;
-    }
-  };
-  for (const re of deny.patterns) sweep(re);
-  for (const re of SECRET_PATTERNS) sweep(re);
   return lines;
 }
-function scanLinesLazy(text, label, termsToo = true) {
+function scanLinesLazy(text, label, termsToo = true, regexToo = true) {
   const at = typeof label === "function" ? label : (n) => `${label}:${n}`;
   for (const h of hiddenCharsInText(text)) findings.push(`${h.finding} — ${at(h.line)}`);
   if (!termsToo) return;
-  const wanted = [...candidateLines(text, termsToo)].sort((x, y) => x - y);
+  const wanted = regexToo ? null : [...literalLines(text)].sort((x, y) => x - y);
   let k = 0;
   let n = 0;
-  for (let pos = 0; k < wanted.length && pos <= text.length; ) {
+  for (let pos = 0; pos <= text.length && (wanted === null || k < wanted.length); ) {
     let end = text.indexOf(LF, pos);
     if (end === -1) end = text.length;
     n++;
-    if (n === wanted[k]) {
-      k++;
+    if (wanted === null || n === wanted[k]) {
+      if (wanted !== null) k++;
       let line = text.slice(pos, end);
       if (line.endsWith(CR)) line = line.slice(0, -1);
-      if (line) scanTerms(line, at(n));
+      scanTerms(line, at(n), regexToo);
     }
     pos = end + 1;
   }
@@ -824,7 +821,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
       continue;
     }
     wholeKeys.add(key);
-    const d = decodeBlob(buf, textLike(f.path, buf));
+    const d = decodeBlob(buf, textLike(f.path, buf), isCodePath(f.path), isTextPath(f.path));
     if (!d) {
       if (MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — it is neither UTF-8, UTF-16/32 nor Latin-1 text`);
       continue; // genuinely binary (an image, an archive): nothing to read
@@ -834,7 +831,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
     d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
     // Auxiliary readings: one single-pass hidden-character check each, findings only for lines with hits (never a record per line).
     for (const r of d.readings ?? []) for (const h of hiddenCharsInText(r.text)) findings.push(`${h.finding} — ${safeName(f.path)}:${h.line} (${tag}, as ${r.name})`);
-    if (d.alt) scanLinesLazy(d.alt, (n) => `${safeName(f.path)}:${n} (${tag}, as UTF-8)`, !SKIP_FILES.has(f.path));
+    if (d.alt) scanLinesLazy(d.alt, (n) => `${safeName(f.path)}:${n} (${tag}, as UTF-8)`, !SKIP_FILES.has(f.path), d.altRegex);
   }
   return { records, wholeKeys, plainKeys };
 }
@@ -929,10 +926,10 @@ else if (mode === "--msg" && arg) {
 // PR titles/bodies and comments on a public repo are as public as the code, but no git hook
 // sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
 else if (mode === "--text" && arg) {
-  const { text, alt, readings } = readTextFile(arg);
+  const { text, alt, altRegex, readings } = readTextFile(arg);
   const shown = safeName(arg);
   scanText(text, shown);
-  if (alt) scanLinesLazy(alt, shown);
+  if (alt) scanLinesLazy(alt, shown, true, altRegex);
   scanReadings(readings, shown);
   semanticInput = () => toRecords(text, shown);
 }

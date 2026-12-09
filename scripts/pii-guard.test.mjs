@@ -1789,7 +1789,7 @@ test("hidden characters: 00 00 fe ff is UTF-32BE only (BOM + U+2202E passes)", a
 test("hidden characters: fe ff is UTF-16BE only (no UTF-8 reading of the same bytes)", async () => {
   const b = Buffer.from("feffc0b0ae30c2ad", "hex");
   assert.equal(Buffer.from(b.subarray(2)).readUInt16BE(0).toString(16), "c0b0");
-  await bomCheck("10 utf16be Korean", 0, null, b);
+  await bomCheck("10 utf16be Korean", 0, null, b, "bom.md");
 });
 
 test("hidden characters: a UTF-16 BOM followed by a strictly valid UTF-8 body is also read as UTF-8 (S6)", async () => {
@@ -1798,7 +1798,7 @@ test("hidden characters: a UTF-16 BOM followed by a strictly valid UTF-8 body is
     await bomCheck("S6 bom " + i, 1, /U[+]202E/, Buffer.concat([Buffer.from([...bom, 0x0a]), body]), "s6.sh");
   }
   // the Korean UTF-16BE bytes that merely contain c2 ad stay clean (not valid UTF-8)
-  await bomCheck("S6 korean", 0, null, Buffer.from("feffc0b0ae30c2ad", "hex"), "s6k.sh");
+  await bomCheck("S6 korean", 0, null, Buffer.from("feffc0b0ae30c2ad", "hex"), "s6k.md");
 });
 
 test("hidden characters: Korean and CJK text in UTF-16LE/BE with a BOM passes", async () => {
@@ -1808,8 +1808,8 @@ test("hidden characters: Korean and CJK text in UTF-16LE/BE with a BOM passes", 
     const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("// " + s + NLC + "const x = 1;" + NLC, "utf16le")]);
     const be = Buffer.from(le.subarray(2));
     be.swap16();
-    await bomCheck("10 cjk le " + i, 0, null, le);
-    await bomCheck("10 cjk be " + i, 0, null, Buffer.concat([Buffer.from([0xfe, 0xff]), be]));
+    await bomCheck("10 cjk le " + i, 0, null, le, "bom.md");
+    await bomCheck("10 cjk be " + i, 0, null, Buffer.concat([Buffer.from([0xfe, 0xff]), be]), "bom.md");
   }
   // a hidden character in UTF-16BE / LE is still found
   const rlo = String.fromCodePoint(0x202e);
@@ -1847,6 +1847,78 @@ test("hidden characters: a BOM-less UTF-16 file in an unlisted extension does no
     assert.equal(r.code, 0, "12 --text: " + r.out.slice(0, 500));
     assert.ok(Date.now() - t < 8000, "12 --text took " + (Date.now() - t) + " ms");
   } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+// Round 5: S7 (a code path's UTF-8 body after a UTF-16 BOM is read leniently) and S8/16 (auxiliary readings keep main's per-line regex semantics).
+test("hidden characters: S7 a code path's lenient UTF-8 body after a UTF-16 BOM is checked even with an invalid byte elsewhere", async () => {
+  const start = g("rev-parse", "HEAD");
+  const NLC = String.fromCharCode(10);
+  const rlo = String.fromCodePoint(0x202e);
+  const body = Buffer.concat([Buffer.from("echo hi # " + rlo + " x" + NLC + "# "), Buffer.from([0xe9]), Buffer.from(NLC)]);
+  const cases = {
+    "s7a.sh": Buffer.concat([Buffer.from([0xfe, 0xff, 0x0a]), body]),
+    "s7b.sh": Buffer.concat([Buffer.from([0xff, 0xfe, 0x0a, 0x20]), body]),
+  };
+  try {
+    for (const [name, bytes] of Object.entries(cases)) {
+      writeFileSync(join(repo, name), bytes);
+      g("add", name);
+      let r = await guard(["--staged"]);
+      assert.equal(r.code, 1, name + " --staged: " + r.out);
+      assert.match(r.out, /U[+]202E/, name);
+      g("commit", "-q", "--no-verify", "-m", "S7 " + name);
+      r = await guard(["--range", start + "..HEAD"]);
+      assert.equal(r.code, 1, name + " --range: " + r.out);
+      assert.match(r.out, /U[+]202E/, name);
+      g("reset", "-q", "--hard", start);
+      const f = join(work, "r5-" + name);
+      writeFileSync(f, bytes);
+      r = await guard(["--text", f]);
+      assert.equal(r.code, 1, name + " --text: " + r.out);
+      assert.match(r.out, /U[+]202E/, name);
+    }
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: S8 an auxiliary reading keeps the per-line regex semantics of main", async () => {
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  mkdirSync(dirname(deny), { recursive: true });
+  const BSL = String.fromCharCode(92);
+  const NLC = String.fromCharCode(10);
+  const start = g("rev-parse", "HEAD");
+  try {
+    // a lookbehind pattern: in the UTF-8 reading of this Latin-1 file the name starts a line (main matches it there);
+    // in the Latin-1 reading the same bytes read as other letters
+    writeFileSync(deny, JSON.stringify({ patterns: ["(?<!" + BSL + "s)" + String.fromCodePoint(0xdc) + "nal"] }));
+    const bytes = Buffer.concat([Buffer.from("first" + NLC), Buffer.from(String.fromCodePoint(0xdc) + "nal here" + NLC), Buffer.from("# "), Buffer.from([0xe9]), Buffer.from(NLC)]);
+    const f = join(work, "r5-lookbehind.txt");
+    writeFileSync(f, bytes);
+    let r = await guard(["--text", f]);
+    assert.equal(r.code, 1, "--text: " + r.out);
+    assert.match(r.out, /denylist pattern/);
+    writeFileSync(join(repo, "lookbehind.txt"), bytes);
+    g("add", "lookbehind.txt");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, "--staged: " + r.out);
+    assert.match(r.out, /denylist pattern/);
+    g("reset", "-q", "--hard", start);
+
+    // 60,000 empty CRLF lines and a pattern whose \s runs across lines: no quadratic blow-up
+    writeFileSync(deny, JSON.stringify({ patterns: ["^" + BSL + "s*Internal reference:"] }));
+    const crlf = Buffer.concat([Buffer.from("# "), Buffer.from([0xe9]), Buffer.from(NLC), Buffer.from("\r\n".repeat(60000))]);
+    const f2 = join(work, "r5-crlf.txt");
+    writeFileSync(f2, crlf);
+    const t0 = Date.now();
+    r = await guard(["--text", f2]);
+    const ms = Date.now() - t0;
+    assert.equal(r.code, 0, "crlf: " + r.out.slice(0, 300));
+    assert.ok(ms < 5000, "crlf took " + ms + " ms");
+  } finally {
+    rmSync(deny, { force: true });
     g("reset", "-q", "--hard", start);
   }
 });
