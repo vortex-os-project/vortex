@@ -44,7 +44,7 @@ rebuild-ontos, ...) the health check re-runs automatically, so its `npm audit`
 contacts the registry then as well. The "running now" slot contacts only the
 sources you list in `dashboard.now.sources` (none by default).
 
-## "Running now" slot
+## "Active Workloads" slot (formerly "Running now")
 
 The first section of the dashboard shows what is running right now, so you can
 look instead of asking an agent for a progress report. It refreshes every 5
@@ -169,7 +169,7 @@ vortex dashboard disable    # never auto-launch, never re-offer
 Config (`.agent/vortex.json` → `dashboard`): `autoLaunch` (managed by
 enable/disable), `port` (default 7777), `pagesDir` (optional instance folder of
 extra docs/diagram pages — see `pages.mjs`; must live inside the instance),
-`nowBoard` and `now.sources` (see "Running now" slot above).
+`nowBoard` and `now.sources` (see "Active Workloads" slot above).
 
 ## Layout
 
