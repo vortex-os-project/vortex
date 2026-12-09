@@ -18,7 +18,7 @@
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
       inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
-      rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
+      rs_ok: "정상", rs_unknown: "확인 안 됨", devNone: "표시할 장비가 없습니다.", rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
       lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
       sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
       moreSlots: (n, busy) => `슬롯 ${n}개 더${busy ? ` (실행 중 ${busy})` : ""}`,
@@ -32,7 +32,7 @@
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
       inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
-      rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
+      rs_ok: "ok", rs_unknown: "unknown", devNone: "No devices to show.", rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
       lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
       moreSlots: (n, busy) => `+${n} more slots${busy ? ` (${busy} running)` : ""}`,
@@ -579,10 +579,42 @@
     return `<div class="nowsrc">${parts.join("")}${notes.join("")}</div>`;
   }
 
+  // ── device cards: one compact card per resource, drawn from the same /api/now data ──
+  // The source a resource came from (its id is "<source id>:<id>"; the local PC is "local") says how
+  // fresh the numbers are: a stale or unreachable source dims them and replaces the state with "stale".
+  const DEV_METERS = 4;
+  const DEV_STATES = ["ok", "busy", "maint", "down", "unknown"];
+  function deviceCardsHtml(resources, sources, now) {
+    const list = (resources || []).filter((r) => r && typeof r === "object");
+    if (!list.length) return `<div class="muted">${esc(tr("devNone"))}</div>`;
+    return list.map((r) => {
+      const src = (sources || []).find((s) => r.id === s.id || String(r.id).startsWith(s.id + ":"));
+      const stale = !!src && src.kind !== "local" && (src.stale || src.ok === false);
+      const st = DEV_STATES.includes(r.state) ? r.state : "unknown";
+      const stateText = stale ? tr("srcStale") : tr("rs_" + st);
+      const ts = src ? Date.parse(src.generatedAt || src.fetchedAt) : NaN;
+      const seen = Number.isFinite(ts) ? tr("ago", dur(now - ts)) : "";
+      const meters = (r.meters || []).slice(0, DEV_METERS).map((m) => {
+        const lv = stale ? "ok" : meterLevel(m);
+        return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv">${esc(meterText(m))}</span>` +
+          (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</div>`;
+      }).join("");
+      return `<div class="devcard${stale ? " stale" : ""}" data-state="${esc(stale ? "stale" : st)}">` +
+        `<div class="dh"><span class="dd d-${stale ? "stale" : st}"></span><b class="dn">${esc(resLabel(r))}</b><span class="ds">${esc(stateText)}</span></div>` +
+        (meters ? `<div class="dms">${meters}</div>` : "") + (seen ? `<div class="dt">${esc(seen)}</div>` : "") + `</div>`;
+    }).join("");
+  }
+  function renderDevices() {
+    const el = document.getElementById("devices");
+    if (!el) return;
+    el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now()) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+  }
+
   // ── render ──
   function render() {
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
+    renderDevices();
     const tabs = [["a", "viewA"], ["b", "viewB"], ["c", "viewC"], ["list", "viewList"]]
       .map(([v, k]) => `<button role="tab" data-view="${v}" aria-selected="${VIEW === v}" tabindex="${VIEW === v ? 0 : -1}">${esc(tr(k))}</button>`).join("");
     let body;
@@ -718,6 +750,6 @@
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
   }
-  window.__vxNowTest = { model: () => model(), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { devices: deviceCardsHtml, model: () => model(), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
