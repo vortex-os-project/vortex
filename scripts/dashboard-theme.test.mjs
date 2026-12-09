@@ -85,7 +85,9 @@ try {
     for (const s of topLevelSplit(sel)) if (!s.trim().startsWith('html[data-vx-theme="ucf"]')) unscoped.push(s.trim());
   }
   check("every rule in the ucf section is scoped to html[data-vx-theme=ucf] (classic CSS above it is left to review)", ucfStart >= 0 && unscoped.length === 0, unscoped.slice(0, 2).join(" | "));
-  check("no external fonts or stylesheets", !/<link[^>]+(stylesheet|href=["']?(https?:)?\/\/)|<script[^>]+src=["']?(https?:)?\/\/|@import|url\(\s*['"]?(https?:)?\/\/|@font-face[^}]*https?:/i.test(html));
+  check("ucf has a light variant (prefers-color-scheme: light) that sets --bg", /@media\s*\(prefers-color-scheme:\s*light\)\s*\{\s*html\[data-vx-theme="ucf"\]\s*\{[^}]*--bg:/.test(ucfCss));
+  check("the running-now SVG time labels keep the classic monospace under ucf", /html\[data-vx-theme="ucf"\] #now svg \.tm,[^{]*\.tm2\s*\{\s*font-family:ui-monospace/.test(ucfCss));
+  check("no external fonts or stylesheets", !/<link[^>]+(stylesheet|href\s*=\s*["']?(https?:)?\/\/)|<script[^>]+src\s*=\s*["']?(https?:)?\/\/|@import|url\(\s*['"]?(https?:)?\/\/|@font-face[^}]*https?:/i.test(html));
 } finally {
   proc.kill();
   rmSync(root, { recursive: true, force: true });

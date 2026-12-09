@@ -218,14 +218,16 @@
   @media (prefers-color-scheme: light) {
     html[data-vx-theme="ucf"] {
       --bg:#e3e8ee; --panel:#f0f3f7; --panel2:#e8edf3; --line:#cbd3de;
-      --txt:#141a22; --dim:#44505e; --accent:#1f63d0; --acc2:#3d86e8;
-      --ok:#0b8a3e; --warn:#b25e00; --bad:#c4271c; --info:#0e7c86;
-      --hdrbg:rgba(227,232,238,.92); --pillmix:14%;
+      --txt:#141a22; --dim:#44505e; --accent:#1a55b3; --acc2:#3d86e8;
+      --ok:#066128; --warn:#8f4b00; --bad:#a51f16; --info:#0e7c86;
+      --hdrbg:rgba(227,232,238,.92); --pillmix:10%; /* badge text >= 4.5:1 on its tint (ok 5.9, warn 5.1, bad 5.7, accent 5.4) */
       --machine:#d5dce5; --machine2:#c9d2dd; --win:#f6f8fb; --shadow:rgba(20,26,34,.18);
     }
   }
-  html[data-vx-theme="ucf"] body { font-family:"Noto Sans KR",system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; word-break:keep-all; background-image:none; }
+  html[data-vx-theme="ucf"] body { font-family:"Noto Sans KR",system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; word-break:keep-all; overflow-wrap:anywhere; background-image:none; }
   html[data-vx-theme="ucf"] header { background:var(--hdrbg); }
+  html[data-vx-theme="ucf"] #now svg .tm, html[data-vx-theme="ucf"] #now svg .tm2 {
+    font-family:ui-monospace,"JetBrains Mono","Cascadia Mono","Cascadia Code",Consolas,"D2Coding",monospace; }
   html[data-vx-theme="ucf"] .mono, html[data-vx-theme="ucf"] .card .n, html[data-vx-theme="ucf"] .bar .v { font-variant-numeric:tabular-nums; }
   html[data-vx-theme="ucf"] .pill.ok { background:color-mix(in srgb,var(--ok) var(--pillmix),transparent); }
   html[data-vx-theme="ucf"] .pill.warn { background:color-mix(in srgb,var(--warn) var(--pillmix),transparent); }
