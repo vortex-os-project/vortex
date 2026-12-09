@@ -19,8 +19,8 @@
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
       inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
       rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
-      lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 완료", endedAgo: (s) => `${s} 전 종료`,
-      sumRun: "실행 중", sumLine: "대기", sumDone: "최근 완료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
+      lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
+      sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
       moreSlots: (n, busy) => `슬롯 ${n}개 더${busy ? ` (실행 중 ${busy})` : ""}`,
     },
     en: {
