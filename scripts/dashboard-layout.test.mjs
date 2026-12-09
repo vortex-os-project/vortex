@@ -103,6 +103,7 @@ try {
   const card = (r, h = hook) => h.devices([r], sc([r], sources), NOW);
   const huge = hook.devices([{ id: "gb10:gpu", label: "Big", state: "busy", meters: [{ label: "Disk", value: 12000000000000, max: 16000000000000, unit: "bytes" }, { label: "Small", value: 82, max: 122, unit: "GiB" }] }], sc([{ id: "gb10:gpu" }], sources), NOW);
   check("a huge meter value is shortened (12T/16Tbytes), small ones unchanged", huge.includes(">12T/16Tbytes<") && huge.includes(">82/122GiB<") && !huge.includes(">12000000000000"), huge);
+  check("compact text for 12e12/16e12 keeps the full value in the tooltip", huge.includes(">12T/16Tbytes<") && huge.includes('title="12000000000000/16000000000000bytes"'));
   check("the full huge value stays in a title tooltip", huge.includes('title="12000000000000/16000000000000bytes"'));
 
   const h4 = card(four);
@@ -160,7 +161,10 @@ try {
   check("no-report text is localized (ko)", hookKo.devices([], [{ id: "emp", label: "E", ok: false }], NOW).includes("보고 없음"));
   const nog = hook.devices([], [{ id: "emp", label: "Empty box", ok: false }], NOW, [], true);
   check("global ERR keeps unreachable on a placeholder card", nog.includes(">unreachable<") && !nog.includes(">no report<"), nog);
-  // finding 17: levels come from raw numbers, not from the shortened text
+  // main's rule: the level is judged on the number fmtNum shows (89.6 with crit 90 reads 90, so high)
+  const l90 = hook.devices([{ id: "gb10:l", label: "L", state: "ok", meters: [{ label: "Temp", value: 89.6, unit: "℃", crit: 90 }] }], [sources[1]], NOW);
+  check("89.6 with crit 90 shows high on a card (main rule)", l90.includes("pill bad") && l90.includes(">90℃<"), l90);
+  // finding 17: a huge value must still get its level (fmtNum never shortens, so no NaN)
   const lvl = (v) => hook.devices([{ id: "gb10:l", label: "L", state: "ok", meters: [{ label: "Disk", value: v, max: 20e12, unit: "bytes", warn: 12e12, crit: 14e12 }] }], [sources[1]], NOW);
   check("a huge value over crit shows high, over warn shows warn, below shows neither", lvl(15e12).includes("pill bad") && lvl(13e12).includes("pill warn") && !lvl(13e12).includes("pill bad") && !lvl(1e12).includes("pill"), lvl(15e12) + lvl(13e12));
   // finding 4: running items that name the resource are shown, at most two
@@ -183,6 +187,10 @@ try {
   sb.__vxNowTest.set(doc);
   check("render() draws the device cards into #devices", els.devices.innerHTML.includes("GPU box") && els.devices.innerHTML.includes("12%"), els.devices.innerHTML);
   check("render() also draws the workloads panel", els.now.innerHTML.includes("nowhead"));
+  // findings 20/21: existing work-status SVG tiles keep main's number formatting and level rule
+  sb.__vxNowTest.set({ ...doc, resources: [{ id: "gb10:gpu", label: "GPU box", kind: "gpu", state: "busy", meters: [{ label: "Temp", value: 89.6, unit: "℃", crit: 90 }, { label: "Bytes", value: 1000001, max: 1049999, unit: "B" }] }] });
+  check("an existing tile still judges the displayed number (89.6 with crit 90 shows 90 and high)", els.now.innerHTML.includes(">90℃<") && els.now.innerHTML.includes(">high<"), els.now.innerHTML.slice(0, 600));
+  check("an existing tile text is unchanged for 1000001/1049999 (no M/G/T/P shortening)", els.now.innerHTML.includes(">1000001/1049999B<") && !els.now.innerHTML.includes("1M/1M"), els.now.innerHTML.slice(0, 600));
   els.devices.innerHTML = ""; els.now.innerHTML = "";
   let n = 0;
   // the first read of sources (renderDevices runs first) throws outside any single card

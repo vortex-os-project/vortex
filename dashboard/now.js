@@ -171,15 +171,7 @@
   const TILE_H = 70, TILE_GAP = 8, VAL_PX = 23, PILL_H = 18;
   const pillW = (lv) => (lv === "ok" ? 0 : Math.ceil(textW(tr(lv === "bad" ? "lvBad" : "lvWarn"), 11, 700)) + 16);
   // 2 digits below 1 so a small value never reads "0.0"; 1 digit below 10; whole numbers above
-  const fmtNum = (v) => {
-    const a = Math.abs(v);
-    if (a >= 1e6) { // shorten very large values (bytes, counters) to fit a narrow card: 12000000000000 -> "12T"
-      const U = ["M", "G", "T", "P"]; let i = 0, x = a / 1e6;
-      while (x >= 1000 && i < U.length - 1) { x /= 1000; i++; }
-      return (v < 0 ? "-" : "") + (x >= 100 ? String(Math.round(x)) : String(+x.toFixed(1))) + U[i];
-    }
-    return Number.isInteger(v) || a >= 10 ? String(Math.round(v)) : v.toFixed(a >= 1 ? 1 : 2);
-  };
+  const fmtNum = (v) => (Number.isInteger(v) || Math.abs(v) >= 10 ? String(Math.round(v)) : v.toFixed(Math.abs(v) >= 1 ? 1 : 2));
   // temperature units take no "/max": ℃, ℉, °C, °F, or a bare C / F
   const isTemp = (u) => /^(℃|℉|°?[CF])$/.test(u);
   function meterText(m) {
@@ -187,9 +179,9 @@
     if (u === "%" || isTemp(u) || !m.max) return fmtNum(m.value) + u;
     return `${fmtNum(m.value)}/${fmtNum(m.max)}${u}`;
   }
-  // judged on the raw numbers (value, warn, crit); fmtNum output is display-only ("15T" is not a number)
+  // judged on the number the tile shows, so "90℃" never sits next to "warn" when 90 is the crit line
   function meterLevel(m) {
-    const v = m.value;
+    const v = Number(fmtNum(m.value));
     if (m.crit != null && v >= m.crit) return "bad";
     if (m.warn != null && v >= m.warn) return "warn";
     return "ok";
@@ -601,6 +593,20 @@
   }
   // One card. `src` is the source that vouches for it (null = freshness unknown); `offline` = the browser
   // cannot reach the server, so nothing shown can be called current.
+  // card-only display shortening: >= 1e6 becomes M/G/T/P (12000000000000 -> "12T"); smaller values use fmtNum.
+  // Display only: levels come from meterLevel, and the card's title tooltip keeps the full value.
+  const fmtCompact = (v) => {
+    const a = Math.abs(v);
+    if (a < 1e6) return fmtNum(v);
+    const U = ["M", "G", "T", "P"]; let i = 0, x = a / 1e6;
+    while (x >= 1000 && i < U.length - 1) { x /= 1000; i++; }
+    return (v < 0 ? "-" : "") + (x >= 100 ? String(Math.round(x)) : String(+x.toFixed(1))) + U[i];
+  };
+  function cardMeterText(m) {
+    const u = m.unit || "";
+    if (u === "%" || isTemp(u) || !m.max) return fmtCompact(m.value) + u;
+    return `${fmtCompact(m.value)}/${fmtCompact(m.max)}${u}`;
+  }
   function oneDeviceCard(r, src, items, offline, now, placeholder) {
     // "never delivered" = a placeholder card: the client has no resource for this source, whether its first fetch
     // failed (ok:false) or it reported an empty report (stale:true). That reads "no report"; "stale" is kept for
@@ -616,7 +622,7 @@
     const seen = ts !== undefined ? tr("ago", dur(now - ts)) : "";
     const meters = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, DEV_METERS).map((m) => {
       const lv = dim ? "ok" : meterLevel(m);
-      return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(meterText(m))}</span>` +
+      return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(cardMeterText(m))}</span>` +
         (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</div>`;
     }).join("");
     // up to two running items that name this resource (item.resource is the resource id)
