@@ -139,31 +139,22 @@ function decodeBlob(buf, textPath = false) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let text;
   let alt;
-  // A UTF-16/32 byte-order mark is a strong text signal. Every plausible reading is produced and all of them get the
-  // hidden-character check (`readings`): the UTF-32 reading when valid, the UTF-16 reading always (lenient: a trailing odd
-  // byte is ignored, unpaired surrogates stay), and the lenient UTF-8 reading of the whole bytes. NULs never make it binary.
+  // A UTF-16/32 byte-order mark is a strong text signal, and the BOM decides the encoding: only what it names is read.
+  //   fe ff → UTF-16BE; ff fe (not followed by 00 00) → UTF-16LE (lenient: a trailing odd byte is ignored, unpaired surrogates stay)
+  //   00 00 fe ff → UTF-32BE (lenient: whole units only, a bad unit becomes U+FFFD)
+  //   ff fe 00 00 → ambiguous (UTF-32LE mark, or UTF-16LE mark + U+0000): both readings get the hidden-character check (`readings`)
+  // NULs never make a BOM file binary.
   const bomLE16 = startsWith(b, 0xff, 0xfe);
   const bomBE16 = startsWith(b, 0xfe, 0xff);
   const bomBE32 = startsWith(b, 0, 0, 0xfe, 0xff);
-  let readings;
   if (bomLE16 || bomBE16 || bomBE32) {
-    // Every auxiliary reading starts AFTER the mark the BOM names, so the mark itself is never reported as a character.
-    // 00 00 fe ff: UTF-16BE reading from byte 4. ff fe 00 00 is also a valid UTF-16LE mark followed by U+0000: from byte 2.
-    const from16 = bomBE32 ? 4 : 2;
-    const be16 = bomBE16 || bomBE32;
-    const body16 = b.subarray(from16);
-    const u16 = (be16 ? swap16(body16) : body16.subarray(0, body16.length & ~1)).toString("utf16le");
-    const u16name = be16 ? "UTF-16BE" : "UTF-16LE";
-    const bom32 = startsWith(b, 0xff, 0xfe, 0, 0) || bomBE32;
-    const little32 = !bomBE32;
-    const u32 = bom32 ? decode32(b.subarray(4), little32) : null;
-    readings = [{ name: "UTF-8", text: UTF8_LENIENT.decode(b) }];
-    if (u32 !== null) { text = u32; readings.push({ name: u16name, text: u16 }); } else {
-      text = u16;
-      // A UTF-32 mark whose body is not valid UTF-32 (trailing bytes, a bad unit) still gets a lenient UTF-32 reading for the hidden check.
-      if (bom32) readings.push({ name: little32 ? "UTF-32LE" : "UTF-32BE", text: decode32Lenient(b.subarray(4), little32) });
-    }
-    return { text, alt, readings };
+    if (bomBE32) return { text: decode32(b.subarray(4), false) ?? decode32Lenient(b.subarray(4), false), alt };
+    const body16 = b.subarray(2);
+    const u16 = (bomBE16 ? swap16(body16) : body16.subarray(0, body16.length & ~1)).toString("utf16le");
+    if (!startsWith(b, 0xff, 0xfe, 0, 0)) return { text: u16, alt };
+    const u32 = decode32(b.subarray(4), true);
+    if (u32 !== null) return { text: u32, alt, readings: [{ name: "UTF-16LE", text: u16 }] };
+    return { text: u16, alt, readings: [{ name: "UTF-32LE", text: decode32Lenient(b.subarray(4), true) }] };
   }
   {
     const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
@@ -467,6 +458,24 @@ function scanReadings(readings, label) {
   for (const r of readings ?? []) for (const h of hiddenCharsInText(r.text)) findings.push(`${h.finding} — ${label}:${h.line} (as ${r.name})`);
 }
 
+// An auxiliary reading (`alt`) of a big file: the hidden check runs single-pass and the term checks walk the lines
+// without building an array or a record per line, so a file of millions of short lines stays cheap.
+function scanLinesLazy(text, label, termsToo = true) {
+  const at = typeof label === "function" ? label : (n) => `${label}:${n}`;
+  for (const h of hiddenCharsInText(text)) findings.push(`${h.finding} — ${at(h.line)}`);
+  if (!termsToo) return;
+  let n = 0;
+  for (let pos = 0; pos <= text.length; ) {
+    let end = text.indexOf(LF, pos);
+    if (end === -1) end = text.length;
+    n++;
+    let line = text.slice(pos, end);
+    if (line.endsWith(CR)) line = line.slice(0, -1);
+    if (line) scanTerms(line, at(n));
+    pos = end + 1;
+  }
+}
+
 function scanText(text, label) {
   text.split(/\r?\n/).forEach((line, i) => scanLine(line, `${label}:${i + 1}`));
 }
@@ -506,7 +515,7 @@ function scanMessageFile(path) {
   // A message never gets the byte-order-mark allowance (--range refuses it too): keep a leading UTF-8 BOM as U+FEFF.
   const text = startsWith(buf, 0xef, 0xbb, 0xbf) ? String.fromCodePoint(0xfeff) + decoded : decoded;
   scanText(text, "commit message");
-  if (alt) scanText(alt, "commit message");
+  if (alt) scanLinesLazy(alt, "commit message");
   scanReadings(readings, "commit message");
   return text;
 }
@@ -779,7 +788,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
     d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
     // Auxiliary readings: one single-pass hidden-character check each, findings only for lines with hits (never a record per line).
     for (const r of d.readings ?? []) for (const h of hiddenCharsInText(r.text)) findings.push(`${h.finding} — ${safeName(f.path)}:${h.line} (${tag}, as ${r.name})`);
-    if (d.alt) d.alt.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as UTF-8)`, file: f.path, sha: f.sha, keywordOnly: true }));
+    if (d.alt) scanLinesLazy(d.alt, (n) => `${safeName(f.path)}:${n} (${tag}, as UTF-8)`, !SKIP_FILES.has(f.path));
   }
   return { records, wholeKeys, plainKeys };
 }
@@ -877,7 +886,7 @@ else if (mode === "--text" && arg) {
   const { text, alt, readings } = readTextFile(arg);
   const shown = safeName(arg);
   scanText(text, shown);
-  if (alt) scanText(alt, shown);
+  if (alt) scanLinesLazy(alt, shown);
   scanReadings(readings, shown);
   semanticInput = () => toRecords(text, shown);
 }

@@ -1756,3 +1756,88 @@ test("hidden characters: UTF-32 BOM files (lenient UTF-32 reading, no BOM false 
     g("reset", "-q", "--hard", start);
   }
 });
+
+// Round 3: the BOM decides the encoding; only what it names is read.
+async function bomCheck(label, expectCode, pattern, bytes, name = "bom.js") {
+  const start = g("rev-parse", "HEAD");
+  try {
+    writeFileSync(join(repo, name), bytes);
+    g("add", name);
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, expectCode, label + " (--staged): " + r.out.slice(0, 500));
+    if (pattern) assert.match(r.out, pattern, label);
+    g("commit", "-q", "--no-verify", "-m", label);
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, expectCode, label + " (--range): " + r.out.slice(0, 500));
+    if (pattern) assert.match(r.out, pattern, label);
+    const f = join(work, "r3-" + name);
+    writeFileSync(f, bytes);
+    r = await guard(["--text", f]);
+    assert.equal(r.code, expectCode, label + " (--text): " + r.out.slice(0, 500));
+    if (pattern) assert.match(r.out, pattern, label);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+}
+
+test("hidden characters: 00 00 fe ff is UTF-32BE only (BOM + U+2202E passes)", async () => {
+  await bomCheck("11 utf32be U+2202E", 0, null, Buffer.from("0000feff0002202e", "hex"));
+  // a real RLO in UTF-32BE is still refused
+  await bomCheck("11 utf32be RLO", 1, /U[+]202E/, Buffer.from("0000feff0000202e", "hex"));
+});
+
+test("hidden characters: fe ff is UTF-16BE only (no UTF-8 reading of the same bytes)", async () => {
+  const b = Buffer.from("feffc0b0ae30c2ad", "hex");
+  assert.equal(Buffer.from(b.subarray(2)).readUInt16BE(0).toString(16), "c0b0");
+  await bomCheck("10 utf16be Korean", 0, null, b);
+});
+
+test("hidden characters: Korean and CJK text in UTF-16LE/BE with a BOM passes", async () => {
+  const sentences = ["산기슭에 작은 집이 있었다.", "今日は天気がいいので散歩に行きます。", "我们明天去公园玩，请带上雨伞。", "한국어 문장과 English mixed 12345"];
+  const NLC = String.fromCharCode(10);
+  for (const [i, s] of sentences.entries()) {
+    const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("// " + s + NLC + "const x = 1;" + NLC, "utf16le")]);
+    const be = Buffer.from(le.subarray(2));
+    be.swap16();
+    await bomCheck("10 cjk le " + i, 0, null, le);
+    await bomCheck("10 cjk be " + i, 0, null, Buffer.concat([Buffer.from([0xfe, 0xff]), be]));
+  }
+  // a hidden character in UTF-16BE / LE is still found
+  const rlo = String.fromCodePoint(0x202e);
+  const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("// " + rlo + " x" + NLC, "utf16le")]);
+  const be = Buffer.from(le.subarray(2));
+  be.swap16();
+  await bomCheck("10 rlo le", 1, /U[+]202E/, le);
+  await bomCheck("10 rlo be", 1, /U[+]202E/, Buffer.concat([Buffer.from([0xfe, 0xff]), be]));
+});
+
+test("hidden characters: a BOM-less UTF-16 file in an unlisted extension does not exhaust the heap", async () => {
+  const unit = Buffer.from([0x41, 0x00, 0x15, 0x0a]);
+  const line = Buffer.concat([...Array.from({ length: 80 }, () => unit), Buffer.from([0x0a, 0x00])]);
+  const big = Buffer.concat(Array.from({ length: 32000 }, () => line));
+  const small = (args) => new Promise((resolve) => execFile(process.execPath, ["--max-old-space-size=384", join(repo, "scripts", "pii-guard.mjs"), ...args], {
+    cwd: repo, env: cleanEnv({ VORTEX_PII_SEMANTIC: "", VORTEX_PII_LLM_CONFIG: "", VORTEX_PII_LLM_PROVIDERS: "" }), maxBuffer: 1 << 26,
+  }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr })));
+  const start = g("rev-parse", "HEAD");
+  try {
+    writeFileSync(join(repo, "big.xyz"), big);
+    g("add", "big.xyz");
+    let t = Date.now();
+    let r = await small(["--staged"]);
+    assert.equal(r.code, 0, "12 --staged: " + r.out.slice(0, 500));
+    assert.ok(Date.now() - t < 10000, "12 --staged took " + (Date.now() - t) + " ms");
+    g("commit", "-q", "--no-verify", "-m", "12 big xyz");
+    t = Date.now();
+    r = await small(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 0, "12 --range: " + r.out.slice(0, 500));
+    assert.ok(Date.now() - t < 10000, "12 --range took " + (Date.now() - t) + " ms");
+    const f = join(work, "r3-big.xyz");
+    writeFileSync(f, big);
+    t = Date.now();
+    r = await small(["--text", f]);
+    assert.equal(r.code, 0, "12 --text: " + r.out.slice(0, 500));
+    assert.ok(Date.now() - t < 10000, "12 --text took " + (Date.now() - t) + " ms");
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
