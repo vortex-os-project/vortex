@@ -15,7 +15,7 @@ import { parse as parseYaml } from "yaml";
  * tolerates a malformed fence by treating it as no frontmatter.
  */
 const FENCE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
-const BOM = "﻿";
+const BOM = "\uFEFF";
 
 export interface FrontmatterDoc<T> {
   readonly frontmatter: T;

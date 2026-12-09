@@ -2,14 +2,14 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { FrontmatterDoc, Privacy } from "./types.js";
 
 const FENCE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
-const BOM = "﻿";
+const BOM = "\uFEFF";
 
 /**
  * Parse a markdown source into its YAML frontmatter and body. If no frontmatter
  * fence is present, returns an empty frontmatter object and the source unchanged.
  *
  * A leading UTF-8 BOM is stripped before matching. Windows-authored files
- * frequently begin with `﻿`, which would otherwise prevent the fence
+ * frequently begin with `\uFEFF`, which would otherwise prevent the fence
  * regex from anchoring to `---` at byte 0.
  */
 export function parseFrontmatter<T = Record<string, unknown>>(

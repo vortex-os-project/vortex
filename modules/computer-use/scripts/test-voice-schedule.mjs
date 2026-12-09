@@ -164,7 +164,7 @@ const env0 = {};
 fs.writeFileSync(cfgP, JSON.stringify({ replyVoice: { budgetSeconds: 45 }, voiceSchedule: { ...WORK, holidays: 'data/holidays-kr.json' } }));
 check('상대 경로 공휴일 표 → 크리스마스 안 됨', checkVoiceSchedule({ configPath: cfgP, now: KST('2026-12-25T10:00'), env: env0 }).code === 'holiday');
 check('같은 설정, 평일 → 됨', checkVoiceSchedule({ configPath: cfgP, now: KST('2026-12-24T10:00'), env: env0 }).allow === true);
-fs.writeFileSync(path.join(tmp, 'data', 'hol-bom.json'), '﻿' + JSON.stringify({ 2026: ['2026-12-25'] }));
+fs.writeFileSync(path.join(tmp, 'data', 'hol-bom.json'), '\uFEFF' + JSON.stringify({ 2026: ['2026-12-25'] }));
 fs.writeFileSync(cfgP, JSON.stringify({ voiceSchedule: { ...WORK, holidays: 'data/hol-bom.json' } }));
 check('BOM 붙은 공휴일 표도 읽음(PowerShell 5.1 저장본)', checkVoiceSchedule({ configPath: cfgP, now: KST('2026-12-25T10:00'), env: env0 }).code === 'holiday');
 fs.writeFileSync(path.join(tmp, 'data', 'hol-bad.json'), '{"SECRET_TOKEN_abc": [');
@@ -180,7 +180,7 @@ fs.writeFileSync(cfgP, '{ "voiceSchedule": { "rules": [ } ');
 const brk = checkVoiceSchedule({ configPath: cfgP, now: KST('2026-12-03T10:00'), env: env0 });
 check('깨진 JSON, voiceSchedule 언급 있음 → 안 말함 + 이유', brk.allow === false && brk.code === 'invalid', brk.reason);
 check('설정 파일 자체가 없음 → 허용', checkVoiceSchedule({ configPath: path.join(tmp, 'none.json'), now: KST('2026-12-05T03:00'), env: env0 }).allow === true);
-fs.writeFileSync(cfgP, '﻿' + JSON.stringify({ voiceSchedule: WORK }));
+fs.writeFileSync(cfgP, '\uFEFF' + JSON.stringify({ voiceSchedule: WORK }));
 check('BOM 붙은 설정도 읽음', checkVoiceSchedule({ configPath: cfgP, now: KST('2026-12-05T10:00'), env: env0 }).code === 'outside');
 
 // ── 2b) 답변 자동 읽기 훅: 시간 밖이면 transcript 를 기다리지 않고 조용히 끝내고 진단에 이유를 남긴다 ──

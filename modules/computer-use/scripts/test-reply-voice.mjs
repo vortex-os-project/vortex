@@ -308,7 +308,7 @@ check('S16 a deeper fence-shaped line does not close the outer fence',
   !spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    VALUE=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes(SEC)
   && spoken(['예시는 다음과 같습니다.', '```md', '- 단계', '    ```', '    VALUE=' + SEC, '    ```', '```', '끝났습니다.'].join('\n')).includes('끝났습니다'));
 check('S17 U+2028 in a fence info string still opens the fence',
-  !spoken(['~~~text example', SEC, '~~~', '마지막.'].join('\n')).includes(SEC));
+  !spoken(['~~~text\u2028example', SEC, '~~~', '마지막.'].join('\n')).includes(SEC));
 for (const c of ['example.com./docs/fixture', 'docs.한국/docs/fixture', 'localhost.dev:8080/a/b'])
   check(`S18 host forms read as 주소: ${c}`, speakableCode(c) === '주소');
 check('S18 a dot-folder path is still a path', speakableCode('.agent/guides/x.md') === 'x.md');
@@ -333,7 +333,7 @@ check('S21 a link text over 1,000 chars still hides the target',
   && !spoken('안내 [' + '가'.repeat(1001) + '](https://example.invalid/docs/' + SEC + ') 끝.').includes(SEC));
 check('S24 a tab-indented or U+2028-trailed fence-shaped line does not close the block early',
   !spoken(['~~~md', '\t~~~', 'VALUE=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC)
-  && !spoken(['~~~md', '~~~ ', 'VALUE=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC));
+  && !spoken(['~~~md', '~~~\u2028', 'VALUE=' + SEC, '~~~', '끝.'].join('\n')).includes(SEC));
 check('S25 a fence inside a quote or right after a list marker hides its code',
   !spoken(['> ~~~text', '> VALUE=' + SEC, '> ~~~', '', '끝.'].join('\n')).includes(SEC)
   && !spoken(['- ~~~text', '  VALUE=' + SEC, '  ~~~', '', '끝.'].join('\n')).includes(SEC));

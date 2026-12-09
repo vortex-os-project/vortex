@@ -192,7 +192,7 @@ function ymd(d: Date): string {
 }
 
 function relTarget(topic: string, name: string): string {
-  // Always forward-slash for the rel path we report/​fingerprint, and normalize
+  // Always forward-slash for the rel path we report/\u200Bfingerprint, and normalize
   // the topic first so the canonical on-disk path is what gets fingerprinted /
   // decline-bookkept (e.g. './notes' and 'notes' resolve to the same rel path).
   const canonical = normalize(topic.trim()).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");

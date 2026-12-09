@@ -60,7 +60,7 @@ function load() {
   let text;
   try { text = readFileSync(configPath, 'utf8'); } catch (e) { die(`설정 파일을 읽지 못했습니다(${configPath}): ${e.code || '읽기 오류'}`); }
   let j;
-  try { j = JSON.parse(text.replace(/^﻿/, '')); } catch { die(`설정 파일이 올바른 JSON 이 아닙니다(${configPath})`); }
+  try { j = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { die(`설정 파일이 올바른 JSON 이 아닙니다(${configPath})`); }
   if (!j || typeof j !== 'object' || Array.isArray(j)) die('설정 파일의 최상위가 객체가 아닙니다');
   return { j, text };
 }

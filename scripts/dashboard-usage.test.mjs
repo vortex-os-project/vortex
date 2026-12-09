@@ -250,7 +250,7 @@ try {
     mkdirSync(join(root, "dir.json"));
     const q = async (p) => (await cl(createUsage({ home: h, root, now: () => clock, getConfig: async () => ({ claudeLimitsFile: p }) }))).quota;
     check("limits file: a relative path is resolved against the instance root", (await q("lim.json"))?.weekUsedPct === 30);
-    writeFileSync(join(root, "bom.json"), "﻿" + good);
+    writeFileSync(join(root, "bom.json"), String.fromCharCode(0xfeff) + good);
     check("limits file: a leading UTF-8 BOM (PowerShell 5.1) is accepted", (await q("bom.json"))?.weekUsedPct === 30);
     check("limits file: larger than 64 KB, a directory, a UNC path and a device path are all refused",
       (await q("big.json")) === null && (await q("dir.json")) === null && (await q("\\\\server\\share\\lim.json")) === null && (await q("//server/share/lim.json")) === null && (await q("\\\\?\\C:\\x.json")) === null);

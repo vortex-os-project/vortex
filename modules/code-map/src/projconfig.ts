@@ -55,7 +55,7 @@ const SKIP_DIRS = new Set(["node_modules", "vendor", ".git", "dist", "build", "o
 const WALK_DEPTH = 3;
 const MAX_CONFIG_FILES = 64; // bounded — a monorepo with more nested configs keeps the first 64 found
 
-/** Strip // and /* *​/ comments plus trailing commas — tsconfig is JSONC. */
+/** Strip // and /* *\u200B/ comments plus trailing commas — tsconfig is JSONC. */
 function parseJsonc(text: string): unknown {
   let out = "";
   let inStr = false;

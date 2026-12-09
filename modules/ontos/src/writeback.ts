@@ -22,7 +22,7 @@ import type { RelationType } from "./types.js";
 import type { OntosStore } from "./sqlite/store.js";
 
 const FENCE = /^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?)/;
-const BOM = "﻿";
+const BOM = "\uFEFF";
 
 /**
  * One confirmed relation to persist (the §5-bis entry shape). It is SELF-CONTAINED:

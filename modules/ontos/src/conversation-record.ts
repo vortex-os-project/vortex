@@ -56,7 +56,7 @@ export function serializeConversationRecord(
   );
 }
 
-const FENCE = /^﻿?---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+const FENCE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 
 /**
  * Read the confirmed rows already in the record file. The file is git-synced, so it can hold
