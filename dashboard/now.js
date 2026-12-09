@@ -171,7 +171,15 @@
   const TILE_H = 70, TILE_GAP = 8, VAL_PX = 23, PILL_H = 18;
   const pillW = (lv) => (lv === "ok" ? 0 : Math.ceil(textW(tr(lv === "bad" ? "lvBad" : "lvWarn"), 11, 700)) + 16);
   // 2 digits below 1 so a small value never reads "0.0"; 1 digit below 10; whole numbers above
-  const fmtNum = (v) => (Number.isInteger(v) || Math.abs(v) >= 10 ? String(Math.round(v)) : v.toFixed(Math.abs(v) >= 1 ? 1 : 2));
+  const fmtNum = (v) => {
+    const a = Math.abs(v);
+    if (a >= 1e6) { // shorten very large values (bytes, counters) to fit a narrow card: 12000000000000 -> "12T"
+      const U = ["M", "G", "T", "P"]; let i = 0, x = a / 1e6;
+      while (x >= 1000 && i < U.length - 1) { x /= 1000; i++; }
+      return (v < 0 ? "-" : "") + (x >= 100 ? String(Math.round(x)) : String(+x.toFixed(1))) + U[i];
+    }
+    return Number.isInteger(v) || a >= 10 ? String(Math.round(v)) : v.toFixed(a >= 1 ? 1 : 2);
+  };
   // temperature units take no "/max": ℃, ℉, °C, °F, or a bare C / F
   const isTemp = (u) => /^(℃|℉|°?[CF])$/.test(u);
   function meterText(m) {
@@ -605,7 +613,7 @@
     const seen = ts !== undefined ? tr("ago", dur(now - ts)) : "";
     const meters = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, DEV_METERS).map((m) => {
       const lv = dim ? "ok" : meterLevel(m);
-      return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv">${esc(meterText(m))}</span>` +
+      return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(meterText(m))}</span>` +
         (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</div>`;
     }).join("");
     // up to two running items that name this resource (item.resource is the resource id)

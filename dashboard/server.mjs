@@ -1194,7 +1194,10 @@ function nowConfig() {
     const srcs = Array.isArray(cfg?.dashboard?.now?.sources) ? cfg.dashboard.now.sources : [];
     return {
       sources: srcs
-        .filter((s) => s && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && /^[A-Za-z0-9_-]{1,32}$/.test(String(s.id || "")) && s.id !== "local") // "local" is reserved for this PC
+        // string ids only (an array like ["local"] must not slip past the reserved-id check); "local" is reserved for this PC
+        .filter((s) => s && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && typeof s.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(s.id) && s.id !== "local")
+        // a repeated id keeps only its FIRST source, so freshness cannot be overwritten by a later duplicate
+        .filter((s, i, a) => a.findIndex((o) => o.id === s.id) === i)
         .slice(0, 8),
     };
   } catch { return { sources: [] }; }

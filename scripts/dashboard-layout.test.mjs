@@ -23,7 +23,10 @@ await new Promise((r) => fake.listen(0, "127.0.0.1", r));
 const FAKE = fake.address().port;
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
   { id: "local", label: "Impostor", url: `http://127.0.0.1:${FAKE}/local` },
+  { id: ["local"], label: "ArrayImpostor", url: `http://127.0.0.1:${FAKE}/local` },
+  { id: 7, label: "NumId", url: `http://127.0.0.1:${FAKE}/local` },
   { id: "lab", label: "Lab", url: `http://127.0.0.1:${FAKE}/lab` },
+  { id: "lab", label: "LabDup", url: `http://127.0.0.1:${FAKE}/local` },
 ] } } }));
 // A random high port, so an older dashboard already listening on a fixed port cannot answer for this one.
 const PORT = 20000 + Math.floor(Math.random() * 20000);
@@ -78,6 +81,7 @@ try {
   check("effective .wide columns at >=1700px are 68fr 32fr (not overridden later)", wideCols.length > 0 && wideCols.at(-1)[1].trim() === "68fr 32fr" && wideCols.at(-1).index > mediaAt);
   check("below 1700px .wide is not a grid", mediaAt > 0 && !/\.wide \{[^}]*display:grid/.test(css.slice(0, mediaAt)));
   check("device cards: a grid below the wide layout, one column in it", /#devices \{ display:grid; grid-template-columns:repeat\(auto-fill/.test(css) && /@media \(min-width:1700px\)[\s\S]*#devices \{ grid-template-columns:1fr; \}/.test(css));
+  check("the meter value cell can shrink and clips with an ellipsis inside the card", /.devcard .dmv {[^}]*min-width:0[^}]*overflow:hidden[^}]*text-overflow:ellipsis/.test(css) && /.devcard {[^}]*overflow:hidden/.test(css));
   check("a stale card is dimmed with the dim color, not opacity", /\.devcard\.stale \.dn, \.devcard\.stale \.dmv \{ color:var\(--dim\)/.test(css) && !/\.devcard[^{]*\{[^}]*opacity/.test(css));
 
   const nowJs = await get("/now.js");
@@ -97,6 +101,9 @@ try {
   // only the sources a resource belongs to: a configured source with no resource gets its own placeholder card
   const sc = (list, srcs) => srcs.filter((x) => list.some((r) => r && (r.id === x.id || String(r.id).startsWith(x.id + ":"))));
   const card = (r, h = hook) => h.devices([r], sc([r], sources), NOW);
+  const huge = hook.devices([{ id: "gb10:gpu", label: "Big", state: "busy", meters: [{ label: "Disk", value: 12000000000000, max: 16000000000000, unit: "bytes" }, { label: "Small", value: 82, max: 122, unit: "GiB" }] }], sc([{ id: "gb10:gpu" }], sources), NOW);
+  check("a huge meter value is shortened (12T/16Tbytes), small ones unchanged", huge.includes(">12T/16Tbytes<") && huge.includes(">82/122GiB<") && !huge.includes(">12000000000000"), huge);
+  check("the full huge value stays in a title tooltip", huge.includes('title="12000000000000/16000000000000bytes"'));
 
   const h4 = card(four);
   check("a fresh resource shows its name, state, 4 meters (the 5th is dropped) and the observed time",
@@ -183,6 +190,8 @@ try {
   const gpu = nowDoc.resources.find((r) => r.id === "lab:gpu");
   check("the maintenance alias reaches the client as maint (server path)", gpu?.state === "maint", JSON.stringify(gpu));
   check("a remote source with the reserved id local is rejected: one local source, never fetched", nowDoc.sources.filter((x) => x.id === "local").length === 1 && nowDoc.sources.find((x) => x.id === "local").kind === "local" && hits.local === 0 && !nowDoc.sources.some((x) => x.label === "Impostor"), JSON.stringify(nowDoc.sources) + " hits=" + hits.local);
+  check("array and number ids are rejected (reserved-id check cannot be bypassed)", !nowDoc.sources.some((x) => x.label === "ArrayImpostor" || x.label === "NumId") && !nowDoc.resources.some((r) => /ArrayImpostor/.test(r.label || "")) && hits.local === 0, JSON.stringify(nowDoc.sources));
+  check("two sources with the same id yield one source: the first", nowDoc.sources.filter((x) => x.id === "lab").length === 1 && nowDoc.sources.find((x) => x.id === "lab").label === "Lab" && !nowDoc.sources.some((x) => x.label === "LabDup"), JSON.stringify(nowDoc.sources));
   check("the other remote source still works", hits.lab > 0 && nowDoc.sources.some((x) => x.id === "lab" && x.ok === true));
 } finally {
   fake.close();
