@@ -407,7 +407,7 @@ console.log(JSON.stringify({ ab: process.memoryUsage().arrayBuffers }));`);
   {
     // (2) the quota changed in a file just before midnight: the new value shows after midnight
     const h = join(base, "r32"); let clock = at(23, 50, 0);
-    const p = join(codexDirFor(h, 0), "rollout-n.jsonl");
+    const p = join(codexDirFor(h, 2), "rollout-n.jsonl"); // an old folder: after midnight the file is no longer in "today or yesterday"
     const first = jl([tc(at(23, 0, 0), { i: 10, c: 0, o: 1 }, 40, 4e9)]);
     writeFileSync(p, first); touch(p, clock);
     const u = createUsage({ home: h, now: () => clock });
