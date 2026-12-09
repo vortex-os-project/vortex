@@ -26,6 +26,10 @@
 // one run deliberately with VORTEX_PII_SEMANTIC=off). --staged never calls an LLM.
 // --range also runs the keyword layer over every line the outgoing commits
 // add (commits made with --no-verify, cherry-picks and rebases skip pre-commit).
+//
+// The keyword layer also refuses HIDDEN characters (see HIDDEN_CHARS): text a
+// reviewer — a person or a model — cannot see, but a compiler, an interpreter
+// or an AI reads. Write them as escapes (`\uFEFF`) instead.
 
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 
@@ -37,11 +41,14 @@ import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "n
 //   UTF-32 LE/BE BOM, UTF-16 LE/BE BOM, UTF-8 BOM → that encoding
 //   no BOM but NUL bytes → UTF-16 LE/BE if NULs sit in alternate positions
 //                           (ASCII-heavy UTF-16 without a BOM), else binary
+//   EXCEPT a path that names text or code (TEXT_PATH): that file is ALWAYS text.
+//     BOM → decode as above; no BOM → UTF-8 read leniently (a bad byte becomes
+//     U+FFFD), NULs kept, UTF-16 never guessed. NULs never make it binary.
 //   no NUL, valid UTF-8   → UTF-8
 //   no NUL, invalid UTF-8 → Windows-1252 (Latin-1), plus the lossy UTF-8
 //                           reading as `alt` so the keyword layer tries both
 // Text that still contains a NUL after decoding is binary (null).
-const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
+const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }); // ignoreBOM: keep a U+FEFF that follows the byte BOM
 const WIN1252 = new TextDecoder("windows-1252");
 
 function swap16(b) {
@@ -76,6 +83,18 @@ function guessUtf16(b) {
 // "^…" denylist pattern from matching it.
 const stripBom = (s) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
 
+// Paths that name text or code: such a file is read as text whatever its bytes are, so stray NUL or
+// invalid bytes cannot hide a hidden character from the check (Trojan Source).
+const TEXT_EXT = new Set(("js mjs cjs ts tsx jsx json jsonc md txt yml yaml toml sh bash ps1 psm1 py rb go rs java kt c h cc cpp hpp cs php " +
+  "html htm css scss svg xml sql ini cfg conf env gitignore gitattributes editorconfig lock").split(" "));
+function isTextPath(path) {
+  const name = String(path).split(String.fromCharCode(92)).join("/").split("/").pop().toLowerCase();
+  const dot = name.lastIndexOf(".");
+  if (dot === -1) return name.startsWith("dockerfile") || name.startsWith("makefile");
+  return TEXT_EXT.has(name.slice(dot + 1));
+}
+const UTF8_LENIENT = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
+
 const startsWith = (b, ...bytes) => b.length >= bytes.length && bytes.every((x, i) => b[i] === x);
 
 /** True if the bytes are plain UTF-8 text: no UTF-16/32 BOM, no NUL, valid UTF-8. */
@@ -86,7 +105,7 @@ function isPlainUtf8(b) {
 }
 
 /** Decodes bytes as described above: { text, alt? }, or null for binary content. */
-function decodeBlob(buf) {
+function decodeBlob(buf, textPath = false) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let text;
   let alt;
@@ -98,14 +117,22 @@ function decodeBlob(buf) {
     const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
     if (body.includes(0)) {
       const enc = guessUtf16(body);
-      if (!enc) return null;
-      text = enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le");
+      const utf16 = enc ? (enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le")) : null;
+      if (textPath) {
+        // A text path is never binary: NULs and bad bytes stay in a lenient UTF-8 reading, which is always checked.
+        // A UTF-16 look-alike is only an extra reading for the semantic text; it never replaces the UTF-8 one for the keyword layer.
+        const lenient = UTF8_LENIENT.decode(body);
+        if (utf16 === null) text = lenient;
+        else { text = utf16; alt = lenient; }
+      } else if (utf16 === null) return null; // NUL and no UTF-16 pattern: binary
+      else text = utf16;
     } else {
       try { text = UTF8_STRICT.decode(body); } catch { text = WIN1252.decode(body); alt = body.toString("utf8"); }
     }
   }
-  if (text.includes("\0")) return null;
-  return { text: stripBom(text), alt: alt === undefined ? undefined : stripBom(alt) };
+  if (!textPath && text.includes(String.fromCharCode(0))) return null;
+  // A byte BOM was consumed above; only ONE leading BOM is allowed, so a U+FEFF that follows it stays in the text.
+  return { text, alt };
 }
 
 // --text / --msg: read a file the way an editor would (see above). Content
@@ -113,7 +140,7 @@ function decodeBlob(buf) {
 // (the UTF-8 reading of a Latin-1 file) is for the keyword layer only.
 function readTextFile(path) {
   const buf = readFileSync(path);
-  return decodeBlob(buf) ?? { text: buf.toString("utf8") };
+  return decodeBlob(buf, isTextPath(path)) ?? { text: buf.toString("utf8") };
 }
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -229,7 +256,149 @@ function loadDenylist() {
 let deny = { literals: [], patterns: [] };
 const findings = [];
 
-function scanLine(line, where) {
+// Hidden characters render as nothing (or reorder what is shown), so what a reviewer reads differs from
+// what runs:
+//  - bidirectional controls reorder the displayed text (Trojan Source, CVE-2021-42574);
+//  - line and paragraph separators end a `//` comment in JavaScript;
+//  - zero-width, filler, joiner and soft-hyphen characters split or fake identifiers and words;
+//  - tag characters and variation selectors can carry whole hidden messages (invisible prompt
+//    injection or data smuggling aimed at AI agents).
+// Allowed (and only these):
+//  - a zero width joiner inside an emoji sequence (Extended_Pictographic, optional variation
+//    selector or skin tone, joiner, Extended_Pictographic);
+//  - ONE variation selector 15 or 16 right after an emoji or a CJK ideograph, and U+FE0F before a keycap;
+//  - the three complete subdivision flags (England, Scotland, Wales): black flag, tag letters, cancel tag.
+// A byte-order mark is consumed by decodeBlob; a second one is a finding.
+// The class is built from numbers so this source never contains a hidden character or an escape of one.
+const HIDDEN_RANGES = [
+  [0x00ad], [0x034f], [0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f],
+  [0x2028, 0x202e], [0x2060, 0x2064], [0x2065], [0x2066, 0x206f], [0x3164], [0xfe00, 0xfe0f], [0xfeff], [0xffa0],
+  [0xfff0, 0xfff8], [0xfff9, 0xfffc], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe0fff],
+];
+const BS = String.fromCharCode(92);
+const hexOf = (cp) => cp.toString(16).toUpperCase();
+const HIDDEN_CHARS = new RegExp(
+  "[" + HIDDEN_RANGES.map(([a, b]) => BS + "u{" + hexOf(a) + "}" + (b ? "-" + BS + "u{" + hexOf(b) + "}" : "")).join("") + "]",
+  "gu",
+);
+const HIDDEN_NAMES = {
+  0x00ad: "soft hyphen", 0x034f: "combining grapheme joiner", 0x061c: "arabic letter mark", 0x115f: "hangul choseong filler", 0x1160: "hangul jungseong filler",
+  0x17b4: "khmer vowel inherent aq", 0x17b5: "khmer vowel inherent aa",
+  0x180b: "mongolian free variation selector", 0x180c: "mongolian free variation selector", 0x180d: "mongolian free variation selector",
+  0x180e: "mongolian vowel separator", 0x180f: "mongolian free variation selector",
+  0x200b: "zero width space", 0x200c: "zero width non-joiner", 0x200d: "zero width joiner",
+  0x200e: "left-to-right mark", 0x200f: "right-to-left mark", 0x2028: "line separator", 0x2029: "paragraph separator",
+  0x202a: "left-to-right embedding", 0x202b: "right-to-left embedding",
+  0x202c: "pop directional formatting", 0x202d: "left-to-right override", 0x202e: "right-to-left override",
+  0x2060: "word joiner", 0x2066: "left-to-right isolate", 0x2067: "right-to-left isolate", 0x2068: "first strong isolate",
+  0x2069: "pop directional isolate", 0x3164: "hangul filler", 0xfeff: "zero width no-break space / byte-order mark", 0xffa0: "halfwidth hangul filler",
+  0xfff9: "interlinear annotation anchor", 0xfffa: "interlinear annotation separator", 0xfffb: "interlinear annotation terminator", 0xfffc: "object replacement character",
+};
+function hiddenName(cp) {
+  if (cp >= 0xe0000 && cp <= 0xe007f) return "tag character";
+  if (cp >= 0xe0100 && cp <= 0xe01ef) return "variation selector supplement";
+  if (cp >= 0xe0000) return "reserved tag-block code point";
+  if (cp >= 0xfe00 && cp <= 0xfe0f) return "variation selector";
+  if (cp >= 0x206a && cp <= 0x206f) return "deprecated formatting character";
+  return HIDDEN_NAMES[cp] || "invisible formatting character";
+}
+/** A code point written as a visible escape (backslash, u, hex). */
+const visibleEscape = (cp) => (cp > 0xffff ? BS + "u{" + hexOf(cp) + "}" : BS + "u" + hexOf(cp).padStart(4, "0"));
+
+// The only tag runs allowed: England, Scotland and Wales, each directly after a black flag.
+const BLACK_FLAG = String.fromCodePoint(0x1f3f4);
+const FLAG_TAG_RUNS = ["gbeng", "gbsct", "gbwls"].map(
+  (s) => [...s].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("") + String.fromCodePoint(0xe007f),
+);
+const EXT_PICT = /^\p{Extended_Pictographic}$/u;
+const EMOJI_BASE = /^[\p{Extended_Pictographic}\p{Emoji}]$/u;
+const EMOJI_MODIFIER = /^\p{Emoji_Modifier}$/u;
+const CJK_IDEOGRAPH = /^[\p{Ideographic}\p{Script=Han}]$/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+const MAX_HIDDEN_PER_LINE = 5;
+
+function charBefore(line, i) {
+  if (i <= 0) return "";
+  const lo = line.charCodeAt(i - 1);
+  if (lo >= 0xdc00 && lo <= 0xdfff && i >= 2) {
+    const hi = line.charCodeAt(i - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return line.slice(i - 2, i);
+  }
+  return line[i - 1];
+}
+const charAt = (line, i) => (i < line.length ? String.fromCodePoint(line.codePointAt(i)) : "");
+const isSelector = (ch) => ch !== "" && ch.codePointAt(0) >= 0xfe00 && ch.codePointAt(0) <= 0xfe0f;
+
+/** Returns the findings for one line (text without the location): at most MAX_HIDDEN_PER_LINE, then one summary. One linear pass. */
+function hiddenChars(line) {
+  line = String(line);
+  const out = [];
+  let total = 0;
+  let skipUntil = 0; // inside an allowed flag tag run
+  for (const m of line.matchAll(HIDDEN_CHARS)) {
+    const i = m.index;
+    if (i < skipUntil) continue;
+    const cp = m[0].codePointAt(0);
+    const end = i + m[0].length;
+    const prev = charBefore(line, i);
+    if (cp === 0x200d) {
+      let left = prev;
+      if (left === String.fromCodePoint(0xfe0f) || EMOJI_MODIFIER.test(left)) left = charBefore(line, i - left.length);
+      if (EXT_PICT.test(left) && EXT_PICT.test(charAt(line, end))) continue;
+    } else if (cp === 0xfe0e || cp === 0xfe0f) {
+      const single = !isSelector(charAt(line, end));
+      if (single && (EMOJI_BASE.test(prev) || CJK_IDEOGRAPH.test(prev))) continue;
+      if (cp === 0xfe0f && charAt(line, end) === String.fromCodePoint(0x20e3) && KEYCAP_BASE.test(prev)) continue; // keycap: [0-9#*] + FE0F + 20E3
+    } else if (cp >= 0xe0020 && cp <= 0xe007e && prev === BLACK_FLAG) {
+      const run = FLAG_TAG_RUNS.find((r) => line.startsWith(r, i));
+      if (run) { skipUntil = i + run.length; continue; }
+    }
+    total++;
+    if (out.length < MAX_HIDDEN_PER_LINE) {
+      out.push(`hidden character U+${hexOf(cp).padStart(4, "0")} (${hiddenName(cp)}) at column ${[...line.slice(0, i)].length + 1}`);
+    }
+  }
+  if (total > out.length) out.push(`hidden character … and ${total - out.length} more hidden characters on this line`);
+  return out;
+}
+
+/**
+ * Hidden-character findings of a whole text, one pass: the text is searched for a hidden character first and only
+ * the lines that hold one are cut out and analysed (no record per line). Returns [{ line, finding }] with 1-based
+ * line numbers (lines end at LF; a CR before it is not part of the line).
+ */
+const LF = String.fromCharCode(10);
+const CR = String.fromCharCode(13);
+function hiddenCharsInText(text) {
+  const out = [];
+  let lineNo = 1; // number of the line that starts at `pos`
+  let pos = 0;
+  let doneUntil = 0; // everything before this index is already analysed
+  const re = new RegExp(HIDDEN_CHARS.source, "gu");
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index < doneUntil) continue;
+    const start = text.lastIndexOf(LF, m.index - 1) + 1;
+    let end = text.indexOf(LF, m.index);
+    if (end === -1) end = text.length;
+    for (let nl = text.indexOf(LF, pos); nl !== -1 && nl < start; nl = text.indexOf(LF, nl + 1)) lineNo++;
+    pos = start;
+    let line = text.slice(start, end);
+    if (line.endsWith(CR)) line = line.slice(0, -1);
+    for (const finding of hiddenChars(line)) out.push({ line: lineNo, finding });
+    doneUntil = end + 1;
+    re.lastIndex = Math.max(re.lastIndex, doneUntil);
+  }
+  return out;
+}
+
+// `termsToo` false: only the hidden-character check (the public denylist example files hold the very terms
+// the denylist checks look for, but must not hide invisible text).
+function scanLine(line, where, termsToo = true, hiddenToo = true) {
+  if (hiddenToo) for (const h of hiddenChars(line)) findings.push(`${h} — ${where}`);
+  if (termsToo) scanTerms(line, where);
+}
+
+function scanTerms(line, where) {
   const lower = line.toLowerCase();
   for (const lit of deny.literals) if (lower.includes(lit)) findings.push(`personal/company term "${lit}" — ${where}`);
   for (const re of deny.patterns) if (re.test(line)) findings.push(`denylist pattern /${re.source}/ — ${where}`);
@@ -248,8 +417,11 @@ function scanText(text, label) {
 function scanIdentity() {
   for (const v of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
     // Drop the trailing "<timestamp> <tz>" so only name + email are checked.
-    const ident = git("var", v).trim().replace(/\s+\d+\s+[+-]\d{4}$/, "");
-    scanLine(ident, v.toLowerCase().replace(/_/g, " "));
+    const ident = git("var", v).replace(/\r?\n$/, "").replace(/\s+\d+\s+[+-]\d{4}$/, "");
+    const where = v.toLowerCase().replace(/_/g, " ");
+    scanLine(ident, where, false); // hidden characters on the untrimmed text (a leading BOM stays visible)
+    // Terms on the text trimmed at both ends (String.trim strips whitespace and NBSP), so "^Name" patterns still match.
+    scanTerms(ident.trim(), where);
   }
 }
 
@@ -263,8 +435,8 @@ function scanStaged() {
     git("diff", "--cached", ...NUMSTAT_OPTS, "--diff-filter=ACMR"),
     "",
   );
-  for (const a of added) if (!blobs.wholeKeys.has(`\0${a.file}`) && !SKIP_FILES.has(a.file)) scanLine(a.text, a.label);
-  for (const r of blobs.records) scanLine(r.text, r.label);
+  for (const a of added) if (!blobs.wholeKeys.has(`\0${a.file}`)) scanLine(a.text, a.label, !SKIP_FILES.has(a.file), !blobs.plainKeys.has(`\0${a.file}`));
+  for (const r of blobs.records) scanLine(r.text, r.label, !r.hiddenOnly && !SKIP_FILES.has(r.file));
   scanIdentity();
 }
 
@@ -272,7 +444,10 @@ function scanMessageFile(path) {
   // Scan EVERY line, "#" lines included: whether git strips them depends on the
   // cleanup mode (`-m` and `--cleanup=verbatim` keep them), so fail toward
   // checking. Git's own comment template carries no personal terms.
-  const { text, alt } = readTextFile(path);
+  const buf = readFileSync(path);
+  const { text: decoded, alt } = decodeBlob(buf) ?? { text: buf.toString("utf8") };
+  // A message never gets the byte-order-mark allowance (--range refuses it too): keep a leading UTF-8 BOM as U+FEFF.
+  const text = startsWith(buf, 0xef, 0xbb, 0xbf) ? String.fromCodePoint(0xfeff) + decoded : decoded;
   scanText(text, "commit message");
   if (alt) scanText(alt, "commit message");
   return text;
@@ -294,7 +469,7 @@ function scanRange(revArgs) {
   for (const { sha, lines } of commits) {
     const short = sha.slice(0, 8);
     const [author = "", committer = "", ...body] = lines;
-    const text = stripBom(body.join("\n").replace(/\n+$/, ""));
+    const text = body.join("\n").replace(/\n+$/, ""); // a message never gets the BOM allowance
     scanLine(author, `${short} author`);
     scanLine(committer, `${short} committer`);
     scanText(text, `${short} message`);
@@ -352,7 +527,8 @@ function headerPath(rest) {
 
 // A file name as shown in labels and in the headers sent to a provider:
 // control characters (terminal escapes, newlines that would forge an
-// unnumbered line) and bidirectional overrides become "?". A name that holds
+// unnumbered line) become "?", and hidden characters (the set the check
+// refuses) become visible escapes such as backslash-u-202E. A name that holds
 // a secret-shaped value is never printed at all — it is shown by number.
 const withheldNames = new Map();
 function hasSecret(s) {
@@ -363,7 +539,7 @@ function safeName(name) {
     if (!withheldNames.has(name)) withheldNames.set(name, withheldNames.size + 1);
     return `file name #${withheldNames.get(name)}`;
   }
-  return name.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
+  return name.replace(HIDDEN_CHARS, (ch) => visibleEscape(ch.codePointAt(0))).replace(/[\x00-\x1f\x7f-\x9f]/g, "?");
 }
 
 // The user's git config must not change what the parser sees: -U0 alone is
@@ -423,7 +599,9 @@ function rangeAddedLines(revArgs) {
   }
   const listing = ["log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", `--format=${MARK}%H`];
   const blobs = changedBlobRecords(git(...listing, ...RAW_OPTS, ...revArgs), git(...listing, ...NUMSTAT_OPTS, ...revArgs));
-  return [...added.filter((a) => !blobs.wholeKeys.has(`${a.sha}\0${a.file}`)), ...blobs.records].filter((a) => !SKIP_FILES.has(a.file));
+  // noHidden: the hidden-character check of a plain text file covers its WHOLE new content (hiddenOnly records), so its added lines skip it.
+  const lines = added.filter((a) => !blobs.wholeKeys.has(`${a.sha}\0${a.file}`)).map((a) => (blobs.plainKeys.has(`${a.sha}\0${a.file}`) ? { ...a, noHidden: true } : a));
+  return [...lines, ...blobs.records];
 }
 
 // The bytes of every changed file decide how it is read, not git's text/binary
@@ -454,7 +632,7 @@ function parseRaw(out, defaultSha) {
     const path = tokens[++i] ?? "";
     const [, , newMode, , blob, status] = r;
     if (status === "D" || /^0+$/.test(blob) || newMode === "160000" || !path) continue; // deleted, submodule
-    files.push({ sha, path, blob });
+    files.push({ sha, path, blob, mode: newMode });
   }
   return files;
 }
@@ -495,7 +673,7 @@ function readBlobs(ids, sizes) {
 }
 
 function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
-  const files = parseRaw(rawOut, defaultSha).filter((f) => !SKIP_FILES.has(f.path));
+  const files = parseRaw(rawOut, defaultSha);
   const binary = parseNumstatBinary(numstatOut, defaultSha);
   // Sizes first, so one huge file cannot exhaust memory.
   const sizes = new Map();
@@ -510,6 +688,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
   const blobs = readBlobs(small.map((f) => f.blob), sizes);
   const records = [];
   const wholeKeys = new Set();
+  const plainKeys = new Set(); // plain text files: the whole new content is checked for hidden characters
   for (const f of files) {
     const key = `${f.sha}\0${f.path}`;
     const short = f.sha ? f.sha.slice(0, 8) : "";
@@ -519,18 +698,30 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
       if (sizes.has(f.blob) && binary.has(key) && MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — over ${BLOB_LIMIT >> 20} MB and git treats it as binary`);
       continue; // over the limit: git's own diff (if text) was still checked
     }
-    if (!binary.has(key) && isPlainUtf8(buf)) continue; // the diff's added lines are right
+    // A symlink's content is a target path: no byte-order-mark allowance. A regular file may start with ONE.
+    const symlink = f.mode === "120000";
+    const label = (n) => `${safeName(f.path)}:${n}${short ? ` (${short})` : ""}`;
+    if (!binary.has(key) && isPlainUtf8(buf)) {
+      // Whole new content, not only the added lines: a hidden character on an unchanged line of an edited file is refused too
+      // (the tree is kept clean). The diff's added lines still get the term checks.
+      plainKeys.add(key);
+      let whole = UTF8_STRICT.decode(buf); // ignoreBOM: a leading U+FEFF is kept
+      if (!symlink && whole.charCodeAt(0) === 0xfeff) whole = whole.slice(1);
+      for (const h of hiddenCharsInText(whole)) findings.push(`${h.finding} — ${label(h.line)}`);
+      continue;
+    }
     wholeKeys.add(key);
-    const d = decodeBlob(buf);
+    const d = decodeBlob(buf, isTextPath(f.path));
     if (!d) {
       if (MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — it is neither UTF-8, UTF-16/32 nor Latin-1 text`);
       continue; // genuinely binary (an image, an archive): nothing to read
     }
     const tag = `${short ? `${short}, ` : ""}whole file`;
+    if (symlink && startsWith(buf, 0xef, 0xbb, 0xbf)) d.text = String.fromCodePoint(0xfeff) + d.text;
     d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
     if (d.alt) d.alt.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as UTF-8)`, file: f.path, sha: f.sha, keywordOnly: true }));
   }
-  return { records, wholeKeys };
+  return { records, wholeKeys, plainKeys };
 }
 
 
@@ -540,7 +731,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
 // per-run marker plus a hash, which no name can be. Merges list what they
 // bring in relative to their first parent.
 function rangeFileNames(revArgs) {
-  const out = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
+  const out = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", "--name-only", "--diff-filter=d", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
   const names = [];
   let short = "";
   let afterHeader = false;
@@ -559,7 +750,7 @@ function rangeFileNames(revArgs) {
 // with rangeDiff "prose" (the default) only they are sent at all — code stays
 // with the keyword layer. Returns { records, skipped } (chars over the cap).
 function rangeSemanticRecords(added, which, maxChars) {
-  const usable = added.filter((a) => !a.keywordOnly && !NEVER_SEMANTIC.test(a.file));
+  const usable = added.filter((a) => !a.keywordOnly && !SKIP_FILES.has(a.file) && !NEVER_SEMANTIC.test(a.file));
   const prose = usable.filter((a) => PROSE_FILE.test(a.file));
   const other = which === "all" ? usable.filter((a) => !PROSE_FILE.test(a.file)) : [];
   const records = [];
@@ -588,14 +779,17 @@ function installHooks() {
     // ref> <remote sha>" lines on stdin. For a new branch, exclude only history
     // already on THIS remote — commits that exist on another (private) remote
     // are still new to this one. A push to a bare URL matches no tracking refs,
-    // so everything reachable is scanned (conservative).
+    // so everything reachable is scanned (conservative). An update (including a
+    // force-push after a rebase onto a newer main) also excludes history already
+    // on THIS remote: those commits are public already, and re-checking them
+    // would block every branch rebased past an old commit a newer rule flags.
     "pre-push": [
       `z=0000000000000000000000000000000000000000`,
       `remote="$1"`,
       `while read lref lsha rref rsha; do`,
       `  [ "$lsha" = "$z" ] && continue`,
       `  if [ "$rsha" = "$z" ]; then node scripts/pii-guard.mjs --range "$lsha" --not --remotes="$remote" || exit 1`,
-      `  else node scripts/pii-guard.mjs --range "$rsha..$lsha" || exit 1; fi`,
+      `  else node scripts/pii-guard.mjs --range "$rsha..$lsha" --not --remotes="$remote" || exit 1; fi`,
       `done`,
       `node _publish/scripts/scan-leaks.mjs || exit 1`,
     ].join("\n"),
@@ -621,9 +815,10 @@ else if (mode === "--msg" && arg) {
 // sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
 else if (mode === "--text" && arg) {
   const { text, alt } = readTextFile(arg);
-  scanText(text, arg);
-  if (alt) scanText(alt, arg);
-  semanticInput = () => toRecords(text, arg);
+  const shown = safeName(arg);
+  scanText(text, shown);
+  if (alt) scanText(alt, shown);
+  semanticInput = () => toRecords(text, shown);
 }
 else if (mode === "--range" && arg) {
   const messages = scanRange([arg, ...rest]);
@@ -632,7 +827,7 @@ else if (mode === "--range" && arg) {
   // the semantic layer below must never be sent a line the keyword layer
   // has not seen.
   const added = rangeAddedLines([arg, ...rest]);
-  for (const a of added) scanLine(a.text, a.label);
+  for (const a of added) scanLine(a.text, a.label, !a.hiddenOnly && !SKIP_FILES.has(a.file), !a.noHidden);
   // File names are public too (and are sent in the semantic headers).
   // A name in which a secret-shaped value is found is reported by number only.
   for (const f of rangeFileNames([arg, ...rest])) {
@@ -654,7 +849,8 @@ if (findings.length) {
   console.error(`[pii-guard] REFUSED — ${findings.length} finding(s):`);
   for (const f of findings.slice(0, 50)) console.error("  - " + f);
   if (findings.length > 50) console.error(`  … and ${findings.length - 50} more`);
-  console.error("[pii-guard] Remove the term (use a neutral placeholder) or, for a genuine false positive, tighten the denylist.");
+  if (findings.some((f) => f.startsWith("hidden character"))) console.error("[pii-guard] Hidden characters: remove them, or write them as escapes (e.g. \\uFEFF) so a reviewer can see them.");
+  if (findings.some((f) => !f.startsWith("hidden character"))) console.error("[pii-guard] Remove the term (use a neutral placeholder) or, for a genuine false positive, tighten the denylist.");
   process.exit(1);
 }
 

@@ -188,7 +188,7 @@ export function loadHolidays(spec, baseDir) {
   if (Array.isArray(spec)) { try { return { set: holidaySetFrom(spec), error: null }; } catch (e) { return { set: null, error: e.message }; } }
   const p = isAbsolute(spec) ? spec : join(baseDir || process.cwd(), spec);
   // BOM 제거: Windows PowerShell 5.1 의 Set-Content -Encoding UTF8 / Out-File 은 BOM 을 붙인다(검토 SHOULD-FIX-1).
-  try { return { set: holidaySetFrom(JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, ''))), error: null }; }
+  try { return { set: holidaySetFrom(JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''))), error: null }; }
   // 오류 메시지에는 파일 내용이 섞이지 않게 코드/종류만 남긴다(V8 JSON 오류는 내용 일부를 인용한다).
   catch (e) { return { set: null, error: `공휴일 표를 읽지 못했습니다(${spec}): ${e && e.code ? e.code : (e instanceof SyntaxError ? 'JSON 형식 오류' : 'JSON 이 객체나 배열이 아님')}` }; }
 }
@@ -268,7 +268,7 @@ export function readVoiceSchedule(configPath) {
   let text = '';
   try { text = readFileSync(configPath, 'utf8'); } catch (e) { return { raw: undefined, baseDir: dirname(configPath), configError: null }; }
   try {
-    const j = JSON.parse(text.replace(/^﻿/, ''));
+    const j = JSON.parse(text.replace(/^\uFEFF/, ''));
     return { raw: j && typeof j === 'object' ? j.voiceSchedule : undefined, baseDir: dirname(configPath), configError: null };
   } catch (e) {
     return { raw: undefined, baseDir: dirname(configPath), configError: /"voiceSchedule"/.test(text) ? `computer-use.config.json 이 올바른 JSON 이 아닙니다(${(e && e.message) || e})` : null };

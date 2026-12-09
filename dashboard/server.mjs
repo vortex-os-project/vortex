@@ -623,7 +623,7 @@ function collectFlowList(lines) {
 function readWorklogTiming(path) {
   let txt;
   try {
-    txt = readFileSync(path, "utf8").replace(/^﻿/, ""); // a leading UTF-8 BOM is not content
+    txt = readFileSync(path, "utf8").replace(/^\uFEFF/, ""); // a leading UTF-8 BOM is not content
   } catch {
     return null;
   }

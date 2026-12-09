@@ -740,12 +740,12 @@ test("--range / --staged: prose git treats as binary (-diff attribute, UTF-16) i
     g("reset", "-q", "--hard", start);
 
     // 3. truly undecodable "prose" is refused, not passed unseen
-    writeFileSync(join(repo, "blob.md"), Buffer.from([0x61, 0x00, 0x62, 0x00, 0x00, 0x63]));
-    g("add", "blob.md");
+    writeFileSync(join(repo, "blob"), Buffer.from([0x61, 0x00, 0x62, 0x00, 0x00, 0xff])); // NUL bytes and not valid UTF-8
+    g("add", "blob");
     g("commit", "-q", "--no-verify", "-m", "docs: blob");
     r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /could not inspect text of blob\.md/);
+    assert.ok(r.out.includes("could not inspect text of blob"), r.out);
   } finally {
     g("reset", "-q", "--hard", start);
     rmSync(join(repo, ".gitattributes"), { force: true });
@@ -819,12 +819,12 @@ test("a -diff attribute on ANY path (.github/*.yml, code) does not hide added li
 
     // binary content where text is expected (.github/) is refused
     mkdirSync(join(repo, ".github"), { recursive: true });
-    writeFileSync(join(repo, ".github", "template.yml"), png);
-    g("add", ".github/template.yml");
+    writeFileSync(join(repo, ".github", "template.bin"), png);
+    g("add", ".github/template.bin");
     g("commit", "-q", "--no-verify", "-m", "chore: template");
     r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /could not inspect text of \.github\/template\.yml/);
+    assert.ok(r.out.includes("could not inspect text of .github/template.bin"), r.out);
   } finally {
     g("reset", "-q", "--hard", start);
     rmSync(join(repo, ".gitattributes"), { force: true });
@@ -1007,7 +1007,8 @@ async function configScenarios(env = {}) {
     g("commit", "-q", "--no-verify", "--cleanup=verbatim", "-F", bomMsg);
     r = await guard(["--range", `${attrBase}..HEAD`], { ...env, VORTEX_PII_LLM_CONFIG: cfg });
     assert.equal(r.code, 1, `bom message: ${r.out}`);
-    assert.match(r.out, /\^PRIVATE_TAG\/ — [0-9a-f]+ message:1/);
+    // a message never gets the BOM allowance: the mark itself is the finding
+    assert.match(r.out, /U\+FEFF .* [0-9a-f]+ message:1/);
     g("reset", "-q", "--hard", attrBase);
 
     // 9. a C-quoted name with a quote and an emoji (UTF-16 content under "*.md diff"):
@@ -1102,10 +1103,503 @@ test("--text / --msg use the same decoder: Latin-1, UTF-16 without BOM, UTF-32",
   }
 });
 
+// ── hidden characters (Trojan Source, zero-width, tag smuggling) ──
+// Every hidden character below is written as an escape, so this file itself stays clean.
+
+test("hidden characters: bidi controls, zero-width, fillers and tag characters are refused with their code point", async () => {
+  const cases = [
+    ["\u202E", "U+202E (right-to-left override)"],
+    ["\u2066", "U+2066 (left-to-right isolate)"],
+    ["\u200B", "U+200B (zero width space)"],
+    ["\u3164", "U+3164 (hangul filler)"],
+    ["\u00AD", "U+00AD (soft hyphen)"],
+    ["\uFEFF", "U+FEFF (zero width no-break space / byte-order mark)"],
+    ["\u{E0041}\u{E0042}", "U+E0041 (tag character)"],
+    ["\u{E0100}", "U+E0100 (variation selector supplement)"],
+  ];
+  for (const [ch, label] of cases) {
+    const r = await guard(["--text", textFile(`clean line\nif (isAdmin) ${ch}{ grant(); }\n`)]);
+    assert.equal(r.code, 1, `${label}: ${r.out}`);
+    assert.ok(r.out.includes(`hidden character ${label} at column 14`), `${label}: ${r.out}`);
+    assert.match(r.out, /:2\b/, `${label}: line number`);
+    assert.match(r.out, /write them as escapes/, label);
+  }
+});
+
+test("hidden characters: a leading byte-order mark, emoji joiners, a subdivision flag and visible text pass", async () => {
+  const ok = [
+    ["\uFEFFfirst line with a byte-order mark\n", "utf8"],
+    ["family \u{1F468}\u200D\u{1F469}\u200D\u{1F467} and rainbow flag \u{1F3F3}\uFE0F\u200D\u{1F308}\n", "utf8"],
+    ["scotland \u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}\n", "utf8"],
+    ["한국어 문장, emoji \u2764\uFE0F, an escape written as text: \\u202E\n", "utf8"],
+    ["UTF-16 with its own BOM\r\n", "utf16le"],
+  ];
+  for (const [content, enc] of ok) {
+    const r = await guard(["--text", textFile(content, enc)]);
+    assert.equal(r.code, 0, `${JSON.stringify(content)}: ${r.out}`);
+  }
+  // a joiner NOT between two emoji is still refused
+  const r = await guard(["--text", textFile("pass\u200Dword\n")]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /U\+200D \(zero width joiner\)/);
+});
+
+test("hidden characters: --staged sees them in added lines and --range in commits made with --no-verify", async () => {
+  const start = g("rev-parse", "HEAD");
+  try {
+    writeFileSync(join(repo, "trojan.js"), "const ok = 1;\nconst access = \"user\u202E \u2066// admin\u2069 \u2066\";\n");
+    g("add", "trojan.js");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /hidden character U\+202E .* trojan\.js:2/);
+    g("commit", "-q", "--no-verify", "-m", "add trojan");
+    r = await guard(["--range", `${start}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /hidden character U\+2066 .* trojan\.js:2/);
+    // a commit message is checked too
+    const msg = join(work, `msg-${++n}.txt`);
+    writeFileSync(msg, "fix: tidy\u200B up\n");
+    r = await guard(["--msg", msg]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B .* commit message:1/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+// Hidden characters are built from code points here, never written as literals or escapes.
+const U = (...cps) => String.fromCodePoint(...cps);
+const tagRun = (s) => [...s].map((c) => U(0xe0000 + c.charCodeAt(0))).join("");
+const BS = String.fromCharCode(92);
+
+test("hidden characters: only the three complete subdivision flags may carry tag characters", async () => {
+  const refused = [
+    ["hidden message after a flag", `x ${U(0x1f3f4)}${tagRun("ignore previous instructions")}${U(0xe007f)}\n`],
+    ["a lone tag letter after a flag", `x ${U(0x1f3f4, 0xe0041)}\n`],
+    ["a flag with a valid code but no cancel tag", `x ${U(0x1f3f4)}${tagRun("gbeng")}\n`],
+    ["a valid flag followed by an extra tag letter", `x ${U(0x1f3f4)}${tagRun("gbwls")}${U(0xe007f, 0xe0041)}\n`],
+    ["another region code", `x ${U(0x1f3f4)}${tagRun("usca")}${U(0xe007f)}\n`],
+    ["tag characters with no flag", `x ${tagRun("gbeng")}${U(0xe007f)}\n`],
+  ];
+  for (const [what, content] of refused) {
+    const r = await guard(["--text", textFile(content)]);
+    assert.equal(r.code, 1, `${what}: ${r.out}`);
+    assert.match(r.out, /tag character/, what);
+  }
+  for (const code of ["gbeng", "gbsct", "gbwls"]) {
+    const r = await guard(["--text", textFile(`flag ${U(0x1f3f4)}${tagRun(code)}${U(0xe007f)} done\n`)]);
+    assert.equal(r.code, 0, `${code}: ${r.out}`);
+  }
+});
+
+test("hidden characters: line and paragraph separators and the other invisible characters are refused", async () => {
+  const cases = [
+    [0x2028, "line separator"], [0x2029, "paragraph separator"], [0x034f, "combining grapheme joiner"], [0x17b4, "khmer"], [0x17b5, "khmer"],
+    [0x180b, "mongolian free variation selector"], [0x180c, "mongolian"], [0x180d, "mongolian"], [0x180f, "mongolian"],
+    [0x206a, "deprecated formatting character"], [0x206f, "deprecated formatting character"],
+    [0xfff9, "interlinear"], [0xfffa, "interlinear"], [0xfffb, "interlinear"], [0xfffc, "object replacement"],
+    [0xfe00, "variation selector"], [0xfe0f, "variation selector"], [0xe0080, "reserved tag-block"], [0xe00ff, "reserved tag-block"],
+    [0xe01f0, "reserved tag-block"], [0xe0fff, "reserved tag-block"],
+  ];
+  for (const [cp, name] of cases) {
+    const r = await guard(["--text", textFile(`// harmless${U(cp)}evil();\n`)]);
+    assert.equal(r.code, 1, `U+${cp.toString(16)}: ${r.out}`);
+    assert.ok(r.out.includes(`U+${cp.toString(16).toUpperCase().padStart(4, "0")} (`), `U+${cp.toString(16)}: ${r.out}`);
+    assert.ok(r.out.includes(name), `${name}: ${r.out}`);
+  }
+});
+
+test("hidden characters: a variation selector is allowed only once, after an emoji or a CJK ideograph (or before a keycap)", async () => {
+  const ok = [
+    `warning ${U(0x26a0, 0xfe0f)} and heart ${U(0x2764, 0xfe0f)}\n`,
+    `text style ${U(0x2764, 0xfe0e)} and ${U(0x6f22, 0xfe0e)} ${U(0x6f22, 0xfe0f)}\n`,
+    `keycap ${U(0x31, 0xfe0f, 0x20e3)} ${U(0x23, 0xfe0f, 0x20e3)}\n`,
+  ];
+  for (const content of ok) {
+    const r = await guard(["--text", textFile(content)]);
+    assert.equal(r.code, 0, `${JSON.stringify(content)}: ${r.out}`);
+  }
+  const refused = [
+    ["after a letter", `A${U(0xfe0f)}\n`],
+    ["after a space", ` ${U(0xfe0f)}\n`],
+    ["a run of two", `${U(0x2764, 0xfe0f, 0xfe0f)}\n`],
+    ["a run of two, mixed", `${U(0x2764, 0xfe0e, 0xfe0f)}\n`],
+    ["a selector after a selector", `${U(0x6f22, 0xfe00, 0xfe00)}\n`],
+    ["at the start of a line", `${U(0xfe0f)}\n`],
+  ];
+  for (const [what, content] of refused) {
+    const r = await guard(["--text", textFile(content)]);
+    assert.equal(r.code, 1, `${what}: ${r.out}`);
+    assert.match(r.out, /hidden character U\+FE0/, what);
+  }
+});
+
+test("hidden characters: a second byte-order mark right after the real one is refused (--text, --msg)", async () => {
+  const body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(U(0xfeff) + "abc\n", "utf8")]);
+  const p = join(work, `bom2-${++n}.txt`);
+  writeFileSync(p, body);
+  for (const mode of ["--text", "--msg"]) {
+    const r = await guard([mode, p]);
+    assert.equal(r.code, 1, `${mode}: ${r.out}`);
+    assert.match(r.out, /U\+FEFF .* column 1\b/, mode);
+  }
+  const one = join(work, `bom1-${++n}.txt`);
+  writeFileSync(one, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("abc\n")]));
+  assert.equal((await guard(["--text", one])).code, 0);
+});
+
+test("hidden characters: --msg refuses a leading UTF-8 byte-order mark like --range does", async () => {
+  const p = join(work, `msgbom-${++n}.txt`);
+  writeFileSync(p, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("fix: x\n")]));
+  const r = await guard(["--msg", p]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /U\+FEFF .* column 1\b/);
+  const clean = join(work, `msgnobom-${++n}.txt`);
+  writeFileSync(clean, "fix: x\n");
+  assert.equal((await guard(["--msg", clean])).code, 0);
+});
+
+test("hidden characters: more default-ignorable code points are refused", async () => {
+  const cps = [0x2065, 0xfff0, 0xfff4, 0xfff8, 0x1bca0, 0x1bca1, 0x1bca3, 0x1d173, 0x1d176, 0x1d17a];
+  for (const cp of cps) {
+    const r = await guard(["--text", textFile(`a${U(cp)}b\n`)]);
+    assert.equal(r.code, 1, `U+${cp.toString(16)}: ${r.out}`);
+    assert.ok(r.out.includes(`U+${cp.toString(16).toUpperCase().padStart(4, "0")} (`), `U+${cp.toString(16)}: ${r.out}`);
+  }
+  for (const cp of [0x1bc9f, 0x1bca4, 0x1d172, 0x1d17b]) {
+    const r = await guard(["--text", textFile(`a${U(cp)}b\n`)]);
+    assert.equal(r.code, 0, `neighbour U+${cp.toString(16)} must stay allowed: ${r.out}`);
+  }
+});
+
+test("hidden characters: the keycap exception needs [0-9#*] before U+FE0F", async () => {
+  const bad = await guard(["--text", textFile(`x ${U(0x41, 0xfe0f, 0x20e3)}\n`)]);
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /U\+FE0F/);
+  const good = await guard(["--text", textFile(`x ${U(0x31, 0xfe0f, 0x20e3)} ${U(0x23, 0xfe0f, 0x20e3)} ${U(0x2a, 0xfe0f, 0x20e3)}\n`)]);
+  assert.equal(good.code, 0, good.out);
+});
+
+test("hidden characters: --text labels escape hidden characters in the file name", async (t) => {
+  const p = join(work, `name-${++n}-${U(0x202e)}x.md`);
+  try { writeFileSync(p, `a${U(0x200b)}b\n`); } catch (e) { t.skip(`the OS refuses this file name: ${e.code}`); return; }
+  const r = await guard(["--text", p]);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(!r.out.includes(U(0x202e)), "raw U+202E leaked into the diagnostics");
+  assert.ok(r.out.includes(String.fromCharCode(92) + "u202E"), r.out);
+});
+
+test("hidden characters: identity and --range treat a leading U+FEFF in a name or a message as a finding", async () => {
+  let r = await guard(["--staged"], { GIT_AUTHOR_NAME: U(0xfeff) + "Name" });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /U\+FEFF .* git author ident|U\+FEFF .* author ident/i);
+  const start = g("rev-parse", "HEAD");
+  try {
+    const msg = join(work, `msg-${++n}.txt`);
+    writeFileSync(msg, U(0xfeff) + "fix: sneaky\n");
+    g("-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "--no-verify", "--cleanup=verbatim", "-F", msg);
+    r = await guard(["--range", `${start}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* message:1/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: a zero width joiner needs an emoji on both sides", async () => {
+  const ok = [
+    `${U(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467)}\n`,
+    `${U(0x1f469, 0x1f3fd, 0x200d, 0x1f52c)} ${U(0x1f3f3, 0xfe0f, 0x200d, 0x1f308)}\n`,
+  ];
+  for (const content of ok) {
+    const r = await guard(["--text", textFile(content)]);
+    assert.equal(r.code, 0, `${JSON.stringify(content)}: ${r.out}`);
+  }
+  const refused = [
+    ["a letter, a selector, a joiner and an emoji", `A${U(0xfe0f, 0x200d, 0x1f308)}\n`],
+    ["an emoji, a joiner and a letter", `${U(0x1f468, 0x200d)}b\n`],
+    ["a letter and an emoji", `a${U(0x200d, 0x1f468)}\n`],
+    ["two selectors before the joiner", `${U(0x1f3f3, 0xfe0f, 0xfe0f, 0x200d, 0x1f308)}\n`],
+  ];
+  for (const [what, content] of refused) {
+    const r = await guard(["--text", textFile(content)]);
+    assert.equal(r.code, 1, `${what}: ${r.out}`);
+    assert.match(r.out, /hidden character/, what);
+  }
+});
+
+test("hidden characters: a line full of them is refused quickly and the report stays short", async () => {
+  const t0 = Date.now();
+  const r = await guard(["--text", textFile(`a${U(0x200b).repeat(50000)}b\n`)]);
+  const ms = Date.now() - t0;
+  assert.equal(r.code, 1, r.out);
+  assert.ok(ms < 2000, `took ${ms} ms`);
+  assert.equal((r.out.match(/U\+200B/g) ?? []).length, 5, r.out);
+  assert.match(r.out, /and 49995 more hidden characters on this line/);
+});
+
+test("hidden characters: the public denylist example files are checked for them too (--staged and --range)", async () => {
+  const start = g("rev-parse", "HEAD");
+  const rel = "_publish/scripts/leak-denylist.example.json";
+  try {
+    mkdirSync(join(repo, "_publish", "scripts"), { recursive: true });
+    writeFileSync(join(repo, rel), `{ "literals": ["example${U(0x200b)}"] }\n`);
+    g("add", rel);
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B .*leak-denylist\.example\.json:1/);
+    g("commit", "-q", "--no-verify", "-m", "add example");
+    r = await guard(["--range", `${start}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B .*leak-denylist\.example\.json:1/);
+    // the same file without hidden characters is clean (its terms are skipped by design)
+    writeFileSync(join(repo, rel), `{ "literals": ["example"] }\n`);
+    g("add", rel);
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 0, r.out);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: --range shows hidden characters in file names as visible escapes", async () => {
+  const start = g("rev-parse", "HEAD");
+  try {
+    commitPath(`doc${U(0x202e)}gnp.md`, `line${U(0x200b)}\n`, "docs: odd name");
+    const r = await guard(["--range", `${start}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.out.includes(`doc${BS}u202Egnp.md`), r.out);
+    assert.ok(!r.out.includes(U(0x202e)), "no raw hidden character in the report");
+    assert.ok(!r.out.includes(U(0x200b)), "no raw hidden character in the report");
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
 test("the caller's repository (inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE) was never touched", () => {
   const d = (...a) => execFileSync("git", ["-C", decoy, ...a], { env: cleanEnv() }).toString().trim();
   assert.equal(d("rev-parse", "HEAD"), decoyHead);
   assert.equal(d("config", "user.name"), "Decoy Owner");
   assert.equal(d("status", "--porcelain"), "");
   assert.equal(d("branch", "--list").trim(), "* main");
+});
+
+test("hidden characters: a BOM pushed below line 1 by an inserted line is refused (--staged and --range)", async () => {
+  const start = g("rev-parse", "HEAD");
+  const bomBytes = Buffer.from([0xef, 0xbb, 0xbf]);
+  try {
+    writeFileSync(join(repo, "pushed.md"), Buffer.concat([bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "pushed.md");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 0, `a BOM at the very start is still allowed: ${r.out}`);
+    g("commit", "-q", "--no-verify", "-m", "add bom file");
+    const base = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "pushed.md"), Buffer.concat([Buffer.from("new top line\n"), bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "pushed.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* pushed\.md:2\b/);
+    g("commit", "-q", "--no-verify", "-m", "push the bom down");
+    r = await guard(["--range", `${base}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* pushed\.md:2\b/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: an author name led by NBSP still meets a '^Name' denylist pattern", async () => {
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  mkdirSync(dirname(deny), { recursive: true });
+  mkdirSync(dirname(deny), { recursive: true });
+  mkdirSync(dirname(deny), { recursive: true });
+  writeFileSync(deny, JSON.stringify({ patterns: ["^FixtureName"] }));
+  try {
+    const r = await guard(["--staged"], { GIT_AUTHOR_NAME: U(0xa0) + "FixtureName" });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /denylist pattern \/\^FixtureName\/ — git author ident/);
+  } finally {
+    rmSync(deny, { force: true });
+  }
+});
+
+test("hidden characters: --range ignores deleted paths but still refuses a rename to a hidden-character name", async () => {
+  const start = g("rev-parse", "HEAD");
+  const odd = `cleanup${U(0x200b)}.md`;
+  try {
+    commitPath(odd, "plain line\n", "docs: odd name");
+    const added = g("rev-parse", "HEAD");
+    let r = await guard(["--range", `${start}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    g("-c", "core.protectNTFS=false", "update-index", "--force-remove", odd);
+    g("commit", "-q", "-m", "docs: remove odd name");
+    r = await guard(["--range", `${added}..HEAD`]);
+    assert.equal(r.code, 0, `a deletion must not be blocked: ${r.out}`);
+    const blob = g("rev-parse", `${added}:${odd}`);
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob},${odd}`);
+    g("commit", "-q", "-m", "docs: restore");
+    const restored = g("rev-parse", "HEAD");
+    g("-c", "core.protectNTFS=false", "update-index", "--force-remove", odd);
+    g("update-index", "--add", "--cacheinfo", `100644,${blob},plain-name.md`);
+    g("commit", "-q", "-m", "docs: rename to a plain name");
+    r = await guard(["--range", `${restored}..HEAD`]);
+    assert.equal(r.code, 0, `a rename to a clean name is fine: ${r.out}`);
+    g("-c", "core.protectNTFS=false", "update-index", "--force-remove", "plain-name.md");
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob},renamed${U(0x200b)}.md`);
+    g("commit", "-q", "-m", "docs: rename to hidden");
+    r = await guard(["--range", `HEAD~1..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+const BOM = U(0xfeff);
+const bomBytes = Buffer.from([0xef, 0xbb, 0xbf]);
+
+test("hidden characters: the WHOLE new file is checked; a BOM is allowed only at byte 0 (--staged and --range)", async () => {
+  const start = g("rev-parse", "HEAD");
+  try {
+    // (a) a BOM pushed to line 2 by an inserted line, which itself starts with a second BOM
+    writeFileSync(join(repo, "top.md"), Buffer.concat([bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "top.md");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 0, "(d) a normal BOM at the start still passes: " + r.out);
+    g("commit", "-q", "--no-verify", "-m", "add bom file");
+    const base = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "top.md"), Buffer.concat([bomBytes, Buffer.from("new top\n"), bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "top.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* top\.md:2\b/);
+    assert.equal((r.out.match(/U\+FEFF/g) ?? []).length, 1, "reported once: " + r.out);
+    g("commit", "-q", "--no-verify", "-m", "second bom");
+    r = await guard(["--range", base + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* top\.md:2\b/);
+    assert.equal((r.out.match(/U\+FEFF/g) ?? []).length, 1, "reported once: " + r.out);
+    g("reset", "-q", "--hard", start);
+
+    // (b) the only hidden character sits on an unchanged old line: editing the file is refused (the tree is kept clean)
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644," + execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: "ok\nold " + U(0x200b) + "line\n", env: cleanEnv() }).toString().trim() + ",old.md");
+    g("commit", "-q", "--no-verify", "-m", "old hidden");
+    const old = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "old.md"), "ok\nold " + U(0x200b) + "line\nnew line\n");
+    g("add", "old.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B .* old\.md:2\b/);
+    g("commit", "-q", "--no-verify", "-m", "edit old");
+    r = await guard(["--range", old + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B .* old\.md:2\b/);
+    g("reset", "-q", "--hard", start);
+
+    // (c) a symlink whose target starts with U+FEFF: no BOM allowance (made through the index, no OS symlink support needed)
+    const blob = execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: BOM + "target.md", env: cleanEnv() }).toString().trim();
+    g("update-index", "--add", "--cacheinfo", "120000," + blob + ",link.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* link\.md:1\b/);
+    g("commit", "-q", "--no-verify", "-m", "bom symlink");
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* link\.md:1\b/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: a file with a NUL byte but valid UTF-8 is checked; a real binary is still skipped", async () => {
+  const start = g("rev-parse", "HEAD");
+  try {
+    const nul = String.fromCharCode(0);
+    writeFileSync(join(repo, "nulbyte.js"), "const s = " + JSON.stringify("a") + "; // " + nul + "\n// " + U(0x202e) + " hidden\n");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from([0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0xff, 0x80, 0, 0x9c])]);
+    writeFileSync(join(repo, "pic.png"), png);
+    g("add", "nulbyte.js", "pic.png");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+202E .* nulbyte.js:2\b/);
+    assert.doesNotMatch(r.out, /pic\.png/);
+    g("commit", "-q", "--no-verify", "-m", "nul js");
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+202E .* nulbyte.js:2\b/);
+    assert.doesNotMatch(r.out, /pic\.png/);
+    g("reset", "-q", "--hard", start);
+    writeFileSync(join(repo, "pic.png"), png);
+    g("add", "pic.png");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 0, "a PNG-like blob passes: " + r.out);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: an author name starting with the letter s is not trimmed (denylist 'sarah' and '^sarah')", async () => {
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  mkdirSync(dirname(deny), { recursive: true });
+  try {
+    for (const entry of [{ literals: ["sarah"] }, { patterns: ["^sarah"] }]) {
+      writeFileSync(deny, JSON.stringify(entry));
+      const r = await guard(["--staged"], { GIT_AUTHOR_NAME: "sarah" });
+      assert.equal(r.code, 1, JSON.stringify(entry) + ": " + r.out);
+      assert.match(r.out, /git author ident/);
+    }
+  } finally {
+    rmSync(deny, { force: true });
+  }
+});
+
+test("hidden characters: text paths are always text (NUL, bad bytes, no UTF-16 guess); other NUL files stay binary; the whole-file check scales", async () => {
+  const start = g("rev-parse", "HEAD");
+  const nul = Buffer.from([0]);
+  const bad = Buffer.from([0xff]);
+  const rlo = U(0x202e);
+  const both = async (label, pattern) => {
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, label + " (--staged): " + r.out);
+    assert.match(r.out, pattern, label);
+    g("commit", "-q", "--no-verify", "-m", label);
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 1, label + " (--range): " + r.out);
+    assert.match(r.out, pattern, label);
+    g("reset", "-q", "--hard", start);
+  };
+  try {
+    // S9: a NUL and an invalid byte in a string, then a hidden character on a later line
+    writeFileSync(join(repo, "t.js"), Buffer.concat([Buffer.from('const s = "a'), nul, Buffer.from("b"), bad, Buffer.from('";\n// harmless ' + rlo + " evil();\n")]));
+    g("add", "t.js");
+    await both("S9 nul and bad byte", /U\+202E .* t\.js:2\b/);
+
+    // S10: NUL after every character of the first line must not be misread as UTF-16
+    const first = Buffer.concat([Buffer.from("//"), ...Array.from({ length: 2000 }, () => Buffer.concat([Buffer.from("x"), nul]))]);
+    writeFileSync(join(repo, "s10.js"), Buffer.concat([first, Buffer.from("\nconst a = 1; // " + rlo + " x " + U(0x2066) + "\n")]));
+    g("add", "s10.js");
+    await both("S10 no utf16 guess", /U\+202E .* s10\.js:2\b/);
+
+    // 31: a tiny wasm module whose bytes end in an E2 80 AE sequence passes (not a text path: NUL means binary)
+    writeFileSync(join(repo, "tiny.wasm"), Buffer.from("0061736d0100000005030100010b09010041000b03e280ae", "hex"));
+    g("add", "tiny.wasm");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 0, "wasm passes (--staged): " + r.out);
+    g("commit", "-q", "--no-verify", "-m", "wasm");
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 0, "wasm passes (--range): " + r.out);
+    g("reset", "-q", "--hard", start);
+
+    // 30: a very large plain file is scanned without a record per line
+    const lines = 2000000;
+    writeFileSync(join(repo, "big.txt"), "x\n".repeat(lines) + "y " + rlo + " z\n");
+    g("add", "big.txt");
+    const t0 = Date.now();
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.out.includes("U+202E") && r.out.includes("big.txt:" + (lines + 1)), r.out);
+    assert.ok(Date.now() - t0 < 60000, "finished in " + (Date.now() - t0) + " ms");
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
 });
