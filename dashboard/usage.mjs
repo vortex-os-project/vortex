@@ -277,13 +277,16 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
         for (const st of codexFiles.values()) if (st.quota && nowMs <= st.quota.weekResetAt && (!q || st.quota.observedAt > q.observedAt)) q = st.quota;
         return q;
       };
-      // a file still being read (budget ran out earlier) may hold a newer quota than what was seen so far
-      const unfinished = () => [...codexFiles.values()].some((st) => st.off < st.size);
+      // One stop condition: walk the files changed in the last 7 days, newest mtime first, and stop at the first one
+      // older than the best quota so far (its events cannot be newer than its mtime). A file with saved state is
+      // not skipped: only the bytes past its saved offset are read, so a file changed just before midnight is
+      // still read after it.
       let quotaIncomplete = false;
       if (!codexBad) {
-        for (const { path: f } of recent) {
-          if (validQuota() && !unfinished()) break;
-          const r = await readCodex(f);
+        for (const f of recent) {
+          const best = validQuota();
+          if (best && f.mtimeMs < best.observedAt) break;
+          const r = await readCodex(f.path);
           if (r.more || r.bad) { quotaIncomplete = true; break; }
         }
       }

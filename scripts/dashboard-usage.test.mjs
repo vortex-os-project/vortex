@@ -394,6 +394,29 @@ console.log(JSON.stringify({ ab: process.memoryUsage().arrayBuffers }));`);
     if (!Number.isFinite(ab)) console.log("SKIP  chunk retention (gc child did not report)");
     else check("40 finished 2 MB files keep no read chunks alive (arrayBuffers stays small)", ab < 12 * 1024 * 1024, `${(ab / 1048576).toFixed(1)} MiB`);
   }
+  // bot round 3: the quota shown is the valid one with the newest observedAt among the files changed in the last 7 days
+  {
+    // (1) file A has the later mtime but an older quota event; file B has the earlier mtime but the newer event
+    const h = join(base, "r31"); const clock = at(12, 0, 0); const reset = Math.floor(clock / 1000) + 86400;
+    const dir = codexDirFor(h, 2);
+    const A = join(dir, "rollout-A.jsonl"); writeFileSync(A, jl([tc(at(9, 0, 0, -2), { i: 5, c: 0, o: 1 }, 60, reset)])); touch(A, at(12, 0, 0, -2));
+    const B = join(dir, "rollout-B.jsonl"); writeFileSync(B, jl([tc(at(11, 0, 0, -2), { i: 5, c: 0, o: 1 }, 70, reset)])); touch(B, at(11, 0, 0, -2));
+    const x = await cx(createUsage({ home: h, now: () => clock }));
+    check("codex quota: the newest observedAt wins even when its file has the earlier mtime", x.quota?.weekUsedPct === 70, JSON.stringify(x.quota));
+  }
+  {
+    // (2) the quota changed in a file just before midnight: the new value shows after midnight
+    const h = join(base, "r32"); let clock = at(23, 50, 0);
+    const p = join(codexDirFor(h, 0), "rollout-n.jsonl");
+    const first = jl([tc(at(23, 0, 0), { i: 10, c: 0, o: 1 }, 40, 4e9)]);
+    writeFileSync(p, first); touch(p, clock);
+    const u = createUsage({ home: h, now: () => clock });
+    const before = await cx(u);
+    writeFileSync(p, first + jl([tc(at(23, 58, 0), { i: 20, c: 0, o: 2 }, 45, 4e9)])); touch(p, at(23, 58, 0));
+    clock = at(0, 20, 0, 1);
+    const after = await cx(u);
+    check("codex quota: a quota that changed just before midnight shows its new value after midnight", before.quota?.weekUsedPct === 40 && after.quota?.weekUsedPct === 45, `${before.quota?.weekUsedPct} then ${after.quota?.weekUsedPct}`);
+  }
   check("UNC and device paths are recognised, ordinary ones are not",
     ["\\\\server\\share\\x", "//server/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x"].every(isNetworkOrDevicePath)
     && ["C:\\x\\y.json", "rel/x.json", "/abs/x.json", "%LOCALAPPDATA%/x.json"].every((x) => !isNetworkOrDevicePath(x)));
