@@ -410,12 +410,15 @@
       for (let x = 50; x < W - 50; x += 60) s += `<circle class="roller" cx="${x}" cy="${by + 8}" r="4.5"/>`;
       // station: a press with one chamber per slot, or one open press for a resource without slots
       if (slotted) {
-        s += `<rect class="machine${r.state === "down" || r.state === "maint" ? " off" : ""}" x="${sx}" y="${top}" width="${sw}" height="${stationH}" rx="6"/>` +
-          T(sx + 10, top + 18, clipW(`${resLabel(r)} · ${Math.min(r.running.length, r.slots)}/${r.slots}`, sw - 20, 11.5), "sm");
-        // the press shows up to 8 chambers; the rest are counted (with how many of them are busy)
+        // the press shows up to 8 chambers; the rest are counted (with how many of them are busy).
+        // The count is placed first so the title on the left is clipped to the room it leaves.
         const plan = slotPlan(r, Math.min(32, r.slots));
         const hidden = plan.length - nSlots, hiddenBusy = plan.slice(nSlots).filter(Boolean).length;
-        if (hidden > 0) s += T(sx + sw - 10, top + 18, tr("moreSlots", hidden, hiddenBusy), "sm", "end");
+        const moreTxt = hidden > 0 ? tr("moreSlots", hidden, hiddenBusy) : "";
+        const moreW = moreTxt ? textW(moreTxt, 11.5) + 12 : 0;
+        s += `<rect class="machine${r.state === "down" || r.state === "maint" ? " off" : ""}" x="${sx}" y="${top}" width="${sw}" height="${stationH}" rx="6"/>` +
+          T(sx + 10, top + 18, clipW(`${resLabel(r)} · ${Math.min(r.running.length, r.slots)}/${r.slots}`, Math.max(24, sw - 20 - moreW), 11.5), "sm");
+        if (moreTxt) s += T(sx + sw - 10, top + 18, moreTxt, "sm", "end");
         for (let i = 0; i < nSlots; i++) {
           const col = i % 4, row = Math.floor(i / 4);
           const qx = sx + 8 + col * (cw + 8), qy = top + 26 + row * (ch + 8), cx = qx + cw / 2;
