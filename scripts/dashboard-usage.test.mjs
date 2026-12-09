@@ -235,6 +235,43 @@ try {
     check("limits file: larger than 64 KB, a directory, a UNC path and a device path are all refused",
       (await q("big.json")) === null && (await q("dir.json")) === null && (await q("\\\\server\\share\\lim.json")) === null && (await q("//server/share/lim.json")) === null && (await q("\\\\?\\C:\\x.json")) === null);
   }
+  // round 2, 1: a Codex session far older than any fixed lookback that still writes today is found
+  {
+    const h = join(base, "r1"); const clock = at(12, 0, 0);
+    const old = new Date(dayD.getFullYear(), dayD.getMonth(), dayD.getDate() - 40);
+    const dir = join(h, ".codex", "sessions", String(old.getFullYear()), pad(old.getMonth() + 1), pad(old.getDate())); mkdirSync(dir, { recursive: true });
+    const p = join(dir, "rollout-ancient.jsonl");
+    writeFileSync(p, jl([tc(at(22, 0, 0, -1), { i: 500, c: 0, o: 50 }, 5, 4e9), tc(at(9, 0, 0), { i: 800, c: 0, o: 90 }, 6, 4e9)])); touch(p, clock);
+    const x = await cx(createUsage({ home: h, now: () => clock }));
+    check("codex: a 40-day-old session folder that wrote today is still counted", x.tokensToday?.total === (800 + 90) - (500 + 50), JSON.stringify(x));
+  }
+  // round 2, 2 and 4: a dropped over-long line keeps the provider partial on later refreshes; a codex read problem hides the quota
+  {
+    const h = join(base, "r2"); let clock = at(12, 0, 0);
+    const dir = join(h, ".codex", "sessions", String(dayD.getFullYear()), pad(dayD.getMonth() + 1), pad(dayD.getDate())); mkdirSync(dir, { recursive: true });
+    const good = join(dir, "rollout-good.jsonl"); writeFileSync(good, jl([tc(at(10, 0, 0), { i: 10, c: 0, o: 1 }, 8, 4e9)])); touch(good, clock);
+    const u = createUsage({ home: h, now: () => clock });
+    check("codex quota present while every file reads cleanly", (await cx(u)).quota?.weekUsedPct === 8);
+    const bad = join(dir, "rollout-bad.jsonl"); writeFileSync(bad, "y".repeat(5 * 1024 * 1024) + "\n" + jl([tc(at(10, 1, 0), { i: 20, c: 0, o: 2 }, 9, 4e9)])); touch(bad, clock - 1000);
+    clock += 61_000;
+    const first = await cx(u);
+    check("codex quota is null in a refresh where a file had a problem (dropped line)", first.quota === null && first.tokensStatus === "partial", JSON.stringify(first));
+    clock += 61_000;
+    const later = await cx(u);
+    check("a dropped line keeps the provider partial on later refreshes of the same day", later.tokensStatus === "partial", JSON.stringify(later));
+  }
+  // round 2, 3a: a refresh started before midnight is not returned to a request made after midnight
+  {
+    const h = mkHome("r3"); let clock = at(23, 59, 50);
+    claudeFile(h, "a.jsonl", [usageRow("n1", "w1", at(23, 59, 0), { input_tokens: 9 })], clock);
+    const u = createUsage({ home: h, now: () => clock, testDelayMs: 300 });
+    const before = u();
+    clock = at(0, 0, 5, 1);
+    touch(join(h, ".claude", "projects", "p", "a.jsonl"), clock);
+    const after = await u();
+    await before;
+    check("a request after midnight does not get the refresh that started before it", after.dayStart === at(0, 0, 0, 1) && after.providers[0].tokensToday.input === 0, JSON.stringify(after));
+  }
   check("UNC and device paths are recognised, ordinary ones are not",
     ["\\\\server\\share\\x", "//server/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x"].every(isNetworkOrDevicePath)
     && ["C:\\x\\y.json", "rel/x.json", "/abs/x.json", "%LOCALAPPDATA%/x.json"].every((x) => !isNetworkOrDevicePath(x)));
@@ -251,6 +288,15 @@ try {
     const title = (out.match(/title="([^"]*)"/) || [])[1] || "";
     check("headline = input + output + cache writes (cache reads only in the tooltip)", />7<\/span>/.test(out) && title.includes("1,000") && !/>1,007</.test(out), out);
     check("a double quote in the tooltip is escaped, so it cannot end the attribute", title.includes("&quot;b&quot;") && title.includes("&lt;c&gt;") && !out.replace(/title="[^"]*"/, "").includes('a "b"'), out);
+    // round 2, 3b: data for another local day is shown as unknown, also in the keep-last-values path
+    const staleCtx = { USAGE_STALE_MS: 600000 };
+    vm.runInNewContext(html.match(/const USAGE_STALE_MS = [^;\n]*;/)[0] + ";" + block, staleCtx);
+    const midnightMs = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const nowX = Date.now(), nowD = new Date(nowX);
+    check("browser: data of today is fresh; data of yesterday (past midnight) or older than 10 min is unknown",
+      staleCtx.usageIsStale({ dayStart: midnightMs(nowD) }, nowX - 1000, nowX) === false
+      && staleCtx.usageIsStale({ dayStart: midnightMs(nowD) - 86400000 }, nowX - 1000, nowX) === true
+      && staleCtx.usageIsStale({ dayStart: midnightMs(nowD) }, nowX - 11 * 60000, nowX) === true && staleCtx.usageIsStale(null, 0, nowX) === true);
   }
 } finally {
   rmSync(base, { recursive: true, force: true });
