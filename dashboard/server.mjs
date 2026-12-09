@@ -22,6 +22,7 @@ import { execFile, exec, execFileSync, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
 import { createUsage } from "./usage.mjs";
+import { readFile as readFileAsync } from "node:fs/promises";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -3242,8 +3243,10 @@ async function codeMapGraph(projectId, symbolId, hops) {
 // Usage strip (/api/usage): see usage.mjs. VORTEX_USAGE_HOME overrides the home directory (tests).
 const getUsage = createUsage({
   home: process.env.VORTEX_USAGE_HOME || homedir(),
-  getConfig: () => {
-    try { return JSON.parse(readFileSync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"))?.dashboard?.usage || {}; } catch { return {}; }
+  root: INSTANCE_ROOT,
+  testDelayMs: Number(process.env.VORTEX_USAGE_TEST_DELAY_MS) || 0, // test hook only
+  getConfig: async () => {
+    try { return JSON.parse(await readFileAsync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"))?.dashboard?.usage || {}; } catch { return {}; }
   },
 });
 
