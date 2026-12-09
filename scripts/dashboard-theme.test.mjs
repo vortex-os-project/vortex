@@ -1,0 +1,95 @@
+// Dashboard theme switch ("classic" / "ucf"): checks the page a user actually gets from the server.
+// Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+const root = mkdtempSync(join(tmpdir(), "vx-theme-"));
+mkdirSync(join(root, ".agent"), { recursive: true });
+mkdirSync(join(root, "data"), { recursive: true });
+writeFileSync(join(root, ".agent", "vortex.json"), "{}");
+// A random high port, so an older dashboard already listening on a fixed port cannot answer for this one.
+const PORT = 20000 + Math.floor(Math.random() * 20000);
+const server = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url));
+const proc = spawn(process.execPath, [server, "--port", String(PORT), "--data-dir", join(root, "data")], { stdio: "ignore" });
+let exited = false;
+proc.on("exit", () => { exited = true; });
+
+let fails = 0;
+const check = (name, ok, detail = "") => { console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "  " + detail}`); if (!ok) fails++; };
+
+async function getPage() {
+  for (let i = 0; i < 50; i++) {
+    if (exited) throw new Error("dashboard process exited before it answered");
+    try {
+      // answer only from the process this test started (another dashboard may own the port)
+      const id = await (await fetch(`http://127.0.0.1:${PORT}/api/server`)).json();
+      if (id?.server?.pid !== proc.pid) throw new Error(`port ${PORT} is answered by another process`);
+      const r = await fetch(`http://127.0.0.1:${PORT}/`);
+      if (r.ok) return await r.text();
+    } catch (e) { if (String(e?.message).includes("another process")) throw e; /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error("dashboard did not start");
+}
+
+// Runs the page's head boot script against a fake browser and reports the theme it chose.
+function boot(script, { search = "", stored = null, storageThrows = false } = {}) {
+  const store = new Map(stored == null ? [] : [["vx_theme", stored]]);
+  const attrs = new Map();
+  const localStorage = {
+    getItem: (k) => { if (storageThrows) throw new Error("blocked"); return store.has(k) ? store.get(k) : null; },
+    setItem: (k, v) => { if (storageThrows) throw new Error("blocked"); store.set(k, String(v)); },
+  };
+  const document = { documentElement: { setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k) } };
+  vm.runInNewContext(script, { localStorage, document, location: { search }, URLSearchParams });
+  return { theme: attrs.get("data-vx-theme") ?? "classic", stored: store.get("vx_theme") ?? null };
+}
+
+try {
+  const html = await getPage();
+
+  const sel = html.match(/<select id="theme">([\s\S]*?)<\/select>/);
+  check("header has a theme picker with classic and ucf", !!sel && /value="classic"/.test(sel[1]) && /value="ucf"/.test(sel[1]));
+
+  const firstStyle = html.indexOf("<style>");
+  const bootMatch = html.slice(0, firstStyle).match(/<script>([\s\S]*?)<\/script>/);
+  check("theme is chosen by a script that runs before the first stylesheet", !!bootMatch && firstStyle > 0);
+  const script = bootMatch ? bootMatch[1] : "";
+
+  check("no saved choice: classic", boot(script).theme === "classic");
+  check("saved ucf: ucf", boot(script, { stored: "ucf" }).theme === "ucf");
+  check("unknown saved value: classic", boot(script, { stored: "neon" }).theme === "classic");
+  const url = boot(script, { search: "?theme=classic", stored: "ucf" });
+  check("?theme=classic wins over a saved ucf and is remembered", url.theme === "classic" && url.stored === "classic");
+  const urlUcf = boot(script, { search: "?theme=ucf" });
+  check("?theme=ucf applies and is remembered", urlUcf.theme === "ucf" && urlUcf.stored === "ucf");
+  check("blocked storage: still classic, no crash", boot(script, { storageThrows: true }).theme === "classic");
+  check("blocked storage: the URL choice still applies", boot(script, { search: "?theme=ucf", storageThrows: true }).theme === "ucf");
+
+  // The ucf look must never leak into the classic theme: every rule that names the ucf theme is scoped to it,
+  // and the page asks for no external font or stylesheet (the dashboard must work offline).
+  const css = html.slice(firstStyle, html.indexOf("</style>"));
+  // The ucf section starts at its marker comment; from there on, every selector of every rule (also inside
+  // @media) must start with the ucf scope. "x, body" would leak; commas inside :is(...) do not split a selector.
+  const ucfStart = css.indexOf('/* ── Theme "ucf"');
+  const ucfCss = ucfStart >= 0 ? css.slice(ucfStart).replace(/\/\*[\s\S]*?\*\//g, "") : "";
+  const topLevelSplit = (sel) => { const out = []; let depth = 0, cur = ""; for (const ch of sel) { if (ch === "(") depth++; if (ch === ")") depth--; if (ch === "," && depth === 0) { out.push(cur); cur = ""; } else cur += ch; } out.push(cur); return out; };
+  const unscoped = [];
+  for (const m of ucfCss.matchAll(/([^{}]+)\{/g)) {
+    const sel = m[1].trim();
+    if (!sel || sel.startsWith("@media")) continue;
+    for (const s of topLevelSplit(sel)) if (!s.trim().startsWith('html[data-vx-theme="ucf"]')) unscoped.push(s.trim());
+  }
+  check("every rule in the ucf section is scoped to html[data-vx-theme=ucf] (classic CSS above it is left to review)", ucfStart >= 0 && unscoped.length === 0, unscoped.slice(0, 2).join(" | "));
+  check("no external fonts or stylesheets", !/<link[^>]+(stylesheet|href=["']?(https?:)?\/\/)|<script[^>]+src=["']?(https?:)?\/\/|@import|url\(\s*['"]?(https?:)?\/\/|@font-face[^}]*https?:/i.test(html));
+} finally {
+  proc.kill();
+  rmSync(root, { recursive: true, force: true });
+}
+console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
+// exitCode, not process.exit(): exiting while fetch sockets are still closing aborts Node on Windows (libuv assertion)
+process.exitCode = fails ? 1 : 0;
