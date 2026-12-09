@@ -148,13 +148,17 @@ function decodeBlob(buf, textPath = false) {
   const bomBE16 = startsWith(b, 0xfe, 0xff);
   const bomBE32 = startsWith(b, 0, 0, 0xfe, 0xff);
   if (bomLE16 || bomBE16 || bomBE32) {
-    if (bomBE32) return { text: decode32(b.subarray(4), false) ?? decode32Lenient(b.subarray(4), false), alt };
     const body16 = b.subarray(2);
+    // The BOM names the encoding, but an attacker can put a UTF-8 body after it (a shell skips the junk first line and runs the rest).
+    // The UTF-8 reading of the bytes after the BOM is checked too, only when it is STRICTLY valid UTF-8: real UTF-16 Korean/CJK text never is.
+    const utf8 = (rest) => { try { return [{ name: "UTF-8", text: UTF8_STRICT.decode(rest) }]; } catch { return []; } };
+    const extra = utf8(bomBE32 ? b.subarray(4) : body16);
+    if (bomBE32) return { text: decode32(b.subarray(4), false) ?? decode32Lenient(b.subarray(4), false), alt, readings: extra };
     const u16 = (bomBE16 ? swap16(body16) : body16.subarray(0, body16.length & ~1)).toString("utf16le");
-    if (!startsWith(b, 0xff, 0xfe, 0, 0)) return { text: u16, alt };
+    if (!startsWith(b, 0xff, 0xfe, 0, 0)) return { text: u16, alt, readings: extra };
     const u32 = decode32(b.subarray(4), true);
-    if (u32 !== null) return { text: u32, alt, readings: [{ name: "UTF-16LE", text: u16 }] };
-    return { text: u16, alt, readings: [{ name: "UTF-32LE", text: decode32Lenient(b.subarray(4), true) }] };
+    if (u32 !== null) return { text: u32, alt, readings: [{ name: "UTF-16LE", text: u16 }, ...extra] };
+    return { text: u16, alt, readings: [{ name: "UTF-32LE", text: decode32Lenient(b.subarray(4), true) }, ...extra] };
   }
   {
     const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
@@ -458,20 +462,62 @@ function scanReadings(readings, label) {
   for (const r of readings ?? []) for (const h of hiddenCharsInText(r.text)) findings.push(`${h.finding} — ${label}:${h.line} (as ${r.name})`);
 }
 
-// An auxiliary reading (`alt`) of a big file: the hidden check runs single-pass and the term checks walk the lines
-// without building an array or a record per line, so a file of millions of short lines stays cheap.
+// An auxiliary reading (`alt`) of a big file: the hidden check runs single-pass and the term checks run over the WHOLE
+// text at once (a prefilter finds the candidate lines; only those lines get the exact per-line check), so a file of
+// millions of short lines stays cheap.
+function candidateLines(text, termsToo) {
+  const lines = new Set();
+  if (!text) return lines;
+  // number of the line holding index i of `src`; indexes must not decrease between calls of one counter
+  const counter = (src) => {
+    let pos = 0;
+    let n = 1;
+    return (i) => {
+      for (let nl = src.indexOf(LF, pos); nl !== -1 && nl < i; nl = src.indexOf(LF, pos)) { n++; pos = nl + 1; }
+      return n;
+    };
+  };
+  const lineEnd = (src, i) => { const e = src.indexOf(LF, i); return e === -1 ? src.length : e; };
+  const lower = text.toLowerCase();
+  for (const lit of deny.literals) {
+    if (!lit) continue;
+    const at = counter(lower);
+    for (let i = lower.indexOf(lit); i !== -1; i = lower.indexOf(lit, lineEnd(lower, i) + 1)) {
+      lines.add(at(i));
+      if (lineEnd(lower, i) >= lower.length) break;
+    }
+  }
+  const sweep = (re) => {
+    const g = new RegExp(re.source, [...new Set((re.flags + "gm").split(""))].join(""));
+    const at = counter(text);
+    for (let m = g.exec(text); m; m = g.exec(text)) {
+      lines.add(at(m.index));
+      const next = lineEnd(text, m.index) + 1;
+      if (next > text.length) break;
+      g.lastIndex = next;
+    }
+  };
+  for (const re of deny.patterns) sweep(re);
+  for (const re of SECRET_PATTERNS) sweep(re);
+  return lines;
+}
 function scanLinesLazy(text, label, termsToo = true) {
   const at = typeof label === "function" ? label : (n) => `${label}:${n}`;
   for (const h of hiddenCharsInText(text)) findings.push(`${h.finding} — ${at(h.line)}`);
   if (!termsToo) return;
+  const wanted = [...candidateLines(text, termsToo)].sort((x, y) => x - y);
+  let k = 0;
   let n = 0;
-  for (let pos = 0; pos <= text.length; ) {
+  for (let pos = 0; k < wanted.length && pos <= text.length; ) {
     let end = text.indexOf(LF, pos);
     if (end === -1) end = text.length;
     n++;
-    let line = text.slice(pos, end);
-    if (line.endsWith(CR)) line = line.slice(0, -1);
-    if (line) scanTerms(line, at(n));
+    if (n === wanted[k]) {
+      k++;
+      let line = text.slice(pos, end);
+      if (line.endsWith(CR)) line = line.slice(0, -1);
+      if (line) scanTerms(line, at(n));
+    }
     pos = end + 1;
   }
 }

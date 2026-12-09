@@ -1792,6 +1792,15 @@ test("hidden characters: fe ff is UTF-16BE only (no UTF-8 reading of the same by
   await bomCheck("10 utf16be Korean", 0, null, b);
 });
 
+test("hidden characters: a UTF-16 BOM followed by a strictly valid UTF-8 body is also read as UTF-8 (S6)", async () => {
+  const body = Buffer.from("echo hi # " + String.fromCodePoint(0x202e) + " x" + String.fromCharCode(10));
+  for (const [i, bom] of [[0xff, 0xfe], [0xfe, 0xff]].entries()) {
+    await bomCheck("S6 bom " + i, 1, /U[+]202E/, Buffer.concat([Buffer.from([...bom, 0x0a]), body]), "s6.sh");
+  }
+  // the Korean UTF-16BE bytes that merely contain c2 ad stay clean (not valid UTF-8)
+  await bomCheck("S6 korean", 0, null, Buffer.from("feffc0b0ae30c2ad", "hex"), "s6k.sh");
+});
+
 test("hidden characters: Korean and CJK text in UTF-16LE/BE with a BOM passes", async () => {
   const sentences = ["산기슭에 작은 집이 있었다.", "今日は天気がいいので散歩に行きます。", "我们明天去公园玩，请带上雨伞。", "한국어 문장과 English mixed 12345"];
   const NLC = String.fromCharCode(10);
@@ -1825,18 +1834,18 @@ test("hidden characters: a BOM-less UTF-16 file in an unlisted extension does no
     let t = Date.now();
     let r = await small(["--staged"]);
     assert.equal(r.code, 0, "12 --staged: " + r.out.slice(0, 500));
-    assert.ok(Date.now() - t < 10000, "12 --staged took " + (Date.now() - t) + " ms");
+    assert.ok(Date.now() - t < 8000, "12 --staged took " + (Date.now() - t) + " ms");
     g("commit", "-q", "--no-verify", "-m", "12 big xyz");
     t = Date.now();
     r = await small(["--range", start + "..HEAD"]);
     assert.equal(r.code, 0, "12 --range: " + r.out.slice(0, 500));
-    assert.ok(Date.now() - t < 10000, "12 --range took " + (Date.now() - t) + " ms");
+    assert.ok(Date.now() - t < 8000, "12 --range took " + (Date.now() - t) + " ms");
     const f = join(work, "r3-big.xyz");
     writeFileSync(f, big);
     t = Date.now();
     r = await small(["--text", f]);
     assert.equal(r.code, 0, "12 --text: " + r.out.slice(0, 500));
-    assert.ok(Date.now() - t < 10000, "12 --text took " + (Date.now() - t) + " ms");
+    assert.ok(Date.now() - t < 8000, "12 --text took " + (Date.now() - t) + " ms");
   } finally {
     g("reset", "-q", "--hard", start);
   }
