@@ -16,6 +16,9 @@ const FP_BYTES = 64;                // file start kept to notice a truncated-and
 const LIMITS_MAX_BYTES = 64 * 1024;
 const FUTURE_SLACK_MS = 5 * 60_000;
 const WEEK_MINUTES = 10080;
+// A file's mtime is only an approximation of its last write: it can lag the line's own timestamp by a
+// filesystem tick (measured up to ~1.7 ms). Every mtime comparison against an event time allows this slack.
+const MTIME_SLACK_MS = 2000;
 
 const zero = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
 const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
@@ -130,7 +133,7 @@ async function readLimitsFile(p, cfg, root, { timeoutMs = LIMITS_TIMEOUT_MS, del
       if (!s.isFile() || s.size > LIMITS_MAX_BYTES) return null;
       const b = Buffer.alloc(s.size);
       const { bytesRead } = await fh.read(b, 0, s.size, 0);
-      return JSON.parse(b.subarray(0, bytesRead).toString("utf8"));
+      return JSON.parse(b.subarray(0, bytesRead).toString("utf8").replace(/^\uFEFF/, "")); // a BOM (e.g. PowerShell 5.1 UTF8) must not hide the quota
     } finally { try { await fh?.close(); } catch { /* ignore */ } }
   })().catch(() => null);
   const limit = new Promise((r) => { timer = setTimeout(() => r(null), timeoutMs); });
@@ -225,7 +228,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
       files.sort((a, b) => b.mtimeMs - a.mtimeMs);
       const seen = new Set();
       for (const { path: f, mtimeMs } of files) {
-        if (mtimeMs < ds) continue;
+        if (mtimeMs < ds - MTIME_SLACK_MS) continue;
         seen.add(f);
         const prev = claudeFiles.get(f);
         const st = await stateFor(f, prev, () => ({ keys: new Set(), sums: zero() }));
@@ -257,7 +260,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
       const yesterdayDir = join(sessions, dayDir(new Date(midnight(nowMs, -1) + 12 * 3600_000)));
       for (const dir of await codexDayDirs(sessions)) {
         for (const f of await jsonlFiles(dir, 0)) {
-          if (dir === yesterdayDir || f.mtimeMs >= ds) todays.push(f);
+          if (dir === yesterdayDir || f.mtimeMs >= ds - MTIME_SLACK_MS) todays.push(f);
           else if (f.mtimeMs >= nowMs - 7 * 86400_000) recent.push(f);
         }
       }
@@ -285,7 +288,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
       if (!codexBad) {
         for (const f of recent) {
           const best = validQuota();
-          if (best && f.mtimeMs < best.observedAt) break;
+          if (best && f.mtimeMs < best.observedAt - MTIME_SLACK_MS) break;
           const r = await readCodex(f.path);
           if (r.more || r.bad) { quotaIncomplete = true; break; }
         }

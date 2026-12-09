@@ -186,6 +186,14 @@ try {
     const second = (await cl(u)).tokensToday.input;
     check("a truncated and regrown file is detected (first bytes changed) and re-read", first === 7 && second === 42, `${first} then ${second}`);
   }
+  // mtime slack: a file's mtime can lag its last line's timestamp by a filesystem tick, so a file whose
+  // mtime is 1 ms before midnight may still hold a line written at midnight
+  {
+    const h = mkHome("uslack"); const midnight = at(0, 0, 0, 1); const clock = midnight + 10_000;
+    claudeFile(h, "a.jsonl", [usageRow("m1", "n1", midnight, { input_tokens: 9 })], midnight - 1);
+    const c = await cl(createUsage({ home: h, now: () => clock }));
+    check("mtime slack: a file with mtime 1 ms before midnight is still read for a line at midnight", c.tokensToday.input === 9, JSON.stringify(c.tokensToday));
+  }
   // 1: a Codex session started days ago keeps writing into its old date folder
   {
     const h = join(base, "u1"); const clock = at(12, 0, 0);
@@ -232,6 +240,8 @@ try {
     mkdirSync(join(root, "dir.json"));
     const q = async (p) => (await cl(createUsage({ home: h, root, now: () => clock, getConfig: async () => ({ claudeLimitsFile: p }) }))).quota;
     check("limits file: a relative path is resolved against the instance root", (await q("lim.json"))?.weekUsedPct === 30);
+    writeFileSync(join(root, "bom.json"), "﻿" + good);
+    check("limits file: a leading UTF-8 BOM (PowerShell 5.1) is accepted", (await q("bom.json"))?.weekUsedPct === 30);
     check("limits file: larger than 64 KB, a directory, a UNC path and a device path are all refused",
       (await q("big.json")) === null && (await q("dir.json")) === null && (await q("\\\\server\\share\\lim.json")) === null && (await q("//server/share/lim.json")) === null && (await q("\\\\?\\C:\\x.json")) === null);
   }
