@@ -1642,7 +1642,42 @@ test("hidden characters: unlisted extensions with a NUL are read as text; UTF-16
     assert.deepEqual([...u16.subarray(0, 8)], [0xff, 0xfe, 0, 0, 0x61, 0, 0x58, 0]);
     writeFileSync(join(repo, "wide.js"), u16);
     g("add", "wide.js");
-    await check("S13 utf16 bom then nul", 1, /U\+200B|could not inspect/);
+    await check("S13 utf16 bom then nul", 1, /U[+]200B/);
+
+    // S3: the same bytes under an unlisted extension: the BOM makes it text, NULs never make it binary
+    writeFileSync(join(repo, "g.xyz"), u16);
+    g("add", "g.xyz");
+    await check("S3 utf16 bom xyz", 1, /U[+]200B/);
+
+    // S1: UTF-16LE BOM, hidden character, one trailing odd byte: refused on every path
+    const odd = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("// " + U(0x202e) + " x" + NLC, "utf16le"), Buffer.from([0x41])]);
+    writeFileSync(join(repo, "a.js"), odd);
+    g("add", "a.js");
+    await check("S1 odd bom", 1, /U[+]202E/);
+    for (const mode of ["--text", "--msg"]) {
+      const f = join(work, "odd-" + mode.slice(2) + ".js");
+      writeFileSync(f, odd);
+      const r = await guard([mode, f]);
+      assert.equal(r.code, 1, "S1 " + mode + ": " + r.out);
+      assert.match(r.out, /U[+]202E/, "S1 " + mode);
+    }
+
+    // S2: valid UTF-32LE (U+1202E) and also UTF-16LE whose reading holds U+202E
+    const s2 = Buffer.from("fffe00002e2001000a000a000a000a00", "hex");
+    assert.deepEqual([...s2], [0xff, 0xfe, 0, 0, 0x2e, 0x20, 1, 0, 0x0a, 0, 0x0a, 0, 0x0a, 0, 0x0a, 0]);
+    writeFileSync(join(repo, "s2.js"), s2);
+    g("add", "s2.js");
+    await check("S2 utf32 and utf16", 1, /U[+]202E .*UTF-16LE/);
+    const f2 = join(work, "s2.js");
+    writeFileSync(f2, s2);
+    const r2 = await guard(["--text", f2]);
+    assert.equal(r2.code, 1, "S2 --text: " + r2.out);
+    assert.match(r2.out, /U[+]202E/);
+
+    // 1: a binary plist (bytes e2 80 ae inside) passes; plist is no longer a text extension
+    writeFileSync(join(repo, "b.plist"), Buffer.concat([Buffer.from("bplist00"), nul, Buffer.from([0xd1, 0x01, 0x02, 0xe2, 0x80, 0xae, 0x00, 0x08])]));
+    g("add", "b.plist");
+    await check("1 binary plist", 0);
   } finally {
     g("reset", "-q", "--hard", start);
   }

@@ -90,7 +90,7 @@ const stripBom = (s) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
 const TEXT_EXT = new Set(("js mjs cjs ts tsx jsx json jsonc md txt yml yaml toml sh bash ps1 psm1 py rb go rs java kt c h cc cpp hpp cs php " +
   "html htm css scss svg xml sql ini cfg conf env gitignore gitattributes editorconfig lock " +
   "mts cts mjsx cjsx vue svelte astro graphql gql proto tf hcl nix lua pl pm r dart swift m mm scala groovy gradle bat cmd fish zsh " +
-  "csv tsv rst adoc tex properties plist service").split(" "));
+  "csv tsv rst adoc tex properties service").split(" "));
 function isTextPath(path) {
   const name = String(path).split(String.fromCharCode(92)).join("/").split("/").pop().toLowerCase();
   const dot = name.lastIndexOf(".");
@@ -124,21 +124,28 @@ function isPlainUtf8(b) {
   try { UTF8_STRICT.decode(b); return true; } catch { return false; }
 }
 
-/** Decodes bytes as described above: { text, alt? }, or null for binary content. */
+/** Decodes bytes as described above: { text, alt?, readings? }, or null for binary content. `readings` (BOM files) are extra readings for the hidden-character check only. */
 function decodeBlob(buf, textPath = false) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let text;
   let alt;
-  // ff fe 00 00 is a UTF-32LE mark, but also a UTF-16LE mark followed by U+0000: take UTF-32 only when it is plausible.
-  const u32le = startsWith(b, 0xff, 0xfe, 0, 0) ? decode32(b.subarray(4), true) : null;
-  if (u32le !== null) text = u32le;
-  else if (startsWith(b, 0, 0, 0xfe, 0xff)) { text = decode32(b.subarray(4), false); if (text === null) return null; }
-  else if (startsWith(b, 0xff, 0xfe)) {
-    if (b.length % 2) return null; // not plausible UTF-16 either: could not inspect
-    text = b.subarray(2).toString("utf16le");
+  // A UTF-16/32 byte-order mark is a strong text signal. Every plausible reading is produced and all of them get the
+  // hidden-character check (`readings`): the UTF-32 reading when valid, the UTF-16 reading always (lenient: a trailing odd
+  // byte is ignored, unpaired surrogates stay), and the lenient UTF-8 reading of the whole bytes. NULs never make it binary.
+  const bomLE16 = startsWith(b, 0xff, 0xfe);
+  const bomBE16 = startsWith(b, 0xfe, 0xff);
+  const bomBE32 = startsWith(b, 0, 0, 0xfe, 0xff);
+  let readings;
+  if (bomLE16 || bomBE16 || bomBE32) {
+    const u16 = (bomBE16 || bomBE32 ? swap16(b.subarray(2)) : b.subarray(2, 2 + ((b.length - 2) & ~1))).toString("utf16le");
+    const u16name = bomBE16 || bomBE32 ? "UTF-16BE" : "UTF-16LE";
+    // ff fe 00 00 is a UTF-32LE mark, but also a UTF-16LE mark followed by U+0000.
+    const u32 = startsWith(b, 0xff, 0xfe, 0, 0) ? decode32(b.subarray(4), true) : bomBE32 ? decode32(b.subarray(4), false) : null;
+    readings = [{ name: "UTF-8", text: UTF8_LENIENT.decode(b) }];
+    if (u32 !== null) { text = u32; readings.push({ name: u16name, text: u16 }); } else text = u16;
+    return { text, alt, readings };
   }
-  else if (startsWith(b, 0xfe, 0xff)) text = swap16(b.subarray(2)).toString("utf16le");
-  else {
+  {
     const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
     if (body.includes(0)) {
       const enc = guessUtf16(body);
@@ -435,6 +442,11 @@ function scanTerms(line, where) {
   }
 }
 
+// Extra readings of an ambiguous blob: only the hidden-character check, naming the reading.
+function scanReadings(readings, label) {
+  for (const r of readings ?? []) for (const h of hiddenCharsInText(r.text)) findings.push(`${h.finding} — ${label}:${h.line} (as ${r.name})`);
+}
+
 function scanText(text, label) {
   text.split(/\r?\n/).forEach((line, i) => scanLine(line, `${label}:${i + 1}`));
 }
@@ -470,11 +482,12 @@ function scanMessageFile(path) {
   // cleanup mode (`-m` and `--cleanup=verbatim` keep them), so fail toward
   // checking. Git's own comment template carries no personal terms.
   const buf = readFileSync(path);
-  const { text: decoded, alt } = decodeBlob(buf) ?? { text: buf.toString("utf8") };
+  const { text: decoded, alt, readings } = decodeBlob(buf) ?? { text: buf.toString("utf8") };
   // A message never gets the byte-order-mark allowance (--range refuses it too): keep a leading UTF-8 BOM as U+FEFF.
   const text = startsWith(buf, 0xef, 0xbb, 0xbf) ? String.fromCodePoint(0xfeff) + decoded : decoded;
   scanText(text, "commit message");
   if (alt) scanText(alt, "commit message");
+  scanReadings(readings, "commit message");
   return text;
 }
 
@@ -744,6 +757,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
     const tag = `${short ? `${short}, ` : ""}whole file`;
     if (symlink && startsWith(buf, 0xef, 0xbb, 0xbf)) d.text = String.fromCodePoint(0xfeff) + d.text;
     d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
+    for (const r of d.readings ?? []) r.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as ${r.name})`, file: f.path, sha: f.sha, keywordOnly: true, hiddenOnly: true }));
     if (d.alt) d.alt.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as UTF-8)`, file: f.path, sha: f.sha, keywordOnly: true }));
   }
   return { records, wholeKeys, plainKeys };
@@ -839,10 +853,11 @@ else if (mode === "--msg" && arg) {
 // PR titles/bodies and comments on a public repo are as public as the code, but no git hook
 // sees them: run this on the text before `gh pr create` / `gh pr comment` / `gh issue comment`.
 else if (mode === "--text" && arg) {
-  const { text, alt } = readTextFile(arg);
+  const { text, alt, readings } = readTextFile(arg);
   const shown = safeName(arg);
   scanText(text, shown);
   if (alt) scanText(alt, shown);
+  scanReadings(readings, shown);
   semanticInput = () => toRecords(text, shown);
 }
 else if (mode === "--range" && arg) {
