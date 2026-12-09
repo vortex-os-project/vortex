@@ -69,6 +69,16 @@ function decode32(b, little) {
   return parts.join("");
 }
 
+// Lenient UTF-32 for the hidden-character check only: whole units only, a bad unit (above U+10FFFF or a surrogate) becomes U+FFFD.
+function decode32Lenient(b, little) {
+  const parts = [];
+  for (let i = 0; i + 3 < b.length; i += 4) {
+    const cp = little ? b.readUInt32LE(i) : b.readUInt32BE(i);
+    parts.push(cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? String.fromCharCode(0xfffd) : String.fromCodePoint(cp));
+  }
+  return parts.join("");
+}
+
 function guessUtf16(b) {
   const n = Math.min(b.length, 8192) & ~1;
   let even = 0;
@@ -137,12 +147,22 @@ function decodeBlob(buf, textPath = false) {
   const bomBE32 = startsWith(b, 0, 0, 0xfe, 0xff);
   let readings;
   if (bomLE16 || bomBE16 || bomBE32) {
-    const u16 = (bomBE16 || bomBE32 ? swap16(b.subarray(2)) : b.subarray(2, 2 + ((b.length - 2) & ~1))).toString("utf16le");
-    const u16name = bomBE16 || bomBE32 ? "UTF-16BE" : "UTF-16LE";
-    // ff fe 00 00 is a UTF-32LE mark, but also a UTF-16LE mark followed by U+0000.
-    const u32 = startsWith(b, 0xff, 0xfe, 0, 0) ? decode32(b.subarray(4), true) : bomBE32 ? decode32(b.subarray(4), false) : null;
+    // Every auxiliary reading starts AFTER the mark the BOM names, so the mark itself is never reported as a character.
+    // 00 00 fe ff: UTF-16BE reading from byte 4. ff fe 00 00 is also a valid UTF-16LE mark followed by U+0000: from byte 2.
+    const from16 = bomBE32 ? 4 : 2;
+    const be16 = bomBE16 || bomBE32;
+    const body16 = b.subarray(from16);
+    const u16 = (be16 ? swap16(body16) : body16.subarray(0, body16.length & ~1)).toString("utf16le");
+    const u16name = be16 ? "UTF-16BE" : "UTF-16LE";
+    const bom32 = startsWith(b, 0xff, 0xfe, 0, 0) || bomBE32;
+    const little32 = !bomBE32;
+    const u32 = bom32 ? decode32(b.subarray(4), little32) : null;
     readings = [{ name: "UTF-8", text: UTF8_LENIENT.decode(b) }];
-    if (u32 !== null) { text = u32; readings.push({ name: u16name, text: u16 }); } else text = u16;
+    if (u32 !== null) { text = u32; readings.push({ name: u16name, text: u16 }); } else {
+      text = u16;
+      // A UTF-32 mark whose body is not valid UTF-32 (trailing bytes, a bad unit) still gets a lenient UTF-32 reading for the hidden check.
+      if (bom32) readings.push({ name: little32 ? "UTF-32LE" : "UTF-32BE", text: decode32Lenient(b.subarray(4), little32) });
+    }
     return { text, alt, readings };
   }
   {
@@ -757,7 +777,8 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
     const tag = `${short ? `${short}, ` : ""}whole file`;
     if (symlink && startsWith(buf, 0xef, 0xbb, 0xbf)) d.text = String.fromCodePoint(0xfeff) + d.text;
     d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
-    for (const r of d.readings ?? []) r.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as ${r.name})`, file: f.path, sha: f.sha, keywordOnly: true, hiddenOnly: true }));
+    // Auxiliary readings: one single-pass hidden-character check each, findings only for lines with hits (never a record per line).
+    for (const r of d.readings ?? []) for (const h of hiddenCharsInText(r.text)) findings.push(`${h.finding} — ${safeName(f.path)}:${h.line} (${tag}, as ${r.name})`);
     if (d.alt) d.alt.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as UTF-8)`, file: f.path, sha: f.sha, keywordOnly: true }));
   }
   return { records, wholeKeys, plainKeys };

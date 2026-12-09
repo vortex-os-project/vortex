@@ -1682,3 +1682,77 @@ test("hidden characters: unlisted extensions with a NUL are read as text; UTF-16
     g("reset", "-q", "--hard", start);
   }
 });
+
+test("hidden characters: UTF-32 BOM files (lenient UTF-32 reading, no BOM false positive, no per-line blow-up)", async () => {
+  const start = g("rev-parse", "HEAD");
+  const NLC = String.fromCharCode(10);
+  const check = async (label, expectCode, pattern, file) => {
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, expectCode, label + " (--staged): " + r.out);
+    if (pattern) assert.match(r.out, pattern, label);
+    g("commit", "-q", "--no-verify", "-m", label);
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, expectCode, label + " (--range): " + r.out);
+    if (pattern) assert.match(r.out, pattern, label);
+    g("reset", "-q", "--hard", start);
+    if (file) {
+      const f = join(work, "t-" + label.replace(/[^a-z0-9]+/gi, "-") + ".js");
+      writeFileSync(f, file);
+      r = await guard(["--text", f]);
+      assert.equal(r.code, expectCode, label + " (--text): " + r.out);
+      if (pattern) assert.match(r.out, pattern, label);
+    }
+  };
+  const u32 = (s, little) => {
+    const out = [];
+    for (const ch of s) { const x = Buffer.alloc(4); (little ? x.writeUInt32LE : x.writeUInt32BE).call(x, ch.codePointAt(0)); out.push(x); }
+    return Buffer.concat(out);
+  };
+  try {
+    // S1: UTF-32LE BOM, supplementary tag characters (U+E0041..), one trailing byte: invalid UTF-32 but the lenient reading sees them
+    const tags = String.fromCodePoint(0xe0041, 0xe0042, 0xe0043, 0xe0044);
+    const s1 = Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), u32("// x " + tags + NLC, true), Buffer.from([0x41])]);
+    writeFileSync(join(repo, "s1.js"), s1);
+    g("add", "s1.js");
+    await check("S1 utf32le tags trailing byte", 1, /U[+]E00/, s1);
+    // the same with UTF-32BE
+    const s1b = Buffer.concat([Buffer.from([0, 0, 0xfe, 0xff]), u32("// x " + tags + NLC, false), Buffer.from([0x41, 0x42])]);
+    writeFileSync(join(repo, "s1b.js"), s1b);
+    g("add", "s1b.js");
+    await check("S1 utf32be tags trailing bytes", 1, /U[+]E00/, s1b);
+
+    // 7: a valid UTF-32BE file (BOM + "A" + LF) passes; so does the UTF-32LE equivalent
+    const be = Buffer.from("0000feff000000410000000a", "hex");
+    writeFileSync(join(repo, "be.js"), be);
+    g("add", "be.js");
+    await check("7 utf32be plain", 0, null, be);
+    const le = Buffer.from("fffe0000410000000a000000", "hex");
+    writeFileSync(join(repo, "le.js"), le);
+    g("add", "le.js");
+    await check("7 utf32le plain", 0, null, le);
+
+    // 8: a normal 5.2 MB UTF-16LE file whose UTF-8 reading splits on every 0x0a byte: completes quickly and clean
+    const unit = Buffer.concat([Buffer.from([0x15, 0x0a]), Buffer.alloc(0)]);
+    const line = Buffer.concat([...Array.from({ length: 80 }, () => unit), Buffer.from([0x0a, 0x00])]);
+    const big = Buffer.concat([Buffer.from([0xff, 0xfe]), ...Array.from({ length: 32000 }, () => line)]);
+    writeFileSync(join(repo, "big16.txt"), big);
+    g("add", "big16.txt");
+    const t0 = Date.now();
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 0, "8 --staged: " + r.out.slice(0, 500));
+    assert.ok(Date.now() - t0 < 5000, "8 --staged took " + (Date.now() - t0) + " ms");
+    // the same under a small heap, in a child process
+    const t1 = Date.now();
+    r = await new Promise((resolve) => execFile(process.execPath, ["--max-old-space-size=384", join(repo, "scripts", "pii-guard.mjs"), "--staged"], {
+      cwd: repo, env: cleanEnv({ VORTEX_PII_SEMANTIC: "", VORTEX_PII_LLM_CONFIG: "", VORTEX_PII_LLM_PROVIDERS: "" }),
+    }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr })));
+    assert.equal(r.code, 0, "8 small heap: " + r.out.slice(0, 500));
+    assert.ok(Date.now() - t1 < 5000, "8 small heap took " + (Date.now() - t1) + " ms");
+    g("commit", "-q", "--no-verify", "-m", "8 big");
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 0, "8 --range: " + r.out.slice(0, 500));
+    g("reset", "-q", "--hard", start);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
