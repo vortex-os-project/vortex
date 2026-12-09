@@ -484,8 +484,8 @@
 
   // ── view C: pixel shop ──
   // 20x36 pixel figure drawn at 1.6x
-  function sprite(x, y, body, anim) {
-    return `<g class="${anim ? "bob" : ""}"><g transform="translate(${x} ${y}) scale(1.6)"><rect class="pskin" x="4" y="0" width="12" height="12"/><rect class="peye" x="7" y="4" width="2" height="2"/><rect class="peye" x="11" y="4" width="2" height="2"/>` +
+  function sprite(x, y, body, anim, sc = 1.6) {
+    return `<g class="${anim ? "bob" : ""}"><g transform="translate(${x} ${y}) scale(${sc})"><rect class="pskin" x="4" y="0" width="12" height="12"/><rect class="peye" x="7" y="4" width="2" height="2"/><rect class="peye" x="11" y="4" width="2" height="2"/>` +
       `<rect class="${body}" x="0" y="12" width="20" height="16"/><rect class="pleg" x="3" y="28" width="5" height="8"/><rect class="pleg" x="12" y="28" width="5" height="8"/></g></g>`;
   }
   function sceneC(res) {
@@ -508,13 +508,30 @@
       const cx0 = 470;
       s += `<rect class="pxdesk" x="${cx0 - 20}" y="${cy}" width="${W - cx0 - 20}" height="14"/>`;
       // staff behind the counter = running
-      const per = 92, cap = Math.max(1, Math.floor((W - cx0 - 40) / per));
-      r.running.slice(0, cap).forEach((it, i) => {
-        const x = cx0 + i * per;
-        s += G(it, sprite(x, cy - 58, it.kind === "session" ? "pstaff" : "pbot", it.state === "running") +
+      // a parent is drawn full size; its running children stand right next to it, smaller, joined by a thin line
+      const per = 92, kper = 60, KS = 0.65, avail = W - cx0 - 40;
+      const runIds = new Set(r.running.map((i) => i.id));
+      const groups = r.running.filter((i) => !(i.parent && runIds.has(i.parent))).map((p) => ({ p, ks: r.running.filter((k) => k.parent === p.id) }));
+      let used = 0, shown = 0, gx = cx0;
+      for (const g of groups) {
+        if (used + per > avail && shown) break;
+        g.ks = g.ks.slice(0, Math.max(0, Math.floor((avail - used - per) / kper)));
+        const it = g.p, x = gx;
+        let lines = "", kids = "";
+        g.ks.forEach((k, j) => {
+          const kx = x + per + j * kper, kh = 36 * 1.6 * KS, ky = cy - kh;
+          lines += `<path class="plink" d="M ${x + 16} ${cy - 26} L ${kx + 10 * 1.6 * KS} ${ky + 20 * 1.6 * KS}"/>`;
+          kids += G(k, sprite(kx, ky, k.kind === "session" ? "pstaff" : "pbot", k.state === "running", 1.6 * KS) +
+            `<rect class="pxmon" x="${kx + 38 * KS}" y="${cy - 22 * KS - 2}" width="${26 * KS}" height="${20 * KS}"/>` +
+            `<text x="${kx + 16}" y="${cy - kh - 6}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(k.title, kper - 4, 9.5))}</text>` +
+            `<text x="${kx + 16}" y="${cy + 30}" class="tm2" style="font-size:9.5px" text-anchor="middle">${esc(elapsed(k))}</text>`, [kx - 6, cy - kh - 20, kper - 2, kh + 56]);
+        });
+        s += lines + G(it, sprite(x, cy - 58, it.kind === "session" ? "pstaff" : "pbot", it.state === "running") +
           `<rect class="pxmon" x="${x + 38}" y="${cy - 22}" width="26" height="20"/>` +
-          T(x + 30, cy - 66, clipW(it.title + kidsNote(it), per - 6, 11), "sm", "middle") + T(x + 30, cy + 30, elapsed(it), "tm2", "middle"), [x - 12, cy - 82, per - 4, 120]);
-      });
+          T(x + 30, cy - 66, clipW(it.title + kidsNote(it), per - 6, 11), "sm", "middle") + T(x + 30, cy + 30, elapsed(it), "tm2", "middle"), [x - 12, cy - 82, per - 4, 120]) + kids;
+        used += per + g.ks.length * kper; gx = cx0 + used; shown += 1 + g.ks.length;
+      }
+      const cap = shown;
       if (r.running.length > cap) s += T(W - 40, cy + 30, tr("more", r.running.length - cap), "sm", "end");
       if (!r.running.length) s += `<rect class="shutter" x="${cx0}" y="${cy - 60}" width="220" height="58"/><rect class="shutter2" x="${cx0}" y="${cy - 40}" width="220" height="4"/>` + T(cx0 + 110, cy - 66, tr("freeSlot"), "sm", "middle");
       // customers in line = queued, then idle (dim)
@@ -711,7 +728,7 @@
   }
   // the tooltip's label/value rows; the model row appears only when the item says something
   function popRows(it, r) {
-    const mdl = [it.model, it.effort].filter((v) => typeof v === "string" && v).join(" · ");
+    const mdl = [it.model, it.effort].filter((v) => typeof v === "string" && v).join(", ");
     return [
       [tr("kState"), `${STATE_GLYPH[it.state] || ""} ${tr(it.state)}`],
       [tr("kKind"), kindLabel(it.kind)],
@@ -814,6 +831,6 @@
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
   }
-  window.__vxNowTest = { popRows, devices: deviceCardsHtml, model: () => model(), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

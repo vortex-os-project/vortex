@@ -82,9 +82,23 @@ function load(lang) {
 const base = { id: "x", state: "running", kind: "session", title: "t" };
 const ko = load("ko"), en = load("en");
 const row = (h, it) => h.popRows(it, null).find(([k]) => k === "모델" || k === "Model");
-ok(row(ko, { ...base, model: "claude-sonnet-5-5", effort: "medium" })?.[1] === "claude-sonnet-5-5 · medium" && row(ko, { ...base, model: "m", effort: "e" })[0] === "모델", "tooltip (ko): one row 'model · effort'");
+ok(row(ko, { ...base, model: "claude-sonnet-5-5", effort: "medium" })?.[1] === "claude-sonnet-5-5, medium" && row(ko, { ...base, model: "m", effort: "e" })[0] === "모델", "tooltip (ko): one row 'model, effort'");
 ok(row(en, { ...base, model: "m", effort: "high" })?.[0] === "Model", "tooltip (en): label is Model");
 ok(row(ko, { ...base, model: "only-model" })?.[1] === "only-model" && row(ko, { ...base, effort: "high" })?.[1] === "high", "tooltip: either value alone is shown");
 ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) === undefined, "tooltip: no row when unknown");
+
+// 8. pixel shop: a parent keeps its size, children are smaller and joined by lines; orphans render as before
+{
+  const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", ...extra });
+  const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
+  const sceneOf = (items) => { en.set(doc(items)); return en.sceneC(); };
+  const count = (s, re) => (s.match(re) || []).length;
+  const family = sceneOf([it("p1"), it("c1", { parent: "p1", kind: "subagent" }), it("c2", { parent: "p1", kind: "subagent" })]);
+  ok(count(family, /class="plink"/g) === 2, "pixel shop: two children give two connecting lines");
+  ok(count(family, /scale\(1\.6\)/g) === 1 && count(family, /scale\(1\.04\)/g) === 2, "pixel shop: parent at full scale, children at 65%");
+  ok(["p1", "c1", "c2"].every((id) => family.includes('data-id="' + id + '"')), "pixel shop: parent and children keep their click targets");
+  const orphan = sceneOf([it("o1", { parent: "gone", kind: "subagent" })]);
+  ok(count(orphan, /class="plink"/g) === 0 && count(orphan, /scale\(1\.6\)/g) === 1 && orphan.includes('data-id="o1"'), "pixel shop: an orphan child renders as a normal figure");
+}
 
 rmSync(dir, { recursive: true, force: true });
