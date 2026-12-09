@@ -1194,7 +1194,7 @@ function nowConfig() {
     const srcs = Array.isArray(cfg?.dashboard?.now?.sources) ? cfg.dashboard.now.sources : [];
     return {
       sources: srcs
-        .filter((s) => s && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && /^[A-Za-z0-9_-]{1,32}$/.test(String(s.id || "")))
+        .filter((s) => s && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && /^[A-Za-z0-9_-]{1,32}$/.test(String(s.id || "")) && s.id !== "local") // "local" is reserved for this PC
         .slice(0, 8),
     };
   } catch { return { sources: [] }; }
@@ -1437,7 +1437,7 @@ function normalizeNowDoc(doc, src) {
     id: pre + nowStr(nowIdText(r?.id), 60),
     label: nowStr(r?.label, 60),
     kind: nowStr(r?.kind, 20) || "other",
-    state: NOW_RES_STATES.has(r?.state) ? r.state : "unknown",
+    state: NOW_RES_STATES.has(r?.state === "maintenance" ? "maint" : r?.state) ? (r.state === "maintenance" ? "maint" : r.state) : "unknown",
     // a slot count draws one box each — keep it a small whole number
     slots: Number.isInteger(r?.slots) && r.slots >= 1 ? Math.min(r.slots, 32) : undefined,
     note: nowStr(r?.note, 160),

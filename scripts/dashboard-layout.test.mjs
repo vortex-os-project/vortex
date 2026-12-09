@@ -6,11 +6,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import http from "node:http";
 
 const root = mkdtempSync(join(tmpdir(), "vx-layout-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data"), { recursive: true });
-writeFileSync(join(root, ".agent", "vortex.json"), "{}");
+// a fake remote source: one resource reporting the "maintenance" alias, one item on it
+const hits = { local: 0, lab: 0 };
+const fake = http.createServer((req, res) => {
+  const which = req.url.startsWith("/local") ? "local" : "lab";
+  hits[which]++;
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: "gpu", label: "GPU", state: "maintenance" }], items: [{ id: "j1", resource: "gpu", state: "running", title: "Job" }] }));
+});
+await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+const FAKE = fake.address().port;
+writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
+  { id: "local", label: "Impostor", url: `http://127.0.0.1:${FAKE}/local` },
+  { id: "lab", label: "Lab", url: `http://127.0.0.1:${FAKE}/lab` },
+] } } }));
 // A random high port, so an older dashboard already listening on a fixed port cannot answer for this one.
 const PORT = 20000 + Math.floor(Math.random() * 20000);
 const server = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url));
@@ -54,7 +68,9 @@ try {
     check(`sec.devices in ${lang}`, html.includes(`"sec.devices":"${word}"`));
   }
   const css = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
-  check("the rest of the page (main) keeps its 1180px width", /\bmain \{[^}]*max-width:1180px/.test(css) && !/\bmain \{[^}]*2200/.test(css));
+  check("the rest of the page (.rest, inside main) keeps its 1180px width", /\.rest \{[^}]*max-width:1180px/.test(css) && !/\.rest \{[^}]*2200/.test(css) && !/\bmain \{[^}]*max-width/.test(css));
+  const mainHtml = html.slice(html.indexOf("<main>"), html.indexOf("</main>"));
+  check("the work-status panel and devices are inside <main>", html.includes("<main>") && mainHtml.includes('id="now"') && mainHtml.includes('id="devices"') && mainHtml.includes('id="activity"'));
   check("the top block is 1180px below 1700px and widens to 2200px only with its two columns", /\.wide \{[^}]*max-width:1180px/.test(css) && /@media \(min-width:1700px\)\s*\{[^@]*\.wide \{[^}]*max-width:2200px/.test(css));
   // the LAST rule that sets .wide columns must be the 68/32 one inside the 1700px query (nothing later overrides it)
   const wideCols = [...css.matchAll(/\.wide \{[^}]*grid-template-columns:([^;}]+)/g)];
@@ -78,7 +94,9 @@ try {
     { label: "CPU", value: 12, unit: "%" }, { label: "GPU", value: 88, unit: "%" },
     { label: "Memory", value: 61, max: 128, unit: "GiB" }, { label: "Temp", value: 71, unit: "℃" },
     { label: "Disk", value: 9, unit: "%" }] };
-  const card = (r, h = hook) => h.devices([r], sources, NOW);
+  // only the sources a resource belongs to: a configured source with no resource gets its own placeholder card
+  const sc = (list, srcs) => srcs.filter((x) => list.some((r) => r && (r.id === x.id || String(r.id).startsWith(x.id + ":"))));
+  const card = (r, h = hook) => h.devices([r], sc([r], sources), NOW);
 
   const h4 = card(four);
   check("a fresh resource shows its name, state, 4 meters (the 5th is dropped) and the observed time",
@@ -106,17 +124,34 @@ try {
   const lg = hook.devices([{ id: "lab:gpu:a", label: "A", state: "ok" }], srcs2, NOW);
   const ll = hook.devices([{ id: "lab:b", label: "B", state: "ok" }], srcs2, NOW);
   check("source \"lab:gpu\" and \"lab\" do not steal each other's resources", lg.includes(">ok<") && lg.includes("1m ago") && ll.includes(">stale<") && ll.includes("1h ago"), lg + ll);
-  const hn = hook.devices([{ id: "nowhere:x", label: "N", state: "ok", meters: [{ label: "CPU", value: 5, unit: "%" }] }], sources, NOW);
+  const hn = hook.devices([{ id: "nowhere:x", label: "N", state: "ok", meters: [{ label: "CPU", value: 5, unit: "%" }] }], [], NOW);
   check("a resource with no matching source is unknown, not ok, and dimmed", hn.includes(">unknown<") && !hn.includes(">ok<") && hn.includes("devcard stale") && !hn.includes('class="dt"'), hn);
-  check("a source id never matches a resource that only starts with the same letters", hook.devices([{ id: "gb10x:y", label: "N", state: "ok" }], sources, NOW).includes(">unknown<"));
+  check("a source id never matches a resource that only starts with the same letters", hook.devices([{ id: "gb10x:y", label: "N", state: "ok" }], [sources[1]], NOW).includes(">unknown<"));
   const hl = (src) => hook.devices([{ id: "local", label: "", state: "ok" }], [src], NOW);
   check("the local source follows the stale rule too (stale flag and ok=false)", hl({ id: "local", kind: "local", stale: true }).includes(">stale<") && hl({ id: "local", kind: "local", ok: false }).includes(">stale<") && hl({ id: "local", kind: "local", ok: true }).includes(">ok<"));
   check("maintenance and maint are the same state", ["maint", "maintenance"].every((st) => { const h = card({ id: "gb10:m", label: "M", state: st }); return h.includes(">maintenance<") && h.includes("d-maint"); }));
   const hm = card({ id: "gb10:g", label: "G", state: "ok", meters: [null, 5, "x", { label: "CPU", value: 7, unit: "%" }, { label: "bad", value: "9" }] });
   check("null / non-object / non-numeric meter items are skipped", JSON.stringify(labelsOf(hm)) === '["CPU"]', hm);
-  check("non-array meters and null resources do not throw", card({ id: "gb10:g", label: "G", state: "ok", meters: "oops" }).includes("devcard") && hook.devices([null, { id: "gb10:g", label: "G", state: "ok" }], sources, NOW).includes("devcard"));
+  check("non-array meters and null resources do not throw", card({ id: "gb10:g", label: "G", state: "ok", meters: "oops" }).includes("devcard") && hook.devices([null, { id: "gb10:g", label: "G", state: "ok" }], [sources[1]], NOW).includes("devcard"));
   const ft = (src) => hook.devices([{ id: "gb10:t", label: "T", state: "ok" }], [{ id: "gb10", ...src }], NOW);
   check("observed time: a bad generatedAt falls back to a valid fetchedAt", ft({ generatedAt: "garbage", fetchedAt: "2026-12-09T09:59:00Z" }).includes("1m ago") && !ft({ generatedAt: "garbage", fetchedAt: "nope" }).includes('class="dt"'));
+
+
+  // finding 1: every card is drawn on its own
+  const mixed = hook.devices([{ id: undefined, state: "ok" }, { id: "gb10:a", label: "Good box", state: "ok" }], [sources[1]], NOW);
+  check("a broken entry becomes a placeholder and the valid card still renders", mixed.includes("unavailable") && mixed.includes("Good box") && (mixed.match(/class="devcard/g) || []).length === 2, mixed);
+  // finding 2: no connection to the server -> every card is stale
+  const off = hook.devices([{ id: "gb10:a", label: "A", state: "ok", meters: [{ label: "CPU", value: 5, unit: "%" }] }], [sources[1]], NOW, [], true);
+  check("when the browser cannot reach the server, cards show the disconnected state, not ok", off.includes("devcard stale") && off.includes('data-state="stale"') && off.includes(">unreachable<") && !off.includes(">ok<"), off);
+  check("offline text is localized (ko)", hookKo.devices([{ id: "gb10:a", label: "A", state: "ok" }], [sources[1]], NOW, [], true).includes("연결 안 됨"));
+  // finding 3: a configured source with no resources still gets a card
+  const nores = hook.devices([], [{ id: "gb10", label: "GB10 box", ok: false, stale: true, error: "x" }, { id: "quiet", ok: true, generatedAt: "2026-12-09T09:59:50Z" }], NOW);
+  check("a source that failed its first fetch gets a stale card", nores.includes("GB10 box") && nores.includes(">stale<") && nores.includes("devcard stale"), nores);
+  check("a healthy source that reported nothing gets a no-report card, never ok", nores.includes(">no report<") && !nores.includes(">ok<"), nores);
+  // finding 4: running items that name the resource are shown, at most two
+  const its = [1, 2, 3].map((n) => ({ id: "i" + n, resource: "gb10:a", state: "running", title: "Job " + n })).concat([{ id: "q", resource: "gb10:a", state: "queued", title: "Queued job" }, { id: "o", resource: "gb10:b", state: "running", title: "Other job" }]);
+  const wk = hook.devices([{ id: "gb10:a", label: "A", state: "busy" }], [sources[1]], NOW, its);
+  check("a card shows up to two running items of its own resource", wk.includes("Job 1") && wk.includes("Job 2") && !wk.includes("Job 3") && !wk.includes("Queued job") && !wk.includes("Other job"), wk);
 
   // render() really draws the cards, and a failing card renderer cannot stop the workloads render
   const mkEl = () => ({ innerHTML: "", className: "", contains: () => false, querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, getAttribute: () => null });
@@ -135,14 +170,22 @@ try {
   check("render() also draws the workloads panel", els.now.innerHTML.includes("nowhead"));
   els.devices.innerHTML = ""; els.now.innerHTML = "";
   let n = 0;
-  const bad = { id: "gb10:gpu", label: "GPU box", kind: "gpu", state: "busy", get meters() { if (n++ === 0) throw new Error("boom"); return []; } };
-  sb.__vxNowTest.set({ ...doc, resources: [bad] });
+  // the first read of sources (renderDevices runs first) throws outside any single card
+  const badDoc = () => ({ ...doc, get sources() { if (n++ === 0) throw new Error("boom"); return []; } });
+  sb.__vxNowTest.set(badDoc());
   check("a throwing card renderer does not stop the workloads render (logged once)", els.now.innerHTML.includes("nowhead") && errs.length === 1, String(errs.length));
-  n = 0; sb.__vxNowTest.set({ ...doc, resources: [bad] });
+  n = 0; sb.__vxNowTest.set(badDoc());
   check("the card failure is logged only once", errs.length === 1);
 
-  check("no resources: a text, not an empty hole", hook.devices([], sources, NOW).includes("No devices"));
+  check("no resources: a text, not an empty hole", hook.devices([], [], NOW).includes("No devices"));
+  // the server path: findings 5 and 7
+  const nowDoc = JSON.parse(await get("/api/now"));
+  const gpu = nowDoc.resources.find((r) => r.id === "lab:gpu");
+  check("the maintenance alias reaches the client as maint (server path)", gpu?.state === "maint", JSON.stringify(gpu));
+  check("a remote source with the reserved id local is rejected: one local source, never fetched", nowDoc.sources.filter((x) => x.id === "local").length === 1 && nowDoc.sources.find((x) => x.id === "local").kind === "local" && hits.local === 0 && !nowDoc.sources.some((x) => x.label === "Impostor"), JSON.stringify(nowDoc.sources) + " hits=" + hits.local);
+  check("the other remote source still works", hits.lab > 0 && nowDoc.sources.some((x) => x.id === "lab" && x.ok === true));
 } finally {
+  fake.close();
   proc.kill();
   rmSync(root, { recursive: true, force: true });
 }

@@ -18,7 +18,7 @@
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
       inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
-      rs_ok: "정상", rs_unknown: "확인 안 됨", devNone: "표시할 장비가 없습니다.", rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
+      rs_ok: "정상", rs_unknown: "확인 안 됨", devNone: "표시할 장비가 없습니다.", devNoReport: "보고 없음", devUnavail: "표시 불가", rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
       lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
       sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
       moreSlots: (n, busy) => `슬롯 ${n}개 더${busy ? ` (실행 중 ${busy})` : ""}`,
@@ -32,7 +32,7 @@
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
       inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
-      rs_ok: "ok", rs_unknown: "unknown", devNone: "No devices to show.", rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
+      rs_ok: "ok", rs_unknown: "unknown", devNone: "No devices to show.", devNoReport: "no report", devUnavail: "unavailable", rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
       lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
       moreSlots: (n, busy) => `+${n} more slots${busy ? ` (${busy} running)` : ""}`,
@@ -591,30 +591,53 @@
     for (let i = rid.lastIndexOf(":"); i > 0; i = rid.lastIndexOf(":", i - 1)) if (byIdSrc.has(rid.slice(0, i))) return byIdSrc.get(rid.slice(0, i));
     return null;
   }
-  function deviceCardsHtml(resources, sources, now) {
-    const list = (Array.isArray(resources) ? resources : []).filter((r) => r && typeof r === "object");
-    if (!list.length) return `<div class="muted">${esc(tr("devNone"))}</div>`;
-    const byIdSrc = new Map((Array.isArray(sources) ? sources : []).filter((s) => s && typeof s === "object").map((s) => [String(s.id), s]));
-    return list.map((r) => {
-      const src = sourceOf(r.id, byIdSrc);
-      const stale = !!src && (src.stale === true || src.ok === false);
-      let st = r.state === "maintenance" ? "maint" : r.state;
-      if (!DEV_STATES.includes(st)) st = "unknown";
-      if (!src) st = "unknown"; // freshness unknown: never claim "ok"
-      const dim = stale || !src;
-      const stateText = stale ? tr("srcStale") : tr("rs_" + st);
-      // first valid time wins: generatedAt, else fetchedAt
-      const ts = src ? [src.generatedAt, src.fetchedAt].map((v) => Date.parse(v)).find((v) => Number.isFinite(v)) : undefined;
-      const seen = ts !== undefined ? tr("ago", dur(now - ts)) : "";
-      const meters = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, DEV_METERS).map((m) => {
-        const lv = dim ? "ok" : meterLevel(m);
-        return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv">${esc(meterText(m))}</span>` +
-          (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</div>`;
-      }).join("");
-      return `<div class="devcard${dim ? " stale" : ""}" data-state="${esc(stale ? "stale" : st)}">` +
-        `<div class="dh"><span class="dd d-${stale ? "stale" : st}"></span><b class="dn">${esc(resLabel(r))}</b><span class="ds">${esc(stateText)}</span></div>` +
-        (meters ? `<div class="dms">${meters}</div>` : "") + (seen ? `<div class="dt">${esc(seen)}</div>` : "") + `</div>`;
+  // One card. `src` is the source that vouches for it (null = freshness unknown); `offline` = the browser
+  // cannot reach the server, so nothing shown can be called current.
+  function oneDeviceCard(r, src, items, offline, now, placeholder) {
+    const stale = offline || (!!src && (src.stale === true || src.ok === false));
+    let st = r.state === "maintenance" ? "maint" : r.state;
+    if (!DEV_STATES.includes(st)) st = "unknown";
+    if (!src || placeholder) st = "unknown"; // freshness unknown or nothing reported: never claim "ok"
+    const dim = stale || !src || placeholder;
+    const stateText = offline ? tr("srcErr") : stale ? tr("srcStale") : placeholder ? tr("devNoReport") : tr("rs_" + st);
+    // first valid time wins: generatedAt, else fetchedAt
+    const ts = src ? [src.generatedAt, src.fetchedAt].map((v) => Date.parse(v)).find((v) => Number.isFinite(v)) : undefined;
+    const seen = ts !== undefined ? tr("ago", dur(now - ts)) : "";
+    const meters = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, DEV_METERS).map((m) => {
+      const lv = dim ? "ok" : meterLevel(m);
+      return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv">${esc(meterText(m))}</span>` +
+        (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</div>`;
     }).join("");
+    // up to two running items that name this resource (item.resource is the resource id)
+    const work = placeholder || !Array.isArray(items) ? "" : items.filter((it) => it && typeof it === "object" && it.state === "running" && it.resource === r.id && it.title).slice(0, 2)
+      .map((it) => `<div class="dw" title="${esc(it.title)}">${esc(it.title)}</div>`).join("");
+    return `<div class="devcard${dim ? " stale" : ""}" data-state="${esc(stale ? "stale" : st)}">` +
+      `<div class="dh"><span class="dd d-${stale ? "stale" : st}"></span><b class="dn">${esc(resLabel(r))}</b><span class="ds">${esc(stateText)}</span></div>` +
+      (meters ? `<div class="dms">${meters}</div>` : "") + (work ? `<div class="dws">${work}</div>` : "") + (seen ? `<div class="dt">${esc(seen)}</div>` : "") + `</div>`;
+  }
+  function brokenDeviceCard(r) {
+    let name = "?";
+    try { if (r && typeof r.label === "string" && r.label) name = r.label; else if (r && typeof r.id === "string") name = r.id; } catch { /* keep "?" */ }
+    return `<div class="devcard stale" data-state="unknown"><div class="dh"><span class="dd d-unknown"></span><b class="dn">${esc(name)}</b><span class="ds">${esc(tr("devUnavail"))}</span></div></div>`;
+  }
+  function deviceCardsHtml(resources, sources, now, items, offline) {
+    const list = (Array.isArray(resources) ? resources : []).filter((r) => r && typeof r === "object");
+    const srcList = (Array.isArray(sources) ? sources : []).filter((s) => s && typeof s === "object");
+    const byIdSrc = new Map(srcList.map((s) => [String(s.id), s]));
+    // every card is drawn on its own: one bad entry becomes a small placeholder, the others still show
+    const cards = list.map((r) => {
+      try { return oneDeviceCard(r, sourceOf(r.id, byIdSrc), items, !!offline, now, false); } catch { return brokenDeviceCard(r); }
+    });
+    // a configured source that reported no resource (failed first fetch, or an empty report) still gets a card
+    for (const s of srcList) {
+      try {
+        const sid = String(s.id);
+        if (list.some((r) => sourceOf(r.id, byIdSrc) === s)) continue;
+        const label = s.label || (sid === "local" ? tr("thisPc") : sid);
+        cards.push(oneDeviceCard({ id: sid, label, state: "unknown" }, s, null, !!offline, now, true));
+      } catch { cards.push(brokenDeviceCard({ id: String(s.id) })); }
+    }
+    return cards.length ? cards.join("") : `<div class="muted">${esc(tr("devNone"))}</div>`;
   }
   // A failure while drawing the cards must never stop the Active Workloads render: logged once, then ignored.
   let devErrLogged = false;
@@ -622,7 +645,7 @@
     const el = document.getElementById("devices");
     if (!el) return;
     try {
-      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now()) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now(), DOC.items, !!ERR) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
     } catch (e) {
       if (!devErrLogged) { devErrLogged = true; try { console.error("[now] device cards failed:", e); } catch { /* no console */ } }
     }
