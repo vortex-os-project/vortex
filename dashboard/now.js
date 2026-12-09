@@ -187,9 +187,9 @@
     if (u === "%" || isTemp(u) || !m.max) return fmtNum(m.value) + u;
     return `${fmtNum(m.value)}/${fmtNum(m.max)}${u}`;
   }
-  // judged on the number the tile shows, so "90℃" never sits next to "warn" when 90 is the crit line
+  // judged on the raw numbers (value, warn, crit); fmtNum output is display-only ("15T" is not a number)
   function meterLevel(m) {
-    const v = Number(fmtNum(m.value));
+    const v = m.value;
     if (m.crit != null && v >= m.crit) return "bad";
     if (m.warn != null && v >= m.warn) return "warn";
     return "ok";
@@ -602,7 +602,10 @@
   // One card. `src` is the source that vouches for it (null = freshness unknown); `offline` = the browser
   // cannot reach the server, so nothing shown can be called current.
   function oneDeviceCard(r, src, items, offline, now, placeholder) {
-    const stale = offline || (!!src && (src.stale === true || src.ok === false));
+    // "never delivered" = a placeholder card: the client has no resource for this source, whether its first fetch
+    // failed (ok:false) or it reported an empty report (stale:true). That reads "no report"; "stale" is kept for
+    // real devices that reported before, and "unreachable" (offline) wins when the browser cannot reach the server.
+    const stale = offline || (!placeholder && !!src && (src.stale === true || src.ok === false));
     let st = r.state === "maintenance" ? "maint" : r.state;
     if (!DEV_STATES.includes(st)) st = "unknown";
     if (!src || placeholder) st = "unknown"; // freshness unknown or nothing reported: never claim "ok"

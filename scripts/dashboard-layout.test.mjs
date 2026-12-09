@@ -153,8 +153,16 @@ try {
   check("offline text is localized (ko)", hookKo.devices([{ id: "gb10:a", label: "A", state: "ok" }], [sources[1]], NOW, [], true).includes("연결 안 됨"));
   // finding 3: a configured source with no resources still gets a card
   const nores = hook.devices([], [{ id: "gb10", label: "GB10 box", ok: false, stale: true, error: "x" }, { id: "quiet", ok: true, generatedAt: "2026-12-09T09:59:50Z" }], NOW);
-  check("a source that failed its first fetch gets a stale card", nores.includes("GB10 box") && nores.includes(">stale<") && nores.includes("devcard stale"), nores);
+  check("a source that failed its first fetch (ok:false, no resources) shows no report, dimmed", nores.includes("GB10 box") && nores.includes(">no report<") && !nores.includes(">stale<") && nores.includes("devcard stale"), nores);
   check("a healthy source that reported nothing gets a no-report card, never ok", nores.includes(">no report<") && !nores.includes(">ok<"), nores);
+  const nst = hook.devices([], [{ id: "emp", label: "Empty box", ok: true, stale: true }], NOW);
+  check("a stale source with no resources shows no report, not stale", nst.includes(">no report<") && !nst.includes(">stale<"), nst);
+  check("no-report text is localized (ko)", hookKo.devices([], [{ id: "emp", label: "E", ok: false }], NOW).includes("보고 없음"));
+  const nog = hook.devices([], [{ id: "emp", label: "Empty box", ok: false }], NOW, [], true);
+  check("global ERR keeps unreachable on a placeholder card", nog.includes(">unreachable<") && !nog.includes(">no report<"), nog);
+  // finding 17: levels come from raw numbers, not from the shortened text
+  const lvl = (v) => hook.devices([{ id: "gb10:l", label: "L", state: "ok", meters: [{ label: "Disk", value: v, max: 20e12, unit: "bytes", warn: 12e12, crit: 14e12 }] }], [sources[1]], NOW);
+  check("a huge value over crit shows high, over warn shows warn, below shows neither", lvl(15e12).includes("pill bad") && lvl(13e12).includes("pill warn") && !lvl(13e12).includes("pill bad") && !lvl(1e12).includes("pill"), lvl(15e12) + lvl(13e12));
   // finding 4: running items that name the resource are shown, at most two
   const its = [1, 2, 3].map((n) => ({ id: "i" + n, resource: "gb10:a", state: "running", title: "Job " + n })).concat([{ id: "q", resource: "gb10:a", state: "queued", title: "Queued job" }, { id: "o", resource: "gb10:b", state: "running", title: "Other job" }]);
   const wk = hook.devices([{ id: "gb10:a", label: "A", state: "busy" }], [sources[1]], NOW, its);
