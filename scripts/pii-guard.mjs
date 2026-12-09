@@ -57,14 +57,16 @@ function swap16(b) {
   return out;
 }
 
+// UTF-32 body, or null when it is not plausible UTF-32 (length not a multiple of 4, or a unit above U+10FFFF or a surrogate).
 function decode32(b, little) {
-  let s = "";
-  for (let i = 0; i + 3 < b.length; i += 4) {
+  if (b.length % 4) return null;
+  const parts = [];
+  for (let i = 0; i < b.length; i += 4) {
     const cp = little ? b.readUInt32LE(i) : b.readUInt32BE(i);
-    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return "\0"; // not UTF-32 after all
-    s += String.fromCodePoint(cp);
+    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+    parts.push(String.fromCodePoint(cp));
   }
-  return s;
+  return parts.join("");
 }
 
 function guessUtf16(b) {
@@ -86,12 +88,30 @@ const stripBom = (s) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
 // Paths that name text or code: such a file is read as text whatever its bytes are, so stray NUL or
 // invalid bytes cannot hide a hidden character from the check (Trojan Source).
 const TEXT_EXT = new Set(("js mjs cjs ts tsx jsx json jsonc md txt yml yaml toml sh bash ps1 psm1 py rb go rs java kt c h cc cpp hpp cs php " +
-  "html htm css scss svg xml sql ini cfg conf env gitignore gitattributes editorconfig lock").split(" "));
+  "html htm css scss svg xml sql ini cfg conf env gitignore gitattributes editorconfig lock " +
+  "mts cts mjsx cjsx vue svelte astro graphql gql proto tf hcl nix lua pl pm r dart swift m mm scala groovy gradle bat cmd fish zsh " +
+  "csv tsv rst adoc tex properties plist service").split(" "));
 function isTextPath(path) {
   const name = String(path).split(String.fromCharCode(92)).join("/").split("/").pop().toLowerCase();
   const dot = name.lastIndexOf(".");
   if (dot === -1) return name.startsWith("dockerfile") || name.startsWith("makefile");
   return TEXT_EXT.has(name.slice(dot + 1));
+}
+// Known binary formats stay skipped. Any other path (an unlisted extension such as .mts, or none) that is
+// overwhelmingly valid UTF-8 (under 1% invalid sequences) is read as text, so a NUL cannot hide a hidden
+// character from node or an editor. A binary that merely happens to be valid UTF-8 (a tiny .wasm) is on this list.
+const BINARY_EXT = new Set(("png jpg jpeg gif webp ico bmp tiff pdf zip gz tgz bz2 xz 7z rar jar war wasm so dll exe dylib bin o a class pyc " +
+  "woff woff2 ttf otf eot mp3 mp4 mov avi mkv wav flac ogg webm sqlite db").split(" "));
+function textLike(path, buf) {
+  if (isTextPath(path)) return true;
+  const name = String(path).split(String.fromCharCode(92)).join("/").split("/").pop().toLowerCase();
+  const dot = name.lastIndexOf(".");
+  if (dot !== -1 && BINARY_EXT.has(name.slice(dot + 1))) return false;
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  if (!b.length) return true;
+  let bad = 0;
+  for (const ch of UTF8_LENIENT.decode(b)) if (ch === String.fromCharCode(0xfffd)) bad++;
+  return bad < 0.01 * b.length;
 }
 const UTF8_LENIENT = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
 
@@ -109,9 +129,14 @@ function decodeBlob(buf, textPath = false) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let text;
   let alt;
-  if (startsWith(b, 0xff, 0xfe, 0, 0)) text = decode32(b.subarray(4), true);
-  else if (startsWith(b, 0, 0, 0xfe, 0xff)) text = decode32(b.subarray(4), false);
-  else if (startsWith(b, 0xff, 0xfe)) text = b.subarray(2).toString("utf16le");
+  // ff fe 00 00 is a UTF-32LE mark, but also a UTF-16LE mark followed by U+0000: take UTF-32 only when it is plausible.
+  const u32le = startsWith(b, 0xff, 0xfe, 0, 0) ? decode32(b.subarray(4), true) : null;
+  if (u32le !== null) text = u32le;
+  else if (startsWith(b, 0, 0, 0xfe, 0xff)) { text = decode32(b.subarray(4), false); if (text === null) return null; }
+  else if (startsWith(b, 0xff, 0xfe)) {
+    if (b.length % 2) return null; // not plausible UTF-16 either: could not inspect
+    text = b.subarray(2).toString("utf16le");
+  }
   else if (startsWith(b, 0xfe, 0xff)) text = swap16(b.subarray(2)).toString("utf16le");
   else {
     const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
@@ -140,7 +165,7 @@ function decodeBlob(buf, textPath = false) {
 // (the UTF-8 reading of a Latin-1 file) is for the keyword layer only.
 function readTextFile(path) {
   const buf = readFileSync(path);
-  return decodeBlob(buf, isTextPath(path)) ?? { text: buf.toString("utf8") };
+  return decodeBlob(buf, textLike(path, buf)) ?? { text: buf.toString("utf8") };
 }
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -711,7 +736,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
       continue;
     }
     wholeKeys.add(key);
-    const d = decodeBlob(buf, isTextPath(f.path));
+    const d = decodeBlob(buf, textLike(f.path, buf));
     if (!d) {
       if (MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — it is neither UTF-8, UTF-16/32 nor Latin-1 text`);
       continue; // genuinely binary (an image, an archive): nothing to read

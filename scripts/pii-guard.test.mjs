@@ -1603,3 +1603,47 @@ test("hidden characters: text paths are always text (NUL, bad bytes, no UTF-16 g
     g("reset", "-q", "--hard", start);
   }
 });
+
+test("hidden characters: unlisted extensions with a NUL are read as text; UTF-16 BOM then U+0000 is not UTF-32; known binaries still pass", async () => {
+  const start = g("rev-parse", "HEAD");
+  const nul = Buffer.from([0]);
+  const NLC = String.fromCharCode(10);
+  const rlo = U(0x202e);
+  const check = async (label, expectCode, pattern) => {
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, expectCode, label + " (--staged): " + r.out);
+    if (pattern) assert.match(r.out, pattern, label);
+    g("commit", "-q", "--no-verify", "-m", label);
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, expectCode, label + " (--range): " + r.out);
+    if (pattern) assert.match(r.out, pattern, label);
+    g("reset", "-q", "--hard", start);
+  };
+  try {
+    // S12: NUL on line 1, hidden character on a later line, in unlisted extensions
+    for (const name of ["x.mts", "script.xyz", "noext"]) {
+      writeFileSync(join(repo, name), Buffer.concat([nul, Buffer.from(NLC + "/* " + rlo + " */ console.log(1)" + NLC)]));
+      g("add", name);
+      await check("S12 " + name, 1, /U\+202E/);
+    }
+    // a tiny wasm (valid UTF-8 bytes) is a known binary: passes
+    writeFileSync(join(repo, "tiny.wasm"), Buffer.from("0061736d0100000005030100010b09010041000b03e280ae", "hex"));
+    g("add", "tiny.wasm");
+    await check("S12 wasm", 0);
+    // a real-looking PNG (mostly invalid UTF-8) passes, also under an unknown extension
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(Array.from({ length: 400 }, (_, i) => (i % 5 === 0 ? 0 : 0x80 + ((i * 37) % 120)))), Buffer.from([0xe2, 0x80, 0xae])]);
+    writeFileSync(join(repo, "pic.png"), png);
+    writeFileSync(join(repo, "blob.xyz"), png);
+    g("add", "pic.png", "blob.xyz");
+    await check("S12 png", 0);
+
+    // S13: ff fe 00 00 61 00 58 00 ... is UTF-16LE (U+0000 'a' 'X'), not UTF-32LE; a later U+200B line is refused
+    const u16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(String.fromCharCode(0) + "aX" + NLC + "// " + U(0x200b) + " z" + NLC, "utf16le")]);
+    assert.deepEqual([...u16.subarray(0, 8)], [0xff, 0xfe, 0, 0, 0x61, 0, 0x58, 0]);
+    writeFileSync(join(repo, "wide.js"), u16);
+    g("add", "wide.js");
+    await check("S13 utf16 bom then nul", 1, /U\+200B|could not inspect/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
