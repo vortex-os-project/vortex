@@ -59,7 +59,7 @@ async function readNew(path, st, budget, onLine) {
       const n = Math.min(CHUNK, size - st.off, budget.left);
       const { bytesRead } = await fh.read(buf, 0, n, st.off);
       if (bytesRead <= 0) break;
-      st.off += bytesRead; budget.left -= bytesRead;
+      st.off += bytesRead; budget.left -= bytesRead; budget.used += bytesRead;
       let chunk = buf.subarray(0, bytesRead);
       let chunkStart = st.off - bytesRead;
       if (st.skip) { // inside an over-long line: discard up to its end
@@ -78,7 +78,8 @@ async function readNew(path, st, budget, onLine) {
         }
         start = nl + 1;
       }
-      st.rem = data.subarray(start); st.remOff = base + start;
+      // copy only a real remainder: a subarray would keep the whole (up to 1 MB) chunk alive for every file
+      st.rem = start < data.length ? Buffer.from(data.subarray(start)) : Buffer.alloc(0); st.remOff = base + start;
       if (st.rem.length > MAX_LINE) { st.rem = Buffer.alloc(0); st.skip = true; bad = true; st.dropped = true; }
     }
     st.size = size;
@@ -141,7 +142,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
   let claudeFiles = new Map(); // path -> state
   let claudeKeys = new Map();  // message key -> owning file (provider-wide dedupe)
   let codexFiles = new Map();
-  let cache = null, cacheAt = 0, inflight = null, inflightDay = 0, quotaFallback = null;
+  let cache = null, cacheAt = 0, inflight = null, inflightDay = 0;
   // Accepted limits: a duplicate row is not re-counted if the file owning its key is later deleted, and a file
   // rewritten in place (same inode) that keeps its first 64 bytes is not noticed.
 
@@ -196,16 +197,21 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
   async function compute() {
     const nowMs = now();
     const ds = midnight(nowMs), de = midnight(nowMs, 1);
-    if (ds !== dayStart) { dayStart = ds; claudeFiles = new Map(); claudeKeys = new Map(); codexFiles = new Map(); }
+    if (ds !== dayStart) { dayStart = ds; claudeFiles = new Map(); claudeKeys = new Map();
+      // codex files keep their read position across midnight: only the day sums move (the last snapshot of the
+      // old day becomes the baseline, nothing is read again)
+      for (const st of codexFiles.values()) { if (st.after) st.before = st.after; st.after = null; }
+    }
     onScan?.("start"); // test hook
-    try { return await compute2(nowMs, ds, de); } finally { onScan?.("end"); }
+    let used = 0;
+    try { const r = await compute2(nowMs, ds, de, (b) => { used = b; }); return r; } finally { onScan?.("end", used); }
   }
 
-  async function compute2(nowMs, ds, de) {
+  async function compute2(nowMs, ds, de, reportUsed) {
     if (testDelayMs) await new Promise((r) => setTimeout(r, testDelayMs)); // test hook: makes the scan observably slow
     const cutoff = nowMs + FUTURE_SLACK_MS;
     const cfg = (await getConfig()) || {};
-    const budget = { left: maxReadBytes };
+    const budget = { left: maxReadBytes, used: 0 };
     let claudeBad = false, codexBad = false;
 
     // Claude
@@ -238,31 +244,50 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
     }
     claude.quota = await claudeQuota(cfg, nowMs);
 
-    // Codex: a session lives in the folder of its START date, so a long-running one writes today's lines into
-    // an older folder. List every date folder; open a file only when it was updated today, and always open
-    // yesterday's files (the pre-midnight baseline).
+    // Codex. Tokens: a session lives in the folder of its START date, so a long-running one writes today's lines
+    // into an older folder; every date folder is listed, a file is read only when it changed today (plus all of
+    // yesterday's folder, the pre-midnight baseline). Quota: the most recent valid weekly event from whatever
+    // session file holds it; when today's files have none, files changed within the last 7 days are read
+    // newest first until one yields it (older quotas have reset). Read positions live in codexFiles, so a big
+    // file continues over several refreshes.
     const sessions = join(home, ".codex", "sessions");
     const codex = { id: "codex", tokensToday: null, tokensStatus: "unknown", quota: null };
     if (await isDir(sessions)) {
-      const files = [], everyFile = [];
+      const todays = [], recent = [];
       const yesterdayDir = join(sessions, dayDir(new Date(midnight(nowMs, -1) + 12 * 3600_000)));
       for (const dir of await codexDayDirs(sessions)) {
-        for (const f of await jsonlFiles(dir, 0)) { everyFile.push(f); if (dir === yesterdayDir || f.mtimeMs >= ds) files.push(f); }
+        for (const f of await jsonlFiles(dir, 0)) {
+          if (dir === yesterdayDir || f.mtimeMs >= ds) todays.push(f);
+          else if (f.mtimeMs >= nowMs - 7 * 86400_000) recent.push(f);
+        }
       }
-      // newest first, so when the read budget runs out the freshest quota has already been read
-      files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      const seen = new Set();
-      for (const { path: f } of files) {
-        seen.add(f);
+      const byNewest = (a, b) => b.mtimeMs - a.mtimeMs; // newest first: the freshest quota is read before the budget runs out
+      todays.sort(byNewest); recent.sort(byNewest);
+      const keep = new Set([...todays, ...recent].map((f) => f.path));
+      const readCodex = async (f) => {
         const st = await stateFor(f, codexFiles.get(f), () => ({ before: null, after: null, quota: null }));
-        if (!st) { codexBad = true; continue; }
+        if (!st) { codexFiles.delete(f); return { more: false, bad: true }; }
         codexFiles.set(f, st);
-        const r = await readNew(f, st, budget, (l) => codexLine(st, l, ds, de, cutoff));
-        if (r.more || r.bad) codexBad = true;
+        return readNew(f, st, budget, (l) => codexLine(st, l, ds, de, cutoff));
+      };
+      for (const { path: f } of todays) { const r = await readCodex(f); if (r.more || r.bad) codexBad = true; }
+      for (const k of [...codexFiles.keys()]) if (!keep.has(k)) codexFiles.delete(k);
+      const validQuota = () => {
+        let q = null;
+        for (const st of codexFiles.values()) if (st.quota && nowMs <= st.quota.weekResetAt && (!q || st.quota.observedAt > q.observedAt)) q = st.quota;
+        return q;
+      };
+      // a file still being read (budget ran out earlier) may hold a newer quota than what was seen so far
+      const unfinished = () => [...codexFiles.values()].some((st) => st.off < st.size);
+      let quotaIncomplete = false;
+      if (!codexBad) {
+        for (const { path: f } of recent) {
+          if (validQuota() && !unfinished()) break;
+          const r = await readCodex(f);
+          if (r.more || r.bad) { quotaIncomplete = true; break; }
+        }
       }
-      for (const k of [...codexFiles.keys()]) if (!seen.has(k)) codexFiles.delete(k);
       const sum = zero();
-      let quota = null;
       for (const st of codexFiles.values()) {
         if (st.after) {
           const b = st.before || { input: 0, cached: 0, output: 0, total: 0 };
@@ -272,29 +297,14 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
           sum.output += Math.max(0, a.output - b.output);
           sum.total += Math.max(0, a.total - b.total);
         }
-        if (st.quota && (!quota || st.quota.observedAt > quota.observedAt)) quota = st.quota;
-      }
-      // Codex not used today: the newest session file overall still carries the latest weekly quota (read for the
-      // quota only, never for tokens; remembered while the file is unchanged)
-      if (!quota && !codexBad && everyFile.length) {
-        const newest = everyFile.reduce((a, b) => (b.mtimeMs > a.mtimeMs ? b : a));
-        if (!seen.has(newest.path)) {
-          if (!(quotaFallback && quotaFallback.path === newest.path && quotaFallback.mtimeMs === newest.mtimeMs)) {
-            const tmp = await stateFor(newest.path, null, () => ({ before: null, after: null, quota: null }));
-            if (tmp) {
-              const r = await readNew(newest.path, tmp, budget, (l) => codexLine(tmp, l, ds, de, cutoff));
-              if (r.more || r.bad) codexBad = true;
-              else quotaFallback = { path: newest.path, mtimeMs: newest.mtimeMs, quota: tmp.quota };
-            } else codexBad = true;
-          }
-          if (!codexBad && quotaFallback?.path === newest.path) quota = quotaFallback.quota;
-        }
       }
       codex.tokensToday = sum;
       codex.tokensStatus = codexBad || [...codexFiles.values()].some((f) => f.dropped) ? "partial" : "ok";
-      // unread files may hold a newer quota, so an incomplete scan reports none rather than a possibly stale one
-      if (quota && !codexBad && nowMs <= quota.weekResetAt) codex.quota = quota;
+      // an unfinished or failed read may hide a newer quota: report none rather than a possibly stale one
+      // (an unfinished quota SEARCH does not make the token figures partial)
+      if (!codexBad && !quotaIncomplete) codex.quota = validQuota();
     }
+    reportUsed(budget.used);
     return { generatedAt: nowMs, dayStart: ds, providers: [claude, codex] };
   }
 
@@ -307,7 +317,7 @@ export function createUsage({ home, root = null, getConfig = async () => ({}), n
     if (!inflight || inflightDay !== today) {
       const after = inflight;
       inflightDay = today;
-      const me = (after ? after.then(() => compute()) : compute()).then((r) => { cache = r; cacheAt = now(); return r; })
+      const me = (after ? after.then(() => compute()) : compute()).then((r) => { cache = r; cacheAt = r.generatedAt; return r; }) // age counts from the scan START
         .catch(() => (cache && cache.dayStart === midnight(now()) ? cache : { generatedAt: now(), dayStart: midnight(now()), providers: [] }))
         .finally(() => { if (inflight === me) inflight = null; });
       inflight = me;

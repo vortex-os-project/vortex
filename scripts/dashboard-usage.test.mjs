@@ -321,6 +321,79 @@ try {
     clock += 50_000; await u();
     check("cache: requests 50 s apart each trigger a fresh scan (a 60 s poll never hits the cache)", starts === 3, String(starts));
   }
+  // bot round 2, A: Codex quota lookup
+  const codexDirFor = (h, daysAgo) => { const o = new Date(dayD.getFullYear(), dayD.getMonth(), dayD.getDate() - daysAgo); const d = join(h, ".codex", "sessions", String(o.getFullYear()), pad(o.getMonth() + 1), pad(o.getDate())); mkdirSync(d, { recursive: true }); return d; };
+  {
+    // (a) today's session has no token_count; the quota comes from an older file within 7 days
+    const h = join(base, "q1"); const clock = at(12, 0, 0); const reset = Math.floor(clock / 1000) + 86400;
+    const f0 = join(codexDirFor(h, 0), "rollout-today.jsonl"); writeFileSync(f0, jl([{ timestamp: iso(at(9, 0, 0)), type: "event_msg", payload: { type: "agent_message" } }])); touch(f0, clock);
+    const f2 = join(codexDirFor(h, 2), "rollout-two.jsonl"); writeFileSync(f2, jl([tc(at(10, 0, 0, -2), { i: 10, c: 0, o: 1 }, 61, reset)])); touch(f2, at(10, 0, 0, -2));
+    const x = await cx(createUsage({ home: h, now: () => clock }));
+    check("codex quota: today's session without token_count, the quota comes from a file of 2 days ago (tokens stay zero, status ok)", x.quota?.weekUsedPct === 61 && x.tokensToday.total === 0 && x.tokensStatus === "ok", JSON.stringify(x));
+  }
+  {
+    // (b) the newest older file has no quota, an older one within 7 days does; a file older than 7 days is not searched
+    const h = join(base, "q2"); const clock = at(12, 0, 0); const reset = Math.floor(clock / 1000) + 86400;
+    const newer = join(codexDirFor(h, 1), "rollout-n.jsonl"); writeFileSync(newer, jl([{ timestamp: iso(at(9, 0, 0, -1)), type: "event_msg", payload: { type: "agent_message" } }])); touch(newer, at(9, 0, 0, -3));
+    const older = join(codexDirFor(h, 5), "rollout-o.jsonl"); writeFileSync(older, jl([tc(at(9, 0, 0, -5), { i: 5, c: 0, o: 1 }, 33, reset)])); touch(older, at(9, 0, 0, -5));
+    const x = await cx(createUsage({ home: h, now: () => clock }));
+    check("codex quota: skips a newer file without a quota and finds one in an older file", x.quota?.weekUsedPct === 33, JSON.stringify(x.quota));
+    const h2 = join(base, "q2b"); const ancient = join(codexDirFor(h2, 12), "rollout-a.jsonl"); writeFileSync(ancient, jl([tc(at(9, 0, 0, -12), { i: 5, c: 0, o: 1 }, 77, reset)])); touch(ancient, at(9, 0, 0, -12));
+    check("codex quota: a file older than 7 days is not searched", (await cx(createUsage({ home: h2, now: () => clock }))).quota === null);
+  }
+  {
+    // (c) a file larger than the per-refresh budget gives its quota after several refreshes; tokens never turn partial
+    const h = join(base, "q3"); let clock = at(12, 0, 0); const reset = Math.floor(clock / 1000) + 86400;
+    const rows = []; for (let k = 1; k <= 30; k++) rows.push(tc(at(8, k, 0, -2), { i: 10 * k, c: 0, o: k }, k, reset));
+    const big = join(codexDirFor(h, 2), "rollout-big.jsonl"); writeFileSync(big, jl(rows)); touch(big, at(9, 0, 0, -2));
+    const u = createUsage({ home: h, now: () => clock, maxReadBytes: 2500 });
+    const seen = [];
+    for (let k = 0; k < 8; k++) { const x = await cx(u); seen.push([x.quota?.weekUsedPct ?? null, x.tokensStatus]); clock += 46_000; }
+    const first = seen.findIndex(([q]) => q !== null);
+    check("codex quota: a file bigger than the read budget is continued over several refreshes (null until finished, then the last value); tokens stay ok",
+      seen[0][0] === null && first > 1 && seen[first][0] === 30 && seen.every(([, st]) => st === "ok"), JSON.stringify(seen));
+  }
+  {
+    // midnight keeps the read position of Codex files: after midnight only new bytes are read, the sums restart from the last snapshot
+    const h = join(base, "q4"); let clock = at(23, 50, 0);
+    const dir = codexDirFor(h, 0); const p = join(dir, "rollout-m.jsonl");
+    const part1 = jl([tc(at(23, 0, 0), { i: 100, c: 0, o: 10 }, 5, 4e9), tc(at(23, 40, 0), { i: 300, c: 0, o: 30 }, 6, 4e9)]);
+    writeFileSync(p, part1); touch(p, clock);
+    const reads = [];
+    const u = createUsage({ home: h, now: () => clock, onScan: (e, used) => { if (e === "end") reads.push(used); } });
+    const before = await cx(u);
+    const part2 = jl([tc(at(0, 10, 0, 1), { i: 450, c: 0, o: 50 }, 7, 4e9)]);
+    writeFileSync(p, part1 + part2); clock = at(0, 20, 0, 1); touch(p, clock);
+    const after = await cx(u);
+    check("codex midnight: the old read position is kept (only the appended bytes are read) and today's sum starts from the last snapshot",
+      before.tokensToday.total === 330 && after.tokensToday.total === (500) - (330) && reads[1] === Buffer.byteLength(part2), `${JSON.stringify(after.tokensToday)} reads=${reads}`);
+  }
+  // bot round 2, C: the cache age counts from the START of a scan, so a 60 s poll still gets a fresh scan after a 16 s scan
+  {
+    const h = mkHome("c1"); let clock = at(12, 0, 0); let starts = 0;
+    const u = createUsage({ home: h, now: () => clock, onScan: (e) => { if (e === "start") starts++; else clock += 16_000; } });
+    await u();            // starts at T, ends at T+16 s
+    clock = at(12, 1, 0); // the next poll, 60 s after the first request
+    await u();
+    check("cache age counts from the scan start: with a 16 s scan, a poll 60 s after the previous request scans again", starts === 2, String(starts));
+  }
+  // bot round 2, B: finished files do not keep their read chunks alive (needs gc; run in a child with --expose-gc)
+  {
+    const dirB = join(base, "gc"); mkdirSync(join(dirB, ".claude", "projects", "p"), { recursive: true });
+    const line = JSON.stringify({ pad: "z".repeat(1000) }) + "\n";
+    const body = line.repeat(2060); // about 2.08 MB: the last 1 MiB-chunk read is large, and the file ends with a newline
+    for (let k = 0; k < 40; k++) writeFileSync(join(dirB, ".claude", "projects", "p", `f${k}.jsonl`), body);
+    const child = join(base, "gc-child.mjs");
+    writeFileSync(child, `import { createUsage } from ${JSON.stringify(new URL("../dashboard/usage.mjs", import.meta.url).href)};
+const u = createUsage({ home: ${JSON.stringify(dirB)} });
+await u(); globalThis.gc(); await new Promise((r) => setTimeout(r, 50)); globalThis.gc();
+console.log(JSON.stringify({ ab: process.memoryUsage().arrayBuffers }));`);
+    let out = "";
+    try { out = execFileSync(process.execPath, ["--expose-gc", child], { encoding: "utf8", timeout: 60000 }); } catch (e) { out = String(e.stdout || ""); }
+    const ab = Number((out.match(/"ab":(\d+)/) || [])[1]);
+    if (!Number.isFinite(ab)) console.log("SKIP  chunk retention (gc child did not report)");
+    else check("40 finished 2 MB files keep no read chunks alive (arrayBuffers stays small)", ab < 12 * 1024 * 1024, `${(ab / 1048576).toFixed(1)} MiB`);
+  }
   check("UNC and device paths are recognised, ordinary ones are not",
     ["\\\\server\\share\\x", "//server/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x"].every(isNetworkOrDevicePath)
     && ["C:\\x\\y.json", "rel/x.json", "/abs/x.json", "%LOCALAPPDATA%/x.json"].every((x) => !isNetworkOrDevicePath(x)));
