@@ -580,34 +580,52 @@
   }
 
   // ── device cards: one compact card per resource, drawn from the same /api/now data ──
-  // The source a resource came from (its id is "<source id>:<id>"; the local PC is "local") says how
-  // fresh the numbers are: a stale or unreachable source dims them and replaces the state with "stale".
+  // A resource's source decides how fresh its numbers are. Its id is "<source id>:<id>" (the local PC
+  // is exactly "local"); the LONGEST source id that is a prefix followed by ":" wins, so sources "lab"
+  // and "lab:gpu" cannot take each other's resources. No matching source = freshness unknown.
   const DEV_METERS = 4;
   const DEV_STATES = ["ok", "busy", "maint", "down", "unknown"];
+  function sourceOf(rid, byIdSrc) {
+    rid = String(rid ?? "");
+    if (byIdSrc.has(rid) && rid === "local") return byIdSrc.get(rid);
+    for (let i = rid.lastIndexOf(":"); i > 0; i = rid.lastIndexOf(":", i - 1)) if (byIdSrc.has(rid.slice(0, i))) return byIdSrc.get(rid.slice(0, i));
+    return null;
+  }
   function deviceCardsHtml(resources, sources, now) {
-    const list = (resources || []).filter((r) => r && typeof r === "object");
+    const list = (Array.isArray(resources) ? resources : []).filter((r) => r && typeof r === "object");
     if (!list.length) return `<div class="muted">${esc(tr("devNone"))}</div>`;
+    const byIdSrc = new Map((Array.isArray(sources) ? sources : []).filter((s) => s && typeof s === "object").map((s) => [String(s.id), s]));
     return list.map((r) => {
-      const src = (sources || []).find((s) => r.id === s.id || String(r.id).startsWith(s.id + ":"));
-      const stale = !!src && src.kind !== "local" && (src.stale || src.ok === false);
-      const st = DEV_STATES.includes(r.state) ? r.state : "unknown";
+      const src = sourceOf(r.id, byIdSrc);
+      const stale = !!src && (src.stale === true || src.ok === false);
+      let st = r.state === "maintenance" ? "maint" : r.state;
+      if (!DEV_STATES.includes(st)) st = "unknown";
+      if (!src) st = "unknown"; // freshness unknown: never claim "ok"
+      const dim = stale || !src;
       const stateText = stale ? tr("srcStale") : tr("rs_" + st);
-      const ts = src ? Date.parse(src.generatedAt || src.fetchedAt) : NaN;
-      const seen = Number.isFinite(ts) ? tr("ago", dur(now - ts)) : "";
-      const meters = (r.meters || []).slice(0, DEV_METERS).map((m) => {
-        const lv = stale ? "ok" : meterLevel(m);
+      // first valid time wins: generatedAt, else fetchedAt
+      const ts = src ? [src.generatedAt, src.fetchedAt].map((v) => Date.parse(v)).find((v) => Number.isFinite(v)) : undefined;
+      const seen = ts !== undefined ? tr("ago", dur(now - ts)) : "";
+      const meters = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, DEV_METERS).map((m) => {
+        const lv = dim ? "ok" : meterLevel(m);
         return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv">${esc(meterText(m))}</span>` +
           (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</div>`;
       }).join("");
-      return `<div class="devcard${stale ? " stale" : ""}" data-state="${esc(stale ? "stale" : st)}">` +
+      return `<div class="devcard${dim ? " stale" : ""}" data-state="${esc(stale ? "stale" : st)}">` +
         `<div class="dh"><span class="dd d-${stale ? "stale" : st}"></span><b class="dn">${esc(resLabel(r))}</b><span class="ds">${esc(stateText)}</span></div>` +
         (meters ? `<div class="dms">${meters}</div>` : "") + (seen ? `<div class="dt">${esc(seen)}</div>` : "") + `</div>`;
     }).join("");
   }
+  // A failure while drawing the cards must never stop the Active Workloads render: logged once, then ignored.
+  let devErrLogged = false;
   function renderDevices() {
     const el = document.getElementById("devices");
     if (!el) return;
-    el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now()) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+    try {
+      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now()) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+    } catch (e) {
+      if (!devErrLogged) { devErrLogged = true; try { console.error("[now] device cards failed:", e); } catch { /* no console */ } }
+    }
   }
 
   // ── render ──

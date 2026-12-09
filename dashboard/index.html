@@ -66,8 +66,9 @@
     padding:5px 10px; cursor:pointer; font-size:12px; font-family:var(--mono);
   }
   button:hover, select:hover { border-color:var(--accent); }
-  main { padding:18px 22px; max-width:2200px; margin:0 auto; }
+  main { padding:18px 22px; max-width:1180px; margin:0 auto; }
   /* Active Workloads (left) and device cards (right): two columns on wide screens, stacked below 1700px */
+  .wide { padding:18px 22px 0; max-width:1180px; margin:0 auto; }
   .wide > * { min-width:0; }
   #devices { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:10px; }
   .devcard { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:10px 12px; min-width:0; }
@@ -80,10 +81,11 @@
   .devcard .dm { display:flex; align-items:baseline; gap:8px; min-width:0; }
   .devcard .dml { flex:1; min-width:0; overflow-wrap:anywhere; }
   .devcard .dmv { font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .devcard.stale .dmv { color:var(--dim); font-weight:400; }
+  .devcard.stale .dn, .devcard.stale .dmv { color:var(--dim); }
+  .devcard.stale .dmv { font-weight:400; }
   .devcard .dt { margin-top:6px; font-size:11px; }
   @media (min-width:1700px) {
-    .wide { display:grid; grid-template-columns:68fr 32fr; gap:20px; align-items:start; }
+    .wide { display:grid; grid-template-columns:68fr 32fr; gap:20px; align-items:start; max-width:2200px; }
     #devices { grid-template-columns:1fr; }
   }
   h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:24px 0 10px; }
@@ -293,17 +295,17 @@
     </select>
   </span>
 </header>
-<main>
-  <div class="wide">
-    <div>
-      <h2 data-i18n="sec.now">active workloads</h2>
-      <div class="panel" id="now"></div>
-    </div>
-    <div>
-      <h2 data-i18n="sec.devices">devices</h2>
-      <div id="devices"></div>
-    </div>
+<div class="wide">
+  <div>
+    <h2 data-i18n="sec.now">active workloads</h2>
+    <div class="panel" id="now"></div>
   </div>
+  <div>
+    <h2 data-i18n="sec.devices">devices</h2>
+    <div id="devices"></div>
+  </div>
+</div>
+<main>
 
   <h2 data-i18n="sec.activity">activity</h2>
   <div class="panel" id="activity"></div>
