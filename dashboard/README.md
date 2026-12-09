@@ -146,7 +146,7 @@ Item `state` is one of `running`, `queued`, `held`, `waiting`, `done`,
 `down` or `unknown`; `parent` nests an item under another. `kind` is free text
 (`session`, `subagent`, `shell`, `review` and `schedule` get translated
 labels; background commands, cross-checks and scheduled prompts are drawn as a
-screen, a magnifier and a bell). Optional resource fields: `lanes` (up to 6
+screen, a magnifier and a bell). Optional item fields `model` and `effort` (short strings, at most 60 characters of letters, digits and `. _ : / - space`) name the model and reasoning effort a worker runs with; the item's tooltip shows them as one "model, effort" row (effort alone is labelled "Effort", never "Model"), and nothing is shown when they are absent. Optional resource fields: `lanes` (up to 6
 priority lines in front of the resource, first served first — a queued item
 names its line with `lane`; an item naming no known line joins the last one),
 `reserved` (slots kept free for something, by 1-based slot number) and `counts`

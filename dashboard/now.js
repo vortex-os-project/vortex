@@ -14,7 +14,7 @@
       thisPc: "이 PC", empty: "실행 중인 작업이 없습니다.", loading: "불러오는 중…", noConn: "자료를 못 받았습니다",
       running: "실행 중", queued: "대기 중", held: "보류", waiting: "유휴", done: "완료", failed: "실패", stopped: "멈춤", unknown: "확인 안 됨",
       session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업",
-      kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일",
+      kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델", kEffort: "추론 강도",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
       inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
@@ -28,7 +28,7 @@
       thisPc: "This PC", empty: "No active workloads.", loading: "Loading…", noConn: "No data received",
       running: "running", queued: "queued", held: "held", waiting: "idle", done: "done", failed: "failed", stopped: "stopped", unknown: "unconfirmed",
       session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task",
-      kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks",
+      kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model", kEffort: "Effort",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
       inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
@@ -484,8 +484,8 @@
 
   // ── view C: pixel shop ──
   // 20x36 pixel figure drawn at 1.6x
-  function sprite(x, y, body, anim) {
-    return `<g class="${anim ? "bob" : ""}"><g transform="translate(${x} ${y}) scale(1.6)"><rect class="pskin" x="4" y="0" width="12" height="12"/><rect class="peye" x="7" y="4" width="2" height="2"/><rect class="peye" x="11" y="4" width="2" height="2"/>` +
+  function sprite(x, y, body, anim, sc = 1.6) {
+    return `<g class="${anim ? "bob" : ""}"><g transform="translate(${x} ${y}) scale(${sc})"><rect class="pskin" x="4" y="0" width="12" height="12"/><rect class="peye" x="7" y="4" width="2" height="2"/><rect class="peye" x="11" y="4" width="2" height="2"/>` +
       `<rect class="${body}" x="0" y="12" width="20" height="16"/><rect class="pleg" x="3" y="28" width="5" height="8"/><rect class="pleg" x="12" y="28" width="5" height="8"/></g></g>`;
   }
   function sceneC(res) {
@@ -508,14 +508,52 @@
       const cx0 = 470;
       s += `<rect class="pxdesk" x="${cx0 - 20}" y="${cy}" width="${W - cx0 - 20}" height="14"/>`;
       // staff behind the counter = running
-      const per = 92, cap = Math.max(1, Math.floor((W - cx0 - 40) / per));
-      r.running.slice(0, cap).forEach((it, i) => {
-        const x = cx0 + i * per;
-        s += G(it, sprite(x, cy - 58, it.kind === "session" ? "pstaff" : "pbot", it.state === "running") +
+      // a parent is drawn full size; its running children stand right next to it, smaller, joined by a thin line
+      const per = 92, kper = 60, KS = 0.65, avail = W - cx0 - 40;
+      const runIds = new Set(r.running.map((i) => i.id));
+      const groups = r.running.filter((i) => !(i.parent && runIds.has(i.parent))).map((p) => ({ p, ks: r.running.filter((k) => k.parent === p.id) }));
+      // row space goes to the top-level items first, in sort order; children only use what is left
+      // (a child that does not fit is counted in the "more" label). Space for that label is reserved when needed.
+      // top-level items are placed first and never evicted; the "more" label is reserved only from the space
+      // that is left after them (children give way to it). If it still cannot fit, it is shortened to "+N".
+      let topN = 0, topUsed = 0;
+      for (const g of groups) { if (topUsed + per > avail && topN) break; topUsed += per; topN++; }
+      const placeKids = (room) => {
+        let left = room, kidsShown = 0;
+        const out = groups.slice(0, topN).map((g) => {
+          const take = Math.max(0, Math.min(g.ks.length, Math.floor(left / kper)));
+          left -= take * kper; kidsShown += take;
+          return { p: g.p, ks: g.ks.slice(0, take) };
+        });
+        return { out, shown: topN + kidsShown };
+      };
+      let pl = placeKids(avail - topUsed);
+      let moreText = "";
+      if (pl.shown < r.running.length) {
+        const lw = textW(tr("more", r.running.length - pl.shown), 11.5) + 12;
+        pl = placeKids(Math.max(0, avail - topUsed - lw));
+        const cnt = r.running.length - pl.shown;
+        moreText = tr("more", cnt);
+        if (avail - topUsed - pl.out.reduce((n, g) => n + g.ks.length * kper, 0) < textW(moreText, 11.5) + 12) moreText = "+" + cnt;
+      }
+      let used = 0, gx = cx0;
+      for (const g of pl.out) {
+        const it = g.p, x = gx;
+        let lines = "", kids = "";
+        g.ks.forEach((k, j) => {
+          const kx = x + per + j * kper, kh = 36 * 1.6 * KS, ky = cy - kh;
+          lines += `<path class="plink" d="M ${x + 16} ${cy - 26} L ${kx + 10 * 1.6 * KS} ${ky + 20 * 1.6 * KS}"/>`;
+          kids += G(k, sprite(kx, ky, k.kind === "session" ? "pstaff" : "pbot", k.state === "running", 1.6 * KS) +
+            `<rect class="pxmon" x="${kx + 38 * KS}" y="${cy - 22 * KS - 2}" width="${26 * KS}" height="${20 * KS}"/>` +
+            `<text x="${kx + 16}" y="${cy - kh - 6}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(k.title, kper - 4, 9.5))}</text>` +
+            `<text x="${kx + 16}" y="${cy + 30}" class="tm2" style="font-size:9.5px" text-anchor="middle">${esc(elapsed(k))}</text>`, [kx - 6, cy - kh - 20, kper - 8, kh + 56]);
+        });
+        s += lines + G(it, sprite(x, cy - 58, it.kind === "session" ? "pstaff" : "pbot", it.state === "running") +
           `<rect class="pxmon" x="${x + 38}" y="${cy - 22}" width="26" height="20"/>` +
-          T(x + 30, cy - 66, clipW(it.title + kidsNote(it), per - 6, 11), "sm", "middle") + T(x + 30, cy + 30, elapsed(it), "tm2", "middle"), [x - 12, cy - 82, per - 4, 120]);
-      });
-      if (r.running.length > cap) s += T(W - 40, cy + 30, tr("more", r.running.length - cap), "sm", "end");
+          T(x + 30, cy - 66, clipW(it.title + kidsNote(it), per - 6, 11), "sm", "middle") + T(x + 30, cy + 30, elapsed(it), "tm2", "middle"), [x - 12, cy - 82, per - 4, 120]) + kids;
+        used += per + g.ks.length * kper; gx = cx0 + used;
+      }
+      if (moreText) s += T(W - 40, cy + 30, moreText, "sm", "end");
       if (!r.running.length) s += `<rect class="shutter" x="${cx0}" y="${cy - 60}" width="220" height="58"/><rect class="shutter2" x="${cx0}" y="${cy - 40}" width="220" height="4"/>` + T(cx0 + 110, cy - 66, tr("freeSlot"), "sm", "middle");
       // customers in line = queued, then idle (dim)
       const line = [...r.queued, ...r.idle];
@@ -709,19 +747,26 @@
     if (!pop) { pop = document.createElement("div"); pop.id = "nowpop"; pop.setAttribute("role", "tooltip"); pop.hidden = true; document.body.appendChild(pop); }
     return pop;
   }
-  function showPop(el) {
-    const it = byId.get(el.getAttribute("data-id"));
-    if (!it) return;
-    const r = (DOC.resources || []).find((x) => x.id === it.resource);
-    const rows = [
+  // the tooltip's label/value rows; the model row appears only when the item says something
+  function popRows(it, r) {
+    const mv = typeof it.model === "string" && it.model ? it.model : "", ev = typeof it.effort === "string" && it.effort ? it.effort : "";
+    const mdl = [mv, ev].filter(Boolean).join(", ");
+    return [
       [tr("kState"), `${STATE_GLYPH[it.state] || ""} ${tr(it.state)}`],
       [tr("kKind"), kindLabel(it.kind)],
       [tr("kWhere"), r ? resLabel(r) : ""],
       [tr("kOwner"), it.owner || ""],
+      [tr(mv ? "kModel" : "kEffort"), mdl],
       [tr("kTime"), elapsed(it)],
       [tr("kProgress"), it.progress ? `${it.progress.done}/${it.progress.total}${it.progress.label ? " " + it.progress.label : ""}` : ""],
       [tr("kDetail"), it.detail || ""],
     ].filter(([, v]) => v);
+  }
+  function showPop(el) {
+    const it = byId.get(el.getAttribute("data-id"));
+    if (!it) return;
+    const r = (DOC.resources || []).find((x) => x.id === it.resource);
+    const rows = popRows(it, r);
     const kids = (it._kids || []).slice(0, 8).map((k) => `<li>${esc(STATE_GLYPH[k.state] || "")} ${esc(kindLabel(k.kind))}: ${esc(k.title)} <span class="muted">${esc(elapsed(k))}</span></li>`).join("");
     const p = popEl();
     p.innerHTML = `<div class="ph">${esc(it.title)}</div><dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
@@ -808,6 +853,6 @@
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
   }
-  window.__vxNowTest = { devices: deviceCardsHtml, model: () => model(), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
