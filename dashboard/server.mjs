@@ -1354,6 +1354,63 @@ function nowTurnEndedAt(path) {
   finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
 }
 
+// Model + reasoning effort of a worker, read from the tail of its transcript (never guessed:
+// a field the transcript does not carry stays absent). Claude Code: the LAST assistant record's
+// message.model and top-level effort; Codex: the LAST turn_context record's payload.model and
+// payload.effort. Cached on (path, mtime, size) so the dashboard's poll does not re-read.
+const NOW_MODEL_TAIL_BYTES = 512 * 1024;
+const nowModelCache = new Map(); // path -> { mtimeMs, size, v }
+function nowTag(v) {
+  if (typeof v !== "string") return undefined;
+  const s = v.replace(/[^A-Za-z0-9._:/ -]/g, "").trim().slice(0, 60).trim();
+  return s || undefined;
+}
+function nowModelEffort(path, host) {
+  let st;
+  try { st = statSync(path); } catch { return undefined; }
+  if (!st.isFile()) return undefined;
+  const key = host + "|" + path;
+  const hit = nowModelCache.get(key);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.v;
+  let v;
+  let fd;
+  try {
+    fd = nowOpenRegular(path);
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, NOW_MODEL_TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const l = lines[i];
+      if (!l || l[0] !== "{") continue;
+      let e;
+      try { e = JSON.parse(l); } catch { continue; }   // the cut first line of the tail, or a torn write
+      if (!e || typeof e !== "object") continue;
+      let model, effort;
+      if (host === "codex") {
+        if (e.type !== "turn_context" || !e.payload || typeof e.payload !== "object") continue;
+        model = nowTag(e.payload.model); effort = nowTag(e.payload.effort);
+      } else {
+        if (e.type !== "assistant" || !e.message || typeof e.message !== "object") continue;
+        model = nowTag(e.message.model); effort = nowTag(e.effort);
+        if (model === "<synthetic>" || model === "synthetic") model = undefined;
+      }
+      if (model || effort) { v = { model, effort }; break; }
+    }
+  } catch { v = undefined; }
+  finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+  if (nowModelCache.size >= 500) nowModelCache.clear();
+  nowModelCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, v });
+  return v;
+}
+// A sub-agent's own transcript sits next to the session's: <session>/subagents/agent-<id>.jsonl
+function nowSubagentModel(sessionTranscript, taskId) {
+  if (typeof sessionTranscript !== "string" || !sessionTranscript.endsWith(".jsonl")) return undefined;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(taskId)) return undefined;
+  return nowModelEffort(sessionTranscript.slice(0, -6) + sep + "subagents" + sep + "agent-" + taskId + ".jsonl", "claude");
+}
+
 function localNow(nowMs) {
   const out = { resources: [{ id: "local", label: "", kind: "pc", state: "ok" }], items: [], quiet: 0 };
   if (!INSTANCE_ROOT) return out;
@@ -1412,20 +1469,24 @@ function localNow(nowMs) {
     const sid = s.sessionId.slice(0, 8);
     const state = boardWorking ? (age > NOW_SESSION_LOST_MS ? "unknown" : "running") : "waiting";
     const sessId = "local:s:" + sid;
+    const sessModel = typeof s.transcriptPath === "string" ? nowModelEffort(s.transcriptPath, "claude") : undefined;
     out.items.push({
       id: sessId, kind: "session", resource: "local", state,
       title: nowStr(s.topic, 90) || nowStr(s.project, 60),
       detail: [nowStr(s.project, 60), nowStr(s.cwd, 60)].filter(Boolean).join(" / "),
       owner: "Claude Code " + sid,
+      model: sessModel?.model, effort: sessModel?.effort,
       startedAt: nowIso(s.since), updatedAt: new Date(live).toISOString(),
     });
     for (const t of tasks) {
       const st = NOW_ITEM_STATES.has(t.status) ? t.status : "unknown";
+      const sub = t.type === "subagent" ? nowSubagentModel(s.transcriptPath, t.id) : undefined;
       out.items.push({
         id: "local:t:" + nowStr(t.id, 60), parent: sessId, resource: "local",
         kind: ["subagent", "shell", "review", "schedule"].includes(t.type) ? t.type : "other",
         state: st === "running" && state === "unknown" ? "unknown" : st,
         title: nowStr(t.title, 90),
+        model: sub?.model, effort: sub?.effort,
         startedAt: nowIso(t.startedAt), endedAt: nowIso(t.endedAt), updatedAt: nowIso(t.updatedAt),
       });
     }
@@ -1475,6 +1536,7 @@ function normalizeNowDoc(doc, src) {
       title: nowStr(it?.title, 90),
       detail: nowStr(it?.detail, 240),
       owner: nowStr(it?.owner, 60),
+      model: nowTag(it?.model), effort: nowTag(it?.effort),
       rank: nowNum(it?.rank),
       lane: nowStr(nowIdText(it?.lane), 24) || undefined,
       startedAt: nowIso(it?.startedAt), queuedAt: nowIso(it?.queuedAt), endedAt: nowIso(it?.endedAt),

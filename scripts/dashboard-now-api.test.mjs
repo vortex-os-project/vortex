@@ -29,6 +29,8 @@ const t0 = Date.now() - 60_000;
 const iso = (ms) => new Date(ms).toISOString();
 const transcript = join(root, "t.jsonl");
 const lines = [
+  // the session's model and effort come from its last assistant record
+  { type: "assistant", effort: "high", timestamp: iso(t0), message: { model: "claude-opus-5-5", role: "assistant", content: "x" } },
   // quoted inside a user message → must be ignored
   { type: "user", timestamp: iso(t0 + 20_000), message: { role: "user", content: "<task-notification><task-id>quoted1</task-id><status>completed</status></task-notification>" } },
   // the harness's own queue record → counts
@@ -40,6 +42,9 @@ const lines = [
   { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 1_000), content: "<task-notification>\n<task-id>resumed1</task-id>\n<status>completed</status>\n</task-notification>" },
 ];
 writeFileSync(transcript, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+// a sub-agent's own transcript sits at <session>/subagents/agent-<id>.jsonl
+mkdirSync(join(root, "t", "subagents"), { recursive: true });
+writeFileSync(join(root, "t", "subagents", "agent-resumed1.jsonl"), JSON.stringify({ type: "assistant", effort: "medium", message: { model: "claude-sonnet-5-5", role: "assistant", content: "x" } }) + "\n");
 const task = (id, type, updatedMs) => ({ id, type, title: id, status: "running", startedAt: iso(t0), updatedAt: iso(updatedMs) });
 writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s1.json"), JSON.stringify({
   v: 1, host: "claude-code", sessionId: "sess-live", project: "p", cwd: "p", transcriptPath: transcript,
@@ -157,6 +162,10 @@ ok(st("resumed1") === "running", `older notice does not finish a task updated la
 ok(!doc.items.some((i) => i.id.includes("sess-end")), "ended session hidden");
 ok(st("oldDone") === undefined && st("newDone") === "done", `finished 20 min ago hidden, 2 min ago shown (${st("oldDone")}, ${st("newDone")})`);
 ok(st("late1") === "running", "late1 running before its notice");
+const itm = (id) => doc.items.find((i) => i.id === id);
+ok(itm("local:s:sess-liv")?.model === "claude-opus-5-5" && itm("local:s:sess-liv")?.effort === "high", "session item carries model and effort from its transcript");
+ok(itm("local:t:resumed1")?.model === "claude-sonnet-5-5" && itm("local:t:resumed1")?.effort === "medium", "sub-agent item carries model and effort from its own transcript");
+ok(itm("local:t:real1")?.model === undefined && itm("local:t:real1")?.effort === undefined, "a shell task has no model or effort");
 const sst = (sid) => doc.items.find((i) => i.id === "local:s:" + sid)?.state;
 ok(sst("turnendA") === "waiting", `a turn end written after the board went working shows idle (state=${sst("turnendA")})`);
 ok(sst("turnendB") === "running", `a turn end older than the board's working mark does not (state=${sst("turnendB")})`);

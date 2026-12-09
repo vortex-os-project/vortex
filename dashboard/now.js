@@ -14,7 +14,7 @@
       thisPc: "이 PC", empty: "실행 중인 작업이 없습니다.", loading: "불러오는 중…", noConn: "자료를 못 받았습니다",
       running: "실행 중", queued: "대기 중", held: "보류", waiting: "유휴", done: "완료", failed: "실패", stopped: "멈춤", unknown: "확인 안 됨",
       session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업",
-      kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일",
+      kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
       inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
@@ -28,7 +28,7 @@
       thisPc: "This PC", empty: "No active workloads.", loading: "Loading…", noConn: "No data received",
       running: "running", queued: "queued", held: "held", waiting: "idle", done: "done", failed: "failed", stopped: "stopped", unknown: "unconfirmed",
       session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task",
-      kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks",
+      kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
       inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
@@ -709,19 +709,25 @@
     if (!pop) { pop = document.createElement("div"); pop.id = "nowpop"; pop.setAttribute("role", "tooltip"); pop.hidden = true; document.body.appendChild(pop); }
     return pop;
   }
-  function showPop(el) {
-    const it = byId.get(el.getAttribute("data-id"));
-    if (!it) return;
-    const r = (DOC.resources || []).find((x) => x.id === it.resource);
-    const rows = [
+  // the tooltip's label/value rows; the model row appears only when the item says something
+  function popRows(it, r) {
+    const mdl = [it.model, it.effort].filter((v) => typeof v === "string" && v).join(" · ");
+    return [
       [tr("kState"), `${STATE_GLYPH[it.state] || ""} ${tr(it.state)}`],
       [tr("kKind"), kindLabel(it.kind)],
       [tr("kWhere"), r ? resLabel(r) : ""],
       [tr("kOwner"), it.owner || ""],
+      [tr("kModel"), mdl],
       [tr("kTime"), elapsed(it)],
       [tr("kProgress"), it.progress ? `${it.progress.done}/${it.progress.total}${it.progress.label ? " " + it.progress.label : ""}` : ""],
       [tr("kDetail"), it.detail || ""],
     ].filter(([, v]) => v);
+  }
+  function showPop(el) {
+    const it = byId.get(el.getAttribute("data-id"));
+    if (!it) return;
+    const r = (DOC.resources || []).find((x) => x.id === it.resource);
+    const rows = popRows(it, r);
     const kids = (it._kids || []).slice(0, 8).map((k) => `<li>${esc(STATE_GLYPH[k.state] || "")} ${esc(kindLabel(k.kind))}: ${esc(k.title)} <span class="muted">${esc(elapsed(k))}</span></li>`).join("");
     const p = popEl();
     p.innerHTML = `<div class="ph">${esc(it.title)}</div><dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
@@ -808,6 +814,6 @@
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
   }
-  window.__vxNowTest = { devices: deviceCardsHtml, model: () => model(), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { popRows, devices: deviceCardsHtml, model: () => model(), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
