@@ -94,6 +94,7 @@ function decodeBlob(buf) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let text;
   let alt;
+  let nulText = false; // valid UTF-8 that merely contains NUL bytes: still text
   if (startsWith(b, 0xff, 0xfe, 0, 0)) text = decode32(b.subarray(4), true);
   else if (startsWith(b, 0, 0, 0xfe, 0xff)) text = decode32(b.subarray(4), false);
   else if (startsWith(b, 0xff, 0xfe)) text = b.subarray(2).toString("utf16le");
@@ -102,13 +103,16 @@ function decodeBlob(buf) {
     const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
     if (body.includes(0)) {
       const enc = guessUtf16(body);
-      if (!enc) return null;
-      text = enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le");
+      if (enc) text = enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le");
+      else {
+        // Not UTF-16: valid UTF-8 (NUL is valid) is text that contains NULs; a real binary is not valid UTF-8.
+        try { text = UTF8_STRICT.decode(body); nulText = true; } catch { return null; }
+      }
     } else {
       try { text = UTF8_STRICT.decode(body); } catch { text = WIN1252.decode(body); alt = body.toString("utf8"); }
     }
   }
-  if (text.includes("\0")) return null;
+  if (text.includes(String.fromCharCode(0)) && !nulText) return null;
   // A byte BOM was consumed above; only ONE leading BOM is allowed, so a U+FEFF that follows it stays in the text.
   return { text, alt };
 }
@@ -342,8 +346,8 @@ function hiddenChars(line) {
 
 // `termsToo` false: only the hidden-character check (the public denylist example files hold the very terms
 // the denylist checks look for, but must not hide invisible text).
-function scanLine(line, where, termsToo = true) {
-  for (const h of hiddenChars(line)) findings.push(`${h} — ${where}`);
+function scanLine(line, where, termsToo = true, hiddenToo = true) {
+  if (hiddenToo) for (const h of hiddenChars(line)) findings.push(`${h} — ${where}`);
   if (termsToo) scanTerms(line, where);
 }
 
@@ -369,8 +373,8 @@ function scanIdentity() {
     const ident = git("var", v).replace(/\r?\n$/, "").replace(/\s+\d+\s+[+-]\d{4}$/, "");
     const where = v.toLowerCase().replace(/_/g, " ");
     scanLine(ident, where, false); // hidden characters on the untrimmed text (a leading BOM stays visible)
-    // Terms on the text trimmed of ordinary whitespace and NBSP at both ends, so "^Name" patterns still match.
-    scanTerms(ident.replace(/^[s ]+|[s ]+$/g, ""), where);
+    // Terms on the text trimmed at both ends (String.trim strips whitespace and NBSP), so "^Name" patterns still match.
+    scanTerms(ident.trim(), where);
   }
 }
 
@@ -384,8 +388,8 @@ function scanStaged() {
     git("diff", "--cached", ...NUMSTAT_OPTS, "--diff-filter=ACMR"),
     "",
   );
-  for (const a of added) if (!blobs.wholeKeys.has(`\0${a.file}`)) scanLine(a.text, a.label, !SKIP_FILES.has(a.file));
-  for (const r of blobs.records) scanLine(r.text, r.label, !SKIP_FILES.has(r.file));
+  for (const a of added) if (!blobs.wholeKeys.has(`\0${a.file}`)) scanLine(a.text, a.label, !SKIP_FILES.has(a.file), !blobs.plainKeys.has(`\0${a.file}`));
+  for (const r of blobs.records) scanLine(r.text, r.label, !r.hiddenOnly && !SKIP_FILES.has(r.file));
   scanIdentity();
 }
 
@@ -548,7 +552,9 @@ function rangeAddedLines(revArgs) {
   }
   const listing = ["log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", `--format=${MARK}%H`];
   const blobs = changedBlobRecords(git(...listing, ...RAW_OPTS, ...revArgs), git(...listing, ...NUMSTAT_OPTS, ...revArgs));
-  return [...added.filter((a) => !blobs.wholeKeys.has(`${a.sha}\0${a.file}`)), ...blobs.records];
+  // noHidden: the hidden-character check of a plain text file covers its WHOLE new content (hiddenOnly records), so its added lines skip it.
+  const lines = added.filter((a) => !blobs.wholeKeys.has(`${a.sha}\0${a.file}`)).map((a) => (blobs.plainKeys.has(`${a.sha}\0${a.file}`) ? { ...a, noHidden: true } : a));
+  return [...lines, ...blobs.records];
 }
 
 // The bytes of every changed file decide how it is read, not git's text/binary
@@ -577,9 +583,9 @@ function parseRaw(out, defaultSha) {
     const r = t.match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/);
     if (!r) continue;
     const path = tokens[++i] ?? "";
-    const [, , newMode, oldBlob, blob, status] = r;
+    const [, , newMode, , blob, status] = r;
     if (status === "D" || /^0+$/.test(blob) || newMode === "160000" || !path) continue; // deleted, submodule
-    files.push({ sha, path, blob, oldBlob: /^0+$/.test(oldBlob) ? "" : oldBlob });
+    files.push({ sha, path, blob, mode: newMode });
   }
   return files;
 }
@@ -625,17 +631,17 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
   // Sizes first, so one huge file cannot exhaust memory.
   const sizes = new Map();
   if (files.length) {
-    const ids = [...new Set(files.flatMap((f) => (f.oldBlob ? [f.blob, f.oldBlob] : [f.blob])))];
+    const ids = [...new Set(files.map((f) => f.blob))];
     for (const line of gitBuf(["cat-file", "--batch-check"], { input: ids.join("\n") + "\n" }).toString().split("\n")) {
       const [id, type, size] = line.split(" ");
       if (type === "blob") sizes.set(id, Number(size));
     }
   }
   const small = files.filter((f) => (sizes.get(f.blob) ?? 0) <= BLOB_LIMIT);
-  const oldSmall = small.filter((f) => f.oldBlob && (sizes.get(f.oldBlob) ?? 0) <= BLOB_LIMIT);
-  const blobs = readBlobs([...small.map((f) => f.blob), ...oldSmall.map((f) => f.oldBlob)], sizes);
+  const blobs = readBlobs(small.map((f) => f.blob), sizes);
   const records = [];
   const wholeKeys = new Set();
+  const plainKeys = new Set(); // plain text files: the whole new content is checked for hidden characters
   for (const f of files) {
     const key = `${f.sha}\0${f.path}`;
     const short = f.sha ? f.sha.slice(0, 8) : "";
@@ -645,15 +651,17 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
       if (sizes.has(f.blob) && binary.has(key) && MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — over ${BLOB_LIMIT >> 20} MB and git treats it as binary`);
       continue; // over the limit: git's own diff (if text) was still checked
     }
+    // A symlink's content is a target path: no byte-order-mark allowance. A regular file may start with ONE.
+    const symlink = f.mode === "120000";
+    const label = (n) => `${safeName(f.path)}:${n}${short ? ` (${short})` : ""}`;
     if (!binary.has(key) && isPlainUtf8(buf)) {
-      // The diff shows only added lines. A file that started with an (allowed) BOM and now has a line before it
-      // has the BOM pushed to a later line as unchanged context: refuse it.
-      const old = f.oldBlob ? blobs.get(f.oldBlob) : null;
-      if (old && startsWith(old, 0xef, 0xbb, 0xbf) && !startsWith(buf, 0xef, 0xbb, 0xbf)) {
-        const at = buf.toString("utf8").split(/\n/).findIndex((l) => l.startsWith(String.fromCodePoint(0xfeff)));
-        if (at > 0) findings.push(`hidden character U+FEFF (byte order mark) at column 1 — ${safeName(f.path)}:${at + 1}${short ? ` (${short})` : ""}: the file's BOM is no longer at its start`);
-      }
-      continue; // the diff's added lines are right
+      // Whole new content, not only the added lines: a hidden character on an unchanged line of an edited file is refused too
+      // (the tree is kept clean). The diff's added lines still get the term checks.
+      plainKeys.add(key);
+      let whole = UTF8_STRICT.decode(buf); // ignoreBOM: a leading U+FEFF is kept
+      if (!symlink && whole.charCodeAt(0) === 0xfeff) whole = whole.slice(1);
+      whole.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: label(n + 1), file: f.path, sha: f.sha, hiddenOnly: true, keywordOnly: true }));
+      continue;
     }
     wholeKeys.add(key);
     const d = decodeBlob(buf);
@@ -662,10 +670,11 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
       continue; // genuinely binary (an image, an archive): nothing to read
     }
     const tag = `${short ? `${short}, ` : ""}whole file`;
+    if (symlink && startsWith(buf, 0xef, 0xbb, 0xbf)) d.text = String.fromCodePoint(0xfeff) + d.text;
     d.text.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag})`, file: f.path, sha: f.sha }));
     if (d.alt) d.alt.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: `${safeName(f.path)}:${n + 1} (${tag}, as UTF-8)`, file: f.path, sha: f.sha, keywordOnly: true }));
   }
-  return { records, wholeKeys };
+  return { records, wholeKeys, plainKeys };
 }
 
 
@@ -771,7 +780,7 @@ else if (mode === "--range" && arg) {
   // the semantic layer below must never be sent a line the keyword layer
   // has not seen.
   const added = rangeAddedLines([arg, ...rest]);
-  for (const a of added) scanLine(a.text, a.label, !SKIP_FILES.has(a.file));
+  for (const a of added) scanLine(a.text, a.label, !a.hiddenOnly && !SKIP_FILES.has(a.file), !a.noHidden);
   // File names are public too (and are sent in the semantic headers).
   // A name in which a secret-shaped value is found is reported by number only.
   for (const f of rangeFileNames([arg, ...rest])) {

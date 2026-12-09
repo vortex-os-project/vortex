@@ -740,7 +740,7 @@ test("--range / --staged: prose git treats as binary (-diff attribute, UTF-16) i
     g("reset", "-q", "--hard", start);
 
     // 3. truly undecodable "prose" is refused, not passed unseen
-    writeFileSync(join(repo, "blob.md"), Buffer.from([0x61, 0x00, 0x62, 0x00, 0x00, 0x63]));
+    writeFileSync(join(repo, "blob.md"), Buffer.from([0x61, 0x00, 0x62, 0x00, 0x00, 0xff])); // NUL bytes and not valid UTF-8
     g("add", "blob.md");
     g("commit", "-q", "--no-verify", "-m", "docs: blob");
     r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
@@ -1452,5 +1452,103 @@ test("hidden characters: --range ignores deleted paths but still refuses a renam
     assert.match(r.out, /U\+200B/);
   } finally {
     g("reset", "-q", "--hard", start);
+  }
+});
+
+const BOM = U(0xfeff);
+const bomBytes = Buffer.from([0xef, 0xbb, 0xbf]);
+
+test("hidden characters: the WHOLE new file is checked; a BOM is allowed only at byte 0 (--staged and --range)", async () => {
+  const start = g("rev-parse", "HEAD");
+  try {
+    // (a) a BOM pushed to line 2 by an inserted line, which itself starts with a second BOM
+    writeFileSync(join(repo, "top.md"), Buffer.concat([bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "top.md");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 0, "(d) a normal BOM at the start still passes: " + r.out);
+    g("commit", "-q", "--no-verify", "-m", "add bom file");
+    const base = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "top.md"), Buffer.concat([bomBytes, Buffer.from("new top\n"), bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "top.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* top\.md:2\b/);
+    assert.equal((r.out.match(/U\+FEFF/g) ?? []).length, 1, "reported once: " + r.out);
+    g("commit", "-q", "--no-verify", "-m", "second bom");
+    r = await guard(["--range", base + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* top\.md:2\b/);
+    assert.equal((r.out.match(/U\+FEFF/g) ?? []).length, 1, "reported once: " + r.out);
+    g("reset", "-q", "--hard", start);
+
+    // (b) the only hidden character sits on an unchanged old line: editing the file is refused (the tree is kept clean)
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644," + execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: "ok\nold " + U(0x200b) + "line\n", env: cleanEnv() }).toString().trim() + ",old.md");
+    g("commit", "-q", "--no-verify", "-m", "old hidden");
+    const old = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "old.md"), "ok\nold " + U(0x200b) + "line\nnew line\n");
+    g("add", "old.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B .* old\.md:2\b/);
+    g("commit", "-q", "--no-verify", "-m", "edit old");
+    r = await guard(["--range", old + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B .* old\.md:2\b/);
+    g("reset", "-q", "--hard", start);
+
+    // (c) a symlink whose target starts with U+FEFF: no BOM allowance (made through the index, no OS symlink support needed)
+    const blob = execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: BOM + "target.md", env: cleanEnv() }).toString().trim();
+    g("update-index", "--add", "--cacheinfo", "120000," + blob + ",link.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* link\.md:1\b/);
+    g("commit", "-q", "--no-verify", "-m", "bom symlink");
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* link\.md:1\b/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: a file with a NUL byte but valid UTF-8 is checked; a real binary is still skipped", async () => {
+  const start = g("rev-parse", "HEAD");
+  try {
+    const nul = String.fromCharCode(0);
+    writeFileSync(join(repo, "nulbyte.js"), "const s = " + JSON.stringify("a") + "; // " + nul + "\n// " + U(0x202e) + " hidden\n");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from([0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0xff, 0x80, 0, 0x9c])]);
+    writeFileSync(join(repo, "pic.png"), png);
+    g("add", "nulbyte.js", "pic.png");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+202E .* nulbyte.js:2\b/);
+    assert.doesNotMatch(r.out, /pic\.png/);
+    g("commit", "-q", "--no-verify", "-m", "nul js");
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+202E .* nulbyte.js:2\b/);
+    assert.doesNotMatch(r.out, /pic\.png/);
+    g("reset", "-q", "--hard", start);
+    writeFileSync(join(repo, "pic.png"), png);
+    g("add", "pic.png");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 0, "a PNG-like blob passes: " + r.out);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: an author name starting with the letter s is not trimmed (denylist 'sarah' and '^sarah')", async () => {
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  mkdirSync(dirname(deny), { recursive: true });
+  try {
+    for (const entry of [{ literals: ["sarah"] }, { patterns: ["^sarah"] }]) {
+      writeFileSync(deny, JSON.stringify(entry));
+      const r = await guard(["--staged"], { GIT_AUTHOR_NAME: "sarah" });
+      assert.equal(r.code, 1, JSON.stringify(entry) + ": " + r.out);
+      assert.match(r.out, /git author ident/);
+    }
+  } finally {
+    rmSync(deny, { force: true });
   }
 });
