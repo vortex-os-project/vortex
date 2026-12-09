@@ -1372,7 +1372,7 @@ function nowModelEffort(path, host) {
   const key = host + "|" + path;
   const hit = nowModelCache.get(key);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.v;
-  let v;
+  let v, failed = false;
   let fd;
   try {
     fd = nowOpenRegular(path);
@@ -1398,8 +1398,9 @@ function nowModelEffort(path, host) {
       }
       if (model || effort) { v = { model, effort }; break; }
     }
-  } catch { v = undefined; }
+  } catch { v = undefined; failed = true; }   // a failed read is never cached
   finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+  if (failed) return undefined;
   if (nowModelCache.size >= 500) nowModelCache.clear();
   nowModelCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, v });
   return v;

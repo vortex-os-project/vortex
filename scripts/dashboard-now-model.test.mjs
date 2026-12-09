@@ -15,7 +15,7 @@ const d = src.indexOf("function localNow(");
 const body = src.slice(a, b) + "\n" + src.slice(src.indexOf("const NOW_OPEN_FLAGS"), src.indexOf("function nowTaskNotices")) + "\n" + src.slice(c, d)
   + "\nreturn { nowModelEffort, nowSubagentModel, nowTag };";
 const { nowModelEffort, nowSubagentModel, nowTag } = new Function("statSync", "openSync", "readSync", "closeSync", "Buffer", "fstatSync", "fsConstants", "sep", body)(
-  statSync, openSync, readSync, closeSync, Buffer, fstatSync, fsConstants, sep);
+  statSync, (...x) => { if (globalThis.__failOpen) throw new Error("boom"); return openSync(...x); }, readSync, closeSync, Buffer, fstatSync, fsConstants, sep);
 
 const ok = (cond, m) => { console.log((cond ? "PASS " : "FAIL ") + m); if (!cond) process.exitCode = 1; };
 const dir = mkdtempSync(join(tmpdir(), "vx-model-"));
@@ -56,6 +56,15 @@ writeFileSync(onlyModel, jl(asst("claude-opus-5-5", undefined)));
 v = nowModelEffort(onlyModel, "claude");
 ok(v?.model === "claude-opus-5-5" && v?.effort === undefined, "only a model: effort stays absent");
 ok(nowModelEffort(join(dir, "gone.jsonl"), "claude") === undefined, "unreadable path: nothing");
+{ // 8. a failed read is not cached for good
+  const fp = join(dir, "flaky.jsonl");
+  writeFileSync(fp, jl(asst("claude-opus-5-5", "high")));
+  globalThis.__failOpen = true;
+  const bad = nowModelEffort(fp, "claude");
+  globalThis.__failOpen = false;
+  const good = nowModelEffort(fp, "claude");
+  ok(bad === undefined && good?.model === "claude-opus-5-5", "failed read: not cached, next call recovers while the file is unchanged");
+}
 const synth = join(dir, "syn.jsonl");
 writeFileSync(synth, jl(asst("<synthetic>", undefined)));
 ok(nowModelEffort(synth, "claude") === undefined, "synthetic placeholder model is not shown");
@@ -84,7 +93,10 @@ const ko = load("ko"), en = load("en");
 const row = (h, it) => h.popRows(it, null).find(([k]) => k === "모델" || k === "Model");
 ok(row(ko, { ...base, model: "claude-sonnet-5-5", effort: "medium" })?.[1] === "claude-sonnet-5-5, medium" && row(ko, { ...base, model: "m", effort: "e" })[0] === "모델", "tooltip (ko): one row 'model, effort'");
 ok(row(en, { ...base, model: "m", effort: "high" })?.[0] === "Model", "tooltip (en): label is Model");
-ok(row(ko, { ...base, model: "only-model" })?.[1] === "only-model" && row(ko, { ...base, effort: "high" })?.[1] === "high", "tooltip: either value alone is shown");
+const erow = (h, it) => h.popRows(it, null).find(([k]) => k === "추론 강도" || k === "Effort");
+ok(row(ko, { ...base, model: "only-model" })?.[1] === "only-model", "tooltip: a model alone is shown under Model");
+ok(row(ko, { ...base, effort: "high" }) === undefined && erow(ko, { ...base, effort: "high" })?.[1] === "high" && erow(en, { ...base, effort: "high" })?.[0] === "Effort", "tooltip: effort alone is labelled Effort, never Model");
+ok(erow(ko, { ...base, model: "m", effort: "high" }) === undefined, "tooltip: with both, only the Model row is shown");
 ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) === undefined, "tooltip: no row when unknown");
 
 // 8. pixel shop: a parent keeps its size, children are smaller and joined by lines; orphans render as before
@@ -99,6 +111,24 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   ok(["p1", "c1", "c2"].every((id) => family.includes('data-id="' + id + '"')), "pixel shop: parent and children keep their click targets");
   const orphan = sceneOf([it("o1", { parent: "gone", kind: "subagent" })]);
   ok(count(orphan, /class="plink"/g) === 0 && count(orphan, /scale\(1\.6\)/g) === 1 && orphan.includes('data-id="o1"'), "pixel shop: an orphan child renders as a normal figure");
+}
+
+{ // 5/9/10. top-level items first, room for the "more" label, no overlapping hit areas
+  const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", rank: 1, ...extra });
+  const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
+  const kids = Array.from({ length: 8 }, (_, i) => it("k" + i, { parent: "p", kind: "subagent", rank: 99 }));
+  en.set(doc([it("p", { rank: 1 }), ...kids, it("q", { rank: 2 })]));
+  const sc = en.sceneC();
+  ok(sc.includes('data-id="q"') && sc.includes('data-id="p"'), "pixel shop: a later independent item is not pushed out by an earlier parent's children");
+  const NUM = "[0-9.-]+";
+  ok(new RegExp("[+][0-9]+ more").test(sc), "pixel shop: children that do not fit are counted in more");
+  const rects = sc.match(new RegExp("<rect[^>]*class=.hit.[^>]*>", "g")) || [];
+  const xs = rects.map((r) => ({ x: +new RegExp(" x=.(" + NUM + ").").exec(r)[1], w: +new RegExp("width=.(" + NUM + ").").exec(r)[1] })).sort((p, q) => p.x - q.x);
+  let overlap = false; for (let i = 1; i < xs.length; i++) if (xs[i - 1].x + xs[i - 1].w > xs[i].x + 0.001) overlap = true;
+  ok(xs.length >= 3 && !overlap, "pixel shop: click areas of neighbouring figures do not overlap");
+  const mm = new RegExp("<text x=.(" + NUM + ").[^>]*>[+][0-9]+ more").exec(sc);
+  const tx = [...sc.matchAll(new RegExp("<text x=.(" + NUM + ").[^>]*class=.tm2.", "g"))].map((m) => +m[1]);
+  ok(!!mm && tx.length > 0 && Math.max(...tx) + 24 < +mm[1] - 30, "pixel shop: more label sits clear of the last figure time text");
 }
 
 rmSync(dir, { recursive: true, force: true });

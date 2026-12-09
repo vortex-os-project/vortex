@@ -14,7 +14,7 @@
       thisPc: "이 PC", empty: "실행 중인 작업이 없습니다.", loading: "불러오는 중…", noConn: "자료를 못 받았습니다",
       running: "실행 중", queued: "대기 중", held: "보류", waiting: "유휴", done: "완료", failed: "실패", stopped: "멈춤", unknown: "확인 안 됨",
       session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업",
-      kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델",
+      kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델", kEffort: "추론 강도",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
       inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
@@ -28,7 +28,7 @@
       thisPc: "This PC", empty: "No active workloads.", loading: "Loading…", noConn: "No data received",
       running: "running", queued: "queued", held: "held", waiting: "idle", done: "done", failed: "failed", stopped: "stopped", unknown: "unconfirmed",
       session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task",
-      kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model",
+      kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model", kEffort: "Effort",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
       inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
@@ -512,10 +512,24 @@
       const per = 92, kper = 60, KS = 0.65, avail = W - cx0 - 40;
       const runIds = new Set(r.running.map((i) => i.id));
       const groups = r.running.filter((i) => !(i.parent && runIds.has(i.parent))).map((p) => ({ p, ks: r.running.filter((k) => k.parent === p.id) }));
-      let used = 0, shown = 0, gx = cx0;
-      for (const g of groups) {
-        if (used + per > avail && shown) break;
-        g.ks = g.ks.slice(0, Math.max(0, Math.floor((avail - used - per) / kper)));
+      // row space goes to the top-level items first, in sort order; children only use what is left
+      // (a child that does not fit is counted in the "more" label). Space for that label is reserved when needed.
+      const plan = (room) => {
+        let used = 0, n = 0;
+        for (const g of groups) { if (used + per > room && n) break; used += per; n++; }
+        let left = room - used, kidsShown = 0;
+        const out = groups.slice(0, n).map((g) => {
+          const take = Math.max(0, Math.min(g.ks.length, Math.floor(left / kper)));
+          left -= take * kper; kidsShown += take;
+          return { p: g.p, ks: g.ks.slice(0, take) };
+        });
+        return { out, shown: n + kidsShown };
+      };
+      let pl = plan(avail);
+      if (pl.shown < r.running.length) pl = plan(avail - (textW(tr("more", r.running.length), 11.5) + 12));
+      let used = 0, gx = cx0;
+      const shown = pl.shown;
+      for (const g of pl.out) {
         const it = g.p, x = gx;
         let lines = "", kids = "";
         g.ks.forEach((k, j) => {
@@ -524,12 +538,12 @@
           kids += G(k, sprite(kx, ky, k.kind === "session" ? "pstaff" : "pbot", k.state === "running", 1.6 * KS) +
             `<rect class="pxmon" x="${kx + 38 * KS}" y="${cy - 22 * KS - 2}" width="${26 * KS}" height="${20 * KS}"/>` +
             `<text x="${kx + 16}" y="${cy - kh - 6}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(k.title, kper - 4, 9.5))}</text>` +
-            `<text x="${kx + 16}" y="${cy + 30}" class="tm2" style="font-size:9.5px" text-anchor="middle">${esc(elapsed(k))}</text>`, [kx - 6, cy - kh - 20, kper - 2, kh + 56]);
+            `<text x="${kx + 16}" y="${cy + 30}" class="tm2" style="font-size:9.5px" text-anchor="middle">${esc(elapsed(k))}</text>`, [kx - 6, cy - kh - 20, kper - 8, kh + 56]);
         });
         s += lines + G(it, sprite(x, cy - 58, it.kind === "session" ? "pstaff" : "pbot", it.state === "running") +
           `<rect class="pxmon" x="${x + 38}" y="${cy - 22}" width="26" height="20"/>` +
           T(x + 30, cy - 66, clipW(it.title + kidsNote(it), per - 6, 11), "sm", "middle") + T(x + 30, cy + 30, elapsed(it), "tm2", "middle"), [x - 12, cy - 82, per - 4, 120]) + kids;
-        used += per + g.ks.length * kper; gx = cx0 + used; shown += 1 + g.ks.length;
+        used += per + g.ks.length * kper; gx = cx0 + used;
       }
       const cap = shown;
       if (r.running.length > cap) s += T(W - 40, cy + 30, tr("more", r.running.length - cap), "sm", "end");
@@ -728,13 +742,14 @@
   }
   // the tooltip's label/value rows; the model row appears only when the item says something
   function popRows(it, r) {
-    const mdl = [it.model, it.effort].filter((v) => typeof v === "string" && v).join(", ");
+    const mv = typeof it.model === "string" && it.model ? it.model : "", ev = typeof it.effort === "string" && it.effort ? it.effort : "";
+    const mdl = [mv, ev].filter(Boolean).join(", ");
     return [
       [tr("kState"), `${STATE_GLYPH[it.state] || ""} ${tr(it.state)}`],
       [tr("kKind"), kindLabel(it.kind)],
       [tr("kWhere"), r ? resLabel(r) : ""],
       [tr("kOwner"), it.owner || ""],
-      [tr("kModel"), mdl],
+      [tr(mv ? "kModel" : "kEffort"), mdl],
       [tr("kTime"), elapsed(it)],
       [tr("kProgress"), it.progress ? `${it.progress.done}/${it.progress.total}${it.progress.label ? " " + it.progress.label : ""}` : ""],
       [tr("kDetail"), it.detail || ""],
