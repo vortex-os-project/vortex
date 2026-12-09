@@ -41,7 +41,7 @@ button runs `vortex doctor`, which includes `npm audit` (unless
 `updates.check` is `"off"`) and so contacts the npm registry; the
 "npm audit fix" button does too, and after any fix button (reindex,
 rebuild-ontos, ...) the health check re-runs automatically, so its `npm audit`
-contacts the registry then as well. The "running now" slot contacts only the
+contacts the registry then as well. The "Active Workloads" slot contacts only the
 sources you list in `dashboard.now.sources` (none by default).
 
 ## "Active Workloads" slot (formerly "Running now")
@@ -182,14 +182,14 @@ extra docs/diagram pages — see `pages.mjs`; must live inside the instance),
   by server routes, the hamburger menu via injected `window.__vxPages`, and the
   launcher's page-script self-check).
 - `menu.js` — shared hamburger menu, injected into every served HTML page.
-- `now.js` — the "running now" slot on the dashboard page (reads `/api/now`).
+- `now.js` — the "Active Workloads" slot on the dashboard page (reads `/api/now`).
 - `index.html` / `concepts.html` / `code-map.html` / `code-map-viz.html` — pages.
 - Routes: `/` (dashboard) · `/graph` (knowledge-graph viewer) · `/ontology`
   (the same viewer in ontology mode, with the domain/range rule table) ·
   `/extraction` (per-item extraction status and run buttons) · `/concepts` ·
   `/code-map` · `/code-map/viz` · `/view?path=…` (read-only viewer for `.md` /
   `.jsonl` files inside `data/`) · `/pages/<slug>` (docs pages from `pages.mjs`) ·
-  `/api/now` (the "running now" data, `vortex-now/1`).
+  `/api/now` (the "Active Workloads" data, `vortex-now/1`).
 
 ## Notes
 

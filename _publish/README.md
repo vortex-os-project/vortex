@@ -175,7 +175,7 @@ knowledge-graph extraction runs, code-map register / analyze / remove), and
 with extraction sync on, opening the extraction view may start a background
 rebuild. See `dashboard/README.md` for exactly what each button writes.
 
-Its first section, **running now**, shows what is running at this moment, so a
+Its first section, **Active Workloads** (formerly "running now"), shows what is running at this moment, so a
 progress check is a glance instead of a question to the agent: each Claude Code
 session on this machine with its sub-agents, background commands, `codex exec`
 cross-checks and scheduled prompts (recorded by an asynchronous hook into
