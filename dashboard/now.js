@@ -10,28 +10,28 @@
 
   const L = {
     ko: {
-      title: "지금 돌아가는 일", viewA: "기계와 줄", viewB: "컨베이어", viewC: "픽셀 가게", viewList: "목록",
-      thisPc: "이 PC", empty: "지금 돌아가는 일이 없습니다.", loading: "불러오는 중…", noConn: "자료를 못 받았습니다",
-      running: "도는 중", queued: "줄 서 있음", held: "보류", waiting: "대기", done: "끝남", failed: "실패", stopped: "멈춤", unknown: "확인 안 됨",
+      title: "작업 현황", viewA: "실행기와 대기열", viewB: "컨베이어", viewC: "픽셀 가게", viewList: "목록",
+      thisPc: "이 PC", empty: "실행 중인 작업이 없습니다.", loading: "불러오는 중…", noConn: "자료를 못 받았습니다",
+      running: "실행 중", queued: "대기 중", held: "보류", waiting: "유휴", done: "완료", failed: "실패", stopped: "멈춤", unknown: "확인 안 됨",
       session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업",
       kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
-      srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `쉬는 세션 ${n}개는 숨김`,
-      inLine: (n) => `줄 ${n}건`, slot: (n) => `칸${n}`, freeSlot: "빈 칸", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
+      srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
+      inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
       rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
-      lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "끝난 일", endedAgo: (s) => `${s} 전 끝남`,
-      sumRun: "도는 일", sumLine: "줄", sumDone: "최근 끝남", sumSlots: (a, b) => `칸 ${a}/${b}`,
-      moreSlots: (n, busy) => `칸 ${n}개 더${busy ? ` (도는 일 ${busy})` : ""}`,
+      lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
+      sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
+      moreSlots: (n, busy) => `슬롯 ${n}개 더${busy ? ` (실행 중 ${busy})` : ""}`,
     },
     en: {
-      title: "Running now", viewA: "Machines", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
-      thisPc: "This PC", empty: "Nothing is running right now.", loading: "Loading…", noConn: "No data received",
+      title: "Active Workloads", viewA: "Runners & queues", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
+      thisPc: "This PC", empty: "No active workloads.", loading: "Loading…", noConn: "No data received",
       running: "running", queued: "queued", held: "held", waiting: "idle", done: "done", failed: "failed", stopped: "stopped", unknown: "unconfirmed",
       session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task",
       kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
-      inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "free", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
+      inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
       rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
       lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
@@ -410,12 +410,15 @@
       for (let x = 50; x < W - 50; x += 60) s += `<circle class="roller" cx="${x}" cy="${by + 8}" r="4.5"/>`;
       // station: a press with one chamber per slot, or one open press for a resource without slots
       if (slotted) {
-        s += `<rect class="machine${r.state === "down" || r.state === "maint" ? " off" : ""}" x="${sx}" y="${top}" width="${sw}" height="${stationH}" rx="6"/>` +
-          T(sx + 10, top + 18, clipW(`${resLabel(r)} · ${Math.min(r.running.length, r.slots)}/${r.slots}`, sw - 20, 11.5), "sm");
-        // the press shows up to 8 chambers; the rest are counted (with how many of them are busy)
+        // the press shows up to 8 chambers; the rest are counted (with how many of them are busy).
+        // The count is placed first so the title on the left is clipped to the room it leaves.
         const plan = slotPlan(r, Math.min(32, r.slots));
         const hidden = plan.length - nSlots, hiddenBusy = plan.slice(nSlots).filter(Boolean).length;
-        if (hidden > 0) s += T(sx + sw - 10, top + 18, tr("moreSlots", hidden, hiddenBusy), "sm", "end");
+        const moreTxt = hidden > 0 ? tr("moreSlots", hidden, hiddenBusy) : "";
+        const moreW = moreTxt ? textW(moreTxt, 11.5) + 12 : 0;
+        s += `<rect class="machine${r.state === "down" || r.state === "maint" ? " off" : ""}" x="${sx}" y="${top}" width="${sw}" height="${stationH}" rx="6"/>` +
+          T(sx + 10, top + 18, clipW(`${resLabel(r)} · ${Math.min(r.running.length, r.slots)}/${r.slots}`, Math.max(24, sw - 20 - moreW), 11.5), "sm");
+        if (moreTxt) s += T(sx + sw - 10, top + 18, moreTxt, "sm", "end");
         for (let i = 0; i < nSlots; i++) {
           const col = i % 4, row = Math.floor(i / 4);
           const qx = sx + 8 + col * (cw + 8), qy = top + 26 + row * (ch + 8), cx = qx + cw / 2;
