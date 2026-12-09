@@ -344,7 +344,10 @@ function hiddenChars(line) {
 // the denylist checks look for, but must not hide invisible text).
 function scanLine(line, where, termsToo = true) {
   for (const h of hiddenChars(line)) findings.push(`${h} — ${where}`);
-  if (!termsToo) return;
+  if (termsToo) scanTerms(line, where);
+}
+
+function scanTerms(line, where) {
   const lower = line.toLowerCase();
   for (const lit of deny.literals) if (lower.includes(lit)) findings.push(`personal/company term "${lit}" — ${where}`);
   for (const re of deny.patterns) if (re.test(line)) findings.push(`denylist pattern /${re.source}/ — ${where}`);
@@ -364,7 +367,10 @@ function scanIdentity() {
   for (const v of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
     // Drop the trailing "<timestamp> <tz>" so only name + email are checked.
     const ident = git("var", v).replace(/\r?\n$/, "").replace(/\s+\d+\s+[+-]\d{4}$/, "");
-    scanLine(ident, v.toLowerCase().replace(/_/g, " "));
+    const where = v.toLowerCase().replace(/_/g, " ");
+    scanLine(ident, where, false); // hidden characters on the untrimmed text (a leading BOM stays visible)
+    // Terms on the text trimmed of ordinary whitespace and NBSP at both ends, so "^Name" patterns still match.
+    scanTerms(ident.replace(/^[s ]+|[s ]+$/g, ""), where);
   }
 }
 
@@ -571,9 +577,9 @@ function parseRaw(out, defaultSha) {
     const r = t.match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/);
     if (!r) continue;
     const path = tokens[++i] ?? "";
-    const [, , newMode, , blob, status] = r;
+    const [, , newMode, oldBlob, blob, status] = r;
     if (status === "D" || /^0+$/.test(blob) || newMode === "160000" || !path) continue; // deleted, submodule
-    files.push({ sha, path, blob });
+    files.push({ sha, path, blob, oldBlob: /^0+$/.test(oldBlob) ? "" : oldBlob });
   }
   return files;
 }
@@ -619,14 +625,15 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
   // Sizes first, so one huge file cannot exhaust memory.
   const sizes = new Map();
   if (files.length) {
-    const ids = [...new Set(files.map((f) => f.blob))];
+    const ids = [...new Set(files.flatMap((f) => (f.oldBlob ? [f.blob, f.oldBlob] : [f.blob])))];
     for (const line of gitBuf(["cat-file", "--batch-check"], { input: ids.join("\n") + "\n" }).toString().split("\n")) {
       const [id, type, size] = line.split(" ");
       if (type === "blob") sizes.set(id, Number(size));
     }
   }
   const small = files.filter((f) => (sizes.get(f.blob) ?? 0) <= BLOB_LIMIT);
-  const blobs = readBlobs(small.map((f) => f.blob), sizes);
+  const oldSmall = small.filter((f) => f.oldBlob && (sizes.get(f.oldBlob) ?? 0) <= BLOB_LIMIT);
+  const blobs = readBlobs([...small.map((f) => f.blob), ...oldSmall.map((f) => f.oldBlob)], sizes);
   const records = [];
   const wholeKeys = new Set();
   for (const f of files) {
@@ -638,7 +645,16 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
       if (sizes.has(f.blob) && binary.has(key) && MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — over ${BLOB_LIMIT >> 20} MB and git treats it as binary`);
       continue; // over the limit: git's own diff (if text) was still checked
     }
-    if (!binary.has(key) && isPlainUtf8(buf)) continue; // the diff's added lines are right
+    if (!binary.has(key) && isPlainUtf8(buf)) {
+      // The diff shows only added lines. A file that started with an (allowed) BOM and now has a line before it
+      // has the BOM pushed to a later line as unchanged context: refuse it.
+      const old = f.oldBlob ? blobs.get(f.oldBlob) : null;
+      if (old && startsWith(old, 0xef, 0xbb, 0xbf) && !startsWith(buf, 0xef, 0xbb, 0xbf)) {
+        const at = buf.toString("utf8").split(/\n/).findIndex((l) => l.startsWith(String.fromCodePoint(0xfeff)));
+        if (at > 0) findings.push(`hidden character U+FEFF (byte order mark) at column 1 — ${safeName(f.path)}:${at + 1}${short ? ` (${short})` : ""}: the file's BOM is no longer at its start`);
+      }
+      continue; // the diff's added lines are right
+    }
     wholeKeys.add(key);
     const d = decodeBlob(buf);
     if (!d) {
@@ -659,7 +675,7 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
 // per-run marker plus a hash, which no name can be. Merges list what they
 // bring in relative to their first parent.
 function rangeFileNames(revArgs) {
-  const out = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", "--name-only", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
+  const out = git("log", ...LOG_OPTS, "--root", "--diff-merges=first-parent", "--name-only", "--diff-filter=d", "-z", "--no-ext-diff", "--no-textconv", `--format=${MARK}%h`, ...revArgs);
   const names = [];
   let short = "";
   let afterHeader = false;

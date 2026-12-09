@@ -1383,3 +1383,74 @@ test("the caller's repository (inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FIL
   assert.equal(d("status", "--porcelain"), "");
   assert.equal(d("branch", "--list").trim(), "* main");
 });
+
+test("hidden characters: a BOM pushed below line 1 by an inserted line is refused (--staged and --range)", async () => {
+  const start = g("rev-parse", "HEAD");
+  const bomBytes = Buffer.from([0xef, 0xbb, 0xbf]);
+  try {
+    writeFileSync(join(repo, "pushed.md"), Buffer.concat([bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "pushed.md");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 0, `a BOM at the very start is still allowed: ${r.out}`);
+    g("commit", "-q", "--no-verify", "-m", "add bom file");
+    const base = g("rev-parse", "HEAD");
+    writeFileSync(join(repo, "pushed.md"), Buffer.concat([Buffer.from("new top line\n"), bomBytes, Buffer.from("first\nsecond\n")]));
+    g("add", "pushed.md");
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* pushed\.md:2\b/);
+    g("commit", "-q", "--no-verify", "-m", "push the bom down");
+    r = await guard(["--range", `${base}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+FEFF .* pushed\.md:2\b/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
+
+test("hidden characters: an author name led by NBSP still meets a '^Name' denylist pattern", async () => {
+  const deny = join(repo, "_publish", "scripts", "leak-denylist.json");
+  mkdirSync(dirname(deny), { recursive: true });
+  mkdirSync(dirname(deny), { recursive: true });
+  mkdirSync(dirname(deny), { recursive: true });
+  writeFileSync(deny, JSON.stringify({ patterns: ["^FixtureName"] }));
+  try {
+    const r = await guard(["--staged"], { GIT_AUTHOR_NAME: U(0xa0) + "FixtureName" });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /denylist pattern \/\^FixtureName\/ — git author ident/);
+  } finally {
+    rmSync(deny, { force: true });
+  }
+});
+
+test("hidden characters: --range ignores deleted paths but still refuses a rename to a hidden-character name", async () => {
+  const start = g("rev-parse", "HEAD");
+  const odd = `cleanup${U(0x200b)}.md`;
+  try {
+    commitPath(odd, "plain line\n", "docs: odd name");
+    const added = g("rev-parse", "HEAD");
+    let r = await guard(["--range", `${start}..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    g("-c", "core.protectNTFS=false", "update-index", "--force-remove", odd);
+    g("commit", "-q", "-m", "docs: remove odd name");
+    r = await guard(["--range", `${added}..HEAD`]);
+    assert.equal(r.code, 0, `a deletion must not be blocked: ${r.out}`);
+    const blob = g("rev-parse", `${added}:${odd}`);
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob},${odd}`);
+    g("commit", "-q", "-m", "docs: restore");
+    const restored = g("rev-parse", "HEAD");
+    g("-c", "core.protectNTFS=false", "update-index", "--force-remove", odd);
+    g("update-index", "--add", "--cacheinfo", `100644,${blob},plain-name.md`);
+    g("commit", "-q", "-m", "docs: rename to a plain name");
+    r = await guard(["--range", `${restored}..HEAD`]);
+    assert.equal(r.code, 0, `a rename to a clean name is fine: ${r.out}`);
+    g("-c", "core.protectNTFS=false", "update-index", "--force-remove", "plain-name.md");
+    g("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob},renamed${U(0x200b)}.md`);
+    g("commit", "-q", "-m", "docs: rename to hidden");
+    r = await guard(["--range", `HEAD~1..HEAD`]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /U\+200B/);
+  } finally {
+    g("reset", "-q", "--hard", start);
+  }
+});
