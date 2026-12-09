@@ -41,6 +41,9 @@ import { readFileSync, existsSync, writeFileSync, chmodSync, mkdirSync } from "n
 //   UTF-32 LE/BE BOM, UTF-16 LE/BE BOM, UTF-8 BOM → that encoding
 //   no BOM but NUL bytes → UTF-16 LE/BE if NULs sit in alternate positions
 //                           (ASCII-heavy UTF-16 without a BOM), else binary
+//   EXCEPT a path that names text or code (TEXT_PATH): that file is ALWAYS text.
+//     BOM → decode as above; no BOM → UTF-8 read leniently (a bad byte becomes
+//     U+FFFD), NULs kept, UTF-16 never guessed. NULs never make it binary.
 //   no NUL, valid UTF-8   → UTF-8
 //   no NUL, invalid UTF-8 → Windows-1252 (Latin-1), plus the lossy UTF-8
 //                           reading as `alt` so the keyword layer tries both
@@ -80,6 +83,18 @@ function guessUtf16(b) {
 // "^…" denylist pattern from matching it.
 const stripBom = (s) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
 
+// Paths that name text or code: such a file is read as text whatever its bytes are, so stray NUL or
+// invalid bytes cannot hide a hidden character from the check (Trojan Source).
+const TEXT_EXT = new Set(("js mjs cjs ts tsx jsx json jsonc md txt yml yaml toml sh bash ps1 psm1 py rb go rs java kt c h cc cpp hpp cs php " +
+  "html htm css scss svg xml sql ini cfg conf env gitignore gitattributes editorconfig lock").split(" "));
+function isTextPath(path) {
+  const name = String(path).split(String.fromCharCode(92)).join("/").split("/").pop().toLowerCase();
+  const dot = name.lastIndexOf(".");
+  if (dot === -1) return name.startsWith("dockerfile") || name.startsWith("makefile");
+  return TEXT_EXT.has(name.slice(dot + 1));
+}
+const UTF8_LENIENT = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
+
 const startsWith = (b, ...bytes) => b.length >= bytes.length && bytes.every((x, i) => b[i] === x);
 
 /** True if the bytes are plain UTF-8 text: no UTF-16/32 BOM, no NUL, valid UTF-8. */
@@ -90,11 +105,10 @@ function isPlainUtf8(b) {
 }
 
 /** Decodes bytes as described above: { text, alt? }, or null for binary content. */
-function decodeBlob(buf) {
+function decodeBlob(buf, textPath = false) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let text;
   let alt;
-  let nulText = false; // valid UTF-8 that merely contains NUL bytes: still text
   if (startsWith(b, 0xff, 0xfe, 0, 0)) text = decode32(b.subarray(4), true);
   else if (startsWith(b, 0, 0, 0xfe, 0xff)) text = decode32(b.subarray(4), false);
   else if (startsWith(b, 0xff, 0xfe)) text = b.subarray(2).toString("utf16le");
@@ -103,16 +117,20 @@ function decodeBlob(buf) {
     const body = startsWith(b, 0xef, 0xbb, 0xbf) ? b.subarray(3) : b;
     if (body.includes(0)) {
       const enc = guessUtf16(body);
-      if (enc) text = enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le");
-      else {
-        // Not UTF-16: valid UTF-8 (NUL is valid) is text that contains NULs; a real binary is not valid UTF-8.
-        try { text = UTF8_STRICT.decode(body); nulText = true; } catch { return null; }
-      }
+      const utf16 = enc ? (enc === "le" ? body.toString("utf16le") : swap16(body).toString("utf16le")) : null;
+      if (textPath) {
+        // A text path is never binary: NULs and bad bytes stay in a lenient UTF-8 reading, which is always checked.
+        // A UTF-16 look-alike is only an extra reading for the semantic text; it never replaces the UTF-8 one for the keyword layer.
+        const lenient = UTF8_LENIENT.decode(body);
+        if (utf16 === null) text = lenient;
+        else { text = utf16; alt = lenient; }
+      } else if (utf16 === null) return null; // NUL and no UTF-16 pattern: binary
+      else text = utf16;
     } else {
       try { text = UTF8_STRICT.decode(body); } catch { text = WIN1252.decode(body); alt = body.toString("utf8"); }
     }
   }
-  if (text.includes(String.fromCharCode(0)) && !nulText) return null;
+  if (!textPath && text.includes(String.fromCharCode(0))) return null;
   // A byte BOM was consumed above; only ONE leading BOM is allowed, so a U+FEFF that follows it stays in the text.
   return { text, alt };
 }
@@ -122,7 +140,7 @@ function decodeBlob(buf) {
 // (the UTF-8 reading of a Latin-1 file) is for the keyword layer only.
 function readTextFile(path) {
   const buf = readFileSync(path);
-  return decodeBlob(buf) ?? { text: buf.toString("utf8") };
+  return decodeBlob(buf, isTextPath(path)) ?? { text: buf.toString("utf8") };
 }
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -341,6 +359,35 @@ function hiddenChars(line) {
     }
   }
   if (total > out.length) out.push(`hidden character … and ${total - out.length} more hidden characters on this line`);
+  return out;
+}
+
+/**
+ * Hidden-character findings of a whole text, one pass: the text is searched for a hidden character first and only
+ * the lines that hold one are cut out and analysed (no record per line). Returns [{ line, finding }] with 1-based
+ * line numbers (lines end at LF; a CR before it is not part of the line).
+ */
+const LF = String.fromCharCode(10);
+const CR = String.fromCharCode(13);
+function hiddenCharsInText(text) {
+  const out = [];
+  let lineNo = 1; // number of the line that starts at `pos`
+  let pos = 0;
+  let doneUntil = 0; // everything before this index is already analysed
+  const re = new RegExp(HIDDEN_CHARS.source, "gu");
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index < doneUntil) continue;
+    const start = text.lastIndexOf(LF, m.index - 1) + 1;
+    let end = text.indexOf(LF, m.index);
+    if (end === -1) end = text.length;
+    for (let nl = text.indexOf(LF, pos); nl !== -1 && nl < start; nl = text.indexOf(LF, nl + 1)) lineNo++;
+    pos = start;
+    let line = text.slice(start, end);
+    if (line.endsWith(CR)) line = line.slice(0, -1);
+    for (const finding of hiddenChars(line)) out.push({ line: lineNo, finding });
+    doneUntil = end + 1;
+    re.lastIndex = Math.max(re.lastIndex, doneUntil);
+  }
   return out;
 }
 
@@ -660,11 +707,11 @@ function changedBlobRecords(rawOut, numstatOut, defaultSha = "") {
       plainKeys.add(key);
       let whole = UTF8_STRICT.decode(buf); // ignoreBOM: a leading U+FEFF is kept
       if (!symlink && whole.charCodeAt(0) === 0xfeff) whole = whole.slice(1);
-      whole.split(/\r?\n/).forEach((line, n) => records.push({ text: line, label: label(n + 1), file: f.path, sha: f.sha, hiddenOnly: true, keywordOnly: true }));
+      for (const h of hiddenCharsInText(whole)) findings.push(`${h.finding} — ${label(h.line)}`);
       continue;
     }
     wholeKeys.add(key);
-    const d = decodeBlob(buf);
+    const d = decodeBlob(buf, isTextPath(f.path));
     if (!d) {
       if (MUST_BE_TEXT.test(f.path)) findings.push(`could not inspect text of ${where} — it is neither UTF-8, UTF-16/32 nor Latin-1 text`);
       continue; // genuinely binary (an image, an archive): nothing to read

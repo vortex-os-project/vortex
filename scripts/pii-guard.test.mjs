@@ -740,12 +740,12 @@ test("--range / --staged: prose git treats as binary (-diff attribute, UTF-16) i
     g("reset", "-q", "--hard", start);
 
     // 3. truly undecodable "prose" is refused, not passed unseen
-    writeFileSync(join(repo, "blob.md"), Buffer.from([0x61, 0x00, 0x62, 0x00, 0x00, 0xff])); // NUL bytes and not valid UTF-8
-    g("add", "blob.md");
+    writeFileSync(join(repo, "blob"), Buffer.from([0x61, 0x00, 0x62, 0x00, 0x00, 0xff])); // NUL bytes and not valid UTF-8
+    g("add", "blob");
     g("commit", "-q", "--no-verify", "-m", "docs: blob");
     r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /could not inspect text of blob\.md/);
+    assert.ok(r.out.includes("could not inspect text of blob"), r.out);
   } finally {
     g("reset", "-q", "--hard", start);
     rmSync(join(repo, ".gitattributes"), { force: true });
@@ -819,12 +819,12 @@ test("a -diff attribute on ANY path (.github/*.yml, code) does not hide added li
 
     // binary content where text is expected (.github/) is refused
     mkdirSync(join(repo, ".github"), { recursive: true });
-    writeFileSync(join(repo, ".github", "template.yml"), png);
-    g("add", ".github/template.yml");
+    writeFileSync(join(repo, ".github", "template.bin"), png);
+    g("add", ".github/template.bin");
     g("commit", "-q", "--no-verify", "-m", "chore: template");
     r = await guard(["--range", `${start}..HEAD`], { VORTEX_PII_LLM_CONFIG: cfg });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /could not inspect text of \.github\/template\.yml/);
+    assert.ok(r.out.includes("could not inspect text of .github/template.bin"), r.out);
   } finally {
     g("reset", "-q", "--hard", start);
     rmSync(join(repo, ".gitattributes"), { force: true });
@@ -1550,5 +1550,56 @@ test("hidden characters: an author name starting with the letter s is not trimme
     }
   } finally {
     rmSync(deny, { force: true });
+  }
+});
+
+test("hidden characters: text paths are always text (NUL, bad bytes, no UTF-16 guess); other NUL files stay binary; the whole-file check scales", async () => {
+  const start = g("rev-parse", "HEAD");
+  const nul = Buffer.from([0]);
+  const bad = Buffer.from([0xff]);
+  const rlo = U(0x202e);
+  const both = async (label, pattern) => {
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 1, label + " (--staged): " + r.out);
+    assert.match(r.out, pattern, label);
+    g("commit", "-q", "--no-verify", "-m", label);
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 1, label + " (--range): " + r.out);
+    assert.match(r.out, pattern, label);
+    g("reset", "-q", "--hard", start);
+  };
+  try {
+    // S9: a NUL and an invalid byte in a string, then a hidden character on a later line
+    writeFileSync(join(repo, "t.js"), Buffer.concat([Buffer.from('const s = "a'), nul, Buffer.from("b"), bad, Buffer.from('";\n// harmless ' + rlo + " evil();\n")]));
+    g("add", "t.js");
+    await both("S9 nul and bad byte", /U\+202E .* t\.js:2\b/);
+
+    // S10: NUL after every character of the first line must not be misread as UTF-16
+    const first = Buffer.concat([Buffer.from("//"), ...Array.from({ length: 2000 }, () => Buffer.concat([Buffer.from("x"), nul]))]);
+    writeFileSync(join(repo, "s10.js"), Buffer.concat([first, Buffer.from("\nconst a = 1; // " + rlo + " x " + U(0x2066) + "\n")]));
+    g("add", "s10.js");
+    await both("S10 no utf16 guess", /U\+202E .* s10\.js:2\b/);
+
+    // 31: a tiny wasm module whose bytes end in an E2 80 AE sequence passes (not a text path: NUL means binary)
+    writeFileSync(join(repo, "tiny.wasm"), Buffer.from("0061736d0100000005030100010b09010041000b03e280ae", "hex"));
+    g("add", "tiny.wasm");
+    let r = await guard(["--staged"]);
+    assert.equal(r.code, 0, "wasm passes (--staged): " + r.out);
+    g("commit", "-q", "--no-verify", "-m", "wasm");
+    r = await guard(["--range", start + "..HEAD"]);
+    assert.equal(r.code, 0, "wasm passes (--range): " + r.out);
+    g("reset", "-q", "--hard", start);
+
+    // 30: a very large plain file is scanned without a record per line
+    const lines = 2000000;
+    writeFileSync(join(repo, "big.txt"), "x\n".repeat(lines) + "y " + rlo + " z\n");
+    g("add", "big.txt");
+    const t0 = Date.now();
+    r = await guard(["--staged"]);
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.out.includes("U+202E") && r.out.includes("big.txt:" + (lines + 1)), r.out);
+    assert.ok(Date.now() - t0 < 60000, "finished in " + (Date.now() - t0) + " ms");
+  } finally {
+    g("reset", "-q", "--hard", start);
   }
 });
