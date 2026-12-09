@@ -114,7 +114,11 @@ try {
       ["selected tab", T("acc2"), tint(T("accent"), 0.12, T("panel2"))],
     ];
     pairs.push(["meter value on warn fill", rgb(meter || "#000000"), T("warn")], ["meter value on bad fill", rgb(meter || "#000000"), T("bad")],
-      ["reservation text (--c1) on window", T("c1"), T("win")], ["reservation text (--c1) on panel", T("c1"), panel]);
+      ["reservation text (--c1) on window", T("c1"), T("win")], ["reservation text (--c1) on panel", T("c1"), panel],
+      // running-now SVG labels (.sm, .lbl) sit on the machine bodies; text also sits on panel2 and the window
+      ["text on machine", T("txt"), T("machine")], ["secondary text on machine", T("dim"), T("machine")],
+      ["text on machine2", T("txt"), T("machine2")], ["secondary text on machine2", T("dim"), T("machine2")],
+      ["text on panel2", T("txt"), T("panel2")], ["secondary text on panel2", T("dim"), T("panel2")], ["text on window", T("txt"), T("win")]);
     const low = pairs.map(([n, f, b]) => [n, ratio(f, b)]).filter(([, r]) => !(r >= 4.5));
     check(`ucf ${mode}: every recolored text pair is at least 4.5:1`, Object.keys(tk).length > 5 && low.length === 0, low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", "));
   }
