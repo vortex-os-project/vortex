@@ -165,6 +165,9 @@ export function createUsage({ home, getConfig = () => ({}), now = () => Date.now
     if (await isDir(sessions)) {
       const files = [];
       for (const d of [new Date(nowMs), new Date(ds - 1)]) files.push(...(await jsonlFiles(join(sessions, dayDir(d)), 0)));
+      // newest first (paths sort by date folder, then by the timestamp in the rollout file name), so when the
+      // read budget runs out the freshest quota has already been read and an old one is never shown as current
+      files.sort((a, b) => b.localeCompare(a));
       const seen = new Set();
       for (const f of files) {
         seen.add(f);

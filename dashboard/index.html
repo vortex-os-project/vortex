@@ -345,7 +345,7 @@ function lsSet(k,v){ try { localStorage.setItem(k,v); } catch { /* storage block
 // ── i18n catalog (UI chrome only; user data — worklog/handoff titles, record text — stays in its original language) ──
 const I18N = {
   en: {
-    "usage.today":"Tokens today","usage.weekLeft":"Week left","usage.resets":"Resets","usage.unknown":"unknown",
+    "usage.today":"Tokens today","usage.weekLeft":"Week left","usage.resets":"Resets","usage.unknown":"unknown","usage.partial":"still counting","usage.breakdown":"input {0}, output {1}, cache write {2}, cache read {3} (not counted)",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"Connecting…","hdr.refresh":"↻ Refresh","hdr.pause":"⏸ Pause","hdr.resume":"▶ Resume",
     "hdr.interval":"Interval","hdr.lang":"Language","hdr.theme":"Theme","theme.classic":"Classic","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
     "sec.now":"Active Workloads","sec.activity":"Current activity (agent · transcript)","sec.workers":"Background work (workers)","sec.attn":"Needs attention",
@@ -392,7 +392,7 @@ const I18N = {
     "foot":"127.0.0.1 only · Viewing never changes your records (with extraction sync on, opening the extraction view may start a background rebuild that, the first time, exports existing verdicts to data/ontos/sync/); only explicit buttons act — health fixes (npm audit fix, reindex, rebuild-ontos), knowledge-graph extraction runs (spend LLM tokens), and code-map register / analyze / remove. Click an item to open the source file read-only.",
   },
   ko: {
-    "usage.today":"오늘 토큰","usage.weekLeft":"주간 남음","usage.resets":"초기화","usage.unknown":"확인 불가",
+    "usage.today":"오늘 토큰","usage.weekLeft":"주간 남음","usage.resets":"초기화","usage.unknown":"확인 불가","usage.partial":"집계 중","usage.breakdown":"입력 {0}, 출력 {1}, 캐시 쓰기 {2}, 캐시 읽기 {3}(합계에서 뺌)",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"연결 중…","hdr.refresh":"↻ 갱신","hdr.pause":"⏸ 일시정지","hdr.resume":"▶ 재개",
     "hdr.interval":"주기","hdr.lang":"언어","hdr.theme":"테마","theme.classic":"기존","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
     "sec.now":"작업 현황","sec.activity":"현재 활동 (에이전트 · transcript)","sec.workers":"백그라운드 작업 (워커)","sec.attn":"주의 필요",
@@ -439,7 +439,7 @@ const I18N = {
     "foot":"127.0.0.1 전용 · 화면을 보기만 해서는 기록이 바뀌지 않습니다(추출 동기화를 켠 경우 추출 화면을 열면 백그라운드 재구성이 시작될 수 있고, 처음 한 번은 기존 판정을 data/ontos/sync/로 내보냅니다). 명시적인 버튼만 동작합니다 — 점검 수정(npm audit fix · 재색인 · rebuild-ontos), 지식그래프 추출 실행(LLM 토큰 사용), 코드맵 등록·분석·삭제. 항목 클릭 시 원본 파일을 읽기 전용으로 엽니다(뒤로가기로 복귀).",
   },
   ja: {
-    "usage.today":"今日のトークン","usage.weekLeft":"週の残り","usage.resets":"リセット","usage.unknown":"確認不可",
+    "usage.today":"今日のトークン","usage.weekLeft":"週の残り","usage.resets":"リセット","usage.unknown":"確認不可","usage.partial":"集計中","usage.breakdown":"入力 {0}、出力 {1}、キャッシュ書込 {2}、キャッシュ読込 {3}（合計外）",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"接続中…","hdr.refresh":"↻ 更新","hdr.pause":"⏸ 一時停止","hdr.resume":"▶ 再開",
     "hdr.interval":"間隔","hdr.lang":"言語","hdr.theme":"テーマ","theme.classic":"クラシック","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
     "sec.now":"作業状況","sec.activity":"現在の活動（エージェント・transcript）","sec.workers":"バックグラウンド処理（ワーカー）","sec.attn":"要注意",
@@ -484,7 +484,7 @@ const I18N = {
     "foot":"127.0.0.1 のみ · 閲覧するだけでは記録は変わりません（抽出同期を有効にしている場合、抽出画面を開くとバックグラウンドの再構築が始まることがあり、初回は既存の判定を data/ontos/sync/ に書き出します）。明示的なボタンだけが動作します — 点検の修正（npm audit fix・再インデックス・rebuild-ontos）、知識グラフ抽出の実行（LLM トークンを使用）、コードマップの登録・分析・削除。項目をクリックすると元ファイルを読み取り専用で開きます（戻るで復帰）。",
   },
   zh: {
-    "usage.today":"今日令牌","usage.weekLeft":"本周剩余","usage.resets":"重置","usage.unknown":"无法确认",
+    "usage.today":"今日令牌","usage.weekLeft":"本周剩余","usage.resets":"重置","usage.unknown":"无法确认","usage.partial":"统计中","usage.breakdown":"输入 {0}，输出 {1}，缓存写入 {2}，缓存读取 {3}（不计入）",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"连接中…","hdr.refresh":"↻ 刷新","hdr.pause":"⏸ 暂停","hdr.resume":"▶ 继续",
     "hdr.interval":"间隔","hdr.lang":"语言","hdr.theme":"主题","theme.classic":"经典","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
     "sec.now":"工作负载","sec.activity":"当前活动（智能体 · transcript）","sec.workers":"后台任务（worker）","sec.attn":"需要关注",
@@ -999,7 +999,11 @@ function renderUsage() {
   const fmtTime = (ms) => new Date(ms).toLocaleString(LOCALE, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const ps = stale ? [{ id: "claude" }, { id: "codex" }] : (usageData.providers || []);
   $("usage").innerHTML = ps.map((p) => {
-    const tk = !stale && p.tokensToday && p.tokensStatus !== "unknown" ? `<span class="n">${esc(Number(p.tokensToday.total || 0).toLocaleString(LOCALE))}</span>` : unk;
+    // headline = input + output + cache writes; cache reads (re-used context, the bulk of a long session) go to the tooltip
+    const tt = p.tokensToday, num = (v) => Number(v || 0).toLocaleString(LOCALE);
+    const tk = !stale && tt && p.tokensStatus !== "unknown"
+      ? `<span class="n" title="${esc(t("usage.breakdown", num(tt.input), num(tt.output), num(tt.cacheWrite), num(tt.cacheRead)))}">${esc(num((tt.input || 0) + (tt.output || 0) + (tt.cacheWrite || 0)))}</span>${p.tokensStatus === "partial" ? ` <span class="muted">(${esc(t("usage.partial"))})</span>` : ""}`
+      : unk;
     const q = !stale && p.quota && Number.isFinite(p.quota.weekUsedPct) ? p.quota : null;
     const wk = q ? `<span class="n">${esc(Math.max(0, Math.min(100, Math.round(100 - q.weekUsedPct))))}%</span>` : unk;
     const rs = q ? ` ${esc(t("usage.resets"))} <span class="n">${esc(fmtTime(q.weekResetAt))}</span>` : "";
