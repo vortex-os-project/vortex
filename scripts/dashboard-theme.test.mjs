@@ -52,7 +52,7 @@ function boot(script, { search = "", stored = null, storageThrows = false } = {}
 try {
   const html = await getPage();
 
-  const sel = html.match(/<select id="theme">([\s\S]*?)<\/select>/);
+  const sel = html.match(/<select id="theme"[^>]*>([\s\S]*?)<\/select>/);
   check("header has a theme picker with classic and ucf", !!sel && /value="classic"/.test(sel[1]) && /value="ucf"/.test(sel[1]));
 
   const firstStyle = html.indexOf("<style>");
@@ -87,6 +87,29 @@ try {
   check("every rule in the ucf section is scoped to html[data-vx-theme=ucf] (classic CSS above it is left to review)", ucfStart >= 0 && unscoped.length === 0, unscoped.slice(0, 2).join(" | "));
   check("ucf has a light variant (prefers-color-scheme: light) that sets --bg", /@media\s*\(prefers-color-scheme:\s*light\)\s*\{\s*html\[data-vx-theme="ucf"\]\s*\{[^}]*--bg:/.test(ucfCss));
   check("the running-now SVG time labels keep the classic monospace under ucf", /html\[data-vx-theme="ucf"\] #now svg \.tm,[^{]*\.tm2\s*\{\s*font-family:ui-monospace/.test(ucfCss));
+  // Every text/background pair ucf recolors must reach 4.5:1 (WCAG AA for small text) in both modes,
+  // computed from the tokens actually served (so a palette edit that breaks contrast fails here).
+  const tokens = (block) => Object.fromEntries([...block.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  const darkBlock = (ucfCss.match(/html\[data-vx-theme="ucf"\]\s*\{([^}]*)\}/) || [])[1] || "";
+  const lightBlock = (ucfCss.match(/@media\s*\(prefers-color-scheme:\s*light\)\s*\{\s*html\[data-vx-theme="ucf"\]\s*\{([^}]*)\}/) || [])[1] || "";
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const tint = (c, pct, bg) => c.map((v, i) => Math.round(v * pct + bg[i] * (1 - pct)));
+  for (const [mode, tk] of [["dark", tokens(darkBlock)], ["light", { ...tokens(darkBlock), ...tokens(lightBlock) }]]) {
+    const T = (k) => rgb(tk[k]); const mix = parseFloat(tk.pillmix) / 100; const panel = T("panel");
+    const pairs = [
+      ["body text on bg", T("txt"), T("bg")], ["secondary text on panel", T("dim"), panel],
+      ["ok badge", T("ok"), tint(T("ok"), mix, panel)], ["warn badge", T("warn"), tint(T("warn"), mix, panel)],
+      ["bad badge", T("bad"), tint(T("bad"), mix, panel)], ["info badge", T("acc2"), tint(T("accent"), mix, panel)],
+      ["selected tab", T("acc2"), tint(T("accent"), 0.12, T("panel2"))],
+    ];
+    if (mode === "dark") pairs.push(["meter value on warn fill", rgb("#1a1206"), T("warn")], ["meter value on bad fill", rgb("#1a1206"), T("bad")]);
+    if (mode === "light") pairs.push(["meter value on warn fill", [255, 255, 255], T("warn")], ["meter value on bad fill", [255, 255, 255], T("bad")]);
+    const low = pairs.map(([n, f, b]) => [n, ratio(f, b)]).filter(([, r]) => !(r >= 4.5));
+    check(`ucf ${mode}: every recolored text pair is at least 4.5:1`, Object.keys(tk).length > 5 && low.length === 0, low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", "));
+  }
+  check("the theme picker opts out of form restore (back/forward shows the real theme)", !!sel && /<select id="theme" autocomplete="off">/.test(html));
   check("no external fonts or stylesheets", !/<link[^>]+(stylesheet|href\s*=\s*["']?(https?:)?\/\/)|<script[^>]+src\s*=\s*["']?(https?:)?\/\/|@import|url\(\s*['"]?(https?:)?\/\/|@font-face[^}]*https?:/i.test(html));
 } finally {
   proc.kill();

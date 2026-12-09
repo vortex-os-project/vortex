@@ -218,11 +218,12 @@
   @media (prefers-color-scheme: light) {
     html[data-vx-theme="ucf"] {
       --bg:#e3e8ee; --panel:#f0f3f7; --panel2:#e8edf3; --line:#cbd3de;
-      --txt:#141a22; --dim:#44505e; --accent:#1a55b3; --acc2:#3d86e8;
+      --txt:#141a22; --dim:#44505e; --accent:#1a55b3; --acc2:#1a55b3;
       --ok:#066128; --warn:#8f4b00; --bad:#a51f16; --info:#0e7c86;
       --hdrbg:rgba(227,232,238,.92); --pillmix:10%; /* badge text >= 4.5:1 on its tint (ok 5.9, warn 5.1, bad 5.7, accent 5.4) */
       --machine:#d5dce5; --machine2:#c9d2dd; --win:#f6f8fb; --shadow:rgba(20,26,34,.18);
     }
+    html[data-vx-theme="ucf"] #now .mlv { fill:#fff; }
   }
   html[data-vx-theme="ucf"] body { font-family:"Noto Sans KR",system-ui,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif; word-break:keep-all; overflow-wrap:anywhere; background-image:none; }
   html[data-vx-theme="ucf"] header { background:var(--hdrbg); }
@@ -232,7 +233,10 @@
   html[data-vx-theme="ucf"] .pill.ok { background:color-mix(in srgb,var(--ok) var(--pillmix),transparent); }
   html[data-vx-theme="ucf"] .pill.warn { background:color-mix(in srgb,var(--warn) var(--pillmix),transparent); }
   html[data-vx-theme="ucf"] .pill.bad { background:color-mix(in srgb,var(--bad) var(--pillmix),transparent); }
-  html[data-vx-theme="ucf"] .pill.info { background:color-mix(in srgb,var(--accent) var(--pillmix),transparent); }
+  html[data-vx-theme="ucf"] .pill.info { background:color-mix(in srgb,var(--accent) var(--pillmix),transparent); color:var(--acc2); opacity:1 !important; }
+  html[data-vx-theme="ucf"] #now .nowtabs button[aria-selected="true"] { color:var(--acc2); }
+  /* long unbroken titles may wrap anywhere, but table columns keep whole words */
+  html[data-vx-theme="ucf"] table { overflow-wrap:normal; }
 </style>
 </head>
 <body>
@@ -254,7 +258,7 @@
     </select>
   </span>
   <span class="ctrl"><label for="theme" data-i18n="hdr.theme">theme</label>
-    <select id="theme">
+    <select id="theme" autocomplete="off">
       <option value="classic" data-i18n="theme.classic">Classic</option>
       <option value="ucf">UCF</option>
     </select>
@@ -638,6 +642,8 @@ $("theme").onchange = (e) => {
   const ucf = e.target.value === "ucf";
   if (ucf) document.documentElement.setAttribute("data-vx-theme", "ucf"); else document.documentElement.removeAttribute("data-vx-theme");
   lsSet("vx_theme", ucf ? "ucf" : "classic");
+  const u = new URL(location.href);
+  if (u.searchParams.has("theme")) { u.searchParams.delete("theme"); history.replaceState(history.state, "", u); }
 };
 $("lang").onchange = (e) => { LANG = e.target.value; LOCALE = LOCALES[LANG] || "en-US"; lsSet("vx_lang", LANG); applyStaticI18n(); if (online && lastStatus) renderStatus(lastStatus); else if (!online) showDisconnected(); if (lastHealth) renderHealth(lastHealth); };
 
