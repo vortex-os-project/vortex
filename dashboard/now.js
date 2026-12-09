@@ -514,21 +514,29 @@
       const groups = r.running.filter((i) => !(i.parent && runIds.has(i.parent))).map((p) => ({ p, ks: r.running.filter((k) => k.parent === p.id) }));
       // row space goes to the top-level items first, in sort order; children only use what is left
       // (a child that does not fit is counted in the "more" label). Space for that label is reserved when needed.
-      const plan = (room) => {
-        let used = 0, n = 0;
-        for (const g of groups) { if (used + per > room && n) break; used += per; n++; }
-        let left = room - used, kidsShown = 0;
-        const out = groups.slice(0, n).map((g) => {
+      // top-level items are placed first and never evicted; the "more" label is reserved only from the space
+      // that is left after them (children give way to it). If it still cannot fit, it is shortened to "+N".
+      let topN = 0, topUsed = 0;
+      for (const g of groups) { if (topUsed + per > avail && topN) break; topUsed += per; topN++; }
+      const placeKids = (room) => {
+        let left = room, kidsShown = 0;
+        const out = groups.slice(0, topN).map((g) => {
           const take = Math.max(0, Math.min(g.ks.length, Math.floor(left / kper)));
           left -= take * kper; kidsShown += take;
           return { p: g.p, ks: g.ks.slice(0, take) };
         });
-        return { out, shown: n + kidsShown };
+        return { out, shown: topN + kidsShown };
       };
-      let pl = plan(avail);
-      if (pl.shown < r.running.length) pl = plan(avail - (textW(tr("more", r.running.length), 11.5) + 12));
+      let pl = placeKids(avail - topUsed);
+      let moreText = "";
+      if (pl.shown < r.running.length) {
+        const lw = textW(tr("more", r.running.length - pl.shown), 11.5) + 12;
+        pl = placeKids(Math.max(0, avail - topUsed - lw));
+        const cnt = r.running.length - pl.shown;
+        moreText = tr("more", cnt);
+        if (avail - topUsed - pl.out.reduce((n, g) => n + g.ks.length * kper, 0) < textW(moreText, 11.5) + 12) moreText = "+" + cnt;
+      }
       let used = 0, gx = cx0;
-      const shown = pl.shown;
       for (const g of pl.out) {
         const it = g.p, x = gx;
         let lines = "", kids = "";
@@ -545,8 +553,7 @@
           T(x + 30, cy - 66, clipW(it.title + kidsNote(it), per - 6, 11), "sm", "middle") + T(x + 30, cy + 30, elapsed(it), "tm2", "middle"), [x - 12, cy - 82, per - 4, 120]) + kids;
         used += per + g.ks.length * kper; gx = cx0 + used;
       }
-      const cap = shown;
-      if (r.running.length > cap) s += T(W - 40, cy + 30, tr("more", r.running.length - cap), "sm", "end");
+      if (moreText) s += T(W - 40, cy + 30, moreText, "sm", "end");
       if (!r.running.length) s += `<rect class="shutter" x="${cx0}" y="${cy - 60}" width="220" height="58"/><rect class="shutter2" x="${cx0}" y="${cy - 40}" width="220" height="4"/>` + T(cx0 + 110, cy - 66, tr("freeSlot"), "sm", "middle");
       // customers in line = queued, then idle (dim)
       const line = [...r.queued, ...r.idle];

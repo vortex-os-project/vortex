@@ -131,4 +131,14 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   ok(!!mm && tx.length > 0 && Math.max(...tx) + 24 < +mm[1] - 30, "pixel shop: more label sits clear of the last figure time text");
 }
 
+{ // 13. top-level items always win over children, even when only the "more" label would not fit
+  const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", rank: 1, ...extra });
+  const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
+  en.set(doc([...[1, 2, 3, 4, 5, 6].map((n) => it("p" + n, { rank: n })), it("c", { parent: "p1", kind: "subagent", rank: 99 })]));
+  const sc = en.sceneC();
+  ok([1, 2, 3, 4, 5, 6].every((n) => sc.includes('data-id="p' + n + '"')), "pixel shop: all six top-level items are drawn");
+  ok(!sc.includes('data-id="c"'), "pixel shop: the child that does not fit is not drawn");
+  ok(/>[+]1 more<|>[+]1<|1 more/.test(sc), "pixel shop: the hidden child is counted in more (1)");
+}
+
 rmSync(dir, { recursive: true, force: true });
