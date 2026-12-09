@@ -1,7 +1,11 @@
 // Dashboard usage strip: end-to-end checks of /api/usage against a temporary instance and a fake home.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import vm from "node:vm";
+import { statSync } from "node:fs";
+const readSize = (p) => statSync(p).size;
+import { createUsage, isNetworkOrDevicePath } from "../dashboard/usage.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,10 +33,10 @@ function makeInstance(name, cfg) {
 }
 const usageRow = (id, req, ts, u) => ({ type: "assistant", timestamp: iso(ts), requestId: req, message: { id, usage: u } });
 
-async function run(name, { cfg = {}, home }) {
+async function run(name, { cfg = {}, home, env = {} }) {
   const root = makeInstance(name, cfg);
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const proc = spawn(process.execPath, [server, "--port", String(port), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, VORTEX_USAGE_HOME: home } });
+  const proc = spawn(process.execPath, [server, "--port", String(port), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, VORTEX_USAGE_HOME: home, ...env } });
   let exited = false; proc.on("exit", () => { exited = true; });
   const get = async (p) => (await fetch(`http://127.0.0.1:${port}${p}`, { signal: AbortSignal.timeout(3000) }));
   for (let i = 0; ; i++) {
@@ -43,7 +47,7 @@ async function run(name, { cfg = {}, home }) {
       break;
     } catch (e) { if (String(e?.message).includes("another process")) throw e; await new Promise((r) => setTimeout(r, 200)); }
   }
-  return { get, stop: () => proc.kill() };
+  return { get, port, stop: () => proc.kill() };
 }
 
 try {
@@ -79,11 +83,7 @@ try {
   // ---- 1, 2, 3 (configured limits file), 5 ----
   const s1 = await run("i1", { home, cfg: { dashboard: { usage: { claudeLimitsFile: limits } } } });
   try {
-    const first = s1.get("/api/usage");
-    const t0 = Date.now();
-    const st = await s1.get("/api/status");
-    check("/api/status answers 200 within 2 s while /api/usage is computing", st.status === 200 && Date.now() - t0 < 2000, `${st.status} ${Date.now() - t0}ms`);
-    const u = await (await first).json();
+    const u = await (await s1.get("/api/usage")).json();
     const c = u.providers.find((p) => p.id === "claude"), x = u.providers.find((p) => p.id === "codex");
     check("usage reports the local midnight as dayStart", u.dayStart === dayStart, String(u.dayStart));
     check("claude: duplicate message counted once, yesterday and future rows excluded, subagent folder included",
@@ -106,6 +106,19 @@ try {
     check("all four i18n keys exist in en, ko, ja and zh", missing.length === 0, missing.join(","));
     check("ko unknown text", html.includes('"usage.unknown":"확인 불가"'));
   } finally { s1.stop(); }
+
+  // ---- 5: /api/status while a scan is really in progress (test hook: the scan sleeps 2.5 s) ----
+  const s5 = await run("i5", { home, env: { VORTEX_USAGE_TEST_DELAY_MS: "2500" } });
+  try {
+    let usageDone = false;
+    const slow = fetch(`http://127.0.0.1:${s5.port}/api/usage`, { signal: AbortSignal.timeout(10000) }).then((r) => r.json()).then((j) => { usageDone = true; return j; });
+    await new Promise((r) => setTimeout(r, 150));
+    const t0 = Date.now();
+    const st = await s5.get("/api/status");
+    const took = Date.now() - t0;
+    check("/api/status answers 200 within 2 s while a /api/usage scan is still running", st.status === 200 && took < 2000 && !usageDone, `${st.status} ${took}ms usageDone=${usageDone}`);
+    check("the delayed /api/usage still completes", (await slow).providers?.length === 2);
+  } finally { s5.stop(); }
 
   // ---- 3 (unset / stale config) ----
   const s2 = await run("i2", { home });
@@ -131,6 +144,114 @@ try {
     check("missing .codex: tokensStatus unknown and tokensToday null (not zero)", x.tokensStatus === "unknown" && x.tokensToday === null && x.quota === null, JSON.stringify(x));
     check("existing .claude with no events today: ok with zeros", c.tokensStatus === "ok" && c.tokensToday.total === 0, JSON.stringify(c));
   } finally { s4.stop(); }
+
+  // ---- unit tests of the scanner with an injected clock and small limits ----
+  const touch = (p, ms) => utimesSync(p, new Date(ms), new Date(ms));
+  const mkHome = (name) => { const h = join(base, name); mkdirSync(join(h, ".claude", "projects", "p"), { recursive: true }); return h; };
+  const claudeFile = (h, f, rows, at) => { const p = join(h, ".claude", "projects", "p", f); writeFileSync(p, jl(rows)); touch(p, at); return p; };
+  const dayD = new Date(nowMs);
+  const at = (h, m, sec, plusDays = 0) => new Date(dayD.getFullYear(), dayD.getMonth(), dayD.getDate() + plusDays, h, m, sec).getTime();
+  const cl = async (u) => (await u()).providers[0];
+  const cx = async (u) => (await u()).providers[1];
+
+  // 3: a cache built at 23:59:50 is not served after midnight, and tomorrow's rows are not counted today
+  {
+    const h = mkHome("u3"); let clock = at(23, 59, 50);
+    claudeFile(h, "a.jsonl", [usageRow("e1", "q1", at(23, 59, 0), { input_tokens: 100 }), usageRow("e2", "q2", at(0, 2, 0, 1), { input_tokens: 5 })], clock);
+    const u = createUsage({ home: h, now: () => clock });
+    check("day boundary: before midnight only the rows of that day count (a row 2 min after midnight is outside the day)", (await cl(u)).tokensToday.input === 100);
+    clock = at(0, 0, 10, 1);
+    touch(join(h, ".claude", "projects", "p", "a.jsonl"), clock);
+    const after = await cl(u);
+    check("day boundary: the cache of the previous day is not served after midnight", after.tokensToday.input === 5, JSON.stringify(after.tokensToday));
+  }
+  // 4: dedupe is provider-wide; rows without message.id do not share a key
+  {
+    const h = mkHome("u4"); const clock = at(12, 0, 0);
+    const same = usageRow("d1", "z1", at(11, 0, 0), { input_tokens: 10 });
+    claudeFile(h, "a.jsonl", [same], clock); claudeFile(h, "b.jsonl", [same], clock);
+    const noId = (ts, n) => ({ type: "assistant", timestamp: iso(ts), message: { usage: { input_tokens: n } } });
+    claudeFile(h, "c.jsonl", [noId(at(11, 1, 0), 1), noId(at(11, 2, 0), 2)], clock);
+    const c = await cl(createUsage({ home: h, now: () => clock }));
+    check("claude dedupe works across files, and rows without an id each count", c.tokensToday.input === 13, JSON.stringify(c.tokensToday));
+  }
+  // 5: a file truncated and regrown past its old size is re-read from the start
+  {
+    const h = mkHome("u5"); let clock = at(12, 0, 0);
+    const p = claudeFile(h, "a.jsonl", [usageRow("t1", "y1", at(10, 0, 0), { input_tokens: 7 })], clock);
+    const u = createUsage({ home: h, now: () => clock });
+    const first = (await cl(u)).tokensToday.input;
+    writeFileSync(p, jl([usageRow("t2", "y2", at(10, 5, 0), { input_tokens: 40 }), usageRow("t3", "y3", at(10, 6, 0), { input_tokens: 2 })])); touch(p, clock);
+    clock += 61_000;
+    const second = (await cl(u)).tokensToday.input;
+    check("a truncated and regrown file is detected (first bytes changed) and re-read", first === 7 && second === 42, `${first} then ${second}`);
+  }
+  // 1: a Codex session started days ago keeps writing into its old date folder
+  {
+    const h = join(base, "u1"); const clock = at(12, 0, 0);
+    const old = new Date(dayD.getFullYear(), dayD.getMonth(), dayD.getDate() - 3);
+    const dir = join(h, ".codex", "sessions", String(old.getFullYear()), pad(old.getMonth() + 1), pad(old.getDate())); mkdirSync(dir, { recursive: true });
+    const p = join(dir, "rollout-old.jsonl");
+    writeFileSync(p, jl([tc(at(23, 0, 0, -1), { i: 1000, c: 0, o: 100 }, 5, 4e9), tc(at(9, 0, 0), { i: 1300, c: 100, o: 150 }, 6, 4e9), tc(at(10, 0, 0), { i: 1600, c: 200, o: 250 }, 7, 4e9)])); touch(p, clock);
+    const stale = join(dir, "rollout-stale.jsonl"); writeFileSync(stale, jl([tc(at(9, 0, 0, -2), { i: 1, c: 0, o: 1 }, 99, 4e9)])); touch(stale, at(9, 0, 0, -2));
+    const x = await cx(createUsage({ home: h, now: () => clock }));
+    check("codex: a session in an older date folder that wrote today is counted (delta over the pre-midnight snapshot)",
+      x.tokensStatus === "ok" && x.tokensToday.total === (1600 + 250) - (1000 + 100) && x.quota?.weekUsedPct === 7, JSON.stringify(x));
+  }
+  // 2: an endless line without a newline is bounded: dropped, later lines still count, provider reported partial
+  {
+    const h = mkHome("u2"); const clock = at(12, 0, 0);
+    const p = join(h, ".claude", "projects", "p", "a.jsonl");
+    writeFileSync(p, jl([usageRow("l1", "k1", at(10, 0, 0), { input_tokens: 3 })]) + "x".repeat(5 * 1024 * 1024) + "\n" + jl([usageRow("l2", "k2", at(10, 1, 0), { input_tokens: 4 })]));
+    touch(p, clock);
+    const c = await cl(createUsage({ home: h, now: () => clock }));
+    check("an over-long line is dropped, later rows still count, status is partial", c.tokensToday.input === 7 && c.tokensStatus === "partial", JSON.stringify(c));
+  }
+  // 6: weekly window may be the secondary one; an exhausted read budget gives no codex quota
+  {
+    const h = join(base, "u6"); const clock = at(12, 0, 0);
+    const dir = join(h, ".codex", "sessions", String(dayD.getFullYear()), pad(dayD.getMonth() + 1), pad(dayD.getDate())); mkdirSync(dir, { recursive: true });
+    const ev = tc(at(10, 0, 0), { i: 10, c: 0, o: 1 }, 1, 4e9);
+    ev.payload.rate_limits = { primary: { used_percent: 3, window_minutes: 300, resets_at: 4e9 }, secondary: { used_percent: 42, window_minutes: 10080, resets_at: 4e9 } };
+    const p = join(dir, "rollout-a.jsonl"); writeFileSync(p, jl([ev])); touch(p, clock);
+    const x = await cx(createUsage({ home: h, now: () => clock }));
+    check("codex quota is found in the secondary slot too", x.quota?.weekUsedPct === 42, JSON.stringify(x.quota));
+    // two files: the newest (with a quota) fits the budget, the older one does not, so a newer quota could be hiding in it
+    const p2 = join(dir, "rollout-b.jsonl"); writeFileSync(p2, jl([tc(at(9, 0, 0), { i: 5, c: 0, o: 1 }, 1, 4e9), { pad: "x".repeat(5000) }])); touch(p2, clock - 5000);
+    const partialRead = await cx(createUsage({ home: h, now: () => clock, maxReadBytes: readSize(p) + 100 }));
+    check("codex quota is null when an older file stayed unread (it might hold a newer quota)", partialRead.quota === null && partialRead.tokensStatus === "partial", JSON.stringify(partialRead));
+    const limited = await cx(createUsage({ home: h, now: () => clock, maxReadBytes: 20 }));
+    check("codex quota is null (and tokens partial) when the read budget ran out", limited.quota === null && limited.tokensStatus === "partial", JSON.stringify(limited));
+  }
+  // 7: limits file path rules
+  {
+    const h = mkHome("u7"); const clock = at(12, 0, 0); const root = join(base, "u7root"); mkdirSync(root, { recursive: true });
+    const good = JSON.stringify({ at: clock, rate_limits: { seven_day: { used_percentage: 30, resets_at: Math.floor(clock / 1000) + 3600 } } });
+    writeFileSync(join(root, "lim.json"), good);
+    writeFileSync(join(root, "big.json"), good + " ".repeat(70 * 1024));
+    mkdirSync(join(root, "dir.json"));
+    const q = async (p) => (await cl(createUsage({ home: h, root, now: () => clock, getConfig: async () => ({ claudeLimitsFile: p }) }))).quota;
+    check("limits file: a relative path is resolved against the instance root", (await q("lim.json"))?.weekUsedPct === 30);
+    check("limits file: larger than 64 KB, a directory, a UNC path and a device path are all refused",
+      (await q("big.json")) === null && (await q("dir.json")) === null && (await q("\\\\server\\share\\lim.json")) === null && (await q("//server/share/lim.json")) === null && (await q("\\\\?\\C:\\x.json")) === null);
+  }
+  check("UNC and device paths are recognised, ordinary ones are not",
+    ["\\\\server\\share\\x", "//server/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x"].every(isNetworkOrDevicePath)
+    && ["C:\\x\\y.json", "rel/x.json", "/abs/x.json", "%LOCALAPPDATA%/x.json"].every((x) => !isNetworkOrDevicePath(x)));
+  // 8: the strip's headline leaves out cache reads, and a tooltip with a double quote stays inside its attribute
+  {
+    const s8 = await run("i8", { home });
+    const html = await (await s8.get("/")).text();
+    s8.stop();
+    const block = html.slice(html.indexOf("// <usage-tokens>"), html.indexOf("// </usage-tokens>"));
+    const escSrc = html.match(/const esc = [^\n]*/)[0].replace(/^const /, "");
+    const ctx = { LOCALE: "en-US", t: (k, ...a) => k === "usage.breakdown" ? 'a "b" <c> ' + a.join("|") : k };
+    vm.runInNewContext(escSrc + ";" + block, ctx);
+    const out = ctx.usageTokensHtml({ tokensStatus: "ok", tokensToday: { input: 1, output: 2, cacheWrite: 4, cacheRead: 1000 } }, false, "?");
+    const title = (out.match(/title="([^"]*)"/) || [])[1] || "";
+    check("headline = input + output + cache writes (cache reads only in the tooltip)", />7<\/span>/.test(out) && title.includes("1,000") && !/>1,007</.test(out), out);
+    check("a double quote in the tooltip is escaped, so it cannot end the attribute", title.includes("&quot;b&quot;") && title.includes("&lt;c&gt;") && !out.replace(/title="[^"]*"/, "").includes('a "b"'), out);
+  }
 } finally {
   rmSync(base, { recursive: true, force: true });
 }

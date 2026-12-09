@@ -1,42 +1,48 @@
 // Usage strip data for GET /api/usage: tokens used TODAY on this PC (Claude Code and Codex session
 // logs) and the weekly quota where a source for it exists. Read-only, offline, no money figures.
 // Work is async and incremental: each log file keeps {offset, partial-line remainder, today's sums}
-// and only new bytes are read on the next refresh. Results are cached for 60 s, and one refresh reads
-// at most MAX_READ_BYTES (the rest is "partial" until a later refresh catches up).
-import { open, readdir, stat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+// and only new bytes are read on the next refresh. Results are cached for 60 s (and never across a
+// local midnight), and one refresh reads at most MAX_READ_BYTES (the rest is "partial" until a later
+// refresh catches up).
+import { open, readdir, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 const CACHE_MS = 60_000;
 const MAX_READ_BYTES = 64 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
+const MAX_LINE = 4 * 1024 * 1024;   // a longer line is dropped (and the provider reported partial)
+const FP_BYTES = 64;                // file start kept to notice a truncated-and-regrown file
+const LIMITS_MAX_BYTES = 64 * 1024;
 const FUTURE_SLACK_MS = 5 * 60_000;
 const WEEK_MINUTES = 10080;
+const CODEX_LOOKBACK_DAYS = 7;
 
 const zero = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
 const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
 const pad = (n) => String(n).padStart(2, "0");
 const dayDir = (d) => join(String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
+const midnight = (ms, plusDays = 0) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + plusDays).getTime(); };
 
 async function isDir(p) { try { return (await stat(p)).isDirectory(); } catch { return false; } }
 
-// .jsonl files under dir, at most `depth` levels of sub-folders deep (subagent folders)
+// .jsonl files (path + mtime) under dir, at most `depth` levels of sub-folders deep (subagent folders)
 async function jsonlFiles(dir, depth) {
   const out = [];
   let ents;
   try { ents = await readdir(dir, { withFileTypes: true }); } catch { return out; }
   for (const e of ents) {
     const p = join(dir, e.name);
-    if (e.isFile() && e.name.endsWith(".jsonl")) out.push(p);
+    if (e.isFile() && e.name.endsWith(".jsonl")) { try { out.push({ path: p, mtimeMs: (await stat(p)).mtimeMs }); } catch { /* vanished */ } }
     else if (e.isDirectory() && depth > 0) out.push(...(await jsonlFiles(p, depth - 1)));
   }
   return out;
 }
 
-// Reads the new bytes of one file and hands each complete line to onLine(string). Returns bytes read.
-// st: { size, ino, off, rem } is updated in place; a shrunk or replaced file is re-read from zero by
-// the caller (st.reset). budget: { left } shared across the refresh.
+// Reads the new bytes of one file and hands each complete line to onLine(string, byteOffsetOfLine).
+// st: { size, ino, off, rem, skip, fp } is updated in place; budget: { left } is shared across the refresh.
+// Returns { more: bytes still unread, bad: a line was dropped or the read failed }.
 async function readNew(path, st, budget, onLine) {
-  let fh;
+  let fh, bad = false;
   try {
     fh = await open(path, "r");
     const size = (await fh.stat()).size;
@@ -46,47 +52,98 @@ async function readNew(path, st, budget, onLine) {
       const { bytesRead } = await fh.read(buf, 0, n, st.off);
       if (bytesRead <= 0) break;
       st.off += bytesRead; budget.left -= bytesRead;
-      const data = st.rem.length ? Buffer.concat([st.rem, buf.subarray(0, bytesRead)]) : Buffer.from(buf.subarray(0, bytesRead));
-      const cut = data.lastIndexOf(10);
-      if (cut < 0) { st.rem = data; continue; }
-      st.rem = data.subarray(cut + 1);
-      for (const line of data.subarray(0, cut).toString("utf8").split("\n")) if (line) onLine(line);
+      let chunk = buf.subarray(0, bytesRead);
+      let chunkStart = st.off - bytesRead;
+      if (st.skip) { // inside an over-long line: discard up to its end
+        const nl = chunk.indexOf(10);
+        if (nl < 0) continue;
+        chunk = chunk.subarray(nl + 1); chunkStart += nl + 1; st.skip = false;
+        if (!chunk.length) continue;
+      }
+      const data = st.rem.length ? Buffer.concat([st.rem, chunk]) : Buffer.from(chunk);
+      const base = st.rem.length ? st.remOff : chunkStart;
+      let start = 0, nl;
+      while ((nl = data.indexOf(10, start)) >= 0) {
+        if (nl > start) {
+          if (nl - start > MAX_LINE) bad = true;
+          else onLine(data.toString("utf8", start, nl), base + start);
+        }
+        start = nl + 1;
+      }
+      st.rem = data.subarray(start); st.remOff = base + start;
+      if (st.rem.length > MAX_LINE) { st.rem = Buffer.alloc(0); st.skip = true; bad = true; }
     }
     st.size = size;
-    return st.off < size; // true = unfinished (budget ran out)
-  } catch { return false; }
+    return { more: st.off < size, bad };
+  } catch { return { more: false, bad: true }; }
   finally { try { await fh?.close(); } catch { /* ignore */ } }
 }
 
-async function freshState(path, prev, mk) {
-  let s;
-  try { s = await stat(path); } catch { return null; }
-  if (prev && s.size >= prev.size && s.ino === prev.ino) return prev;
-  return { size: 0, ino: s.ino, off: 0, rem: Buffer.alloc(0), ...mk() };
+// Returns the kept state when the file only grew; a new state when it shrank, was replaced (inode) or its
+// first bytes changed (truncated and regrown past the old size); null when it cannot be read.
+async function stateFor(path, prev, mk) {
+  let fh;
+  try {
+    fh = await open(path, "r");
+    const s = await fh.stat();
+    const b = Buffer.alloc(FP_BYTES);
+    const { bytesRead } = await fh.read(b, 0, FP_BYTES, 0);
+    const fp = b.subarray(0, bytesRead).toString("latin1");
+    if (prev && s.size >= prev.size && s.ino === prev.ino && fp.startsWith(prev.fp)) { prev.fp = fp; return prev; }
+    return { size: 0, ino: s.ino, fp, off: 0, rem: Buffer.alloc(0), remOff: 0, skip: false, ...mk() };
+  } catch { return null; }
+  finally { try { await fh?.close(); } catch { /* ignore */ } }
 }
 
-export function createUsage({ home, getConfig = () => ({}), now = () => Date.now() }) {
+// UNC (\\server\share, //server/share) and device (\\.\, \\?\) paths all start with two slashes of either kind.
+export const isNetworkOrDevicePath = (p) => /^[\\/]{2}/.test(p);
+
+// Weekly quota written by Claude Code's status hook: a JSON file named in the config. Relative paths are
+// taken from the instance root; network (UNC) and device paths are refused; only a small regular file is read.
+async function readLimitsFile(p, cfg, root) {
+  if (typeof p !== "string" || !p) return null;
+  const lad = typeof cfg.localAppData === "string" && cfg.localAppData ? cfg.localAppData : process.env.LOCALAPPDATA;
+  if (p.startsWith("%LOCALAPPDATA%")) { if (!lad) return null; p = lad + p.slice("%LOCALAPPDATA%".length); }
+  if (isNetworkOrDevicePath(p)) return null;
+  const full = root ? resolve(root, p) : resolve(p);
+  if (isNetworkOrDevicePath(full)) return null;
+  let fh;
+  try {
+    fh = await open(full, "r");
+    const s = await fh.stat();
+    if (!s.isFile() || s.size > LIMITS_MAX_BYTES) return null;
+    const b = Buffer.alloc(s.size);
+    const { bytesRead } = await fh.read(b, 0, s.size, 0);
+    return JSON.parse(b.subarray(0, bytesRead).toString("utf8"));
+  } catch { return null; }
+  finally { try { await fh?.close(); } catch { /* ignore */ } }
+}
+
+export function createUsage({ home, root = null, getConfig = async () => ({}), now = () => Date.now(), maxReadBytes = MAX_READ_BYTES, testDelayMs = 0 }) {
   let dayStart = 0;
   let claudeFiles = new Map(); // path -> state
+  let claudeKeys = new Map();  // message key -> owning file (provider-wide dedupe)
   let codexFiles = new Map();
   let cache = null, cacheAt = 0, inflight = null;
 
-  function claudeLine(st, line, ds, cutoff) {
+  function claudeLine(path, st, line, off, ds, de, cutoff) {
     if (!line.includes('"usage"')) return;
     let row;
     try { row = JSON.parse(line); } catch { return; }
     const u = row?.message?.usage;
     if (!u || typeof u !== "object") return;
     const ts = Date.parse(row.timestamp);
-    if (!(ts >= ds) || ts > cutoff) return;
-    const key = `${row.message.id}|${row.requestId}`;
-    if (st.keys.has(key)) return;
-    st.keys.add(key);
+    if (!(ts >= ds) || ts >= de || ts > cutoff) return;
+    // the same message is written on several rows (and in several files); a row without an id gets its own key
+    const key = row.message.id != null ? `${row.message.id}|${row.requestId}` : `${path}@${off}`;
+    if (claudeKeys.has(key)) return;
+    claudeKeys.set(key, path); st.keys.add(key);
     st.sums.input += num(u.input_tokens); st.sums.output += num(u.output_tokens);
     st.sums.cacheRead += num(u.cache_read_input_tokens); st.sums.cacheWrite += num(u.cache_creation_input_tokens);
   }
+  const dropClaude = (st) => { for (const k of st.keys) claudeKeys.delete(k); };
 
-  function codexLine(st, line, ds, cutoff) {
+  function codexLine(st, line, ds, de, cutoff) {
     if (!line.includes("token_count")) return;
     let row;
     try { row = JSON.parse(line); } catch { return; }
@@ -96,85 +153,88 @@ export function createUsage({ home, getConfig = () => ({}), now = () => Date.now
     if (!Number.isFinite(ts) || ts > cutoff) return;
     const tu = p.info?.total_token_usage;
     if (tu && typeof tu === "object") {
-      const snap = { input: num(tu.input_tokens), cached: num(tu.cached_input_tokens), output: num(tu.output_tokens), total: num(tu.total_tokens) };
-      if (ts < ds) st.before = snap; else st.after = snap;
+      const snap = { ts, input: num(tu.input_tokens), cached: num(tu.cached_input_tokens), output: num(tu.output_tokens), total: num(tu.total_tokens) };
+      // by event timestamp: the last snapshot before today, and the last one inside today
+      if (ts < ds) { if (!st.before || ts >= st.before.ts) st.before = snap; }
+      else if (ts < de) { if (!st.after || ts >= st.after.ts) st.after = snap; }
     }
-    const pr = p.rate_limits?.primary;
-    if (pr && pr.window_minutes === WEEK_MINUTES && Number.isFinite(pr.used_percent) && Number.isFinite(pr.resets_at) && (!st.quota || ts >= st.quota.observedAt)) {
-      st.quota = { weekUsedPct: pr.used_percent, weekResetAt: pr.resets_at * 1000, observedAt: ts };
-    }
+    const rl = p.rate_limits;
+    const w = [rl?.primary, rl?.secondary].find((x) => x && x.window_minutes === WEEK_MINUTES && Number.isFinite(x.used_percent) && Number.isFinite(x.resets_at));
+    if (w && (!st.quota || ts >= st.quota.observedAt)) st.quota = { weekUsedPct: w.used_percent, weekResetAt: w.resets_at * 1000, observedAt: ts };
   }
 
   async function claudeQuota(cfg, nowMs) {
-    let p = cfg.claudeLimitsFile;
-    if (typeof p !== "string" || !p) return null;
-    const lad = typeof cfg.localAppData === "string" && cfg.localAppData ? cfg.localAppData : process.env.LOCALAPPDATA;
-    if (p.startsWith("%LOCALAPPDATA%")) { if (!lad) return null; p = lad + p.slice("%LOCALAPPDATA%".length); }
-    try {
-      const j = JSON.parse(await readFile(p, "utf8"));
-      const w = j?.rate_limits?.seven_day, f = j?.rate_limits?.five_hour;
-      if (!w || !Number.isFinite(w.used_percentage) || !Number.isFinite(w.resets_at)) return null;
-      const weekResetAt = w.resets_at * 1000;
-      if (nowMs > weekResetAt) return null; // stale: the window it describes is over
-      const q = { weekUsedPct: w.used_percentage, weekResetAt, observedAt: Number.isFinite(j.at) ? j.at : nowMs };
-      if (f && Number.isFinite(f.used_percentage) && Number.isFinite(f.resets_at) && nowMs <= f.resets_at * 1000) q.fiveHourUsedPct = f.used_percentage;
-      return q;
-    } catch { return null; }
+    const j = await readLimitsFile(cfg.claudeLimitsFile, cfg, root);
+    const w = j?.rate_limits?.seven_day, f = j?.rate_limits?.five_hour;
+    if (!w || !Number.isFinite(w.used_percentage) || !Number.isFinite(w.resets_at)) return null;
+    const weekResetAt = w.resets_at * 1000;
+    if (nowMs > weekResetAt) return null; // stale: the window it describes is over
+    const q = { weekUsedPct: w.used_percentage, weekResetAt, observedAt: Number.isFinite(j.at) ? j.at : nowMs };
+    if (f && Number.isFinite(f.used_percentage) && Number.isFinite(f.resets_at) && nowMs <= f.resets_at * 1000) q.fiveHourUsedPct = f.used_percentage;
+    return q;
   }
 
   async function compute() {
     const nowMs = now();
-    const d0 = new Date(nowMs); d0.setHours(0, 0, 0, 0);
-    const ds = d0.getTime();
-    if (ds !== dayStart) { dayStart = ds; claudeFiles = new Map(); codexFiles = new Map(); }
+    const ds = midnight(nowMs), de = midnight(nowMs, 1);
+    if (ds !== dayStart) { dayStart = ds; claudeFiles = new Map(); claudeKeys = new Map(); codexFiles = new Map(); }
+    if (testDelayMs) await new Promise((r) => setTimeout(r, testDelayMs)); // test hook: makes the scan observably slow
     const cutoff = nowMs + FUTURE_SLACK_MS;
-    const cfg = getConfig() || {};
-    const budget = { left: MAX_READ_BYTES };
-    let claudePartial = false, codexPartial = false;
+    const cfg = (await getConfig()) || {};
+    const budget = { left: maxReadBytes };
+    let claudeBad = false, codexBad = false, codexMore = false;
 
     // Claude
     const projects = join(home, ".claude", "projects");
-    let claude = { id: "claude", tokensToday: null, tokensStatus: "unknown", quota: null };
+    const claude = { id: "claude", tokensToday: null, tokensStatus: "unknown", quota: null };
     if (await isDir(projects)) {
       const files = [];
       try {
         for (const e of await readdir(projects, { withFileTypes: true })) if (e.isDirectory()) files.push(...(await jsonlFiles(join(projects, e.name), 2)));
-      } catch { /* ignore */ }
+      } catch { claudeBad = true; }
+      files.sort((a, b) => b.mtimeMs - a.mtimeMs);
       const seen = new Set();
-      for (const f of files) {
-        let s; try { s = await stat(f); } catch { continue; }
-        if (s.mtimeMs < ds) continue;
+      for (const { path: f, mtimeMs } of files) {
+        if (mtimeMs < ds) continue;
         seen.add(f);
-        const st = await freshState(f, claudeFiles.get(f), () => ({ keys: new Set(), sums: zero() }));
-        if (!st) continue;
+        const prev = claudeFiles.get(f);
+        const st = await stateFor(f, prev, () => ({ keys: new Set(), sums: zero() }));
+        if (!st) { claudeBad = true; continue; }
+        if (prev && st !== prev) dropClaude(prev);
         claudeFiles.set(f, st);
-        if (await readNew(f, st, budget, (l) => claudeLine(st, l, ds, cutoff))) claudePartial = true;
+        const r = await readNew(f, st, budget, (l, off) => claudeLine(f, st, l, off, ds, de, cutoff));
+        if (r.more || r.bad) claudeBad = true;
       }
-      for (const k of [...claudeFiles.keys()]) if (!seen.has(k)) claudeFiles.delete(k);
+      for (const [k, st] of [...claudeFiles]) if (!seen.has(k)) { dropClaude(st); claudeFiles.delete(k); }
       const sum = zero();
       for (const st of claudeFiles.values()) for (const k of Object.keys(sum)) sum[k] += st.sums[k];
       sum.total = sum.input + sum.output + sum.cacheRead + sum.cacheWrite;
       claude.tokensToday = sum;
-      claude.tokensStatus = claudePartial ? "partial" : "ok";
+      claude.tokensStatus = claudeBad ? "partial" : "ok";
     }
     claude.quota = await claudeQuota(cfg, nowMs);
 
-    // Codex
+    // Codex: a session lives in the folder of its START date, so a long-running one writes today's lines into
+    // an older folder. Look back a week; open an older file only when it was updated today, and always open
+    // yesterday's (the pre-midnight baseline).
     const sessions = join(home, ".codex", "sessions");
-    let codex = { id: "codex", tokensToday: null, tokensStatus: "unknown", quota: null };
+    const codex = { id: "codex", tokensToday: null, tokensStatus: "unknown", quota: null };
     if (await isDir(sessions)) {
       const files = [];
-      for (const d of [new Date(nowMs), new Date(ds - 1)]) files.push(...(await jsonlFiles(join(sessions, dayDir(d)), 0)));
-      // newest first (paths sort by date folder, then by the timestamp in the rollout file name), so when the
-      // read budget runs out the freshest quota has already been read and an old one is never shown as current
-      files.sort((a, b) => b.localeCompare(a));
+      for (let i = 0; i <= CODEX_LOOKBACK_DAYS; i++) {
+        for (const f of await jsonlFiles(join(sessions, dayDir(new Date(midnight(nowMs, -i) + 12 * 3600_000))), 0)) if (i <= 1 || f.mtimeMs >= ds) files.push(f);
+      }
+      // newest first, so when the read budget runs out the freshest quota has already been read
+      files.sort((a, b) => b.mtimeMs - a.mtimeMs);
       const seen = new Set();
-      for (const f of files) {
+      for (const { path: f } of files) {
         seen.add(f);
-        const st = await freshState(f, codexFiles.get(f), () => ({ before: null, after: null, quota: null }));
-        if (!st) continue;
+        const st = await stateFor(f, codexFiles.get(f), () => ({ before: null, after: null, quota: null }));
+        if (!st) { codexBad = true; continue; }
         codexFiles.set(f, st);
-        if (await readNew(f, st, budget, (l) => codexLine(st, l, ds, cutoff))) codexPartial = true;
+        const r = await readNew(f, st, budget, (l) => codexLine(st, l, ds, de, cutoff));
+        if (r.more) codexMore = true;
+        if (r.more || r.bad) codexBad = true;
       }
       for (const k of [...codexFiles.keys()]) if (!seen.has(k)) codexFiles.delete(k);
       const sum = zero();
@@ -191,18 +251,19 @@ export function createUsage({ home, getConfig = () => ({}), now = () => Date.now
         if (st.quota && (!quota || st.quota.observedAt > quota.observedAt)) quota = st.quota;
       }
       codex.tokensToday = sum;
-      codex.tokensStatus = codexPartial ? "partial" : "ok";
-      if (quota && nowMs <= quota.weekResetAt) codex.quota = quota;
+      codex.tokensStatus = codexBad ? "partial" : "ok";
+      // unread files may hold a newer quota, so an incomplete scan reports none rather than a possibly stale one
+      if (quota && !codexMore && nowMs <= quota.weekResetAt) codex.quota = quota;
     }
     return { generatedAt: nowMs, dayStart: ds, providers: [claude, codex] };
   }
 
-  // Never throws; concurrent callers share one refresh.
+  // Never throws; concurrent callers share one refresh. A cache from an earlier local day is never served.
   return async function getUsage() {
-    if (cache && now() - cacheAt < CACHE_MS) return cache;
+    if (cache && cache.dayStart === midnight(now()) && now() - cacheAt < CACHE_MS) return cache;
     if (!inflight) {
       inflight = compute().then((r) => { cache = r; cacheAt = now(); return r; })
-        .catch(() => cache || { generatedAt: now(), dayStart, providers: [] })
+        .catch(() => (cache && cache.dayStart === midnight(now()) ? cache : { generatedAt: now(), dayStart: midnight(now()), providers: [] }))
         .finally(() => { inflight = null; });
     }
     return inflight;
