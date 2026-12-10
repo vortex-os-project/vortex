@@ -455,7 +455,8 @@ export function aiMemory(gpu, tools) {
 // Reads `dashboard.aiDetect` / `dashboard.aiTools` / `dashboard.localRuntimes` from an instance config file (one
 // reader is shared by the AI-tool scanner and the runtime watcher, runtime-api.mjs). A failed read must never turn
 // a "detection off" choice back on: a leading BOM is stripped (PowerShell 5.1 writes one); on a read or parse
-// failure the last good config is kept; with no good config yet, detection stays OFF (and no runtime is queried) unless the file is
+// failure the last good config is kept (a missing file drops `localRuntimes`, so runtime queries stop); with no
+// good config yet, detection stays OFF (and no runtime is queried) unless the file is
 // simply missing (ENOENT). The failure is logged once (no file content is logged).
 export function createConfigReader({ readFile, log = () => {} }) {
   let last = null, lastSeq = 0, seq = 0, logged = false; // seq: start order of reads; the newest started read wins
@@ -472,7 +473,9 @@ export function createConfigReader({ readFile, log = () => {} }) {
       if (mine > lastSeq) { last = v; lastSeq = mine; logged = false; return v; } // only a winning read touches the warning flag
       return last; // a read that started earlier than the one behind `last` finished late: ignored
     } catch (e) {
-      if (e && e.code === "ENOENT") return last || {}; // only a first start with no good config means defaults
+      // A missing file: detection keeps the last good setting (only a first start with no good config means
+      // defaults), but the opt-in runtime queries stop at once: no config file means no consent on record.
+      if (e && e.code === "ENOENT") return last ? { ...last, localRuntimes: undefined } : {};
       if (mine > lastSeq && !logged) { logged = true; log("[dashboard] AI detection: the instance config could not be read; keeping the last good setting"); }
       return last || { aiDetect: false };
     }

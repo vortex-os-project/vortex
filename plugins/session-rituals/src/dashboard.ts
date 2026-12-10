@@ -24,8 +24,23 @@
 
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  fchmodSync,
+  fsyncSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Where the packaged dashboard lives, across the layouts this module runs in. */
@@ -61,7 +76,8 @@ export function readDashboardConfig(instanceRoot: string): DashboardConfig {
 }
 
 /**
- * Persist `dashboard.autoLaunch` (atomic: temp file + rename; other keys preserved).
+ * Persist `dashboard.autoLaunch` (other keys preserved; the file keeps its permissions, see
+ * writeConfigPreserving).
  * A MISSING file is created fresh; an existing-but-unparseable file is REFUSED — writing
  * `{dashboard:…}` over it would destroy whatever the user had there (Codex round 2).
  * (Known residual, accepted: two concurrent writers can still lose the other's unrelated
@@ -79,23 +95,124 @@ function stripBom(s: string): string {
   return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
 }
 
-/** Read-modify-rename of `.agent/vortex.json → dashboard` (same refusal rules as writeAutoLaunch above). */
+type ConfigRead =
+  | { readonly state: "missing" }
+  | { readonly state: "ok"; readonly cfg: Record<string, unknown>; readonly target: string; readonly mode: number };
+
+const errCode = (e: unknown): string => String((e as NodeJS.ErrnoException)?.code ?? "error");
+
+/**
+ * Strict read of `.agent/vortex.json` for a rewrite. "missing" only when the path itself does not exist; a
+ * link is followed to its real file and a broken link is refused (writing would replace the link). Bytes are
+ * decoded as strict UTF-8 (an invalid byte is refused, never turned into U+FFFD and written back). Every
+ * error message names the path and a reason only — never any file content (a JSON parser excerpt could
+ * carry a token).
+ */
+function readInstanceConfigStrict(path: string): ConfigRead {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (e) {
+    if (errCode(e) === "ENOENT") return { state: "missing" };
+    throw new Error(`${path} cannot be read (${errCode(e)})`);
+  }
+  let target = path;
+  if (st.isSymbolicLink()) {
+    try {
+      target = realpathSync(path);
+    } catch {
+      throw new Error(`${path} is a link whose target cannot be read — fix it by hand first`);
+    }
+  }
+  let bytes: Buffer;
+  let mode: number;
+  try {
+    const tst = statSync(target);
+    if (!tst.isFile()) throw new Error("not a file");
+    mode = tst.mode & 0o7777;
+    bytes = readFileSync(target);
+  } catch (e) {
+    throw new Error(`${path} cannot be read (${(e as Error).message === "not a file" ? "not a regular file" : errCode(e)})`);
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(`${path} is not valid UTF-8 — fix it by hand first`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripBom(text));
+  } catch {
+    throw new Error(`${path} is not valid JSON — fix it by hand first`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${path} does not hold a JSON object — fix it by hand first`);
+  }
+  return { state: "ok", cfg: parsed as Record<string, unknown>, target, mode };
+}
+
+/**
+ * Writes the new config text so the existing file keeps its protection:
+ *  - no file yet: temp file next to it + rename (as before);
+ *  - Windows: rewritten IN PLACE (open, write, truncate, flush), so the file keeps its own ACL, owner and
+ *    links — a renamed temp file would get the folder's default ACL instead. A reader that catches the file
+ *    mid-write sees invalid JSON and keeps its last good config (the dashboard's reader does);
+ *  - elsewhere: a temp file in the SAME directory as the real file, created exclusively with the original
+ *    permission bits (set again with fchmod, so the umask cannot widen them), flushed, then renamed over it.
+ */
+function writeConfigPreserving(path: string, read: ConfigRead, text: string): void {
+  const data = Buffer.from(text, "utf8");
+  const writeAll = (fd: number): void => {
+    let off = 0;
+    while (off < data.length) off += writeSync(fd, data, off, data.length - off);
+  };
+  if (read.state === "missing") {
+    const tmp = `${path}.tmp-${process.pid}`;
+    writeFileSync(tmp, data);
+    renameSync(tmp, path);
+    return;
+  }
+  if (process.platform === "win32") {
+    const fd = openSync(read.target, "r+");
+    try {
+      writeAll(fd);
+      ftruncateSync(fd, data.length);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    return;
+  }
+  const tmp = join(dirname(read.target), `.${basename(read.target)}.tmp-${process.pid}`);
+  const fd = openSync(tmp, "wx", read.mode);
+  try {
+    fchmodSync(fd, read.mode);
+    writeAll(fd);
+    fsyncSync(fd);
+  } catch (e) {
+    closeSync(fd);
+    try { unlinkSync(tmp); } catch { /* already gone */ }
+    throw e;
+  }
+  closeSync(fd);
+  try {
+    renameSync(tmp, read.target);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* already gone */ }
+    throw e;
+  }
+}
+
+/** Read-modify-write of `.agent/vortex.json → dashboard` (other keys preserved; refusal rules above). */
 function updateDashboardSection(instanceRoot: string, mutate: (dash: Record<string, unknown>) => void): void {
   const path = join(instanceRoot, ".agent", "vortex.json");
-  let cfg: Record<string, unknown> = {};
-  if (existsSync(path)) {
-    const parsed: unknown = JSON.parse(stripBom(readFileSync(path, "utf8"))); // throws → caller reports
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error(`${path} does not hold a JSON object — fix it by hand first`);
-    }
-    cfg = parsed as Record<string, unknown>;
-  }
+  const read = readInstanceConfigStrict(path);
+  const cfg: Record<string, unknown> = read.state === "ok" ? read.cfg : {};
   const dash = (cfg.dashboard && typeof cfg.dashboard === "object" && !Array.isArray(cfg.dashboard) ? cfg.dashboard : {}) as Record<string, unknown>;
   mutate(dash);
   cfg.dashboard = dash;
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-  renameSync(tmp, path);
+  writeConfigPreserving(path, read, JSON.stringify(cfg, null, 2) + "\n");
 }
 
 /** The packaged dashboard/runtime-api.mjs (opt-in local AI runtime queries), or null when not shipped. */
@@ -123,13 +240,9 @@ export async function localRuntimeOfferNotes(instanceRoot: string): Promise<stri
   // `VORTEX_RUNTIME_PROBE=0` skips the probe (test suites; machines where no local port may be touched)
   if (["0", "false", "off", "no"].includes(String(process.env.VORTEX_RUNTIME_PROBE ?? "").trim().toLowerCase())) return [];
   try {
-    const path = join(instanceRoot, ".agent", "vortex.json");
-    let dash: unknown = {};
-    if (existsSync(path)) {
-      const parsed = JSON.parse(stripBom(readFileSync(path, "utf8"))) as { dashboard?: unknown } | null;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-      dash = parsed.dashboard ?? {};
-    }
+    // the same strict read as the writer: a broken link, invalid UTF-8 or JSON means "cannot be read" (throws)
+    const read = readInstanceConfigStrict(join(instanceRoot, ".agent", "vortex.json"));
+    const dash: unknown = read.state === "ok" ? (read.cfg.dashboard ?? {}) : {};
     const api = await loadRuntimeApi();
     if (!api) return [];
     return api.runtimeOfferNotes(await api.probeUndecidedRuntimes(dash));
@@ -152,7 +265,11 @@ async function runRuntimesCli(
   }
   const action = argv[0];
   const kinds = Object.keys(api.RUNTIME_KINDS).join(", ");
-  if (action === undefined) {
+  if (action === undefined || action === "list") {
+    if (argv.length > (action === undefined ? 0 : 1)) {
+      err(`unexpected argument: ${argv[action === undefined ? 0 : 1]} (use: vortex dashboard runtimes)\n`);
+      return 1;
+    }
     const raw = (readDashboardConfig(instanceRoot) as { localRuntimes?: unknown }).localRuntimes;
     const on = api.enabledRuntimes(raw);
     out(
@@ -172,11 +289,32 @@ async function runRuntimesCli(
     err(`missing runtime kind (supported: ${kinds})\n`);
     return 1;
   }
+  // Only `--port N` or `--port=N` (enable only) may follow; anything else is refused, never ignored.
   let port: number | undefined;
-  if (argv.includes("--port")) {
-    const p = validPort(argVal(argv, "--port"));
+  let portRaw: string | undefined;
+  for (let i = 2; i < argv.length; i++) {
+    const a = argv[i];
+    let v: string | undefined;
+    if (a === "--port") v = argv[++i] ?? "";
+    else if (a.startsWith("--port=")) v = a.slice("--port=".length);
+    else {
+      err(`unexpected argument: ${a} (use: enable <kind> [--port N] | disable <kind>)\n`);
+      return 1;
+    }
+    if (portRaw !== undefined) {
+      err("--port given more than once\n");
+      return 1;
+    }
+    portRaw = v;
+  }
+  if (portRaw !== undefined) {
+    if (action !== "enable") {
+      err("--port only applies to enable\n");
+      return 1;
+    }
+    const p = /^[0-9]{1,5}$/.test(portRaw) ? validPort(portRaw) : null;
     if (p === null) {
-      err(`invalid --port value: ${argVal(argv, "--port") ?? "(missing)"} — expected an integer 1–65535\n`);
+      err(`invalid --port value: ${portRaw === "" ? "(missing)" : portRaw.slice(0, 20)} — expected an integer 1–65535\n`);
       return 1;
     }
     port = p;

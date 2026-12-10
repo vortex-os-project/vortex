@@ -5,8 +5,8 @@
 // Every fake runtime listens on an OS-chosen port; no fixed port is ever used, so two copies can run at once.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
-import { spawn } from "node:child_process";
-import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { spawn, execFileSync } from "node:child_process";
+import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, statSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,7 +15,7 @@ import {
   parseOllamaPs, enabledRuntimes, decidedKinds, setRuntimeDecision, localGet, createRuntimeWatcher, localMemory,
   probeUndecidedRuntimes, runtimeOfferNotes, RUNTIME_KINDS, RUNTIME_MAX_BYTES, RUNTIME_TIMEOUT_MS, RUNTIME_RETAIN_MS,
 } from "../dashboard/runtime-api.mjs";
-import { aiMemory } from "../dashboard/ai-detect.mjs";
+import { aiMemory, createConfigReader } from "../dashboard/ai-detect.mjs";
 
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process.exitCode = 1; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -52,6 +52,8 @@ const ps = (...models) => J({ models: models.map(([name, vramGiB, sizeGiB]) => (
   ok(enabledRuntimes([{ kind: "ollama", port: "11434" }, { kind: "ollama", port: 0 }, { kind: "ollama", port: 70000 }, { kind: "ollama", port: 1.5 }, { kind: "ollama", port: -1 }, { kind: "ollama", port: null }]).length === 0, "bad ports are skipped (string, 0, too big, fraction, negative, null)");
   ok(enabledRuntimes([{ kind: "lmstudio" }, { kind: "toString" }, { kind: "__proto__" }, { kind: "constructor" }, null, [], "x"]).length === 0, "unknown kinds and prototype names are skipped");
   ok(enabledRuntimes([{ kind: "ollama" }, { kind: "ollama", port: 11434 }]).length === 1, "duplicates are merged");
+  ok(enabledRuntimes([{ kind: "ollama", enabled: false }, { kind: "ollama", port: 11434 }]).length === 0 && enabledRuntimes([{ kind: "ollama" }, { kind: "ollama", enabled: false }]).length === 0, "a refusal wins over an enable for the same target, in either order");
+  ok(J(enabledRuntimes([{ kind: "ollama", enabled: false }, { kind: "ollama", port: 12000 }])) === J([{ kind: "ollama", port: 12000 }]), "a refusal covers its own target (kind and port) only");
   ok(enabledRuntimes(Array.from({ length: 10 }, (_, i) => ({ kind: "ollama", port: 20000 + i }))).length === 4, "at most 4 runtimes");
   ok(J([...decidedKinds([{ kind: "ollama", enabled: false }])]) === J(["ollama"]) && decidedKinds([{ kind: "x" }]).size === 0 && decidedKinds(undefined).size === 0, "a recorded yes or no counts as decided");
   const other = { kind: "future", port: 1 };
@@ -184,6 +186,16 @@ try {
     await sleep(10); release(); await Promise.all([p1, p2]);
     ok(p1 === p2 && calls === 1, "a refresh while one is running shares it");
   }
+  { // the config file disappears while the dashboard runs: queries stop at once (no file, no consent on record)
+    let gone = false;
+    const srv = await fake((req, res) => { res.writeHead(200); res.end(ps(["m", 1])); });
+    const reader = createConfigReader({ log: () => {}, readFile: async () => { if (gone) throw Object.assign(new Error("gone"), { code: "ENOENT" }); return J({ dashboard: { aiDetect: false, localRuntimes: [{ kind: "ollama", port: srv.port }] } }); } });
+    const w = createRuntimeWatcher({ getConfig: reader });
+    await w.refresh(); ok(w.getModels().length === 1, "enabled: model present");
+    gone = true; const hits = srv.hits; await w.refresh(); await w.refresh();
+    const c = await reader();
+    ok(w.getModels().length === 0 && srv.hits === hits && c.localRuntimes === undefined && c.aiDetect === false, "config file gone: no further request, models forgotten, detection keeps its last setting");
+  }
   { // config read failure: off (the shared reader returns { aiDetect: false } without localRuntimes)
     let calls = 0;
     const w = createRuntimeWatcher({ getConfig: async () => { throw new Error("x"); }, get: async () => { calls++; return "{}"; } });
@@ -207,6 +219,8 @@ try {
   ok(J(localMemory(gpu, tools, [])) === J(aiMemory(gpu, tools)), "no runtime models: exactly the layer-1 bar");
   ok(localMemory(gpu, [], []) === undefined, "no tool and no model: no bar");
   ok(localMemory(null, [], [mod("m", 1)]) === undefined && localMemory({ ...gpu, name: "Test GPU (+1)" }, [], [mod("m", 1)]) === undefined, "no GPU or several GPUs: no bar");
+  const nine = localMemory(gpu, [], Array.from({ length: 9 }, (_, i) => mod("m" + i, 0.75))); // 6.75 GiB of models, 6 GiB used
+  ok(nine && nine.parts.length === 1 && nine.parts[0].label === "Ollama", `nine models above used (8 kept parts would fit): the total counts, layer-1 bar (${J(nine?.parts)})`);
   const ten = localMemory({ name: "G", memUsedMb: 20 * 1024, memTotalMb: 24 * 1024 }, [], Array.from({ length: 10 }, (_, i) => mod("m" + i, 1.9 - i * 0.1)));
   ok(ten.parts.length === 8 && ten.parts.at(-1).label === "other", `ten models: at most 8 parts, the rest in "other" (${ten.parts.length})`);
   const weird = localMemory(gpu, [], [mod("bad\u0007name" + "x".repeat(80), 1)]);
@@ -257,8 +271,53 @@ cleanupOnExit({ children, dirs: [tmp] });
     ok((await run(["runtimes", "enable", "lmstudio"])) === 1 && /unknown runtime/.test(e), "an unsupported kind is refused");
     ok((await run(["runtimes", "enable", "ollama", "--port", "abc"])) === 1 && /invalid --port/.test(e), "a bad port is refused");
     ok((await run(["runtimes", "enable"])) === 1 && (await run(["runtimes", "on", "ollama"])) === 1, "missing kind or unknown action is refused");
+    // arguments: --port=N is a value, anything unknown is refused (never silently ignored)
+    ok((await run(["runtimes", "enable", "ollama", "--port=12002"])) === 0 && J(JSON.parse(readFileSync(cfgPath, "utf8")).dashboard.localRuntimes) === J([{ kind: "ollama", enabled: true, port: 12002 }]), "--port=N is accepted as the port");
+    const before = readFileSync(cfgPath, "utf8");
+    const refusedArgs = [["runtimes", "enable", "ollama", "--prot=1"], ["runtimes", "enable", "ollama", "extra"], ["runtimes", "enable", "ollama", "--port", "1", "--port", "2"], ["runtimes", "enable", "ollama", "--port=1e3"], ["runtimes", "enable", "ollama", "--port="], ["runtimes", "disable", "ollama", "--port", "12002"], ["runtimes", "x"], ["runtimes", "list", "x"]];
+    let allRefused = true;
+    for (const a of refusedArgs) if ((await run(a)) !== 1) { allRefused = false; console.log("INFO accepted: " + a.join(" ")); }
+    ok(allRefused && readFileSync(cfgPath, "utf8") === before, "unknown, repeated or misplaced arguments exit 1 and change nothing");
+    // a broken config never leaks its content and is never overwritten
+    const secret = "{\"dashboard\":{\"now\":{\"sources\":[{\"token\":\"tok-SECRET-123456\",\"\":!}]}}}";
+    writeFileSync(cfgPath, secret);
+    ok((await run(["runtimes", "disable", "ollama"])) === 1 && !e.includes("123456") && !e.includes("SECRET") && /not valid JSON/.test(e) && readFileSync(cfgPath, "utf8") === secret, `invalid JSON: refused, the error shows no file content (${e.trim()})`);
     writeFileSync(cfgPath, "{\"dashboard\": {");
     ok((await run(["runtimes", "enable", "ollama"])) === 1 && readFileSync(cfgPath, "utf8") === "{\"dashboard\": {", "an unreadable config is never overwritten");
+    const latin1 = Buffer.from([0x7b, 0x22, 0x75, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]); // {"u":"<FF>"}: not UTF-8
+    writeFileSync(cfgPath, latin1);
+    ok((await run(["runtimes", "disable", "ollama"])) === 1 && /not valid UTF-8/.test(e) && readFileSync(cfgPath).equals(latin1), "a config that is not valid UTF-8 is refused byte for byte unchanged (no U+FFFD written back)");
+    // links: a broken link is refused and kept; a live link is written THROUGH (the link stays a link)
+    {
+      const real = join(inst, "real-config.json");
+      rmSync(cfgPath, { force: true });
+      let linked = true;
+      try { symlinkSync(real, cfgPath, "file"); } catch (x) { linked = false; console.log("SKIP links: cannot create a symbolic link here (" + x.code + ")"); }
+      if (linked) {
+        ok((await run(["runtimes", "disable", "ollama"])) === 1 && lstatSync(cfgPath).isSymbolicLink() && !existsSync(real), "a broken link is refused and left as it is");
+        writeFileSync(real, J({ keep: 2 }));
+        ok((await run(["runtimes", "disable", "ollama"])) === 0 && lstatSync(cfgPath).isSymbolicLink() && JSON.parse(readFileSync(real, "utf8")).keep === 2 && JSON.parse(readFileSync(real, "utf8")).dashboard.localRuntimes[0].enabled === false, "a live link stays a link and its target gets the change");
+        rmSync(cfgPath, { force: true });
+      }
+    }
+    // the file keeps its protection: POSIX mode bits, or the Windows ACL
+    writeFileSync(cfgPath, J({ dashboard: {} }));
+    if (process.platform !== "win32") {
+      chmodSync(cfgPath, 0o600);
+      const um = process.umask(0o022);
+      try { await run(["runtimes", "enable", "ollama"]); } finally { process.umask(um); }
+      ok((statSync(cfgPath).mode & 0o777) === 0o600, "a 0600 config stays 0600 after a rewrite (umask 022)");
+    } else {
+      const icacls = join(process.env.SystemRoot || "C:" + String.fromCharCode(92) + "Windows", "System32", "icacls.exe");
+      const who = execFileSync(join(process.env.SystemRoot || "", "System32", "whoami.exe"), { encoding: "utf8" }).trim();
+      execFileSync(icacls, [cfgPath, "/inheritance:r", "/grant:r", who + ":(F)"], { encoding: "utf8", windowsHide: true });
+      const acl = () => execFileSync(icacls, [cfgPath], { encoding: "utf8", windowsHide: true }).split(/\r?\n/).slice(0, 3).join("|");
+      const aclBefore = acl();
+      ok((await run(["runtimes", "enable", "ollama"])) === 0, "Windows: rewrite of a file with its own ACL");
+      const aclAfter = acl();
+      ok(aclAfter === aclBefore && !aclAfter.includes("(I)"), `Windows: the file keeps its own ACL, nothing inherited from the folder (${aclAfter})`);
+      ok(JSON.parse(readFileSync(cfgPath, "utf8")).dashboard.localRuntimes[0].enabled === true, "Windows: the in-place rewrite has the new content");
+    }
     // the offer: decided or declined instances are not probed (so no request at all); the probe switch
     writeFileSync(cfgPath, J({ dashboard: { localRuntimes: [{ kind: "ollama", enabled: false }] } }));
     ok((await localRuntimeOfferNotes(inst)).length === 0, "offer notes: nothing when already decided");

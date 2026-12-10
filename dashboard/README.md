@@ -258,10 +258,15 @@ memory, and splits the GPU memory bar into one part per model (model name and VR
   are not supported: their model lists do not say how much GPU memory each model holds.
 - Entries: `kind` (required), `port` (optional, an integer 1-65535; default the runtime's own port),
   `enabled` (optional; an entry is on unless `enabled` is `false`). At most 4 entries are used. An entry with
-  `enabled: false` records "no": that runtime is never queried and never offered again. No entry (the default)
-  means no request at all.
+  `enabled: false` records "no": that runtime is never queried and never offered again; it wins over any other
+  entry for the same runtime and port. No entry (the default) means no request at all, and so does a missing
+  config file: if `.agent/vortex.json` disappears while the dashboard runs, the queries stop at once.
 - From the command line: `vortex dashboard runtimes` (what is queried), `vortex dashboard runtimes enable ollama
-  [--port N]`, `vortex dashboard runtimes disable ollama`. A running dashboard picks the change up within seconds.
+  [--port N]` (or `--port=N`), `vortex dashboard runtimes disable ollama`. Any other argument is refused. A running
+  dashboard picks the change up within seconds. The command keeps every other key and the file's protection: on
+  Windows the file is rewritten in place (its own ACL stays), elsewhere a temporary file with the same permission
+  bits replaces it. A file that is not valid UTF-8 or JSON, or a link whose target is missing, is refused and left
+  untouched, and the error never shows file content.
 - Asked once: `vortex init` and `vortex update` look at the fixed local port of each supported runtime the user
   has not decided on yet (same limits as below; skipped when `dashboard.autoLaunch` is `false`, when the config
   cannot be read, or with the environment variable `VORTEX_RUNTIME_PROBE=0`). If one answers, their output
@@ -276,7 +281,7 @@ memory, and splits the GPU memory bar into one part per model (model name and VR
   is dropped. An answer that is late after a newer one was applied is ignored.
 - The bar: a part only for a model the runtime reports as resident in GPU memory (`size_vram` above 0); a
   model running on the CPU only makes no part. The parts follow the memory rules above: at most 8 parts, the
-  remainder of `used` becomes `other`, GiB in tenths. If the model sizes add up to more than the GPU's used
+  remainder of `used` becomes `other`, GiB in tenths. If the sizes of ALL resident models (also those beyond the 8 parts) add up to more than the GPU's used
   memory, nothing is rescaled: the bar falls back to the single part named after the tools. The runtime's name
   is added to the tool names in the note (for example `AI in use: Ollama (llm)`). Without a usable single GPU
   value there is no bar.

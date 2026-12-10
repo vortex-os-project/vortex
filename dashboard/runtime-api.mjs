@@ -13,7 +13,7 @@
 // Like the collector, the queries run in the background: HTTP requests to the dashboard only read the cache.
 // Privacy: model names stay on this PC (the dashboard is served on 127.0.0.1 only); nothing is logged.
 import http from "node:http";
-import { localGpuMemory, normalizeMemory } from "./now-memory.mjs";
+import { localGpuMemory, normalizeMemory, exceedsUsed } from "./now-memory.mjs";
 import { aiMemory } from "./ai-detect.mjs";
 
 export const RUNTIME_INTERVAL_MS = 5000;   // same rhythm as the collector
@@ -62,19 +62,25 @@ const validPort = (v) => (Number.isInteger(v) && v >= 1 && v <= 65535 ? v : null
 // `dashboard.localRuntimes`: [{ kind, port?, enabled? }]. An entry is ON unless `enabled` is false; an entry
 // with `enabled: false` records "the user said no" (it is never queried and never offered again).
 // Returns the runtimes to query: [{ kind, port }] (unknown kinds and bad ports skipped, duplicates removed).
+// A refusal wins: a target (kind and port) that any entry turns off is never queried, whatever other
+// entries for the same target say.
 export function enabledRuntimes(raw) {
   if (!Array.isArray(raw)) return [];
-  const out = [], seen = new Set();
+  const entries = [];
   for (const e of raw.slice(0, 32)) {
-    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
-    const spec = typeof e.kind === "string" ? RUNTIME_KINDS[e.kind] : undefined;
-    if (!spec || !Object.hasOwn(RUNTIME_KINDS, e.kind) || e.enabled === false) continue;
+    if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.kind !== "string" || !Object.hasOwn(RUNTIME_KINDS, e.kind)) continue;
+    const spec = RUNTIME_KINDS[e.kind];
     const port = e.port === undefined ? spec.defaultPort : validPort(e.port);
     if (port === null) continue;
-    const key = spec.kind + ":" + port;
-    if (seen.has(key)) continue;
+    entries.push({ kind: spec.kind, port, off: e.enabled === false });
+  }
+  const refused = new Set(entries.filter((x) => x.off).map((x) => x.kind + ":" + x.port));
+  const out = [], seen = new Set();
+  for (const { kind, port, off } of entries) {
+    const key = kind + ":" + port;
+    if (off || refused.has(key) || seen.has(key)) continue;
     seen.add(key);
-    out.push({ kind: spec.kind, port });
+    out.push({ kind, port });
     if (out.length >= RUNTIME_MAX_ENTRIES) break;
   }
   return out;
@@ -212,7 +218,10 @@ export function localMemory(gpu, tools, models) {
   for (const t of runtimeTools) if (!list.some((x) => x.id === t.id)) list.push(t);
   if (Array.isArray(models) && models.length) {
     const base = localGpuMemory(gpu);
-    if (base) {
+    // the sum of ALL resident models is checked first: models beyond the 8 kept parts still count, so a total
+    // above the GPU's used memory falls back instead of hiding the excess in the remainder
+    const total = models.reduce((s, m) => s + (Number.isFinite(m?.gib) && m.gib > 0 ? m.gib : 0), 0);
+    if (base && !exceedsUsed(total, base.used)) {
       const note = "AI in use: " + list.map((t) => t.name + " (" + t.category + ")").join(", ");
       const mem = normalizeMemory({ total: base.total, used: base.used, unit: base.unit, note,
         parts: models.slice(0, 8).map((m) => ({ label: m.name, size: m.gib, kind: "model" })) });
