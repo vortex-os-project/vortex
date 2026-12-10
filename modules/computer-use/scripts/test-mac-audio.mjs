@@ -86,5 +86,29 @@ ok(VOICE_POOL.includes(extra.voice), 'pool exhausted → a valid voice, no reser
 ok((await holdPort(BASE + 60 + 1 + VOICE_POOL.indexOf(extra.voice))) === null, "the 11th server didn't evict that voice's live owner");
 for (const m of [s2, s3, s4, s5, ...many]) m.release();
 
+// ── spawnSay: waitMs + played (macOS only — needs `say`; no sound: one line is skipped, the other renders to a file) ──
+if (process.platform === 'darwin') {
+  console.log('== spawnSay waitMs / played ==');
+  const { spawnSay } = await import('./mac-backend.mjs');
+  const fsm = await import('node:fs'), osm = await import('node:os'), pathm = await import('node:path');
+  const done = (h) => new Promise((r) => h.once('exit', r));
+  const held = await holdPort(portBase());   // the REAL shared lock, held for a moment
+  if (typeof held === 'function') {
+    const t0 = Date.now();
+    const h = spawnSay('건너뛰어야 할 문장', { priority: 'agent', waitMs: 0, maxMs: 5000 });
+    await done(h);
+    held();
+    ok(h.played === false, 'agent line with waitMs 0 is skipped while the speakers are held (played=false)', h.played);
+    ok(Date.now() - t0 < 8000, 'waitMs 0 does not wait the old 60 s default', Date.now() - t0);
+  } else {
+    console.log('  SKIP  speakers busy (another session is reading) — waitMs 0 case not run');
+  }
+  const dir = fsm.mkdtempSync(pathm.join(osm.tmpdir(), 'vx-say-test-'));
+  const f = spawnSay('파일로 만들기', { priority: 'agent', toFile: pathm.join(dir, 'x.aiff'), maxMs: 10000 });
+  await done(f);
+  ok(f.played === true && fsm.existsSync(pathm.join(dir, 'x.aiff')), 'a line that actually ran reports played=true', f.played);
+  fsm.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
 process.exit(fail ? 1 : 0);

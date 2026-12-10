@@ -9,6 +9,7 @@
 // budget naturally collapses to conclusion+question; a large one approaches a full outline.
 
 import { Lexer } from 'marked';
+import { redactOpaqueTokens } from './speech-safety.mjs';
 
 // ── speech-rate calibration ──
 // supertonic: measured on the shipped Supertonic model (ko, speed 1.0) by rendering a 167-char Korean sample
@@ -270,7 +271,13 @@ function renderInline(tokens, state = { lines: [[]], cut: false, html: newHtml()
         push(t.text);
         break;
       case 'escape': push(t.text); break;
-      case 'codespan': push(` ${speakableCode(t.text.replace(/\s+/g, ' '))} `, true); break;
+      case 'codespan': {
+        // Mask on the RAW code first: speakableCode rewrites characters (`_` → space) and would split a key into
+        // short, innocent-looking pieces that the block-level mask can no longer see (PR #33 r2).
+        const code = t.text.replace(/\s+/g, ' ');
+        push(redactOpaqueTokens(code) !== code ? ' [가림] ' : ` ${speakableCode(code)} `, true);
+        break;
+      }
       case 'link': {
         const inner = renderInline(t.tokens, { lines: [[]], cut: false, html: state.html }, strong);
         const text = inner.lines.map((l) => l.map((p) => p.text).join('')).join(' ').trim();
@@ -422,7 +429,10 @@ export function parseBlocks(md) {
 // exceed the budget only by whole-sentence rounding, never by a blind cut.
 export function composeSpokenReply(md, budget) {
   budget = Math.max(120, Number(budget) || 240);
-  const blocks = parseBlocks(md);
+  // Mask key/token-shaped runs HERE: after marked has resolved markup to plain text (so `**`, HTML comments and
+  // other syntax can neither split a token nor be broken by the mask) and before any clipping (so a cut can't
+  // leave a short head that no longer looks like a token). Codex/bot r1 on PR #33, both reproduced.
+  const blocks = parseBlocks(md).map((b) => ({ ...b, text: redactOpaqueTokens(b.text) }));
   const paras = blocks.filter((x) => x.type === 'para');
   if (!paras.length) {
     // Code-/table-only reply: nothing a voice can carry (matches the old lead-reader, which also went silent on

@@ -656,10 +656,12 @@ let sayBusy = false;
 // Returns a child-like handle (EventEmitter with kill(); emits 'exit' exactly once) or null when skipped (busy reflex).
 // maxMs bounds PLAYBACK only (the timer starts when this utterance actually starts, not while it waits in the queue).
 const MAX_SAY_QUEUE = 4;   // at most this many utterances speaking+waiting; more are refused as busy (no stale backlog)
-export function spawnSay(text, { toFile = '', priority = 'agent', maxMs = 30000 } = {}) {
+// waitMs: how long an agent line may wait for the shared speakers (default 60 s); `h.played` turns true once `say` runs.
+export function spawnSay(text, { toFile = '', priority = 'agent', maxMs = 30000, waitMs = 60000 } = {}) {
   if (priority !== 'agent' && liveSay.size > 0) return null;   // reflex: skip if anything is speaking or queued
   if (liveSay.size >= MAX_SAY_QUEUE) return null;
   const h = new EventEmitter();
+  h.played = false;
   let child = null, cancelled = false, exited = false;
   const finish = () => { if (exited) return; exited = true; liveSay.delete(h); h.emit('exit'); };
   h.kill = () => { cancelled = true; if (child) { try { child.kill('SIGKILL'); } catch {} } else finish(); };
@@ -671,7 +673,7 @@ export function spawnSay(text, { toFile = '', priority = 'agent', maxMs = 30000 
     // Cross-host turn-taking: the same per-user speak lock the neural voice uses (agent waits, reflex skips).
     // Rendering to a file (tests) uses no speakers, so it takes no lock.
     // Resolve the voice FIRST (bounded), then take the lock — never hold the shared speakers while probing voices.
-    voiceReady().then((v) => Promise.all([v, toFile ? (() => {}) : acquireSpeakLock(priority)])).then(([v, release]) => {
+    voiceReady().then((v) => Promise.all([v, toFile ? (() => {}) : acquireSpeakLock(priority, { waitMs })])).then(([v, release]) => {
       if (!release) { sayBusy = false; finish(); return resolve(); }   // another host is speaking — reflex line skipped
       if (cancelled) { release(); sayBusy = false; finish(); return resolve(); }
       const args = [];
@@ -687,6 +689,7 @@ export function spawnSay(text, { toFile = '', priority = 'agent', maxMs = 30000 
       const lockFd = typeof release.fd === 'number' ? release.fd : -1;
       try { child = spawn(BIN.say, args, { stdio: lockFd >= 0 ? ['pipe', 'ignore', 'ignore', lockFd] : ['pipe', 'ignore', 'ignore'] }); } catch { child = null; }
       if (!child) return done();
+      h.played = true;
       child.on('error', done); child.on('exit', done);
       const cancelReaper = reapLater(child.pid, maxMs + 3000);   // survives this server's death (SIGKILL) — a suspended `say` can't keep the lock
       child.once('exit', () => cancelReaper());

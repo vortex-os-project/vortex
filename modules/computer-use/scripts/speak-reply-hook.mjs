@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// computer-use -- "speak my reply" Stop hook (Windows-first). Fire-and-forget BACKSTOP for voice replies.
+// computer-use -- "speak my reply" Stop hook (Windows and macOS). Fire-and-forget BACKSTOP for voice replies.
 //
 // WHY: when an instance turns reply-voice on, the agent is supposed to speak each reply via the `speak` tool, but
 // it reliably forgets during heavy tool work (failure ledger: standing-directive-dropped-under-task-focus). This
@@ -17,7 +17,13 @@
 //
 // Contract (Claude Code Stop hook): reads a JSON object on stdin: { transcript_path, cwd, session_id,
 // stop_hook_active, ... }. Exits 0 with NO stdout -> non-blocking (wired async), the turn ends normally; the TTS
-// runs detached. Toggle off with VORTEX_CU_REPLY_VOICE=off. Windows-only (the TTS path is Windows).
+// runs detached. Toggle off with VORTEX_CU_REPLY_VOICE=off.
+//
+// macOS (2026-12-10): the reading goes through the same renderers the `speak` tool uses there — the Supertonic
+// renderer (speak-supertonic.mjs, which plays with afplay under the shared port lock) or the in-box `say` — and
+// this hook STAYS ALIVE until that reading ends instead of detaching. The macOS renderer abandons a reading once
+// its parent process is gone (so a dead MCP server never talks), which would silence a detached reading the
+// moment the hook exits; the hook is wired `async`, so waiting does not hold up the turn.
 //
 // Config (instance-root computer-use.config.json, hot-read every turn — no server restart needed):
 //   "replyVoice": { "budgetSeconds": 35, "lockWaitMs": 15000 }
@@ -46,6 +52,7 @@ import { transliterateLatin } from './g2p-hangul.mjs';
 import { spokenNumerals } from './num-hangul.mjs';
 import { procTable, chainFromTable, sameInstance, nearestCommonDepth } from './proc-ancestry.mjs';
 import { checkVoiceSchedule } from './voice-schedule.mjs';
+import { redactOpaqueTokens } from './speech-safety.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -145,6 +152,7 @@ export function activeTts(cwd) {   // exported for the integration check in test
     speed: s.speed != null ? s.speed : (process.env.VORTEX_CU_TTS_SPEED ? Number(process.env.VORTEX_CU_TTS_SPEED) : null),
     lang: s.lang || process.env.VORTEX_CU_TTS_LANG || process.env.VORTEX_CU_OCR_LANG || 'ko',
     modelDir: s.modelDir || process.env.VORTEX_CU_TTS_MODEL_DIR || path.join(os.homedir(), '.vortex', 'computer-use', 'supertonic-3'),
+    sayVoice: typeof s.sayVoice === 'string' && s.sayVoice ? s.sayVoice : null,   // macOS in-box voice name, if the session set one
   };
 }
 
@@ -169,9 +177,10 @@ export function hookConfigPath(cwd) {
 // Tries the session cwd first, then the install root (same cwd-drift recovery as the voice lookup above).
 function replyVoiceConfig(cwd) {
   let rv = {};
-  for (const root of new Set([projectDir(), cwd || process.cwd(), INSTANCE_ROOT].filter(Boolean))) {
-    try { rv = (JSON.parse(fs.readFileSync(path.join(root, 'computer-use.config.json'), 'utf8')) || {}).replyVoice || {}; break; } catch {}
-  }
+  // Same file the voice schedule is read from (VORTEX_CU_CONFIG → project → cwd → install root), so one config
+  // file can't apply its schedule while its replyVoice section is ignored.
+  const cfgPath = hookConfigPath(cwd);
+  if (cfgPath) { try { rv = (JSON.parse(fs.readFileSync(cfgPath, 'utf8')) || {}).replyVoice || {}; } catch {} }
   const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
   const envBudget = num(process.env.VORTEX_CU_REPLY_VOICE_BUDGET);
   let budgetSeconds = envBudget != null && envBudget > 0 ? envBudget : (num(rv.budgetSeconds) != null && num(rv.budgetSeconds) > 0 ? num(rv.budgetSeconds) : 35);
@@ -314,8 +323,70 @@ function speak(text, s, lockWaitMs, maxChars) {
   if (child.unref) child.unref();
 }
 
-function main() {
-  if (process.platform !== 'win32') return;
+// macOS: render + play, waiting for the end (see the header). The utterance goes on stdin, not argv (other
+// same-user processes can read a process's arguments). Mirrors the `speak` tool's macOS fallback rules: the renderer
+// reports through marked status lines (VORTEX_CU_STATUS_MARKER) — once sound has STARTED it is never replayed from the
+// top, a reading skipped because the speakers stayed busy stays skipped, and a renderer this hook had to kill (hung
+// past its watchdog) gets no second reading. Only a renderer that failed before any sound falls back to `say`.
+const MARK = '@@vortex-tts-status@@';
+function runMacRenderer(args, text, env, watchdogMs) {
+  return new Promise((resolve) => {
+    let proc, buf = '', last = null, playing = false, killed = false, ended = false, exitTimer = null;
+    const end = () => {
+      if (ended) return; ended = true;
+      clearTimeout(timer); if (exitTimer) clearTimeout(exitTimer);
+      try { if (proc && proc.stdout) proc.stdout.destroy(); } catch {}
+      resolve({ last, playing, killed });
+    };
+    try { proc = spawn(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env }); } catch { return resolve({ last: null, playing: false, killed: false, spawnFailed: true }); }
+    proc.on('error', end);
+    // SIGTERM, then SIGKILL 2 s later: a stuck renderer (model read blocked, suspended) must not keep this hook — or
+    // the speakers — forever, and a pile of such hooks must not build up turn after turn.
+    const timer = setTimeout(() => { killed = true; try { proc.kill(); } catch {} const k = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} }, 2000); if (k.unref) k.unref(); }, watchdogMs);
+    if (proc.stdout) proc.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        const k = line.indexOf(MARK);
+        if (k < 0) continue;
+        try { const o = JSON.parse(line.slice(k + MARK.length)); if (o && o.phase === 'playing') playing = true; else if (o && o.phase === 'not-playing') playing = false; else if (o && typeof o.ok === 'boolean') last = o; } catch {}
+      }
+      if (buf.length > 65536) buf = buf.slice(-65536);
+    });
+    proc.on('close', end);
+    // An inherited stdout may never close. The renderer has exited, so the watchdog no longer applies — clear it, or a
+    // renderer that failed just before its deadline would be counted as killed and lose its `say` fallback.
+    proc.on('exit', () => { clearTimeout(timer); exitTimer = setTimeout(end, 1000); });
+    if (proc.stdin) { proc.stdin.on('error', () => {}); proc.stdin.end(text); }
+  });
+}
+
+// Returns how the reading went, for the diagnostic line.
+async function speakMac(text, s, lockWaitMs, maxChars) {
+  const env = { ...process.env, VORTEX_CU_SPEAK_LOCK_WAIT_MS: String(lockWaitMs), VORTEX_CU_STATUS_MARKER: '1' };
+  const playMs = Math.min(300000, text.length * 220 + 15000);
+  if ((s.engine === 'supertonic' || s.engine === 'auto') && supertonicReady(s.modelDir, s.voice)) {
+    const args = [path.join(__dirname, 'speak-supertonic.mjs'), '--text-stdin', '--voice', s.voice, '--lang', s.lang, '--model-dir', s.modelDir, '--priority', 'agent', '--max-chars', String(maxChars)];
+    if (s.speed != null) args.push('--speed', String(s.speed));
+    if (s.gain != null) args.push('--gain', String(s.gain));
+    const r = await runMacRenderer(args, text, env, playMs + lockWaitMs + 60000);   // + model load/render
+    if (r.last && r.last.ok === true) return 'supertonic';
+    if (r.last && r.last.ok === false && r.last.reason === 'skipped') return 'supertonic-skipped';
+    if (r.playing) return 'supertonic-partial';
+    if (r.killed) return 'supertonic-timeout';
+  }
+  // In-box voice, same turn-taking, same wait, and the session's own voice name when it set one.
+  if (s.sayVoice) process.env.VORTEX_CU_TTS_VOICE = s.sayVoice;
+  const MAC = await import('./mac-backend.mjs');
+  const h = MAC.spawnSay(text, { priority: 'agent', waitMs: lockWaitMs, maxMs: playMs });
+  if (!h) return 'say-busy';
+  await new Promise((resolve) => h.once('exit', resolve));
+  return h.played ? 'say' : 'say-skipped';
+}
+
+async function main() {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return;
   if (String(process.env.VORTEX_CU_REPLY_VOICE || '').toLowerCase() === 'off') return;   // toggle
   let input = {};
   try { input = JSON.parse(readStdin() || '{}'); } catch {}
@@ -341,7 +412,12 @@ function main() {
   // lexicon first (taste overrides), then spoken numerals (digits before native counters → 우리말 수사,
   // owner-approved 2026-07-21), then automatic English→Hangul for whatever Latin remains — dictionary words
   // via CMU phonemes, acronym-ish leftovers as letter names. No native-English phonology in the reading.
-  let line = applyLexicon(composeSpokenReply(res.turn.text, budget), mergeLexicon(cfg.lexicon));
+  // The same opaque-token mask the `speak` tool applies, FIRST — the later layers split a key into readable letter
+  // pieces (measured 2026-12-10: masking after transliteration read a token aloud letter by letter).
+  // composeSpokenReply masks key/token-shaped runs on the plain text before clipping; the second pass here is a
+  // belt for whatever the composer joins afterwards. Never mask the RAW markdown — that breaks the syntax (an
+  // HTML comment's `<!--` swallowed into the mask exposed the comment body, PR #33 r1).
+  let line = applyLexicon(redactOpaqueTokens(composeSpokenReply(res.turn.text, budget)), mergeLexicon(cfg.lexicon));
   if (cfg.numerals) line = spokenNumerals(line);
   if (cfg.autoTransliterate && /[A-Za-z]/.test(line)) line = transliterateLatin(line, cmudictLookup());
   // Diag identifies WHAT was picked without persisting reply content (Codex r1 fix 5): a short hash by default;
@@ -350,7 +426,21 @@ function main() {
   const leadInfo = !line ? { skip: 'empty-composition' }
     : (process.env.VORTEX_CU_REPLY_DIAG_TEXT === '1' ? { lead: line.slice(0, 80) } : { leadHash: crypto.createHash('sha1').update(line).digest('hex').slice(0, 10) });
   diag({ ...base, spoken: !!line, budget, chars: line.length, ...leadInfo });
-  if (line) speak(line, s, cfg.lockWaitMs, Math.max(2000, budget + 200));
+  if (!line) return;
+  if (process.platform === 'darwin') {
+    const how = await speakMac(line, s, cfg.lockWaitMs, Math.max(2000, budget + 200));
+    if (how !== 'supertonic') diag({ ts: new Date().toISOString(), key: base.key, macReading: how });
+    return;
+  }
+  speak(line, s, cfg.lockWaitMs, Math.max(2000, budget + 200));
 }
 
-try { main(); } catch {}
+// Run only when executed as the hook — importing this module (tests import activeTts) must not start reading stdin.
+const invokedDirectly = (() => {
+  try {
+    if (!process.argv[1]) return false;
+    const a = fs.realpathSync(process.argv[1]), b = fs.realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;   // Windows paths are case-insensitive
+  } catch { return false; }
+})();
+if (invokedDirectly) main().catch(() => {});
