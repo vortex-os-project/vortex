@@ -5,7 +5,7 @@
 import http from "node:http";
 import https from "node:https";
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -74,6 +74,44 @@ const SECRETS = [TOKEN, CID, LITERAL, "SECRETVALUE-DDDD4444", "OTHER-EEEE5555-to
   const base = fp({});
   ok(fp({ url: "https://h/q" }) !== base && fp({ headers: { "X-D": "C" } }) !== base && fp({ headers: { "X-C": "T" } }) !== base && fp({}, { ...env, C: "client-other-0000" }) !== base && fp({ ca: ".agent/certs/test-ca.pem" }) !== base, "the snapshot changes with URL, header name, variable name, value and CA");
   ok(apprMod.parseState("{}") === null && apprMod.parseState("not json") === null, "an invalid record file is not accepted");
+  ok(buildSnapshot({ id: "x", url: "https://h/p/ab", headers: { "X-S": "S" } }, { instanceRoot: inst, env: { S: "ab" } }).error === "credential in url"
+    && buildSnapshot({ id: "x", url: "https://h/p/%2561b", headers: { "X-S": "S" } }, { instanceRoot: inst, env: { S: "ab" } }).error === "credential in url", "a credential value in the URL is refused however short, also percent-encoded twice");
+}
+
+// ── record store units (own temporary home, no server) ─────────────────────
+{
+  const uhome = join(root, "unit-home");
+  const uinst = join(root, "unit-inst");
+  mkdirSync(uhome, { recursive: true });
+  mkdirSync(uinst, { recursive: true });
+  const o = apprMod.openApprovals(uinst, { holder: "cli", home: uhome });
+  const st = o.store;
+  const fpA = "a".repeat(64), fpB = "b".repeat(64);
+  const code = st.preview("one", fpA);
+  ok(st.pendingFp("one", code) === fpA && st.pendingFp("two", code) === null && st.pendingFp("one", "0".repeat(64)) === null, "a confirmation code belongs to one source and one preview");
+  st.approve("one", fpA);
+  ok(st.pendingFp("one", code) === null, "a confirmation code is used up by the approval");
+  st.revoke("one");
+  ok(st.pendingFp("one", code) === null && st.mark("one") === null, "and stays used after a revocation (cannot bring the approval back)");
+  const code2 = st.preview("one", fpB);
+  st.approve("one", fpB);
+  // a revocation that cannot be saved: memory revokes, the answer says so, and the next revoke saves it
+  rmSync(st.paths.file, { force: true });
+  mkdirSync(st.paths.file);
+  const r1 = st.revoke("one");
+  rmSync(st.paths.file, { recursive: true, force: true });
+  const r2 = st.revoke("one");
+  const onDisk = apprMod.parseState(readFileSync(st.paths.file, "utf8"));
+  ok(!!code2 && r1.changed && !r1.persisted && st.mark("one") === null && r2.changed && r2.persisted && onDisk?.entries.get("one")?.state === "revoked", `an unsaved revocation is saved by the next revoke, which then reports it (${JSON.stringify([r1, r2])})`);
+  st.close();
+  // a live owner that is merely slow keeps its lock (no takeover by age)
+  const up = apprMod.approvalsPaths(uinst, uhome);
+  writeFileSync(up.lock, JSON.stringify({ pid: process.pid, nonce: "f".repeat(32), kind: "server" }));
+  const old = new Date(Date.now() - 3600_000);
+  utimesSync(up.lock, old, old);
+  const busy = apprMod.openApprovals(uinst, { holder: "cli", home: uhome });
+  ok(!busy.store && busy.busy?.pid === process.pid, "a lock whose owner is alive is never taken over, however old");
+  rmSync(up.lock, { force: true });
 }
 
 // ── servers ─────────────────────────────────────────────────────────────────
@@ -190,7 +228,9 @@ async function approve(id, extraEnv) {
 }
 const paths = apprMod.approvalsPaths(inst, home);
 const readRecords = () => JSON.parse(readFileSync(paths.file, "utf8"));
-const post = (path, body, headers = { "x-vortex-dashboard": "1", "content-type": "application/json" }, method = "POST") =>
+// the approval routes want the key from the owner-only lock file (what the CLI reads)
+const lockKey = () => { try { return JSON.parse(readFileSync(paths.lock, "utf8")).nonce; } catch { return ""; } };
+const post = (path, body, headers = { "x-vortex-dashboard": "1", "content-type": "application/json", "x-vortex-approval-key": lockKey() }, method = "POST") =>
   fetch(`http://127.0.0.1:${PORT_DASH}${path}`, { method, headers, body: method === "POST" ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15_000) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
 // counts must not move for this long while a source is refused (several 300 ms refresh rounds)
 const QUIET_MS = 1500;
@@ -281,6 +321,22 @@ try {
   ok((await post("/api/now/feeds/revoke", { id: "alpha" }, { "x-vortex-dashboard": "1", origin: "http://evil.example" })).status === 403, "approval routes refuse a foreign origin");
   ok((await post("/api/now/feeds/revoke", undefined, {}, "GET")).status === 405, "approval routes are POST only");
   ok((await post("/api/now/feeds/approve", { id: "../x" })).status === 400, "approval routes check the id");
+  const noKey = await post("/api/now/feeds/revoke", { id: "alpha" }, { "x-vortex-dashboard": "1", "content-type": "application/json" });
+  const badKey = await post("/api/now/feeds/approve", { id: "alpha" }, { "x-vortex-dashboard": "1", "content-type": "application/json", "x-vortex-approval-key": "0".repeat(32) });
+  doc = await getNow();
+  ok(noKey.status === 401 && badKey.status === 401 && meta(doc, "alpha")?.ok === true, "without the key from the owner-only lock file, the routes refuse (another account cannot revoke or approve)");
+
+  // a server that lost its lock (another holder now) stops at once and shows nothing it fetched under approvals
+  const realLock = readFileSync(paths.lock, "utf8");
+  writeFileSync(paths.lock, JSON.stringify({ pid: process.pid, nonce: "e".repeat(32), kind: "cli" }));
+  doc = await getNow();
+  const lostA = meta(doc, "alpha");
+  const lostSt = await stays("A", "/ok/");
+  ok(resOf(doc, "alpha").length === 0 && lostA?.ok === false && lostSt.c1 === lostSt.c2, `lock lost: no data in the next answer, no request after (${lostA?.error}, ${lostSt.c1}->${lostSt.c2})`);
+  rmSync(paths.lock, { force: true });
+  const beforeBack = count("A", "/ok/alpha");
+  doc = await until((d) => meta(d, "alpha")?.ok === true && count("A", "/ok/alpha") > beforeBack, 15_000);
+  ok(meta(doc, "alpha")?.ok === true && readFileSync(paths.lock, "utf8") !== realLock, "the server takes the records again (new lock) and resumes");
   const dupA = await cli(["approve", "dupe"]);
   ok(dupA.code === 1 && dupA.err.includes("duplicate id") && count("A", "/ok/dupe") === 0, "the CLI cannot approve a duplicate id");
 
@@ -357,10 +413,12 @@ try {
   const a2 = await approve("slow");
   for (let i = 0; i < 40 && pending.length === 0; i++) await sleep(100);
   const oldReq = pending.shift();
-  // revoke and re-approve back to back while the old request still waits
-  const pv2 = (await post("/api/now/feeds/approve", { id: "slow" })).body;
+  // revoke, preview and re-approve back to back while the old request still waits
   const r1 = await post("/api/now/feeds/revoke", { id: "slow" });
+  const pv2 = (await post("/api/now/feeds/approve", { id: "slow" })).body;
   const r2 = await post("/api/now/feeds/approve", { id: "slow", confirm: pv2?.confirm });
+  const reuse = await post("/api/now/feeds/approve", { id: "slow", confirm: pv2?.confirm });
+  ok(reuse.status === 409 && /used/.test(reuse.body?.error || ""), `a confirmation code works once (${reuse.body?.error})`);
   ok(a2.done?.code === 0 && !!oldReq && r1.body?.revoked === true && r2.body?.approved === true && r2.body.approval !== a2.done?.out.match(/approval ([0-9a-f:]+)/)?.[1], "revoked and re-approved while an old request was in flight (new mark)");
   oldReq.writeHead(200, { "content-type": "application/json" });
   oldReq.end(nowDoc([{ id: "late-old" }]));

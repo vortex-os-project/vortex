@@ -3,7 +3,9 @@
 // the instance, so it is never synced through git):
 //
 //   ~/.vortex/dashboard/now-approvals-<instance key>.json
-//   { schema, epoch, counter, salt, entries: { <id>: { state: "approved", fp, counter } | { state: "revoked", counter } } }
+//   { schema, epoch, counter, salt,
+//     entries: { <id>: { state: "approved", fp, counter } | { state: "revoked", counter } },
+//     pending: { <id>: { fp, code: sha256(confirmation code), exp } } }
 //
 // - `epoch` is a random 128-bit id drawn when the file is created and whenever it has to be re-created
 //   (unreadable or invalid). `counter` goes up by one on every approval and revocation within the epoch.
@@ -13,30 +15,34 @@
 //   re-created file has a new epoch, so an old mark can never become valid again.
 // - `fp` is an HMAC (key = `salt`, random per file) of the exact request snapshot that was approved: URL,
 //   header names, environment variable names and VALUES, and the CA file bytes. Values never appear in the file.
+// - `pending`: one open approval preview per source. The preview hands out a random single-use confirmation
+//   code (only its SHA-256 is kept), bound to that source and that snapshot, valid for PENDING_MS; approving
+//   or revoking the source consumes it.
 //
 // One writer at a time: the dashboard server takes the lock file when it first needs the records and keeps it
 // for its lifetime; while no server holds it, the CLI takes it for the length of one change. The lock is a file
-// created exclusively (O_EXCL) holding the owner's pid and a random nonce; a lock whose owner process is gone,
-// or whose owner stopped refreshing it for LOCK_STALE_MS, is taken over under a second exclusive file, so two
-// processes can never both take over the same stale lock.
+// created exclusively (O_EXCL) holding the owner's pid and a random nonce (the nonce doubles as the key the CLI
+// must present to the server's approval routes; the file is owner-only). A lock is taken over only when its
+// owner PROCESS IS GONE — never because it is slow — so a paused owner cannot wake up and overwrite a newer
+// owner's records. Takeover runs under a second exclusive file that follows the same rule, and a stale file is
+// removed only if it still holds exactly what was judged stale. Every owner re-checks that the lock still holds
+// its nonce right before it writes, and the server before every send and answer (a lost lock fails closed).
 //
 // Permissions: the directory is created owner-only (POSIX 0700, files 0600; Windows: inheritance removed and a
-// single full-control entry for the current user's SID, applied with icacls). If that cannot be applied the
-// store is unavailable (fail closed): authenticated sources are not fetched.
-import { createHash, createHmac, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeSync } from "node:fs";
+// single full-control entry for the current user's SID, applied with the System32 icacls). If that cannot be
+// applied the store is unavailable (fail closed): authenticated sources are not fetched.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 export const APPROVALS_SCHEMA = "vortex-now-approvals/1";
 export const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
-export const LOCK_STALE_MS = 120_000; // an owner that stopped refreshing its lock this long ago lost it
-const LOCK_HEARTBEAT_MS = 30_000;
 const LOCK_UNWRITTEN_MS = 10_000; // a lock file still empty (owner between create and write) this long is stale
-const TAKEOVER_STALE_MS = 10_000;
+export const PENDING_MS = 10 * 60_000; // a confirmation code is valid this long after its preview
 
 /** Where the records and the lock of one instance live. `home` is for tests only. */
 export function approvalsPaths(instanceRoot, home = homedir()) {
@@ -50,10 +56,20 @@ export function approvalsPaths(instanceRoot, home = homedir()) {
 }
 
 // ── owner-only directory ────────────────────────────────────────────────────
+// Windows system tools by absolute path (never a same-named program from the working folder or PATH), with
+// a minimal environment (the dashboard's credential variables are not handed to them).
+function system32(exe) {
+  const root = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+  if (!isAbsolute(root)) throw new Error("SystemRoot is not absolute");
+  return join(root, "System32", exe);
+}
+function sysEnv() {
+  return { SystemRoot: process.env.SystemRoot || process.env.windir || "C:\\Windows" };
+}
 let cachedSid = null;
 function currentUserSid() {
   if (cachedSid) return cachedSid;
-  const out = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+  const out = execFileSync(system32("whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", timeout: 10_000, windowsHide: true, env: sysEnv() });
   const m = out.match(/"(S-1-[0-9-]+)"/);
   if (!m) throw new Error("current user SID not found");
   cachedSid = m[1];
@@ -65,13 +81,21 @@ export function secureDir(dir) {
   if (process.platform === "win32") {
     // inheritance removed (inherited entries dropped), then one explicit full-control entry for this user that
     // files created inside inherit; no shell is involved (argument array)
-    execFileSync("icacls", [dir, "/inheritance:r", "/grant:r", `*${currentUserSid()}:(OI)(CI)F`], { stdio: "ignore", timeout: 10_000, windowsHide: true });
+    execFileSync(system32("icacls.exe"), [dir, "/inheritance:r", "/grant:r", `*${currentUserSid()}:(OI)(CI)F`], { stdio: "ignore", timeout: 10_000, windowsHide: true, env: sysEnv() });
   } else {
     chmodSync(dir, 0o700);
   }
 }
 
-// ── lock ────────────────────────────────────────────────────────────────────
+// ── small file helpers ──────────────────────────────────────────────────────
+function writeAll(fd, text) {
+  const buf = Buffer.from(text, "utf8");
+  for (let off = 0; off < buf.length;) {
+    const n = writeSync(fd, buf, off, buf.length - off);
+    if (!(n > 0)) throw new Error("short write");
+    off += n;
+  }
+}
 function createExclusive(path, text) {
   let fd;
   try {
@@ -80,7 +104,7 @@ function createExclusive(path, text) {
     if (e && e.code === "EEXIST") return false;
     throw e;
   }
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAll(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
   return true;
 }
 function readSmall(path) {
@@ -91,6 +115,26 @@ function readSmall(path) {
     throw e;
   }
 }
+// Remove `path` only if it still holds exactly `text`: move it aside first, then compare. Something else found
+// there is put back without overwriting (link fails when the name was taken meanwhile; its owner then sees its
+// lock gone and stops: fail closed). → true when removed.
+function removeIfSame(path, text) {
+  const aside = `${path}.gone-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try { renameSync(path, aside); } catch { return false; }
+  let got = null;
+  try { got = readFileSync(aside, "utf8"); } catch { /* vanished */ }
+  if (got === text) { try { unlinkSync(aside); } catch { /* gone */ } return true; }
+  try { linkSync(aside, path); } catch { /* the name was taken meanwhile */ }
+  try { unlinkSync(aside); } catch { /* gone */ }
+  return false;
+}
+function fsyncDir(dir) {
+  if (process.platform === "win32") return; // directories cannot be opened for fsync there
+  let fd;
+  try { fd = openSync(dir, "r"); fsyncSync(fd); } catch { /* best effort */ } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+}
+
+// ── lock ────────────────────────────────────────────────────────────────────
 export function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === "EPERM"); }
@@ -101,18 +145,19 @@ function parseLock(text) {
     return j && Number.isInteger(j.pid) && typeof j.nonce === "string" ? j : null;
   } catch { return null; }
 }
-function lockIsStale(lk, nowMs = Date.now()) {
+// Stale = the owner process is gone (or the file was never written and is old). A live but slow owner keeps it.
+function isStale(lk, nowMs = Date.now()) {
   const j = parseLock(lk.text);
   if (!j) return nowMs - lk.mtimeMs > LOCK_UNWRITTEN_MS;
-  return !pidAlive(j.pid) || nowMs - lk.mtimeMs > LOCK_STALE_MS;
+  return !pidAlive(j.pid);
 }
-/** Who holds the lock now: { pid, kind, port } of a live owner, or null. Never throws. */
+/** Who holds the lock now: { pid, kind, port, key } of a live owner, or null. Never throws. */
 export function lockHolder(paths) {
   try {
     const lk = readSmall(paths.lock);
-    if (!lk || lockIsStale(lk)) return null;
+    if (!lk || isStale(lk)) return null;
     const j = parseLock(lk.text);
-    return j ? { pid: j.pid, kind: j.kind, port: Number.isInteger(j.port) ? j.port : undefined } : null;
+    return j ? { pid: j.pid, kind: j.kind, port: Number.isInteger(j.port) ? j.port : undefined, key: j.nonce } : null;
   } catch { return null; }
 }
 /** Try once to take the lock. → { nonce } or { busy: holder|null }. Throws on file-system errors. */
@@ -122,23 +167,19 @@ function tryLock(paths, meta) {
   if (createExclusive(paths.lock, body())) return { nonce };
   const seen = readSmall(paths.lock);
   if (!seen) return createExclusive(paths.lock, body()) ? { nonce } : { busy: null };
-  if (!lockIsStale(seen)) return { busy: parseLock(seen.text) };
-  // stale: take it over under the takeover file, re-checking that it is still the SAME stale lock
-  if (!createExclusive(paths.takeover, JSON.stringify({ pid: process.pid, nonce: "" }))) {
+  if (!isStale(seen)) return { busy: parseLock(seen.text) };
+  // stale: take it over under the takeover file (same staleness rule: only a dead holder's file is cleared)
+  const tkText = JSON.stringify({ pid: process.pid, nonce: randomBytes(16).toString("hex") });
+  if (!createExclusive(paths.takeover, tkText)) {
     const tk = readSmall(paths.takeover);
-    const tj = tk ? parseLock(tk.text) : null;
-    if (tk && (Date.now() - tk.mtimeMs > TAKEOVER_STALE_MS || (tj && !pidAlive(tj.pid)))) {
-      try { unlinkSync(paths.takeover); } catch { /* someone else cleaned it */ }
-    }
+    if (tk && isStale(tk)) removeIfSame(paths.takeover, tk.text);
     return { busy: null };
   }
   try {
-    const again = readSmall(paths.lock);
-    if (again && again.text === seen.text && lockIsStale(again)) unlinkSync(paths.lock);
-    else if (again) return { busy: parseLock(again.text) };
+    if (!removeIfSame(paths.lock, seen.text)) return { busy: null }; // it changed: someone else's now
     return createExclusive(paths.lock, body()) ? { nonce } : { busy: null };
   } finally {
-    try { unlinkSync(paths.takeover); } catch { /* already gone */ }
+    removeIfSame(paths.takeover, tkText);
   }
 }
 function ownsLock(paths, nonce) {
@@ -148,12 +189,15 @@ function ownsLock(paths, nonce) {
   } catch { return false; }
 }
 function releaseLock(paths, nonce) {
-  if (ownsLock(paths, nonce)) { try { unlinkSync(paths.lock); } catch { /* gone */ } }
+  try {
+    const lk = readSmall(paths.lock);
+    if (lk && parseLock(lk.text)?.nonce === nonce) removeIfSame(paths.lock, lk.text);
+  } catch { /* gone */ }
 }
 
 // ── record file ─────────────────────────────────────────────────────────────
 function freshState() {
-  return { epoch: randomBytes(16).toString("hex"), counter: 0, salt: randomBytes(32).toString("hex"), entries: new Map() };
+  return { epoch: randomBytes(16).toString("hex"), counter: 0, salt: randomBytes(32).toString("hex"), entries: new Map(), pending: new Map() };
 }
 /** Parse and validate the file text → state, or null when it is not a valid record file. */
 export function parseState(text) {
@@ -171,24 +215,35 @@ export function parseState(text) {
     else if (e.state === "revoked") entries.set(id, { state: "revoked", counter: e.counter });
     else return null;
   }
-  return { epoch: j.epoch, counter: j.counter, salt: j.salt, entries };
+  const pending = new Map();
+  if (j.pending !== undefined) {
+    if (!j.pending || typeof j.pending !== "object" || Array.isArray(j.pending)) return null;
+    for (const [id, p] of Object.entries(j.pending)) {
+      if (!ID_RE.test(id) || !p || typeof p.fp !== "string" || !HEX64.test(p.fp) || typeof p.code !== "string" || !HEX64.test(p.code) || !Number.isSafeInteger(p.exp)) return null;
+      pending.set(id, { fp: p.fp, code: p.code, exp: p.exp });
+    }
+  }
+  return { epoch: j.epoch, counter: j.counter, salt: j.salt, entries, pending };
+}
+function ownObject(map) {
+  const o = {};
+  // defineProperty: an id such as "__proto__" stays an own key
+  for (const [id, e] of map) Object.defineProperty(o, id, { value: e, enumerable: true, configurable: true, writable: true });
+  return o;
 }
 function serialize(st) {
-  const entries = {};
-  // defineProperty: an id such as "__proto__" stays an own key
-  for (const [id, e] of st.entries) Object.defineProperty(entries, id, { value: e, enumerable: true, configurable: true, writable: true });
-  return JSON.stringify({ schema: APPROVALS_SCHEMA, epoch: st.epoch, counter: st.counter, salt: st.salt, entries }, null, 2) + "\n";
+  return JSON.stringify({ schema: APPROVALS_SCHEMA, epoch: st.epoch, counter: st.counter, salt: st.salt, entries: ownObject(st.entries), pending: ownObject(st.pending) }, null, 2) + "\n";
 }
 function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 /** Atomic replace: write a temp file next to it, flush, rename over (retried briefly: Windows scanners hold files). */
 function writeState(paths, st) {
   const tmp = `${paths.file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   const fd = openSync(tmp, "wx", 0o600);
-  try { writeSync(fd, serialize(st)); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAll(fd, serialize(st)); fsyncSync(fd); } finally { closeSync(fd); }
   try {
     if (process.platform !== "win32") chmodSync(tmp, 0o600);
     for (let i = 0; ; i++) {
-      try { renameSync(tmp, paths.file); return; } catch (e) {
+      try { renameSync(tmp, paths.file); break; } catch (e) {
         if (i >= 9 || !(e && (e.code === "EPERM" || e.code === "EBUSY" || e.code === "EACCES"))) throw e;
         sleepSync(50);
       }
@@ -197,6 +252,7 @@ function writeState(paths, st) {
     try { unlinkSync(tmp); } catch { /* not created */ }
     throw e;
   }
+  fsyncDir(paths.dir);
 }
 /** Read the records; a missing or invalid file is replaced by a new one (new epoch: every old mark is void). */
 function loadOrCreate(paths) {
@@ -211,7 +267,7 @@ function loadOrCreate(paths) {
 
 /**
  * Open the records of an instance, taking the lock. → { store } | { busy: holder|null } | { error }.
- * `holder`: "server" (keeps the lock and refreshes it until close()) or "cli" (one change, then close()).
+ * `holder`: "server" (keeps the lock until close()) or "cli" (one change, then close()).
  * `waitMs`: keep retrying a busy lock this long (CLI). `home`: tests only.
  */
 export function openApprovals(instanceRoot, { holder = "cli", port, waitMs = 0, home } = {}) {
@@ -230,16 +286,37 @@ export function openApprovals(instanceRoot, { holder = "cli", port, waitMs = 0, 
   return { store: makeStore(paths, got.nonce, loaded.state, loaded.recreated, holder) };
 }
 
+const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+function sameHex(a, b) {
+  return typeof a === "string" && typeof b === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
 function makeStore(paths, nonce, state, recreated, holder) {
   let st = state;
   let closed = false;
   let lost = false;
-  let beat = null;
+  const unsaved = new Set(); // ids revoked in memory whose revocation the file does not have yet
+  const mine = () => {
+    if (closed || lost) return false;
+    if (!ownsLock(paths, nonce)) { lost = true; return false; }
+    return true;
+  };
+  const save = (next) => {
+    if (!mine()) throw new Error("lock lost");
+    writeState(paths, next);
+    unsaved.clear();
+  };
   const store = {
     paths,
     recreated,
+    /** The key the CLI presents to the server's approval routes (the lock's nonce; the lock file is owner-only). */
+    keyMatches(k) { return sameHex(k, nonce); },
     get epoch() { return st.epoch; },
     get counter() { return st.counter; },
+    /** True while the lock is still ours (re-read from disk); a lost lock marks the store lost for good. */
+    verify() { return mine(); },
+    get lost() { return lost; },
+    get closed() { return closed; },
     /** Current mark of a source, or null when it is not approved. */
     mark(id) {
       const e = st.entries.get(id);
@@ -248,49 +325,66 @@ function makeStore(paths, nonce, state, recreated, holder) {
     record(id) { return st.entries.get(id) || null; },
     /** Keyed fingerprint of a request snapshot's canonical text (the HMAC key never leaves this process). */
     fingerprint(canonical) { return createHmac("sha256", Buffer.from(st.salt, "hex")).update(canonical).digest("hex"); },
+    /** Open a preview for `id` with snapshot fingerprint `fp`. → single-use confirmation code. Throws when not saved. */
+    preview(id, fp) {
+      const code = randomBytes(32).toString("hex");
+      const next = { ...st, pending: new Map(st.pending) };
+      for (const [pid, p] of next.pending) if (p.exp <= Date.now()) next.pending.delete(pid);
+      next.pending.set(id, { fp, code: sha256(code), exp: Date.now() + PENDING_MS });
+      save(next);
+      st = next;
+      return code;
+    },
+    /** The snapshot fingerprint a still-valid, unused confirmation code for `id` was issued for, or null. */
+    pendingFp(id, code) {
+      const p = st.pending.get(id);
+      if (!p || p.exp <= Date.now() || typeof code !== "string" || !HEX64.test(code)) return null;
+      return sameHex(sha256(code), p.code) ? p.fp : null;
+    },
     /**
-     * Record an approval. The FILE is written first; memory changes only after it was saved.
-     * → mark. Throws when it could not be saved (nothing changed).
+     * Record an approval (consumes the source's preview). The FILE is written first; memory changes only after
+     * it was saved. → mark. Throws when it could not be saved (nothing changed).
      */
     approve(id, fp) {
       const next = bump(st);
       next.entries.set(id, { state: "approved", fp, counter: next.counter });
-      if (closed || !ownsLock(paths, nonce)) { lost = true; throw new Error("lock lost"); }
-      writeState(paths, next);
+      next.pending.delete(id);
+      save(next);
       st = next;
       return store.mark(id);
     },
     /**
      * Revoke. → { changed, persisted }. Memory is revoked even when saving fails (fail closed: nothing is sent
-     * for it in this process); `persisted: false` tells the caller the file still holds the approval.
+     * for it in this process); `persisted: false` tells the caller the file still holds the approval. A later
+     * revoke of the same source retries the save, so it never reports success while the file disagrees.
      */
     revoke(id) {
       const e = st.entries.get(id);
-      if (!e || e.state !== "approved") return { changed: false, persisted: true };
+      if (!e || e.state !== "approved") {
+        if (!unsaved.has(id) && !st.pending.has(id)) return { changed: false, persisted: true };
+        // an earlier revocation that could not be saved (or an open preview): save the current state now
+        const retry = unsaved.has(id);
+        const next = { ...st, pending: new Map(st.pending) };
+        next.pending.delete(id);
+        st = next;
+        try { save(next); } catch { return { changed: retry, persisted: !retry }; }
+        return { changed: retry, persisted: true };
+      }
       const next = bump(st);
       next.entries.set(id, { state: "revoked", counter: next.counter });
+      next.pending.delete(id);
       let persisted = true;
-      try {
-        if (closed || !ownsLock(paths, nonce)) { lost = true; throw new Error("lock lost"); }
-        writeState(paths, next);
-      } catch { persisted = false; }
+      try { save(next); } catch { persisted = false; unsaved.add(id); }
       st = next;
       return { changed: true, persisted };
     },
-    /** Server: refresh the lock's time. A lock that is no longer ours marks the store `lost` (reopen it). */
-    heartbeat() {
-      if (closed) return false;
-      if (!ownsLock(paths, nonce)) { lost = true; return false; }
-      try { const t = new Date(); utimesSync(paths.lock, t, t); return true; } catch { return false; }
-    },
-    get lost() { return lost; },
     /** Rewrite the lock with extra owner info (the server's port once it listens). */
     announce(meta) {
-      if (!ownsLock(paths, nonce)) return false;
+      if (!mine()) return false;
       try {
         const tmp = `${paths.lock}.tmp-${process.pid}`;
         const fd = openSync(tmp, "w", 0o600);
-        try { writeSync(fd, JSON.stringify({ pid: process.pid, nonce, kind: holder, ...meta, at: new Date().toISOString() })); fsyncSync(fd); } finally { closeSync(fd); }
+        try { writeAll(fd, JSON.stringify({ pid: process.pid, nonce, kind: holder, ...meta, at: new Date().toISOString() })); fsyncSync(fd); } finally { closeSync(fd); }
         renameSync(tmp, paths.lock);
         return true;
       } catch { return false; }
@@ -298,15 +392,9 @@ function makeStore(paths, nonce, state, recreated, holder) {
     close() {
       if (closed) return;
       closed = true;
-      if (beat) clearInterval(beat);
-      releaseLock(paths, nonce);
+      if (!lost) releaseLock(paths, nonce);
     },
-    get closed() { return closed; },
   };
-  if (holder === "server") {
-    beat = setInterval(() => store.heartbeat(), LOCK_HEARTBEAT_MS);
-    if (beat.unref) beat.unref();
-  }
   return store;
 }
 
@@ -315,7 +403,7 @@ function makeStore(paths, nonce, state, recreated, holder) {
 function bump(st) {
   if (st.counter >= Number.MAX_SAFE_INTEGER - 1) {
     const f = freshState();
-    return { ...f, salt: st.salt, counter: 1, entries: new Map() };
+    return { ...f, salt: st.salt, counter: 1 };
   }
-  return { epoch: st.epoch, counter: st.counter + 1, salt: st.salt, entries: new Map(st.entries) };
+  return { epoch: st.epoch, counter: st.counter + 1, salt: st.salt, entries: new Map(st.entries), pending: new Map(st.pending) };
 }

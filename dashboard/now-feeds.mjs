@@ -27,7 +27,6 @@ const HEADER_RE = /^[a-z0-9-]{1,64}$/;
 export const NOW_HEADER_DENY = new Set(["host", "authorization", "accept", "content-length", "connection", "transfer-encoding", "cookie", "te", "upgrade", "proxy-authorization", "keep-alive", "trailer", "proxy-connection"]);
 const MAX_SOURCES_PER_LIST = 8;
 const CA_MAX_BYTES = 256 * 1024;
-const MIN_SECRET_IN_URL = 8; // header values at least this long must not appear inside the URL
 export const FEED_TIMEOUT_MS = 5_000;
 export const FEED_MAX_BYTES = 512 * 1024;
 const SNAPSHOT_TAG = "vortex-now-approval/1";
@@ -129,12 +128,23 @@ export function buildSnapshot(entry, { instanceRoot, env = process.env } = {}) {
   }
   // eslint-disable-next-line no-control-regex
   if (headers.some((x) => /[\u0000-\u0008\u000a-\u001f\u007f]/.test(x[3]))) return { error: "invalid header value" };
-  const lowerUrl = entry.url.toLowerCase();
-  let decodedUrl = lowerUrl;
-  try { decodedUrl = decodeURIComponent(lowerUrl); } catch { /* keep the raw form */ }
+  // No credential value may appear in the URL in any spelling: the raw config text, the normalized URL that is
+  // actually requested, and their percent-decoded forms (decoded repeatedly). Every value counts, however short
+  // (a short value that happens to occur in the address refuses the source: fail closed).
+  const forms = new Set();
+  for (const s of [entry.url, u.href]) {
+    let cur = s.toLowerCase();
+    for (let i = 0; i < 4; i++) {
+      forms.add(cur);
+      let next;
+      try { next = decodeURIComponent(cur); } catch { break; }
+      if (next === cur) break;
+      cur = next;
+    }
+  }
   for (const x of headers) {
     const secret = x[4].trim().toLowerCase();
-    if (secret.length >= MIN_SECRET_IN_URL && (lowerUrl.includes(secret) || decodedUrl.includes(secret))) return { error: "credential in url" };
+    if (secret && [...forms].some((f) => f.includes(secret))) return { error: "credential in url" };
   }
   let caBytes = null, caSha256 = "", caPath = null;
   if (entry.ca !== undefined) {
@@ -282,22 +292,31 @@ export function sendSnapshot(snap, { timeoutMs = FEED_TIMEOUT_MS, maxBytes = FEE
 
 // ── approval steps (shared by the dashboard server and the CLI when no server runs) ──
 /**
- * Preview (no `confirm`): build snapshot S, check the server with TLS only, return what S contains and the
- * confirmation code (S's fingerprint). Confirm: build S' now; only when its fingerprint equals the code is the
- * approval recorded (file first). → { status, body }
+ * Preview (no `confirm`): build snapshot S, check the server with TLS only, then record a preview for THIS source
+ * and S and return what S contains plus a random single-use confirmation code (now-approvals.mjs `pending`).
+ * Confirm: the code must be the unused, unexpired one issued for this source; then S' is built now and only
+ * when its fingerprint equals the previewed S is the approval recorded (file first). → { status, body }
  */
 export async function approveStep({ store, entry, confirm, instanceRoot, env = process.env }) {
   if (tlsVerificationDisabled(env)) return { status: 409, body: { error: "TLS verification disabled" } };
-  const snap = buildSnapshot(entry, { instanceRoot, env });
-  if (snap.error) return { status: 400, body: { error: snap.error } };
-  const fp = store.fingerprint(canonicalSnapshot(snap));
   if (confirm === undefined || confirm === null || confirm === "") {
+    const snap = buildSnapshot(entry, { instanceRoot, env });
+    if (snap.error) return { status: 400, body: { error: snap.error } };
+    const fp = store.fingerprint(canonicalSnapshot(snap));
     const preview = describeSnapshot(snap);
     const probe = await probeTls(snap);
     if (!probe.ok) return { status: 502, body: { error: "TLS check failed: " + probe.error, id: entry.id, preview } };
-    return { status: 200, body: { id: entry.id, list: entry.list, preview, tls: probe.cert, confirm: fp } };
+    let code;
+    try { code = store.preview(entry.id, fp); } catch { return { status: 500, body: { error: "could not save the preview" } }; }
+    return { status: 200, body: { id: entry.id, list: entry.list, preview, tls: probe.cert, confirm: code } };
   }
-  if (typeof confirm !== "string" || confirm !== fp) return { status: 409, body: { error: "changed since preview" } };
+  // the code first: a used, expired or foreign code is refused whatever the configuration looks like now
+  const previewed = store.pendingFp(entry.id, confirm);
+  if (!previewed) return { status: 409, body: { error: "unknown, expired or used confirmation code (run approve again)" } };
+  const snap = buildSnapshot(entry, { instanceRoot, env });
+  if (snap.error) return { status: 409, body: { error: "changed since preview (" + snap.error + ")" } };
+  const fp = store.fingerprint(canonicalSnapshot(snap));
+  if (fp !== previewed) return { status: 409, body: { error: "changed since preview" } };
   let mark;
   try { mark = store.approve(entry.id, fp); } catch { return { status: 500, body: { error: "could not save the approval" } }; }
   return { status: 200, body: { approved: true, id: entry.id, approval: mark } };
@@ -305,6 +324,7 @@ export async function approveStep({ store, entry, confirm, instanceRoot, env = p
 
 export function revokeStep({ store, id }) {
   const r = store.revoke(id);
+  if (!r.changed && !r.persisted) return { status: 500, body: { revoked: false, id, error: "could not save" } };
   if (!r.changed) return { status: 200, body: { revoked: false, id, note: "not approved" } };
   if (!r.persisted) return { status: 500, body: { revoked: true, id, persisted: false, error: "revoked until the dashboard stops, but could not save" } };
   return { status: 200, body: { revoked: true, id } };
@@ -321,12 +341,14 @@ function canonDir(p) {
   return process.platform === "win32" ? c.toLowerCase() : c;
 }
 // One loopback JSON request with a TOTAL time limit (body included). → { status, body } or null (no answer).
-function httpJson(port, method, path, body, timeoutMs) {
+// `agent: false`: a direct loopback connection, never an environment-configured proxy (the approval key rides here).
+function httpJson(port, method, path, body, timeoutMs, extraHeaders = {}) {
   return new Promise((resolveP) => {
     let done = false;
     const finish = (v) => { if (done) return; done = true; clearTimeout(timer); resolveP(v); };
     const data = body === undefined ? undefined : JSON.stringify(body);
-    const req = http.request({ host: "127.0.0.1", port, method, path, headers: data ? { "content-type": "application/json", "x-vortex-dashboard": "1", "content-length": Buffer.byteLength(data) } : {} }, (res) => {
+    const headers = data ? { "content-type": "application/json", "x-vortex-dashboard": "1", "content-length": Buffer.byteLength(data), ...extraHeaders } : {};
+    const req = http.request({ host: "127.0.0.1", port, method, path, headers, agent: false }, (res) => {
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (c) => { text += c; if (text.length > 1_000_000) { req.destroy(); finish(null); } });
@@ -347,9 +369,14 @@ async function findOwnServer(instanceRoot, port) {
   for (const p of ports) {
     const r = await httpJson(p, "GET", "/api/server", undefined, 2500);
     const s = r?.body?.server;
-    if (s && typeof s.dataDir === "string" && canonDir(s.dataDir) === want) return { port: p };
+    if (s && typeof s.dataDir === "string" && canonDir(s.dataDir) === want) return { port: p, pid: s.pid };
   }
   return null;
+}
+// The approval routes answer only a caller that can read the owner-only lock file: its nonce is the key.
+function serverKey(instanceRoot, server) {
+  const h = lockHolder(approvalsPaths(instanceRoot));
+  return h && h.kind === "server" && h.pid === server.pid ? h.key : undefined;
 }
 
 function printResult(sub, id, res, out, err) {
@@ -396,7 +423,7 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
     err("missing or invalid source id (1-32 letters, digits, - or _)\n");
     return 1;
   }
-  const ci = argv.indexOf("--confirm");
+  const ci = argv.indexOf("--confirm", 2); // after the id: an id may itself look like an option
   const confirm = ci >= 0 ? argv[ci + 1] : undefined;
   if (ci >= 0 && (sub !== "approve" || !confirm)) {
     err("--confirm <code> belongs to approve and needs the code the preview printed\n");
@@ -404,35 +431,38 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
   }
   const server = await findOwnServer(instanceRoot, port);
   if (server) {
+    const body = { id, ...(confirm ? { confirm } : {}) };
     // approve's preview waits for the TLS check (5 s) — leave room for it
-    const res = await httpJson(server.port, "POST", `/api/now/feeds/${sub}`, { id, ...(confirm ? { confirm } : {}) }, 15_000);
+    const call = (key) => httpJson(server.port, "POST", `/api/now/feeds/${sub}`, body, 15_000, key ? { "x-vortex-approval-key": key } : {});
+    let res = await call(serverKey(instanceRoot, server));
+    // a server that had not opened its records yet opens them on the first call: read its key and ask once more
+    if (res && res.status === 401) res = await call(serverKey(instanceRoot, server));
     if (!res) {
       err(`dashboard feeds ${sub} ${id}: the dashboard on port ${server.port} did not answer — nothing changed was confirmed; run it again\n`);
       return 1;
     }
     return printResult(sub, id, res, out, err);
   }
-  // no dashboard of this instance runs: change the file under the lock
-  let entry = null;
-  if (sub === "approve") {
-    let parsed;
-    try { parsed = parseNowSources(readConfigObject(instanceRoot)); } catch {
-      err(`dashboard feeds approve ${id}: config unreadable\n`);
-      return 1;
-    }
-    const lk = lookupEntry(parsed, id);
-    if (!lk.entry) { err(`dashboard feeds approve ${id}: ${lk.error}\n`); return 1; }
-    entry = lk.entry;
-  }
+  // no dashboard of this instance runs: change the file under the lock (the config is read only once it is held)
   const opened = openApprovals(instanceRoot, { holder: "cli", waitMs: 5_000 });
   if (!opened.store) {
-    err(`dashboard feeds ${sub} ${id}: ${opened.error || (opened.busy?.kind === "server" ? `the dashboard (pid ${opened.busy.pid}) holds the approval records but did not answer` : "the approval records are busy")} — try again\n`);
+    const why = opened.error
+      || (opened.busy?.kind === "server"
+        ? `the dashboard (pid ${opened.busy.pid}) holds the approval records but did not answer (if no dashboard runs, that process is not one: delete ${approvalsPaths(instanceRoot).lock})`
+        : "the approval records are busy");
+    err(`dashboard feeds ${sub} ${id}: ${why} — try again\n`);
     return 1;
   }
   try {
-    const res = sub === "approve"
-      ? await approveStep({ store: opened.store, entry, confirm, instanceRoot, env })
-      : revokeStep({ store: opened.store, id });
+    let res;
+    if (sub === "approve") {
+      let parsed;
+      try { parsed = parseNowSources(readConfigObject(instanceRoot)); } catch { parsed = null; }
+      const lk = parsed ? lookupEntry(parsed, id) : { error: "config unreadable" };
+      res = lk.entry ? await approveStep({ store: opened.store, entry: lk.entry, confirm, instanceRoot, env }) : { status: 409, body: { error: lk.error } };
+    } else {
+      res = revokeStep({ store: opened.store, id });
+    }
     return printResult(sub, id, res, out, err);
   } finally {
     opened.store.close();

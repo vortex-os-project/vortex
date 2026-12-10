@@ -121,7 +121,7 @@ refused. A source like this sends no credential and needs no approval.
   server certificate must chain to it and match the URL's host name or IP
   address. Without `ca`, the system trust store is used.
 - The URL must be `https`, with no user name or password, no query (`?`) and no
-  fragment (`#`), and no header value may appear inside it. A literal `token` in
+  fragment (`#`), and no header value may appear inside it (see below). A literal `token` in
   the config is never sent (the source shows `token in config is never sent`).
 - Nothing is sent until the source is **approved on this machine**:
 
@@ -138,9 +138,13 @@ refused. A source like this sends no credential and needs no approval.
   fetch the dashboard builds that request once and sends it only when it matches
   the approval; a change to any part (an edited URL, a renamed header or variable,
   a new value, a replaced CA file) stops the source with `changed since approval`
-  until it is approved again. If the confirmation does not match what is there
-  at that moment (something changed after the preview), nothing is recorded
+  until it is approved again. The confirmation code is random, belongs to that
+  one source and that one preview, works once and expires after 10 minutes
+  (approving or revoking the source uses it up). If what is there at confirmation
+  does not match the preview (something changed after it), nothing is recorded
   (`changed since preview`).
+- No credential value may appear in the URL, however short and in any spelling
+  (as written, normalized, percent-decoded); such a source shows `credential in url`.
 - A `sources` entry that carries `tokenEnv`, `token`, `headers` or `ca` is treated
   the same way (https only, approval needed). `sources` and `feeds` share one id
   namespace: an id used more than once across both lists rejects every entry with
@@ -175,9 +179,16 @@ history before the command returns; an answer that arrives later is discarded,
 also after a re-approval. A record file that cannot be read is replaced by a new
 one with a new id, so every earlier approval (and any data under it) is void. The
 running dashboard is the only writer: it holds the records' lock file
-(`….lock`, naming its pid and port) while it runs; with no dashboard running,
-the command takes the lock for the one change. A lock whose owner process is
-gone, or that was not refreshed for 2 minutes, is taken over.
+(`….lock`, owner-only, naming its pid and port) while it runs; with no dashboard
+running, the command takes the lock for the one change. A lock is taken over only
+when its owner process is gone, never because the owner is slow, and the server
+re-checks that the lock is still its own before every send, result and answer (a
+lost lock stops authenticated sources and drops their data until it holds the
+records again). If a crashed dashboard's process id was reused by another
+program, the command reports the lock as held; delete the `.lock` file named in
+the message. The approval routes answer only a caller that presents the random
+key kept in that owner-only lock file (`vortex dashboard feeds` reads it), so
+another account on the same PC cannot approve or revoke through the loopback server.
 At most 8 sources and 8 feeds; each is fetched by the dashboard server in the background,
 with a 10-second pause after each fetch ends, with a 5-second timeout and a 512 KB limit. Each source has its
 own refresher (one fetch at a time), started when the server starts, so a slow or

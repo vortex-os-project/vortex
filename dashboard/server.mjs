@@ -1230,9 +1230,20 @@ let nowListenPort = null;
 const nowRevokedUnsaved = new Set();
 // id -> Set of { abort, mark }: authenticated requests in flight per source (normally one)
 const nowInflight = new Map();
+// Every use re-checks on disk that the lock still holds this server's nonce (before a send, before a result is
+// stored, before an answer is committed): a server that lost the lock while paused must not act on its memory.
+// A lost lock drops everything fetched under approvals (requests, caches, histories) before the records are
+// opened again from the file.
 function nowApprovalStore() {
-  if (nowApprovals && !nowApprovals.lost && !nowApprovals.closed) return { store: nowApprovals };
-  if (nowApprovals) { nowApprovals.close(); nowApprovals = null; } // lost its lock: reopen (re-reads the file)
+  if (nowApprovals && !nowApprovals.closed && nowApprovals.verify()) return { store: nowApprovals };
+  if (nowApprovals) {
+    nowApprovals.close();
+    nowApprovals = null;
+    const ids = new Set([...nowInflight.keys()]);
+    for (const [id, r] of nowRefreshers) if (r.src.authed) ids.add(id);
+    for (const [id, e] of nowRemoteCache) if (e && "mark" in e) ids.add(id);
+    for (const id of ids) nowForgetApproved(id);
+  }
   if (!INSTANCE_ROOT) return { error: "approval store unavailable" };
   if (Date.now() < nowApprovalsRetryAt) return { error: nowApprovalsError };
   const o = openApprovals(INSTANCE_ROOT, { holder: "server", port: nowListenPort || undefined });
@@ -4253,12 +4264,18 @@ const server = http.createServer(async (req, res) => {
       const origF = req.headers.origin;
       if (origF && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(origF)) return send(res, 403, JSON.stringify({ error: "foreign origin" }));
       if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      // Only the user who owns the records may use these routes: the caller must present the nonce from the
+      // owner-only lock file (another account on this PC can reach loopback but cannot read that file).
+      const g0 = nowApprovalStore();
+      if (!g0.store) return send(res, 503, JSON.stringify({ error: g0.error }));
+      const key = req.headers["x-vortex-approval-key"];
+      if (typeof key !== "string" || !g0.store.keyMatches(key)) return send(res, 401, JSON.stringify({ error: "approval key required" }));
       let body;
       try { body = JSON.parse((await readRequestBody(req, 16 * 1024)) || "{}"); } catch { return send(res, 400, JSON.stringify({ error: "bad JSON body" })); }
       const id = typeof body?.id === "string" ? body.id : "";
       if (!ID_RE.test(id)) return send(res, 400, JSON.stringify({ error: "invalid id" }));
       const g = nowApprovalStore();
-      if (!g.store) return send(res, 503, JSON.stringify({ error: g.error }));
+      if (!g.store || g.store !== g0.store) return send(res, 503, JSON.stringify({ error: g.error || "approval store changed" }));
       if (url.endsWith("/revoke")) {
         // Synchronous from here to the answer: the file is written first, then this process forgets every request,
         // cache entry and history of the source, and only then does the caller hear "revoked".
