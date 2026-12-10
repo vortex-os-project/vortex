@@ -106,20 +106,23 @@
   .dev2 .dsub .dt { margin:0; }
   .dev2 .dtog { padding:1px 8px; font-size:11px; border-radius:99px; background:transparent; color:var(--dim); font-family:inherit; }
   .dev2 .dtog:focus-visible { outline:2px solid var(--acc2,var(--accent)); outline-offset:1px; }
-  .dev2 .dchipw { margin-top:6px; } .dev2 .dchip { max-width:100%; overflow:hidden; text-overflow:ellipsis; vertical-align:top; }
+  .dev2 .dchipw { margin-top:6px; } .dev2 .dchip { display:inline-flex; gap:4px; max-width:100%; vertical-align:top; }
+  /* one rule for chip, summary item and meter row: the value (and level pill) is never clipped, the NAME shrinks with an ellipsis first */
+  .dev2 .dcn, .dev2 .dsn, .dev2 .dm2 .dml { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dev2 .dcv, .dev2 .dsv, .dev2 .dmvw { flex:none; white-space:nowrap; }
   /* whole items only: they wrap to at most two lines, anything that does not fit is dropped as a whole */
   .dev2 .dsum { margin-top:6px; display:flex; flex-wrap:wrap; gap:0 12px; max-height:calc(2 * 1.5em); line-height:1.5; overflow:hidden; font-size:12px; font-variant-numeric:tabular-nums; }
-  .dev2 .dsi { white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .dev2 .dsi { display:inline-flex; gap:4px; white-space:nowrap; max-width:100%; min-width:0; }
   .dev2 .dsi b { color:var(--dim); font-weight:400; margin-right:2px; }
   .dev2 .dnote { margin-top:6px; font-size:12px; color:var(--dim); overflow-wrap:anywhere; }
   .dev2 .dms2 { margin-top:8px; display:grid; gap:4px; }
-  .dev2 .dm2 { display:grid; grid-template-columns:minmax(0,1fr) 72px auto; align-items:center; gap:8px; min-width:0; }
-  .dev2 .dm2 .dml { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .dev2 .dm2 .spk { width:72px; height:18px; display:block; overflow:visible; }
+  .dev2 .dm2 { display:grid; grid-template-columns:minmax(0,1fr) var(--spk,72px) auto; align-items:center; gap:8px; min-width:0; }
+  .dev2 .dm2 .spk { width:100%; height:18px; display:block; overflow:visible; }
   .dev2 .spk path { fill:none; stroke:var(--accent); stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
   .dev2.stale .spk path { stroke:var(--dim); }
-  .dev2 .dmvw { display:flex; align-items:baseline; gap:6px; justify-content:flex-end; min-width:0; }
-  .dev2 .dmvw .dmv { max-width:130px; }
+  .dev2 .dmvw { display:flex; align-items:baseline; gap:6px; justify-content:flex-end; }
+  .dev2 .dmvw .dmv { max-width:none; overflow:visible; }
+  @media (max-width:520px) { .dev2 .dms2 { --spk:0px !important; } } /* a narrow card gives the name the room instead of the graph */
   .dev2 .dmem { margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
   .dev2 .dmemh { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; font-size:12px; }
   .dev2 .dmemu { color:var(--dim); font-variant-numeric:tabular-nums; }

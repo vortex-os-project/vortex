@@ -912,8 +912,9 @@
   function escCards(key) {
     if (VIEW !== "c") return false; // the cards are only on screen in the pixel-shop view
     let changed = false;
-    for (const [k, s] of CARDS) if ((key === undefined || key === k) && cardOpen(s)) { cardClose(s); changed = true; }
-    if (changed) render();
+    // only cards that are on screen right now (a state kept for a card that is not drawn is left alone)
+    for (const [k, s] of CARDS) if (DRAWN.has(k) && (key === undefined || key === k) && cardOpen(s)) { cardClose(s); changed = true; }
+    if (changed) render({ afterEsc: key });
     return changed;
   }
   // after a render: states of cards that were not drawn are dropped when they hold nothing, and the rest
@@ -1013,20 +1014,21 @@
     s.sig = sig;
     const open = cardOpen(s);
     const name = resLabel(r), stateText = cs === "warn" ? tr("lvWarn") : c.stateText;
-    const chip = cs === "warn" ? `<div class="dchipw"><span class="pill ${worst.lv === "bad" ? "bad" : "warn"} dchip">${esc(tr("cdWarnChip", meterLabel(worst.m.label) + " " + cardMeterText(worst.m)))}</span></div>` : "";
+    const chip = cs === "warn" ? `<div class="dchipw"><span class="pill ${worst.lv === "bad" ? "bad" : "warn"} dchip"><span class="dcn">${esc(tr("cdWarnChip", meterLabel(worst.m.label)))}</span> <span class="dcv">${esc(cardMeterText(worst.m))}</span></span></div>` : "";
     let body;
     if (!open) {
-      const sum = ms.slice(0, 3).map((m) => `<span class="dsi"><b>${esc(meterLabel(m.label))}</b> ${esc(cardMeterText(m))}</span>`).join("");
+      const sum = ms.slice(0, 3).map((m) => `<span class="dsi"><b class="dsn">${esc(meterLabel(m.label))}</b> <span class="dsv">${esc(cardMeterText(m))}</span></span>`).join("");
       body = chip ? "" : sum ? `<div class="dsum">${sum}</div>` : "";
     } else {
-      const rows = ms.map((m) => {
+      const sps = ms.map(sparkline), anySp = sps.some(Boolean);
+      const rows = ms.map((m, i) => {
         const lv = c.dim ? "ok" : meterLevel(m);
-        return `<div class="dm2"><span class="dml">${esc(meterLabel(m.label))}</span>${sparkline(m) || '<span class="spk"></span>'}<span class="dmvw"><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(cardMeterText(m))}</span>` +
+        return `<div class="dm2"><span class="dml">${esc(meterLabel(m.label))}</span>${sps[i] || '<span class="spk"></span>'}<span class="dmvw"><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(cardMeterText(m))}</span>` +
           (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</span></div>`;
       }).join("");
       const work = placeholder || !Array.isArray(items) ? "" : items.filter((it) => it && typeof it === "object" && it.state === "running" && it.resource === r.id && it.title).slice(0, 2)
         .map((it) => `<div class="dw" title="${esc(it.title)}">${esc(it.title)}</div>`).join("");
-      body = `<div class="dbody">${r.note ? `<div class="dnote">${esc(r.note)}</div>` : ""}${rows ? `<div class="dms2">${rows}</div>` : ""}${mem ? memBarHtml(mem, c.dim) : ""}${work ? `<div class="dws">${work}</div>` : ""}</div>`;
+      body = `<div class="dbody">${r.note ? `<div class="dnote">${esc(r.note)}</div>` : ""}${rows ? `<div class="dms2" style="--spk:${anySp ? "72px" : "0px"}">${rows}</div>` : ""}${mem ? memBarHtml(mem, c.dim) : ""}${work ? `<div class="dws">${work}</div>` : ""}</div>`;
     }
     return `<article class="devcard dev2 cs-${cs}${c.dim ? " stale" : ""}${open ? " open" : ""}" data-cs="${cs}" data-state="${esc(c.stale ? "stale" : c.st)}" data-open="${open}" data-cardbox="${esc(key)}">` +
       `<div class="dh"><span class="dd ${CS_DOT[cs]}"></span><b class="dn" title="${esc(name)}">${esc(name)}</b><span class="ds">${esc(stateText)}</span></div>` +
@@ -1054,7 +1056,7 @@
       first = false;
       const real = (DOC.resources || []).includes(r) || (DOC.resources || []).some((x) => x && x.id === r.id);
       const cd = real ? card(() => rowCardHtml(r, sourceOf(r.id, byIdSrc), DOC.items, offline, now, false)) || brokenDeviceCard(r) : "";
-      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
+      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene" data-scroll="${esc(cardKey(r, sourceOf(r.id, byIdSrc)))}"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
         (cd ? `<div class="devside">${cd}</div>` : "") + `</section>`;
     }
     for (const x of srcList) {
@@ -1070,7 +1072,9 @@
   }
 
   // ── render ──
-  function render() {
+  // opt.afterEsc: this render follows an Esc that closed cards. The focus then goes to the toggle of the card that
+  // was closed (when one was named), never back to a scene item: that would show its tooltip again.
+  function render(opt) {
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
     // the separate #devices column is only hidden (by CSS, on this class) while the pixel-shop view is shown
@@ -1097,10 +1101,14 @@
     const ae = document.activeElement;
     let keepFocus = null;
     if (ae && root.contains(ae)) for (const a of ["data-id", "data-view", "data-card"]) { const v = ae.getAttribute(a); if (v) { keepFocus = [a, v]; break; } }
-    const keepScroll = [...root.querySelectorAll(".nowscene, .nowtbl")].map((el) => el.scrollLeft);
+    if (opt && opt.afterEsc !== undefined) keepFocus = ["data-card", opt.afterEsc]; // Esc named a card: its toggle takes the focus
+    else if (opt && keepFocus && keepFocus[0] === "data-id") keepFocus = null;
+    // horizontal scroll positions are kept per scene (key = source|resource), not by position in the page
+    const scrollKey = (el, i) => (el.getAttribute && el.getAttribute("data-scroll")) || "#" + i;
+    const keepScroll = new Map([...root.querySelectorAll(".nowscene, .nowtbl")].map((el, i) => [scrollKey(el, i), el.scrollLeft]));
     root.innerHTML = `<div class="nowhead"><div class="nowtabs" role="tablist" aria-label="${esc(tr("title"))}">${tabs}</div></div>${body}`;
     const scrolled = root.querySelectorAll(".nowscene, .nowtbl");
-    if (scrolled.length === keepScroll.length) keepScroll.forEach((left, i) => { if (left) scrolled[i].scrollLeft = left; });
+    [...scrolled].forEach((el, i) => { const left = keepScroll.get(scrollKey(el, i)); if (left) el.scrollLeft = left; });
     if (keepFocus) {
       const el = root.querySelector(`[${keepFocus[0]}="${CSS.escape(keepFocus[1])}"]`);
       if (el) el.focus({ preventScroll: true });

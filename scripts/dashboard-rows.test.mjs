@@ -24,6 +24,7 @@ function sandbox(lang = "en", extra = {}) {
   vm.runInNewContext(nowJs, sb);
   return { hook: sb.__vxNowTest, els, wide, sb };
 }
+const plain = (h) => h.replace(/<[^>]*>/g, "");
 const iso = (s) => new Date(Date.now() - s * 1000).toISOString();
 const fresh = (id, extra = {}) => ({ id, kind: "remote", ok: true, stale: false, generatedAt: iso(10), ...extra });
 const hist = (v) => ({ step: 5, end: Date.now(), v });
@@ -38,7 +39,7 @@ const res = (id, extra = {}) => ({ id, label: id, kind: "gpu", state: "ok", slot
   hook.set(d); hook.view("c");
   const h = els.now.innerHTML;
   check("pixel shop: one row per resource, each with its scene and its card", (h.match(/<section class="devrow/g) || []).length === 3 && (h.match(/<svg viewBox/g) || []).length === 2 && (h.match(/class="devside"/g) || []).length === 3, h.slice(0, 300));
-  check("pixel shop: the scene sits left of the card inside the same row", /<section class="devrow[^"]*" data-res="a:gpu"><div class="nowscene devscene"><svg[\s\S]*?<\/svg><\/div><div class="devside"><article class="devcard dev2/.test(h));
+  check("pixel shop: the scene sits left of the card inside the same row", /<section class="devrow[^"]*" data-res="a:gpu"><div class="nowscene devscene" data-scroll="a|a:gpu"><svg[\s\S]*?<\/svg><\/div><div class="devside"><article class="devcard dev2/.test(h));
   check("pixel shop: the robot symbols are defined once (first row only)", (h.match(/id="rbw"/g) || []).length === 1);
   check("pixel shop: the scene has no frame of its own (no wall rect) and is drawn at 1x (max-width = its width)", !h.includes('class="wall"') && /<svg viewBox="0 0 1120 [0-9.]+" style="max-width:1120px"/.test(h));
   check("pixel shop: the scene no longer repeats the meter tiles (the card has them)", !h.includes('class="mtile'), "");
@@ -66,11 +67,11 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   check("a resource with memory opens by itself: meters (6 max), sparkline, memory bar", h.includes('data-open="true"') && h.includes(">Less<") && h.includes('class="spk"') && h.includes('class="dmem"') && h.includes("VRAM"), h);
   hook.view("a"); hook.view("c");
   h = one(hook, els, res("a:g", { meters: [{ label: "GPU temp", value: 61, unit: "°C", warn: 60, crit: 80 }] }), [fresh("a")]);
-  check("a warning opens the card and shows the reason chip from the displayed value", h.includes('data-cs="warn"') && h.includes("Warning: GPU temp 61°C") && h.includes('data-open="true"') && h.includes("cs-warn"), h);
+  check("a warning opens the card and shows the reason chip from the displayed value", h.includes('data-cs="warn"') && plain(h).includes("Warning: GPU temp 61°C") && h.includes('data-open="true"') && h.includes("cs-warn"), h);
   const edge = one(hook, els, res("a:e", { meters: [{ label: "Temp", value: 59.6, unit: "°C", warn: 60 }] }), [fresh("a")]);
-  check("warning uses the rounded value (59.6 shows 60, so warn)", edge.includes('data-cs="warn"') && edge.includes("Temp 60°C"), edge);
+  check("warning uses the rounded value (59.6 shows 60, so warn)", edge.includes('data-cs="warn"') && plain(edge).includes("Temp 60°C"), edge);
   const ko = sandbox("ko"); const hk = one(ko.hook, ko.els, res("a:g", { meters: [{ label: "GPU temp", value: 61, unit: "°C", warn: 60 }] }), [fresh("a")]);
-  check("ko: chip reads 주의: GPU 온도 61°C and the toggle says 접기", hk.includes("주의: GPU 온도 61°C") && hk.includes(">접기<"), hk);
+  check("ko: chip reads 주의: GPU 온도 61°C and the toggle says 접기", plain(hk).includes("주의: GPU 온도 61°C") && hk.includes(">접기<"), hk);
   // priority
   const hot = [{ label: "GPU temp", value: 95, unit: "°C", warn: 60, crit: 90 }];
   const st = (r, srcs) => (one(hook, els, r, srcs).match(/data-cs="(\w+)"/) || [])[1];
@@ -179,7 +180,7 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   const mt = one(hook, els, res("a:g", { state: "maint", meters: hot }), [fresh("a")]);
   check("maintenance + hot meter: no warning chip, summary present", mt.includes('data-cs="maint"') && !mt.includes("주의:") && mt.includes('class="dsum"'), mt);
   const wn = one(hook, els, res("a:g", { meters: hot }), [fresh("a")]);
-  check("ok-state resource with a hot meter is the only case with the chip and the auto-open", wn.includes('data-cs="warn"') && wn.includes("주의: GPU 온도 95°C") && wn.includes('data-open="true"'));
+  check("ok-state resource with a hot meter is the only case with the chip and the auto-open", wn.includes('data-cs="warn"') && plain(wn).includes("주의: GPU 온도 95°C") && wn.includes('data-open="true"'));
 }
 {
   const { hook, els } = sandbox("en");
@@ -192,7 +193,7 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   const sum = one(hook, els, res("a:g", { meters: [{ label: "GPU", value: 94, unit: "%" }, { label: "Memory", value: 83, max: 122, unit: "GiB" }, { label: "CPU", value: 5.6, unit: "%" }, { label: "VRAM", value: 1, unit: "GiB" }] }), [fresh("a")]);
   const items = sum.match(/<span class="dsi">/g) || [];
   const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
-  check("collapsed summary: 3 whole items, wrapping to at most two lines, items never cut inside a value", items.length === 3 && css.includes(".dev2 .dsum { margin-top:6px; display:flex; flex-wrap:wrap;") && css.includes("max-height:calc(2 * 1.5em)") && !css.includes(".dev2 .dsum { margin-top:6px; display:flex; gap:2px 12px; white-space:nowrap") && css.includes(".dev2 .dsi { white-space:nowrap"));
+  check("collapsed summary: 3 whole items, wrapping to at most two lines, items never cut inside a value", items.length === 3 && sum.includes('<b class="dsn">') && sum.includes('<span class="dsv">') && css.includes(".dev2 .dsum { margin-top:6px; display:flex; flex-wrap:wrap;") && css.includes("max-height:calc(2 * 1.5em)") && !css.includes(".dev2 .dsum { margin-top:6px; display:flex; gap:2px 12px; white-space:nowrap") && css.includes(".dev2 .dsi { display:inline-flex"));
 }
 {
   // a card on screen is never forgotten, however many others come and go
@@ -219,6 +220,68 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   hook.view("a");
   check("Esc outside the pixel-shop view does nothing", hook.escCards() === false && hook.cards().get(key).open === true);
   hook.view("c"); check("Esc in the pixel-shop view closes it", hook.escCards() === true && hook.cards().get(key).open === false);
+}
+
+// ---- review round 2: value never clipped, Esc and tooltips, Esc only on drawn cards, scroll per scene
+{
+  const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
+  check("css: the name shrinks with an ellipsis first (chip name, summary name, meter-row label)", css.includes(".dev2 .dcn, .dev2 .dsn, .dev2 .dm2 .dml { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }"));
+  check("css: the value and level pill never shrink or clip (chip value, summary value, meter value)", css.includes(".dev2 .dcv, .dev2 .dsv, .dev2 .dmvw { flex:none; white-space:nowrap; }") && css.includes(".dev2 .dmvw .dmv { max-width:none; overflow:visible; }"));
+  check("css: meter rows use minmax(0,1fr) var(--spk) auto", css.includes("grid-template-columns:minmax(0,1fr) var(--spk,72px) auto"));
+  const { hook, els } = sandbox("en");
+  const hot = { label: "GPU temp", value: 95, unit: "°C", warn: 60, crit: 90 };
+  const h = one(hook, els, res("a:g", { meters: [hot, { label: "Net", value: 800, max: 1000, unit: "Mbit/s" }] }), [fresh("a")]);
+  check("chip: name span and value span are separate", h.includes('<span class="dcn">Warning: GPU temp</span> <span class="dcv">95°C</span>'), h);
+  check("meter row: the value cell is its own auto cell with the full text", h.includes('<span class="dmv" title="800/1000Mbit/s">800/1000Mbit/s</span>'), h);
+  check("--spk is 0px when no meter of this card has hist", h.includes('style="--spk:0px"'));
+  const h2 = one(hook, els, res("a:g", { meters: [{ ...hot, hist: hist([1, 2, 3]) }, { label: "Net", value: 800, max: 1000, unit: "Mbit/s" }] }), [fresh("a")]);
+  check("--spk is 72px when at least one meter of this card has hist", h2.includes('style="--spk:72px"'));
+  const co = one(hook, els, res("a:g", { state: "down", meters: [{ label: "A very long meter name that cannot fit", value: 75, unit: "%" }] }), [fresh("a")]);
+  check("collapsed item: the value is a span of its own", co.includes('<span class="dsv">75%</span>'));
+}
+{
+  // Esc re-render: focus goes to the toggle of the closed card, never back to a scene item (its tooltip would reappear)
+  const { hook, els, sb } = sandbox("en");
+  const focused = [];
+  const item = { getAttribute: (a) => (a === "data-id" ? "i1" : null) };
+  els.now.contains = (n) => n === item;
+  els.now.querySelector = (sel) => ({ focus: () => focused.push(sel) });
+  hook.set(doc([res("a:g", { memory: mem })], [fresh("a")])); hook.view("c");
+  sb.document.activeElement = item;
+  const key = hook.cardKey({ id: "a:g" }, { id: "a" });
+  hook.escCards(key);
+  check("Esc on a card: focus goes to that card's toggle, not to the scene item", focused.length === 1 && focused[0] === '[data-card="' + key + '"]', focused.join(","));
+  focused.length = 0;
+  hook.set(doc([res("a:g", { memory: mem })], [fresh("a")])); // a plain refresh: the scene item gets its focus back
+  check("an ordinary re-render still restores the focus on the scene item", focused.length === 1 && focused[0] === '[data-id="i1"]', focused.join(","));
+  focused.length = 0;
+  hook.toggleCard(key); focused.length = 0; hook.escCards();
+  check("Esc without a named card: a scene item is not refocused (no tooltip comes back)", !focused.some((x) => x.includes("data-id")), focused.join(","));
+}
+{
+  // Esc only touches cards that are drawn now
+  const { hook } = sandbox("en");
+  const key = hook.cardKey({ id: "a:g" }, { id: "a" });
+  hook.set(doc([res("a:g", { memory: mem }), res("b:g", {})], [fresh("a"), fresh("b")])); hook.view("c");
+  check("a card with memory is open", hook.cards().get(key).open === true);
+  hook.set(doc([res("b:g", {})], [fresh("b")])); // a:g is removed from the response
+  hook.escCards();
+  hook.set(doc([res("a:g", { memory: mem }), res("b:g", {})], [fresh("a"), fresh("b")]));
+  check("card opened, removed from the response, Esc, card returns: still open", hook.cards().get(key).open === true);
+  hook.escCards();
+  check("Esc on a drawn card still closes it", hook.cards().get(key).open === false);
+}
+{
+  // scroll positions are restored per scene key even when the number or order of scenes changes
+  const { hook, els } = sandbox("en");
+  const mkEl = (key, left) => ({ key, scrollLeft: left, getAttribute(a) { return a === "data-scroll" ? this.key : null; } });
+  const A = mkEl("a|a:g", 120), B = mkEl("b|b:g", 30);
+  const nA = mkEl("a|a:g", 0), nB = mkEl("b|b:g", 0), nC = mkEl("c|c:g", 0);
+  let calls = 0;
+  els.now.querySelectorAll = () => (calls++ % 2 === 0 ? [A, B] : [nC, nB, nA]);
+  hook.set(doc([res("a:g")], [fresh("a")]));
+  check("scroll: restored per source|resource key although the scene count and order changed", nA.scrollLeft === 120 && nB.scrollLeft === 30 && nC.scrollLeft === 0, [nA.scrollLeft, nB.scrollLeft, nC.scrollLeft].join(","));
+  check("scroll: every pixel-shop scene carries its key", sandbox("en").hook && (() => { const t = sandbox("en"); t.hook.set(doc([res("a:g")], [fresh("a")])); t.hook.view("c"); return t.els.now.innerHTML.includes('data-scroll="a|a:g"'); })());
 }
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
 process.exitCode = fails ? 1 : 0;
