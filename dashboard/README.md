@@ -205,7 +205,8 @@ The server checks it and drops the whole `memory` (the resource itself stays) wh
   always finite, with `sum(parts) <= used <= total` and at most 8 parts.
 
 Sources that do not send `memory` are unaffected. This PC gets a `memory` only while a local AI tool
-uses its GPU (see "Local AI tool detection" below).
+uses its GPU (see "Local AI tool detection" below) or an enabled local runtime reports models in GPU memory
+(see "Per-model GPU memory from a local runtime" below).
 
 ### Local AI tool detection
 
@@ -241,6 +242,47 @@ one part named after the tools (for example `Ollama, ComfyUI`) and a short note 
   `category` is `llm`, `image` or `audio`; tokens are at least 3 characters and match whole words.
 - Turn it off: `{ "dashboard": { "aiDetect": false } }`. A config file that cannot be read (partial write, BOM is
   fine) keeps the last good setting; if there was none, detection stays off until the file reads again.
+
+### Per-model GPU memory from a local runtime (opt-in, off by default)
+
+With the user's yes, the dashboard asks a model runtime running on this PC which models are loaded in GPU
+memory, and splits the GPU memory bar into one part per model (model name and VRAM size), largest first:
+
+```json
+{ "dashboard": { "localRuntimes": [{ "kind": "ollama", "enabled": true }] } }
+```
+
+- Supported: **Ollama** only (`GET /api/ps`, default port 11434; fields `models[].name` and `size_vram`, see the
+  [API docs](https://github.com/ollama/ollama/blob/main/docs/api.md) and `ProcessModelResponse` in
+  [api/types.go](https://github.com/ollama/ollama/blob/main/api/types.go)). LM Studio, the llama.cpp server and vLLM
+  are not supported: their model lists do not say how much GPU memory each model holds.
+- Entries: `kind` (required), `port` (optional, an integer 1-65535; default the runtime's own port),
+  `enabled` (optional; an entry is on unless `enabled` is `false`). At most 4 entries are used. An entry with
+  `enabled: false` records "no": that runtime is never queried and never offered again. No entry (the default)
+  means no request at all.
+- From the command line: `vortex dashboard runtimes` (what is queried), `vortex dashboard runtimes enable ollama
+  [--port N]`, `vortex dashboard runtimes disable ollama`. A running dashboard picks the change up within seconds.
+- Asked once: `vortex init` and `vortex update` look at the fixed local port of each supported runtime the user
+  has not decided on yet (same limits as below; skipped when `dashboard.autoLaunch` is `false`, when the config
+  cannot be read, or with the environment variable `VORTEX_RUNTIME_PROBE=0`). If one answers, their output
+  carries one line telling the agent to ask the user once and record the answer with the commands above. The
+  CLI never prompts.
+- Request limits: the address is always `127.0.0.1` (no name lookup), the path is fixed per runtime, one GET,
+  redirects are never followed (anything but status 200 is a failure), at most 64 KB of body, and 1 second for
+  the whole request including the body. Only the local config file chooses targets; a remote source or a
+  browser request cannot. No proxy is used.
+- Timing: every 5 seconds in the background, never twice at once; `/api/now` only reads the cached answer. A
+  failed or late answer keeps the last good one for up to 15 seconds (like the collector's GPU value), then it
+  is dropped. An answer that is late after a newer one was applied is ignored.
+- The bar: a part only for a model the runtime reports as resident in GPU memory (`size_vram` above 0); a
+  model running on the CPU only makes no part. The parts follow the memory rules above: at most 8 parts, the
+  remainder of `used` becomes `other`, GiB in tenths. If the model sizes add up to more than the GPU's used
+  memory, nothing is rescaled: the bar falls back to the single part named after the tools. The runtime's name
+  is added to the tool names in the note (for example `AI in use: Ollama (llm)`). Without a usable single GPU
+  value there is no bar.
+- Privacy: model names stay on this PC. They only appear in `/api/now`, and the dashboard is served on
+  `127.0.0.1` only; nothing is logged.
+- Turn it off: `vortex dashboard runtimes disable ollama`, or remove the entry from `dashboard.localRuntimes`.
 
 ### Local meters and the collector
 
@@ -302,6 +344,7 @@ vortex dashboard status     # running? whose? which version?
 vortex dashboard stop       # stop THIS instance's server (never another's)
 vortex dashboard enable     # auto-launch at session start (.agent/vortex.json)
 vortex dashboard disable    # never auto-launch, never re-offer
+vortex dashboard runtimes   # opt-in per-model GPU memory from a local runtime (enable|disable <kind>)
 ```
 
 Config (`.agent/vortex.json` → `dashboard`): `autoLaunch` (managed by

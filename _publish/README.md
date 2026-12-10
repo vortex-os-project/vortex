@@ -192,6 +192,7 @@ npx vortex dashboard status     # running? whose? which version?
 npx vortex dashboard stop       # stop THIS instance's server (never another's)
 npx vortex dashboard enable     # auto-launch at session start (recorded in .agent/vortex.json)
 npx vortex dashboard disable    # never auto-launch, never re-offer
+npx vortex dashboard runtimes   # opt-in: per-model GPU memory from a local runtime (enable|disable ollama)
 ```
 
 Nothing starts without a yes: until you decide, the session-start report carries

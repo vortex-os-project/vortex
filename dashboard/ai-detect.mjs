@@ -452,9 +452,10 @@ export function aiMemory(gpu, tools) {
   return normalizeMemory({ total: base.total, used: base.used, unit: base.unit, parts: [{ label, size: base.used, kind: "model" }], note });
 }
 
-// Reads `dashboard.aiDetect` / `dashboard.aiTools` from an instance config file. A failed read must never turn
+// Reads `dashboard.aiDetect` / `dashboard.aiTools` / `dashboard.localRuntimes` from an instance config file (one
+// reader is shared by the AI-tool scanner and the runtime watcher, runtime-api.mjs). A failed read must never turn
 // a "detection off" choice back on: a leading BOM is stripped (PowerShell 5.1 writes one); on a read or parse
-// failure the last good config is kept; with no good config yet, detection stays OFF unless the file is
+// failure the last good config is kept; with no good config yet, detection stays OFF (and no runtime is queried) unless the file is
 // simply missing (ENOENT). The failure is logged once (no file content is logged).
 export function createConfigReader({ readFile, log = () => {} }) {
   let last = null, lastSeq = 0, seq = 0, logged = false; // seq: start order of reads; the newest started read wins
@@ -467,7 +468,7 @@ export function createConfigReader({ readFile, log = () => {} }) {
       const j = JSON.parse(txt);
       if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("not an object");
       const d = j.dashboard && typeof j.dashboard === "object" ? j.dashboard : {};
-      const v = { aiDetect: d.aiDetect, aiTools: d.aiTools };
+      const v = { aiDetect: d.aiDetect, aiTools: d.aiTools, localRuntimes: d.localRuntimes };
       if (mine > lastSeq) { last = v; lastSeq = mine; logged = false; return v; } // only a winning read touches the warning flag
       return last; // a read that started earlier than the one behind `last` finished late: ignored
     } catch (e) {

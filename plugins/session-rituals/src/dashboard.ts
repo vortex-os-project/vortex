@@ -14,6 +14,9 @@
  *   vortex dashboard enable     dashboard.autoLaunch=true in .agent/vortex.json
  *                               (session start then launches it automatically)
  *   vortex dashboard disable    dashboard.autoLaunch=false (and never re-offer)
+ *   vortex dashboard runtimes [enable|disable <kind> [--port N]]
+ *                               opt-in local AI runtime queries (dashboard.localRuntimes,
+ *                               see dashboard/runtime-api.mjs); `disable` records "no"
  *
  * Multi-instance safety mirrors launch.mjs: a server is only ever stopped when
  * the identity it reports (`dataDir`) belongs to THIS instance.
@@ -23,7 +26,7 @@ import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Where the packaged dashboard lives, across the layouts this module runs in. */
 export function resolveDashboardDir(): string | null {
@@ -48,7 +51,7 @@ interface DashboardConfig {
 /** `.agent/vortex.json` → `dashboard` (fail-open: absent/broken config reads as {}). */
 export function readDashboardConfig(instanceRoot: string): DashboardConfig {
   try {
-    const raw = JSON.parse(readFileSync(join(instanceRoot, ".agent", "vortex.json"), "utf8")) as {
+    const raw = JSON.parse(stripBom(readFileSync(join(instanceRoot, ".agent", "vortex.json"), "utf8"))) as {
       dashboard?: DashboardConfig;
     };
     return raw.dashboard && typeof raw.dashboard === "object" ? raw.dashboard : {};
@@ -66,21 +69,134 @@ export function readDashboardConfig(instanceRoot: string): DashboardConfig {
  * isn't worth the machinery.)
  */
 function writeAutoLaunch(instanceRoot: string, on: boolean): void {
+  updateDashboardSection(instanceRoot, (dash) => {
+    dash.autoLaunch = on;
+  });
+}
+
+/** JSON text without a leading BOM (Windows PowerShell 5.1 writes one). */
+function stripBom(s: string): string {
+  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+}
+
+/** Read-modify-rename of `.agent/vortex.json → dashboard` (same refusal rules as writeAutoLaunch above). */
+function updateDashboardSection(instanceRoot: string, mutate: (dash: Record<string, unknown>) => void): void {
   const path = join(instanceRoot, ".agent", "vortex.json");
   let cfg: Record<string, unknown> = {};
   if (existsSync(path)) {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8")); // throws → caller reports
+    const parsed: unknown = JSON.parse(stripBom(readFileSync(path, "utf8"))); // throws → caller reports
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       throw new Error(`${path} does not hold a JSON object — fix it by hand first`);
     }
     cfg = parsed as Record<string, unknown>;
   }
-  const dash = (cfg.dashboard && typeof cfg.dashboard === "object" ? cfg.dashboard : {}) as Record<string, unknown>;
-  dash.autoLaunch = on;
+  const dash = (cfg.dashboard && typeof cfg.dashboard === "object" && !Array.isArray(cfg.dashboard) ? cfg.dashboard : {}) as Record<string, unknown>;
+  mutate(dash);
   cfg.dashboard = dash;
   const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
   renameSync(tmp, path);
+}
+
+/** The packaged dashboard/runtime-api.mjs (opt-in local AI runtime queries), or null when not shipped. */
+interface RuntimeApi {
+  RUNTIME_KINDS: Record<string, { kind: string; name: string; defaultPort: number }>;
+  enabledRuntimes(raw: unknown): Array<{ kind: string; port: number }>;
+  probeUndecidedRuntimes(dashboardCfg: unknown): Promise<Array<{ kind: string; name: string; port: number }>>;
+  runtimeOfferNotes(found: unknown): string[];
+  setRuntimeDecision(current: unknown, kind: string, enabled: boolean, port?: number): unknown[];
+}
+async function loadRuntimeApi(): Promise<RuntimeApi | null> {
+  const dir = resolveDashboardDir();
+  if (!dir || !existsSync(join(dir, "runtime-api.mjs"))) return null;
+  return (await import(pathToFileURL(join(dir, "runtime-api.mjs")).href)) as RuntimeApi;
+}
+
+/**
+ * "Ask once" for the opt-in local runtime queries, run by `vortex init` and `vortex update`: probes the fixed
+ * local ports of supported runtimes the user has not decided on (127.0.0.1 only, 1 s, 64 KB, no redirects)
+ * and returns one line per runtime that answered, telling the agent to ask the user once and record the
+ * answer with `vortex dashboard runtimes enable|disable <kind>`. Nothing when the dashboard was declined
+ * (`dashboard.autoLaunch: false`), when the config cannot be read, or on any error. Never prompts.
+ */
+export async function localRuntimeOfferNotes(instanceRoot: string): Promise<string[]> {
+  // `VORTEX_RUNTIME_PROBE=0` skips the probe (test suites; machines where no local port may be touched)
+  if (["0", "false", "off", "no"].includes(String(process.env.VORTEX_RUNTIME_PROBE ?? "").trim().toLowerCase())) return [];
+  try {
+    const path = join(instanceRoot, ".agent", "vortex.json");
+    let dash: unknown = {};
+    if (existsSync(path)) {
+      const parsed = JSON.parse(stripBom(readFileSync(path, "utf8"))) as { dashboard?: unknown } | null;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+      dash = parsed.dashboard ?? {};
+    }
+    const api = await loadRuntimeApi();
+    if (!api) return [];
+    return api.runtimeOfferNotes(await api.probeUndecidedRuntimes(dash));
+  } catch {
+    return []; // advisory: never block init or update
+  }
+}
+
+/** `vortex dashboard runtimes [enable|disable <kind> [--port N]]`. */
+async function runRuntimesCli(
+  argv: readonly string[],
+  instanceRoot: string,
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  const api = await loadRuntimeApi();
+  if (!api) {
+    err("dashboard files with local runtime support not found in this @vortex-os/base install\n");
+    return 1;
+  }
+  const action = argv[0];
+  const kinds = Object.keys(api.RUNTIME_KINDS).join(", ");
+  if (action === undefined) {
+    const raw = (readDashboardConfig(instanceRoot) as { localRuntimes?: unknown }).localRuntimes;
+    const on = api.enabledRuntimes(raw);
+    out(
+      on.length
+        ? `queried local runtimes: ${on.map((r) => `${r.kind} (127.0.0.1:${r.port})`).join(", ")}\n`
+        : "no local runtime is queried (default)\n",
+    );
+    out(`supported: ${kinds}. Turn one on: vortex dashboard runtimes enable <kind> [--port N]; off: vortex dashboard runtimes disable <kind>\n`);
+    return 0;
+  }
+  if (action !== "enable" && action !== "disable") {
+    err(`unknown runtimes action: ${action} (use: enable <kind> [--port N] | disable <kind>)\n`);
+    return 1;
+  }
+  const kind = argv[1];
+  if (!kind || kind.startsWith("--")) {
+    err(`missing runtime kind (supported: ${kinds})\n`);
+    return 1;
+  }
+  let port: number | undefined;
+  if (argv.includes("--port")) {
+    const p = validPort(argVal(argv, "--port"));
+    if (p === null) {
+      err(`invalid --port value: ${argVal(argv, "--port") ?? "(missing)"} — expected an integer 1–65535\n`);
+      return 1;
+    }
+    port = p;
+  }
+  const on = action === "enable";
+  try {
+    updateDashboardSection(instanceRoot, (dash) => {
+      dash.localRuntimes = api.setRuntimeDecision(dash.localRuntimes, kind, on, port);
+    });
+  } catch (e) {
+    err(`dashboard: could not update .agent/vortex.json (${e instanceof Error ? e.message : String(e)})\n`);
+    return 1;
+  }
+  const spec = api.RUNTIME_KINDS[kind];
+  out(
+    on
+      ? `dashboard.localRuntimes: ${spec?.name ?? kind} on (127.0.0.1:${port ?? spec?.defaultPort}) — a running dashboard picks it up within seconds; the GPU memory bar shows one part per model loaded in GPU memory.\n`
+      : `dashboard.localRuntimes: ${spec?.name ?? kind} off — never queried and never offered again (turn on later with: vortex dashboard runtimes enable ${kind}).\n`,
+  );
+  return 0;
 }
 
 interface ServerIdentity {
@@ -162,6 +278,8 @@ export async function runDashboardCli(
   err: (s: string) => void,
 ): Promise<number> {
   const sub = argv[0] && !argv[0].startsWith("--") ? argv[0] : "start";
+  // its own --port is the RUNTIME's port, not the dashboard's
+  if (sub === "runtimes") return runRuntimesCli(argv.slice(1), instanceRoot, out, err);
   const cfg = readDashboardConfig(instanceRoot);
   // An EXPLICIT --port that fails validation must abort — falling back could aim the
   // command (including `stop`) at a different server than the user named (Codex round 2).

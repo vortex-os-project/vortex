@@ -223,9 +223,10 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok((await rd2()).aiDetect === false, "no good config yet and a parse error: detection stays off");
   const rd3 = createConfigReader({ readFile: async () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); }, log: () => {} });
   ok(J(await rd3()) === "{}", "no good config yet and the file is missing: detection on");
-  const rd4 = createConfigReader({ readFile: async () => J({ dashboard: { aiDetect: false, aiTools: [{ id: "x1" }] } }), log: () => {} });
+  // the reader is shared with the runtime watcher (runtime-api.mjs), so localRuntimes is passed on too
+  const rd4 = createConfigReader({ readFile: async () => J({ dashboard: { aiDetect: false, aiTools: [{ id: "x1" }], localRuntimes: [{ kind: "ollama" }], port: 1 } }), log: () => {} });
   const c4 = await rd4();
-  ok(c4.aiDetect === false && Array.isArray(c4.aiTools) && Object.keys(c4).sort().join() === "aiDetect,aiTools", "only the two dashboard keys are passed on");
+  ok(c4.aiDetect === false && Array.isArray(c4.aiTools) && Array.isArray(c4.localRuntimes) && Object.keys(c4).sort().join() === "aiDetect,aiTools,localRuntimes", "only the three dashboard keys the scanners use are passed on");
 
   // NVIDIA present but the compute-apps query fails: keep the state, mark nothing new; no NVIDIA (ENOENT): running counts
   let mode = "ok";
