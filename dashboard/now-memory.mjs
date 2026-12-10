@@ -13,6 +13,11 @@ const SUM_EPSILON = 0.05;   // GiB: raw parts may exceed `used` by this much (ro
 const REL_EPSILON = 1e-9;   // plus this fraction of `used`, so exact boundaries of large values pass
 export const MEMORY_MAX_GIB = 1_000_000; // plausibility cap: any larger total/used/size/safety is invalid
 
+// True when raw part sizes add up to more than `used` beyond the rounding tolerance: the parts are then
+// inconsistent and are never rescaled. Shared with the local runtime bar (runtime-api.mjs), which checks the sum
+// of ALL its models before keeping at most 8 parts.
+export const exceedsUsed = (sum, used) => sum > used + SUM_EPSILON + used * REL_EPSILON;
+
 // A number is usable when finite and within [0, cap]; huge values are rejected before any arithmetic.
 const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= -MEMORY_MAX_GIB && v <= MEMORY_MAX_GIB ? v : undefined);
 // Integer tenths of a GiB: all arithmetic after validation happens on these.
@@ -51,7 +56,7 @@ export function normalizeMemory(raw) {
     rawSum += size;
     sumK += part.k;
   }
-  if (rawSum > used + SUM_EPSILON + used * REL_EPSILON) return undefined; // inconsistent: never rescale, drop the whole field
+  if (exceedsUsed(rawSum, used)) return undefined; // inconsistent: never rescale, drop the whole field
   if (sumK > u) return undefined; // cannot happen within the tolerance above; the output must never exceed used
   let rest = u - sumK;
   if (rest >= 1) { // at least 0.1 GiB unexplained

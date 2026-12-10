@@ -50,6 +50,7 @@ import {
   type VortexUpdateResult,
 } from "../update.js";
 import { wireAddonMcpServers } from "../mcp-autowire.js";
+import { localRuntimeOfferNotes } from "../dashboard.js";
 import { attemptArchiveOnlyAutoseal } from "../reconcile.js";
 import { archiveRelPath } from "../archive-sync.js";
 import { changedFrameworkPaths, commitFrameworkPaths, readHeadFileText } from "../git-commit.js";
@@ -955,6 +956,8 @@ async function runInit(
 
   hookNotes.push(...parkedGuideNotes);
   hookNotes.push(...(await refreshAlwaysOnBundle(input.context)));
+  // "Ask once" for the dashboard's opt-in local runtime queries (see dashboard/runtime-api.mjs).
+  hookNotes.push(...(await localRuntimeOfferNotes(input.context.repoRoot)));
 
   const externalFolders = await detectExternalFolders(input.context.repoRoot);
 
@@ -1412,6 +1415,9 @@ async function runUpdate(
   // same run, so the next session has something to load. It lives in the
   // git-ignored `data/_indexes/`, so it is not part of the commit below.
   result = { ...result, nextActions: [...result.nextActions, ...(await refreshAlwaysOnBundle(input.context))] };
+  // "Ask once" for the dashboard's opt-in local runtime queries: a line for the agent per supported runtime that
+  // answers on its fixed local port and has no recorded decision yet (see dashboard/runtime-api.mjs).
+  result = { ...result, nextActions: [...result.nextActions, ...(await localRuntimeOfferNotes(input.context.repoRoot))] };
   if (!cfg.autoRecord.commitFrameworkChanges) return result;
   const fullRun = result.status !== "no-manifest" && result.status !== "no-templates";
   const candidates = new Set([
