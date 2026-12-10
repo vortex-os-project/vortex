@@ -214,11 +214,39 @@
   #now .belt { fill:var(--panel); stroke:var(--line); } #now .beltline { stroke:var(--line); stroke-dasharray:10 8; } #now .roller { fill:var(--machine2); stroke:var(--line); }
   #now .presshead { fill:var(--machine2); stroke:var(--line); } #now .piston { fill:var(--dim); }
   #now .held { opacity:.45; }
-  #now .pskin{fill:var(--skin);} #now .peye{fill:#1a1d24;} #now .pleg{fill:#3a4150;} #now .pstaff{fill:var(--accent);} #now .pbot{fill:var(--info);}
-  #now .pbody1{fill:#4b5e7a;} #now .pbody2{fill:#6b4f7a;} #now .pbody3{fill:#5a7a5b;}
-  #now .plink { fill:none; stroke:var(--accent); stroke-width:1.5; opacity:.75; } #now .pxdesk { fill:#7a5a3a; } #now .pxmon { fill:var(--win); stroke:var(--accent); }
-  #now .aw1 { fill:var(--accent); opacity:.8; } #now .aw2 { fill:var(--panel); } #now .wall { fill:var(--machine); stroke:var(--line); }
-  #now .pxsign { fill:var(--panel); stroke:var(--accent); stroke-width:2; } #now .pxsign.gold { stroke:var(--c1); }
+  /* pixel shop: robots at desks. --shirt is the robot colour (role / lane); every colour has a fallback because the
+     classic theme does not define all the ucf tokens. Animations are CSS only and stop under reduced motion. */
+  #now { --rbeye:#a8ecff; }
+  #now .rc-s { --shirt:var(--accent,#3d86e8); } #now .rc-a { --shirt:var(--info,#3ddbd9); } #now .rc-w { --shirt:var(--ok,#35d65a); }
+  #now .rc-i { --shirt:#8f979f; --rbeye:#4d5662; }
+  #now .rq0 { --shirt:#f2c94c; } #now .rq1 { --shirt:#7fb6ea; } #now .rq2 { --shirt:#b9a3f0; } #now .rq3 { --shirt:#86d0a0; } #now .rq4 { --shirt:#f0a3c0; } #now .rq5 { --shirt:#b8c0cc; }
+  #now .wall { fill:var(--machine,#1a212d); stroke:var(--line); }
+  #now .pxsign { fill:var(--panel); stroke:var(--accent); stroke-width:2; } #now .pxsign.gold { stroke:var(--c1,#e8c547); }
+  #now .pxq { fill:var(--panel); stroke:var(--line); opacity:.9; }
+  #now .pxdiv { fill:none; stroke:var(--dim); stroke-width:1.5; stroke-dasharray:5 5; opacity:.7; }
+  #now .pxcell { fill:var(--panel2); stroke:var(--line); } #now .pxcell.idle { fill:none; stroke:var(--dim); stroke-dasharray:5 4; opacity:.8; }
+  #now .s-unk .pxcell { stroke:var(--warn); stroke-dasharray:5 4; }
+  #now .pqbg { fill:none; stroke:var(--dim); } #now svg .pqt { font-size:10.5px; font-weight:700; fill:var(--dim); } #now svg .pqb { font-size:10.5px; font-weight:700; fill:#1a1d24; }
+  #now .ptrunk { fill:none; stroke:var(--accent); stroke-width:1.5; opacity:.5; } #now .pbranch { fill:none; stroke:var(--accent); stroke-width:1.5; opacity:.8; }
+  #now .ptrunk.pflow { opacity:1; stroke-dasharray:3 6; animation:rbflow 1.2s linear infinite; }
+  #now .rbln, #now .rbeye, #now .rbarm, #now .rbtyp, #now .rbnod, #now .rbzz { transform-box:fill-box; }
+  #now .rbln { transform-origin:left center; animation:rblnw 2.4s steps(4,end) infinite; }
+  #now .rbl2 { animation-delay:.4s; } #now .rbl3 { animation-delay:.8s; } #now .rbl4 { animation-delay:1.2s; }
+  #now .rbeye { transform-origin:center; animation:rbblink 4s infinite; }
+  #now .rbarm { animation:rbtap .6s steps(1,end) infinite; } #now .rbtyp { animation:rbbob 1.2s steps(1,end) infinite; }
+  #now .rbnod { animation:rbnod 2.8s ease-in-out infinite; }
+  #now .rbzz { animation:rbzf 3s ease-out infinite; } #now .rbz2 { animation-delay:.8s; } #now .rbz3 { animation-delay:1.6s; }
+  #now .rbsw0, #now .rbsw1, #now .rbsw2 { animation:rbsway 2.4s ease-in-out infinite; } #now .rbsw1 { animation-delay:.6s; } #now .rbsw2 { animation-delay:1.2s; }
+  #now .rbqe { animation:rblook 7s steps(1,end) infinite; }
+  @keyframes rblnw { 0%,100%{transform:scaleX(1)} 50%{transform:scaleX(.55)} }
+  @keyframes rbblink { 0%,93%,100%{transform:scaleY(1)} 96%{transform:scaleY(.1)} }
+  @keyframes rbtap { 0%{transform:translateY(0)} 50%{transform:translateY(1px)} }
+  @keyframes rbbob { 0%{transform:translateY(0)} 50%{transform:translateY(.5px)} }
+  @keyframes rbnod { 0%,100%{transform:translateY(0)} 50%{transform:translateY(1px)} }
+  @keyframes rbzf { 0%{opacity:0;transform:translateY(3px)} 30%{opacity:1} 100%{opacity:0;transform:translateY(-4px)} }
+  @keyframes rbsway { 0%,100%{transform:translateX(0)} 50%{transform:translateX(1px)} }
+  @keyframes rblook { 0%,86%{transform:translateX(0)} 88%,96%{transform:translateX(2px)} 100%{transform:translateX(0)} }
+  @keyframes rbflow { to { stroke-dashoffset:-9; } }
   #now .shutter { fill:#8b93a1; opacity:.5; } #now .shutter2 { fill:#6c7482; }
   @keyframes nowbob { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-3px)} }
   @keyframes nowpress { 0%,100%{transform:translateY(0)} 50%{transform:translateY(8px)} }

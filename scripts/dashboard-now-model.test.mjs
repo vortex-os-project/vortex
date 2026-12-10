@@ -99,46 +99,96 @@ ok(row(ko, { ...base, effort: "high" }) === undefined && erow(ko, { ...base, eff
 ok(erow(ko, { ...base, model: "m", effort: "high" }) === undefined, "tooltip: with both, only the Model row is shown");
 ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) === undefined, "tooltip: no row when unknown");
 
-// 8. pixel shop: a parent keeps its size, children are smaller and joined by lines; orphans render as before
+// 8. pixel shop (robots at desks). Rewritten for the redraw: working robots are one reusable symbol at a desk;
+// a parent desk is full size, its children are 65% desks joined by a tree (one trunk, one branch per child).
 {
   const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", ...extra });
   const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
   const sceneOf = (items) => { en.set(doc(items)); return en.sceneC(); };
   const count = (s, re) => (s.match(re) || []).length;
   const family = sceneOf([it("p1"), it("c1", { parent: "p1", kind: "subagent" }), it("c2", { parent: "p1", kind: "subagent" })]);
-  ok(count(family, /class="plink"/g) === 2, "pixel shop: two children give two connecting lines");
-  ok(count(family, /scale\(1\.6\)/g) === 1 && count(family, /scale\(1\.04\)/g) === 2, "pixel shop: parent at full scale, children at 65%");
+  ok(count(family, /class="ptrunk"/g) === 1 && count(family, /class="pbranch"/g) === 2, "pixel shop: one trunk and one branch per child");
+  ok(count(family, /width="124\.8"/g) === 1 && count(family, /width="81\.12"/g) === 2, "pixel shop: parent desk at full size, children at 65%");
   ok(["p1", "c1", "c2"].every((id) => family.includes('data-id="' + id + '"')), "pixel shop: parent and children keep their click targets");
+  ok(/<symbol id="rbw"/.test(family) && /<symbol id="rbi"/.test(family) && /<symbol id="rbq"/.test(family) && !/class="pskin"/.test(family), "pixel shop: robot symbols are defined once, no human sprite left");
   const orphan = sceneOf([it("o1", { parent: "gone", kind: "subagent" })]);
-  ok(count(orphan, /class="plink"/g) === 0 && count(orphan, /scale\(1\.6\)/g) === 1 && orphan.includes('data-id="o1"'), "pixel shop: an orphan child renders as a normal figure");
+  ok(count(orphan, /class="pbranch"/g) === 0 && orphan.includes('data-id="o1"') && count(orphan, /width="124\.8"/g) === 1, "pixel shop: an orphan child stands alone at full size");
+  const ended = sceneOf([it("pe", { state: "done", endedAt: "2026-01-01T00:05:00Z" }), it("ce", { parent: "pe", kind: "subagent" })]);
+  ok(count(ended, /class="pbranch"/g) === 0 && ended.includes('data-id="ce"'), "pixel shop: a child of an ended parent stands alone");
+  const cyc = sceneOf([it("ca", { parent: "cb" }), it("cb", { parent: "ca", kind: "subagent" }), it("self", { parent: "self" })]);
+  ok(["ca", "cb", "self"].every((id) => cyc.includes('data-id="' + id + '"')) && count(cyc, /class="pbranch"/g) === 1, "pixel shop: cycles and self-parents are broken, every item is drawn once");
+  const deep = sceneOf([it("g1"), it("g2", { parent: "g1", kind: "subagent" }), it("g3", { parent: "g2", kind: "subagent" })]);
+  ok(count(deep, /class="pbranch"/g) === 2 && ["g1", "g2", "g3"].every((id) => deep.includes('data-id="' + id + '"')), "pixel shop: a grandchild hangs on the same trunk (depth two)");
+  const idle = sceneOf([]);
+  ok(/class="rc-i/.test(idle) && !/class="rc-s/.test(idle), "pixel shop: a resource with nothing running shows one dozing grey desk");
 }
 
-{ // 5/9/10. top-level items first, room for the "more" label, no overlapping hit areas
+{ // top-level items first, "more" counted once, no overlapping hit areas
   const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", rank: 1, ...extra });
   const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
-  const kids = Array.from({ length: 8 }, (_, i) => it("k" + i, { parent: "p", kind: "subagent", rank: 99 }));
+  const kids = Array.from({ length: 12 }, (_, i) => it("k" + i, { parent: "p", kind: "subagent", rank: 99 }));
   en.set(doc([it("p", { rank: 1 }), ...kids, it("q", { rank: 2 })]));
   const sc = en.sceneC();
   ok(sc.includes('data-id="q"') && sc.includes('data-id="p"'), "pixel shop: a later independent item is not pushed out by an earlier parent's children");
+  const more = [...sc.matchAll(/>[+]([0-9]+) more</g)].map((m) => +m[1]);
+  const drawn = (sc.match(/data-id="[pqk][0-9]*"/g) || []).length;
+  ok(more.length === 1 && drawn + more[0] === 14, "pixel shop: items that do not fit are counted once in one more label");
   const NUM = "[0-9.-]+";
-  ok(new RegExp("[+][0-9]+ more").test(sc), "pixel shop: children that do not fit are counted in more");
   const rects = sc.match(new RegExp("<rect[^>]*class=.hit.[^>]*>", "g")) || [];
-  const xs = rects.map((r) => ({ x: +new RegExp(" x=.(" + NUM + ").").exec(r)[1], w: +new RegExp("width=.(" + NUM + ").").exec(r)[1] })).sort((p, q) => p.x - q.x);
-  let overlap = false; for (let i = 1; i < xs.length; i++) if (xs[i - 1].x + xs[i - 1].w > xs[i].x + 0.001) overlap = true;
+  const xs = rects.map((r) => ({ x: +new RegExp(" x=.(" + NUM + ").").exec(r)[1], w: +new RegExp("width=.(" + NUM + ").").exec(r)[1], y: +new RegExp(" y=.(" + NUM + ").").exec(r)[1] }));
+  let overlap = false;
+  for (let i = 0; i < xs.length; i++) for (let j = i + 1; j < xs.length; j++) { const p = xs[i], q = xs[j]; if (Math.abs(p.y - q.y) < 40 && p.x < q.x + q.w - 0.001 && q.x < p.x + p.w - 0.001) overlap = true; }
   ok(xs.length >= 3 && !overlap, "pixel shop: click areas of neighbouring figures do not overlap");
-  const mm = new RegExp("<text x=.(" + NUM + ").[^>]*>[+][0-9]+ more").exec(sc);
-  const tx = [...sc.matchAll(new RegExp("<text x=.(" + NUM + ").[^>]*class=.tm2.", "g"))].map((m) => +m[1]);
-  ok(!!mm && tx.length > 0 && Math.max(...tx) + 24 < +mm[1] - 30, "pixel shop: more label sits clear of the last figure time text");
 }
 
-{ // 13. top-level items always win over children, even when only the "more" label would not fit
+{ // all six top-level items win over a child, even when the child does not fit
   const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", rank: 1, ...extra });
   const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
-  en.set(doc([...[1, 2, 3, 4, 5, 6].map((n) => it("p" + n, { rank: n })), it("c", { parent: "p1", kind: "subagent", rank: 99 })]));
+  const six = [1, 2, 3, 4, 5, 6, 7].map((n) => it("p" + n, { rank: n }));
+  en.set(doc([...six, it("c", { parent: "p1", kind: "subagent", rank: 99 })]));
   const sc = en.sceneC();
-  ok([1, 2, 3, 4, 5, 6].every((n) => sc.includes('data-id="p' + n + '"')), "pixel shop: all six top-level items are drawn");
-  ok(!sc.includes('data-id="c"'), "pixel shop: the child that does not fit is not drawn");
-  ok(/>[+]1 more<|>[+]1<|1 more/.test(sc), "pixel shop: the hidden child is counted in more (1)");
+  ok([1, 2, 3, 4, 5, 6, 7].every((n) => sc.includes('data-id="p' + n + '"')), "pixel shop: all top-level items are drawn before any child");
+  ok(!sc.includes('data-id="c"') && />[+]1 more</.test(sc), "pixel shop: the child that does not fit is not drawn and is counted in more");
+}
+
+{ // resources with slots: one desk per slot (idle ones included), queue zone, lanes, held, reserved, progress
+  const mk = (extra = {}, items = []) => ({ resources: [{ id: "g", kind: "gpu", label: "G", state: "ok", slots: 4, ...extra }], items, sources: [] });
+  const job = (id, state, extra = {}) => ({ id, resource: "g", kind: "job", state, title: id, startedAt: "2026-01-01T00:00:00Z", ...extra });
+  const count = (s, re) => (s.match(re) || []).length;
+  const run2 = [job("r1", "running", { progress: { done: 1, total: 4 } }), job("r2", "running")];
+  en.set(mk({ reserved: [{ slot: 4, label: "nt" }] }, run2));
+  let sc = en.sceneC();
+  ok(count(sc, /class="pxcell idle"/g) === 2 && count(sc, /class="pxcell"/g) === 2, "slots: idle desks equal the free slots (4 slots, 2 running)");
+  ok(/class="gfill"/.test(sc) && /class="slot-resv"/.test(sc) && sc.includes("reserved: nt"), "slots: progress and reservation are drawn inside the slot");
+  ok(!/class="pxq"/.test(sc), "slots: no queue zone when nobody waits and there are no lanes");
+  const lanes = [{ id: "u", label: "Urgent" }, { id: "n", label: "Normal" }, { id: "b", label: "Batch" }];
+  en.set(mk({ lanes }, [...run2, job("qa", "queued", { lane: "b" }), job("qb", "queued", { lane: "u" }), job("qc", "queued", { lane: "zzz" }), job("hh", "held")]));
+  sc = en.sceneC();
+  ok(/class="pxq"/.test(sc) && sc.includes(">Queue<") && /class="pxdiv"/.test(sc), "queue zone: drawn left of the slots with a label and a divider");
+  const order = [...sc.matchAll(/data-id="(q[abc]|hh)"/g)].map((m) => m[1]);
+  ok(order.join() === "qb,qa,qc,hh", "queue zone: ordered by lane, unknown lane last, held after the queued");
+  ok(sc.includes(">Urgent<") && count(sc, /class="ln ln2"/g) === 2 && /class="held rc-i/.test(sc), "queue zone: lane tickets by name, unknown lane joins the last one, held is a dim figure");
+  en.set(mk({}, [...run2, job("n1", "queued"), job("n2", "queued")]));
+  sc = en.sceneC();
+  ok(/class="pxq"/.test(sc) && count(sc, /class="ln ln/g) === 0 && count(sc, /href="#rbq"/g) === 2, "queue zone: no lanes gives one plain queue without lane tickets");
+  const many = Array.from({ length: 20 }, (_, i) => job("m" + i, "queued", { lane: "n" }));
+  en.set(mk({ lanes }, many));
+  sc = en.sceneC();
+  const shownQ = count(sc, /href="#rbq"/g), moreQ = [...sc.matchAll(/>[+]([0-9]+) more</g)].map((m) => +m[1]);
+  ok(moreQ.length === 1 && shownQ + moreQ[0] === 20, "queue zone: overflow is counted once");
+  en.set(mk({ slots: 2 }, [job("a", "running"), job("b", "running"), job("c", "running"), job("d", "running")]));
+  sc = en.sceneC();
+  ok(count(sc, /class="pxcell"/g) === 2 && [...sc.matchAll(/>[+]([0-9]+) more</g)].map((m) => +m[1]).join() === "2", "slots: running items beyond the slots are counted once");
+}
+
+{ // text safety: everything that came from a source is text
+  const bad = `<img src=x onerror=alert(1)> "q" 'a' & 한글`;
+  en.set({ resources: [{ id: "g", kind: "gpu", label: bad, state: "ok", slots: 2, lanes: [{ id: "x", label: bad }], note: bad }],
+    items: [{ id: bad, resource: "g", kind: "job", state: "running", title: bad, startedAt: "2026-01-01T00:00:00Z" },
+      { id: "q1", resource: "g", kind: "job", state: "queued", title: bad, lane: "x", queuedAt: "2026-01-01T00:00:00Z" }], sources: [] });
+  const sc = en.sceneC();
+  ok(!/<img/.test(sc) && sc.includes("&lt;img src=x onerror=alert(1)&gt;") && sc.includes("&quot;q&quot;") && sc.includes("한글"), "pixel shop: quotes, angle brackets, ampersands and Korean render as text");
+  ok(!/data-id="[^"]*[<>]/.test(sc), "pixel shop: ids are escaped in attributes");
 }
 
 rmSync(dir, { recursive: true, force: true });

@@ -17,7 +17,7 @@
       kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델", kEffort: "추론 강도",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
-      inLine: (n) => `대기 ${n}건`, slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
+      inLine: (n) => `대기 ${n}건`, queueZone: "대기열", slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
       rs_ok: "정상", rs_unknown: "확인 안 됨", devNone: "표시할 장비가 없습니다.", devNoReport: "보고 없음", devUnavail: "표시 불가", rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
       lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
       sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
@@ -31,7 +31,7 @@
       kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model", kEffort: "Effort",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
-      inLine: (n) => `${n} in line`, slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
+      inLine: (n) => `${n} in line`, queueZone: "Queue", slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
       rs_ok: "ok", rs_unknown: "unknown", devNone: "No devices to show.", devNoReport: "no report", devUnavail: "unavailable", rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
       lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
@@ -91,22 +91,31 @@
       if (it.parent) { if (!kids.has(it.parent)) kids.set(it.parent, []); kids.get(it.parent).push(it); }
     }
     let orphan = null;
-    for (const it of DOC.items || []) {
-      if (it.parent && byId.has(it.parent)) continue;
+    const place = (it) => {
       let r = resMap.get(it.resource);
       if (!r) {
         if (!orphan) { orphan = { id: "_other", label: "", kind: "other", state: "unknown", top: [] }; res.push(orphan); }
         r = orphan;
       }
       r.top.push(it);
-    }
-    for (const it of DOC.items || []) it._kids = kids.get(it.id) || [];
+    };
+    // an item whose parent is present hangs under it; an item whose parent chain loops back on itself
+    // (a cycle, or a self-parent) would otherwise never be drawn, so its first member becomes a root
+    const reached = new Set();
+    const mark = (it) => { const st = [it]; while (st.length) { const x = st.pop(); if (reached.has(x.id)) continue; reached.add(x.id); st.push(...(kids.get(x.id) || [])); } };
+    for (const it of DOC.items || []) { if (it.parent && byId.has(it.parent)) continue; place(it); mark(it); }
+    for (const it of DOC.items || []) { if (reached.has(it.id)) continue; place(it); mark(it); }
+    for (const it of DOC.items || []) it._kids = (kids.get(it.id) || []).filter((k) => k !== it);
     // Pictures: on a resource without fixed slots (this PC) every sub-task gets its own
     // figure — the background work IS the point there. The list keeps the hierarchy.
     for (const r of res) {
       r.roots = r.top.slice();
       r.flat = !r.slots;
-      if (r.flat) for (const it of r.roots) r.top.push(...it._kids);
+      if (r.flat) {
+        // every descendant (each once; the tree is drawn two levels deep)
+        const seen = new Set(r.roots.map((i) => i.id));
+        for (const it of r.roots) { const q = [...it._kids]; while (q.length) { const k = q.shift(); if (seen.has(k.id)) continue; seen.add(k.id); r.top.push(k); q.push(...k._kids); } }
+      }
     }
     const order = { running: 0, unknown: 1, queued: 2, held: 3, waiting: 4, failed: 5, stopped: 6, done: 7 };
     for (const r of res) {
@@ -483,96 +492,207 @@
   }
 
   // ── view C: pixel shop ──
-  // 20x36 pixel figure drawn at 1.6x
-  function sprite(x, y, body, anim, sc = 1.6) {
-    return `<g class="${anim ? "bob" : ""}"><g transform="translate(${x} ${y}) scale(${sc})"><rect class="pskin" x="4" y="0" width="12" height="12"/><rect class="peye" x="7" y="4" width="2" height="2"/><rect class="peye" x="11" y="4" width="2" height="2"/>` +
-      `<rect class="${body}" x="0" y="12" width="20" height="16"/><rect class="pleg" x="3" y="28" width="5" height="8"/><rect class="pleg" x="12" y="28" width="5" height="8"/></g></g>`;
+  // Pixel robots at desks. One set of SVG symbols is reused for everyone; size and the CSS variable
+  // --shirt (set by the classes rc-s / rc-a / rc-w / rc-i / rq0..5) make the differences.
+  //   rbw  working: seated upright at a lit monitor     rbi  idle: the same seat, dozing, monitor off, "Z z z"
+  //   rbq  queued: small standing robot holding a ticket
+  // All colours come from CSS variables with fallbacks, so the classic theme (which lacks some of the
+  // ucf tokens) still draws a complete picture.
+  const RS = "var(--shirt,#6b7a90)", RE = "var(--rbeye,#a8ecff)", RV = "#0d1116", RD = "var(--dim,#78838f)", RA = "var(--accent,#3d86e8)";
+  const rbRect = (x, y, w, h, f, o = "") => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}"${o ? ` opacity="${o}"` : ""}/>`;
+  const rbShade = (x, y, w, h) => rbRect(x, y, w, h, "#000", ".3");
+  const RB_DEFS = `<defs>` +
+    `<symbol id="rbp" viewBox="0 0 16 18" shape-rendering="crispEdges">` +
+      rbRect(8, 0, 1, 3, RS) + rbRect(7, 0, 3, 1, RE) + rbRect(3, 3, 10, 7, RS) + rbRect(6, 5, 7, 3, RV) +
+      `<g class="rbeye">` + rbRect(9, 6, 1, 1, RE) + rbRect(11, 6, 1, 1, RE) + `</g>` +
+      rbRect(7, 10, 3, 1, RS) + rbShade(7, 10, 3, 1) +
+      `<g class="rbtyp">` + rbRect(3, 11, 10, 7, RS) + rbRect(9, 13, 2, 2, RE) + `</g>` +
+      `<g class="rbarm">` + rbRect(11, 13, 5, 2, RS) + rbShade(13, 13, 1, 2) + `</g>` +
+    `</symbol>` +
+    `<symbol id="rbw" viewBox="0 0 52 44" shape-rendering="crispEdges">` +
+      rbRect(2, 11, 2, 21, RD) + rbRect(4, 20, 3, 2, RD) + rbRect(0, 30, 52, 3, RD) +
+      `<rect x="0" y="33" width="52" height="11" fill="var(--panel2,#161a20)" stroke="var(--line,#2a313b)" stroke-width="1"/>` +
+      rbRect(6, 36, 10, 1, "var(--line,#2a313b)") + rbRect(6, 39, 6, 1, "var(--line,#2a313b)") +
+      rbRect(11, 34, 2, 6, RD) + rbRect(6, 40, 12, 1, RD) + rbRect(5, 31, 14, 2, RD) +
+      `<use href="#rbp" x="6" y="12" width="16" height="18"/>` +
+      rbRect(25, 10, 26, 22, RA, ".2") + rbRect(27, 12, 22, 15, RA) + rbRect(28, 13, 20, 13, "#0f2338") +
+      `<rect class="rbln rbl1" x="30" y="15" width="9" height="1" fill="var(--ok,#35d65a)"/>` +
+      `<rect class="rbln rbl2" x="30" y="17" width="13" height="1" fill="#8fc0ff"/>` +
+      `<rect class="rbln rbl3" x="30" y="19" width="7" height="1" fill="var(--info,#3ddbd9)"/>` +
+      `<rect class="rbln rbl4" x="30" y="21" width="11" height="1" fill="#8fc0ff"/>` +
+      rbRect(36, 27, 4, 2, RD) + rbRect(33, 29, 10, 1, RD) +
+    `</symbol>` +
+    `<symbol id="rbi" viewBox="0 0 52 44" shape-rendering="crispEdges">` +
+      rbRect(2, 11, 2, 21, RD) + rbRect(4, 20, 3, 2, RD) + rbRect(0, 30, 52, 3, RD) +
+      `<rect x="0" y="33" width="52" height="11" fill="var(--panel2,#161a20)" stroke="var(--line,#2a313b)" stroke-width="1"/>` +
+      rbRect(6, 36, 10, 1, "var(--line,#2a313b)") + rbRect(6, 39, 6, 1, "var(--line,#2a313b)") +
+      rbRect(11, 34, 2, 6, RD) + rbRect(6, 40, 12, 1, RD) + rbRect(5, 31, 14, 2, RD) +
+      `<g transform="translate(6,12)">` + rbRect(3, 11, 10, 7, RS) + rbRect(9, 13, 2, 2, RE) + rbRect(11, 14, 2, 4, RS) + rbShade(11, 14, 2, 4) +
+        `<g class="rbnod">` + rbRect(8, 2, 1, 3, RS) + rbRect(7, 2, 3, 1, RE) + rbRect(4, 5, 10, 7, RS) + rbRect(5, 7, 8, 3, RV) + rbRect(6, 8, 2, 1, RE) + rbRect(10, 8, 2, 1, RE) + `</g>` +
+      `</g>` +
+      rbRect(28, 13, 20, 13, RD) + rbRect(29, 14, 18, 11, RV) + rbRect(37, 19, 2, 1, "#2a313b") + rbRect(36, 27, 4, 2, RD) + rbRect(33, 29, 10, 1, RD) +
+      [[24, 8], [28, 4], [32, 0]].map(([zx, zy], k) => `<g class="rbzz rbz${k + 1}">` + rbRect(zx, zy, 4, 1, RD) + rbRect(zx + 2, zy + 1, 1, 1, RD) + rbRect(zx + 1, zy + 2, 1, 1, RD) + rbRect(zx, zy + 3, 4, 1, RD) + `</g>`).join("") +
+    `</symbol>` +
+    `<symbol id="rbq" viewBox="0 0 20 28" shape-rendering="crispEdges">` +
+      rbRect(9, 0, 1, 3, RS) + rbRect(8, 0, 3, 1, RE) + rbRect(5, 3, 10, 7, RS) + rbRect(8, 5, 7, 3, RV) +
+      `<g class="rbqe">` + rbRect(11, 6, 1, 1, RE) + rbRect(13, 6, 1, 1, RE) + `</g>` +
+      rbRect(9, 10, 3, 1, RS) + rbShade(9, 10, 3, 1) + rbRect(5, 11, 10, 9, RS) + rbRect(9, 13, 2, 2, RE) + rbRect(14, 13, 3, 2, RS) +
+      rbRect(16, 8, 4, 6, "#f4f1e6") + rbRect(17, 9, 2, 1, "#9aa3ad") + rbRect(17, 11, 2, 1, "#9aa3ad") +
+      rbRect(6, 20, 3, 6, RS) + rbShade(6, 20, 3, 6) + rbRect(11, 20, 3, 6, RS) + rbShade(11, 20, 3, 6) + rbRect(5, 26, 4, 2, RS) + rbRect(10, 26, 4, 2, RS) +
+    `</symbol></defs>`;
+
+  // geometry (SVG units; the scene is 1120 wide)
+  const RW = 52, RH = 44;                  // one desk scene in symbol units
+  const S_BIG = 2.4, S_KID = 2.4 * 0.65, S_SLOT = 2.0;
+  const CW = 124, CH = 156, CGAP = 8;      // one slot cell
+  const QCW = 80, QCOLS = 3, QH = 118;     // one queue cell, columns of the queue zone, row height
+  const QW = QCOLS * QCW + 24;             // width of the queue zone
+  const QLEFT = 32 + QW + 30;              // where the desks start when a queue zone is drawn
+  const roleCls = (it, r) => (r.slots ? "rc-w" : it.kind === "session" ? "rc-s" : "rc-a");
+  const desk = (id, cls, x, y, sc, k = 0) => `<g class="${cls} rbd${k % 3}"><use href="#${id}" x="${x}" y="${y}" width="${RW * sc}" height="${RH * sc}"/></g>`;
+  // the line of waiting robots: queued ones ordered by the line they name (unknown or missing = the last
+  // line; no lines = one plain queue), then held / idle ones as dim figures
+  function queueList(r) {
+    const lanes = r.lanes || [];
+    const idx = (it) => { const k = lanes.findIndex((l) => l.id === it.lane); return k >= 0 ? k : lanes.length - 1; };
+    const q = r.queued.map((it, i) => ({ it, i, lane: lanes.length ? idx(it) : -1 })).sort((a, b) => (a.lane - b.lane) || (a.i - b.i));
+    return [...q, ...r.idle.map((it) => ({ it, lane: -1, held: true }))];
+  }
+  function queueZone(r, list, x, y, w, h) {
+    const lanes = r.lanes || [];
+    const rows = Math.max(1, Math.floor((h - 28 - 18) / QH)), cap = QCOLS * rows;
+    let s = `<rect class="pxq" x="${x}" y="${y}" width="${w}" height="${h}" rx="8"/>` + T(x + 12, y + 18, tr("queueZone"), "zt");
+    if (!list.length) s += T(x + 12, y + 44, tr("laneEmpty"), "sm");
+    list.slice(0, cap).forEach((e, k) => {
+      const it = e.it, qx = x + 12 + (k % QCOLS) * QCW, qy = y + 28 + Math.floor(k / QCOLS) * QH;
+      const bx = qx + 3, bw = QCW - 8, mid = bx + bw / 2;
+      let inner = "";
+      if (e.held) inner += `<rect class="pqbg" x="${bx}" y="${qy}" width="${bw}" height="15" rx="7"/>` + T(mid, qy + 11, clipW(tr(it.state), bw - 8, 10.5, 700), "pqt", "middle");
+      else if (lanes.length) inner += `<rect class="ln ln${e.lane % 6}" x="${bx}" y="${qy}" width="${bw}" height="15" rx="7"/>` + T(mid, qy + 11, clipW(lanes[e.lane].label || lanes[e.lane].id, bw - 8, 10.5, 700), "pqb", "middle");
+      inner += `<g class="${e.held ? "held rc-i" : "rq" + (lanes.length ? e.lane % 6 : 1)} rbsw${k % 3}"><use href="#rbq" x="${mid - 20}" y="${qy + 18}" width="40" height="56"/></g>` +
+        T(mid, qy + 88, clipW(it.title, QCW - 6, 11), "sm", "middle") + T(mid, qy + 101, elapsed(it), "tm2", "middle");
+      s += G(it, inner, [qx, qy, QCW - 2, QH - 4]);
+    });
+    if (list.length > cap) s += T(x + w - 12, y + h - 6, tr("more", list.length - cap), "sm", "end");
+    return s;
+  }
+  // one desk of a resource with slots; the plan says which running item sits here
+  function slotCell(r, it, i, x, y) {
+    const sc = S_SLOT, sx = x + (CW - RW * sc) / 2, sy = y + 20, ty = y + 20 + RH * sc + 16;
+    if (!it) {
+      const rv = reservedOf(r, i + 1);
+      return `<rect class="pxcell idle" x="${x}" y="${y}" width="${CW}" height="${CH}" rx="6"/>` + (rv ? `<rect class="slot-resv" x="${x + 4}" y="${y + 4}" width="${CW - 8}" height="${CH - 8}" rx="5"/>` : "") +
+        T(x + 8, y + 15, tr("slot", i + 1), "sm") + desk("rbi", "rc-i", sx, sy, sc, i) + T(x + CW / 2, ty, tr("freeSlot"), "lbl", "middle") +
+        (rv ? T(x + CW / 2, ty + 15, clipW(tr("reservedFor", rv.label), CW - 16, 11.5), "sm resv-t", "middle") : "");
+    }
+    const prog = it.progress && it.progress.total > 0 ? Math.max(0, Math.min(1, it.progress.done / it.progress.total)) : null;
+    const inner = `<rect class="pxcell" x="${x}" y="${y}" width="${CW}" height="${CH}" rx="6"/>` + T(x + 8, y + 15, tr("slot", i + 1), "sm") +
+      (it.state === "running" ? "" : badge(x + CW - 6, y + 15, it, "end")) +
+      desk("rbw", roleCls(it, r), sx, sy, sc, i) +
+      T(x + CW / 2, ty, clipW(it.title + kidsNote(it), CW - 12, 12, 600), "lbl", "middle") + T(x + CW / 2, ty + 14, elapsed(it), "tm2", "middle") +
+      (prog === null ? "" : `<rect class="gtrack" x="${x + 10}" y="${ty + 21}" width="${CW - 20}" height="5" rx="2"/><rect class="gfill" x="${x + 10}" y="${ty + 21}" width="${((CW - 20) * prog).toFixed(1)}" height="5" rx="2"/>`);
+    return G(it, inner, [x, y, CW, CH]);
+  }
+  // running items grouped into trees: a top-level item and everything below it (depth flattened to two
+  // levels, each item once). A child whose parent is absent or not running stands on its own; a cycle is
+  // broken at its first member.
+  function treeGroups(r) {
+    const run = r.running, inRun = new Map(run.map((i) => [i.id, i]));
+    const hasParent = (it) => !!(it.parent && it.parent !== it.id && inRun.has(it.parent));
+    const kidsOf = new Map();
+    for (const it of run) if (hasParent(it)) { if (!kidsOf.has(it.parent)) kidsOf.set(it.parent, []); kidsOf.get(it.parent).push(it); }
+    const seen = new Set(), groups = [];
+    const take = (p) => {
+      const ks = [], q = [p]; seen.add(p.id);
+      while (q.length) { const x = q.shift(); for (const k of kidsOf.get(x.id) || []) if (!seen.has(k.id)) { seen.add(k.id); ks.push(k); q.push(k); } }
+      groups.push({ p, ks });
+    };
+    for (const it of run) if (!hasParent(it)) take(it);
+    for (const it of run) if (!seen.has(it.id)) take(it);
+    return groups;
   }
   function sceneC(res) {
-    const W = 1120; let y = 12, s = "";
+    const W = 1120; let y = 12, s = RB_DEFS;
+    const W1 = RW * S_BIG, H1 = RH * S_BIG, W2 = RW * S_KID, H2 = RH * S_KID;
+    const per = W1 + 22, kper = W2 + 14, rowH = H1 + 52, rowsMax = 3;
     for (const r of res) {
       FLAT = r.flat;
-      // meters hang on the wall above the shop floor, so the floor moves down by their height
-      const shift = tilesLayout(r, 410).h;
-      const h = 232 + shift;
-      s += `<rect class="wall" x="16" y="${y}" width="${W - 32}" height="${h}" rx="3"/>`;
-      for (let x = 16, k = 0; x < W - 32; x += 40, k++) s += `<rect class="${k % 2 ? "aw1" : "aw2"}" x="${x}" y="${y}" width="${Math.min(40, W - 32 - x)}" height="18"/>`;
+      const tl = tilesLayout(r, W - 64), shift = tl.h ? tl.h + 6 : 0;
+      const line = queueList(r), hasQ = line.length > 0 || (r.lanes || []).length > 0;
+      const left = hasQ ? QLEFT : 32, avail = W - 32 - left;
+      const top = y + 46 + shift;
+      let body = "", stageH = 0, over = 0;
+      if (r.slots) {
+        const n = Math.min(32, r.slots), plan = slotPlan(r, n);
+        const cols = Math.max(1, Math.floor((avail + CGAP) / (CW + CGAP)));
+        stageH = Math.ceil(n / cols) * (CH + CGAP) - CGAP;
+        for (let i = 0; i < n; i++) body += slotCell(r, plan[i], i, left + (i % cols) * (CW + CGAP), top + Math.floor(i / cols) * (CH + CGAP));
+        over = Math.max(0, r.running.length - n);
+        if (over) { stageH += 18; body += T(W - 32, top + stageH - 4, tr("more", over), "sm", "end"); }
+      } else {
+        const groups = treeGroups(r);
+        if (!groups.length) { stageH = CH; body = desk("rbi", "rc-i", left, top + 8, S_SLOT) + T(left + RW * S_SLOT / 2, top + 8 + RH * S_SLOT + 16, tr("freeSlot"), "lbl", "middle"); }
+        else {
+          // top-level items are placed first (a later one is never pushed out by an earlier one's children);
+          // children then use the room that is left in their row
+          const rows = [[]]; let u = 0;
+          for (const g of groups) {
+            if (u + per > avail && rows[rows.length - 1].length) { if (rows.length >= rowsMax) break; rows.push([]); u = 0; }
+            rows[rows.length - 1].push({ g, kids: 0 }); u += per;
+          }
+          let shown = rows.reduce((n, row) => n + row.length, 0);
+          for (const row of rows) {
+            let room = avail - row.length * per;
+            for (const e of row) { e.kids = Math.max(0, Math.min(e.g.ks.length, Math.floor(room / kper))); room -= e.kids * kper; shown += e.kids; }
+          }
+          over = r.running.length - shown;
+          let k = 0;
+          rows.forEach((row, ri) => {
+            const ry = top + ri * rowH; let gx = left;
+            for (const { g, kids } of row) {
+              const it = g.p;
+              body += G(it, desk("rbw", roleCls(it, r), gx, ry, S_BIG, k++) +
+                T(gx + W1 / 2, ry + H1 + 14, clipW(it.title + kidsNote(it), W1 + 14, 11.5, 600), "lbl", "middle") + T(gx + W1 / 2, ry + H1 + 28, elapsed(it), "tm2", "middle"), [gx - 6, ry - 2, W1 + 12, H1 + 36]);
+              if (kids) {
+                const ky = ry + H1 - H2, trunkY = ry + 26, k0 = gx + W1 + 22, lastC = k0 + (kids - 1) * kper + W2 / 2;
+                body += `<path class="ptrunk" d="M ${gx + W1 - 4} ${trunkY} H ${lastC}"/><path class="ptrunk pflow" d="M ${gx + W1 - 4} ${trunkY} H ${lastC}"/>`;
+                g.ks.slice(0, kids).forEach((c, j) => {
+                  const kx = k0 + j * kper, cxm = kx + W2 / 2;
+                  body += `<path class="pbranch" d="M ${cxm} ${trunkY} V ${ky + 10}"/>` +
+                    G(c, desk("rbw", roleCls(c, r), kx, ky, S_KID, k++) +
+                      `<text x="${cxm}" y="${ry + H1 + 14}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(c.title, kper - 6, 9.5))}</text>` +
+                      T(cxm, ry + H1 + 28, elapsed(c), "tm2", "middle"), [kx - 2, ky - 2, kper - 6, H2 + 34]);
+                });
+              }
+              gx += per + kids * kper;
+            }
+          });
+          stageH = rows.length * rowH - 12;
+          if (over > 0) { stageH += 18; body += T(W - 32, top + stageH - 4, tr("more", over), "sm", "end"); }
+        }
+      }
+      if (hasQ) { stageH = Math.max(stageH, 28 + Math.min(2, Math.max(1, Math.ceil(line.length / QCOLS))) * QH + 18); }
+      const fin = groupDone(r.finished);
+      const h = (top - y) + stageH + 12 + (fin.length ? 30 : 0);
+      s += `<rect class="wall" x="16" y="${y}" width="${W - 32}" height="${h}" rx="6"/>`;
       const sign = resLabel(r) + resState(r);
       const signW = Math.max(120, textW(sign, 12.5, 600) + 32);
-      s += `<rect class="pxsign${r.state === "maint" ? " gold" : ""}" x="40" y="${y + 28}" width="${signW}" height="26"/>` + T(56, y + 46, sign, "lbl");
-      if (r.note) s += T(W - 40, y + 46, clip(r.note, 60), "sm", "end");
-      s += countChips(r, 52 + signW, y + 46, W - 60 - (r.note ? textW(clip(r.note, 60), 11.5) : 0));
-      // meters on the wall, left of the counter
-      if ((r.meters || []).length) s += meterTiles(r, 40, y + 62, 410);
-      const cy = y + 168 + shift; // counter top
-      const cx0 = 470;
-      s += `<rect class="pxdesk" x="${cx0 - 20}" y="${cy}" width="${W - cx0 - 20}" height="14"/>`;
-      // staff behind the counter = running
-      // a parent is drawn full size; its running children stand right next to it, smaller, joined by a thin line
-      const per = 92, kper = 60, KS = 0.65, avail = W - cx0 - 40;
-      const runIds = new Set(r.running.map((i) => i.id));
-      const groups = r.running.filter((i) => !(i.parent && runIds.has(i.parent))).map((p) => ({ p, ks: r.running.filter((k) => k.parent === p.id) }));
-      // row space goes to the top-level items first, in sort order; children only use what is left
-      // (a child that does not fit is counted in the "more" label). Space for that label is reserved when needed.
-      // top-level items are placed first and never evicted; the "more" label is reserved only from the space
-      // that is left after them (children give way to it). If it still cannot fit, it is shortened to "+N".
-      let topN = 0, topUsed = 0;
-      for (const g of groups) { if (topUsed + per > avail && topN) break; topUsed += per; topN++; }
-      const placeKids = (room) => {
-        let left = room, kidsShown = 0;
-        const out = groups.slice(0, topN).map((g) => {
-          const take = Math.max(0, Math.min(g.ks.length, Math.floor(left / kper)));
-          left -= take * kper; kidsShown += take;
-          return { p: g.p, ks: g.ks.slice(0, take) };
-        });
-        return { out, shown: topN + kidsShown };
-      };
-      let pl = placeKids(avail - topUsed);
-      let moreText = "";
-      if (pl.shown < r.running.length) {
-        const lw = textW(tr("more", r.running.length - pl.shown), 11.5) + 12;
-        pl = placeKids(Math.max(0, avail - topUsed - lw));
-        const cnt = r.running.length - pl.shown;
-        moreText = tr("more", cnt);
-        if (avail - topUsed - pl.out.reduce((n, g) => n + g.ks.length * kper, 0) < textW(moreText, 11.5) + 12) moreText = "+" + cnt;
-      }
-      let used = 0, gx = cx0;
-      for (const g of pl.out) {
-        const it = g.p, x = gx;
-        let lines = "", kids = "";
-        g.ks.forEach((k, j) => {
-          const kx = x + per + j * kper, kh = 36 * 1.6 * KS, ky = cy - kh;
-          lines += `<path class="plink" d="M ${x + 16} ${cy - 26} L ${kx + 10 * 1.6 * KS} ${ky + 20 * 1.6 * KS}"/>`;
-          kids += G(k, sprite(kx, ky, k.kind === "session" ? "pstaff" : "pbot", k.state === "running", 1.6 * KS) +
-            `<rect class="pxmon" x="${kx + 38 * KS}" y="${cy - 22 * KS - 2}" width="${26 * KS}" height="${20 * KS}"/>` +
-            `<text x="${kx + 16}" y="${cy - kh - 6}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(k.title, kper - 4, 9.5))}</text>` +
-            `<text x="${kx + 16}" y="${cy + 30}" class="tm2" style="font-size:9.5px" text-anchor="middle">${esc(elapsed(k))}</text>`, [kx - 6, cy - kh - 20, kper - 8, kh + 56]);
-        });
-        s += lines + G(it, sprite(x, cy - 58, it.kind === "session" ? "pstaff" : "pbot", it.state === "running") +
-          `<rect class="pxmon" x="${x + 38}" y="${cy - 22}" width="26" height="20"/>` +
-          T(x + 30, cy - 66, clipW(it.title + kidsNote(it), per - 6, 11), "sm", "middle") + T(x + 30, cy + 30, elapsed(it), "tm2", "middle"), [x - 12, cy - 82, per - 4, 120]) + kids;
-        used += per + g.ks.length * kper; gx = cx0 + used;
-      }
-      if (moreText) s += T(W - 40, cy + 30, moreText, "sm", "end");
-      if (!r.running.length) s += `<rect class="shutter" x="${cx0}" y="${cy - 60}" width="220" height="58"/><rect class="shutter2" x="${cx0}" y="${cy - 40}" width="220" height="4"/>` + T(cx0 + 110, cy - 66, tr("freeSlot"), "sm", "middle");
-      // customers in line = queued, then idle (dim)
-      const line = [...r.queued, ...r.idle];
-      const lper = 80, lcap = Math.max(1, Math.floor((cx0 - 80) / lper));
-      line.slice(0, lcap).forEach((it, k) => {
-        const x = cx0 - 90 - k * lper;
-        s += G(it, `<g class="${it.state === "queued" ? "" : "held"}">${sprite(x, cy - 44, ["pbody1", "pbody2", "pbody3"][k % 3], false)}</g>` +
-          T(x + 16, cy - 52, clipW(it.title, lper - 6, 11), "sm", "middle") + T(x + 16, cy + 30, elapsed(it), "tm2", "middle"), [x - 22, cy - 68, lper - 4, 106]);
-      });
-      if (line.length > lcap) s += T(40, cy - 60, tr("more", line.length - lcap), "sm");
+      s += `<rect class="pxsign${r.state === "maint" ? " gold" : ""}" x="32" y="${y + 10}" width="${signW}" height="26" rx="4"/>` + T(48, y + 28, sign, "lbl");
+      if (r.note) s += T(W - 32, y + 28, clip(r.note, 60), "sm", "end");
+      s += countChips(r, 44 + signW, y + 28, W - 44 - (r.note ? textW(clip(r.note, 60), 11.5) + 8 : 0));
+      if ((r.meters || []).length) s += meterTiles(r, 32, y + 46, W - 64);
+      if (hasQ) s += queueZone(r, line, 32, top, QW, stageH) + `<path class="pxdiv" d="M ${32 + QW + 15} ${top + 4} V ${top + stageH - 4}"/>`;
+      s += body;
       // finished work as small receipts along the bottom, repeats folded into "×n"
       const rcpt = (g) => `${STATE_GLYPH[g.it.state]} ${doneTitle(g, 11, 170)}`;
-      const rrow = chipRow(groupDone(r.finished), cx0 - 20, W - 40, (g) => textW(rcpt(g), 11) + 18,
-        (g, rx, w) => G(g.it, `<rect class="chip" x="${rx}" y="${y + h - 24}" width="${w}" height="19" rx="3"/>` + T(rx + w / 2, y + h - 10, rcpt(g), `sm b-${STATE_CLS[g.it.state]}`, "middle"), [rx, y + h - 24, w, 19]), 11);
-      s += rrow.s + (rrow.more ? T(rrow.x + 2, y + h - 10, tr("more", rrow.more), "sm") : "");
+      const rrow = chipRow(fin, 32, W - 32, (g) => textW(rcpt(g), 11) + 18,
+        (g, rx, w) => G(g.it, `<rect class="chip" x="${rx}" y="${y + h - 28}" width="${w}" height="19" rx="3"/>` + T(rx + w / 2, y + h - 14, rcpt(g), `sm b-${STATE_CLS[g.it.state]}`, "middle"), [rx, y + h - 28, w, 19]), 11);
+      s += rrow.s + (rrow.more ? T(rrow.x + 2, y + h - 14, tr("more", rrow.more), "sm") : "");
       y += h + 14;
     }
     return { svg: s, w: W, h: y };
   }
+
 
   // ── view D: list ──
   function listView(res) {
