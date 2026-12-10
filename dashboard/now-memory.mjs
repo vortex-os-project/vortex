@@ -71,7 +71,7 @@ export function normalizeMemory(raw) {
 }
 
 // A single-pool memory bar for this PC from the collector's GPU value ({ memUsedMb, memTotalMb, name }).
-// Not wired into the local resource yet: the AI-tool detection decides when to attach it.
+// The AI-tool detection (ai-detect.mjs) decides when it is attached to the local resource.
 // Several GPUs (the collector names them "<name> (+N)") or an unknown total give no bar.
 export function localGpuMemory(gpu) {
   if (!gpu || typeof gpu !== "object") return undefined;

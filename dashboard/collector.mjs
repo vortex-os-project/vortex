@@ -33,6 +33,18 @@ export function defaultRunner(cmd, args, { timeout, signal } = {}) {
   });
 }
 
+// One probe with a hard timeout: the child is aborted (killed) and the caller is released even if a
+// runner ignores the abort signal. Shared with the AI-tool scanner (ai-detect.mjs).
+export function runWithTimeout(run, cmd, args, timeoutMs) {
+  const ac = new AbortController();
+  let t;
+  const limit = new Promise((_, rej) => { t = setTimeout(() => { ac.abort(); rej(new Error("timeout")); }, timeoutMs); });
+  let p;
+  try { p = Promise.resolve(run(cmd, args, { timeout: timeoutMs, signal: ac.signal })); } catch (e) { p = Promise.reject(e); }
+  p.catch(() => {}); // a late rejection after the timeout is not an unhandled error
+  return Promise.race([p, limit]).finally(() => clearTimeout(t));
+}
+
 // On Windows, resolve the tools to absolute system paths first (no PATH search for a bare name).
 // Resolved once. A missing tool is null (skipped); only non-Windows platforms use bare names.
 export function resolveCommands({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
@@ -135,17 +147,7 @@ export function createCollector(opts = {}) {
   let inflight = null;
   let timer = null;
 
-  // One probe with a hard timeout: the child is aborted (killed) and the caller is released even
-  // if a runner ignores the abort signal.
-  function probe(cmd, args) {
-    const ac = new AbortController();
-    let t;
-    const limit = new Promise((_, rej) => { t = setTimeout(() => { ac.abort(); rej(new Error("timeout")); }, timeoutMs); });
-    let p;
-    try { p = Promise.resolve(run(cmd, args, { timeout: timeoutMs, signal: ac.signal })); } catch (e) { p = Promise.reject(e); }
-    p.catch(() => {}); // a late rejection after the timeout is not an unhandled error
-    return Promise.race([p, limit]).finally(() => clearTimeout(t));
-  }
+  const probe = (cmd, args) => runWithTimeout(run, cmd, args, timeoutMs);
 
   async function collectGpu() {
     if (cmds.nvidia) {

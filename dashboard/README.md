@@ -204,9 +204,39 @@ The server checks it and drops the whole `memory` (the resource itself stays) wh
 - The output is stable: feeding the server's own output through the same rules returns it unchanged. It is
   always finite, with `sum(parts) <= used <= total` and at most 8 parts.
 
-Sources that do not send `memory` are unaffected. This PC does not get a `memory` yet; the server has a
-helper that builds a single-pool bar from the collector's GPU values (`localGpuMemory` in
-`dashboard/now-memory.mjs`), to be attached only once an AI tool is detected on this machine.
+Sources that do not send `memory` are unaffected. This PC gets a `memory` only while a local AI tool
+uses its GPU (see "Local AI tool detection" below).
+
+### Local AI tool detection
+
+The server looks for running local AI tools (Ollama, llama.cpp, ComfyUI, Stable Diffusion UIs, vLLM, ...;
+the list is `dashboard/ai-tools.json`, every entry with its sources). While at least one of them uses
+this PC's GPU, the local resource gets a `memory` bar: the GPU's used and total VRAM (from `nvidia-smi`),
+one part named after the tools (for example `Ollama, ComfyUI`) and a short note such as
+`AI in use: ComfyUI (image)`. Without a usable single GPU value there is no bar. `/api/status` is unchanged.
+
+- What is scanned: the process list only, no network request. Windows: the GPU process list of
+  `nvidia-smi` (a tool counts when its process uses the GPU), plus one PowerShell query for the command
+  lines of the python processes on the GPU. Linux: `/proc` (at most 5000 processes). macOS: `ps`.
+  Without `nvidia-smi` any running registry tool counts as in use.
+- How often: every 15 seconds, asynchronously, never twice at once, each probe killed after 3 seconds.
+  A tool stays detected for 30 seconds after it disappears, so the bar does not flicker.
+- Privacy: command lines are matched in memory only. They are never logged, stored or returned by any
+  API; only the matched tool's id, name and category leave the scanner.
+- Matching: executable names (case-insensitive) and distinctive command line rules. A generic script name
+  such as `main.py` or `launch.py` matches only together with the tool's folder name, so a plain
+  `python main.py` is never reported. A `llama-server` under an Ollama folder is reported as Ollama.
+- Your own tools, in `.agent/vortex.json` (up to 50; an entry with a built-in `id` replaces that entry):
+
+  ```json
+  { "dashboard": { "aiTools": [
+    { "id": "mytool", "name": "My Tool", "category": "llm",
+      "match": { "exe": ["mytool"], "cmdline": [{ "all": ["serve.py", "mytool"] }] } }
+  ] } }
+  ```
+
+  `category` is `llm`, `image` or `audio`; tokens are at least 3 characters and match whole words.
+- Turn it off: `{ "dashboard": { "aiDetect": false } }`.
 
 ### Local meters and the collector
 
