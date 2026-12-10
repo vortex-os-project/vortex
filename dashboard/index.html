@@ -214,7 +214,7 @@
   #now .belt { fill:var(--panel); stroke:var(--line); } #now .beltline { stroke:var(--line); stroke-dasharray:10 8; } #now .roller { fill:var(--machine2); stroke:var(--line); }
   #now .presshead { fill:var(--machine2); stroke:var(--line); } #now .piston { fill:var(--dim); }
   #now .held { opacity:.45; }
-  /* pixel shop: robots at desks. --shirt is the robot colour (role / lane); every colour has a fallback because the
+  /* pixel shop: robots at desks. (A staggered delay is phase + offset - period, so it is never positive: a positive delay would leave the element still before its animation starts.) --shirt is the robot colour (role / lane); every colour has a fallback because the
      classic theme does not define all the ucf tokens. Animations are CSS only and stop under reduced motion. */
   #now { --rbeye:#a8ecff; --lane0:#f2c94c; --lane1:#b9a3f0; --lane2:#7fb6ea; --lane3:#86d0a0; --lane4:#f0a3c0; --lane5:#b8c0cc; }
   #now .rc-s { --shirt:var(--accent,#3d86e8); } #now .rc-a { --shirt:var(--info,#3ddbd9); } #now .rc-w { --shirt:var(--ok,#35d65a); }
@@ -233,12 +233,12 @@
   #now .ptrunk.pflow { opacity:1; stroke-dasharray:3 6; animation:rbflow 1.2s linear infinite; animation-delay:var(--ph12,0s); }
   #now .rbln, #now .rbeye, #now .rbarm, #now .rbtyp, #now .rbnod, #now .rbzz { transform-box:fill-box; }
   #now .rbln { transform-origin:left center; animation:rblnw 2.4s steps(4,end) infinite; animation-delay:var(--ph24,0s); }
-  #now .rbl2 { animation-delay:calc(var(--ph24,0s) + .4s); } #now .rbl3 { animation-delay:calc(var(--ph24,0s) + .8s); } #now .rbl4 { animation-delay:calc(var(--ph24,0s) + 1.2s); }
+  #now .rbl2 { animation-delay:calc(var(--ph24,0s) + .4s - 2.4s); } #now .rbl3 { animation-delay:calc(var(--ph24,0s) + .8s - 2.4s); } #now .rbl4 { animation-delay:calc(var(--ph24,0s) + 1.2s - 2.4s); }
   #now .rbeye { transform-origin:center; animation:rbblink 4s infinite; animation-delay:var(--ph40,0s); }
   #now .rbarm { animation:rbtap .6s steps(1,end) infinite; animation-delay:var(--ph06,0s); } #now .rbtyp { animation:rbbob 1.2s steps(1,end) infinite; animation-delay:var(--ph12,0s); }
   #now .rbnod { animation:rbnod 2.8s ease-in-out infinite; animation-delay:var(--ph28,0s); }
-  #now .rbzz { animation:rbzf 3s ease-out infinite; animation-delay:var(--ph30,0s); } #now .rbz2 { animation-delay:calc(var(--ph30,0s) + .8s); } #now .rbz3 { animation-delay:calc(var(--ph30,0s) + 1.6s); }
-  #now .rbsw0, #now .rbsw1, #now .rbsw2 { animation:rbsway 2.4s ease-in-out infinite; animation-delay:var(--ph24,0s); } #now .rbsw1 { animation-delay:calc(var(--ph24,0s) + .6s); } #now .rbsw2 { animation-delay:calc(var(--ph24,0s) + 1.2s); }
+  #now .rbzz { animation:rbzf 3s ease-out infinite; animation-delay:var(--ph30,0s); } #now .rbz2 { animation-delay:calc(var(--ph30,0s) + .8s - 3s); } #now .rbz3 { animation-delay:calc(var(--ph30,0s) + 1.6s - 3s); }
+  #now .rbsw0, #now .rbsw1, #now .rbsw2 { animation:rbsway 2.4s ease-in-out infinite; animation-delay:var(--ph24,0s); } #now .rbsw1 { animation-delay:calc(var(--ph24,0s) + .6s - 2.4s); } #now .rbsw2 { animation-delay:calc(var(--ph24,0s) + 1.2s - 2.4s); }
   #now .rbqe { animation:rblook 7s steps(1,end) infinite; animation-delay:var(--ph70,0s); }
   @keyframes rblnw { 0%,100%{transform:scaleX(1)} 50%{transform:scaleX(.55)} }
   @keyframes rbblink { 0%,93%,100%{transform:scaleY(1)} 96%{transform:scaleY(.1)} }

@@ -396,4 +396,23 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   ok(Object.entries(periods).every(([k, per]) => -v1[k] >= 0 && -v1[k] < per && Math.abs(mod(-v1[k] + 5, per) - mod(-v2[k], per)) < 0.002), "animation: five seconds later (a re-render) the phase has moved on by exactly five seconds, so the motion continues instead of restarting");
 }
 
+{ // review round 4: staggered delays are never positive
+  const html = readFileSync(fileURLToPath(new URL("../dashboard/index.html", import.meta.url)), "utf8");
+  const per = { ph06: 0.6, ph12: 1.2, ph24: 2.4, ph28: 2.8, ph30: 3, ph40: 4, ph70: 7 };
+  const st = [...html.matchAll(/animation-delay:calc\(var\(--(ph[0-9]{2}),0s\) \+ ([0-9.]+)s - ([0-9.]+)s\)/g)].map((m) => ({ k: m[1], off: +m[2], sub: +m[3] }));
+  ok(st.length === 7 && st.every((d) => d.sub === per[d.k] && d.off >= 0 && d.off < per[d.k]), "animation: all 7 staggered delays have the form phase + offset - period with the period of their variable");
+  ok(!/animation-delay:calc\(var\(--ph[0-9]{2},0s\) \+ [0-9.]+s\)/.test(html), "animation: no staggered delay is left without the period subtracted");
+  let seedA = 99, badD = "";
+  const rndA = () => (seedA = (seedA * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let i = 0; i < 2000 && !badD; i++) {
+    const tt = rndA() * 1e6;
+    for (const d of st) {
+      const phase = -(tt % per[d.k]), delay = phase + d.off - d.sub;
+      const want = (((phase + d.off) % per[d.k]) + per[d.k]) % per[d.k], got = ((delay % per[d.k]) + per[d.k]) % per[d.k];
+      if (!(delay <= 0) || Math.abs(want - got) > 1e-6 && Math.abs(Math.abs(want - got) - per[d.k]) > 1e-6) badD = JSON.stringify({ tt, d, delay });
+    }
+  }
+  ok(!badD, "animation: for random times every staggered delay is at most 0 and keeps the intended phase " + badD);
+}
+
 rmSync(dir, { recursive: true, force: true });
