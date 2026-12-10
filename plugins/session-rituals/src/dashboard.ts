@@ -27,6 +27,7 @@ import { spawnSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fchmodSync,
   fsyncSync,
   ftruncateSync,
@@ -159,16 +160,17 @@ function readInstanceConfigStrict(path: string): ConfigRead {
   return { state: "ok", cfg: parsed as Record<string, unknown>, target, mode, bytes };
 }
 
-/** Test seam: the platform branch, the write call (to inject a failing write) and the unlink call. */
+/** Test seam: the platform branch, the write, close and unlink calls, and a hook just before a cleanup. */
 export interface ConfigWriteDeps {
   readonly platform: string;
   readonly writeSync: (fd: number, buf: Buffer, off: number, len: number, pos: number) => number;
+  readonly closeSync?: (fd: number) => void;
   readonly unlinkSync?: (p: string) => void;
+  readonly beforeCleanup?: (p: string) => void;
 }
 const realWriteDeps: ConfigWriteDeps = {
   platform: process.platform,
   writeSync: (fd, buf, off, len, pos) => writeSync(fd, buf, off, len, pos),
-  unlinkSync: (p) => unlinkSync(p),
 };
 
 /** Writes all of `buf` at file offset 0 through `fd` (explicit positions: never depends on the handle's cursor). */
@@ -177,40 +179,75 @@ function writeAllAt0(write: ConfigWriteDeps["writeSync"], fd: number, buf: Buffe
   while (off < buf.length) off += write(fd, buf, off, buf.length - off, off);
 }
 
+/** Identity of a file we created (device and inode as bigints: Windows file ids do not fit a double). */
+interface FileId {
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
 /**
- * Creates a NEW file at `p` with `buf` (exclusive create: never follows or reuses an existing path or link).
- * On a failure the half-written file is removed; if even that fails, the error says so (never swallowed).
+ * Removes the file WE created at `p`, and only that file: the path is checked first (same device and inode as
+ * the file we created), so a file someone saved there meanwhile (an editor) is left alone. Returns a note for
+ * the error message, or "" when the file was removed.
  */
-function createExclusive(p: string, buf: Buffer, mode: number | undefined, deps: ConfigWriteDeps): void {
-  const fd = mode === undefined ? openSync(p, "wx") : openSync(p, "wx", mode);
+function removeOwnFile(p: string, id: FileId | null, deps: ConfigWriteDeps): string {
+  deps.beforeCleanup?.(p);
+  if (!id) return `; the file ${p} was left in place (its identity could not be read)`;
+  let now;
   try {
+    now = lstatSync(p, { bigint: true });
+  } catch (e) {
+    return errCode(e) === "ENOENT" ? "" : `; the file ${p} was left in place (${errCode(e)})`;
+  }
+  if (now.dev !== id.dev || now.ino !== id.ino) return `; ${p} now holds another file, which was left as it is`;
+  try {
+    (deps.unlinkSync ?? unlinkSync)(p);
+    return "";
+  } catch (u) {
+    return `; the leftover file ${p} could not be removed (${errCode(u)})`;
+  }
+}
+
+/** A failure with a cleanup note; `code` stays the original error's code. */
+function failure(e: unknown, p: string, note: string): Error {
+  const err = new Error(`${errCode(e)} at ${p}${note}`);
+  (err as NodeJS.ErrnoException).code = errCode(e);
+  return err;
+}
+
+/**
+ * Creates a NEW file at `p` with `buf` (exclusive create: never follows or reuses an existing path or link) and
+ * returns its identity. On any failure, closing included, the file is closed and our own file is removed
+ * (see removeOwnFile); a cleanup that cannot be done is named in the error, never swallowed.
+ */
+function createExclusive(p: string, buf: Buffer, mode: number | undefined, deps: ConfigWriteDeps): FileId {
+  const fd = mode === undefined ? openSync(p, "wx") : openSync(p, "wx", mode);
+  let id: FileId | null = null;
+  let err: unknown = null;
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    id = { dev: st.dev, ino: st.ino };
     if (mode !== undefined) fchmodSync(fd, mode); // exactly these bits: the umask must not change them
     writeAllAt0(deps.writeSync, fd, buf);
     fsyncSync(fd);
   } catch (e) {
-    closeSync(fd);
-    throw withCleanup(e, p, deps);
+    err = e;
   }
-  closeSync(fd);
-}
-
-/** The original error, plus a note when the leftover file at `p` could not be removed. */
-function withCleanup(e: unknown, p: string, deps: ConfigWriteDeps): Error {
   try {
-    (deps.unlinkSync ?? unlinkSync)(p);
-    return e instanceof Error ? e : new Error(String(e));
-  } catch (u) {
-    const err = new Error(`${errCode(e)}; the leftover file ${p} could not be removed (${errCode(u)})`);
-    (err as NodeJS.ErrnoException).code = errCode(e);
-    return err;
+    (deps.closeSync ?? closeSync)(fd);
+  } catch (c) {
+    err ??= c;
   }
+  if (err !== null || !id) throw failure(err, p, removeOwnFile(p, id, deps));
+  return id;
 }
 
 /**
  * Read-modify-write of `.agent/vortex.json` that never loses the original. No backup file is written: the
  * original bytes stay in memory.
  *  1. the original bytes are read ONCE (strict UTF-8 + JSON, otherwise refused and the file is untouched);
- *  2. no file yet: the config itself is created exclusively (`wx`), and removed again if the write fails;
+ *  2. no file yet: the config itself is created exclusively (`wx`); if the write fails, it is removed again
+ *     only while the path still holds that very file (an editor's save meanwhile is left alone);
  *  3. Windows: the file is opened ONCE and rewritten in place through that handle, so it keeps its own ACL
  *     (a renamed new file would get the folder's inherited ACL). On a failure the original bytes are written
  *     back through the SAME handle and the file is cut to its original length; the path is never reopened,
@@ -234,7 +271,7 @@ export function rewriteInstanceConfig(
     try {
       createExclusive(path, data, undefined, deps); // a new file: the default mode and the umask, as before
     } catch (e) {
-      throw new Error(`${path} could not be created (${(e as Error).message.startsWith(errCode(e) + ";") ? (e as Error).message : errCode(e)})`);
+      throw new Error(`${path} could not be created (${(e as Error).message})`);
     }
     return;
   }
@@ -262,15 +299,14 @@ export function rewriteInstanceConfig(
   }
   const tmp = join(dirname(read.target), `.${basename(read.target)}.tmp-${randomBytes(6).toString("hex")}`);
   try {
-    createExclusive(tmp, data, read.mode, deps);
+    const id = createExclusive(tmp, data, read.mode, deps);
     try {
       renameSync(tmp, read.target);
     } catch (e) {
-      throw withCleanup(e, tmp, deps);
+      throw failure(e, tmp, removeOwnFile(tmp, id, deps));
     }
   } catch (e) {
-    const detail = (e as Error).message.startsWith(errCode(e) + ";") ? (e as Error).message : errCode(e);
-    throw new Error(`${path} could not be written (${detail}); left unchanged`);
+    throw new Error(`${path} could not be written (${(e as Error).message}); left unchanged`);
   }
 }
 
