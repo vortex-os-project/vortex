@@ -642,9 +642,10 @@
     return groups.sort((x, y) => by(x.p, y.p));
   }
   // opt.tiles === false: no meter tiles (the pixel-shop rows show the meters on the device card);
-  // opt.defs === false: the robot symbols are already in the page (drawn by the first row)
+  // opt.defs === false: the robot symbols are already in the page (drawn by the first row);
+  // opt.wall === false: no frame of its own (the row panel is the frame); opt.W: scene width in units (default 1120)
   function sceneC(res, opt = {}) {
-    const W = 1120; let y = 12, s = `<g style="${animPhase()}">` + (opt.defs === false ? "" : RB_DEFS);
+    const W = opt.W || 1120; let y = 12, s = `<g style="${animPhase()}">` + (opt.defs === false ? "" : RB_DEFS);
     const tiles = opt.tiles !== false; // the phase variables sit on one wrapper (closed at the end)
     const W1 = RW * S_BIG, H1 = RH * S_BIG, W2 = RW * S_KID, H2 = RH * S_KID;
     const per = W1 + 22, kper = W2 + 14, rowH = H1 + 52, rowsMax = 3;
@@ -724,7 +725,7 @@
       if (hasQ) { stageH = Math.max(stageH, 28 + Math.min(2, Math.max(1, Math.ceil(line.length / QCOLS))) * QH + 18); }
       const fin = groupDone(r.finished);
       const h = (top - y) + stageH + 12 + (fin.length ? 30 : 0);
-      s += `<rect class="wall" x="16" y="${y}" width="${W - 32}" height="${h}" rx="6"/>`;
+      if (opt.wall !== false) s += `<rect class="wall" x="16" y="${y}" width="${W - 32}" height="${h}" rx="6"/>`;
       const sign = resLabel(r) + resState(r);
       const signW = Math.max(120, textW(sign, 12.5, 600) + 32);
       s += `<rect class="pxsign${r.state === "maint" ? " gold" : ""}" x="32" y="${y + 10}" width="${signW}" height="26" rx="4"/>` + T(48, y + 28, sign, "lbl");
@@ -1022,18 +1023,26 @@
       chip + body + `</article>`;
   }
   // one row per resource; a source that reported no resource at all still gets its (card-only) row
-  function rowsHtml(res) {
+  // The scene is drawn at 1x: its width follows the room the row leaves (row panel padding 12px each side, card
+  // clamp(340px,19vw,380px) and a 16px gap from 1280px up), never below 1120 units; a narrower window scales it down.
+  function sceneWidth(root) {
+    const rw = root && root.clientWidth, vw = typeof window !== "undefined" && window.innerWidth;
+    if (!(rw > 0) || !(vw > 0)) return 1120;
+    const left = rw - 24 - (vw < 1280 ? 0 : Math.min(380, Math.max(340, vw * 0.19)) + 16);
+    return Math.max(1120, Math.min(2000, Math.floor(left)));
+  }
+  function rowsHtml(res, W) {
     const now = Date.now(), offline = !!ERR;
     const srcList = (Array.isArray(DOC.sources) ? DOC.sources : []).filter((x) => x && typeof x === "object");
     const byIdSrc = new Map(srcList.map((x) => [String(x.id), x]));
     const card = (fn) => { try { return fn(); } catch { return ""; } };
     let h = "", first = true;
     for (const r of res) {
-      const sc = sceneC([r], { tiles: false, defs: first });
+      const sc = sceneC([r], { tiles: false, defs: first, wall: false, W });
       first = false;
       const real = (DOC.resources || []).includes(r) || (DOC.resources || []).some((x) => x && x.id === r.id);
       const cd = real ? card(() => rowCardHtml(r, sourceOf(r.id, byIdSrc), DOC.items, offline, now, false)) || brokenDeviceCard(r) : "";
-      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
+      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
         (cd ? `<div class="devside">${cd}</div>` : "") + `</section>`;
     }
     for (const x of srcList) {
@@ -1042,7 +1051,7 @@
         if ((DOC.resources || []).some((r) => r && sourceOf(r.id, byIdSrc) === x)) return "";
         return rowCardHtml({ id: sid, label: x.label || (sid === "local" ? tr("thisPc") : sid), state: "unknown" }, x, null, offline, now, true);
       });
-      if (solo) h += `<section class="devrow solo"><div class="devside">${solo}</div></section>`;
+      if (solo) h += `<section class="devrow"><div class="devscene devempty">${esc(tr("devNoReport"))}</div><div class="devside">${solo}</div></section>`;
     }
     return `<div class="devrows">${h}</div>`;
   }
@@ -1064,7 +1073,7 @@
       const any = (DOC.items || []).length > 0;
       if (VIEW === "list") body = any ? listView(res) : `<div class="muted">${esc(tr("empty"))}</div>`;
       else {
-        if (VIEW === "c") body = rowsHtml(res);
+        if (VIEW === "c") body = rowsHtml(res, sceneWidth(root));
         else { const sc = (VIEW === "b" ? sceneB : sceneA)(res); body = `<div class="nowscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>`; }
         body += (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(res);
       }
@@ -1216,6 +1225,9 @@
     document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
+    // the pixel-shop scene is drawn to the room the row has, so a resize redraws it (once the resizing pauses)
+    let rt = null;
+    window.addEventListener("resize", () => { if (VIEW !== "c") return; clearTimeout(rt); rt = setTimeout(render, 150); });
   }
   window.__vxNowTest = { rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();

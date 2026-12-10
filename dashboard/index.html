@@ -95,11 +95,10 @@
   .wide.rows { display:block; max-width:2000px; }
   .wide.rows > #devwrap { display:none; }
   #now .devrows { display:grid; gap:14px; }
-  #now .devrow { display:grid; grid-template-columns:minmax(0,1fr) clamp(340px,19vw,380px); gap:16px; align-items:center; min-width:0; }
+  #now .devrow { background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:10px 12px; display:grid; grid-template-columns:minmax(0,1fr) clamp(340px,19vw,380px); gap:16px; align-items:center; min-width:0; }
   #now .devrow > * { min-width:0; }
-  #now .devrow.solo { grid-template-columns:minmax(0,1fr); } #now .devrow.solo .devside { max-width:460px; }
+  #now .devempty { color:var(--dim); font-size:13px; padding:8px 4px; }
   #now .devrow.nocard { grid-template-columns:minmax(0,1fr); }
-  #now .devscene svg { max-width:1400px; }
   .dev2 { padding:10px 12px; } .dev2 .dn { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .dev2 .dd.d-warn { background:var(--warn); } .dev2 .dd.d-unknown, .dev2 .dd.d-stale { background:var(--dim); }
   .dev2.cs-warn, .dev2.cs-down { border-color:var(--bad); }
@@ -347,9 +346,6 @@
   html[data-vx-theme="ucf"] .pill.bad { background:color-mix(in srgb,var(--bad) var(--pillmix),transparent); }
   html[data-vx-theme="ucf"] .pill.info { background:color-mix(in srgb,var(--accent) var(--pillmix),transparent); color:var(--acc2); opacity:1 !important; }
   html[data-vx-theme="ucf"] #now .nowtabs button[aria-selected="true"] { color:var(--acc2); }
-  /* pixel-shop rows: each resource sits in its own bordered panel, as in the approved mockup */
-  html[data-vx-theme="ucf"] #now .devrow { background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:10px 12px; }
-  html[data-vx-theme="ucf"] #now .devrow.solo { background:none; border:0; padding:0; }
   html[data-vx-theme="ucf"] .dev2 { border-radius:12px; }
   html[data-vx-theme="ucf"] .dev2 .dtog:hover { color:var(--acc2); border-color:var(--acc2); }
   /* tables wrap the classic way: whole Latin words, CJK between characters (keep-all would stop unspaced titles) */

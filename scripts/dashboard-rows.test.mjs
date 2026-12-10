@@ -40,8 +40,9 @@ const res = (id, extra = {}) => ({ id, label: id, kind: "gpu", state: "ok", slot
   check("pixel shop: one row per resource, each with its scene and its card", (h.match(/<section class="devrow/g) || []).length === 3 && (h.match(/<svg viewBox/g) || []).length === 2 && (h.match(/class="devside"/g) || []).length === 3, h.slice(0, 300));
   check("pixel shop: the scene sits left of the card inside the same row", /<section class="devrow[^"]*" data-res="a:gpu"><div class="nowscene devscene"><svg[\s\S]*?<\/svg><\/div><div class="devside"><article class="devcard dev2/.test(h));
   check("pixel shop: the robot symbols are defined once (first row only)", (h.match(/id="rbw"/g) || []).length === 1);
+  check("pixel shop: the scene has no frame of its own (no wall rect) and is drawn at 1x (max-width = its width)", !h.includes('class="wall"') && /<svg viewBox="0 0 1120 [0-9.]+" style="max-width:1120px"/.test(h));
   check("pixel shop: the scene no longer repeats the meter tiles (the card has them)", !h.includes('class="mtile'), "");
-  check("pixel shop: a source with no resource gets a card-only row", h.includes('class="devrow solo"'));
+  check("pixel shop: a source with no resource gets a card-only row", h.includes('devempty">no report<'));
   check("#devices is hidden only in the pixel-shop view (class on .wide)", wide.classes.has("rows"));
   hook.view("a"); check("view A restores the devices column", !wide.classes.has("rows") && els.devices.innerHTML.includes("devcard") && !els.now.innerHTML.includes("devrow"));
   for (const v of ["b", "list"]) { hook.view(v); check(`view ${v}: no rows, devices column kept`, !wide.classes.has("rows") && !els.now.innerHTML.includes("devrow") && els.devices.innerHTML.includes("devcard")); }
@@ -50,7 +51,7 @@ const res = (id, extra = {}) => ({ id, label: id, kind: "gpu", state: "ok", slot
   const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
   check("css: .wide.rows hides #devwrap, caps the width at 2000px and drops the grid", /\.wide\.rows \{[^}]*display:block[^}]*max-width:2000px/.test(css) && /\.wide\.rows > #devwrap \{ display:none; \}/.test(css) && page.includes('<div id="devwrap">'));
   check("css: row = scene + card of clamp(340px,19vw,380px), card centred on the row, stacked below 1280px", /#now \.devrow \{[^}]*clamp\(340px,19vw,380px\)[^}]*align-items:center/.test(css) && /@media \(max-width:1279px\)[^@]*#now \.devrow \{ grid-template-columns:minmax\(0,1fr\)/.test(css));
-  check("css: ucf row styling is scoped to the ucf theme", css.includes('html[data-vx-theme="ucf"] #now .devrow {') && !/\n  #now \.devrow \{[^}]*border:/.test(css));
+  check("css: one frame per row (the row panel); the scene draws none and is not capped", /#now .devrow {[^}]*border:1px solid/.test(css) && !/.devscene svg { max-width/.test(css));
 }
 
 // ---- card shapes, state priority
