@@ -19,20 +19,33 @@ const PROVENANCE = { ocr: '화면 글자: ', vision: '로컬 비전: ' };
 // whitespace, trim, and cap. Optionally redact long opaque tokens (api-key / hash / base64-like runs of
 // 20+ url-safe chars) which are almost never legitimate spoken content — but leave plain digit groups and
 // words alone so a game's money/population/score still reads naturally.
-// Reply-voice masking: a 20+ run that LOOKS RANDOM (has a digit, or mixes upper and lower case) → "[가림]" — a key,
-// token, hash or base64 blob. A long readable name (`get-computer-use-status`, `internationalization`) is not random-
-// looking and stays readable (the 0.11.4 reading policy). The `speak` tool keeps its stricter any-20-run rule below.
+// Reply-voice masking. The guarantee: a random-looking run of 20+ token characters (A–Z a–z 0–9 + / _ -) that the
+// reply shows is never voiced, in any form. "Random-looking" = it has a digit, or mixes upper and lower case — a key,
+// token, hash or base64 blob; a long readable name (`get-computer-use-status`) stays readable (0.11.4 policy).
 //
-// The guarantee: a random-looking 20+ run the reply shows is never voiced, in any form. So the mask must run BEFORE
-// any step that changes characters. The renderer later applies NFKD, which turns a full-width or mathematical
-// letter into plain ASCII — so such a character is folded to that ASCII FIRST (foldToAsciiToken). Only characters
-// that become ONE token character are touched: whole-text NFKC also recomposed n+U+0301 into ń (shortening the
-// ASCII run so a key slipped through) and rewrote unrelated text (ㅋ → a conjoining jamo, ⒈ → "1.") (PR #33 r3).
-export function foldToAsciiToken(s) {
-  return String(s ?? '').replace(/[^\x00-\x7F]/gu, (ch) => { const d = ch.normalize('NFKD'); return /^[A-Za-z0-9+/_-]$/.test(d) ? d : ch; });
-}
+// Detection looks at what the RENDERER will voice: it applies NFKD, so each character is judged by its NFKD form
+// (Ａ → A, Ⅳ → IV, ㎏ → kg). Combining marks are transparent (zero length, they don't break a run). The text itself
+// is NEVER rewritten — only a detected run is replaced, by "[가림]", in the ORIGINAL text. (PR #33 r2–r4: folding the
+// text first either recomposed n+U+0301 into ń and shortened a key, or changed unrelated text: ㅋ, ⒈, 2³ → 23.)
+const TOKEN_CHARS = /^[A-Za-z0-9+/_-]+$/;
 export function redactOpaqueTokens(s) {
-  return foldToAsciiToken(s).replace(/[A-Za-z0-9+/_-]{20,}/g, (m) => (/\d/.test(m) || (/[a-z]/.test(m) && /[A-Z]/.test(m)) ? '[가림]' : m));
+  const chars = Array.from(String(s ?? ''));
+  let out = '', i = 0;
+  while (i < chars.length) {
+    // Grow a run: characters whose NFKD is all token chars, plus transparent combining marks inside it.
+    let j = i, view = '';
+    while (j < chars.length) {
+      const d = chars[j].normalize('NFKD');
+      if (TOKEN_CHARS.test(d)) { view += d; j++; continue; }
+      if (view && /^\p{M}+$/u.test(chars[j])) { j++; continue; }
+      break;
+    }
+    if (j === i) { out += chars[i]; i++; continue; }
+    const random = /\d/.test(view) || (/[a-z]/.test(view) && /[A-Z]/.test(view));
+    out += view.length >= 20 && random ? '[가림]' : chars.slice(i, j).join('');
+    i = j;
+  }
+  return out;
 }
 
 // VORTEX_CU_SPEAK_LOCK_WAIT_MS as milliseconds: unset, empty or not a non-negative number → the default (60 s);
