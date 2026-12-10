@@ -456,9 +456,10 @@ export function aiMemory(gpu, tools) {
 // failure the last good config is kept; with no good config yet, detection stays OFF unless the file is
 // simply missing (ENOENT). The failure is logged once (no file content is logged).
 export function createConfigReader({ readFile, log = () => {} }) {
-  let last = null, logged = false;
+  let last = null, lastSeq = 0, seq = 0, logged = false; // seq: start order of reads; the newest started read wins
   const BOM = String.fromCharCode(0xfeff);
   return async function getConfig() {
+    const mine = ++seq;
     try {
       let txt = String(await readFile());
       if (txt.startsWith(BOM)) txt = txt.slice(1);
@@ -466,7 +467,9 @@ export function createConfigReader({ readFile, log = () => {} }) {
       if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("not an object");
       const d = j.dashboard && typeof j.dashboard === "object" ? j.dashboard : {};
       logged = false;
-      return (last = { aiDetect: d.aiDetect, aiTools: d.aiTools });
+      const v = { aiDetect: d.aiDetect, aiTools: d.aiTools };
+      if (mine > lastSeq) { last = v; lastSeq = mine; return v; }
+      return last; // a read that started earlier than the one behind `last` finished late: ignored
     } catch (e) {
       if (e && e.code === "ENOENT") return last || {}; // only a first start with no good config means defaults
       if (!logged) { logged = true; log("[dashboard] AI detection: the instance config could not be read; keeping the last good setting"); }

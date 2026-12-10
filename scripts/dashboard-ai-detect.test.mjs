@@ -336,6 +336,20 @@ if (process.platform === "win32") {
     waits[0](); await sleep(30);
     ok(det.getDetected().length === 0, "a late old scan that says on does not turn detection back on");
   }
+  { // read A (on) starts first but finishes after read B (off); then read C fails with ENOENT
+    let n = 0, releaseA;
+    const rdS = createConfigReader({ log: () => {}, readFile: () => {
+      const i = n++;
+      if (i === 0) return new Promise((res) => { releaseA = () => res(J({ dashboard: { aiDetect: true } })); });
+      if (i === 1) return Promise.resolve(J({ dashboard: { aiDetect: false } }));
+      return Promise.reject(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    } });
+    const pA = rdS(); const b = await rdS();
+    ok(b.aiDetect === false, "read B (off) applies");
+    releaseA(); const a = await pA;
+    ok(a.aiDetect === false, "the late read A (on) is ignored and gets the newer value");
+    ok((await rdS()).aiDetect === false, "read C hitting ENOENT still gives off");
+  }
   // ENOENT after a good read keeps the last good config
   let mode = "good";
   const rd = createConfigReader({ readFile: async () => { if (mode === "gone") throw Object.assign(new Error("gone"), { code: "ENOENT" }); if (mode === "cut") return '{"dashboard":{"aiDet'; return J({ dashboard: { aiDetect: false } }); }, log: () => {} });
