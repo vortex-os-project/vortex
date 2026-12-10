@@ -183,7 +183,7 @@ The server checks it and drops the whole `memory` (the resource itself stays) wh
   at most 40 characters) and a finite `size >= 0`; a part failing this is skipped. `kind` is optional and
   one of `model`, `system`, `other` (anything else is omitted). A part whose label is `free` (any case) or
   whose kind is `free` is ignored: free memory is never sent, the client draws `total - used`.
-  Only the first 8 valid parts are read; the rest is not kept and is covered by the remainder rule.
+  Only the first 64 entries of `parts` are scanned, and of those only the first 8 valid parts are kept; the rest is not kept and is covered by the remainder rule. A size or total too large to be a finite number after rounding counts as invalid (a part is skipped, `total` or `used` drops `memory`, `safety` is omitted).
 - Parts are never rescaled. If their sizes add up to more than `used` (by more than 0.05 GiB), the whole
   `memory` is dropped. If they add up to less, the server appends the rest as
   `{ "label": "other", "size": used - sum, "kind": "other" }`, but only when the rest is at least 0.1 GiB. The

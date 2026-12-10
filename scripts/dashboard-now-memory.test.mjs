@@ -78,6 +78,16 @@ const base = (extra = {}) => ({ total: 128, used: 60, unit: "GiB", ...extra });
   ok(localGpuMemory({ name: "RTX 4090 (+1)", memUsedMb: 1024, memTotalMb: 8192 }) === undefined, "local helper: several GPUs give nothing");
 }
 
+{
+  ok(nm({ total: 1.8e308 / 2 * 1.9, used: 1 }) === undefined && nm({ total: 1e308, used: 1e308 }) === undefined && nm({ total: Number.MAX_VALUE, used: 1 }) === undefined, "huge total or used (rounds to Infinity) drops memory");
+  ok(J(nm(base({ used: 1, parts: [{ label: "big", size: Number.MAX_VALUE }, { label: "a", size: 1 }] })).parts) === J([{ label: "a", size: 1 }]), "a huge part size is skipped, not emitted as null");
+  const hs = nm(base({ safety: Number.MAX_VALUE, total: Number.MAX_VALUE, used: 1 }));
+  ok(hs === undefined, "huge total with huge safety drops memory");
+  ok(!J(nm(base({ safety: 8 }))).includes("null"), "no null in output");
+  const fl = nm({ total: 1, used: 0.25, parts: [{ label: "a", size: 0.1 }, { label: "b", size: 0.2 }] });
+  ok(fl && fl.parts.length === 2, "float noise: parts 0.1 + 0.2 against used 0.25 (sum 0.30000000000000004) keeps memory");
+}
+
 // ---- the real server with a fake remote source ----
 const root = mkdtempSync(join(tmpdir(), "vx-nowmem-"));
 mkdirSync(join(root, ".agent"), { recursive: true });

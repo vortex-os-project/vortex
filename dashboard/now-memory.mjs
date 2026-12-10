@@ -27,7 +27,7 @@ export function normalizeMemory(raw) {
   const total = num(raw.total), used = num(raw.used);
   if (total === undefined || used === undefined || !(total > 0) || used < 0 || used > total) return undefined;
   const totalR = r1(total), usedR = r1(used);
-  if (!(totalR > 0)) return undefined;
+  if (!Number.isFinite(totalR) || !Number.isFinite(usedR) || !(totalR > 0)) return undefined; // huge values round to Infinity
 
   // parts: invalid or free ones are skipped, the first 8 valid ones kept (the rest falls into the remainder)
   const parts = [];
@@ -40,12 +40,14 @@ export function normalizeMemory(raw) {
     const kindIn = typeof p.kind === "string" ? p.kind.trim().toLowerCase() : "";
     if (label.toLowerCase() === "free" || kindIn === "free") continue;
     if (parts.length >= MEMORY_MAX_PARTS) continue;
-    const part = { label, size: r1(size) };
+    const sizeR = r1(size);
+    if (!Number.isFinite(sizeR)) continue;
+    const part = { label, size: sizeR };
     if (PART_KINDS.has(kindIn)) part.kind = kindIn;
     parts.push({ part, raw: size });
     sum += size;
   }
-  if (sum > used + SUM_EPSILON) return undefined; // inconsistent: never rescale, drop the whole field
+  if (sum > used + SUM_EPSILON + 1e-9) return undefined; // inconsistent: never rescale, drop the whole field
   const out = parts.map((x) => x.part);
   let rest = used - sum;
   if (rest >= REMAINDER_MIN - 1e-9) {
@@ -58,7 +60,7 @@ export function normalizeMemory(raw) {
 
   const mem = { total: totalR, used: usedR, unit: MEMORY_UNIT, parts: out };
   const safety = num(raw.safety);
-  if (safety !== undefined && safety > 0 && safety <= total && r1(safety) > 0) mem.safety = r1(safety);
+  if (safety !== undefined && safety > 0 && safety <= total && r1(safety) > 0 && Number.isFinite(r1(safety))) mem.safety = r1(safety);
   const note = text(raw.note, MEMORY_NOTE_MAX);
   if (note) mem.note = note;
   return mem;
