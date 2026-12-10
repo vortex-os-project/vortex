@@ -90,6 +90,66 @@
     .wide { display:grid; grid-template-columns:68fr 32fr; gap:20px; align-items:start; max-width:2200px; }
     #devices { grid-template-columns:1fr; }
   }
+  /* Pixel-shop view (now.js puts class "rows" on .wide): the separate devices column goes away, because every
+     resource is one row = its scene on the left and its device card on the right edge of the same row. */
+  .wide.rows { display:block; max-width:2000px; }
+  .wide.rows > #devwrap { display:none; }
+  #now .devrows { display:grid; gap:14px; }
+  #now .devrow { background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:10px 12px; display:grid; grid-template-columns:minmax(0,1fr) clamp(340px,19vw,380px); gap:16px; align-items:center; min-width:0; }
+  #now .devrow > * { min-width:0; }
+  #now .devempty { color:var(--dim); font-size:13px; padding:8px 4px; }
+  #now .devrow.nocard { grid-template-columns:minmax(0,1fr); }
+  .dev2 { padding:10px 12px; } .dev2 .dn { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dev2 .dd.d-warn { background:var(--warn); } .dev2 .dd.d-unknown, .dev2 .dd.d-stale { background:var(--dim); }
+  .dev2.cs-warn, .dev2.cs-down { border-color:var(--bad); }
+  .dev2 .dsub { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px; min-height:22px; }
+  .dev2 .dsub .dt { margin:0; }
+  .dev2 .dtog { padding:1px 8px; font-size:11px; border-radius:99px; background:transparent; color:var(--dim); font-family:inherit; }
+  .dev2 .dtog:focus-visible { outline:2px solid var(--acc2,var(--accent)); outline-offset:1px; }
+  .dev2 .dchipw { margin-top:6px; } .dev2 .dchip { display:inline-flex; gap:4px; max-width:100%; vertical-align:top; }
+  /* one rule for chip, summary item and meter row: the value (and level pill) is never clipped, the NAME shrinks with an ellipsis first */
+  .dev2 .dcn, .dev2 .dsn, .dev2 .dm2 .dml { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dev2 .dcv, .dev2 .dsv, .dev2 .dmvw { flex:none; white-space:nowrap; }
+  /* whole items only: they wrap to at most two lines, anything that does not fit is dropped as a whole */
+  .dev2 .dsum { margin-top:6px; display:flex; flex-wrap:wrap; gap:0 12px; max-height:calc(2 * 1.5em); line-height:1.5; overflow:hidden; font-size:12px; font-variant-numeric:tabular-nums; }
+  .dev2 .dsi { display:inline-flex; gap:4px; white-space:nowrap; max-width:100%; min-width:0; }
+  .dev2 .dsi b { color:var(--dim); font-weight:400; margin-right:2px; }
+  .dev2 .dnote { margin-top:6px; font-size:12px; color:var(--dim); overflow-wrap:anywhere; }
+  .dev2 .dms2 { margin-top:8px; display:grid; gap:4px; }
+  .dev2 .dm2 { display:grid; grid-template-columns:minmax(0,1fr) var(--spk,72px) auto; align-items:center; gap:8px; min-width:0; }
+  .dev2 { container-type:inline-size; }
+  /* a narrow card (content under 300px) lays each meter out on two lines: the name across the full width, then the graph with the value and pill */
+  @container (max-width:299px) {
+    .dev2 .dm2 { grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"n n" "g v"; row-gap:2px; }
+    .dev2 .dm2 .dml { grid-area:n; } .dev2 .dm2 .spk { grid-area:g; } .dev2 .dm2 .dmvw { grid-area:v; }
+  }
+  .dev2 .dm2 .spk { width:100%; height:18px; display:block; overflow:visible; }
+  .dev2 .spk path { fill:none; stroke:var(--accent); stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
+  .dev2.stale .spk path { stroke:var(--dim); }
+  .dev2 .dmvw { display:flex; align-items:baseline; gap:6px; justify-content:flex-end; }
+  .dev2 .dmvw .dmv { max-width:none; overflow:visible; }
+  .dev2 .dmem { margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
+  .dev2 .dmemh { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; font-size:12px; }
+  .dev2 .dmemu { color:var(--dim); font-variant-numeric:tabular-nums; }
+  .dev2 .mbarw { position:relative; margin-top:6px; }
+  .dev2 .mbar { display:flex; height:8px; border-radius:5px; overflow:hidden; border:1px solid var(--line); background:var(--panel2); }
+  .dev2 .ms { display:block; height:100%; flex:none; min-width:2px; border-right:1px solid rgba(0,0,0,.25); }
+  .dev2 .ms.mfree, .dev2 .sw.mfree { background:repeating-linear-gradient(135deg,transparent 0 4px,rgba(128,128,128,.28) 4px 8px); border-right:0; min-width:0; }
+  .dev2 .mk-model.mc0 { background:var(--accent); } .dev2 .mk-model.mc1 { background:var(--info,#3ddbd9); } .dev2 .mk-model.mc2 { background:var(--ok); }
+  .dev2 .mk-system { background:var(--dim); } .dev2 .mk-other { background:var(--line); }
+  .dev2 .dmem.dim .ms { opacity:.55; }
+  .dev2 .mlimit { position:absolute; top:-3px; bottom:-3px; width:0; border-left:2px dashed var(--bad); }
+  .dev2 .mlabels { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px; font-size:11px; color:var(--dim); }
+  .dev2 .ml { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; }
+  .dev2 .ml .mln { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .dev2 .sw { width:9px; height:9px; border-radius:2px; flex:none; display:inline-block; }
+  .dev2 .mlv { font-variant-numeric:tabular-nums; }
+  .dev2 .dmemn { margin-top:4px; font-size:11px; color:var(--dim); overflow-wrap:anywhere; }
+  .dev2 .dws { margin-top:8px; }
+  @media (max-width:1279px) {
+    #now .devrow { grid-template-columns:minmax(0,1fr); gap:8px; }
+    #now .devrow .devside { max-width:460px; }
+  }
   h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:24px 0 10px; }
   a.ghlink { font-size:11px; font-weight:400; text-transform:none; letter-spacing:0; margin-left:8px; }
   details > summary { cursor:pointer; list-style:none; }
@@ -296,6 +356,8 @@
   html[data-vx-theme="ucf"] .pill.bad { background:color-mix(in srgb,var(--bad) var(--pillmix),transparent); }
   html[data-vx-theme="ucf"] .pill.info { background:color-mix(in srgb,var(--accent) var(--pillmix),transparent); color:var(--acc2); opacity:1 !important; }
   html[data-vx-theme="ucf"] #now .nowtabs button[aria-selected="true"] { color:var(--acc2); }
+  html[data-vx-theme="ucf"] .dev2 { border-radius:12px; }
+  html[data-vx-theme="ucf"] .dev2 .dtog:hover { color:var(--acc2); border-color:var(--acc2); }
   /* tables wrap the classic way: whole Latin words, CJK between characters (keep-all would stop unspaced titles) */
   html[data-vx-theme="ucf"] #usage .u .n { font-family:inherit; font-variant-numeric:tabular-nums; }
   html[data-vx-theme="ucf"] table { word-break:normal; overflow-wrap:normal; }
@@ -333,7 +395,7 @@
     <h2 data-i18n="sec.now">active workloads</h2>
     <div class="panel" id="now"></div>
   </div>
-  <div>
+  <div id="devwrap">
     <h2 data-i18n="sec.devices">devices</h2>
     <div id="devices"></div>
   </div>
