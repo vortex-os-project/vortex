@@ -74,6 +74,7 @@ check('long digit run is masked', redactOpaqueTokens('Read 123456789012345678901
 check('mixed-case run without digits is masked', redactOpaqueTokens('x AbCdEfGhIjKlMnOpQrStUv y') === 'x [가림] y');
 check('long readable kebab name stays', redactOpaqueTokens('Use get-computer-use-status next.') === 'Use get-computer-use-status next.');
 check('long lower-case word stays', redactOpaqueTokens('internationalization works') === 'internationalization works');
+check('full-width key is folded and masked', redactOpaqueTokens('ＡｂＣｄＥｆＧｈＩｊＫｌＭｎＯｐＱｒＳ１') === '[가림]');
 check('19-char run is not touched', redactOpaqueTokens('Ab1Cd2Ef3Gh4Ij5Kl6M') === 'Ab1Cd2Ef3Gh4Ij5Kl6M');
 
 // ── VORTEX_CU_SPEAK_LOCK_WAIT_MS — one parser for server, renderer and hook ──

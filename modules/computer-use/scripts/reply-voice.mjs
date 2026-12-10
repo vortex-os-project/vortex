@@ -271,7 +271,13 @@ function renderInline(tokens, state = { lines: [[]], cut: false, html: newHtml()
         push(t.text);
         break;
       case 'escape': push(t.text); break;
-      case 'codespan': push(` ${speakableCode(t.text.replace(/\s+/g, ' '))} `, true); break;
+      case 'codespan': {
+        // Mask on the RAW code first: speakableCode rewrites characters (`_` → space) and would split a key into
+        // short, innocent-looking pieces that the block-level mask can no longer see (PR #33 r2).
+        const code = t.text.replace(/\s+/g, ' ');
+        push(redactOpaqueTokens(code) !== code.normalize('NFKC') ? ' [가림] ' : ` ${speakableCode(code)} `, true);
+        break;
+      }
       case 'link': {
         const inner = renderInline(t.tokens, { lines: [[]], cut: false, html: state.html }, strong);
         const text = inner.lines.map((l) => l.map((p) => p.text).join('')).join(' ').trim();

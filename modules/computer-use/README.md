@@ -232,14 +232,14 @@ The package ships a `vortex-mcp-computer-use` bin that launches the stdio server
 
 ### Optional: read replies aloud (Stop hook)
 
-The `speak` tool only voices what the agent decides to say. To have the **closing reply** read aloud at the end of every turn (Windows and macOS — see *Spoken replies* above), add the backstop hook to `.claude/settings.json`. Keep `"async": true`: the hook waits for the transcript to settle and, on macOS, for the reading to finish, and must not hold up the turn.
+The `speak` tool only voices what the agent decides to say. To have the **closing reply** read aloud at the end of every turn (Windows and macOS — see *Spoken replies* above), add the backstop hook to `.claude/settings.json`. The second `node` is the fallback for shells that don't expand `${CLAUDE_PROJECT_DIR}` (same two-step form as `.claude/settings.example.json`). Keep `"async": true`: the hook waits for the transcript to settle and, on macOS, for the reading to finish, and must not hold up the turn.
 
 ```json
 {
   "hooks": {
     "Stop": [
       { "hooks": [ { "type": "command", "async": true,
-        "command": "node \"${CLAUDE_PROJECT_DIR:-.}/node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || exit 0" } ] }
+        "command": "node \"${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || node \"node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || exit 0" } ] }
     ]
   }
 }

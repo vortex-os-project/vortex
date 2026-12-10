@@ -22,8 +22,12 @@ const PROVENANCE = { ocr: '화면 글자: ', vision: '로컬 비전: ' };
 // Reply-voice masking: a 20+ run that LOOKS RANDOM (has a digit, or mixes upper and lower case) → "[가림]" — a key,
 // token, hash or base64 blob. A long readable name (`get-computer-use-status`, `internationalization`) is not random-
 // looking and stays readable (the 0.11.4 reading policy). The `speak` tool keeps its stricter any-20-run rule below.
+//
+// The guarantee: a random-looking 20+ run the reply shows is never voiced, in any form. So the mask must run BEFORE
+// any step that changes characters — here it first folds compatibility forms (NFKC: full-width ＡｂＣ１ → AbC1),
+// because the renderer later applies NFKD and would otherwise voice a full-width key as plain ASCII (PR #33 r2).
 export function redactOpaqueTokens(s) {
-  return String(s ?? '').replace(/[A-Za-z0-9+/_-]{20,}/g, (m) => (/\d/.test(m) || (/[a-z]/.test(m) && /[A-Z]/.test(m)) ? '[가림]' : m));
+  return String(s ?? '').normalize('NFKC').replace(/[A-Za-z0-9+/_-]{20,}/g, (m) => (/\d/.test(m) || (/[a-z]/.test(m) && /[A-Z]/.test(m)) ? '[가림]' : m));
 }
 
 // VORTEX_CU_SPEAK_LOCK_WAIT_MS as milliseconds: unset, empty or not a non-negative number → the default (60 s);

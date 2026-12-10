@@ -489,6 +489,10 @@ check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `
   check('clipping can never leave a key head readable', !/sk-test|ABCDEFG/.test(clip), clip);
   const plainKey = composeSpokenReply('Please validate sk-test-AbCdEf1234567890ABCDEF.', 240);
   check('a plain-text key is read as [가림]', plainKey.includes('[가림]') && !plainKey.includes('AbCdEf'), plainKey);
+  const codeKey = composeSpokenReply('키는 `alpha_beta12_gamma99` 입니다.', 240);
+  check('a key inside inline code is masked before the code rewrite splits it', !/alpha|beta|gamma/.test(codeKey) && codeKey.includes('[가림]'), codeKey);
+  const wide = composeSpokenReply('키는 ＡｂＣｄＥｆＧｈＩｊＫｌＭｎＯｐＱｒＳ１ 입니다.', 240);
+  check('a full-width key is folded (NFKC) and masked', !/[Ａ-ｚ]|AbCd/.test(wide) && wide.includes('[가림]'), wide);
   const name = composeSpokenReply('Use `get-computer-use-status` next.', 240);
   check('a long readable code name is still read', name.includes('get-computer-use-status'), name);
 }
