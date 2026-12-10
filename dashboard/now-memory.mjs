@@ -79,5 +79,7 @@ export function localGpuMemory(gpu) {
   const { memTotalMb: total, memUsedMb: used } = gpu;
   if (typeof total !== "number" || typeof used !== "number") return undefined;
   // convert MiB to GiB and let normalizeMemory do all the validation (cap, ranges, rounding)
-  return normalizeMemory({ total: total / 1024, used: used / 1024, unit: MEMORY_UNIT, parts: [{ label: "GPU used", size: used / 1024, kind: "other" }] });
+  // round to tenths first and use the SAME used value for the part, so no remainder part appears
+  const tR = tenths(total / 1024) / 10, uR = tenths(used / 1024) / 10;
+  return normalizeMemory({ total: tR, used: uR, unit: MEMORY_UNIT, parts: [{ label: "GPU used", size: uR, kind: "other" }] });
 }

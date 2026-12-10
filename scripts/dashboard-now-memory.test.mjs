@@ -77,6 +77,7 @@ const base = (extra = {}) => ({ total: 128, used: 60, unit: "GiB", ...extra });
   ok(g && g.total === 24 && g.used === 6 && g.unit === "GiB" && J(g.parts) === J([{ label: "GPU used", size: 6, kind: "other" }]), `local helper builds a single-pool memory from the GPU (${J(g)})`);
   ok(localGpuMemory(null) === undefined && localGpuMemory({ memUsedMb: 1, memTotalMb: null }) === undefined && localGpuMemory({ memUsedMb: 5, memTotalMb: 4 }) === undefined && localGpuMemory({ memUsedMb: 1, memTotalMb: 0 }) === undefined, "local helper: no GPU, unknown or inconsistent total gives nothing");
   { const t = localGpuMemory({ memTotalMb: 1048576, memUsedMb: 65536 }); ok(t && t.total === 1024 && t.used === 64, `local helper: a 1 TiB pool is kept (${J(t)})`); }
+  { let bad = 0; for (let mb = 0; mb <= 24576; mb++) { const g = localGpuMemory({ memTotalMb: 24576, memUsedMb: mb }); if (!g || g.parts.length > 1 || (g.parts.length === 1 && g.parts[0].size !== g.used) || (g.parts.length === 0 && g.used !== 0)) bad++; } ok(bad === 0, `local helper: every used value 0..24576 MiB gives at most one part equal to used (bad: ${bad})`); }
   ok(localGpuMemory({ name: "RTX 4090 (+1)", memUsedMb: 1024, memTotalMb: 8192 }) === undefined, "local helper: several GPUs give nothing");
 }
 
