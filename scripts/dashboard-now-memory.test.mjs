@@ -4,6 +4,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
+import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
 import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,7 +121,7 @@ const base = (extra = {}) => ({ total: 128, used: 60, unit: "GiB", ...extra });
 const root = mkdtempSync(join(tmpdir(), "vx-nowmem-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-const PORT_SRC = 7785, PORT_DASH = 7786;
+const [PORT_SRC, PORT_DASH] = await freePorts(2);
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [{ id: "lab", label: "lab", url: `http://127.0.0.1:${PORT_SRC}/now` }] } } }));
 const doc = { schema: "vortex-now/1", generatedAt: new Date().toISOString(), items: [], resources: [
   { id: "box", label: "Box", state: "ok", memory: { total: 119.96, used: 60, unit: "GiB", note: "model info unavailable", junk: 1,
@@ -133,7 +134,7 @@ const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server
 const get = async () => (await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json());
 try {
   let d;
-  for (let i = 0; i < 80; i++) { await sleep(250); try { d = await get(); if (d.resources.some((r) => r.id === "lab:box")) break; } catch { /* not up yet */ } }
+  for (let i = 0; i < 80; i++) { await sleep(250); try { if (!(await isOwnServer(PORT_DASH, dash))) continue; d = await get(); if (d.resources.some((r) => r.id === "lab:box")) break; } catch { /* not up yet */ } }
   const box = d?.resources.find((r) => r.id === "lab:box");
   ok(!!box, "dashboard server started and the remote source reported");
   ok(box.memory?.total === 120 && box.memory.used === 60 && box.memory.safety === 8 && box.memory.note === "model info unavailable" && box.memory.junk === undefined, `remote memory is normalised in /api/now (${J(box.memory)})`);

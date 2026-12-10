@@ -6,11 +6,12 @@ import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "vx-nowsrv-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-const PORT_SRC = 7781, PORT_DASH = 7782;
+const [PORT_SRC, PORT_DASH] = await freePorts(2);
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
   { id: "huge", label: "huge", url: `http://127.0.0.1:${PORT_SRC}/huge` },
   { id: "slots", label: "slots", url: `http://127.0.0.1:${PORT_SRC}/slots` },
@@ -148,7 +149,7 @@ let doc;
 const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); if (pred(d)) return d; await sleep(250); } return d; };
 for (let i = 0; i < 40; i++) {
   await sleep(250);
-  try { doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); break; } catch { /* not up yet */ }
+  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); break; } catch { /* not up yet */ }
 }
 // every configured source must have left "no report yet" before anything is asserted
 doc = await nowUntil((d) => d.sources.filter((x) => x.id !== "local").every((x) => x.error !== "no report yet"));

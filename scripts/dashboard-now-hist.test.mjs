@@ -5,6 +5,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
+import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
 import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -174,7 +175,7 @@ const one = (h, id, r) => decor(h, id, [r])[0].meters.map((m) => unpad(m.hist));
 const root = mkdtempSync(join(tmpdir(), "vx-nowhist-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-const PORT_SRC = 7783, PORT_DASH = 7784;
+const [PORT_SRC, PORT_DASH] = await freePorts(2);
 const url = (p) => `http://127.0.0.1:${PORT_SRC}${p}`;
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
   { id: "hung", label: "hung", url: url("/hung") },
@@ -200,7 +201,7 @@ const get = async () => { const t = Date.now(); const d = await (await fetch(`ht
 const sm = (d, id) => d.sources.find((s) => s.id === id);
 try {
   let first;
-  for (let i = 0; i < 60; i++) { await sleep(250); try { first = await get(); break; } catch { /* not up yet */ } }
+  for (let i = 0; i < 60; i++) { await sleep(250); try { if (!(await isOwnServer(PORT_DASH, dash))) continue; first = await get(); break; } catch { /* not up yet */ } }
   ok(!!first, "dashboard server started");
   // while the slow source (4 s) and the hung source (5 s timeout) are pending, requests answer at once
   let worst = 0, sawPending = false;

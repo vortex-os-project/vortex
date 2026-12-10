@@ -4,6 +4,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
+import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -279,34 +280,35 @@ async function startServer(port, mode) {
     env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile }, stdio: "ignore", windowsHide: true });
   let up = false;
   for (let i = 0; i < 150 && !up; i++) {
-    try { await get(port, "/api/server"); up = true; } catch { await sleep(100); }
+    try { const r = await get(port, "/api/server"); up = r.body?.server?.pid === proc.pid; if (!up) await sleep(100); } catch { await sleep(100); }
   }
   return { proc, up, startMs: Date.now() - t0 };
 }
+const [P1, P2, P3] = await freePorts(3);
 const localRes = (now) => now.resources.find((r) => r.id === "local");
 try {
   // 8a. GPU present: /api/status keeps its fields, /api/now has local meters
-  let s = await startServer(7791, "ok");
+  let s = await startServer(P1, "ok");
   ok(s.up, "server starts with the fake runner");
-  const st = (await get(7791, "/api/status")).body;
+  const st = (await get(P1, "/api/status")).body;
   ok(same(st.gpu, { name: "GPU B (+1)", memUsedMb: 4096, memTotalMb: 16384, utilPct: 70, tempC: 66, source: "nvidia-smi" }), "/api/status gpu: same field names, units and selection rule");
-  const nw = await get(7791, "/api/now");
+  const nw = await get(P1, "/api/now");
   const lm = localRes(nw.body)?.meters || [];
   const labels = lm.map((m) => m.label);
   ok(["Memory", "GPU", "GPU temp", "VRAM"].every((l) => labels.includes(l)) && lm.length <= 6, "/api/now local resource carries meters from the cache");
   ok(lm.find((m) => m.label === "VRAM")?.value === 4 && lm.find((m) => m.label === "VRAM")?.max === 16, "VRAM meter is GiB used / total");
   ok(lm.every((m) => m.value > 0 || m.label === "GPU" || m.label === "CPU"), "no placeholder zero meters");
-  ok(nw.ms < 100 && (await get(7791, "/api/status")).ms < 500, "handlers answer from the cache quickly (now " + nw.ms + " ms)");
+  ok(nw.ms < 100 && (await get(P1, "/api/status")).ms < 500, "handlers answer from the cache quickly (now " + nw.ms + " ms)");
   // CPU shows up after the second collection (5 s interval)
   await sleep(5600);
-  ok((localRes((await get(7791, "/api/now")).body).meters || []).some((m) => m.label === "CPU" && m.value >= 0 && m.value <= 100), "CPU meter appears after the second collection");
+  ok((localRes((await get(P1, "/api/now")).body).meters || []).some((m) => m.label === "CPU" && m.value >= 0 && m.value <= 100), "CPU meter appears after the second collection");
   s.proc.kill();
 
   // 8b. no GPU at all: today's response (gpu null), no GPU meters
   await sleep(300);
-  s = await startServer(7792, "nogpu");
-  const st2 = (await get(7792, "/api/status")).body;
-  const lm2 = (localRes((await get(7792, "/api/now")).body).meters || []).map((m) => m.label);
+  s = await startServer(P2, "nogpu");
+  const st2 = (await get(P2, "/api/status")).body;
+  const lm2 = (localRes((await get(P2, "/api/now")).body).meters || []).map((m) => m.label);
   ok(st2.gpu === null, "no GPU: /api/status gpu is null as before");
   ok(!lm2.some((l) => /GPU|VRAM/.test(l)) && lm2.includes("Memory"), "no GPU: local meters have no GPU entries");
   s.proc.kill();
@@ -314,16 +316,16 @@ try {
   // 8c. a hung collection: server still starts after the 3 s cap and stays responsive
   await sleep(300);
   writeFileSync(startLog, ""); // one log per scenario
-  s = await startServer(7793, "slow");
+  s = await startServer(P3, "slow");
   ok(s.up && s.startMs >= 2800, "startup waits for the first collection at most about 3 s, then listens (" + s.startMs + " ms)");
-  const st3 = (await get(7793, "/api/status")).body;
+  const st3 = (await get(P3, "/api/status")).body;
   ok(st3.gpu === null, "GPU fields absent until the first success");
   // Probe for 7 s. That window contains the next 5 s tick: the runner logs each start with a timestamp, and the
   // collection stays in flight for 3 s (its timeout). Only probes sent while a collection started INSIDE the window is
   // in flight count; a synchronous collector would stall exactly there.
   const probes = []; // [sent at, ms]
   const w0 = Date.now();
-  while (Date.now() - w0 < 7000) { const t = Date.now(); probes.push([t, (await get(7793, "/api/server")).ms]); await sleep(15); }
+  while (Date.now() - w0 < 7000) { const t = Date.now(); probes.push([t, (await get(P3, "/api/server")).ms]); await sleep(15); }
   const stamps = readFileSync(startLog, "utf8").split(String.fromCharCode(10)).filter(Boolean).map(Number);
   const startedIn = stamps.filter((t) => t >= w0 && t <= w0 + 7000);
   const during = startedIn.length ? probes.filter(([t, ms]) => t + ms >= startedIn[0] && t <= startedIn[0] + 2500) : [];
@@ -331,7 +333,7 @@ try {
   ok(startedIn.length >= 1 && during.length >= 30 && worst < 100, "event loop stays free while a collection started in the window is in flight (" + startedIn.length + " started, " + during.length + " probes in flight, max " + worst + " ms)");
   writeFileSync(modeFile, "ok");
   await sleep(5600);
-  ok((await get(7793, "/api/status")).body.gpu?.name === "GPU B (+1)", "GPU appears after the first successful collection");
+  ok((await get(P3, "/api/status")).body.gpu?.name === "GPU B (+1)", "GPU appears after the first successful collection");
   s.proc.kill();
 } finally {
   await sleep(300);
