@@ -9,7 +9,7 @@
 // budget naturally collapses to conclusion+question; a large one approaches a full outline.
 
 import { Lexer } from 'marked';
-import { redactOpaqueTokens } from './speech-safety.mjs';
+import { redactOpaqueTokens, foldToAsciiToken } from './speech-safety.mjs';
 
 // ── speech-rate calibration ──
 // supertonic: measured on the shipped Supertonic model (ko, speed 1.0) by rendering a 167-char Korean sample
@@ -275,7 +275,7 @@ function renderInline(tokens, state = { lines: [[]], cut: false, html: newHtml()
         // Mask on the RAW code first: speakableCode rewrites characters (`_` → space) and would split a key into
         // short, innocent-looking pieces that the block-level mask can no longer see (PR #33 r2).
         const code = t.text.replace(/\s+/g, ' ');
-        push(redactOpaqueTokens(code) !== code.normalize('NFKC') ? ' [가림] ' : ` ${speakableCode(code)} `, true);
+        push(redactOpaqueTokens(code) !== foldToAsciiToken(code) ? ' [가림] ' : ` ${speakableCode(code)} `, true);
         break;
       }
       case 'link': {

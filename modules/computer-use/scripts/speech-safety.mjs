@@ -24,10 +24,15 @@ const PROVENANCE = { ocr: '화면 글자: ', vision: '로컬 비전: ' };
 // looking and stays readable (the 0.11.4 reading policy). The `speak` tool keeps its stricter any-20-run rule below.
 //
 // The guarantee: a random-looking 20+ run the reply shows is never voiced, in any form. So the mask must run BEFORE
-// any step that changes characters — here it first folds compatibility forms (NFKC: full-width ＡｂＣ１ → AbC1),
-// because the renderer later applies NFKD and would otherwise voice a full-width key as plain ASCII (PR #33 r2).
+// any step that changes characters. The renderer later applies NFKD, which turns a full-width or mathematical
+// letter into plain ASCII — so such a character is folded to that ASCII FIRST (foldToAsciiToken). Only characters
+// that become ONE token character are touched: whole-text NFKC also recomposed n+U+0301 into ń (shortening the
+// ASCII run so a key slipped through) and rewrote unrelated text (ㅋ → a conjoining jamo, ⒈ → "1.") (PR #33 r3).
+export function foldToAsciiToken(s) {
+  return String(s ?? '').replace(/[^\x00-\x7F]/gu, (ch) => { const d = ch.normalize('NFKD'); return /^[A-Za-z0-9+/_-]$/.test(d) ? d : ch; });
+}
 export function redactOpaqueTokens(s) {
-  return String(s ?? '').normalize('NFKC').replace(/[A-Za-z0-9+/_-]{20,}/g, (m) => (/\d/.test(m) || (/[a-z]/.test(m) && /[A-Z]/.test(m)) ? '[가림]' : m));
+  return foldToAsciiToken(s).replace(/[A-Za-z0-9+/_-]{20,}/g, (m) => (/\d/.test(m) || (/[a-z]/.test(m) && /[A-Z]/.test(m)) ? '[가림]' : m));
 }
 
 // VORTEX_CU_SPEAK_LOCK_WAIT_MS as milliseconds: unset, empty or not a non-negative number → the default (60 s);

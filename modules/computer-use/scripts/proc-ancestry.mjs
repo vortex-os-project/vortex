@@ -75,14 +75,17 @@ function posixTable() {
   // No /proc (macOS): GNU-only `etimes` first, then portable `etime` parsed by hand (Codex r2 #2 — Darwin ps
   // has no `etimes`, and an empty table here would push every lookup into the degraded unverified mode).
   // absolute path: an inherited PATH must not substitute ps
-  // A run that did not finish cleanly (timeout, spawn error) is refused at the door: its partial stdout must never
-  // become a table. Only `r.error` counts — Darwin ps exits 1 on the unknown `etimes` keyword yet prints a usable
-  // pid/ppid table, which posixTableFromPs keeps as the untimed fallback (PR #33 r2).
-  return posixTableFromPs((col) => {
-    const r = spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 });
-    if (r.error) throw r.error;
-    return String(r.stdout || '');
-  }, now);
+  // A run that did not finish cleanly is refused at the door (psStdoutOrThrow): its partial stdout never becomes a table.
+  return posixTableFromPs((col) => psStdoutOrThrow(spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 })), now);
+}
+
+// The door for a `ps` run: only a run that EXITED by itself is accepted. A spawn error or timeout (`error`) and a
+// run killed by a signal (`signal` set, no `error` — PR #33 r3, reproduced) both mean partial output. A non-zero
+// exit STATUS is fine: Darwin ps exits 1 on the unknown `etimes` keyword yet prints a usable pid/ppid table.
+export function psStdoutOrThrow(r) {
+  if (!r || r.error) throw (r && r.error) || new Error('ps did not run');
+  if (r.signal) throw new Error(`ps killed by ${r.signal}`);
+  return String(r.stdout || '');
 }
 
 // The `ps` half of posixTable, with the command injected (`runPs(col)` → stdout, or throws) so the pass logic is

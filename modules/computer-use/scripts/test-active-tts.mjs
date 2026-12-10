@@ -12,7 +12,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cu-tts-test-'));
 process.env.VORTEX_CU_STATE_DIR = tmp;
 
 const { activeTts } = await import('./speak-reply-hook.mjs');
-const { procTable, chainFromTable, sameInstance, nearestCommonDepth, parseEtime, posixTableFromPs } = await import('./proc-ancestry.mjs');
+const { procTable, chainFromTable, sameInstance, nearestCommonDepth, parseEtime, posixTableFromPs, psStdoutOrThrow } = await import('./proc-ancestry.mjs');
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
@@ -109,6 +109,10 @@ console.log('\n=== macOS ps: etimes → etime fallback (posixTableFromPs) ===');
   check('a failing etime pass keeps the untimed pid/ppid table (ancestry not lost)', kept.size === 3 && kept.get(10).ppid === 20 && kept.get(10).created === null, JSON.stringify([...kept]));
   check('the ancestor chain still walks on the kept table', JSON.stringify(chainFromTable(kept, 10)) === '[20,30,1]', JSON.stringify(chainFromTable(kept, 10)));
   check('both passes empty → empty map', posixTableFromPs(() => '', NOW).size === 0);
+  const threw = (r) => { try { psStdoutOrThrow(r); return false; } catch { return true; } };
+  check('ps door: a timeout/spawn error is refused', threw({ error: new Error('ETIMEDOUT'), stdout: '11 10 00:02' }));
+  check('ps door: a run killed by a signal is refused (partial output)', threw({ error: null, signal: 'SIGKILL', status: null, stdout: '1 2' }));
+  check('ps door: a non-zero exit status is accepted (Darwin etimes exits 1)', !threw({ error: null, signal: null, status: 1, stdout: '1 2' }) && psStdoutOrThrow({ status: 1, stdout: '1 2' }) === '1 2');
 }
 
 try { clean(); fs.rmdirSync(tmp); } catch {}

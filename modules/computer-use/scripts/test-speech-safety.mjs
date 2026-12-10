@@ -75,6 +75,8 @@ check('mixed-case run without digits is masked', redactOpaqueTokens('x AbCdEfGhI
 check('long readable kebab name stays', redactOpaqueTokens('Use get-computer-use-status next.') === 'Use get-computer-use-status next.');
 check('long lower-case word stays', redactOpaqueTokens('internationalization works') === 'internationalization works');
 check('full-width key is folded and masked', redactOpaqueTokens('ＡｂＣｄＥｆＧｈＩｊＫｌＭｎＯｐＱｒＳ１') === '[가림]');
+check('a combining mark after a 20-char key does not shorten the run (no recomposition)', redactOpaqueTokens('Ab1Cd2Ef3Gh4Ij5Kl6Mn\u0301').startsWith('[가림]'));
+check('unrelated compatibility text is left alone (⒈ stays, ㅋ stays U+314B)', redactOpaqueTokens('해야 할 일은 ⒈ 로그를 본다') === '해야 할 일은 ⒈ 로그를 본다' && redactOpaqueTokens('ㅋㅋ').codePointAt(0) === 0x314B);
 check('19-char run is not touched', redactOpaqueTokens('Ab1Cd2Ef3Gh4Ij5Kl6M') === 'Ab1Cd2Ef3Gh4Ij5Kl6M');
 
 // ── VORTEX_CU_SPEAK_LOCK_WAIT_MS — one parser for server, renderer and hook ──
