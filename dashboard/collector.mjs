@@ -22,15 +22,28 @@ const DEG_C = String.fromCharCode(176) + "C";
 // Default runner: no shell, hard timeout that kills the child, abortable.
 // The abort signal is handled here (not passed to execFile, which would only send SIGTERM): the
 // child is killed with SIGKILL so a process that traps TERM cannot outlive the timeout.
-export function defaultRunner(cmd, args, { timeout, signal } = {}) {
+export function defaultRunner(cmd, args, { timeout, signal, input } = {}) {
   return new Promise((resolve, reject) => {
     try {
       const child = execFile(cmd, args, { timeout, killSignal: "SIGKILL", encoding: "utf8", windowsHide: true, maxBuffer: 1 << 20 },
         (err, stdout) => (err ? reject(err) : resolve(String(stdout || ""))));
+      if (input !== undefined && child.stdin) { child.stdin.on("error", () => {}); child.stdin.end(String(input)); } // data for the child's stdin (kept out of the command line)
       const kill = () => { try { child.kill("SIGKILL"); } catch { /* already gone */ } };
       if (signal) { if (signal.aborted) kill(); else signal.addEventListener("abort", kill, { once: true }); }
     } catch (e) { reject(e); }
   });
+}
+
+// One probe with a hard timeout: the child is aborted (killed) and the caller is released even if a
+// runner ignores the abort signal. Shared with the AI-tool scanner (ai-detect.mjs).
+export function runWithTimeout(run, cmd, args, timeoutMs, input) {
+  const ac = new AbortController();
+  let t;
+  const limit = new Promise((_, rej) => { t = setTimeout(() => { ac.abort(); rej(new Error("timeout")); }, timeoutMs); });
+  let p;
+  try { p = Promise.resolve(run(cmd, args, input === undefined ? { timeout: timeoutMs, signal: ac.signal } : { timeout: timeoutMs, signal: ac.signal, input })); } catch (e) { p = Promise.reject(e); }
+  p.catch(() => {}); // a late rejection after the timeout is not an unhandled error
+  return Promise.race([p, limit]).finally(() => clearTimeout(t));
 }
 
 // On Windows, resolve the tools to absolute system paths first (no PATH search for a bare name).
@@ -135,17 +148,7 @@ export function createCollector(opts = {}) {
   let inflight = null;
   let timer = null;
 
-  // One probe with a hard timeout: the child is aborted (killed) and the caller is released even
-  // if a runner ignores the abort signal.
-  function probe(cmd, args) {
-    const ac = new AbortController();
-    let t;
-    const limit = new Promise((_, rej) => { t = setTimeout(() => { ac.abort(); rej(new Error("timeout")); }, timeoutMs); });
-    let p;
-    try { p = Promise.resolve(run(cmd, args, { timeout: timeoutMs, signal: ac.signal })); } catch (e) { p = Promise.reject(e); }
-    p.catch(() => {}); // a late rejection after the timeout is not an unhandled error
-    return Promise.race([p, limit]).finally(() => clearTimeout(t));
-  }
+  const probe = (cmd, args) => runWithTimeout(run, cmd, args, timeoutMs);
 
   async function collectGpu() {
     if (cmds.nvidia) {

@@ -21,7 +21,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile, exec, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
-import { createCollector } from "./collector.mjs";
+import { createCollector, resolveCommands } from "./collector.mjs";
+import { createAiDetector, aiMemory, createConfigReader } from "./ai-detect.mjs";
 import { createNowHistory } from "./now-hist.mjs";
 import { normalizeMemory } from "./now-memory.mjs";
 import { createUsage } from "./usage.mjs";
@@ -1429,6 +1430,9 @@ function localNow(nowMs) {
   const res = { id: "local", label: "", kind: "pc", state: "ok" };
   const meters = collector.meters(); // measured values only; none yet -> no meters key at all
   if (meters.length) res.meters = meters;
+  // while a local AI tool uses the GPU, the GPU memory budget bar (only with a usable single GPU value)
+  const aiMem = aiMemory(collector.getGpu(), aiDetector.getDetected());
+  if (aiMem) res.memory = aiMem;
   const out = { resources: [res], items: [], quiet: 0 };
   if (!INSTANCE_ROOT) return out;
   const dir = join(INSTANCE_ROOT, "data", "_indexes", "now", "sessions");
@@ -4245,8 +4249,20 @@ if (process.env.VORTEX_DASHBOARD_COLLECTOR_RUNNER) {
 }
 // With the test runner hook the commands are fixed bare names: the fake runner does not care what is installed
 // on this PC.
-const collectorCommands = collectorRunner ? { nvidia: "nvidia-smi", powershell: "powershell.exe" } : undefined;
+const collectorCommands = collectorRunner ? { nvidia: "nvidia-smi", powershell: "powershell.exe" } : resolveCommands();
 const collector = createCollector({ run: collectorRunner, commands: collectorCommands });
+// Local AI tool detection (dashboard/ai-detect.mjs): process list only, no network, command lines never leave
+// the scanner. Config: `dashboard.aiDetect: false` turns it off, `dashboard.aiTools` adds registry entries.
+// Test hook: VORTEX_DASHBOARD_AI_PROCS names a JSON file { procs, gpuPids } that replaces the real process scan
+// (the collector test hook alone also replaces it, with an empty list).
+const aiProcsFile = process.env.VORTEX_DASHBOARD_AI_PROCS;
+const aiDetector = createAiDetector({
+  commands: collectorCommands,
+  getConfig: INSTANCE_ROOT ? createConfigReader({ readFile: () => readFileAsync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"), log: (m) => console.log(m) }) : async () => ({}),
+  // with the collector test hook and no process file the scan sees an empty process list (tests stay hermetic)
+  listProcesses: aiProcsFile ? async () => JSON.parse(await readFileAsync(aiProcsFile, "utf8")) : collectorRunner ? async () => ({ procs: [], gpuPids: null }) : undefined,
+});
+aiDetector.start();
 // Wait for the first sample, at most 3 s, then listen either way (GPU fields stay absent until a success).
 await collector.startupWait();
 collector.start();

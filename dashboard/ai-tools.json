@@ -1,0 +1,178 @@
+[
+  {
+    "id": "ollama", "name": "Ollama", "category": "llm",
+    "match": {
+      "exe": ["ollama"],
+      "exePath": [{ "exe": ["llama-server"], "path": ["ollama"] }]
+    },
+    "sources": [
+      "https://github.com/ollama/ollama/blob/main/llm/llama_server.go",
+      "https://github.com/ollama/ollama/blob/v0.12.0/llm/server.go",
+      "https://github.com/ollama/ollama/blob/main/docs/api.md"
+    ]
+  },
+  {
+    "id": "llamacpp", "name": "llama.cpp", "category": "llm",
+    "match": { "exe": ["llama-server"], "notPath": ["ollama"] },
+    "sources": [
+      "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+      "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server.cpp"
+    ]
+  },
+  {
+    "id": "koboldcpp", "name": "KoboldCpp", "category": "llm",
+    "match": {
+      "exe": ["koboldcpp", "koboldcpp-nocuda", "koboldcpp-oldpc", "koboldcpp-linux-x64", "koboldcpp-mac-arm64"],
+      "cmdline": [{ "all": ["koboldcpp.py"] }]
+    },
+    "sources": [
+      "https://github.com/LostRuins/koboldcpp/blob/concedo/README.md",
+      "https://github.com/LostRuins/koboldcpp/blob/concedo/koboldcpp.py"
+    ]
+  },
+  {
+    "id": "vllm", "name": "vLLM", "category": "llm",
+    "match": {
+      "exe": ["vllm"],
+      "cmdline": [{ "all": ["vllm serve"] }, { "all": ["vllm.entrypoints"] }]
+    },
+    "sources": [
+      "https://github.com/vllm-project/vllm/blob/main/pyproject.toml",
+      "https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/openai/api_server.py"
+    ]
+  },
+  {
+    "id": "sglang", "name": "SGLang", "category": "llm",
+    "match": {
+      "exe": ["sglang"],
+      "cmdline": [{ "all": ["sglang.launch_server"] }, { "all": ["sglang serve"] }]
+    },
+    "sources": [
+      "https://docs.sglang.io/docs/advanced_features/server_arguments.md",
+      "https://github.com/sgl-project/sglang/blob/main/python/pyproject.toml"
+    ]
+  },
+  {
+    "id": "textgen-webui", "name": "text-generation-webui", "category": "llm",
+    "match": {
+      "cmdline": [
+        { "all": ["server.py", "text-generation-webui"] },
+        { "all": ["server.py", "textgen"] }
+      ]
+    },
+    "sources": [
+      "https://github.com/oobabooga/textgen/blob/main/README.md",
+      "https://github.com/oobabooga/textgen/blob/main/one_click.py"
+    ]
+  },
+  {
+    "id": "localai", "name": "LocalAI", "category": "llm",
+    "match": { "exe": ["local-ai"] },
+    "sources": [
+      "https://github.com/mudler/LocalAI/blob/master/README.md",
+      "https://github.com/mudler/LocalAI/blob/master/core/cli/run.go"
+    ]
+  },
+  {
+    "id": "comfyui", "name": "ComfyUI", "category": "image",
+    "match": {
+      "cmdline": [{ "all": ["--windows-standalone-build"] }, { "all": ["main.py", "comfyui"] }]
+    },
+    "sources": [
+      "https://github.com/comfyanonymous/ComfyUI/blob/master/.ci/windows_nvidia_base_files/run_nvidia_gpu.bat",
+      "https://github.com/comfyanonymous/ComfyUI/blob/master/comfy/cli_args.py"
+    ]
+  },
+  {
+    "id": "a1111", "name": "Stable Diffusion WebUI", "category": "image",
+    "match": {
+      "cmdline": [{ "all": ["launch.py", "stable-diffusion-webui"], "none": ["stable-diffusion-webui-forge"] }]
+    },
+    "sources": [
+      "https://github.com/AUTOMATIC1111/stable-diffusion-webui/blob/master/webui.bat",
+      "https://github.com/AUTOMATIC1111/stable-diffusion-webui/blob/master/modules/cmd_args.py"
+    ]
+  },
+  {
+    "id": "forge", "name": "SD WebUI Forge", "category": "image",
+    "match": { "cmdline": [{ "all": ["launch.py", "stable-diffusion-webui-forge"] }] },
+    "sources": [
+      "https://github.com/lllyasviel/stable-diffusion-webui-forge/blob/main/webui.bat",
+      "https://github.com/lllyasviel/stable-diffusion-webui-forge/blob/main/modules/cmd_args.py"
+    ]
+  },
+  {
+    "id": "sdnext", "name": "SD.Next", "category": "image",
+    "match": { "cmdline": [{ "all": ["launch.py", "sdnext"] }] },
+    "sources": [
+      "https://github.com/vladmandic/sdnext/blob/master/webui.sh",
+      "https://github.com/vladmandic/sdnext/blob/master/modules/cmd_args.py"
+    ]
+  },
+  {
+    "id": "fooocus", "name": "Fooocus", "category": "image",
+    "match": { "cmdline": [{ "all": ["entry_with_update.py"] }] },
+    "sources": [
+      "https://github.com/lllyasviel/Fooocus/blob/main/readme.md",
+      "https://github.com/lllyasviel/Fooocus/blob/main/args_manager.py"
+    ]
+  },
+  {
+    "id": "invokeai", "name": "InvokeAI", "category": "image",
+    "match": { "exe": ["invokeai-web"], "cmdline": [{ "all": ["invokeai-web"] }] },
+    "sources": [
+      "https://github.com/invoke-ai/InvokeAI/blob/main/pyproject.toml",
+      "https://github.com/invoke-ai/InvokeAI/blob/main/invokeai/app/services/config/config_default.py"
+    ]
+  },
+  {
+    "id": "acestep", "name": "ACE-Step", "category": "audio",
+    "match": { "exe": ["acestep", "acestep-api"], "cmdline": [{ "all": ["acestep"] }] },
+    "sources": [
+      "https://github.com/ace-step/ACE-Step-1.5/blob/main/README.md",
+      "https://github.com/ace-step/ACE-Step-1.5/blob/main/pyproject.toml"
+    ]
+  },
+  {
+    "id": "audiocraft", "name": "AudioCraft", "category": "audio",
+    "match": {
+      "cmdline": [
+        { "all": ["musicgen_app.py"] }, { "all": ["musicgen_style_app.py"] },
+        { "all": ["magnet_app.py"] }, { "all": ["jasco_app.py"] }
+      ]
+    },
+    "sources": ["https://github.com/facebookresearch/audiocraft/tree/main/demos"]
+  },
+  {
+    "id": "applio", "name": "Applio", "category": "audio",
+    "match": { "cmdline": [{ "all": ["app.py", "applio"] }] },
+    "sources": [
+      "https://github.com/IAHispano/Applio/blob/main/run-applio.bat",
+      "https://github.com/IAHispano/Applio/blob/main/app.py"
+    ]
+  },
+  {
+    "id": "rvc", "name": "RVC WebUI", "category": "audio",
+    "match": {
+      "cmdline": [
+        { "all": ["webui.py", "retrieval-based-voice-conversion-webui"] },
+        { "all": ["realtime_gui.py", "retrieval-based-voice-conversion-webui"] }
+      ]
+    },
+    "sources": [
+      "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI",
+      "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/main/configs/config.py"
+    ]
+  },
+  {
+    "id": "coqui-tts", "name": "Coqui TTS", "category": "audio",
+    "match": {
+      "exe": ["tts-server"],
+      "cmdline": [{ "all": ["tts-server"] }, { "all": ["TTS.server.server"] }]
+    },
+    "sources": [
+      "https://github.com/idiap/coqui-ai-TTS/blob/dev/pyproject.toml",
+      "https://github.com/idiap/coqui-ai-TTS/blob/dev/TTS/server/server.py"
+    ]
+  }
+]
