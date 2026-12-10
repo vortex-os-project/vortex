@@ -123,6 +123,19 @@ try {
     check(`ucf ${mode}: every recolored text pair is at least 4.5:1`, Object.keys(tk).length > 5 && low.length === 0, low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", "));
   }
   check("the theme picker opts out of form restore (back/forward shows the real theme)", !!sel && /<select id="theme" autocomplete="off">/.test(html));
+  // pixel shop: it must draw in the classic theme too, so no robot or desk colour may rely on a variable the
+  // classic :root does not define (ucf-only tokens need a fallback), and motion must stop under reduced motion
+  const nowJs = await (await fetch(`http://127.0.0.1:${PORT}/now.js`)).text();
+  const shopCss = css.slice(css.indexOf("pixel shop: robots at desks"), css.indexOf("@keyframes rbflow"));
+  const declared = new Set([...shopCss.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  const classicDefined = new Set(Object.keys(rootTokens).map((k) => "--" + k));
+  const bare = (txt) => [...txt.matchAll(/var\((--[\w-]+)\s*\)/g)].map((m) => m[1]);
+  const defsJs = nowJs.slice(nowJs.indexOf("const RS ="), nowJs.indexOf("// geometry (SVG units"));
+  const undefinedVars = [...new Set([...bare(shopCss), ...bare(defsJs)])].filter((v) => !declared.has(v) && !classicDefined.has(v));
+  check("pixel shop: no colour relies on a variable the classic theme lacks", shopCss.length > 500 && defsJs.length > 500 && undefinedVars.length === 0, undefinedVars.join(", "));
+  check("pixel shop: the robot symbols give fallback colours for the variables they use", /var\(--shirt,#[0-9a-f]{6}\)/i.test(defsJs) && /var\(--rbeye,#[0-9a-f]{6}\)/i.test(defsJs));
+  check("pixel shop: ucf-only rules stay scoped (none of the shop rules is in the ucf section)", !ucfCss.includes(".rbln") && !ucfCss.includes(".pxq"));
+  check("pixel shop: reduced motion stops all animation", /@media \(prefers-reduced-motion: reduce\) \{ #now \* \{ animation:none !important; \} \}/.test(classicCss) && /rbflow/.test(shopCss) && /rbzf/.test(shopCss));
   check("no external fonts or stylesheets", !/<link[^>]+(stylesheet|href\s*=\s*["']?(https?:)?\/\/)|<script[^>]+src\s*=\s*["']?(https?:)?\/\/|@import|url\(\s*['"]?(https?:)?\/\/|@font-face[^}]*https?:/i.test(html));
 } finally {
   proc.kill();
