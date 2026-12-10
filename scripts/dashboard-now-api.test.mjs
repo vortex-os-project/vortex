@@ -143,14 +143,20 @@ const src = http.createServer((req, res) => {
 }).listen(PORT_SRC, "127.0.0.1");
 
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
+try {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let doc;
 let own = false;
+// every /api/now request re-verifies that the answering server is still our own child
+const getNow = async () => {
+  if (!(await isOwnServer(PORT_DASH, dash))) failUnlessOwn(false, PORT_DASH, dash);
+  return (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json();
+};
 // sources are refreshed in the background: after a config change, poll until the wanted state shows
-const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); if (pred(d)) return d; await sleep(250); } return d; };
+const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await getNow(); if (pred(d)) return d; await sleep(250); } return d; };
 for (let i = 0; i < 40; i++) {
   await sleep(250);
-  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; own = true; doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); break; } catch { /* not up yet */ }
+  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; doc = await getNow(); own = true; break; } catch { /* not up yet */ }
 }
 failUnlessOwn(own, PORT_DASH, dash);
 // every configured source must have left "no report yet" before anything is asserted
@@ -189,7 +195,7 @@ const filler = JSON.stringify({ type: "assistant", timestamp: iso(Date.now()), m
 let blob = ""; while (blob.length < 2 * 1024 * 1024) blob += filler;
 const notice = ["<task-notification>", "<task-id>late1</task-id>", "<status>killed</status>", "</task-notification>"].join(NL);
 appendFileSync(transcript, blob + JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: iso(Date.now()), content: notice }) + NL + blob);
-doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json();
+doc = await getNow();
 ok(st("late1") === "stopped", `notice after 2 MB appended, followed by 2 MB more, still found (state=${st("late1")})`);
 ok(st("real1") === "done", "earlier notice still remembered after incremental reads");
 const raw = JSON.stringify(doc);
@@ -226,8 +232,13 @@ cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client"
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
 doc = await nowUntil((d) => d.sources.find((x) => x.id === "hdrmiss")?.error === "missing env NOW_TEST_BLANK");
 ok(srcMeta("hdrmiss")?.error === "missing env NOW_TEST_BLANK", `a whitespace-only value counts as unset (error=${srcMeta("hdrmiss")?.error})`);
-dash.kill();
-src.closeAllConnections();
-// no process.exit(): on Windows it can abort inside libuv while fetch sockets close;
-// with both servers closed the process ends by itself, keeping process.exitCode
-src.close(() => { try { rmSync(root, { recursive: true, force: true }); } catch { /* dashboard child still releasing files */ } });
+} finally {
+  const dashGone = dash.exitCode !== null ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
+  dash.kill();
+  src.closeAllConnections();
+  // no process.exit(): on Windows it can abort inside libuv while fetch sockets close;
+  // with both servers closed the process ends by itself, keeping process.exitCode
+  await new Promise((r) => src.close(r));
+  await dashGone;
+  try { rmSync(root, { recursive: true, force: true }); } catch { /* dashboard child still releasing files */ }
+}

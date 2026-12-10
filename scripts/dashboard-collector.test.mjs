@@ -269,17 +269,27 @@ export default function run(cmd, args, o) {
 const serverJs = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url));
 const get = (port, path) => new Promise((resolve, reject) => {
   const t0 = Date.now();
-  const req = http.get({ host: "127.0.0.1", port, path, timeout: 1500 }, (r) => {
-    let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => { try { resolve({ ms: Date.now() - t0, body: JSON.parse(b) }); } catch (e) { reject(e); } });
+  let req;
+  // hard overall timer: also covers a connection that drops or stalls mid-body
+  const timer = setTimeout(() => fail(new Error("request timeout")), 1500);
+  const fail = (e) => { clearTimeout(timer); try { req.destroy(); } catch { /* gone */ } reject(e); };
+  req = http.get({ host: "127.0.0.1", port, path }, (r) => {
+    let b = "", ended = false;
+    r.on("data", (d) => (b += d));
+    r.on("error", fail);
+    r.on("aborted", () => fail(new Error("response aborted")));
+    r.on("close", () => { if (!ended) fail(new Error("connection closed before the response ended")); });
+    r.on("end", () => { ended = true; clearTimeout(timer); try { resolve({ ms: Date.now() - t0, body: JSON.parse(b) }); } catch (e) { reject(e); } });
   });
-  req.on("timeout", () => req.destroy(new Error("request timeout")));
-  req.on("error", reject);
+  req.on("error", fail);
 });
+const procs = []; // every spawned dashboard child; all are stopped in the final cleanup
 async function startServer(port, mode) {
   writeFileSync(modeFile, mode);
   const t0 = Date.now();
   const proc = spawn(process.execPath, [serverJs, "--port", String(port), "--data-dir", dataDir], {
     env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile }, stdio: "ignore", windowsHide: true });
+  procs.push(proc);
   let up = false;
   for (let i = 0; i < 150 && !up; i++) {
     try { const r = await get(port, "/api/server"); up = r.body?.server?.pid === proc.pid; if (!up) await sleep(100); } catch { await sleep(100); }
@@ -339,6 +349,7 @@ try {
   ok((await get(P3, "/api/status")).body.gpu?.name === "GPU B (+1)", "GPU appears after the first successful collection");
   s.proc.kill();
 } finally {
+  for (const p of procs) { try { p.kill(); } catch { /* gone */ } }
   await sleep(300);
   try { rmSync(tmp, { recursive: true, force: true }); } catch { /* temp dir */ }
 }

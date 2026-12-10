@@ -28,14 +28,17 @@ export async function isOwnServer(port, child) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/server`, { signal: AbortSignal.timeout(1500) });
     const j = await r.json();
-    return !!child?.pid && j?.server?.pid === child.pid;
+    return !!child?.pid && child.exitCode === null && j?.server?.pid === child.pid;
   } catch { return false; }
 }
 
-// After a start-wait: if our own server was never confirmed, fail loudly (port and pid) and stop.
+// After a start-wait: if our own server was never confirmed, fail loudly (port and pid). Throws (never
+// process.exit) so the caller's finally blocks still stop children and remove temp dirs.
 export function failUnlessOwn(confirmed, port, child) {
   if (confirmed) return;
-  console.log(`FAIL own dashboard server not confirmed on port ${port} (spawned child pid ${child?.pid}); refusing to continue`);
+  const msg = `own dashboard server not confirmed on port ${port} (spawned child pid ${child?.pid}); refusing to continue`;
+  console.log("FAIL " + msg);
+  process.exitCode = 1;
   try { child?.kill(); } catch { /* already gone */ }
-  process.exit(1);
+  throw new Error(msg);
 }
