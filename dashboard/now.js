@@ -825,13 +825,17 @@
     window.addEventListener("scroll", () => { if (!pinned) hidePop(false); }, { passive: true });
   }
 
+  let polling = false; // a poll never starts while the previous /api/now request is still unfinished
   async function poll() {
+    if (polling) return;
+    polling = true;
     try {
       const r = await fetch("/api/now", { cache: "no-store" });
       if (!r.ok) throw new Error("HTTP " + r.status);
       DOC = await r.json();
       ERR = null;
     } catch (e) { ERR = e; }
+    finally { polling = false; }
     render();
   }
   function schedule() {
