@@ -245,7 +245,7 @@ writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
 doc = await nowUntil((d) => d.sources.find((x) => x.id === "hdrmiss")?.error === "missing env NOW_TEST_BLANK");
 ok(srcMeta("hdrmiss")?.error === "missing env NOW_TEST_BLANK", `a whitespace-only value counts as unset (error=${srcMeta("hdrmiss")?.error})`);
 } finally {
-  const dashGone = dash.exitCode !== null ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
+  const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
   dash.kill();
   src.closeAllConnections();
   // no process.exit(): on Windows it can abort inside libuv while fetch sockets close;

@@ -28,7 +28,7 @@ export async function freePorts(n = 1) {
 // What answers on `port`: "own" (our child), "exited" (our child is gone), "foreign" (another server's pid),
 // or "unknown" (no usable answer: a transient timeout or refused connection).
 export async function ownStatus(port, child) {
-  if (!child?.pid || child.exitCode !== null) return "exited";
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return "exited";
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/server`, { signal: AbortSignal.timeout(1500) });
     const j = await r.json();

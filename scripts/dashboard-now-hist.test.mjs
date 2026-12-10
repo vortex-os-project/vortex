@@ -306,7 +306,7 @@ try {
   sb.__vxNowTest.set(odd);
   ok(errs.length === 0 && els.devices.innerHTML.includes("G Box") && els.devices.innerHTML.includes("61C") && els.now.innerHTML.includes("nowhead"), "the current client ignores hist in any shape and still draws the meters");
 } finally {
-  const dashGone = dash.exitCode !== null ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
+  const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
   dash.kill();
   src.closeAllConnections();
   await new Promise((r) => src.close(r));

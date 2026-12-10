@@ -163,7 +163,7 @@ try {
   sb.__vxNowTest.set(d);
   ok(errs.length === 0 && els.devices.innerHTML.includes("devcard") && els.now.innerHTML.includes("nowhead") && !els.devices.innerHTML.includes("<img src=x"), `the current client renders a response that carries memory (errors: ${errs.length})`);
 } finally {
-  const dashGone = dash.exitCode !== null ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
+  const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
   dash.kill();
   src.closeAllConnections();
   await new Promise((r) => src.close(r));
