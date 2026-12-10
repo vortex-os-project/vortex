@@ -34,17 +34,19 @@ export function defaultRunner(cmd, args, { timeout, signal } = {}) {
 }
 
 // On Windows, resolve the tools to absolute system paths first (no PATH search for a bare name).
-// Resolved once. Falls back to the bare name only when no known location exists.
+// Resolved once. A missing tool is null (skipped); only non-Windows platforms use bare names.
 export function resolveCommands({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
   const out = { nvidia: "nvidia-smi", powershell: "powershell.exe" };
   if (platform !== "win32") return out;
-  const first = (list, fallback) => list.find((f) => { try { return exists(f); } catch { return false; } }) || fallback;
+  // Windows: never search PATH for a bare name. A tool that is not at a known absolute location is
+  // null and its probe is skipped.
+  const first = (list) => list.find((f) => { try { return exists(f); } catch { return false; } }) || null;
   const sys = env.SystemRoot || env.SYSTEMROOT, pf = env.ProgramFiles || env.PROGRAMFILES;
   const nv = [];
   if (sys) nv.push(join(sys, "System32", "nvidia-smi.exe"));
   if (pf) nv.push(join(pf, "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"));
-  out.nvidia = first(nv, out.nvidia);
-  out.powershell = first(sys ? [join(sys, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")] : [], out.powershell);
+  out.nvidia = first(nv);
+  out.powershell = first(sys ? [join(sys, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")] : []);
   return out;
 }
 
@@ -74,9 +76,9 @@ export const NVIDIA_ARGS = ["--query-gpu=name,memory.used,memory.total,utilizati
 // across ALL adapters but a per-adapter total cannot be reliably paired with it on multi-GPU boxes.
 export const WMI_SCRIPT =
   "$m=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue; " +
-  "$used=[int64](($m | Measure-Object -Property DedicatedUsage -Sum).Sum); " +
+  "$used=''; if ($m) { $used=[int64](($m | Measure-Object -Property DedicatedUsage -Sum).Sum) }; " +
   "$e=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue; " +
-  "$util=[int](($e | Measure-Object -Property UtilizationPercentage -Sum).Sum); " +
+  "$util=''; if ($e) { $util=[int](($e | Measure-Object -Property UtilizationPercentage -Sum).Sum) }; " +
   "$v=Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Sort-Object AdapterRAM -Descending | Select-Object -First 1; " +
   "Write-Output ($v.Name + '|' + $used + '|' + $util)";
 
@@ -84,15 +86,19 @@ export function parseWmi(out) {
   const line = String(out || "").split(/\r?\n/).filter(Boolean)[0];
   if (!line) return null;
   const f = line.split("|").map((s) => s.trim());
-  const usedMb = Math.round(Number(f[1]) / 1048576);
-  const util = Number(f[2]);
-  // nothing identified and nothing measured: not a GPU reading (it would show 0% / 0 GiB)
+  // "not measured" (an empty field: the counter class is missing) is different from a real 0
+  const num = (v) => (v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  const usedRaw = num(f[1]), utilRaw = num(f[2]);
+  const usedMb = usedRaw === null ? null : Math.round(usedRaw / 1048576);
+  const util = utilRaw;
+  if (usedMb === null && util === null) return null; // no counter present: no GPU data
+  // nothing identified and nothing but zeros: not a GPU reading (it would show 0% / 0 GiB)
   if (!f[0] && !(usedMb > 0) && !(util > 0)) return null;
   return {
     name: f[0] || null,
-    memUsedMb: Number.isFinite(usedMb) && usedMb >= 0 ? usedMb : null,
+    memUsedMb: usedMb !== null && usedMb >= 0 ? usedMb : null,
     memTotalMb: null,
-    utilPct: Number.isFinite(util) ? Math.min(100, util) : null,
+    utilPct: util !== null ? Math.max(0, Math.min(100, util)) : null,
     tempC: null,
     source: "windows",
   };
@@ -138,11 +144,13 @@ export function createCollector(opts = {}) {
   }
 
   async function collectGpu() {
-    try {
-      const v = parseNvidia(await probe(cmds.nvidia, NVIDIA_ARGS));
-      if (v) return v;
-    } catch { /* nvidia-smi missing, no NVIDIA GPU or timed out: try the Windows fallback */ }
-    if (platform !== "win32") return null;
+    if (cmds.nvidia) {
+      try {
+        const v = parseNvidia(await probe(cmds.nvidia, NVIDIA_ARGS));
+        if (v) return v;
+      } catch { /* nvidia-smi failed, no NVIDIA GPU or timed out: try the Windows fallback */ }
+    }
+    if (platform !== "win32" || !cmds.powershell) return null;
     try {
       return parseWmi(await probe(cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", WMI_SCRIPT]));
     } catch { return null; }

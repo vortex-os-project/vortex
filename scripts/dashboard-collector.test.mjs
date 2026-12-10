@@ -135,6 +135,15 @@ ok(parseWmi("Dev|1|250").utilPct === 100, "WMI fallback: utilization is capped a
   ok(Date.now() - t1 < 500 && fast.getGpu() !== null, "startup wait returns as soon as the first collection is done");
 }
 
+// 7a. WMI: "not measured" (empty field) is not a real 0
+ok(parseWmi("Intel UHD Graphics||") === null, "WMI: both counters missing (empty fields) is no GPU data");
+ok(parseWmi("Intel UHD Graphics|x|NaN") === null, "WMI: non-numeric fields are not measured either");
+{
+  const g = parseWmi("Intel UHD Graphics||12");
+  ok(g.memUsedMb === null && g.utilPct === 12, "WMI: one missing counter is null for that field only, never 0");
+  const z = parseWmi("Intel UHD Graphics|0|0");
+  ok(z && z.memUsedMb === 0 && z.utilPct === 0 && z.name === "Intel UHD Graphics", "WMI: a name with real 0 values from present counters is a valid reading");
+}
 // 7b. WMI: an unidentified, all-zero reading is not a GPU
 ok(parseWmi("|0|0") === null && parseWmi("") === null, "WMI: empty name with 0 used and 0 util is no GPU");
 ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI: a named GPU or any measured value still counts");
@@ -173,14 +182,22 @@ ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI:
   let r = resolveCommands({ platform: "win32", env, exists: (f) => f === sysNv || f === ps });
   ok(r.nvidia === sysNv && r.powershell === ps, "resolver: System32 nvidia-smi and the absolute PowerShell path");
   r = resolveCommands({ platform: "win32", env, exists: (f) => f === pfNv });
-  ok(r.nvidia === pfNv && r.powershell === "powershell.exe", "resolver: Program Files NVSMI second, bare PowerShell only when not found");
+  ok(r.nvidia === pfNv && r.powershell === null, "resolver: Program Files NVSMI second; PowerShell is null (skipped) when not at the System32 path");
   r = resolveCommands({ platform: "win32", env, exists: () => false });
-  ok(r.nvidia === "nvidia-smi" && r.powershell === "powershell.exe", "resolver: bare names only when no known location exists");
+  ok(r.nvidia === null && r.powershell === null, "resolver (win32): no bare-name fallback, both are null when no known location exists");
   r = resolveCommands({ platform: "linux", env, exists: () => true });
   ok(r.nvidia === "nvidia-smi", "resolver: other platforms use the bare name");
   const seen = [];
   await createCollector({ run: fakeRunner(async (cmd) => { seen.push(cmd); throw new Error("x"); }), platform: "win32", commands: r = { nvidia: sysNv, powershell: ps }, timeoutMs: 100 }).collect();
   ok(seen[0] === sysNv && seen[1] === ps, "collector runs the resolved commands");
+  const seen2 = [];
+  const none = createCollector({ run: fakeRunner(async (cmd) => { seen2.push(cmd); return SMI_ONE; }), platform: "win32", commands: { nvidia: null, powershell: null }, cpus: fakeCpus(1, 1), timeoutMs: 100 });
+  await none.collect();
+  ok(seen2.length === 0 && none.getGpu() === null, "win32 with no resolved tool: nothing is run, no GPU data");
+  const onlyPs = [];
+  const op = createCollector({ run: fakeRunner(async (cmd) => { onlyPs.push(cmd); return WMI_OUT; }), platform: "win32", commands: { nvidia: null, powershell: ps }, cpus: fakeCpus(1, 1), timeoutMs: 100 });
+  await op.collect();
+  ok(onlyPs.join() === ps && op.getGpu()?.source === "windows", "win32 without nvidia-smi: goes straight to the WMI fallback");
 }
 
 // 7f. a child that traps SIGTERM is killed (SIGKILL) at the timeout and the next collection does not overlap
@@ -216,7 +233,7 @@ writeFileSync(runnerFile, `import { readFileSync, appendFileSync } from "node:fs
 const mode = () => { try { return readFileSync(${JSON.stringify(modeFile)}, "utf8").trim(); } catch { return "ok"; } };
 export default function run(cmd, args, o) {
   const m = mode();
-  appendFileSync(${JSON.stringify(startLog)}, "start" + String.fromCharCode(10));
+  appendFileSync(${JSON.stringify(startLog)}, String(Date.now()) + String.fromCharCode(10));
   if (m === "busy") { const e = Date.now() + 400; while (Date.now() < e) { /* synchronous work blocks the loop */ } return Promise.reject(new Error("busy")); }
   if (m === "slow") return new Promise((_, rej) => { o.signal.addEventListener("abort", () => rej(new Error("aborted"))); });
   if (cmd.includes("nvidia")) {
@@ -274,18 +291,22 @@ try {
 
   // 8c. a hung collection: server still starts after the 3 s cap and stays responsive
   await sleep(300);
+  writeFileSync(startLog, ""); // one log per scenario
   s = await startServer(7793, "slow");
   ok(s.up && s.startMs >= 2800, "startup waits for the first collection at most about 3 s, then listens (" + s.startMs + " ms)");
   const st3 = (await get(7793, "/api/status")).body;
   ok(st3.gpu === null, "GPU fields absent until the first success");
-  // measure continuously for 6 s: that window contains the next 5 s tick, i.e. a collection really in flight
-  // (the runner logs every start). A synchronous collector would stall the loop at that moment.
-  const starts = () => { try { return readFileSync(startLog, "utf8").split(String.fromCharCode(10)).filter(Boolean).length; } catch { return 0; } };
-  const times = [];
+  // Probe for 7 s. That window contains the next 5 s tick: the runner logs each start with a timestamp, and the
+  // collection stays in flight for 3 s (its timeout). Only probes sent while a collection started INSIDE the window is
+  // in flight count; a synchronous collector would stall exactly there.
+  const probes = []; // [sent at, ms]
   const w0 = Date.now();
-  while (Date.now() - w0 < 6000) { times.push((await get(7793, "/api/server")).ms); await sleep(15); }
-  const inFlight = starts() >= 2;
-  ok(inFlight && Math.max(...times) < 100, "event loop stays free while a slow collection is in flight (second start seen: " + inFlight + ", " + times.length + " probes, max " + Math.max(...times) + " ms)");
+  while (Date.now() - w0 < 7000) { const t = Date.now(); probes.push([t, (await get(7793, "/api/server")).ms]); await sleep(15); }
+  const stamps = readFileSync(startLog, "utf8").split(String.fromCharCode(10)).filter(Boolean).map(Number);
+  const startedIn = stamps.filter((t) => t >= w0 && t <= w0 + 7000);
+  const during = startedIn.length ? probes.filter(([t, ms]) => t + ms >= startedIn[0] && t <= startedIn[0] + 2500) : [];
+  const worst = during.length ? Math.max(...during.map((x) => x[1])) : -1;
+  ok(startedIn.length >= 1 && during.length >= 30 && worst < 100, "event loop stays free while a collection started in the window is in flight (" + startedIn.length + " started, " + during.length + " probes in flight, max " + worst + " ms)");
   writeFileSync(modeFile, "ok");
   await sleep(5600);
   ok((await get(7793, "/api/status")).body.gpu?.name === "GPU B (+1)", "GPU appears after the first successful collection");
@@ -298,7 +319,8 @@ try {
 // 9. the browser poller never overlaps requests
 {
   const src = readFileSync(fileURLToPath(new URL("../dashboard/now.js", import.meta.url)), "utf8");
-  let fetches = 0, finish;
+  let fetches = 0, finish, m503 = false, open = 0;
+  const openAtStart = [];
   const el = { innerHTML: "", addEventListener() {}, querySelectorAll: () => [], querySelector: () => null, classList: { add() {}, remove() {}, toggle() {} }, style: {}, setAttribute() {}, appendChild() {} };
   let tick;
   const sandbox = {
@@ -307,7 +329,9 @@ try {
     window: {}, addEventListener() {}, Date, AbortController, setInterval: (f) => { tick = f; return 1; }, clearInterval() {},
     // the 10 s request deadline is shortened so the test does not wait for it
     setTimeout: (f, ms) => setTimeout(f, ms >= 10000 ? 80 : ms), clearTimeout,
-    fetch: (url, o) => { fetches++; return new Promise((res, rej) => { if (o && o.signal) o.signal.addEventListener("abort", () => rej(new Error("aborted"))); finish = () => res({ ok: true, json: async () => ({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), sources: [], resources: [], items: [], notices: [] }) }); }); },
+    fetch: (url, o) => { fetches++;
+      if (m503) { openAtStart.push(open); open++; if (o && o.signal) o.signal.addEventListener("abort", () => { open--; }); return Promise.resolve({ ok: false, status: 503 }); } // headers sent, body never ends
+      return new Promise((res, rej) => { if (o && o.signal) o.signal.addEventListener("abort", () => rej(new Error("aborted"))); finish = () => res({ ok: true, json: async () => ({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), sources: [], resources: [], items: [], notices: [] }) }); }); },
   };
   sandbox.window = sandbox;
   const idm = /ROOT_ID\s*=\s*"([^"]+)"/.exec(src);
@@ -328,5 +352,10 @@ try {
   await sleep(150);
   tick(); await sleep(20);
   ok(fetches === 3, "poller: after the deadline aborts a stalled request, polling resumes (" + fetches + " fetches)");
+  // a 503 whose body never ends is cancelled before the next request starts
+  await sleep(150); // let the stalled third request hit its deadline
+  m503 = true;
+  tick(); await sleep(20); tick(); await sleep(20); tick(); await sleep(20);
+  ok(openAtStart.length === 3 && openAtStart.every((n) => n === 0) && open === 0, "poller: an error response's body is cancelled, no two requests are open at once (open at start: " + openAtStart.join() + ")");
 }
 process.exit(process.exitCode || 0);

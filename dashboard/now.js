@@ -834,11 +834,11 @@
     const deadline = setTimeout(() => ac.abort(), POLL_DEADLINE_MS); // covers the fetch AND reading the body
     try {
       const r = await fetch("/api/now", { cache: "no-store", signal: ac.signal });
-      if (!r.ok) throw new Error("HTTP " + r.status);
+      if (!r.ok) { ac.abort(); throw new Error("HTTP " + r.status); } // do not leave an error body open
       DOC = await r.json();
       ERR = null;
     } catch (e) { ERR = e; }
-    finally { clearTimeout(deadline); polling = false; }
+    finally { clearTimeout(deadline); ac.abort(); polling = false; } // abort is a no-op once the body is read
     render();
   }
   function schedule() {
