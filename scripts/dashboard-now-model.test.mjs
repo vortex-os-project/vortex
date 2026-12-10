@@ -123,32 +123,62 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   ok(/class="rc-i/.test(idle) && !/class="rc-s/.test(idle), "pixel shop: a resource with nothing running shows one dozing grey desk");
 }
 
-{ // top-level items first, "more" counted once, no overlapping hit areas
+// Owner decision 2026-12-10: sub-agents stay with their session. The slot-less row layout places whole GROUPS
+// (a top-level item plus its descendants) left to right, wraps a group whole to the next row, and folds what is
+// left into one "+N" only when the rows are used up. (This replaces the rule "top-level items first, children in
+// the room that is left".)
+{
   const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", rank: 1, ...extra });
   const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
-  const kids = Array.from({ length: 12 }, (_, i) => it("k" + i, { parent: "p", kind: "subagent", rank: 99 }));
-  en.set(doc([it("p", { rank: 1 }), ...kids, it("q", { rank: 2 })]));
-  const sc = en.sceneC();
-  ok(sc.includes('data-id="q"') && sc.includes('data-id="p"'), "pixel shop: a later independent item is not pushed out by an earlier parent's children");
-  const more = [...sc.matchAll(/>[+]([0-9]+) more</g)].map((m) => +m[1]);
-  const drawn = (sc.match(/data-id="[pqk][0-9]*"/g) || []).length;
-  ok(more.length === 1 && drawn + more[0] === 14, "pixel shop: items that do not fit are counted once in one more label");
-  const NUM = "[0-9.-]+";
-  const rects = sc.match(new RegExp("<rect[^>]*class=.hit.[^>]*>", "g")) || [];
-  const xs = rects.map((r) => ({ x: +new RegExp(" x=.(" + NUM + ").").exec(r)[1], w: +new RegExp("width=.(" + NUM + ").").exec(r)[1], y: +new RegExp(" y=.(" + NUM + ").").exec(r)[1] }));
-  let overlap = false;
-  for (let i = 0; i < xs.length; i++) for (let j = i + 1; j < xs.length; j++) { const p = xs[i], q = xs[j]; if (Math.abs(p.y - q.y) < 40 && p.x < q.x + q.w - 0.001 && q.x < p.x + p.w - 0.001) overlap = true; }
-  ok(xs.length >= 3 && !overlap, "pixel shop: click areas of neighbouring figures do not overlap");
-}
+  const count = (s, re) => (s.match(re) || []).length;
+  const moreOf = (s) => [...s.matchAll(/>[+]([0-9]+) more</g)].map((m) => +m[1]);
+  const pos = (s, id) => { const m = new RegExp('data-id="' + id + '"[^]*?translate\\(([0-9.]+) ([0-9.]+)\\)').exec(s); return m ? { x: +m[1], y: +m[2] } : null; };
 
-{ // all six top-level items win over a child, even when the child does not fit
-  const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", rank: 1, ...extra });
-  const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
-  const six = [1, 2, 3, 4, 5, 6, 7].map((n) => it("p" + n, { rank: n }));
-  en.set(doc([...six, it("c", { parent: "p1", kind: "subagent", rank: 99 })]));
-  const sc = en.sceneC();
-  ok([1, 2, 3, 4, 5, 6, 7].every((n) => sc.includes('data-id="p' + n + '"')), "pixel shop: all top-level items are drawn before any child");
-  ok(!sc.includes('data-id="c"') && />[+]1 more</.test(sc), "pixel shop: the child that does not fit is not drawn and is counted in more");
+  // the screenshot case: 7 roots, the first with 3 children and 1 grandchild: all of them stay with it, nothing is folded
+  const seven = [1, 2, 3, 4, 5, 6, 7].map((n) => it("p" + n, { rank: n }));
+  en.set(doc([...seven, it("a1", { parent: "p1", kind: "subagent", rank: 99 }), it("a2", { parent: "p1", kind: "subagent", rank: 99 }), it("a3", { parent: "p1", kind: "subagent", rank: 99 }), it("g1", { parent: "a1", kind: "subagent", rank: 99 })]));
+  let sc = en.sceneC();
+  ok(["p1", "p2", "p3", "p4", "p5", "p6", "p7", "a1", "a2", "a3", "g1"].every((id) => count(sc, new RegExp('data-id="' + id + '"', "g")) === 1) && moreOf(sc).length === 0, "pixel shop: the first root keeps all its sub-agents (children and grandchild), every item drawn once, nothing folded");
+  const rowOf = (id) => pos(sc, id).y;
+  ok(["a1", "a2", "a3", "g1"].every((id) => Math.abs(pos(sc, id).y - pos(sc, "a1").y) < 0.01) && rowOf("a1") > rowOf("p1") && Math.abs(rowOf("p1") - rowOf("p2")) < 0.01, "pixel shop: the children sit in their session's row beside it");
+
+  // a group wraps whole: a, b, c each have 3 children (431.8 wide); c does not fit after a and b, so it moves down with its children
+  const fam = (p, n) => [it(p, { rank: p.charCodeAt(0) }), ...Array.from({ length: n }, (_, i) => it(p + i, { parent: p, kind: "subagent", rank: 99 }))];
+  en.set(doc([...fam("a", 3), ...fam("b", 3), ...fam("c", 3)]));
+  sc = en.sceneC();
+  ok(Math.abs(pos(sc, "a").y - pos(sc, "b").y) < 0.01 && pos(sc, "c").y > pos(sc, "b").y + 100 && ["c0", "c1", "c2"].every((id) => Math.abs(pos(sc, id).y - pos(sc, "c0").y) < 0.01 && pos(sc, id).y > pos(sc, "b0").y + 100) && moreOf(sc).length === 0, "pixel shop: a group that does not fit wraps whole to the next row, children with it");
+
+  // a group wider than a full row continues its children on the rows below it, joined by the trunk
+  en.set(doc(fam("w", 12)));
+  sc = en.sceneC();
+  ok(count(sc, /class="pbranch"/g) === 12 && count(sc, /data-id="w[0-9]*"/g) === 13 && moreOf(sc).length === 0 && pos(sc, "w11").y > pos(sc, "w0").y + 100, "pixel shop: a group wider than a row continues its children on the next row, still joined");
+
+  // rows exhausted: the groups that are left fold into one "+N", counting items once
+  en.set(doc([...fam("p", 30), it("q", { rank: 200 })]));
+  sc = en.sceneC();
+  ok(moreOf(sc).length === 1 && count(sc, /data-id="[pqk][0-9]*"/g) + moreOf(sc)[0] === 32 && moreOf(sc)[0] === 4, "pixel shop: when the rows run out the rest is counted once (hidden children and the unplaced group)");
+  en.set(doc(Array.from({ length: 30 }, (_, i) => it("s" + i, { rank: i }))));
+  sc = en.sceneC();
+  ok(count(sc, /data-id="s[0-9]+"/g) === 21 && moreOf(sc).join() === "9", "pixel shop: 30 top-level items fill three rows of 7, nine are folded into one more");
+
+  // neighbouring click areas never overlap
+  en.set(doc([...seven, it("a1", { parent: "p1", kind: "subagent", rank: 99 }), it("a2", { parent: "p1", kind: "subagent", rank: 99 }), it("a3", { parent: "p1", kind: "subagent", rank: 99 })]));
+  const hits = (en.sceneC().match(/<rect[^>]*class="hit"[^>]*>/g) || []).map((r) => ({ x: +/ x="([0-9.-]+)"/.exec(r)[1], y: +/ y="([0-9.-]+)"/.exec(r)[1], w: +/width="([0-9.-]+)"/.exec(r)[1] }));
+  let clash = false;
+  for (let i = 0; i < hits.length; i++) for (let j = i + 1; j < hits.length; j++) { const a = hits[i], b = hits[j]; if (Math.abs(a.y - b.y) < 40 && a.x < b.x + b.w - 0.001 && b.x < a.x + a.w - 0.001) clash = true; }
+  ok(hits.length >= 10 && !clash, "pixel shop: click areas of neighbouring figures do not overlap");
+
+  // every item appears exactly once, drawn or counted, over random forests
+  let seed = 777; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let bad = "";
+  for (let g = 0; g < 200 && !bad; g++) {
+    const n = 1 + Math.floor(rnd() * 45);
+    const items = Array.from({ length: n }, (_, i) => it("n" + i, { rank: i, ...(i > 0 && rnd() < 0.6 ? { parent: "n" + Math.floor(rnd() * i), kind: "subagent" } : {}) }));
+    en.set(doc(items));
+    const s2 = en.sceneC(), drawn = count(s2, /data-id="n[0-9]+"/g), more = moreOf(s2);
+    if (more.length > 1 || drawn + (more[0] || 0) !== n || new Set(s2.match(/data-id="n[0-9]+"/g)).size !== drawn) bad = `n=${n} drawn=${drawn} more=${more}`;
+  }
+  ok(!bad, "pixel shop: over 200 random forests every item is drawn or counted exactly once " + bad);
 }
 
 { // slot-less resource: a waiting session sits at its own dozing desk; the queue zone is for queued and held only

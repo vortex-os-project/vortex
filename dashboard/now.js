@@ -652,48 +652,56 @@
         const groups = treeGroups(seated);
         if (!groups.length) { stageH = CH; body = desk("rbi", "rc-i", left, top + 8, S_SLOT) + T(left + RW * S_SLOT / 2, top + 8 + RH * S_SLOT + 16, tr("freeSlot"), "lbl", "middle"); }
         else {
-          // top-level items are placed first (a later one is never pushed out by an earlier one's children);
-          // children then use the room that is left in their row
-          const rows = [[]]; let u = 0;
+          // Groups stay together (owner decision 2026-12-10: sub-agents must stay with their session). A group is one
+          // top-level item plus its descendants. Groups go left to right; one that does not fit in the rest of the
+          // row wraps whole to the next row. Only a group wider than a full row continues its children on the rows
+          // below it, still joined by the trunk. When the rows run out, the groups that are left fold into one "+N".
+          const capK = Math.max(1, Math.floor((avail - per) / kper)); // children beside a session in a full row
+          const rowUsed = new Array(rowsMax).fill(0), place = [];
+          let ri = 0, shown = 0, rowsN = 1;
           for (const g of groups) {
-            if (u + per > avail && rows[rows.length - 1].length) { if (rows.length >= rowsMax) break; rows.push([]); u = 0; }
-            rows[rows.length - 1].push({ g, kids: 0 }); u += per;
-          }
-          let shown = rows.reduce((n, row) => n + row.length, 0);
-          for (const row of rows) {
-            let room = avail - row.length * per;
-            for (const e of row) { e.kids = Math.max(0, Math.min(e.g.ks.length, Math.floor(room / kper))); room -= e.kids * kper; shown += e.kids; }
+            const need = per + g.ks.length * kper;
+            if (rowUsed[ri] > 0 && rowUsed[ri] + need > avail) ri++;
+            if (ri >= rowsMax) break;
+            if (need <= avail) { place.push({ g, ri, x: rowUsed[ri], kidRows: [g.ks] }); rowUsed[ri] += need; shown += 1 + g.ks.length; rowsN = Math.max(rowsN, ri + 1); continue; }
+            const chunks = []; for (let i = 0; i < g.ks.length; i += capK) chunks.push(g.ks.slice(i, i + capK));
+            const used = chunks.slice(0, rowsMax - ri);
+            place.push({ g, ri, x: 0, kidRows: used });
+            shown += 1 + used.reduce((n, c) => n + c.length, 0);
+            for (let c = 0; c < used.length; c++) rowUsed[ri + c] = avail;
+            ri += used.length - 1; rowsN = Math.max(rowsN, ri + 1);
           }
           over = seated.length - shown;
           let k = 0;
-          rows.forEach((row, ri) => {
-            const ry = top + ri * rowH; let gx = left;
-            for (const { g, kids } of row) {
-              const it = g.p;
-              // an unconfirmed item gets a dashed frame, a dimmed desk and a "?" badge (a stale session looks nothing like a working one)
-              const frame = (x0, y0, w0, h0, i0) => (i0.state === "unknown" ? `<rect class="pxcell" x="${+x0.toFixed(2)}" y="${+y0.toFixed(2)}" width="${+w0.toFixed(2)}" height="${+h0.toFixed(2)}" rx="6"/>` : "");
-              body += G(it, frame(gx - 4, ry - 2, W1 + 8, H1 + 34, it) + deskOf(it, r, gx, ry, S_BIG, k++) +
-                (it.state === "unknown" ? T(gx + W1, ry + 12, clipW(`${STATE_GLYPH.unknown} ${tr("unknown")}`, W1, 11, 700), "bdg b-unk", "end") : "") +
-                // the same metric as the .lbl class that draws it (12.5px, weight 600), clipped to the desk pitch
-                T(gx + W1 / 2, ry + H1 + 14, clipW(it.title + kidsNote(it), per - 6, 12.5, 600), "lbl", "middle") + T(gx + W1 / 2, ry + H1 + 28, elapsed(it), "tm2", "middle"), [gx - 6, ry - 2, W1 + 12, H1 + 36]);
-              if (kids) {
-                // the trunk leaves the parent's monitor (right edge, upper third); every branch ends on the top edge of its child's monitor, centred
-                const ky = ry + H1 - H2, trunkY = ry + MON_UP * S_BIG, trunkX = gx + MON[deskId(it)].r * S_BIG, k0 = gx + W1 + 22, lastC = k0 + (kids - 1) * kper + MON_CX * S_KID;
-                const trunk = `M ${+trunkX.toFixed(2)} ${+trunkY.toFixed(2)} H ${+lastC.toFixed(2)}`;
-                body += `<path class="ptrunk" d="${trunk}"/><path class="ptrunk pflow" d="${trunk}"/>`;
-                g.ks.slice(0, kids).forEach((c, j) => {
-                  const kx = k0 + j * kper, cxm = kx + W2 / 2, bx = kx + MON_CX * S_KID, by = ky + MON[deskId(c)].top * S_KID;
-                  body += `<path class="pbranch" d="M ${+bx.toFixed(2)} ${+trunkY.toFixed(2)} V ${+by.toFixed(2)}"/>` +
-                    G(c, frame(kx - 2, ky - 2, kper - 6, H2 + 34, c) + deskOf(c, r, kx, ky, S_KID, k++) +
-                      (c.state === "unknown" ? T(kx + W2 - 2, ky + 11, "?", "bdg b-unk", "end") : "") +
-                      `<text x="${cxm}" y="${ry + H1 + 14}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(c.title, kper - 6, 9.5))}</text>` +
-                      T(cxm, ry + H1 + 28, elapsed(c), "tm2", "middle"), [kx - 2, ky - 2, kper - 6, H2 + 34]);
-                });
-              }
-              gx += per + kids * kper;
-            }
-          });
-          stageH = rows.length * rowH - 12;
+          for (const { g, ri: gr, x: gox, kidRows } of place) {
+            const it = g.p, gx = left + gox, ry = top + gr * rowH;
+            // an unconfirmed item gets a dashed frame, a dimmed desk and a "?" badge (a stale session looks nothing like a working one)
+            const frame = (x0, y0, w0, h0, i0) => (i0.state === "unknown" ? `<rect class="pxcell" x="${+x0.toFixed(2)}" y="${+y0.toFixed(2)}" width="${+w0.toFixed(2)}" height="${+h0.toFixed(2)}" rx="6"/>` : "");
+            body += G(it, frame(gx - 4, ry - 2, W1 + 8, H1 + 34, it) + deskOf(it, r, gx, ry, S_BIG, k++) +
+              (it.state === "unknown" ? T(gx + W1, ry + 12, clipW(`${STATE_GLYPH.unknown} ${tr("unknown")}`, W1, 11, 700), "bdg b-unk", "end") : "") +
+              // the same metric as the .lbl class that draws it (12.5px, weight 600), clipped to the desk pitch
+              T(gx + W1 / 2, ry + H1 + 14, clipW(it.title + kidsNote(it), per - 6, 12.5, 600), "lbl", "middle") + T(gx + W1 / 2, ry + H1 + 28, elapsed(it), "tm2", "middle"), [gx - 6, ry - 2, W1 + 12, H1 + 36]);
+            // the trunk leaves the parent's monitor (right edge, upper third); every branch ends on the top edge of its child's monitor, centred
+            const trunkY0 = ry + MON_UP * S_BIG, trunkX = gx + MON[deskId(it)].r * S_BIG, k0 = gx + W1 + 22, xv = gx + W1 + 11;
+            const f2 = (v) => +v.toFixed(2);
+            kidRows.forEach((kr, c) => {
+              if (!kr.length) return;
+              const rowY = top + (gr + c) * rowH, ky = rowY + H1 - H2, trunkY = rowY + MON_UP * S_BIG, lastC = k0 + (kr.length - 1) * kper + MON_CX * S_KID;
+              const trunk = c === 0 ? `M ${f2(trunkX)} ${f2(trunkY)} H ${f2(lastC)}` : `M ${f2(xv)} ${f2(trunkY)} H ${f2(lastC)}`;
+              body += `<path class="ptrunk" d="${trunk}"/><path class="ptrunk pflow" d="${trunk}"/>`;
+              // a continuation row hangs from the first one by a vertical line in the gap beside the session
+              if (c > 0) body += `<path class="ptrunk" d="M ${f2(xv)} ${f2(trunkY0)} V ${f2(trunkY)}"/>`;
+              kr.forEach((ch, j) => {
+                const kx = k0 + j * kper, cxm = kx + W2 / 2, bx = kx + MON_CX * S_KID, by = ky + MON[deskId(ch)].top * S_KID;
+                body += `<path class="pbranch" d="M ${f2(bx)} ${f2(trunkY)} V ${f2(by)}"/>` +
+                  G(ch, frame(kx - 2, ky - 2, kper - 6, H2 + 34, ch) + deskOf(ch, r, kx, ky, S_KID, k++) +
+                    (ch.state === "unknown" ? T(kx + W2 - 2, ky + 11, "?", "bdg b-unk", "end") : "") +
+                    `<text x="${cxm}" y="${rowY + H1 + 14}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(ch.title, kper - 6, 9.5))}</text>` +
+                    T(cxm, rowY + H1 + 28, elapsed(ch), "tm2", "middle"), [kx - 2, ky - 2, kper - 6, H2 + 34]);
+              });
+            });
+          }
+          stageH = rowsN * rowH - 12;
           if (over > 0) { stageH += 18; body += T(W - 32, top + stageH - 4, tr("more", over), "sm", "end"); }
         }
       }
