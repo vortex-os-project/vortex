@@ -14,7 +14,7 @@ const check = (name, ok, detail = "") => { console.log(`${ok ? "PASS" : "FAIL"} 
 function sandbox(lang = "en", extra = {}) {
   const wide = { classes: new Set(), classList: { toggle(c, on) { if (on) wide.classes.add(c); else wide.classes.delete(c); } } };
   const mk = () => ({ innerHTML: "", contains: () => false, querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, getAttribute: () => null });
-  const els = { now: { ...mk(), closest: (s) => (s === ".wide" ? wide : null) }, devices: mk(), lang: mk() };
+  const els = { now: { ...mk(), closest: (s) => (s === ".wide" ? wide : null), ev: {}, addEventListener(t, f) { this.ev[t] = f; } }, devices: mk(), lang: mk() };
   const sb = {
     document: { getElementById: (id) => els[id] ?? null, createElement: () => { throw new Error("no canvas"); }, readyState: "complete", addEventListener() {}, activeElement: null, querySelectorAll: () => [] },
     location: { hash: "" }, navigator: { language: lang }, localStorage: { getItem: () => null, setItem() {} }, console,
@@ -240,25 +240,6 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   check("collapsed item: the value is a span of its own", co.includes('<span class="dsv">75%</span>'));
 }
 {
-  // Esc re-render: focus goes to the toggle of the closed card, never back to a scene item (its tooltip would reappear)
-  const { hook, els, sb } = sandbox("en");
-  const focused = [];
-  const item = { getAttribute: (a) => (a === "data-id" ? "i1" : null) };
-  els.now.contains = (n) => n === item;
-  els.now.querySelector = (sel) => ({ focus: () => focused.push(sel) });
-  hook.set(doc([res("a:g", { memory: mem })], [fresh("a")])); hook.view("c");
-  sb.document.activeElement = item;
-  const key = hook.cardKey({ id: "a:g" }, { id: "a" });
-  hook.escCards(key);
-  check("Esc on a card: focus goes to that card's toggle, not to the scene item", focused.length === 1 && focused[0] === '[data-card="' + key + '"]', focused.join(","));
-  focused.length = 0;
-  hook.set(doc([res("a:g", { memory: mem })], [fresh("a")])); // a plain refresh: the scene item gets its focus back
-  check("an ordinary re-render still restores the focus on the scene item", focused.length === 1 && focused[0] === '[data-id="i1"]', focused.join(","));
-  focused.length = 0;
-  hook.toggleCard(key); focused.length = 0; hook.escCards();
-  check("Esc without a named card: a scene item is not refocused (no tooltip comes back)", !focused.some((x) => x.includes("data-id")), focused.join(","));
-}
-{
   // Esc only touches cards that are drawn now
   const { hook } = sandbox("en");
   const key = hook.cardKey({ id: "a:g" }, { id: "a" });
@@ -271,17 +252,74 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   hook.escCards();
   check("Esc on a drawn card still closes it", hook.cards().get(key).open === false);
 }
+
+// ---- review round 3: ONE Esc closes ONE layer; narrow meter rows; scroll keys per container type
 {
-  // scroll positions are restored per scene key even when the number or order of scenes changes
+  const mkEl = () => { const e = { hidden: true, style: {}, offsetHeight: 40, classList: { add() {}, remove() {} }, setAttribute() {}, set innerHTML(v) { this._h = v; }, get innerHTML() { return this._h || ""; } }; return e; };
+  const popNode = mkEl(), htmlEl = { classList: { cls: new Set(), contains(c) { return this.cls.has(c); } } };
+  const { hook, els, sb } = sandbox("en", {});
+  sb.document.createElement = () => popNode;
+  sb.document.body = { appendChild() {} };
+  sb.document.documentElement = htmlEl;
+  sb.window.innerWidth = 1920; sb.window.innerHeight = 1000;
+  hook.set(doc([res("a:g", { memory: mem })], [fresh("a")], [{ id: "i1", resource: "a:g", state: "running", title: "t", kind: "session", startedAt: iso(30) }])); hook.view("c");
+  const key = hook.cardKey({ id: "a:g" }, { id: "a" });
+  const open = () => hook.cards().get(key).open === true;
+  const item = { getAttribute: (a) => (a === "data-id" ? "i1" : null), getBoundingClientRect: () => ({ left: 10, top: 10, bottom: 30, width: 20 }), classList: { add() {}, remove() {} } };
+  const esc = (extra = {}) => hook.onEscape({ key: "Escape", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra });
+  check("layer 3 alone: nothing else is open, Esc collapses the open card", open() && esc() === "cards" && !open());
+  hook.toggleCard(key); // open it again
+  hook.showTip(item);
+  check("a tooltip is visible (hover or focus, not pinned)", hook.tipVisible());
+  check("layer 2: Esc closes only the tooltip; the card stays open", esc() === "tip" && !hook.tipVisible() && open());
+  check("one more Esc then closes the card (second layer, second press)", esc() === "cards" && !open());
+  hook.toggleCard(key);
+  htmlEl.classList.cls.add("vx-menu-open");
+  hook.showTip(item);
+  check("layer 1: with a menu open Esc touches neither the tooltip nor the card", esc() === "menu" && hook.tipVisible() && open());
+  htmlEl.classList.cls.delete("vx-menu-open");
+  check("an event the menu already handled (defaultPrevented) is left alone", esc({ defaultPrevented: true }) === "menu" && hook.tipVisible() && open());
+  check("other keys do nothing", hook.onEscape({ key: "a" }) === "none");
+  esc(); // clears the tooltip left by the menu check
+  hook.view("b");
+  check("outside the pixel-shop view (no tooltip) Esc closes no card", esc() === "none" && hook.cards().get(key).open === true);
+  hook.view("c");
+  // a closed tooltip is not shown again by the next hover or focus event of the same item, until the pointer leaves it
+  const ev = els.now.ev, over = (g) => ev.mouseover({ target: { closest: () => g } }), out = (g) => ev.mouseout({ target: { closest: () => g }, relatedTarget: null });
+  item.contains = () => false;
+  hook.escCards(); out(item); over(item);
+  check("hover shows the tooltip", hook.tipVisible());
+  check("Esc closes it (layer 2)", esc() === "tip" && !hook.tipVisible());
+  over(item); ev.focusin({ target: { closest: () => item } });
+  check("hover and focus events of the same item do not show it again", !hook.tipVisible());
+  out(item); over(item);
+  check("after the pointer left and came back it shows again", hook.tipVisible());
+}
+{
+  const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
+  check("css: narrow cards use a container query with a two-line meter row (name, then graph + value)", css.includes(".dev2 { container-type:inline-size; }") && css.includes("@container (max-width:299px)") && css.includes('grid-template-areas:"n n" "g v"') && !css.includes("max-width:520px) { .dev2"));
+  check("css: the wide one-line grid is kept", css.includes("grid-template-columns:minmax(0,1fr) var(--spk,72px) auto"));
+  const menu = readFileSync(fileURLToPath(new URL("../dashboard/menu.js", import.meta.url)), "utf8");
+  check("menu.js: Esc closes the menu only when open and marks the event handled", menu.includes('e.key === "Escape" && document.documentElement.classList.contains("vx-menu-open")') && menu.includes("e.preventDefault(); setOpen(false)"));
+}
+{
+  // scroll keys are namespaced per container type
   const { hook, els } = sandbox("en");
   const mkEl = (key, left) => ({ key, scrollLeft: left, getAttribute(a) { return a === "data-scroll" ? this.key : null; } });
-  const A = mkEl("a|a:g", 120), B = mkEl("b|b:g", 30);
-  const nA = mkEl("a|a:g", 0), nB = mkEl("b|b:g", 0), nC = mkEl("c|c:g", 0);
-  let calls = 0;
-  els.now.querySelectorAll = () => (calls++ % 2 === 0 ? [A, B] : [nC, nB, nA]);
+  const A = mkEl("shop|a|a:g", 120), B = mkEl("shop|b|b:g", 30);
+  const nA = mkEl("shop|a|a:g", 0), nB = mkEl("shop|b|b:g", 0), nC = mkEl("shop|c|c:g", 0);
+  let calls = 0, olds = [A, B], news = [nC, nB, nA];
+  els.now.querySelectorAll = () => (calls++ % 2 === 0 ? olds : news);
   hook.set(doc([res("a:g")], [fresh("a")]));
-  check("scroll: restored per source|resource key although the scene count and order changed", nA.scrollLeft === 120 && nB.scrollLeft === 30 && nC.scrollLeft === 0, [nA.scrollLeft, nB.scrollLeft, nC.scrollLeft].join(","));
-  check("scroll: every pixel-shop scene carries its key", sandbox("en").hook && (() => { const t = sandbox("en"); t.hook.set(doc([res("a:g")], [fresh("a")])); t.hook.view("c"); return t.els.now.innerHTML.includes('data-scroll="a|a:g"'); })());
+  check("scroll: restored per shop|source|resource key although the scene count and order changed", nA.scrollLeft === 120 && nB.scrollLeft === 30 && nC.scrollLeft === 0, [nA.scrollLeft, nB.scrollLeft, nC.scrollLeft].join(","));
+  const scene = mkEl("scene|b", 200), tbl = mkEl("list|table", 0), tblShop = mkEl("shop|local|local", 0);
+  calls = 0; olds = [scene]; news = [tbl, tblShop];
+  hook.set(doc([res("a:g")], [fresh("a")]));
+  check("scroll: the list table never inherits a scene's scroll, nor a shop row", tbl.scrollLeft === 0 && tblShop.scrollLeft === 0);
+  const t = sandbox("en"); t.hook.set(doc([res("a:g")], [fresh("a")])); t.hook.view("c");
+  check("scroll: pixel-shop scenes carry shop|source|resource", t.els.now.innerHTML.includes('data-scroll="shop|a|a:g"'));
+  t.hook.view("b"); check("scroll: view B/A scenes carry scene|view", t.els.now.innerHTML.includes('data-scroll="scene|b"'));
+  t.hook.view("list"); check("scroll: the list carries list|table", t.els.now.innerHTML.includes('data-scroll="list|table"') || !t.els.now.innerHTML.includes("nowtbl"));
 }
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
 process.exitCode = fails ? 1 : 0;

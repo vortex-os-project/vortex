@@ -63,6 +63,7 @@
   const hashView = (location.hash.match(/^#now-(a|b|c|list)$/) || [])[1];
   let DOC = null, ERR = null, VIEW = hashView || (VIEWS.includes(lsGet("vx.now.view")) ? lsGet("vx.now.view") : "a");
   let byId = new Map(), pinned = null, timer = null;
+  let curTip = null, tipOff = null; // id of the item whose tooltip is shown; id whose tooltip Esc closed (no re-show until the pointer or focus moves on)
 
   // ── time ──
   function dur(ms) {
@@ -747,7 +748,7 @@
 
   // ── view D: list ──
   function listView(res) {
-    let h = `<div class="nowtbl"><table><thead><tr><th>${esc(tr("tblWhat"))}</th><th>${esc(tr("tblWhere"))}</th><th>${esc(tr("tblState"))}</th><th>${esc(tr("tblTime"))}</th></tr></thead><tbody>`;
+    let h = `<div class="nowtbl" data-scroll="list|table"><table><thead><tr><th>${esc(tr("tblWhat"))}</th><th>${esc(tr("tblWhere"))}</th><th>${esc(tr("tblState"))}</th><th>${esc(tr("tblTime"))}</th></tr></thead><tbody>`;
     const row = (it, r, depth) => `<tr class="it s-${STATE_CLS[it.state] || "unk"}" data-id="${esc(it.id)}" tabindex="0">` +
       `<td style="padding-left:${8 + depth * 18}px">${depth ? "└ " : ""}<span class="kind">${esc(kindLabel(it.kind))}</span> ${esc(it.title)}</td>` +
       `<td>${esc(resLabel(r))}</td><td><span class="pill ${pillCls(it.state)}">${esc(STATE_GLYPH[it.state] + " " + tr(it.state))}</span></td><td class="t">${esc(elapsed(it))}</td></tr>`;
@@ -914,7 +915,7 @@
     let changed = false;
     // only cards that are on screen right now (a state kept for a card that is not drawn is left alone)
     for (const [k, s] of CARDS) if (DRAWN.has(k) && (key === undefined || key === k) && cardOpen(s)) { cardClose(s); changed = true; }
-    if (changed) render({ afterEsc: key });
+    if (changed) render();
     return changed;
   }
   // after a render: states of cards that were not drawn are dropped when they hold nothing, and the rest
@@ -1056,7 +1057,7 @@
       first = false;
       const real = (DOC.resources || []).includes(r) || (DOC.resources || []).some((x) => x && x.id === r.id);
       const cd = real ? card(() => rowCardHtml(r, sourceOf(r.id, byIdSrc), DOC.items, offline, now, false)) || brokenDeviceCard(r) : "";
-      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene" data-scroll="${esc(cardKey(r, sourceOf(r.id, byIdSrc)))}"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
+      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene" data-scroll="shop|${esc(cardKey(r, sourceOf(r.id, byIdSrc)))}"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
         (cd ? `<div class="devside">${cd}</div>` : "") + `</section>`;
     }
     for (const x of srcList) {
@@ -1072,9 +1073,7 @@
   }
 
   // ── render ──
-  // opt.afterEsc: this render follows an Esc that closed cards. The focus then goes to the toggle of the card that
-  // was closed (when one was named), never back to a scene item: that would show its tooltip again.
-  function render(opt) {
+  function render() {
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
     // the separate #devices column is only hidden (by CSS, on this class) while the pixel-shop view is shown
@@ -1091,7 +1090,7 @@
       if (VIEW === "list") body = any ? listView(res) : `<div class="muted">${esc(tr("empty"))}</div>`;
       else {
         if (VIEW === "c") body = rowsHtml(res, sceneWidth(root));
-        else { const sc = (VIEW === "b" ? sceneB : sceneA)(res); body = `<div class="nowscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>`; }
+        else { const sc = (VIEW === "b" ? sceneB : sceneA)(res); body = `<div class="nowscene" data-scroll="scene|${VIEW}"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>`; }
         body += (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(res);
       }
       body += sourcesLine();
@@ -1101,8 +1100,6 @@
     const ae = document.activeElement;
     let keepFocus = null;
     if (ae && root.contains(ae)) for (const a of ["data-id", "data-view", "data-card"]) { const v = ae.getAttribute(a); if (v) { keepFocus = [a, v]; break; } }
-    if (opt && opt.afterEsc !== undefined) keepFocus = ["data-card", opt.afterEsc]; // Esc named a card: its toggle takes the focus
-    else if (opt && keepFocus && keepFocus[0] === "data-id") keepFocus = null;
     // horizontal scroll positions are kept per scene (key = source|resource), not by position in the page
     const scrollKey = (el, i) => (el.getAttribute && el.getAttribute("data-scroll")) || "#" + i;
     const keepScroll = new Map([...root.querySelectorAll(".nowscene, .nowtbl")].map((el, i) => [scrollKey(el, i), el.scrollLeft]));
@@ -1146,6 +1143,7 @@
     const r = (DOC.resources || []).find((x) => x.id === it.resource);
     const rows = popRows(it, r);
     const kids = (it._kids || []).slice(0, 8).map((k) => `<li>${esc(STATE_GLYPH[k.state] || "")} ${esc(kindLabel(k.kind))}: ${esc(k.title)} <span class="muted">${esc(elapsed(k))}</span></li>`).join("");
+    curTip = it.id;
     const p = popEl();
     p.innerHTML = `<div class="ph">${esc(it.title)}</div><dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
       (kids ? `<div class="pk">${esc(tr("kSub"))}</div><ul>${kids}</ul>` : "") + `<div class="hint">${esc(tr("pinHint"))}</div>`;
@@ -1172,14 +1170,40 @@
     const id = g.getAttribute("data-id");
     if (pinned === id) hidePop(true); else { pinned = id; showPop(g); }
   }
+  // Esc: ONE press closes ONE layer, by precedence, decided here and nowhere else.
+  //   1. a menu is open: only the menu closes (menu.js does it and marks the event as handled)
+  //   2. any tooltip is visible, pinned or shown by hover / focus: only the tooltip closes, and it is not shown
+  //      again until the pointer leaves its item (or the focus moves to another item)
+  //   3. pixel-shop view only: the card that has the focus collapses (every open drawn card when none has it);
+  //      the focus stays on the card's toggle
+  // Returns the layer that was closed: "menu" | "tip" | "cards" | "none".
+  function onEscape(e) {
+    if (!e || e.key !== "Escape") return "none";
+    const de = document.documentElement;
+    if (e.defaultPrevented || (de && de.classList && de.classList.contains("vx-menu-open"))) return "menu";
+    if (pop && !pop.hidden) {
+      tipOff = curTip;
+      hidePop(true);
+      if (e.preventDefault) e.preventDefault();
+      return "tip";
+    }
+    if (VIEW !== "c") return "none";
+    const ae = document.activeElement;
+    const box = ae && ae.closest ? ae.closest("[data-cardbox]") : null;
+    if (!escCards(box ? box.getAttribute("data-cardbox") : undefined)) return "none";
+    if (e.preventDefault) e.preventDefault();
+    return "cards";
+  }
   function wire() {
     const root = document.getElementById(ROOT_ID);
     if (!root || root.__nowWired) return;
     root.__nowWired = true;
     const itOf = (e) => e.target.closest && e.target.closest(".it[data-id]");
-    root.addEventListener("mouseover", (e) => { const g = itOf(e); if (g && !pinned) showPop(g); });
-    root.addEventListener("mouseout", (e) => { const g = itOf(e); if (g && !g.contains(e.relatedTarget)) hidePop(false); });
-    root.addEventListener("focusin", (e) => { const g = itOf(e); if (g && !pinned) showPop(g); });
+    // a tooltip that Esc closed stays closed for its item until the pointer leaves it or the focus moves to another item
+    const mayShow = (g) => { const id = g.getAttribute("data-id"); if (tipOff !== null && tipOff !== id) tipOff = null; return !pinned && tipOff !== id; };
+    root.addEventListener("mouseover", (e) => { const g = itOf(e); if (g && mayShow(g)) showPop(g); });
+    root.addEventListener("mouseout", (e) => { const g = itOf(e); if (g && !g.contains(e.relatedTarget)) { if (tipOff === g.getAttribute("data-id")) tipOff = null; hidePop(false); } });
+    root.addEventListener("focusin", (e) => { const g = itOf(e); if (g && mayShow(g)) showPop(g); });
     root.addEventListener("focusout", () => hidePop(false));
     root.addEventListener("click", (e) => {
       const tab = e.target.closest("[data-view]");
@@ -1191,6 +1215,7 @@
       togglePin(g);
     });
     root.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") tipOff = null;
       const tab = e.target.closest("[data-view]");
       if (tab && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
         const i = VIEWS.indexOf(VIEW), n = VIEWS[(i + (e.key === "ArrowRight" ? 1 : VIEWS.length - 1)) % VIEWS.length];
@@ -1200,15 +1225,7 @@
       // SVG <g> has no click(): pin directly (works for table rows too)
       if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); togglePin(g); }
     });
-    // Esc closes a pinned detail layer first; otherwise it closes the card that has the focus (or every open card)
-    document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      const had = !!pinned;
-      hidePop(true);
-      if (had) return;
-      const box = document.activeElement && document.activeElement.closest ? document.activeElement.closest("[data-cardbox]") : null;
-      escCards(box ? box.getAttribute("data-cardbox") : undefined);
-    });
+    document.addEventListener("keydown", onEscape);
     window.addEventListener("scroll", () => { if (!pinned) hidePop(false); }, { passive: true });
   }
 
@@ -1250,6 +1267,6 @@
     let rt = null;
     window.addEventListener("resize", () => { if (VIEW !== "c") return; clearTimeout(rt); rt = setTimeout(render, 150); });
   }
-  window.__vxNowTest = { rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { onEscape, showTip: (el) => showPop(el), tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

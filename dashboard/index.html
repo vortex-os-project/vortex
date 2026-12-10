@@ -117,12 +117,17 @@
   .dev2 .dnote { margin-top:6px; font-size:12px; color:var(--dim); overflow-wrap:anywhere; }
   .dev2 .dms2 { margin-top:8px; display:grid; gap:4px; }
   .dev2 .dm2 { display:grid; grid-template-columns:minmax(0,1fr) var(--spk,72px) auto; align-items:center; gap:8px; min-width:0; }
+  .dev2 { container-type:inline-size; }
+  /* a narrow card (content under 300px) lays each meter out on two lines: the name across the full width, then the graph with the value and pill */
+  @container (max-width:299px) {
+    .dev2 .dm2 { grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"n n" "g v"; row-gap:2px; }
+    .dev2 .dm2 .dml { grid-area:n; } .dev2 .dm2 .spk { grid-area:g; } .dev2 .dm2 .dmvw { grid-area:v; }
+  }
   .dev2 .dm2 .spk { width:100%; height:18px; display:block; overflow:visible; }
   .dev2 .spk path { fill:none; stroke:var(--accent); stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
   .dev2.stale .spk path { stroke:var(--dim); }
   .dev2 .dmvw { display:flex; align-items:baseline; gap:6px; justify-content:flex-end; }
   .dev2 .dmvw .dmv { max-width:none; overflow:visible; }
-  @media (max-width:520px) { .dev2 .dms2 { --spk:0px !important; } } /* a narrow card gives the name the room instead of the graph */
   .dev2 .dmem { margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
   .dev2 .dmemh { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; font-size:12px; }
   .dev2 .dmemu { color:var(--dim); font-variant-numeric:tabular-nums; }
