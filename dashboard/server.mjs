@@ -22,7 +22,8 @@ import { execFile, exec, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
 import { createCollector, resolveCommands } from "./collector.mjs";
-import { createAiDetector, aiMemory, createConfigReader } from "./ai-detect.mjs";
+import { createAiDetector, createConfigReader } from "./ai-detect.mjs";
+import { createRuntimeWatcher, localMemory } from "./runtime-api.mjs";
 import { createNowHistory } from "./now-hist.mjs";
 import { normalizeMemory } from "./now-memory.mjs";
 import { createUsage } from "./usage.mjs";
@@ -1430,8 +1431,9 @@ function localNow(nowMs) {
   const res = { id: "local", label: "", kind: "pc", state: "ok" };
   const meters = collector.meters(); // measured values only; none yet -> no meters key at all
   if (meters.length) res.meters = meters;
-  // while a local AI tool uses the GPU, the GPU memory budget bar (only with a usable single GPU value)
-  const aiMem = aiMemory(collector.getGpu(), aiDetector.getDetected());
+  // while a local AI tool uses the GPU, the GPU memory budget bar (only with a usable single GPU value);
+  // split per model when an enabled local runtime reports models resident in VRAM (runtime-api.mjs)
+  const aiMem = localMemory(collector.getGpu(), aiDetector.getDetected(), runtimeWatcher.getModels());
   if (aiMem) res.memory = aiMem;
   const out = { resources: [res], items: [], quiet: 0 };
   if (!INSTANCE_ROOT) return out;
@@ -4256,13 +4258,19 @@ const collector = createCollector({ run: collectorRunner, commands: collectorCom
 // Test hook: VORTEX_DASHBOARD_AI_PROCS names a JSON file { procs, gpuPids } that replaces the real process scan
 // (the collector test hook alone also replaces it, with an empty list).
 const aiProcsFile = process.env.VORTEX_DASHBOARD_AI_PROCS;
+// One config reader for the scanner and the runtime watcher (the same fail-closed rules for both).
+const dashboardConfig = INSTANCE_ROOT ? createConfigReader({ readFile: () => readFileAsync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"), log: (m) => console.log(m) }) : async () => ({});
 const aiDetector = createAiDetector({
   commands: collectorCommands,
-  getConfig: INSTANCE_ROOT ? createConfigReader({ readFile: () => readFileAsync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"), log: (m) => console.log(m) }) : async () => ({}),
+  getConfig: dashboardConfig,
   // with the collector test hook and no process file the scan sees an empty process list (tests stay hermetic)
   listProcesses: aiProcsFile ? async () => JSON.parse(await readFileAsync(aiProcsFile, "utf8")) : collectorRunner ? async () => ({ procs: [], gpuPids: null }) : undefined,
 });
 aiDetector.start();
+// Opt-in local runtime queries (dashboard/runtime-api.mjs): only the runtimes enabled in `dashboard.localRuntimes`
+// are asked, on 127.0.0.1, in the background. Nothing configured (the default) means no request at all.
+const runtimeWatcher = createRuntimeWatcher({ getConfig: dashboardConfig });
+runtimeWatcher.start();
 // Wait for the first sample, at most 3 s, then listen either way (GPU fields stay absent until a success).
 await collector.startupWait();
 collector.start();

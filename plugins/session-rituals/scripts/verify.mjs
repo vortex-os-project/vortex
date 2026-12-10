@@ -19,8 +19,11 @@ import { fileURLToPath } from "node:url";
 import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
 import { runSlash, runSlashArgv } from "@vortex-os/slash-commands";
 import { sqlite as ontosSqlite, sync as ontosSync } from "@vortex-os/ontos";
+// init / update must not touch a local AI runtime's port on the machine running the suite (hermetic);
+// child processes inherit it. The probe itself is tested in scripts/dashboard-runtime-api.test.mjs.
+process.env.VORTEX_RUNTIME_PROBE = "0";
 /** The monorepo root (this file lives at plugins/session-rituals/scripts/). */
-const repoRootForVerify = () => join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const repoRootForVerify =() => join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 /**
  * What a host would still read as an import: an `@word` at a line start or after
  * whitespace, outside code spans and fenced blocks. Written independently of the
