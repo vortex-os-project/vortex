@@ -29,7 +29,7 @@ export const ORIGIN_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const PUBLISH_EPOCH_RE = /^([0-9a-f]{32}):(\d{1,15})$/;
 const ORIGIN_STATES = new Set(["ok", "stale", "down", "unpublished"]);
 const LEGACY = "*"; // the implicit origin of a document without `origins` (never a valid listed id)
-const SEEN_VALUES = 8; // first-received times remembered per origin (most recent values)
+export const SEEN_MAX = 1024; // first-receipt records kept per source (time-bounded; the oldest go first beyond this)
 const MAX_ORIGINS = 32;
 const MAX_COUNTS = 8;
 export const NOW_ITEM_STATES = new Set(["running", "queued", "held", "waiting", "done", "failed", "stopped", "unknown"]);
@@ -63,19 +63,38 @@ export function parsePublishEpoch(v) {
   return Number.isSafeInteger(counter) ? { id: m[1], counter } : null;
 }
 
-// One origin's time record. `seen` (Map value → first received ms) belongs to this origin and is updated.
+/**
+ * First-receipt memo of one source: Map("<origin id>\u0000<observedAt>" → { first, until }). A sample (one origin's
+ * observation time) is recorded the first time it is received, whatever happens to it then (clock skew, an
+ * origin missing from the next document, many other samples in between), and kept until `until` =
+ * max(observedAt, first) + 120 s: from then on the sample is past its deadline whatever its first receipt was, so
+ * forgetting it cannot extend anything. Beyond SEEN_MAX records the oldest go first (only far-future samples
+ * stay that long). → the record.
+ */
+export function seenSample(seen, key, obs, receivedMs) {
+  let rec = seen.get(key);
+  if (!rec) {
+    rec = { first: receivedMs, until: Math.max(obs, receivedMs) + NOW_KEEP_MS };
+    seen.set(key, rec);
+    while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value);
+  }
+  return rec;
+}
+/** Drop the records of samples that are past their deadline anyway. */
+export function pruneSeen(seen, nowMs) {
+  for (const [k, rec] of seen) if (!(rec && rec.until >= nowMs)) seen.delete(k);
+}
+
+// One origin's time record; its sample is recorded in `seen` (above).
 function timeOrigin(srcId, id, label, declared, observedRaw, receivedMs, seen) {
   const o = { key: `${srcId}/${id}`, id, label, state: ORIGIN_STATES.has(declared) ? declared : "down" };
   const obs = typeof observedRaw === "string" ? Date.parse(observedRaw) : NaN;
   // what the publisher says first (an unpublished origin has no time at all), then a time that cannot be used
   if (!Number.isFinite(obs)) { if (o.state === "ok") o.state = "down"; o.lapse = o.state; return o; }
+  // recorded BEFORE the skew check: a sample first seen far ahead keeps that first receipt when it comes closer
+  const rec = seenSample(seen, id + "\u0000" + new Date(obs).toISOString(), obs, receivedMs);
   if (obs - receivedMs > NOW_FUTURE_MAX_MS) { o.lapse = o.state === "ok" ? "skew" : o.state; return o; }
-  const v = new Date(obs).toISOString();
-  const first = seen.has(v) ? seen.get(v) : receivedMs;
-  seen.delete(v);
-  seen.set(v, first); // most recent last
-  while (seen.size > SEEN_VALUES) seen.delete(seen.keys().next().value);
-  const eff = Math.min(obs, first);
+  const eff = Math.min(obs, rec.first);
   o.observedAt = new Date(eff).toISOString();
   if (o.state !== "ok") { o.lapse = o.state; return o; }
   o.expiresAt = new Date(eff + NOW_KEEP_MS).toISOString();
@@ -85,7 +104,8 @@ function timeOrigin(srcId, id, label, declared, observedRaw, receivedMs, seen) {
 /**
  * Normalize a remote vortex-now/1 document of source `srcId`: clip strings, whitelist states, prefix ids with
  * "<srcId>:", resolve origins and apply the rules above (values of origins that are already not live are
- * removed). `seen` (Map origin id → Map) carries first-received times across calls for this source.
+ * removed). `seen` (the source's first-receipt memo, see seenSample) is updated by every document received, kept
+ * or not: recording a first receipt can only make a deadline earlier. A non-array `origins` throws (invalid).
  * → { resources, items, notices, origins, publishEpoch?, withdrawn? }. Throws only on a programming error.
  */
 export function normalizeNowDoc(doc, srcId, { receivedMs = Date.now(), seen = new Map() } = {}) {
@@ -94,6 +114,9 @@ export function normalizeNowDoc(doc, srcId, { receivedMs = Date.now(), seen = ne
     return { resources: [], items: [], notices: [], origins: [], withdrawn: true, ...(doc.publishEpoch !== undefined ? { publishEpoch: doc.publishEpoch } : {}) };
   }
   const pre = srcId + ":";
+  // `origins` present but not a list is not an old document: refused (its elements would pass unattributed)
+  if (doc && typeof doc === "object" && Object.hasOwn(doc, "origins") && !Array.isArray(doc.origins)) throw new TypeError("origins must be an array");
+  pruneSeen(seen, receivedMs);
   const listed = Array.isArray(doc?.origins);
   const origins = new Map();
   if (listed) {
@@ -103,14 +126,11 @@ export function normalizeNowDoc(doc, srcId, { receivedMs = Date.now(), seen = ne
     for (const o of raw) {
       const id = typeof o?.id === "string" ? o.id : "";
       if (!ORIGIN_RE.test(id) || n.get(id) !== 1) continue; // an origin listed twice names nothing
-      if (!seen.has(id)) seen.set(id, new Map());
-      origins.set(id, timeOrigin(srcId, id, nowStr(o.label, 40), o.state, o.observedAt, receivedMs, seen.get(id)));
+      origins.set(id, timeOrigin(srcId, id, nowStr(o.label, 40), o.state, o.observedAt, receivedMs, seen));
     }
   } else {
-    if (!seen.has(LEGACY)) seen.set(LEGACY, new Map());
-    origins.set(LEGACY, timeOrigin(srcId, LEGACY, "", "ok", doc?.generatedAt, receivedMs, seen.get(LEGACY)));
+    origins.set(LEGACY, timeOrigin(srcId, LEGACY, "", "ok", doc?.generatedAt, receivedMs, seen));
   }
-  for (const k of [...seen.keys()]) if (!origins.has(k)) seen.delete(k);
   const keyOf = (oid) => origins.get(oid).key;
   // origin of an element (or a field, with `fallback` = its resource's origin id) → origin id, or null
   const resolve = (raw, fallback) => {

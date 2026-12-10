@@ -24,7 +24,7 @@ import { EXTRA_PAGES } from "./pages.mjs";
 import { createCollector, resolveCommands } from "./collector.mjs";
 import { createAiDetector, aiMemory, createConfigReader } from "./ai-detect.mjs";
 import { createNowHistory } from "./now-hist.mjs";
-import { normalizeNowDoc, expireNowBody, earliestExpiry, parsePublishEpoch, nowStr, nowIso, nowTag, NOW_ITEM_STATES } from "./now-normalize.mjs";
+import { normalizeNowDoc, expireNowBody, pruneSeen, earliestExpiry, parsePublishEpoch, nowStr, nowIso, nowTag, NOW_ITEM_STATES } from "./now-normalize.mjs";
 import { openApprovals, ID_RE } from "./now-approvals.mjs";
 import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, probeTls, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, recordKey, routeEntry, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
 import { createUsage } from "./usage.mjs";
@@ -1247,7 +1247,7 @@ function nowCurrentMark(id) {
   return g.store.mark(id);
 }
 // Forget everything of a source that was fetched under an approval (either address): abort its request, drop
-// cache, history, first-received times and publishing mark.
+// cache, history and publishing mark (first-receipt records stay: they only ever make deadlines earlier).
 function nowForgetApproved(id) {
   const flights = nowInflight.get(id);
   // Test hook: VORTEX_DASHBOARD_TEST_KEEP_INFLIGHT=1 leaves requests running so the cache-store check is exercised.
@@ -1549,26 +1549,25 @@ function localNow(nowMs) {
 }
 
 // ── remote documents: origins, time rules and publishing marks (now-normalize.mjs) ──
-// id -> Map(origin id -> Map(observedAt value -> first received ms)): the "first received" half of each
-// origin's effective observation time, kept per source across fetches (a repeated or future time never
-// extends how long its values are shown).
+// id -> first-receipt memo (now-normalize.mjs seenSample): the "first received" half of each sample's effective
+// observation time. Every received document records into it, kept or not, and nothing but time empties it (not a
+// reset, a revocation, a re-pointed source or an origin missing from a document), so a sample received again can
+// never get a later deadline.
 const nowSeen = new Map();
 // id -> { id, counter }: the newest publishing mark (`publishEpoch`) taken from a source
 const nowPublish = new Map();
 // The LAN address of a feed gets this long to prove its identity (TLS against the feed's CA) before the
 // outside address is used instead.
 const NOW_LAN_PROBE_MS = 1000;
-// A COPY of a source's first-received times for one fetch; it replaces the kept one only when the refresher keeps
-// that fetch's result (a dropped or late result must not change them).
-function nowSeenCopy(id) {
-  const m = nowSeen.get(id);
-  return new Map(m ? [...m].map(([k, v]) => [k, new Map(v)]) : []);
+function nowSeenOf(id) {
+  let m = nowSeen.get(id);
+  if (!m) { m = new Map(); nowSeen.set(id, m); }
+  return m;
 }
-// Everything this server keeps of a source's documents: cache, history, first-received times, publishing mark.
+// What this server keeps of a source's documents: cache, history, publishing mark (the first-receipt memo stays).
 function nowResetSource(id) {
   nowRemoteCache.delete(id);
   nowHist.drop(id);
-  nowSeen.delete(id);
   nowPublish.delete(id);
 }
 
@@ -1614,7 +1613,6 @@ function nowLiveResult(result, nowMs) {
 // used only for the last good picture.
 async function fetchNowSource(src, hit) {
   const nowMs = Date.now();
-  const seen = nowSeenCopy(src.id);
   const meta = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString() };
   let result;
   try {
@@ -1641,7 +1639,7 @@ async function fetchNowSource(src, hit) {
       }
       text = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
     } finally { clearTimeout(timer); }
-    result = nowAcceptDoc(text, src, Date.now(), meta, seen);
+    result = nowAcceptDoc(text, src, Date.now(), meta, nowSeenOf(src.id));
   } catch (e) {
     meta.error = nowSourceErrorText(e);
     // keep the last good picture (its values still expire on their own deadlines) instead of an empty slot —
@@ -1653,7 +1651,7 @@ async function fetchNowSource(src, hit) {
       : { meta, resources: [], items: [], notices: [] };
   }
   const lastGood = result.meta.ok ? result : hit && hit.url === src.url ? hit.lastGood : undefined;
-  return { url: src.url, at: nowMs, result, lastGood, seen };
+  return { url: src.url, at: nowMs, result, lastGood };
 }
 
 // One fetch of an AUTHENTICATED source. Before anything is sent: the configuration is re-read (unreadable →
@@ -1716,7 +1714,6 @@ async function fetchAuthedSource(src, hit) {
 // The send itself (synchronously after the plan was checked) and the result entry.
 async function nowSendAuthed(src, hit, meta0, { snap, mark, key }, route) {
   const nowMs = Date.now();
-  const seen = nowSeenCopy(src.id);
   const meta = { ...meta0, approval: mark, route };
   const call = sendSnapshot(snap, { timeoutMs: NOW_REMOTE_TIMEOUT_MS, maxBytes: NOW_REMOTE_MAX_BYTES });
   const flight = { abort: call.abort, mark };
@@ -1724,23 +1721,27 @@ async function nowSendAuthed(src, hit, meta0, { snap, mark, key }, route) {
   nowInflight.get(src.id).add(flight);
   let result;
   try {
-    result = nowAcceptDoc(await call.promise, src, Date.now(), meta, seen);
+    result = nowAcceptDoc(await call.promise, src, Date.now(), meta, nowSeenOf(src.id));
   } catch (e) {
     meta.error = e instanceof SyntaxError ? "invalid JSON" : e instanceof NowSourceError ? e.message : feedErrorText(e);
     // the last good picture is kept (marked stale) only when it was fetched from this url under THIS approval
     // ... and never for a request this server cut itself (a forget dropped that picture on purpose)
     const same = hit && hit.url === src.url && hit.mark === mark && meta.error !== "aborted";
     const prev = !same ? null : hit.result?.meta?.ok ? hit.result : (hit.lastGood || null);
-    result = prev
-      ? { ...prev, meta: { ...prev.meta, ok: false, stale: true, error: meta.error, fetchedAt: meta.fetchedAt, approval: mark, route } }
-      : { meta, resources: [], items: [], notices: [] };
+    if (prev) {
+      // the picture is old, the reasons are this fetch's own (a LAN failure of an earlier fetch is not repeated)
+      const m = { ...prev.meta, ok: false, stale: true, error: meta.error, fetchedAt: meta.fetchedAt, approval: mark, route };
+      if (meta.lanError) m.lanError = meta.lanError; else delete m.lanError;
+      result = { ...prev, meta: m };
+    } else result = { meta, resources: [], items: [], notices: [] };
   } finally {
     const set = nowInflight.get(src.id);
     if (set) { set.delete(flight); if (!set.size) nowInflight.delete(src.id); }
   }
-  const sameApproval = hit && hit.url === src.url && hit.mark === mark;
+  // a request this server cut itself (a forget) passes on no earlier picture either
+  const sameApproval = hit && hit.url === src.url && hit.mark === mark && meta.error !== "aborted";
   return {
-    url: src.url, mark, key, at: nowMs, seen,
+    url: src.url, mark, key, at: nowMs,
     result,
     lastGood: result.meta.ok ? result : sameApproval ? hit.lastGood : undefined,
   };
@@ -1785,7 +1786,6 @@ function nowRefreshLoop(id) {
       if (entry.mark === null) { nowRemoteCache.set(id, entry); nowHist.drop(id); return; } // refused: nothing to show or record
     }
     if (!nowPublishGate(id, entry)) return;
-    if (entry.seen) nowSeen.set(id, entry.seen);
     nowRemoteCache.set(id, entry);
     const t = Date.now();
     const live = nowLiveResult(entry.result, t);
@@ -1822,7 +1822,9 @@ function syncNowRefreshers(sources) {
     nowResetSource(id); // a re-pointed source starts over; a removed one is pruned below anyway
   }
   for (const id of [...nowRemoteCache.keys()]) if (!ids.has(id)) nowResetSource(id);
-  for (const id of [...nowSeen.keys(), ...nowPublish.keys()]) if (!ids.has(id)) nowResetSource(id);
+  for (const id of [...nowPublish.keys()]) if (!ids.has(id)) nowResetSource(id);
+  // memos of sources no longer configured stay while they hold records that still matter (time empties them)
+  for (const [id, m] of [...nowSeen]) { if (ids.has(id)) continue; pruneSeen(m, Date.now()); if (!m.size) nowSeen.delete(id); }
   nowHist.prune(ids);
   for (const s of sources) {
     if (nowRefreshers.has(s.id)) continue;

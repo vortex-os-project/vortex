@@ -360,25 +360,24 @@ function makeStore(paths, nonce, state, recreated, holder) {
      * for it in this process); `persisted: false` tells the caller the file still holds the approval. A later
      * revoke of the same source retries the save, so it never reports success while the file disagrees.
      */
-    revoke(id) {
-      const e = st.entries.get(id);
-      if (!e || e.state !== "approved") {
-        if (!unsaved.has(id) && !st.pending.has(id)) return { changed: false, persisted: true };
-        // an earlier revocation that could not be saved (or an open preview): save the current state now
-        const retry = unsaved.has(id);
-        const next = { ...st, pending: new Map(st.pending) };
-        next.pending.delete(id);
-        st = next;
-        try { save(next); } catch { return { changed: retry, persisted: !retry }; }
-        return { changed: retry, persisted: true };
-      }
-      const next = bump(st);
-      next.entries.set(id, { state: "revoked", counter: next.counter });
-      next.pending.delete(id);
+    revoke(id) { return store.revokeMany([id]); },
+    /**
+     * Revoke several records (the addresses of one source) in ONE file write: either all of them are revoked on
+     * disk or none is, so a crash in between can never leave one address approved. Same contract as revoke.
+     */
+    revokeMany(ids) {
+      const approved = ids.filter((id) => st.entries.get(id)?.state === "approved");
+      // an earlier revocation that could not be saved (or an open preview) is saved now
+      const retry = ids.some((id) => unsaved.has(id));
+      if (!approved.length && !retry && !ids.some((id) => st.pending.has(id))) return { changed: false, persisted: true };
+      const next = approved.length ? bump(st) : { ...st, entries: new Map(st.entries), pending: new Map(st.pending) };
+      for (const id of approved) next.entries.set(id, { state: "revoked", counter: next.counter });
+      for (const id of ids) next.pending.delete(id);
+      const changed = approved.length > 0 || retry;
       let persisted = true;
-      try { save(next); } catch { persisted = false; unsaved.add(id); }
+      try { save(next); } catch { persisted = !changed; for (const id of approved) unsaved.add(id); }
       st = next;
-      return { changed: true, persisted };
+      return { changed, persisted };
     },
     /** Rewrite the lock with extra owner info (the server's port once it listens). */
     announce(meta) {

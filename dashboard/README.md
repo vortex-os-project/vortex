@@ -119,7 +119,8 @@ refused. A source like this sends no credential and needs no approval.
   is not set (or only blank), the source is not fetched and shows `missing env <NAME>`.
 - `ca` (optional) is a PEM file, relative to the instance folder or absolute: the
   server certificate must chain to it and match the URL's host name or IP
-  address. Without `ca`, the system trust store is used.
+  address. Without `ca`, the system trust store is used. The file must be a regular
+  file of at most 256 KB (a folder, a pipe or a device is refused without being read).
 - The URL must be `https`, with no user name or password, no query (`?`) and no
   fragment (`#`), and no header value may appear inside it (see below). A literal `token` in
   the config is never sent (the source shows `token in config is never sent`).
@@ -145,6 +146,8 @@ refused. A source like this sends no credential and needs no approval.
   (`changed since preview`).
 - No credential value may appear in the URL, however short and in any spelling
   (as written, normalized, percent-decoded); such a source shows `credential in url`.
+  For a feed with a LAN address, the credentials of BOTH addresses are checked against
+  both URLs, so a key of one address can never leave in the other address's URL.
 - A `sources` entry that carries `tokenEnv`, `token`, `headers` or `ca` is treated
   the same way (https only, approval needed). `sources` and `feeds` share one id
   namespace: an id used more than once across both lists rejects every entry with
@@ -296,13 +299,20 @@ deadlines with its own clock):
 - **Deadline.** Each origin's effective observation time is the earlier of its
   `observedAt` and the moment this dashboard first received that `observedAt` value, so
   receiving the same value again, or a time in the future, never makes values last longer.
+  The first receipt of each (origin, `observedAt`) is remembered from the moment it arrives,
+  also when it is too far ahead to show, when the origin is missing from a later document,
+  or after a revocation, and is forgotten only once that sample is past its deadline anyway.
   Values are shown until that time + 120 seconds. After it, and while the origin's own
   `state` is not `ok`, a resource keeps only its name and kind, with "stale, last observed
   HH:MM" (or "unreachable", "not deployed"); its state, note, meters, counts, memory bar,
   work items and that origin's notices are gone. An `observedAt` that is missing or
   unreadable counts as `down`; one more than 5 minutes ahead shows nothing ("clock skew").
 - A document without `origins` is one origin observed at its `generatedAt`, under the
-  same rules (a missing `generatedAt` shows no values).
+  same rules (a missing `generatedAt` shows no values). A document whose `origins` is
+  present but not a list is refused (`invalid document`).
+- Freshness is judged per value: a card is dimmed (and its warnings held back) only when
+  its own state's origin lapsed or the page cannot reach the dashboard server; another
+  origin of the same source running out is shown on the sources line, not on this card.
 - **Publishing.** `publishEpoch` is a random id the publisher draws at every start plus a
   counter it raises whenever publishing opens or closes. When the id changes, everything
   kept from the previous id is dropped; an answer with the same id and a smaller counter
@@ -437,8 +447,10 @@ empty):
   the 5-second slots in between repeat the previous value (normal 10-second reports make an unbroken
   line); after a longer silence, or while the source is stale or failing, the slots are `null`.
 - A `hist` sent by a remote source is ignored.
-- Key: source, resource, meter position, label and unit. If a meter's label or unit changes, its
-  history starts over. Within one resource, a second meter with the same label and unit gets none.
+- Key: source, resource and the meter's identity: its origin (remote), label and unit, never its
+  position (a meter of another origin dropping out does not move a live meter onto a foreign line).
+  If a meter's label or unit changes, its history starts over. Within one resource, a second meter
+  with the same origin, label and unit gets none.
   Only finite numbers are recorded.
 - Limits: 4 meters per resource, 32 resources in all, applied when the response is built in display
   order (this PC first, then sources in configuration order), whatever order reports arrived in. History of a source removed from the configuration, or of a resource missing from a source's

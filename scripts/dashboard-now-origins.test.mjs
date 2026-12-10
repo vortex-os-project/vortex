@@ -111,6 +111,53 @@ const gpuRes = (extra = {}) => ({
   ok(parsePublishEpoch("a".repeat(32) + ":7")?.counter === 7 && parsePublishEpoch("A".repeat(32) + ":1") === null && parsePublishEpoch("x:1") === null && parsePublishEpoch(5) === null, "publishEpoch format");
 }
 
+// ── 2b. the first-receipt memo survives every path (review round 1, item 1) ──
+{
+  const one = (seen, recv, obs, withOrigin = true) => normalizeNowDoc({ schema: "vortex-now/1", origins: withOrigin ? [{ id: "o", state: "ok", observedAt: iso(obs) }] : [],
+    resources: [{ id: "r", origin: "o", meters: [{ label: "x", value: 1 }] }] }, "s", { receivedMs: recv, seen });
+  // first seen 330 s ahead (clock skew), the same sample again every 20 s: once inside the window it is already
+  // anchored at its first receipt, so it never lives past first receipt + 120 s
+  const s1 = new Map();
+  const ahead = T0 + 330_000;
+  const live = [];
+  for (let t = T0; t <= T0 + 200_000; t += 20_000) live.push([t - T0, one(s1, t, ahead).resources[0]?.meters.length || 0]);
+  ok(live.every(([dt, n]) => n === 0 || dt < 120_000), `a sample first seen far ahead keeps its first receipt (${JSON.stringify(live.filter(([, n]) => n))})`);
+  // the origin missing from one document, then the same sample again: no new deadline
+  const s2 = new Map();
+  const a = one(s2, T0, T0 + 240_000);
+  one(s2, T0 + 130_000, 0, false);
+  const back = one(s2, T0 + 135_000, T0 + 240_000);
+  ok(a.origins[0].expiresAt === iso(T0 + 120_000) && back.resources[0].meters.length === 0, "an origin missing from one document does not reset its samples' first receipt");
+  // many other samples in between do not push the first receipt out
+  const s3 = new Map();
+  one(s3, T0, T0 + 240_000);
+  for (let i = 1; i <= 20; i++) one(s3, T0 + i * 1000, T0 + i * 1000);
+  ok(one(s3, T0 + 30_000, T0 + 240_000).origins[0].expiresAt === iso(T0 + 120_000), "twenty other samples in between keep the first receipt");
+  // records leave only once their sample is past its deadline anyway
+  ok(s3.size > 0 && (one(s3, T0 + 400_000, T0 + 400_000), [...s3.keys()].every((k) => !k.endsWith(iso(T0 + 240_000)))), "a record goes once its sample cannot be live any more");
+  // `origins` that is present but not a list is refused (item 2)
+  for (const bad of [null, {}, "x"]) {
+    let threw = false;
+    try { normalizeNowDoc({ schema: "vortex-now/1", generatedAt: iso(T0), origins: bad, resources: [{ id: "r" }], items: [{ id: "i", title: "t" }], notices: [{ text: "n" }] }, "s", { receivedMs: T0 }); } catch { threw = true; }
+    ok(threw, `origins ${JSON.stringify(bad)}: the document is refused (not read as an old one)`);
+  }
+}
+// ── 2c. meter history follows the meter, not its position (item 3) ──
+{
+  const { createNowHistory } = await import("../dashboard/now-hist.mjs");
+  const h = createNowHistory();
+  const A = { label: "A", value: 1, unit: "%", origin: "s/a" }, B = { label: "B", value: 2, unit: "°C", origin: "s/b" };
+  let t = 10_000_000;
+  for (let i = 0; i < 6; i++, t += 5000) h.observeRemote("s", t, { ok: true, generatedAt: iso(t) }, [{ id: "s:r", meters: [A, { ...B, value: 2 + i }] }]);
+  // A's origin expired: only B is left, now first in the list
+  h.observeRemote("s", t, { ok: true, generatedAt: iso(t) }, [{ id: "s:r", meters: [{ ...B, value: 9 }] }]);
+  const shown = h.decorate([{ id: "s", resources: [{ id: "s:r", meters: [{ ...B, value: 9 }] }] }])[0].resources[0].meters[0].hist;
+  const pts = shown?.v.filter((x) => x !== null) || [];
+  ok(pts.length === 7 && pts.at(-1) === 9 && pts[0] === 2, `the live meter keeps its whole line when another origin's meter drops out (${JSON.stringify(pts)})`);
+  const twin = h.decorate([{ id: "s", resources: [{ id: "s:r", meters: [{ ...A, origin: "s/x" }, { ...B, value: 9 }] }] }])[0].resources[0].meters;
+  ok(!twin[0].hist && !!twin[1].hist, "a meter with the same label from another origin never inherits a line");
+}
+
 // ── 3. the server: publishing marks, deadlines, old documents ───────────────
 const root = mkdtempSync(join(tmpdir(), "vx-origins-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
@@ -288,6 +335,24 @@ const labRes = (extra = {}) => ({ id: "lab:gpu", label: "GPU", kind: "gpu", stat
   ok(/stale, last observed \d\d:\d\d/.test(p.now.innerHTML), "page: the card says stale, last observed HH:MM");
   p.hook.showTip({ getAttribute: () => "lab:a", getBoundingClientRect: () => ({ left: 0, top: 0, width: 1, height: 1, bottom: 1 }), classList: { add() {} } });
   ok(!p.hook.tipVisible(), "page: a detail of an expired item does not open again");
+  // a detail opened by hover (not pinned) closes when its item expires (item 5)
+  const p3 = page();
+  await sleep(10);
+  const obs3 = Date.now() - 100_000;
+  const s3 = src({ origins: [{ key: "lab/o", id: "o", state: "ok", observedAt: new Date(obs3).toISOString(), expiresAt: new Date(obs3 + 120_000).toISOString() }] });
+  p3.fetches[0].resolve(pdoc([s3], [labRes()], [{ id: "lab:a", origin: "lab/o", title: "job", state: "running", resource: "lab:gpu" }]));
+  await sleep(20);
+  p3.hook.showTip({ getAttribute: () => "lab:a", getBoundingClientRect: () => ({ left: 0, top: 0, width: 1, height: 1, bottom: 1 }), classList: { add() {} } });
+  const openBefore = p3.hook.tipVisible();
+  p3.hook.expire(obs3 + 121_000);
+  p3.hook.view("a");
+  ok(openBefore && !p3.hook.tipVisible(), "page: a detail opened by hover closes once its item expired");
+  // another origin of the same source running out leaves a live hot reading alone (item 4)
+  const p4 = page();
+  const hot = { id: "lab:gpu", label: "GPU", kind: "gpu", state: "busy", origin: "lab/g", stateOrigin: "lab/g", meters: [{ label: "GPU temp", value: 95, unit: "°C", warn: 85, crit: 90, origin: "lab/g" }] };
+  const s4 = src({ stale: true, origins: [{ key: "lab/g", id: "g", state: "ok", observedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() }, { key: "lab/gate", id: "gate", state: "stale", lapse: "stale", observedAt: new Date(Date.now() - 200_000).toISOString() }] });
+  const card = p4.hook.rowCard(hot, s4, [], false, Date.now(), false);
+  ok(/data-cs="warn"/.test(card) && !/devcard[^"]* stale/.test(card) && card.includes("high"), "page: a lapsed gate origin neither dims the GPU card nor hides its high temperature");
   // the timer alone: registered at 1 s, and it removes values past their deadline without any answer
   const p2 = page();
   await sleep(10);

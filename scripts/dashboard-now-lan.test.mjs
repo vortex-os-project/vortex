@@ -38,7 +38,13 @@ const LAN_TOKEN = "lan-FFFF6666-secret", OUT_TOKEN = "out-GGGG7777-secret";
 const hits = [];
 let tlsLan = 0;
 const doc = (rid) => JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: rid, label: rid, state: "ok" }] });
-const handler = (name) => (req, res) => { hits.push({ srv: name, auth: req.headers.authorization }); res.writeHead(200, { "content-type": "application/json" }); res.end(doc(name)); };
+const fail = { lan: false, out: false }; // answer HTTP 500 instead
+const handler = (name) => (req, res) => {
+  hits.push({ srv: name, auth: req.headers.authorization });
+  if (fail[name]) { res.writeHead(500); res.end(); return; }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(doc(name));
+};
 let lanSrv = https.createServer({ cert: lanGood.cert, key: lanGood.key }, handler("lan"));
 lanSrv.on("secureConnection", () => { tlsLan++; });
 const outSrv = https.createServer({ cert: outGood.cert, key: outGood.key }, handler("out"));
@@ -98,6 +104,43 @@ async function approve(...args) {
 }
 const QUIET = 1500;
 
+// ── units: a key of one address in the other address's URL, the CA file, revoking both addresses at once ──
+{
+  const { parseNowSources, buildSnapshot, routeEntry } = await import("../dashboard/now-feeds.mjs");
+  const uenv = { OUT_K: "outKey-HHHH8888", LAN_K: "lanKey-IIII9999" };
+  const feedOf = (url, lanUrl, extra = {}) => parseNowSources({ dashboard: { now: { feeds: [{ id: "f", url, tokenEnv: "OUT_K", lan: { url: lanUrl, tokenEnv: "LAN_K", ca: ".agent/certs/lan-ca.pem", ...extra } }] } } }).sources[0];
+  const f1 = feedOf("https://out.example/lanKey-IIII9999/now", "https://127.0.0.1/now");
+  ok(buildSnapshot(f1, { instanceRoot: inst, env: uenv }).error === "credential in url", "the LAN key inside the outside URL is refused");
+  const f2 = feedOf("https://out.example/now", "https://127.0.0.1/outKey-HHHH8888");
+  ok(buildSnapshot(routeEntry(f2, "lan"), { instanceRoot: inst, env: uenv }).error === "credential in url", "the outside key inside the LAN URL is refused");
+  const f3 = feedOf("https://out.example/now", "https://127.0.0.1/now");
+  ok(!buildSnapshot(f3, { instanceRoot: inst, env: uenv }).error && !buildSnapshot(routeEntry(f3, "lan"), { instanceRoot: inst, env: uenv }).error, "clean URLs pass on both addresses");
+  // a CA path that is not a regular file, or too large: refused without reading it all
+  mkdirSync(join(inst, ".agent", "certs", "adir"), { recursive: true });
+  writeFileSync(join(inst, ".agent", "certs", "big.pem"), "x".repeat(300 * 1024));
+  const caErr = (ca) => buildSnapshot(feedOf("https://out.example/now", "https://127.0.0.1/now", { ca }) && routeEntry(feedOf("https://out.example/now", "https://127.0.0.1/now", { ca }), "lan"), { instanceRoot: inst, env: uenv }).error;
+  ok(["CA file is not a regular file", "CA file unreadable"].includes(caErr(".agent/certs/adir")), `a CA path that is a folder is refused (${caErr(".agent/certs/adir")})`);
+  ok(caErr(".agent/certs/big.pem") === "CA file too large", "a CA file over 256 KB is refused");
+  // revoking both addresses is ONE file write: a write that fails leaves both approved on disk, never one
+  const uh = join(root, "unit-home"), ui = join(root, "unit-inst");
+  mkdirSync(uh, { recursive: true }); mkdirSync(ui, { recursive: true });
+  const st = apprMod.openApprovals(ui, { holder: "cli", home: uh }).store;
+  st.approve("f", "a".repeat(64)); st.approve("f:lan", "b".repeat(64));
+  const c0 = st.counter;
+  const file = st.paths.file;
+  const disk = () => JSON.parse(readFileSync(file, "utf8"));
+  const r1 = st.revokeMany(["f", "f:lan"]);
+  ok(r1.changed && r1.persisted && disk().counter === c0 + 1 && disk().entries.f.state === "revoked" && disk().entries["f:lan"].state === "revoked", "both addresses revoked in one write (counter +1)");
+  st.approve("f", "a".repeat(64)); st.approve("f:lan", "b".repeat(64));
+  const before = readFileSync(file, "utf8");
+  rmSync(file); mkdirSync(file); // the next write cannot replace the file
+  const r2 = st.revokeMany(["f", "f:lan"]);
+  rmSync(file, { recursive: true, force: true }); writeFileSync(file, before);
+  const after = apprMod.parseState(readFileSync(file, "utf8"));
+  ok(!r2.persisted && st.mark("f") === null && st.mark("f:lan") === null && after.entries.get("f").state === "approved" && after.entries.get("f:lan").state === "approved", "a failed write revokes both in memory and changes neither on disk (never one of the two)");
+  st.close();
+}
+
 try {
   await startDash();
   // 1. only the outside address approved: no TLS connection to the LAN address at all
@@ -122,22 +165,41 @@ try {
   await sleep(QUIET);
   ok(meta(d)?.lanError === "certificate not trusted", `the source says why the LAN address was not used (${meta(d)?.lanError})`);
   ok(meta(d)?.route === "outside" && count("lan") === lanBefore, `another CA on the LAN address: no request reaches it, outside used (${lanBefore}->${count("lan")})`);
-  lanSrv.setSecureContext({ cert: lanGood.cert, key: lanGood.key });
-  d = await until((x) => meta(x)?.route === "lan");
-  ok(meta(d)?.route === "lan", "the right certificate again: back to the LAN address");
-  // 4. the LAN address accepts connections but never answers the handshake: outside within about a second
+  // 4. the LAN address accepts connections but never answers the handshake, and the outside one fails too: the
+  // source shows THIS fetch's LAN reason (timeout), not the earlier one (certificate not trusted)
   await new Promise((r) => { lanSrv.closeAllConnections?.(); lanSrv.close(r); });
   const held = [];
   const silent = net.createServer((s) => { held.push(s); });
   await new Promise((r, j) => { silent.once("error", j); silent.listen(LAN, "127.0.0.1", r); });
-  const t0 = Date.now();
+  fail.out = true;
+  d = await until((x) => meta(x)?.error === "HTTP 500");
+  ok(meta(d)?.error === "HTTP 500" && meta(d)?.lanError === "timeout", `a failed fetch carries its own LAN reason (${meta(d)?.lanError})`);
+  // ... and once the outside address answers again, it is used within the 1 s LAN check (not the 5 s request limit)
   const outB = count("out");
-  d = await until((x) => meta(x)?.route === "outside" && count("out") > outB);
-  ok(meta(d)?.route === "outside" && held.length > 0 && Date.now() - t0 < 6000, `a LAN address that does not answer: the outside address is used (${Date.now() - t0} ms)`);
+  fail.out = false;
+  const t0 = Date.now();
+  d = await until((x) => meta(x)?.route === "outside" && meta(x)?.ok === true && count("out") > outB);
+  const took = Date.now() - t0;
+  ok(meta(d)?.route === "outside" && held.length > 0 && took < 3000, `a LAN address that does not answer: the outside address is used (${took} ms)`);
   for (const s of held) s.destroy();
   await new Promise((r) => silent.close(r));
   lanSrv = https.createServer({ cert: lanGood.cert, key: lanGood.key }, handler("lan"));
+  lanSrv.on("secureConnection", () => { tlsLan++; });
   await new Promise((r, j) => { lanSrv.once("error", j); lanSrv.listen(LAN, "127.0.0.1", r); });
+  d = await until((x) => meta(x)?.route === "lan" && meta(x)?.ok === true);
+  ok(meta(d)?.route === "lan" && !meta(d)?.lanError, "the right certificate again: back to the LAN address");
+  // 4b. the LAN server proved its identity, then fails the request: that error shows, the outside gets nothing
+  fail.lan = true;
+  d = await until((x) => meta(x)?.error === "HTTP 500" && meta(x)?.route === "lan");
+  const outC = count("out");
+  await sleep(QUIET);
+  d = await getNow();
+  ok(meta(d)?.route === "lan" && meta(d)?.error === "HTTP 500" && count("out") === outC, `a LAN failure after a good TLS check does not fall back to the outside address (${outC}->${count("out")})`);
+  fail.lan = false;
+  // the TLS-only check is a connection of its own: every LAN request comes with one more TLS connection before it
+  const tl0 = tlsLan, rq0 = count("lan");
+  await sleep(QUIET);
+  ok(count("lan") > rq0 && tlsLan - tl0 >= 2 * (count("lan") - rq0) - 1, `a separate TLS-only check before each LAN request (${tlsLan - tl0} TLS for ${count("lan") - rq0} requests)`);
   // 5. the records with "<id>:lan" survive a restart (the file is valid, the approvals stay)
   await stopDash();
   await startDash();

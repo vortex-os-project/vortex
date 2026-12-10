@@ -888,7 +888,10 @@
     // a resource whose state's origin is past its deadline (or down, not deployed, clock off) says why instead
     const lapse = !placeholder && r && r.lapse && typeof r.lapse === "object" ? r.lapse : null;
     const withdrawn = !!src && src.withdrawn === true;
-    const stale = offline || !!lapse || (!placeholder && !!src && (src.stale === true || src.ok === false));
+    // a source that names origins is judged per value: only this resource's own lapse (or no connection to the
+    // server) dims it; another origin of the same source running out does not touch it (warnings stay on)
+    const perOrigin = !!src && Array.isArray(src.origins);
+    const stale = offline || !!lapse || (!placeholder && !!src && !perOrigin && (src.stale === true || src.ok === false));
     let st = r.state === "maintenance" ? "maint" : r.state;
     if (!DEV_STATES.includes(st)) st = "unknown";
     if (!src || placeholder || lapse) st = "unknown"; // freshness unknown or nothing reported: never claim "ok"
@@ -1182,6 +1185,10 @@
     if (pinned) {
       const el = root.querySelector(`[data-id="${CSS.escape(pinned)}"]`);
       if (el && byId.has(pinned)) showPop(el); else hidePop(true);
+    } else if (pop && !pop.hidden && (curTip === null || !byId.has(curTip))) {
+      // a detail opened by hover or focus whose item is gone (expired, withdrawn, revoked) closes with it
+      pop.hidden = true;
+      curTip = null;
     }
   }
 
@@ -1349,6 +1356,7 @@
   function forgetSource(id) {
     for (const k of [...CARDS.keys()]) if (k.startsWith(id + "|")) CARDS.delete(k);
     if (pinned && pinned.startsWith(id + ":")) hidePop(true);
+    if (curTip !== null && String(curTip).startsWith(id + ":") && pop && !pop.hidden) { pop.hidden = true; curTip = null; }
   }
   // restart: cut the request in progress (its answer is dropped) and send a new one
   function poll(restart) {

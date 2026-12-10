@@ -22,7 +22,7 @@ import https from "node:https";
 import http from "node:http";
 import tls from "node:tls";
 import { createHash, X509Certificate } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { ID_RE, approvalsPaths, lockHolder, openApprovals } from "./now-approvals.mjs";
@@ -86,7 +86,9 @@ export function routeEntry(entry, route) {
   if (!l || typeof l !== "object" || Array.isArray(l)) return null;
   const pick = {};
   for (const k of ["url", "tokenEnv", "token", "headers", "ca"]) if (l[k] !== undefined) pick[k] = l[k];
-  return { ...pick, id: recordKey(entry.id, "lan"), label: entry.label, list: entry.list, authed: true, route: "lan" };
+  return { ...pick, id: recordKey(entry.id, "lan"), label: entry.label, list: entry.list, authed: true, route: "lan",
+    // the outside credentials, only so that none of them may appear in the LAN url (never sent here)
+    peer: { tokenEnv: entry.tokenEnv, headers: entry.headers } };
 }
 
 /** The entry an approval command may act on (`route` "lan": its LAN address). → { entry } | { status, error } */
@@ -117,6 +119,39 @@ function caCertificates(bytes) {
   const certs = [];
   for (const b of blocks) certs.push(new X509Certificate(b)); // throws on a broken block
   return certs;
+}
+
+// The credential values of the source's other address (blank or unset ones are skipped): for the outside entry
+// its `lan` block, for a LAN entry (routeEntry) the outside entry's own credentials.
+function peerSecrets(entry, env) {
+  const peer = entry.route === "lan" ? entry.peer : entry.list === "feeds" ? entry.lan : null;
+  if (!peer || typeof peer !== "object" || Array.isArray(peer)) return [];
+  const names = [];
+  if (typeof peer.tokenEnv === "string" && ENV_RE.test(peer.tokenEnv)) names.push(peer.tokenEnv);
+  const h = peer.headers && typeof peer.headers === "object" && !Array.isArray(peer.headers) ? peer.headers : null;
+  if (h) for (const v of Object.values(h).slice(0, 8)) if (typeof v === "string" && ENV_RE.test(v)) names.push(v);
+  return names.map((n) => envValue(env, n)).filter(Boolean);
+}
+
+// The CA file: opened without blocking (a FIFO or a device must not hang or flood the dashboard), and read only
+// when it is a regular file of at most CA_MAX_BYTES (never more than that is read). → { bytes } | { error }
+function readCaFile(path) {
+  let fd;
+  try { fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK || 0)); } catch { return { error: "CA file unreadable" }; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { error: "CA file is not a regular file" };
+    if (st.size > CA_MAX_BYTES) return { error: "CA file too large" };
+    const buf = Buffer.alloc(CA_MAX_BYTES + 1);
+    let n = 0;
+    for (;;) {
+      const r = readSync(fd, buf, n, buf.length - n, null);
+      if (r <= 0) break;
+      n += r;
+      if (n > CA_MAX_BYTES) return { error: "CA file too large" };
+    }
+    return { bytes: buf.subarray(0, n) };
+  } catch { return { error: "CA file unreadable" }; } finally { try { closeSync(fd); } catch { /* closed */ } }
 }
 
 /**
@@ -168,9 +203,11 @@ export function buildSnapshot(entry, { instanceRoot, env = process.env } = {}) {
       cur = next;
     }
   }
-  for (const x of headers) {
-    const secret = x[4].trim().toLowerCase();
-    if (secret && [...forms].some((f) => f.includes(secret))) return { error: "credential in url" };
+  // ... and that includes the credentials of the source's OTHER address (outside ↔ LAN): a key of one address
+  // must never leave in the other address's URL (nor show in its approval preview)
+  for (const secret of [...headers.map((x) => x[4]), ...peerSecrets(entry, env)]) {
+    const s = secret.trim().toLowerCase();
+    if (s && [...forms].some((f) => f.includes(s))) return { error: "credential in url" };
   }
   let caBytes = null, caSha256 = "", caPath = null;
   // a LAN address is trusted only through its own CA (a private address proves nothing by itself)
@@ -178,10 +215,9 @@ export function buildSnapshot(entry, { instanceRoot, env = process.env } = {}) {
   if (entry.ca !== undefined) {
     if (typeof entry.ca !== "string" || !entry.ca.trim()) return { error: "invalid ca" };
     caPath = isAbsolute(entry.ca) ? entry.ca : resolve(instanceRoot || ".", entry.ca);
-    try {
-      if (statSync(caPath).size > CA_MAX_BYTES) return { error: "CA file too large" };
-      caBytes = readFileSync(caPath);
-    } catch { return { error: "CA file unreadable" }; }
+    const got = readCaFile(caPath);
+    if (got.error) return { error: got.error };
+    caBytes = got.bytes;
     try { if (caCertificates(caBytes).length === 0) return { error: "invalid CA file" }; } catch { return { error: "invalid CA file" }; }
     caSha256 = createHash("sha256").update(caBytes).digest("hex");
   }
@@ -350,10 +386,10 @@ export async function approveStep({ store, entry, confirm, instanceRoot, env = p
   return { status: 200, body: { approved: true, id: entry.id, approval: mark } };
 }
 
-// Revokes both addresses of the source (outside "<id>" and LAN "<id>:lan").
+// Revokes both addresses of the source (outside "<id>" and LAN "<id>:lan") together.
 export function revokeStep({ store, id }) {
-  const rs = [store.revoke(id), store.revoke(recordKey(id, "lan"))];
-  const r = { changed: rs.some((x) => x.changed), persisted: rs.every((x) => x.persisted) };
+  // one file write for both: a crash can never leave one address approved after the other was revoked
+  const r = store.revokeMany([id, recordKey(id, "lan")]);
   if (!r.changed && !r.persisted) return { status: 500, body: { revoked: false, id, error: "could not save" } };
   if (!r.changed) return { status: 200, body: { revoked: false, id, note: "not approved" } };
   if (!r.persisted) return { status: 500, body: { revoked: true, id, persisted: false, error: "revoked until the dashboard stops, but could not save" } };
