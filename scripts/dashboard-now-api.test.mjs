@@ -6,11 +6,15 @@ import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePorts, listenEphemeral, cleanupOnExit, ownStatus, isOwnServer, failUnlessOwn } from "./lib/free-port.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "vx-nowsrv-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-const PORT_SRC = 7781, PORT_DASH = 7782;
+const { server: srcServer, port: PORT_SRC } = await listenEphemeral();
+const [PORT_DASH] = await freePorts(1);
+const children = [];
+cleanupOnExit({ children, dirs: [root] });
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
   { id: "huge", label: "huge", url: `http://127.0.0.1:${PORT_SRC}/huge` },
   { id: "slots", label: "slots", url: `http://127.0.0.1:${PORT_SRC}/slots` },
@@ -101,7 +105,7 @@ if (process.platform !== "win32") {
 }
 
 let hugeBytesSent = 0, hdrSeen = null;
-const src = http.createServer((req, res) => {
+const src = srcServer.on("request", (req, res) => {
   if (req.url === "/objid") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: { toString: null } }, { id: "ok1", kind: "constructor" }], items: [{ id: { toString: null }, title: "x" }] }));
@@ -139,17 +143,34 @@ const src = http.createServer((req, res) => {
   };
   res.on("close", () => { left = 0; });
   pump();
-}).listen(PORT_SRC, "127.0.0.1");
+});
 
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
+children.push(dash);
+try {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let doc;
+let own = false;
+// every /api/now request re-verifies that the answering server is still our own child
+// A transient miss (timeout, refused) is retried up to 3 times; a foreign pid or a dead child fails at once.
+const getNow = async () => {
+  let st = "unknown";
+  for (let i = 0; i < 3 && st !== "own"; i++) {
+    st = await ownStatus(PORT_DASH, dash);
+    if (st === "foreign" || st === "exited") break;
+    if (st !== "own") await sleep(200 * (i + 1));
+  }
+  if (st !== "own") failUnlessOwn(false, PORT_DASH, dash);
+  return (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json();
+};
 // sources are refreshed in the background: after a config change, poll until the wanted state shows
-const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); if (pred(d)) return d; await sleep(250); } return d; };
+const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await getNow(); if (pred(d)) return d; await sleep(250); } return d; };
 for (let i = 0; i < 40; i++) {
   await sleep(250);
-  try { doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); break; } catch { /* not up yet */ }
+  // start wait: plain retries; nothing here can fail the test except never confirming our own server
+  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); own = true; break; } catch { /* not up yet */ }
 }
+failUnlessOwn(own, PORT_DASH, dash);
 // every configured source must have left "no report yet" before anything is asserted
 doc = await nowUntil((d) => d.sources.filter((x) => x.id !== "local").every((x) => x.error !== "no report yet"));
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process.exitCode = 1; };
@@ -186,7 +207,7 @@ const filler = JSON.stringify({ type: "assistant", timestamp: iso(Date.now()), m
 let blob = ""; while (blob.length < 2 * 1024 * 1024) blob += filler;
 const notice = ["<task-notification>", "<task-id>late1</task-id>", "<status>killed</status>", "</task-notification>"].join(NL);
 appendFileSync(transcript, blob + JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: iso(Date.now()), content: notice }) + NL + blob);
-doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+doc = await getNow();
 ok(st("late1") === "stopped", `notice after 2 MB appended, followed by 2 MB more, still found (state=${st("late1")})`);
 ok(st("real1") === "done", "earlier notice still remembered after incremental reads");
 const raw = JSON.stringify(doc);
@@ -223,8 +244,13 @@ cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client"
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
 doc = await nowUntil((d) => d.sources.find((x) => x.id === "hdrmiss")?.error === "missing env NOW_TEST_BLANK");
 ok(srcMeta("hdrmiss")?.error === "missing env NOW_TEST_BLANK", `a whitespace-only value counts as unset (error=${srcMeta("hdrmiss")?.error})`);
-dash.kill();
-src.closeAllConnections();
-// no process.exit(): on Windows it can abort inside libuv while fetch sockets close;
-// with both servers closed the process ends by itself, keeping process.exitCode
-src.close(() => { try { rmSync(root, { recursive: true, force: true }); } catch { /* dashboard child still releasing files */ } });
+} finally {
+  const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
+  dash.kill();
+  src.closeAllConnections();
+  // no process.exit(): on Windows it can abort inside libuv while fetch sockets close;
+  // with both servers closed the process ends by itself, keeping process.exitCode
+  await new Promise((r) => src.close(r));
+  await dashGone;
+  try { rmSync(root, { recursive: true, force: true }); } catch { /* dashboard child still releasing files */ }
+}
