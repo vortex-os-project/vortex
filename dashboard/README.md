@@ -164,6 +164,50 @@ that differ only in a number (round 1, round 2) are folded into one entry
 drawn as text, never as HTML. Titles are shown to anyone who can open the
 dashboard, so a source should publish short, non-sensitive names.
 
+### Memory budget (`memory`, optional)
+
+A resource may carry one memory budget bar for a single pool (one GPU's VRAM, or one unified
+memory), always in GiB:
+
+```json
+"memory": { "total": 128, "used": 61.5, "unit": "GiB",
+            "parts": [{ "label": "Qwen 32B", "size": 40, "kind": "model" }, { "label": "Embeddings", "size": 12 }],
+            "safety": 8, "note": "model info unavailable" }
+```
+
+The server checks it and drops the whole `memory` (the resource itself stays) when it is unusable:
+
+- `total` must be a finite number above 0, `used` a finite number with `0 <= used <= total`. Any
+  `total`, `used`, part `size` or `safety` above 1,000,000 GiB (or not finite) is invalid: it drops `memory`
+  (`total`, `used`), skips the part (`size`) or omits the field (`safety`). `unit`, if sent, must be `"GiB"`
+  (another unit drops `memory`; a missing one is accepted).
+- A positive `total` that rounds to 0.0 GiB (below 0.05 GiB) also drops `memory`.
+- `parts`: what the used memory consists of. Each part needs a short `label` (control characters removed,
+  at most 40 characters) and a size that is valid and `>= 0`; a part failing this is skipped. `kind` is
+  optional and one of `model`, `system`, `other` (anything else is omitted). A part whose label is `free`
+  (any case) or whose kind is `free` is ignored: free memory is never sent, the client draws `total - used`.
+  Only the first 64 entries of `parts` are scanned, and of those only the first 8 valid parts are kept; the
+  rest is not kept and is covered by the remainder rule.
+- Arithmetic is done in whole tenths of a GiB. `total` and `used` are rounded to the nearest tenth; each part
+  size is FLOORED to a tenth (1.05 becomes 1.0), so the parts never add up to more than `used`.
+- Parts are never rescaled. If the raw sizes add up to more than `used` (by more than 0.05 GiB plus 1e-9 of
+  `used`), the whole `memory` is dropped. Otherwise, if the (floored) parts add up to less than `used` by at
+  least 0.1 GiB, the server appends the rest as `{ "label": "other", "size": used - sum, "kind": "other" }`. The
+  result never has more than 8 parts: when 8 are already there and a remainder is needed, the last part is
+  merged into the remainder.
+- `safety` (optional, a reserved headroom line in GiB) is kept only when `0 < safety <= total` (rounded to a
+  tenth), otherwise just that field is omitted.
+- `note` (optional) is a short plain string (control characters removed, at most 60 characters), for
+  example `model info unavailable`.
+- Unknown keys, here and inside parts, are dropped. Strings stay plain text; the page escapes them when
+  drawing.
+- The output is stable: feeding the server's own output through the same rules returns it unchanged. It is
+  always finite, with `sum(parts) <= used <= total` and at most 8 parts.
+
+Sources that do not send `memory` are unaffected. This PC does not get a `memory` yet; the server has a
+helper that builds a single-pool bar from the collector's GPU values (`localGpuMemory` in
+`dashboard/now-memory.mjs`), to be attached only once an AI tool is detected on this machine.
+
 ### Local meters and the collector
 
 The local resource ("This PC") carries meters measured on the machine running the dashboard, so they

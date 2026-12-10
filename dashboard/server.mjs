@@ -23,6 +23,7 @@ import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
 import { createCollector } from "./collector.mjs";
 import { createNowHistory } from "./now-hist.mjs";
+import { normalizeMemory } from "./now-memory.mjs";
 import { createUsage } from "./usage.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
@@ -1538,6 +1539,8 @@ function normalizeNowDoc(doc, src) {
     counts: (Array.isArray(r?.counts) ? r.counts : []).slice(0, 6).map((c) => ({
       label: nowStr(c?.label, 24), value: nowNum(c?.value), level: ["ok", "warn", "bad", "info"].includes(c?.level) ? c.level : "info",
     })).filter((c) => c.label && c.value !== undefined),
+    // optional memory budget bar (one pool, GiB); undefined when absent or unusable
+    memory: normalizeMemory(r?.memory),
   })).filter((r) => r.id !== pre);
   const resIds = new Set(resources.map((r) => r.id));
   const items = (Array.isArray(doc?.items) ? doc.items : []).slice(0, 200).map((it) => {
