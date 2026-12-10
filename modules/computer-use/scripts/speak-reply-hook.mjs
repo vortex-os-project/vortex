@@ -411,7 +411,9 @@ async function main() {
   // via CMU phonemes, acronym-ish leftovers as letter names. No native-English phonology in the reading.
   // The same opaque-token mask the `speak` tool applies, FIRST — the later layers split a key into readable letter
   // pieces (measured 2026-12-10: masking after transliteration read a token aloud letter by letter).
-  let line = applyLexicon(redactOpaqueTokens(composeSpokenReply(res.turn.text, budget)), mergeLexicon(cfg.lexicon));
+  // Mask the RAW reply too: composition clips to the budget and can cut a key in half, leaving a short head that
+  // no longer looks like a token (Codex r2, reproduced).
+  let line = applyLexicon(redactOpaqueTokens(composeSpokenReply(redactOpaqueTokens(res.turn.text), budget)), mergeLexicon(cfg.lexicon));
   if (cfg.numerals) line = spokenNumerals(line);
   if (cfg.autoTransliterate && /[A-Za-z]/.test(line)) line = transliterateLatin(line, cmudictLookup());
   // Diag identifies WHAT was picked without persisting reply content (Codex r1 fix 5): a short hash by default;
@@ -430,5 +432,11 @@ async function main() {
 }
 
 // Run only when executed as the hook — importing this module (tests import activeTts) must not start reading stdin.
-const invokedDirectly = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+const invokedDirectly = (() => {
+  try {
+    if (!process.argv[1]) return false;
+    const a = fs.realpathSync(process.argv[1]), b = fs.realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;   // Windows paths are case-insensitive
+  } catch { return false; }
+})();
 if (invokedDirectly) main().catch(() => {});
