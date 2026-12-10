@@ -230,6 +230,23 @@ The package ships a `vortex-mcp-computer-use` bin that launches the stdio server
 
 > Use a server name other than the reserved `computer-use` (e.g. `vortex-computer-use`) — some hosts reserve `computer-use` and will silently skip a server with that exact name. MCP servers load at session start, so **restart the agent** after adding it.
 
+### Optional: read replies aloud (Stop hook)
+
+The `speak` tool only voices what the agent decides to say. To have the **closing reply** read aloud at the end of every turn (Windows and macOS — see *Spoken replies* above), add the backstop hook to `.claude/settings.json`. Keep `"async": true`: the hook waits for the transcript to settle and, on macOS, for the reading to finish, and must not hold up the turn.
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "async": true,
+        "command": "node \"${CLAUDE_PROJECT_DIR:-.}/node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || exit 0" } ] }
+    ]
+  }
+}
+```
+
+Turn it off without editing settings with `VORTEX_CU_REPLY_VOICE=off`; tune it with the `replyVoice` section of `computer-use.config.json`.
+
 ## Privacy & redaction
 
 Whatever you point this at is sent to your AI model. Two controls reduce accidental exposure; both run in the backend **before** any pixels or text reach the model:

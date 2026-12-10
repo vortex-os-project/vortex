@@ -15,7 +15,8 @@ import { spawn } from 'node:child_process';
 const dir = dirname(fileURLToPath(import.meta.url));
 const serverPath = join(dir, 'mcp-stdio.mjs');
 const ALPHA = 'VORTEXALPHA', GAMMA = 'VORTEXGAMMA';
-const reqDirs = () => { try { return readdirSync(tmpdir()).filter((n) => n.startsWith('vortex-cu-')); } catch { return []; } };
+// Capture work dirs only: `vortex-cu-tts-*` belongs to a reading another session's renderer may be playing right now.
+const reqDirs = () => { try { return readdirSync(tmpdir()).filter((n) => n.startsWith('vortex-cu-') && !n.startsWith('vortex-cu-tts-')); } catch { return []; } };
 const imgs = (res) => (res.content || []).filter((c) => c.type === 'image').length;
 const meta = (res) => { try { return JSON.parse((res.content.find((c) => c.type === 'text') || {}).text); } catch { return {}; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

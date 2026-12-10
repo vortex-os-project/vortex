@@ -12,7 +12,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cu-tts-test-'));
 process.env.VORTEX_CU_STATE_DIR = tmp;
 
 const { activeTts } = await import('./speak-reply-hook.mjs');
-const { procTable, chainFromTable, sameInstance, nearestCommonDepth, parseEtime } = await import('./proc-ancestry.mjs');
+const { procTable, chainFromTable, sameInstance, nearestCommonDepth, parseEtime, posixTableFromPs } = await import('./proc-ancestry.mjs');
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
@@ -95,6 +95,21 @@ clean();
 write(`active-tts-${CWD_KEY}.json`, { voice: 'M3', engine: 'supertonic' });                    // pid 없는 아주 옛 파일
 got = activeTts(process.cwd());
 check('pid 가 없는 옛 cwd 파일은 그대로 받음(옛 서버 호환)', got && got.voice === 'M3', got && got.voice);
+
+console.log('\n=== macOS ps: etimes → etime fallback (posixTableFromPs) ===');
+{
+  const NOW = 1000000;
+  const darwin = (col) => col === 'etimes=' ? '   10    20\n   20    30\n   30     1\n' : '   10    20       01:00\n   20    30    02:00:00\n   30     1 1-00:00:00\n';
+  const t = posixTableFromPs(darwin, NOW);
+  check('empty etimes column → falls through to etime (created filled)', t.get(10)?.created === NOW - 60 && t.get(30)?.created === NOW - 86400, JSON.stringify([...t]));
+  const gnu = (col) => { if (col !== 'etimes=') throw new Error('second pass must not run'); return '   10    20    60\n'; };
+  check('GNU etimes accepted on the first pass', posixTableFromPs(gnu, NOW).get(10)?.created === NOW - 60);
+  const failing = (col) => { if (col === 'etime=') throw new Error('ps timed out'); return '   10    20\n   20    30\n   30     1\n'; };
+  const kept = posixTableFromPs(failing, NOW);
+  check('a failing etime pass keeps the untimed pid/ppid table (ancestry not lost)', kept.size === 3 && kept.get(10).ppid === 20 && kept.get(10).created === null, JSON.stringify([...kept]));
+  check('the ancestor chain still walks on the kept table', JSON.stringify(chainFromTable(kept, 10)) === '[20,30,1]', JSON.stringify(chainFromTable(kept, 10)));
+  check('both passes empty → empty map', posixTableFromPs(() => '', NOW).size === 0);
+}
 
 try { clean(); fs.rmdirSync(tmp); } catch {}
 console.log(`\n${pass} passed, ${fail} failed`);

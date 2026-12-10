@@ -298,8 +298,8 @@ async function playMac(wavBuf, priority) {
   const parent = process.ppid;
   // VORTEX_CU_SPEAK_LOCK_WAIT_MS: how long an agent reading may wait for the shared speakers (the reply-voice hook
   // passes its configured lockWaitMs; 0 = skip if busy). Unset keeps the 60 s default the `speak` tool relies on.
-  const envWait = Number(process.env.VORTEX_CU_SPEAK_LOCK_WAIT_MS);
-  const waitMs = process.env.VORTEX_CU_SPEAK_LOCK_WAIT_MS != null && Number.isFinite(envWait) && envWait >= 0 ? Math.min(envWait, 300000) : 60000;
+  const { lockWaitMsFromEnv } = await import('./speech-safety.mjs');
+  const waitMs = lockWaitMsFromEnv();
   const release = await audio.acquireSpeakLock(priority, { waitMs, stillWanted: () => process.ppid === parent && parent > 1 });
   if (!release) return 'skipped';
   // A private 0700 dir from mkdtemp + exclusive create: a pre-placed symlink or file at a guessable path can't

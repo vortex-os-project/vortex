@@ -177,9 +177,10 @@ export function hookConfigPath(cwd) {
 // Tries the session cwd first, then the install root (same cwd-drift recovery as the voice lookup above).
 function replyVoiceConfig(cwd) {
   let rv = {};
-  for (const root of new Set([projectDir(), cwd || process.cwd(), INSTANCE_ROOT].filter(Boolean))) {
-    try { rv = (JSON.parse(fs.readFileSync(path.join(root, 'computer-use.config.json'), 'utf8')) || {}).replyVoice || {}; break; } catch {}
-  }
+  // Same file the voice schedule is read from (VORTEX_CU_CONFIG → project → cwd → install root), so one config
+  // file can't apply its schedule while its replyVoice section is ignored.
+  const cfgPath = hookConfigPath(cwd);
+  if (cfgPath) { try { rv = (JSON.parse(fs.readFileSync(cfgPath, 'utf8')) || {}).replyVoice || {}; } catch {} }
   const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
   const envBudget = num(process.env.VORTEX_CU_REPLY_VOICE_BUDGET);
   let budgetSeconds = envBudget != null && envBudget > 0 ? envBudget : (num(rv.budgetSeconds) != null && num(rv.budgetSeconds) > 0 ? num(rv.budgetSeconds) : 35);
@@ -354,7 +355,9 @@ function runMacRenderer(args, text, env, watchdogMs) {
       if (buf.length > 65536) buf = buf.slice(-65536);
     });
     proc.on('close', end);
-    proc.on('exit', () => { exitTimer = setTimeout(end, 1000); });   // an inherited stdout may never close
+    // An inherited stdout may never close. The renderer has exited, so the watchdog no longer applies — clear it, or a
+    // renderer that failed just before its deadline would be counted as killed and lose its `say` fallback.
+    proc.on('exit', () => { clearTimeout(timer); exitTimer = setTimeout(end, 1000); });
     if (proc.stdin) { proc.stdin.on('error', () => {}); proc.stdin.end(text); }
   });
 }
@@ -411,9 +414,10 @@ async function main() {
   // via CMU phonemes, acronym-ish leftovers as letter names. No native-English phonology in the reading.
   // The same opaque-token mask the `speak` tool applies, FIRST — the later layers split a key into readable letter
   // pieces (measured 2026-12-10: masking after transliteration read a token aloud letter by letter).
-  // Mask the RAW reply too: composition clips to the budget and can cut a key in half, leaving a short head that
-  // no longer looks like a token (Codex r2, reproduced).
-  let line = applyLexicon(redactOpaqueTokens(composeSpokenReply(redactOpaqueTokens(res.turn.text), budget)), mergeLexicon(cfg.lexicon));
+  // composeSpokenReply masks key/token-shaped runs on the plain text before clipping; the second pass here is a
+  // belt for whatever the composer joins afterwards. Never mask the RAW markdown — that breaks the syntax (an
+  // HTML comment's `<!--` swallowed into the mask exposed the comment body, PR #33 r1).
+  let line = applyLexicon(redactOpaqueTokens(composeSpokenReply(res.turn.text, budget)), mergeLexicon(cfg.lexicon));
   if (cfg.numerals) line = spokenNumerals(line);
   if (cfg.autoTransliterate && /[A-Za-z]/.test(line)) line = transliterateLatin(line, cmudictLookup());
   // Diag identifies WHAT was picked without persisting reply content (Codex r1 fix 5): a short hash by default;

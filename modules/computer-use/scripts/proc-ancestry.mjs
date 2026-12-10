@@ -74,11 +74,22 @@ function posixTable() {
   } catch {}
   // No /proc (macOS): GNU-only `etimes` first, then portable `etime` parsed by hand (Codex r2 #2 — Darwin ps
   // has no `etimes`, and an empty table here would push every lookup into the degraded unverified mode).
+  // absolute path: an inherited PATH must not substitute ps
+  return posixTableFromPs((col) => String(spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 }).stdout || ''), now);
+}
+
+// The `ps` half of posixTable, with the command injected (`runPs(col)` → stdout, or throws) so the pass logic is
+// testable without a real process table. Darwin ps does NOT fail on the unknown `etimes` keyword: it warns on
+// stderr and still prints pid/ppid with an EMPTY time column. Accepting that table left every `created` null on
+// macOS (PID-reuse detection off, measured 2026-12-10), so a pass with no times at all falls through to the
+// portable `etime` — but its pid/ppid rows are kept, so a failing second pass can't throw the ancestry away.
+export function posixTableFromPs(runPs, now = Math.floor(Date.now() / 1000)) {
+  let untimed = null;
   for (const col of ['etimes=', 'etime=']) {
+    const map = new Map();
+    let timed = 0;
     try {
-      const r = spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 });   // absolute path: an inherited PATH must not substitute ps
-      let timed = 0;
-      for (const line of String(r.stdout || '').split(/\n/)) {
+      for (const line of String(runPs(col) || '').split(/\n/)) {
         const [pid, ppid, et] = line.trim().split(/\s+/);
         const p = parseInt(pid, 10);
         if (!Number.isInteger(p) || p <= 0) continue;
@@ -86,15 +97,11 @@ function posixTable() {
         if (e != null) timed++;
         map.set(p, { ppid: parseInt(ppid, 10) || 0, created: e != null ? now - e : null });
       }
-      // Darwin ps does not fail on the unknown `etimes` keyword: it warns on stderr and still prints pid/ppid with
-      // an EMPTY time column. Accepting that table left every `created` null on macOS (PID-reuse detection off,
-      // measured 2026-12-10), so a pass that produced no times at all falls through to the portable `etime`.
-      if (map.size && (timed > 0 || col === 'etime=')) return map;
-      map.clear();
-    } catch {}
-    map.clear();
+    } catch { continue; }
+    if (map.size && (timed > 0 || col === 'etime=')) return map;
+    if (map.size && !untimed) untimed = map;
   }
-  return map;
+  return untimed || new Map();
 }
 
 // One snapshot of the live process table: Map<pid, {ppid, created|null}>. Empty map on total failure.

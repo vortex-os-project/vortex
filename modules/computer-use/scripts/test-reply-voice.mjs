@@ -479,5 +479,19 @@ check('underscore then period does not end the sentence', speakableCode('release
 check('dot run before underscore does not end the sentence', speakableCode('archive.._v2.zip') === 'archive v2.zip' && composeSpokenReply('`archive.._v2.zip` 파일을 보관했습니다. 다음.', 400).startsWith('archive v2.zip 파일을'));
 check('composed reply keeps the name', composeSpokenReply('새 프로그램과 `deploy-tool` 확장을 만들었습니다.', 400).includes("deploy-tool"));
 
+// ── key/token masking happens on the plain text, before clipping (PR #33 r1) ──
+{
+  const html = composeSpokenReply('<!--HiddenMarker123456789 검증용 암호는 예시암호입니다. -->\n\n정상 문단입니다.', 240);
+  check('masking never breaks an HTML comment open (hidden body stays unread)', !html.includes('예시암호') && html.includes('정상 문단'), html);
+  const bold = composeSpokenReply('가'.repeat(66) + ' 키 AbCd1234**EfGh5678IjKl9012** 입니다.', 120);
+  check('a key split by **bold** markup is masked as one', !/AbCd|EfGh|IjKl/.test(bold), bold);
+  const clip = composeSpokenReply('가 '.repeat(58) + 'sk-test-ABCDEFGHIJKLMNOPQRSTUVXYZ 입니다.', 120);
+  check('clipping can never leave a key head readable', !/sk-test|ABCDEFG/.test(clip), clip);
+  const plainKey = composeSpokenReply('Please validate sk-test-AbCdEf1234567890ABCDEF.', 240);
+  check('a plain-text key is read as [가림]', plainKey.includes('[가림]') && !plainKey.includes('AbCdEf'), plainKey);
+  const name = composeSpokenReply('Use `get-computer-use-status` next.', 240);
+  check('a long readable code name is still read', name.includes('get-computer-use-status'), name);
+}
+
 console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
 process.exit(fail ? 1 : 0);

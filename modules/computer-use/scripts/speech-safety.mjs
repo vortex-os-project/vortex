@@ -26,6 +26,15 @@ export function redactOpaqueTokens(s) {
   return String(s ?? '').replace(/[A-Za-z0-9+/_-]{20,}/g, (m) => (/\d/.test(m) || (/[a-z]/.test(m) && /[A-Z]/.test(m)) ? '[가림]' : m));
 }
 
+// VORTEX_CU_SPEAK_LOCK_WAIT_MS as milliseconds: unset, empty or not a non-negative number → the default (60 s);
+// capped at 5 min. The MCP server, the macOS renderer and the reply hook all read it through this one parser.
+export function lockWaitMsFromEnv(env = process.env, dflt = 60000) {
+  const raw = env.VORTEX_CU_SPEAK_LOCK_WAIT_MS;
+  if (raw == null || String(raw).trim() === '') return dflt;
+  const v = Number(raw);
+  return Number.isFinite(v) && v >= 0 ? Math.min(v, 300000) : dflt;
+}
+
 export function sanitizeForSpeech(text, { maxChars = 300, redactTokens = true } = {}) {
   let s = typeof text === 'string' ? text : String(text ?? '');
   if (s.length > maxChars * 8) s = s.slice(0, maxChars * 8);   // hard pre-cap BEFORE the regex passes, so an induced huge input can't waste CPU / blow a command line (codex r1 LOW)
