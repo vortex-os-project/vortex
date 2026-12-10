@@ -552,11 +552,13 @@
   const desk = (id, cls, x, y, sc, k = 0) => `<g class="${cls} rbd${k % 3}"><use href="#${id}" x="${x}" y="${y}" width="${RW * sc}" height="${RH * sc}"/></g>`;
   // the line of waiting robots: queued ones ordered by the line they name (unknown or missing = the last
   // line; no lines = one plain queue), then held / idle ones as dim figures
+  // (a resource without slots seats its idle sessions at their own dozing desks, so only held ones queue there)
   function queueList(r) {
     const lanes = r.lanes || [];
+    const idle = r.slots ? r.idle : r.idle.filter((it) => it.state === "held");
     const idx = (it) => { const k = lanes.findIndex((l) => l.id === it.lane); return k >= 0 ? k : lanes.length - 1; };
     const q = r.queued.map((it, i) => ({ it, i, lane: lanes.length ? idx(it) : -1 })).sort((a, b) => (a.lane - b.lane) || (a.i - b.i));
-    return [...q, ...r.idle.map((it) => ({ it, lane: -1, held: true }))];
+    return [...q, ...idle.map((it) => ({ it, lane: -1, held: true }))];
   }
   function queueZone(r, list, x, y, w, h) {
     const lanes = r.lanes || [];
@@ -596,8 +598,8 @@
   // running items grouped into trees: a top-level item and everything below it (depth flattened to two
   // levels, each item once). A child whose parent is absent or not running stands on its own; a cycle is
   // broken at its first member.
-  function treeGroups(r) {
-    const run = r.running, inRun = new Map(run.map((i) => [i.id, i]));
+  function treeGroups(run) {
+    const inRun = new Map(run.map((i) => [i.id, i]));
     const hasParent = (it) => !!(it.parent && it.parent !== it.id && inRun.has(it.parent));
     const kidsOf = new Map();
     for (const it of run) if (hasParent(it)) { if (!kidsOf.has(it.parent)) kidsOf.set(it.parent, []); kidsOf.get(it.parent).push(it); }
@@ -618,7 +620,7 @@
     for (const r of res) {
       FLAT = r.flat;
       const tl = tilesLayout(r, W - 64), shift = tl.h ? tl.h + 6 : 0;
-      const line = queueList(r), hasQ = line.length > 0 || (r.lanes || []).length > 0;
+      const line = queueList(r), hasQ = line.length > 0 || (!!r.slots && (r.lanes || []).length > 0);
       const left = hasQ ? QLEFT : 32, avail = W - 32 - left;
       const top = y + 46 + shift;
       let body = "", stageH = 0, over = 0;
@@ -630,7 +632,9 @@
         over = Math.max(0, r.running.length - n);
         if (over) { stageH += 18; body += T(W - 32, top + stageH - 4, tr("more", over), "sm", "end"); }
       } else {
-        const groups = treeGroups(r);
+        // desks: running items and idle (waiting) sessions, in the model's order
+        const seated = r.top.filter((i) => i.state === "running" || i.state === "unknown" || i.state === "waiting");
+        const groups = treeGroups(seated);
         if (!groups.length) { stageH = CH; body = desk("rbi", "rc-i", left, top + 8, S_SLOT) + T(left + RW * S_SLOT / 2, top + 8 + RH * S_SLOT + 16, tr("freeSlot"), "lbl", "middle"); }
         else {
           // top-level items are placed first (a later one is never pushed out by an earlier one's children);
@@ -645,13 +649,13 @@
             let room = avail - row.length * per;
             for (const e of row) { e.kids = Math.max(0, Math.min(e.g.ks.length, Math.floor(room / kper))); room -= e.kids * kper; shown += e.kids; }
           }
-          over = r.running.length - shown;
+          over = seated.length - shown;
           let k = 0;
           rows.forEach((row, ri) => {
             const ry = top + ri * rowH; let gx = left;
             for (const { g, kids } of row) {
               const it = g.p;
-              body += G(it, desk("rbw", roleCls(it, r), gx, ry, S_BIG, k++) +
+              body += G(it, (it.state === "waiting" ? desk("rbi", "rc-i", gx, ry, S_BIG, k++) : desk("rbw", roleCls(it, r), gx, ry, S_BIG, k++)) +
                 T(gx + W1 / 2, ry + H1 + 14, clipW(it.title + kidsNote(it), W1 + 14, 11.5, 600), "lbl", "middle") + T(gx + W1 / 2, ry + H1 + 28, elapsed(it), "tm2", "middle"), [gx - 6, ry - 2, W1 + 12, H1 + 36]);
               if (kids) {
                 const ky = ry + H1 - H2, trunkY = ry + 26, k0 = gx + W1 + 22, lastC = k0 + (kids - 1) * kper + W2 / 2;
@@ -659,7 +663,7 @@
                 g.ks.slice(0, kids).forEach((c, j) => {
                   const kx = k0 + j * kper, cxm = kx + W2 / 2;
                   body += `<path class="pbranch" d="M ${cxm} ${trunkY} V ${ky + 10}"/>` +
-                    G(c, desk("rbw", roleCls(c, r), kx, ky, S_KID, k++) +
+                    G(c, (c.state === "waiting" ? desk("rbi", "rc-i", kx, ky, S_KID, k++) : desk("rbw", roleCls(c, r), kx, ky, S_KID, k++)) +
                       `<text x="${cxm}" y="${ry + H1 + 14}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(c.title, kper - 6, 9.5))}</text>` +
                       T(cxm, ry + H1 + 28, elapsed(c), "tm2", "middle"), [kx - 2, ky - 2, kper - 6, H2 + 34]);
                 });

@@ -151,6 +151,19 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   ok(!sc.includes('data-id="c"') && />[+]1 more</.test(sc), "pixel shop: the child that does not fit is not drawn and is counted in more");
 }
 
+{ // slot-less resource: a waiting session sits at its own dozing desk; the queue zone is for queued and held only
+  const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", ...extra });
+  const doc = (items) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items, sources: [] });
+  const count = (s, re) => (s.match(re) || []).length;
+  en.set(doc([it("w1", { state: "waiting" }), it("w1k", { parent: "w1", kind: "subagent" })]));
+  let sc = en.sceneC();
+  ok(sc.includes('data-id="w1"') && /class="rc-i rbd0"/.test(sc) && count(sc, /href="#rbq"/g) === 0 && !/class="pxq"/.test(sc), "waiting session: a dozing desk with its data-id, no queue figure, no queue zone");
+  ok(count(sc, /class="pbranch"/g) === 1 && sc.includes('data-id="w1k"'), "waiting session: its running sub-agent stays attached by the tree");
+  en.set(doc([it("r1"), it("h1", { state: "held" }), it("w2", { state: "waiting" })]));
+  sc = en.sceneC();
+  ok(/class="pxq"/.test(sc) && count(sc, /href="#rbq"/g) === 1 && sc.includes('data-id="h1"') && sc.includes('data-id="w2"'), "queue zone on a slot-less resource holds only the held item; the waiting session has its own desk");
+}
+
 { // resources with slots: one desk per slot (idle ones included), queue zone, lanes, held, reserved, progress
   const mk = (extra = {}, items = []) => ({ resources: [{ id: "g", kind: "gpu", label: "G", state: "ok", slots: 4, ...extra }], items, sources: [] });
   const job = (id, state, extra = {}) => ({ id, resource: "g", kind: "job", state, title: id, startedAt: "2026-01-01T00:00:00Z", ...extra });
