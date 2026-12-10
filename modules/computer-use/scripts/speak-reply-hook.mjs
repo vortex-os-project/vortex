@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// computer-use -- "speak my reply" Stop hook (Windows-first). Fire-and-forget BACKSTOP for voice replies.
+// computer-use -- "speak my reply" Stop hook (Windows and macOS). Fire-and-forget BACKSTOP for voice replies.
 //
 // WHY: when an instance turns reply-voice on, the agent is supposed to speak each reply via the `speak` tool, but
 // it reliably forgets during heavy tool work (failure ledger: standing-directive-dropped-under-task-focus). This
@@ -17,7 +17,13 @@
 //
 // Contract (Claude Code Stop hook): reads a JSON object on stdin: { transcript_path, cwd, session_id,
 // stop_hook_active, ... }. Exits 0 with NO stdout -> non-blocking (wired async), the turn ends normally; the TTS
-// runs detached. Toggle off with VORTEX_CU_REPLY_VOICE=off. Windows-only (the TTS path is Windows).
+// runs detached. Toggle off with VORTEX_CU_REPLY_VOICE=off.
+//
+// macOS (2026-12-10): the reading goes through the same renderers the `speak` tool uses there — the Supertonic
+// renderer (speak-supertonic.mjs, which plays with afplay under the shared port lock) or the in-box `say` — and
+// this hook STAYS ALIVE until that reading ends instead of detaching. The macOS renderer abandons a reading once
+// its parent process is gone (so a dead MCP server never talks), which would silence a detached reading the
+// moment the hook exits; the hook is wired `async`, so waiting does not hold up the turn.
 //
 // Config (instance-root computer-use.config.json, hot-read every turn — no server restart needed):
 //   "replyVoice": { "budgetSeconds": 35, "lockWaitMs": 15000 }
@@ -314,8 +320,35 @@ function speak(text, s, lockWaitMs, maxChars) {
   if (child.unref) child.unref();
 }
 
-function main() {
-  if (process.platform !== 'win32') return;
+// macOS: render + play, waiting for the end (see the header). The utterance goes on stdin, not argv (other
+// same-user processes can read a process's arguments). A renderer that fails outright (exit != 0: model load,
+// playback) falls back to `say` — a skipped reading (speakers busy past lockWaitMs) exits 0 and stays skipped.
+// Returns how it went, for the diagnostic line.
+async function speakMac(text, s, lockWaitMs, maxChars) {
+  const env = { ...process.env, VORTEX_CU_SPEAK_LOCK_WAIT_MS: String(lockWaitMs) };
+  if ((s.engine === 'supertonic' || s.engine === 'auto') && supertonicReady(s.modelDir, s.voice)) {
+    const args = [path.join(__dirname, 'speak-supertonic.mjs'), '--text-stdin', '--voice', s.voice, '--lang', s.lang, '--model-dir', s.modelDir, '--priority', 'agent', '--max-chars', String(maxChars)];
+    if (s.speed != null) args.push('--speed', String(s.speed));
+    if (s.gain != null) args.push('--gain', String(s.gain));
+    const code = await new Promise((resolve) => {
+      let child;
+      try { child = spawn(process.execPath, args, { stdio: ['pipe', 'ignore', 'ignore'], env }); } catch { return resolve(-1); }
+      child.on('error', () => resolve(-1));
+      child.on('exit', (c) => resolve(c == null ? -1 : c));
+      if (child.stdin) { child.stdin.on('error', () => {}); child.stdin.end(text); }
+    });
+    if (code === 0) return 'supertonic';
+  }
+  // In-box voice, with the same cross-host turn-taking (agent priority waits for the speakers; 0 = skip if busy).
+  const MAC = await import('./mac-backend.mjs');
+  const h = MAC.spawnSay(text, { priority: lockWaitMs > 0 ? 'agent' : 'reflex', maxMs: Math.min(300000, text.length * 220 + 15000) });
+  if (!h) return 'say-busy';
+  await new Promise((resolve) => h.once('exit', resolve));
+  return 'say';
+}
+
+async function main() {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return;
   if (String(process.env.VORTEX_CU_REPLY_VOICE || '').toLowerCase() === 'off') return;   // toggle
   let input = {};
   try { input = JSON.parse(readStdin() || '{}'); } catch {}
@@ -350,7 +383,13 @@ function main() {
   const leadInfo = !line ? { skip: 'empty-composition' }
     : (process.env.VORTEX_CU_REPLY_DIAG_TEXT === '1' ? { lead: line.slice(0, 80) } : { leadHash: crypto.createHash('sha1').update(line).digest('hex').slice(0, 10) });
   diag({ ...base, spoken: !!line, budget, chars: line.length, ...leadInfo });
-  if (line) speak(line, s, cfg.lockWaitMs, Math.max(2000, budget + 200));
+  if (!line) return;
+  if (process.platform === 'darwin') {
+    const how = await speakMac(line, s, cfg.lockWaitMs, Math.max(2000, budget + 200));
+    if (how !== 'supertonic') diag({ ts: new Date().toISOString(), key: base.key, macReading: how });
+    return;
+  }
+  speak(line, s, cfg.lockWaitMs, Math.max(2000, budget + 200));
 }
 
-try { main(); } catch {}
+main().catch(() => {});

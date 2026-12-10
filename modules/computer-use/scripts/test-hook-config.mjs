@@ -15,8 +15,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOOK = path.join(__dirname, 'speak-reply-hook.mjs');
 
-if (process.platform !== 'win32') {
-  console.log('[test-hook-config] skipped (the reply-voice hook is Windows-only)');
+if (process.platform !== 'win32' && process.platform !== 'darwin') {
+  console.log('[test-hook-config] skipped (the reply-voice hook runs on Windows and macOS)');
   process.exit(0);
 }
 

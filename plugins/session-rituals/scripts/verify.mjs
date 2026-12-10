@@ -10,7 +10,7 @@
 //   node plugins/session-rituals/scripts/verify.mjs
 
 import { createHash } from "node:crypto";
-import { existsSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFile, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7691,11 +7691,14 @@ async function verifyVortex(log, fail) {
     // 5f) resolveRepoRoot precedence + the session-start global-setup offer render.
     {
       const origCwd = process.cwd();
-      const pHome = await mkdtemp(join(tmpdir(), "vortex-phome-"));
-      const eHome = await mkdtemp(join(tmpdir(), "vortex-ehome-"));
-      const instA = await mkdtemp(join(tmpdir(), "vortex-rA-"));
-      const instB = await mkdtemp(join(tmpdir(), "vortex-rB-"));
-      const nonInst = await mkdtemp(join(tmpdir(), "vortex-rN-"));
+      // resolveRepoRoot answers with the PHYSICAL path, so the expectations must be physical too: on macOS the
+      // temp dir (/var/folders/...) is itself a symlink into /private/var, and a lexical mkdtemp path never matches.
+      const physTmp = (p) => mkdtemp(join(tmpdir(), p)).then((d) => realpathSync(d));
+      const pHome = await physTmp("vortex-phome-");
+      const eHome = await physTmp("vortex-ehome-");
+      const instA = await physTmp("vortex-rA-");
+      const instB = await physTmp("vortex-rB-");
+      const nonInst = await physTmp("vortex-rN-");
       for (const d of [instA, instB]) {
         await mkdir(join(d, ".agent"), { recursive: true });
         await writeFile(join(d, ".agent", "vortex.json"), "{}\n", "utf8");

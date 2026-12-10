@@ -77,14 +77,20 @@ function posixTable() {
   for (const col of ['etimes=', 'etime=']) {
     try {
       const r = spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 });   // absolute path: an inherited PATH must not substitute ps
+      let timed = 0;
       for (const line of String(r.stdout || '').split(/\n/)) {
         const [pid, ppid, et] = line.trim().split(/\s+/);
         const p = parseInt(pid, 10);
         if (!Number.isInteger(p) || p <= 0) continue;
         const e = col === 'etimes=' ? (/^\d+$/.test(et || '') ? parseInt(et, 10) : null) : parseEtime(et);
+        if (e != null) timed++;
         map.set(p, { ppid: parseInt(ppid, 10) || 0, created: e != null ? now - e : null });
       }
-      if (map.size) return map;
+      // Darwin ps does not fail on the unknown `etimes` keyword: it warns on stderr and still prints pid/ppid with
+      // an EMPTY time column. Accepting that table left every `created` null on macOS (PID-reuse detection off,
+      // measured 2026-12-10), so a pass that produced no times at all falls through to the portable `etime`.
+      if (map.size && (timed > 0 || col === 'etime=')) return map;
+      map.clear();
     } catch {}
     map.clear();
   }
