@@ -317,14 +317,15 @@ export function createAiDetector(opts = {}) {
   const scanDeadlineMs = opts.scanTimeoutMs ?? timeoutMs * 2; // two probes at most (nvidia-smi, then PowerShell or ps)
   let regRaw = null, registry = buildRegistry();
 
-  const probe = (cmd, args, input) => runWithTimeout(run, cmd, args, timeoutMs, input);
+  // A probe is only launched while its scan is still current: an abandoned scan (past its deadline) starts no new child.
+  const probe = (gen, cmd, args, input) => { if (gen !== curGen) return Promise.reject(new Error("stale scan")); return runWithTimeout(run, cmd, args, timeoutMs, input); };
 
   // pids: Set of pids using the GPU, or null when there is no NVIDIA at all (then any running tool counts).
   // failed: NVIDIA is there but the query failed (timeout, error): the answer for this tick is unknown.
-  async function gpuUsers() {
+  async function gpuUsers(gen) {
     if (!cmds.nvidia) return { pids: null, list: [], failed: false };
     try {
-      const list = parseComputeApps(await probe(cmds.nvidia, COMPUTE_APPS_ARGS));
+      const list = parseComputeApps(await probe(gen, cmds.nvidia, COMPUTE_APPS_ARGS));
       return { pids: new Set(list.map((x) => x.pid)), list, failed: false };
     } catch (e) {
       if (e && e.code === "ENOENT") return { pids: null, list: [], failed: false }; // nvidia-smi is not installed
@@ -332,8 +333,8 @@ export function createAiDetector(opts = {}) {
     }
   }
 
-  async function gatherWindows() {
-    const { pids, list, failed } = await gpuUsers();
+  async function gatherWindows(gen) {
+    const { pids, list, failed } = await gpuUsers(gen);
     if (failed) return null;
     const byPid = new Map(list.map((x) => [x.pid, { pid: x.pid, name: baseName(x.path), path: x.path }]));
     if (cmds.powershell) {
@@ -353,7 +354,7 @@ export function createAiDetector(opts = {}) {
       }
       if (filter) {
         try {
-          for (const r of parseCimRows(await probe(cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", cimScript(filter)], cimRulesInput(cimRules(registry))))) {
+          for (const r of parseCimRows(await probe(gen, cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", cimScript(filter)], cimRulesInput(cimRules(registry))))) {
             const cur = byPid.get(r.pid) || { pid: r.pid };
             byPid.set(r.pid, { ...cur, name: r.name || cur.name, path: r.path || cur.path, rules: r.rules });
           }
@@ -364,20 +365,20 @@ export function createAiDetector(opts = {}) {
   }
 
   async function gatherLinux(gen) {
-    const { pids, failed } = await gpuUsers();
+    const { pids, failed } = await gpuUsers(gen);
     if (failed) return null;
     const procs = await listProcProcs(procFs, now() + timeoutMs, now, () => gen !== curGen);
     return { procs, gpuPids: pids };
   }
 
-  async function gatherMac() {
-    const { pids, failed } = await gpuUsers();
+  async function gatherMac(gen) {
+    const { pids, failed } = await gpuUsers(gen);
     if (failed) return null;
     let procs = [];
     try {
-      const argsOut = await probe("/bin/ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", "args="]);
+      const argsOut = await probe(gen, "/bin/ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", "args="]);
       let commOut = "";
-      try { commOut = await probe("/bin/ps", ["-axww", "-o", "pid=", "-o", "comm="]); } catch { /* argv[0] is used instead */ }
+      try { commOut = await probe(gen, "/bin/ps", ["-axww", "-o", "pid=", "-o", "comm="]); } catch { /* argv[0] is used instead */ }
       procs = parsePs(argsOut, commOut);
     } catch { /* ps failed */ }
     return { procs, gpuPids: pids };
@@ -385,8 +386,8 @@ export function createAiDetector(opts = {}) {
 
   async function gather(gen) {
     if (listOverride) return listOverride();
-    if (platform === "win32") return gatherWindows();
-    if (platform === "darwin") return gatherMac();
+    if (platform === "win32") return gatherWindows(gen);
+    if (platform === "darwin") return gatherMac(gen);
     return gatherLinux(gen);
   }
 
@@ -466,13 +467,12 @@ export function createConfigReader({ readFile, log = () => {} }) {
       const j = JSON.parse(txt);
       if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("not an object");
       const d = j.dashboard && typeof j.dashboard === "object" ? j.dashboard : {};
-      logged = false;
       const v = { aiDetect: d.aiDetect, aiTools: d.aiTools };
-      if (mine > lastSeq) { last = v; lastSeq = mine; return v; }
+      if (mine > lastSeq) { last = v; lastSeq = mine; logged = false; return v; } // only a winning read touches the warning flag
       return last; // a read that started earlier than the one behind `last` finished late: ignored
     } catch (e) {
       if (e && e.code === "ENOENT") return last || {}; // only a first start with no good config means defaults
-      if (!logged) { logged = true; log("[dashboard] AI detection: the instance config could not be read; keeping the last good setting"); }
+      if (mine > lastSeq && !logged) { logged = true; log("[dashboard] AI detection: the instance config could not be read; keeping the last good setting"); }
       return last || { aiDetect: false };
     }
   };

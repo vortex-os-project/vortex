@@ -350,6 +350,29 @@ if (process.platform === "win32") {
     ok(a.aiDetect === false, "the late read A (on) is ignored and gets the newer value");
     ok((await rdS()).aiDetect === false, "read C hitting ENOENT still gives off");
   }
+  { // warning flag: only reads that win the sequence touch it (B ok, C truncated, old A ok late, D truncated: one warning)
+    const warns = []; let n = 0, releaseA;
+    const rdW = createConfigReader({ log: (x) => warns.push(x), readFile: () => {
+      const i = n++;
+      if (i === 0) return new Promise((res) => { releaseA = () => res(J({ dashboard: {} })); });
+      if (i === 1) return Promise.resolve(J({ dashboard: { aiDetect: false } }));
+      return Promise.resolve('{"dash');
+    } });
+    const pA = rdW(); await rdW(); await rdW();
+    ok(warns.length === 1, "one warning for the first truncated read");
+    releaseA(); await pA;
+    await rdW();
+    ok(warns.length === 1, "a late old good read does not re-arm the warning: still one warning after the next truncated read (" + warns.length + ")");
+  }
+  { // an abandoned scan starts no new probe (config 150 ms, nvidia-smi 100 ms, deadline 200 ms)
+    const started = [];
+    const slowRun = (c, a) => { started.push(c); return new Promise((res) => setTimeout(() => res(c === "nvidia-smi" ? "10, C:" + BS + "py" + BS + "python.exe, [N/A]" + NL : ""), c === "nvidia-smi" ? 100 : 10)); };
+    const ab = createAiDetector({ platform: "win32", commands: { nvidia: "nvidia-smi", powershell: "powershell.exe" }, run: slowRun, timeoutMs: 1000, scanTimeoutMs: 200,
+      getConfig: () => new Promise((res) => setTimeout(() => res({}), 150)) });
+    await ab.scan();
+    await sleep(300);
+    ok(started.join() === "nvidia-smi", "after the scan was abandoned no PowerShell probe is started (" + started.join() + ")");
+  }
   // ENOENT after a good read keeps the last good config
   let mode = "good";
   const rd = createConfigReader({ readFile: async () => { if (mode === "gone") throw Object.assign(new Error("gone"), { code: "ENOENT" }); if (mode === "cut") return '{"dashboard":{"aiDet'; return J({ dashboard: { aiDetect: false } }); }, log: () => {} });
