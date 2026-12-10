@@ -284,7 +284,7 @@ const get = (port, path, timeoutMs = 15000) => new Promise((resolve, reject) => 
     r.on("error", fail);
     r.on("aborted", () => fail(new Error("response aborted")));
     r.on("close", () => { if (!ended) fail(new Error("connection closed before the response ended")); });
-    r.on("end", () => { ended = true; clearTimeout(timer); try { resolve({ ms: Date.now() - t0, body: JSON.parse(b) }); } catch (e) { reject(e); } });
+    r.on("end", () => { ended = true; clearTimeout(timer); try { resolve({ ms: Date.now() - t0, status: r.statusCode, body: JSON.parse(b) }); } catch (e) { reject(e); } });
   });
   req.on("error", fail);
 });
@@ -375,11 +375,16 @@ try {
     const t = Date.now(); probes.push([t, (await get(P3, "/api/server")).ms]); await sleep(15);
     startedIn = readStarts().filter((s) => s >= w0);
     // as soon as a run is seen in flight (it lasts 3 s): the data handlers must answer from the cache, not wait for it
-    if (startedIn.length && !handlers) { const h0 = Date.now(); handlers = { sentAfter: h0 - startedIn[0], now: (await get(P3, "/api/now")).ms, status: (await get(P3, "/api/status")).ms }; }
+    if (startedIn.length && !handlers) {
+      const h0 = Date.now(), n = await get(P3, "/api/now"), st = await get(P3, "/api/status");
+      // a fast error (e.g. an immediate 503) is not an answer from the cache: both need 200 and their usual shape
+      handlers = { sentAfter: h0 - startedIn[0], now: n.ms, status: st.ms, codes: [n.status, st.status],
+        shapes: Array.isArray(n.body?.resources) && !!localRes(n.body) && "gpu" in (st.body || {}) && st.body?.server?.pid === s.proc.pid };
+    }
     if (startedIn.length ? Date.now() >= startedIn[0] + 2500 : Date.now() - w0 >= 30000) break;
   }
   // waiting for the run would take the rest of its 3 s; both answers together must come well before that
-  ok(handlers && handlers.sentAfter < 1000 && handlers.now + handlers.status < 1500, "/api/now and /api/status answer from the cache while a collection is in flight (" + JSON.stringify(handlers) + " ms)");
+  ok(handlers && handlers.codes.join() === "200,200" && handlers.shapes && handlers.sentAfter < 1000 && handlers.now + handlers.status < 1500, "/api/now and /api/status answer from the cache while a collection is in flight (" + JSON.stringify(handlers) + " ms)");
   const during = startedIn.length ? probes.filter(([t, ms]) => t + ms >= startedIn[0] && t <= startedIn[0] + 2500) : [];
   const worst = during.length ? Math.max(...during.map((x) => x[1])) : -1;
   ok(startedIn.length >= 1 && during.length >= 10 && worst < 100, "event loop stays free while a collection started in the window is in flight (" + startedIn.length + " started, " + during.length + " probes in flight, max " + worst + " ms)");
