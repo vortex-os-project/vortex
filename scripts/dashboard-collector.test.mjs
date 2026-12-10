@@ -219,7 +219,9 @@ ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI:
   await pr;
   clearInterval(iv);
   const total = Date.now() - t0;
-  ok(returnedAt < 200 && total >= 900 && ticks >= 30, "defaultRunner is asynchronous (returned in " + returnedAt + " ms, child took " + total + " ms, " + ticks + " timer ticks meanwhile)");
+  // A synchronous runner would return only after the ~1 s child (returnedAt >= 1000) with at most one tick. The
+  // thresholds keep that wide gap instead of expecting every 20 ms tick: timers fire late on a busy PC.
+  ok(returnedAt < 500 && total >= 900 && ticks >= 10, "defaultRunner is asynchronous (returned in " + returnedAt + " ms, child took " + total + " ms, " + ticks + " timer ticks meanwhile)");
 }
 
 // 7f. a child that traps SIGTERM is killed (SIGKILL) at the timeout and the next collection does not overlap
@@ -267,11 +269,14 @@ export default function run(cmd, args, o) {
 }
 `);
 const serverJs = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url));
-const get = (port, path) => new Promise((resolve, reject) => {
+// timeoutMs only guards against a hang: latency is asserted from the returned `ms`, never by this timer. It is
+// generous because the first /api/status of a fresh server takes about 1 s on an idle PC and several seconds
+// under load.
+const get = (port, path, timeoutMs = 15000) => new Promise((resolve, reject) => {
   const t0 = Date.now();
   let req;
   // hard overall timer: also covers a connection that drops or stalls mid-body
-  const timer = setTimeout(() => fail(new Error("request timeout")), 1500);
+  const timer = setTimeout(() => fail(new Error("request timeout")), timeoutMs);
   const fail = (e) => { clearTimeout(timer); try { req.destroy(); } catch { /* gone */ } reject(e); };
   req = http.get({ host: "127.0.0.1", port, path }, (r) => {
     let b = "", ended = false;
@@ -283,19 +288,35 @@ const get = (port, path) => new Promise((resolve, reject) => {
   });
   req.on("error", fail);
 });
+// Wait for an observable state instead of sleeping for a guessed time. The server's collection timer is real
+// (5 s ticks, single-flight), so when the next collection starts depends on the tick phase and on how long the
+// one in flight takes: on Windows a hung slow-mode collection runs two probes (nvidia-smi, then the PowerShell
+// fallback) of 3 s each, so it skips the next tick and a change can take about 10 s to show. The cap only
+// bounds a real failure. Returns { value, ms }.
+async function waitFor(check, capMs = 30000) {
+  const t0 = Date.now();
+  for (;;) {
+    const value = await check();
+    if (value || Date.now() - t0 >= capMs) return { value, ms: Date.now() - t0 };
+    await sleep(100);
+  }
+}
 const procs = []; // every spawned dashboard child; all are stopped in the final cleanup
+// each scenario starts with an empty runner log: one line per probe run (ok mode: one per collection)
+const readStarts = () => readFileSync(startLog, "utf8").split(String.fromCharCode(10)).filter(Boolean).map(Number);
 async function startServer(port, mode) {
   writeFileSync(modeFile, mode);
+  writeFileSync(startLog, "");
   const t0 = Date.now();
   const proc = spawn(process.execPath, [serverJs, "--port", String(port), "--data-dir", dataDir], {
     env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile }, stdio: "ignore", windowsHide: true });
   procs.push(proc);
   let up = false;
-  for (let i = 0; i < 150 && !up; i++) {
-    try { const r = await get(port, "/api/server"); up = r.body?.server?.pid === proc.pid; if (!up) await sleep(100); } catch { await sleep(100); }
+  while (!up && Date.now() - t0 < 30000) {
+    try { const r = await get(port, "/api/server", 2000); up = r.body?.server?.pid === proc.pid; if (!up) await sleep(100); } catch { await sleep(100); }
   }
   failUnlessOwn(up, port, proc); // never talk to (or pass on) a server that is not our own child
-  return { proc, up, startMs: Date.now() - t0 };
+  return { proc, up, startMs: Date.now() - t0, spawnedAt: t0 };
 }
 const [P1, P2, P3] = await freePorts(3);
 const localRes = (now) => now.resources.find((r) => r.id === "local");
@@ -311,10 +332,18 @@ try {
   ok(["Memory", "GPU", "GPU temp", "VRAM"].every((l) => labels.includes(l)) && lm.length <= 6, "/api/now local resource carries meters from the cache");
   ok(lm.find((m) => m.label === "VRAM")?.value === 4 && lm.find((m) => m.label === "VRAM")?.max === 16, "VRAM meter is GiB used / total");
   ok(lm.every((m) => m.value > 0 || m.label === "GPU" || m.label === "CPU"), "no placeholder zero meters");
-  ok(nw.ms < 100 && (await get(P1, "/api/status")).ms < 500, "handlers answer from the cache quickly (now " + nw.ms + " ms)");
-  // CPU shows up after the second collection (5 s interval)
-  await sleep(5600);
-  ok((localRes((await get(P1, "/api/now")).body).meters || []).some((m) => m.label === "CPU" && m.value >= 0 && m.value <= 100), "CPU meter appears after the second collection");
+  // Five requests each (the first /api/now above included): the median must be fast and none may stall. Waiting
+  // for a collection (up to a 5 s tick) fails the second bound even if it happens on one request only, while one
+  // request the OS happened to deschedule on a busy PC (a few hundred ms) is not a regression.
+  const timesOf = async (path, first = []) => { const a = [...first]; while (a.length < 5) a.push((await get(P1, path)).ms); return a.sort((x, y) => x - y); };
+  const nowT = await timesOf("/api/now", [nw.ms]), statusT = await timesOf("/api/status");
+  ok(nowT[2] < 100 && statusT[2] < 500 && nowT[4] < 1000 && statusT[4] < 1000, "handlers answer from the cache quickly (now " + nowT.join("/") + " ms, status " + statusT.join("/") + " ms)");
+  // CPU shows up after the second collection (startup, then the first timer tick 5 s later); which collection
+  // exactly is pinned with a fake clock in section 2. The runner log counts the collections. The timer started after
+  // the spawn, so at most 1 + (whole 5 s periods since the spawn) can have started however late this poll begins;
+  // more means the many requests above and in this poll started collections of their own instead of reading the cache.
+  const cpuSeen = await waitFor(async () => (localRes((await get(P1, "/api/now")).body).meters || []).some((m) => m.label === "CPU" && m.value >= 0 && m.value <= 100) && { n: readStarts().length, max: 1 + Math.floor((Date.now() - s.spawnedAt) / 5000) });
+  ok(cpuSeen.value && cpuSeen.value.n >= 2 && cpuSeen.value.n <= cpuSeen.value.max, "CPU meter appears after the second collection, handlers start no collection (" + JSON.stringify(cpuSeen.value) + " collections, after " + cpuSeen.ms + " ms)");
   s.proc.kill();
 
   // 8b. no GPU at all: today's response (gpu null), no GPU meters
@@ -328,25 +357,35 @@ try {
 
   // 8c. a hung collection: server still starts after the 3 s cap and stays responsive
   await sleep(300);
-  writeFileSync(startLog, ""); // one log per scenario
   s = await startServer(P3, "slow");
   ok(s.up && s.startMs >= 2800, "startup waits for the first collection at most about 3 s, then listens (" + s.startMs + " ms)");
   const st3 = (await get(P3, "/api/status")).body;
   ok(st3.gpu === null, "GPU fields absent until the first success");
-  // Probe for 7 s. That window contains the next 5 s tick: the runner logs each start with a timestamp, and the
-  // collection stays in flight for 3 s (its timeout). Only probes sent while a collection started INSIDE the window is
-  // in flight count; a synchronous collector would stall exactly there.
+  // Probe until a probe run that started INSIDE the window has been in flight for 2.5 s. The runner logs each start
+  // with a timestamp and a slow-mode probe stays in flight for 3 s (its timeout), so only probes sent in that span
+  // count; a synchronous collector would stall exactly there. Waiting for the logged start (capped) instead of a
+  // fixed window keeps this independent of where the window falls among the server's ticks. The 30 s cap only ends
+  // a wait in which no run started at all; once one started, its full 2.5 s span is always probed. Probes are sent
+  // back to back, so a stall over 100 ms always lands on one of them; the count only proves the span was probed
+  // (at least 10, which a busy PC with slower round trips still reaches).
   const probes = []; // [sent at, ms]
   const w0 = Date.now();
-  while (Date.now() - w0 < 7000) { const t = Date.now(); probes.push([t, (await get(P3, "/api/server")).ms]); await sleep(15); }
-  const stamps = readFileSync(startLog, "utf8").split(String.fromCharCode(10)).filter(Boolean).map(Number);
-  const startedIn = stamps.filter((t) => t >= w0 && t <= w0 + 7000);
+  let startedIn = [], handlers = null;
+  for (;;) {
+    const t = Date.now(); probes.push([t, (await get(P3, "/api/server")).ms]); await sleep(15);
+    startedIn = readStarts().filter((s) => s >= w0);
+    // as soon as a run is seen in flight (it lasts 3 s): the data handlers must answer from the cache, not wait for it
+    if (startedIn.length && !handlers) { const h0 = Date.now(); handlers = { sentAfter: h0 - startedIn[0], now: (await get(P3, "/api/now")).ms, status: (await get(P3, "/api/status")).ms }; }
+    if (startedIn.length ? Date.now() >= startedIn[0] + 2500 : Date.now() - w0 >= 30000) break;
+  }
+  // waiting for the run would take the rest of its 3 s; both answers together must come well before that
+  ok(handlers && handlers.sentAfter < 1000 && handlers.now + handlers.status < 1500, "/api/now and /api/status answer from the cache while a collection is in flight (" + JSON.stringify(handlers) + " ms)");
   const during = startedIn.length ? probes.filter(([t, ms]) => t + ms >= startedIn[0] && t <= startedIn[0] + 2500) : [];
   const worst = during.length ? Math.max(...during.map((x) => x[1])) : -1;
-  ok(startedIn.length >= 1 && during.length >= 30 && worst < 100, "event loop stays free while a collection started in the window is in flight (" + startedIn.length + " started, " + during.length + " probes in flight, max " + worst + " ms)");
+  ok(startedIn.length >= 1 && during.length >= 10 && worst < 100, "event loop stays free while a collection started in the window is in flight (" + startedIn.length + " started, " + during.length + " probes in flight, max " + worst + " ms)");
   writeFileSync(modeFile, "ok");
-  await sleep(5600);
-  ok((await get(P3, "/api/status")).body.gpu?.name === "GPU B (+1)", "GPU appears after the first successful collection");
+  const gpuSeen = await waitFor(async () => (await get(P3, "/api/status")).body.gpu?.name === "GPU B (+1)");
+  ok(gpuSeen.value, "GPU appears after the first successful collection (after " + gpuSeen.ms + " ms)");
   s.proc.kill();
 } finally {
   for (const p of procs) { try { p.kill(); } catch { /* gone */ } }
