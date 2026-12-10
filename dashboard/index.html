@@ -107,7 +107,9 @@
   .dev2 .dtog { padding:1px 8px; font-size:11px; border-radius:99px; background:transparent; color:var(--dim); font-family:inherit; }
   .dev2 .dtog:focus-visible { outline:2px solid var(--acc2,var(--accent)); outline-offset:1px; }
   .dev2 .dchipw { margin-top:6px; } .dev2 .dchip { max-width:100%; overflow:hidden; text-overflow:ellipsis; vertical-align:top; }
-  .dev2 .dsum { margin-top:6px; display:flex; gap:2px 12px; white-space:nowrap; overflow:hidden; font-size:12px; font-variant-numeric:tabular-nums; }
+  /* whole items only: they wrap to at most two lines, anything that does not fit is dropped as a whole */
+  .dev2 .dsum { margin-top:6px; display:flex; flex-wrap:wrap; gap:0 12px; max-height:calc(2 * 1.5em); line-height:1.5; overflow:hidden; font-size:12px; font-variant-numeric:tabular-nums; }
+  .dev2 .dsi { white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
   .dev2 .dsi b { color:var(--dim); font-weight:400; margin-right:2px; }
   .dev2 .dnote { margin-top:6px; font-size:12px; color:var(--dim); overflow-wrap:anywhere; }
   .dev2 .dms2 { margin-top:8px; display:grid; gap:4px; }

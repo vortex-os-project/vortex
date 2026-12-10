@@ -891,11 +891,12 @@
   // sources can never share a card's state. pin: the user opened it; supp: the auto-expand reason (sig) the user
   // closed it for; sig: the current reason, set while drawing (m = memory bar, w = warning).
   const CARDS = new Map();
-  const CARDS_MAX = 200;
+  const CARDS_KEEP = 50; // remembered states of cards that are not on screen right now (a card may come back)
+  const DRAWN = new Set(); // keys of the cards drawn by the current render
   const cardKey = (r, src) => (src ? String(src.id) : "") + "|" + String((r && r.id) ?? "");
   function cardSt(key) {
     let s = CARDS.get(key);
-    if (!s) { if (CARDS.size >= CARDS_MAX) CARDS.delete(CARDS.keys().next().value); s = { pin: false, supp: null, sig: "" }; CARDS.set(key, s); }
+    if (!s) { s = { pin: false, supp: null, sig: "" }; CARDS.set(key, s); }
     return s;
   }
   const cardOpen = (s) => s.pin || (s.sig !== "" && s.supp !== s.sig);
@@ -909,10 +910,18 @@
   // Esc: closes the given card (or every open one) and drops its user pin; an auto-opened card stays closed
   // until its reason changes (see sig above)
   function escCards(key) {
+    if (VIEW !== "c") return false; // the cards are only on screen in the pixel-shop view
     let changed = false;
     for (const [k, s] of CARDS) if ((key === undefined || key === k) && cardOpen(s)) { cardClose(s); changed = true; }
     if (changed) render();
     return changed;
+  }
+  // after a render: states of cards that were not drawn are dropped when they hold nothing, and the rest
+  // (a pin or a closed auto-open) are capped, oldest first; a card that is on screen is never dropped
+  function pruneCards(drawn) {
+    const gone = [];
+    for (const [k, v] of CARDS) { if (drawn.has(k)) continue; if (!v.pin && v.supp === null) CARDS.delete(k); else gone.push(k); }
+    for (const k of gone.slice(0, Math.max(0, gone.length - CARDS_KEEP))) CARDS.delete(k);
   }
   const f1 = (v) => (Math.round(v * 10) / 10).toFixed(1);
   const f2 = (v) => +v.toFixed(1);
@@ -991,26 +1000,28 @@
     if (offline) cs = "disc";
     else if (c.stale) cs = "stale";
     else if (placeholder || !src) cs = "unk";
+    else if (c.st === "unknown") cs = "unk";
     else if (c.st === "down") cs = "down";
     else if (c.st === "maint") cs = "maint";
     else if (worst) cs = "warn";
-    else cs = c.st === "busy" ? "busy" : c.st === "unknown" ? "unk" : "ok";
+    else cs = c.st === "busy" ? "busy" : "ok";
     const mem = placeholder ? null : memParse(r.memory);
     const key = cardKey(r, src), s = cardSt(key);
+    DRAWN.add(key);
     const sig = (mem ? "m" : "") + (cs === "warn" ? "w" : "");
     if (s.supp !== null && s.supp !== sig) s.supp = null; // the reason changed: the card may open by itself again
     s.sig = sig;
     const open = cardOpen(s);
     const name = resLabel(r), stateText = cs === "warn" ? tr("lvWarn") : c.stateText;
-    const chip = worst ? `<div class="dchipw"><span class="pill ${worst.lv === "bad" ? "bad" : "warn"} dchip">${esc(tr("cdWarnChip", meterLabel(worst.m.label) + " " + cardMeterText(worst.m)))}</span></div>` : "";
+    const chip = cs === "warn" ? `<div class="dchipw"><span class="pill ${worst.lv === "bad" ? "bad" : "warn"} dchip">${esc(tr("cdWarnChip", meterLabel(worst.m.label) + " " + cardMeterText(worst.m)))}</span></div>` : "";
     let body;
     if (!open) {
       const sum = ms.slice(0, 3).map((m) => `<span class="dsi"><b>${esc(meterLabel(m.label))}</b> ${esc(cardMeterText(m))}</span>`).join("");
-      body = (chip ? "" : sum ? `<div class="dsum">${sum}</div>` : "");
+      body = chip ? "" : sum ? `<div class="dsum">${sum}</div>` : "";
     } else {
       const rows = ms.map((m) => {
         const lv = c.dim ? "ok" : meterLevel(m);
-        return `<div class="dm2"><span class="dml">${esc(meterLabel(m.label))}</span>${sparkline(m)}<span class="dmvw"><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(cardMeterText(m))}</span>` +
+        return `<div class="dm2"><span class="dml">${esc(meterLabel(m.label))}</span>${sparkline(m) || '<span class="spk"></span>'}<span class="dmvw"><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(cardMeterText(m))}</span>` +
           (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</span></div>`;
       }).join("");
       const work = placeholder || !Array.isArray(items) ? "" : items.filter((it) => it && typeof it === "object" && it.state === "running" && it.resource === r.id && it.title).slice(0, 2)
@@ -1037,6 +1048,7 @@
     const byIdSrc = new Map(srcList.map((x) => [String(x.id), x]));
     const card = (fn) => { try { return fn(); } catch { return ""; } };
     let h = "", first = true;
+    DRAWN.clear();
     for (const r of res) {
       const sc = sceneC([r], { tiles: false, defs: first, wall: false, W });
       first = false;
@@ -1053,6 +1065,7 @@
       });
       if (solo) h += `<section class="devrow"><div class="devscene devempty">${esc(tr("devNoReport"))}</div><div class="devside">${solo}</div></section>`;
     }
+    pruneCards(DRAWN);
     return `<div class="devrows">${h}</div>`;
   }
 

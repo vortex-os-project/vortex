@@ -167,5 +167,58 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   hook.set(doc([res("a:g")], [fresh("a")])); hook.view("c");
   check("focus is restored on the card toggle after a re-render", focused.length >= 1);
 }
+
+// ---- review round 1: one state decides everything; aligned columns; whole summary items; kept state; Esc scope
+{
+  const { hook, els } = sandbox("ko");
+  const hot = [{ label: "GPU temp", value: 95, unit: "°C", warn: 60, crit: 90 }, { label: "CPU", value: 5, unit: "%" }];
+  const unk = one(hook, els, res("a:g", { state: "unknown", meters: hot }), [fresh("a")]);
+  check("unknown + hot meter: state unknown, no warning chip, no auto-open, summary kept", unk.includes('data-cs="unk"') && !unk.includes("주의:") && unk.includes('data-open="false"') && unk.includes('class="dsum"') && !unk.includes("cs-warn"), unk);
+  const dn = one(hook, els, res("a:g", { state: "down", meters: hot }), [fresh("a")]);
+  check("down + hot meter: state down (red border), no warning chip, summary present, collapsed", dn.includes('data-cs="down"') && dn.includes("cs-down") && !dn.includes("주의:") && dn.includes('class="dsum"') && dn.includes('data-open="false"'), dn);
+  const mt = one(hook, els, res("a:g", { state: "maint", meters: hot }), [fresh("a")]);
+  check("maintenance + hot meter: no warning chip, summary present", mt.includes('data-cs="maint"') && !mt.includes("주의:") && mt.includes('class="dsum"'), mt);
+  const wn = one(hook, els, res("a:g", { meters: hot }), [fresh("a")]);
+  check("ok-state resource with a hot meter is the only case with the chip and the auto-open", wn.includes('data-cs="warn"') && wn.includes("주의: GPU 온도 95°C") && wn.includes('data-open="true"'));
+}
+{
+  const { hook, els } = sandbox("en");
+  const h = one(hook, els, res("a:g", { memory: mem, meters: [{ label: "CPU", value: 5, unit: "%", hist: hist([1, 2, 3]) }, { label: "Memory", value: 23.2, max: 24, unit: "GiB", warn: 20 }, { label: "VRAM", value: 1, max: 8, unit: "GiB" }] }), [fresh("a")]);
+  const rows = h.split('<div class="dm2">').slice(1).map((x) => x.split('</div></div>')[0] + "</div>");
+  const cells = (r) => (r.match(/<span class="dml">|<span class="spk">|<svg class="spk"|<span class="dmvw">/g) || []).length;
+  check("every meter row has 3 cells (label, graph cell, value), with or without hist", rows.length === 3 && rows.every((r) => cells(r) === 3) && h.includes("23.2/24GiB"), rows.join(" | "));
+  const m4 = h.includes('<span class="spk"></span>');
+  check("a meter without hist gets an empty graph cell", m4);
+  const sum = one(hook, els, res("a:g", { meters: [{ label: "GPU", value: 94, unit: "%" }, { label: "Memory", value: 83, max: 122, unit: "GiB" }, { label: "CPU", value: 5.6, unit: "%" }, { label: "VRAM", value: 1, unit: "GiB" }] }), [fresh("a")]);
+  const items = sum.match(/<span class="dsi">/g) || [];
+  const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
+  check("collapsed summary: 3 whole items, wrapping to at most two lines, items never cut inside a value", items.length === 3 && css.includes(".dev2 .dsum { margin-top:6px; display:flex; flex-wrap:wrap;") && css.includes("max-height:calc(2 * 1.5em)") && !css.includes(".dev2 .dsum { margin-top:6px; display:flex; gap:2px 12px; white-space:nowrap") && css.includes(".dev2 .dsi { white-space:nowrap"));
+}
+{
+  // a card on screen is never forgotten, however many others come and go
+  const { hook, els } = sandbox("en");
+  const mkdoc = (tag) => doc([res("local", { kind: "pc" }), ...Array.from({ length: 8 }, (_, i) => Array.from({ length: 24 }, (_, j) => res("s" + i + ":" + tag + j))).flat()],
+    [{ id: "local", kind: "local", ok: true }, ...Array.from({ length: 8 }, (_, i) => fresh("s" + i))]);
+  hook.set(mkdoc("a")); hook.view("c");
+  const lk = hook.cardKey({ id: "local" }, { id: "local" });
+  hook.toggleCard(lk);
+  const isOpen = () => hook.cards().get(lk)?.open === true;
+  check("1 local + 8x24 remote cards: the local card opens", isOpen());
+  hook.set(mkdoc("b")); hook.set(mkdoc("c"));
+  check("after re-renders with different remote ids the local card is still open", isOpen() && els.now.innerHTML.includes('data-open="true"'));
+  check("cards that left the screen with no state are forgotten (only the 193 drawn ones remain)", hook.cards().size === 193, String(hook.cards().size));
+  for (let n = 0; n < 5; n++) { hook.set(mkdoc("x" + n)); hook.toggleCard(hook.cardKey({ id: "s0:x" + n + "0" }, { id: "s0" })); }
+  hook.set(mkdoc("final"));
+  check("remembered pins of vanished cards are capped (at most 50 beyond the drawn ones)", hook.cards().size <= 193 + 50 && isOpen());
+}
+{
+  const { hook, els } = sandbox("en");
+  hook.set(doc([res("a:g", { memory: mem })], [fresh("a")])); hook.view("c");
+  const key = hook.cardKey({ id: "a:g" }, { id: "a" });
+  check("pixel shop: the card is open (memory)", hook.cards().get(key).open === true);
+  hook.view("a");
+  check("Esc outside the pixel-shop view does nothing", hook.escCards() === false && hook.cards().get(key).open === true);
+  hook.view("c"); check("Esc in the pixel-shop view closes it", hook.escCards() === true && hook.cards().get(key).open === false);
+}
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
 process.exitCode = fails ? 1 : 0;
