@@ -8,14 +8,14 @@ import vm from "node:vm";
 
 const src = readFileSync(fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "utf8");
 const nowSrc = readFileSync(fileURLToPath(new URL("../dashboard/now.js", import.meta.url)), "utf8");
-const a = src.indexOf("const NOW_FIRST_READ_BYTES");
-const b = src.indexOf("function nowStr(");
+// nowTag lives in now-normalize.mjs (shared with the remote-document normalizer)
+const { nowTag } = await import("../dashboard/now-normalize.mjs");
 const c = src.indexOf("const NOW_MODEL_TAIL_BYTES");
 const d = src.indexOf("function localNow(");
-const body = src.slice(a, b) + "\n" + src.slice(src.indexOf("const NOW_OPEN_FLAGS"), src.indexOf("function nowTaskNotices")) + "\n" + src.slice(c, d)
-  + "\nreturn { nowModelEffort, nowSubagentModel, nowTag };";
-const { nowModelEffort, nowSubagentModel, nowTag } = new Function("statSync", "openSync", "readSync", "closeSync", "Buffer", "fstatSync", "fsConstants", "sep", body)(
-  statSync, (...x) => { if (globalThis.__failOpen) throw new Error("boom"); return openSync(...x); }, readSync, closeSync, Buffer, fstatSync, fsConstants, sep);
+const body = src.slice(src.indexOf("const NOW_OPEN_FLAGS"), src.indexOf("function nowTaskNotices")) + "\n" + src.slice(c, d)
+  + "\nreturn { nowModelEffort, nowSubagentModel };";
+const { nowModelEffort, nowSubagentModel } = new Function("statSync", "openSync", "readSync", "closeSync", "Buffer", "fstatSync", "fsConstants", "sep", "nowTag", body)(
+  statSync, (...x) => { if (globalThis.__failOpen) throw new Error("boom"); return openSync(...x); }, readSync, closeSync, Buffer, fstatSync, fsConstants, sep, nowTag);
 
 const ok = (cond, m) => { console.log((cond ? "PASS " : "FAIL ") + m); if (!cond) process.exitCode = 1; };
 const dir = mkdtempSync(join(tmpdir(), "vx-model-"));

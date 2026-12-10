@@ -24,9 +24,9 @@ import { EXTRA_PAGES } from "./pages.mjs";
 import { createCollector, resolveCommands } from "./collector.mjs";
 import { createAiDetector, aiMemory, createConfigReader } from "./ai-detect.mjs";
 import { createNowHistory } from "./now-hist.mjs";
-import { normalizeMemory } from "./now-memory.mjs";
+import { normalizeNowDoc, expireNowBody, earliestExpiry, parsePublishEpoch, nowStr, nowIso, nowTag, NOW_ITEM_STATES } from "./now-normalize.mjs";
 import { openApprovals, ID_RE } from "./now-approvals.mjs";
-import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
+import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, probeTls, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, recordKey, routeEntry, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
 import { createUsage } from "./usage.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
@@ -1167,8 +1167,6 @@ function activity() {
 //    approval of the exact request (now-feeds.mjs, now-approvals.mjs).
 // Read-only apart from the approval records, which only the approve / revoke routes change.
 const NOW_SCHEMA = "vortex-now/1";
-const NOW_ITEM_STATES = new Set(["running", "queued", "held", "waiting", "done", "failed", "stopped", "unknown"]);
-const NOW_RES_STATES = new Set(["ok", "busy", "maint", "down", "unknown"]);
 // Test hook: VORTEX_DASHBOARD_TEST_NOW_TTL_MS shortens the pause between fetches (200 ms at least).
 const NOW_REMOTE_TTL_MS = (() => {
   const t = Number(process.env.VORTEX_DASHBOARD_TEST_NOW_TTL_MS);
@@ -1179,7 +1177,6 @@ const NOW_REMOTE_TTL_MS = (() => {
 // is gone, but a margin keeps a short remaining stall from flipping healthy sources to "unreachable".
 const NOW_REMOTE_TIMEOUT_MS = FEED_TIMEOUT_MS;
 const NOW_REMOTE_MAX_BYTES = FEED_MAX_BYTES;
-const NOW_FEED_STALE_MS = 2 * 60_000;
 const NOW_SESSION_QUIET_MS = 30 * 60_000;   // idle session with nothing running → hidden after this
 const NOW_SESSION_LOST_MS = 60 * 60_000;    // "working" but no sign of life → unknown
 const NOW_SESSION_DROP_MS = 12 * 60 * 60_000;
@@ -1192,20 +1189,6 @@ const nowHist = createNowHistory();
 // the last APPLIED source list, in config order (null = none applied yet); reused when the config cannot be read
 let nowAppliedSources = null;
 let nowAppliedRejected = [];
-
-function nowStr(v, max = 160) {
-  if (typeof v !== "string") return "";
-  const s = v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  return s.length > max ? s.slice(0, max - 1) + "…" : s;
-}
-function nowIso(v) {
-  if (typeof v !== "string") return undefined;
-  const t = Date.parse(v);
-  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
-}
-// ids from a remote document: only strings and finite numbers (an object could throw in String())
-function nowIdText(v) { return typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : ""; }
-function nowNum(v) { return typeof v === "number" && Number.isFinite(v) ? v : undefined; }
 
 // `sources` and `feeds` (one id namespace: an id used twice rejects every entry with it, see now-feeds.mjs).
 function nowConfig() {
@@ -1263,13 +1246,13 @@ function nowCurrentMark(id) {
   if (!g.store || nowRevokedUnsaved.has(id)) return null;
   return g.store.mark(id);
 }
-// Forget everything of a source that was fetched under an approval: abort its request, drop cache and history.
+// Forget everything of a source that was fetched under an approval (either address): abort its request, drop
+// cache, history, first-received times and publishing mark.
 function nowForgetApproved(id) {
   const flights = nowInflight.get(id);
   // Test hook: VORTEX_DASHBOARD_TEST_KEEP_INFLIGHT=1 leaves requests running so the cache-store check is exercised.
   if (flights && process.env.VORTEX_DASHBOARD_TEST_KEEP_INFLIGHT !== "1") { for (const f of flights) f.abort(); nowInflight.delete(id); }
-  nowRemoteCache.delete(id);
-  nowHist.drop(id);
+  nowResetSource(id);
 }
 
 // Background-task completions announced INSIDE a long turn reach the transcript as
@@ -1429,11 +1412,6 @@ function nowTurnEndedAt(path) {
 // payload.effort. Cached on (path, mtime, size) so the dashboard's poll does not re-read.
 const NOW_MODEL_TAIL_BYTES = 512 * 1024;
 const nowModelCache = new Map(); // path -> { mtimeMs, size, v }
-function nowTag(v) {
-  if (typeof v !== "string") return undefined;
-  const s = v.replace(/[^A-Za-z0-9._:/ -]/g, "").trim().slice(0, 60).trim();
-  return s || undefined;
-}
 function nowModelEffort(path, host) {
   let st;
   try { st = statSync(path); } catch { return undefined; }
@@ -1570,62 +1548,28 @@ function localNow(nowMs) {
   return out;
 }
 
-// Normalize a remote vortex-now/1 document: clip strings, whitelist states, prefix ids.
-function normalizeNowDoc(doc, src) {
-  const pre = src.id + ":";
-  const resources = (Array.isArray(doc?.resources) ? doc.resources : []).slice(0, 24).map((r) => ({
-    id: pre + nowStr(nowIdText(r?.id), 60),
-    label: nowStr(r?.label, 60),
-    kind: nowStr(r?.kind, 20) || "other",
-    state: NOW_RES_STATES.has(r?.state === "maintenance" ? "maint" : r?.state) ? (r.state === "maintenance" ? "maint" : r.state) : "unknown",
-    // a slot count draws one box each — keep it a small whole number
-    slots: Number.isInteger(r?.slots) && r.slots >= 1 ? Math.min(r.slots, 32) : undefined,
-    note: nowStr(r?.note, 160),
-    meters: (Array.isArray(r?.meters) ? r.meters : []).slice(0, 6).map((m) => ({
-      label: nowStr(m?.label, 30), value: nowNum(m?.value), max: nowNum(m?.max), unit: nowStr(m?.unit, 8),
-      // optional thresholds: at warn the tile says "warn", at crit "high" (colour never carries it alone)
-      warn: nowNum(m?.warn), crit: nowNum(m?.crit),
-    })).filter((m) => m.label && m.value !== undefined),
-    // priority lines in front of the resource, first = served first; items name one with `lane`
-    lanes: (Array.isArray(r?.lanes) ? r.lanes : []).slice(0, 24).map((l) => ({
-      id: nowStr(nowIdText(l?.id), 24), label: nowStr(l?.label, 24),
-    })).filter((l) => l.id).slice(0, 6),
-    // slots kept free for something (1-based slot number)
-    reserved: (Array.isArray(r?.reserved) ? r.reserved : []).slice(0, 32).map((v) => ({
-      slot: Number.isInteger(v?.slot) && v.slot >= 1 && v.slot <= 32 ? v.slot : 0, label: nowStr(v?.label, 30),
-    })).filter((v) => v.slot),
-    // a few summary numbers ("checked 12", "warnings 1")
-    counts: (Array.isArray(r?.counts) ? r.counts : []).slice(0, 6).map((c) => ({
-      label: nowStr(c?.label, 24), value: nowNum(c?.value), level: ["ok", "warn", "bad", "info"].includes(c?.level) ? c.level : "info",
-    })).filter((c) => c.label && c.value !== undefined),
-    // optional memory budget bar (one pool, GiB); undefined when absent or unusable
-    memory: normalizeMemory(r?.memory),
-  })).filter((r) => r.id !== pre);
-  const resIds = new Set(resources.map((r) => r.id));
-  const items = (Array.isArray(doc?.items) ? doc.items : []).slice(0, 200).map((it) => {
-    const p = it?.progress;
-    const res = pre + nowStr(nowIdText(it?.resource), 60);
-    return {
-      id: pre + nowStr(nowIdText(it?.id), 80),
-      parent: nowIdText(it?.parent) ? pre + nowStr(nowIdText(it.parent), 80) : undefined,
-      resource: resIds.has(res) ? res : undefined,
-      kind: nowStr(it?.kind, 20) || "other",
-      state: NOW_ITEM_STATES.has(it?.state) ? it.state : "unknown",
-      title: nowStr(it?.title, 90),
-      detail: nowStr(it?.detail, 240),
-      owner: nowStr(it?.owner, 60),
-      model: nowTag(it?.model), effort: nowTag(it?.effort),
-      rank: nowNum(it?.rank),
-      lane: nowStr(nowIdText(it?.lane), 24) || undefined,
-      startedAt: nowIso(it?.startedAt), queuedAt: nowIso(it?.queuedAt), endedAt: nowIso(it?.endedAt),
-      progress: p && typeof p === "object" && nowNum(p.done) !== undefined && nowNum(p.total)
-        ? { done: p.done, total: p.total, label: nowStr(p.label, 30) } : undefined,
-    };
-  }).filter((it) => it.id !== pre && it.title);
-  const notices = (Array.isArray(doc?.notices) ? doc.notices : []).slice(0, 10).map((n) => ({
-    level: ["info", "warn", "bad"].includes(n?.level) ? n.level : "info", text: nowStr(n?.text, 200), source: src.id,
-  })).filter((n) => n.text);
-  return { resources, items, notices };
+// ── remote documents: origins, time rules and publishing marks (now-normalize.mjs) ──
+// id -> Map(origin id -> Map(observedAt value -> first received ms)): the "first received" half of each
+// origin's effective observation time, kept per source across fetches (a repeated or future time never
+// extends how long its values are shown).
+const nowSeen = new Map();
+// id -> { id, counter }: the newest publishing mark (`publishEpoch`) taken from a source
+const nowPublish = new Map();
+// The LAN address of a feed gets this long to prove its identity (TLS against the feed's CA) before the
+// outside address is used instead.
+const NOW_LAN_PROBE_MS = 1000;
+// A COPY of a source's first-received times for one fetch; it replaces the kept one only when the refresher keeps
+// that fetch's result (a dropped or late result must not change them).
+function nowSeenCopy(id) {
+  const m = nowSeen.get(id);
+  return new Map(m ? [...m].map(([k, v]) => [k, new Map(v)]) : []);
+}
+// Everything this server keeps of a source's documents: cache, history, first-received times, publishing mark.
+function nowResetSource(id) {
+  nowRemoteCache.delete(id);
+  nowHist.drop(id);
+  nowSeen.delete(id);
+  nowPublish.delete(id);
 }
 
 // The error shown for a source is one of a few FIXED phrases, never the raw exception text:
@@ -1639,11 +1583,38 @@ function nowSourceErrorText(e) {
   return "unreachable";
 }
 
+// A fetched body → the result of a good read. Normalize FIRST: a document that cannot be read must fail the
+// source, not show it healthy. A `withdrawn` document carries no data whatever it contains.
+function nowAcceptDoc(text, src, receivedMs, meta, seen) {
+  const doc = JSON.parse(text);
+  if (doc?.schema !== NOW_SCHEMA) throw new NowSourceError("not " + NOW_SCHEMA);
+  if (doc.publishEpoch !== undefined && !parsePublishEpoch(doc.publishEpoch)) throw new NowSourceError("invalid document");
+  let body;
+  try { body = normalizeNowDoc(doc, src.id, { receivedMs, seen }); } catch { throw new NowSourceError("invalid document"); }
+  const out = { ...meta, ok: true, generatedAt: nowIso(doc.generatedAt), origins: body.withdrawn ? [] : body.origins };
+  if (body.publishEpoch !== undefined) out.publishEpoch = body.publishEpoch;
+  if (body.withdrawn) return { meta: { ...out, withdrawn: true }, resources: [], items: [], notices: [] };
+  return { meta: out, resources: body.resources, items: body.items, notices: body.notices };
+}
+
+// What of a cached result may be shown at `nowMs`: values of origins that are no longer live are removed (the
+// resource identity stays, marked), and the source carries its origins and earliest deadline (`expiresAt`).
+function nowLiveResult(result, nowMs) {
+  const m = result.meta;
+  if (!Array.isArray(m.origins)) return result;
+  const body = expireNowBody({ resources: result.resources, items: result.items, notices: result.notices, origins: m.origins }, nowMs);
+  const meta = { ...m, origins: body.origins, stale: !m.ok || body.origins.some((o) => o.lapse && o.lapse !== "unpublished") };
+  const exp = earliestExpiry(body.origins);
+  if (exp) meta.expiresAt = exp; else delete meta.expiresAt;
+  return { ...result, meta, resources: body.resources, items: body.items, notices: body.notices };
+}
+
 // One fetch of a source WITHOUT credentials, run by that source's background refresher (never by a
 // request). Credentialed sources go through fetchAuthedSource below. `hit` is the previous cache entry,
 // used only for the last good picture.
 async function fetchNowSource(src, hit) {
   const nowMs = Date.now();
+  const seen = nowSeenCopy(src.id);
   const meta = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString() };
   let result;
   try {
@@ -1670,20 +1641,11 @@ async function fetchNowSource(src, hit) {
       }
       text = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
     } finally { clearTimeout(timer); }
-    const doc = JSON.parse(text);
-    if (doc?.schema !== NOW_SCHEMA) throw new NowSourceError("not " + NOW_SCHEMA);
-    const gen = nowIso(doc.generatedAt);
-    // normalize FIRST: a document that cannot be read must fail the source, not show it healthy
-    let body;
-    try { body = normalizeNowDoc(doc, src); } catch { throw new NowSourceError("invalid document"); }
-    meta.ok = true;
-    meta.generatedAt = gen;
-    meta.stale = !gen || nowMs - Date.parse(gen) > NOW_FEED_STALE_MS;
-    result = { meta, ...body };
+    result = nowAcceptDoc(text, src, Date.now(), meta, seen);
   } catch (e) {
     meta.error = nowSourceErrorText(e);
-    // keep showing the last good picture, marked stale, instead of an empty slot — but only
-    // one fetched from THIS url (an edited source must not keep showing the old address's data)
+    // keep the last good picture (its values still expire on their own deadlines) instead of an empty slot —
+    // but only one fetched from THIS url (an edited source must not keep showing the old address's data)
     const same = hit && hit.url === src.url;
     const prev = !same ? null : hit.result?.meta?.ok ? hit.result : (hit.lastGood || null);
     result = prev
@@ -1691,7 +1653,7 @@ async function fetchNowSource(src, hit) {
       : { meta, resources: [], items: [], notices: [] };
   }
   const lastGood = result.meta.ok ? result : hit && hit.url === src.url ? hit.lastGood : undefined;
-  return { url: src.url, at: nowMs, okAt: result.meta.ok ? nowMs : hit && hit.url === src.url ? hit.okAt : undefined, result, lastGood };
+  return { url: src.url, at: nowMs, result, lastGood, seen };
 }
 
 // One fetch of an AUTHENTICATED source. Before anything is sent: the configuration is re-read (unreadable →
@@ -1701,6 +1663,11 @@ async function fetchNowSource(src, hit) {
 // fetch carries `mark: null` and no data, so nothing fetched earlier stays on screen under a refusal.
 // The returned entry carries the mark it was fetched under; the refresher stores it only while that mark is
 // still the current one (check 2), and /api/now shows it only while it still is (check 3).
+//
+// A `feeds` entry with a `lan` address: that address is tried first, with its own approval. A TLS-only
+// connection (no request, no credential) must prove the server's identity against the LAN entry's CA within
+// NOW_LAN_PROBE_MS; only then is everything re-checked and the LAN request sent. Otherwise the outside address
+// is used, with its own credentials and approval. Each address is approved separately (record "<id>:lan").
 async function fetchAuthedSource(src, hit) {
   const nowMs = Date.now();
   const meta = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", auth: true, ok: false, fetchedAt: new Date(nowMs).toISOString() };
@@ -1708,41 +1675,64 @@ async function fetchAuthedSource(src, hit) {
     const rec = nowApprovals && !nowApprovals.closed ? nowApprovals.record(src.id) : null;
     return { url: src.url, at: nowMs, mark: null, result: { meta: { ...meta, error, approval: null, ...(rec?.state === "revoked" ? { revoked: true } : {}) }, resources: [], items: [], notices: [] } };
   };
-  const cfg = nowConfig();
-  if (cfg.failed) return refuse("config unreadable");
-  const cur = cfg.sources.find((s) => s.id === src.id);
-  if (!cur || !cur.authed || cur.url !== src.url) return refuse("not configured");
-  if (tlsVerificationDisabled()) return refuse("TLS verification disabled");
-  const snap = buildSnapshot(cur, { instanceRoot: INSTANCE_ROOT });
-  if (snap.error) return refuse(snap.error);
-  const g = nowApprovalStore();
-  if (!g.store) return refuse(g.error);
-  const mark = nowCurrentMark(src.id);
-  if (!mark) return refuse(g.store.record(src.id)?.state === "revoked" ? "revoked" : "not approved");
-  if (g.store.record(src.id).fp !== g.store.fingerprint(canonicalSnapshot(snap))) return refuse("changed since approval");
-  meta.approval = mark;
+  // Everything that decides one send of `route`, read again now → { snap, mark, key } | { error, fatal? }
+  const plan = (route) => {
+    const cfg = nowConfig();
+    if (cfg.failed) return { error: "config unreadable", fatal: true };
+    const cur = cfg.sources.find((s) => s.id === src.id);
+    if (!cur || !cur.authed || cur.url !== src.url) return { error: "not configured", fatal: true };
+    if (tlsVerificationDisabled()) return { error: "TLS verification disabled", fatal: true };
+    const entry = route === "lan" ? routeEntry(cur, "lan") : cur;
+    if (!entry) return { error: "no LAN address", none: true };
+    const snap = buildSnapshot(entry, { instanceRoot: INSTANCE_ROOT });
+    if (snap.error) return { error: snap.error };
+    const g = nowApprovalStore();
+    if (!g.store) return { error: g.error, fatal: true };
+    const key = recordKey(src.id, route);
+    const mark = nowCurrentMark(key);
+    if (!mark) return { error: g.store.record(key)?.state === "revoked" ? "revoked" : "not approved" };
+    if (g.store.record(key).fp !== g.store.fingerprint(canonicalSnapshot(snap))) return { error: "changed since approval" };
+    return { snap, mark, key };
+  };
+  const lan = plan("lan");
+  if (lan.fatal) return refuse(lan.error);
+  // why the LAN address was not used (a fixed phrase), shown with the source: a misconfigured LAN address must
+  // not hide behind a working outside one
+  let lanError = lan.none ? undefined : lan.error;
+  if (lan.snap) {
+    const probe = await probeTls(lan.snap, NOW_LAN_PROBE_MS);
+    if (probe.ok) {
+      // the probe awaited: decide again, and send only the exact request whose server was just checked
+      const again = plan("lan");
+      if (again.fatal) return refuse(again.error);
+      if (again.snap && again.mark === lan.mark && canonicalSnapshot(again.snap) === canonicalSnapshot(lan.snap)) return nowSendAuthed(src, hit, meta, again, "lan");
+      lanError = again.error || "changed since approval";
+    } else lanError = probe.error;
+  }
+  const out = plan("outside");
+  if (!out.snap) { const r = refuse(out.error); if (lanError) r.result.meta.lanError = lanError; return r; }
+  return nowSendAuthed(src, hit, lanError ? { ...meta, lanError } : meta, out, "outside");
+}
+// The send itself (synchronously after the plan was checked) and the result entry.
+async function nowSendAuthed(src, hit, meta0, { snap, mark, key }, route) {
+  const nowMs = Date.now();
+  const seen = nowSeenCopy(src.id);
+  const meta = { ...meta0, approval: mark, route };
   const call = sendSnapshot(snap, { timeoutMs: NOW_REMOTE_TIMEOUT_MS, maxBytes: NOW_REMOTE_MAX_BYTES });
   const flight = { abort: call.abort, mark };
   if (!nowInflight.has(src.id)) nowInflight.set(src.id, new Set());
   nowInflight.get(src.id).add(flight);
   let result;
   try {
-    const doc = JSON.parse(await call.promise);
-    if (doc?.schema !== NOW_SCHEMA) throw new NowSourceError("not " + NOW_SCHEMA);
-    const gen = nowIso(doc.generatedAt);
-    let body;
-    try { body = normalizeNowDoc(doc, src); } catch { throw new NowSourceError("invalid document"); }
-    meta.ok = true;
-    meta.generatedAt = gen;
-    meta.stale = !gen || nowMs - Date.parse(gen) > NOW_FEED_STALE_MS;
-    result = { meta, ...body };
+    result = nowAcceptDoc(await call.promise, src, Date.now(), meta, seen);
   } catch (e) {
     meta.error = e instanceof SyntaxError ? "invalid JSON" : e instanceof NowSourceError ? e.message : feedErrorText(e);
     // the last good picture is kept (marked stale) only when it was fetched from this url under THIS approval
-    const same = hit && hit.url === src.url && hit.mark === mark;
+    // ... and never for a request this server cut itself (a forget dropped that picture on purpose)
+    const same = hit && hit.url === src.url && hit.mark === mark && meta.error !== "aborted";
     const prev = !same ? null : hit.result?.meta?.ok ? hit.result : (hit.lastGood || null);
     result = prev
-      ? { ...prev, meta: { ...prev.meta, ok: false, stale: true, error: meta.error, fetchedAt: meta.fetchedAt, approval: mark } }
+      ? { ...prev, meta: { ...prev.meta, ok: false, stale: true, error: meta.error, fetchedAt: meta.fetchedAt, approval: mark, route } }
       : { meta, resources: [], items: [], notices: [] };
   } finally {
     const set = nowInflight.get(src.id);
@@ -1750,11 +1740,34 @@ async function fetchAuthedSource(src, hit) {
   }
   const sameApproval = hit && hit.url === src.url && hit.mark === mark;
   return {
-    url: src.url, mark, at: nowMs,
-    okAt: result.meta.ok ? nowMs : sameApproval ? hit.okAt : undefined,
+    url: src.url, mark, key, at: nowMs, seen,
     result,
     lastGood: result.meta.ok ? result : sameApproval ? hit.lastGood : undefined,
   };
+}
+
+// Publishing marks (`publishEpoch`): a new publisher run (another id) voids everything kept from the previous
+// one; within one run, an answer whose counter is below one already taken is dropped (→ false); a `withdrawn`
+// answer clears the source's data and history at once. Answers of one source arrive in request order (one
+// request at a time), so no list of retired ids is needed.
+function nowPublishGate(id, entry) {
+  const m = entry.result.meta;
+  if (!m.ok) return true;
+  const p = parsePublishEpoch(m.publishEpoch);
+  if (p) {
+    const last = nowPublish.get(id);
+    if (last && last.id === p.id && p.counter < last.counter) return false;
+    if (last && last.id !== p.id) { nowRemoteCache.delete(id); nowHist.drop(id); }
+    nowPublish.set(id, p);
+  }
+  if (m.withdrawn) { entry.lastGood = undefined; nowHist.drop(id); }
+  return true;
+}
+
+// Where a source points: its url, its LAN url (feeds) and whether it is authenticated. A change starts it over.
+function nowSameTarget(a, b) {
+  const lan = (s) => (s.lan && typeof s.lan === "object" && typeof s.lan.url === "string" ? s.lan.url : "");
+  return a.url === b.url && !!a.authed === !!b.authed && lan(a) === lan(b);
 }
 
 // Background refresh: each configured source gets its own loop (fetch, record, wait, repeat), so a
@@ -1765,14 +1778,19 @@ function nowRefreshLoop(id) {
   r.running = true;
   const src = r.src;
   (src.authed ? fetchAuthedSource : fetchNowSource)(src, nowRemoteCache.get(id)).then((entry) => {
-    if (nowRefreshers.get(id) !== r || r.src.url !== src.url || !!r.src.authed !== !!src.authed) return; // removed or re-pointed meanwhile
+    if (nowRefreshers.get(id) !== r || !nowSameTarget(r.src, src)) return; // removed or re-pointed meanwhile
     if (src.authed) {
       // check 2: a result fetched under an approval mark that is no longer the current one is dropped
-      if (entry.mark !== null && entry.mark !== nowCurrentMark(id)) return;
+      if (entry.mark !== null && entry.mark !== nowCurrentMark(entry.key)) return;
       if (entry.mark === null) { nowRemoteCache.set(id, entry); nowHist.drop(id); return; } // refused: nothing to show or record
     }
+    if (!nowPublishGate(id, entry)) return;
+    if (entry.seen) nowSeen.set(id, entry.seen);
     nowRemoteCache.set(id, entry);
-    nowHist.observeRemote(id, Date.now(), entry.result.meta, entry.result.resources);
+    const t = Date.now();
+    const live = nowLiveResult(entry.result, t);
+    // only live values remain in `live`: an origin that lapsed loses its lines, the others keep recording
+    nowHist.observeRemote(id, t, { ...live.meta, stale: !live.meta.ok }, live.resources);
   }).catch(() => { /* the fetchers handle their own errors */ }).finally(() => {
     r.running = false;
     if (nowRefreshers.get(id) !== r) return;
@@ -1798,13 +1816,13 @@ function syncNowRefreshers(sources) {
   const ids = new Set(sources.map((s) => s.id));
   for (const [id, r] of [...nowRefreshers]) {
     const s = sources.find((x) => x.id === id);
-    if (s && s.url === r.src.url && !!s.authed === !!r.src.authed) { r.src = s; continue; } // other fields (headers, label) apply from the next fetch
+    if (s && nowSameTarget(s, r.src)) { r.src = s; continue; } // other fields (headers, label) apply from the next fetch
     clearTimeout(r.timer);
     nowRefreshers.delete(id);
-    nowRemoteCache.delete(id);
-    nowHist.drop(id); // a re-pointed source starts a new history; a removed one is pruned below anyway
+    nowResetSource(id); // a re-pointed source starts over; a removed one is pruned below anyway
   }
-  for (const id of [...nowRemoteCache.keys()]) if (!ids.has(id)) nowRemoteCache.delete(id);
+  for (const id of [...nowRemoteCache.keys()]) if (!ids.has(id)) nowResetSource(id);
+  for (const id of [...nowSeen.keys(), ...nowPublish.keys()]) if (!ids.has(id)) nowResetSource(id);
   nowHist.prune(ids);
   for (const s of sources) {
     if (nowRefreshers.has(s.id)) continue;
@@ -1812,21 +1830,17 @@ function syncNowRefreshers(sources) {
     nowRefreshLoop(s.id);
   }
 }
-// What a request sees of a source: only the cache. Before its first report: a fixed "no report yet"
-// error (same shape as a failed source). Freshness is judged from the last good observation, so a
-// report that stops being refreshed is never shown as fresh.
+// What a request sees of a source: only the cache, with the values that are still live. Before its first
+// report: a fixed "no report yet" error (same shape as a failed source).
 function readNowSource(src, nowMs) {
   const e = nowRemoteCache.get(src.id);
   if (!e || e.url !== src.url) {
     return { meta: { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString(), error: "no report yet" }, resources: [], items: [], notices: [] };
   }
-  const m = e.result.meta;
-  if (!m.ok) return e.result; // a failed read is already marked (stale from the last good picture)
-  const stale = !m.generatedAt || nowMs - Date.parse(m.generatedAt) > NOW_FEED_STALE_MS || nowMs - e.okAt > NOW_FEED_STALE_MS;
-  return stale === m.stale ? e.result : { ...e.result, meta: { ...m, stale } };
+  return nowLiveResult(e.result, nowMs);
 }
 // An authenticated source as a request sees it: the approval decides first; cached data is shown only when it
-// was fetched under the CURRENT approval mark (equality, never order).
+// was fetched under the CURRENT approval mark of the address it came from (equality, never order).
 function readAuthedSource(src, nowMs, suspended) {
   const base = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", auth: true, ok: false, fetchedAt: new Date(nowMs).toISOString() };
   const empty = (error, extra = {}) => ({ meta: { ...base, error, approval: null, ...extra }, resources: [], items: [], notices: [] });
@@ -1838,31 +1852,31 @@ function readAuthedSource(src, nowMs, suspended) {
   if (e && e.url === src.url && e.mark === null && !APPROVAL_REASONS.test(e.result.meta.error || "")) return { ...e.result, meta: { ...e.result.meta, approval: null } };
   const g = nowApprovalStore();
   if (!g.store) return empty(g.error);
-  const mark = nowCurrentMark(src.id);
-  if (!mark) {
-    const revoked = g.store.record(src.id)?.state === "revoked" || nowRevokedUnsaved.has(src.id);
+  const lanKey = recordKey(src.id, "lan");
+  const anyMark = nowCurrentMark(src.id) || nowCurrentMark(lanKey);
+  if (!anyMark) {
+    const revoked = [src.id, lanKey].some((k) => g.store.record(k)?.state === "revoked" || nowRevokedUnsaved.has(k));
     return empty(revoked ? "revoked" : "not approved", revoked ? { revoked: true } : {});
   }
-  if (!e || e.url !== src.url) return empty("no report yet", { approval: mark });
-  if (e.mark === null) return { ...e.result, meta: { ...e.result.meta, approval: mark } }; // refused by the last fetch, no data
-  if (e.mark !== mark) return empty("no report yet", { approval: mark });
-  const m = e.result.meta;
-  if (!m.ok) return e.result;
-  const stale = !m.generatedAt || nowMs - Date.parse(m.generatedAt) > NOW_FEED_STALE_MS || nowMs - e.okAt > NOW_FEED_STALE_MS;
-  return stale === m.stale ? e.result : { ...e.result, meta: { ...m, stale } };
+  if (!e || e.url !== src.url) return empty("no report yet", { approval: anyMark });
+  if (e.mark === null) return { ...e.result, meta: { ...e.result.meta, approval: anyMark } }; // refused by the last fetch, no data
+  if (e.mark !== nowCurrentMark(e.key)) return empty("no report yet", { approval: anyMark });
+  return nowLiveResult(e.result, nowMs);
 }
 // Check 3, right before an /api/now response is committed: any authenticated source whose approval mark changed
 // since the document was built loses all its data in this response.
 function commitNowDoc(doc) {
   for (const meta of doc.sources) {
     if (!meta.auth || !meta.approval) continue;
-    if (nowCurrentMark(meta.id) === meta.approval) continue;
+    // the address the data came from decides; a source without data yet may carry either address's mark
+    const keys = meta.route ? [recordKey(meta.id, meta.route)] : [recordKey(meta.id, "outside"), recordKey(meta.id, "lan")];
+    if (keys.some((k) => nowCurrentMark(k) === meta.approval)) continue;
     const pre = meta.id + ":";
     doc.resources = doc.resources.filter((r) => !String(r.id).startsWith(pre));
     doc.items = doc.items.filter((it) => !String(it.id).startsWith(pre));
     doc.notices = doc.notices.filter((n) => n.source !== meta.id);
-    for (const k of ["generatedAt", "stale"]) delete meta[k];
-    Object.assign(meta, { ok: false, error: "revoked", approval: null, revoked: true });
+    for (const k of ["generatedAt", "stale", "origins", "expiresAt", "publishEpoch", "withdrawn", "route", "lanError"]) delete meta[k];
+    Object.assign(meta, { ok: false, error: "revoked", approval: null, revoked: true, approvals: [nowCurrentMark(meta.id) || "", nowCurrentMark(recordKey(meta.id, "lan")) || ""].join("|") });
   }
   return doc;
 }
@@ -1884,6 +1898,11 @@ async function buildNow() {
   const cfgSources = cfg.failed ? (nowAppliedSources || []).map((s) => nowRefreshers.get(s.id)?.src || s) : cfg.sources;
   if (!cfg.failed) { syncNowRefreshers(cfgSources); nowAppliedRejected = cfg.rejected; }
   const remote = cfgSources.map((s) => (s.authed ? readAuthedSource(s, nowMs, cfg.failed ? "config unreadable" : null) : readNowSource(s, nowMs)));
+  // both current approval marks of an authenticated source (outside and LAN): the page compares these, so moving
+  // between the two addresses is not mistaken for an approval change
+  cfgSources.forEach((s, i) => {
+    if (s.authed && nowApprovals && !nowApprovals.closed) remote[i] = { ...remote[i], meta: { ...remote[i].meta, approvals: [nowCurrentMark(s.id) || "", nowCurrentMark(recordKey(s.id, "lan")) || ""].join("|") } };
+  });
   for (const r of remote) {
     doc.sources.push(r.meta);
     doc.items.push(...r.items);
@@ -4258,7 +4277,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url === "/api/now/feeds/approve" || url === "/api/now/feeds/revoke") {
       // Approval records of authenticated sources (now-feeds.mjs). Same protections as the other changing
-      // routes (POST + the dashboard's own header + a same-host or absent Origin), JSON body { id, confirm? }.
+      // routes (POST + the dashboard's own header + a same-host or absent Origin), JSON body { id, route?: "lan", confirm? }.
       if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
       if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
       const origF = req.headers.origin;
@@ -4279,21 +4298,23 @@ const server = http.createServer(async (req, res) => {
       if (url.endsWith("/revoke")) {
         // Synchronous from here to the answer: the file is written first, then this process forgets every request,
         // cache entry and history of the source, and only then does the caller hear "revoked".
+        // both addresses of the source (outside and LAN) are revoked together
         const r = revokeStep({ store: g.store, id });
         if (r.body.revoked) {
-          if (r.body.persisted === false) nowRevokedUnsaved.add(id);
+          if (r.body.persisted === false) for (const k of [id, recordKey(id, "lan")]) nowRevokedUnsaved.add(k);
           nowForgetApproved(id);
         }
         return send(res, r.status, JSON.stringify(r.body));
       }
       const cfg = nowConfig();
       if (cfg.failed) return send(res, 409, JSON.stringify({ error: "config unreadable" }));
-      const lk = lookupEntry(cfg, id);
+      const route = body.route === "lan" ? "lan" : "outside";
+      const lk = lookupEntry(cfg, id, route);
       if (!lk.entry) return send(res, lk.status, JSON.stringify({ error: lk.error }));
       const confirm = typeof body.confirm === "string" ? body.confirm : undefined;
       const r = await approveStep({ store: g.store, entry: lk.entry, confirm, instanceRoot: INSTANCE_ROOT });
       if (r.body.approved) {
-        nowRevokedUnsaved.delete(id);
+        nowRevokedUnsaved.delete(recordKey(id, route));
         nowForgetApproved(id); // anything fetched under an earlier approval is void
         syncNowRefreshers(cfg.sources);
         nowAppliedRejected = cfg.rejected;
