@@ -175,7 +175,7 @@
   #now .slot-resv { fill:none; stroke:var(--c1); stroke-width:1.8; stroke-dasharray:6 4; } #now .resv-t { fill:var(--c1); }
   #now .lane { fill:var(--panel); stroke:var(--line); stroke-dasharray:6 5; }
   #now .ln { stroke:none; } #now .lnt { fill:#1a1d24; font-size:12px; font-weight:700; }
-  #now .ln0 { fill:#f2c94c; } #now .ln1 { fill:#b9a3f0; } #now .ln2 { fill:#7fb6ea; } #now .ln3 { fill:#86d0a0; } #now .ln4 { fill:#f0a3c0; } #now .ln5 { fill:#b8c0cc; }
+  #now .ln0 { fill:var(--lane0); } #now .ln1 { fill:var(--lane1); } #now .ln2 { fill:var(--lane2); } #now .ln3 { fill:var(--lane3); } #now .ln4 { fill:var(--lane4); } #now .ln5 { fill:var(--lane5); }
   #now .cnt { fill:var(--panel); stroke:var(--line); } #now .cnt.c-ok { stroke:var(--ok); } #now .cnt.c-warn { stroke:var(--warn); } #now .cnt.c-bad { stroke:var(--bad); }
   #now .ct-ok { fill:var(--ok); } #now .ct-warn { fill:var(--warn); } #now .ct-bad { fill:var(--bad); } #now .ct-info { fill:var(--txt); }
   #now .ico-scr { fill:var(--win); stroke:var(--info); stroke-width:2; } #now .ico-ln { stroke:var(--info); stroke-width:2; fill:none; } #now .ico-st { fill:var(--dim); }
@@ -216,10 +216,10 @@
   #now .held { opacity:.45; }
   /* pixel shop: robots at desks. --shirt is the robot colour (role / lane); every colour has a fallback because the
      classic theme does not define all the ucf tokens. Animations are CSS only and stop under reduced motion. */
-  #now { --rbeye:#a8ecff; }
+  #now { --rbeye:#a8ecff; --lane0:#f2c94c; --lane1:#b9a3f0; --lane2:#7fb6ea; --lane3:#86d0a0; --lane4:#f0a3c0; --lane5:#b8c0cc; }
   #now .rc-s { --shirt:var(--accent,#3d86e8); } #now .rc-a { --shirt:var(--info,#3ddbd9); } #now .rc-w { --shirt:var(--ok,#35d65a); }
   #now .rc-i { --shirt:#8f979f; --rbeye:#4d5662; }
-  #now .rq0 { --shirt:#f2c94c; } #now .rq1 { --shirt:#7fb6ea; } #now .rq2 { --shirt:#b9a3f0; } #now .rq3 { --shirt:#86d0a0; } #now .rq4 { --shirt:#f0a3c0; } #now .rq5 { --shirt:#b8c0cc; }
+  #now .rq0 { --shirt:var(--lane0); } #now .rq1 { --shirt:var(--lane1); } #now .rq2 { --shirt:var(--lane2); } #now .rq3 { --shirt:var(--lane3); } #now .rq4 { --shirt:var(--lane4); } #now .rq5 { --shirt:var(--lane5); } #now .rqn { --shirt:#7fb6ea; }
   #now .wall { fill:var(--machine,#1a212d); stroke:var(--line); }
   #now .pxsign { fill:var(--panel); stroke:var(--accent); stroke-width:2; } #now .pxsign.gold { stroke:var(--c1,#e8c547); }
   #now .pxq { fill:var(--panel); stroke:var(--line); opacity:.9; }
@@ -230,16 +230,16 @@
   #now .pqbg { fill:none; stroke:var(--dim); } #now svg .pqt { font-size:10.5px; font-weight:700; fill:var(--dim); } #now svg .pqb { font-size:10.5px; font-weight:700; fill:#1a1d24; }
   #now .ptrunk, #now .pbranch { pointer-events:none; }
   #now .ptrunk { fill:none; stroke:var(--accent); stroke-width:1.5; opacity:.5; } #now .pbranch { fill:none; stroke:var(--accent); stroke-width:1.5; opacity:.8; }
-  #now .ptrunk.pflow { opacity:1; stroke-dasharray:3 6; animation:rbflow 1.2s linear infinite; }
+  #now .ptrunk.pflow { opacity:1; stroke-dasharray:3 6; animation:rbflow 1.2s linear infinite; animation-delay:var(--ph12,0s); }
   #now .rbln, #now .rbeye, #now .rbarm, #now .rbtyp, #now .rbnod, #now .rbzz { transform-box:fill-box; }
-  #now .rbln { transform-origin:left center; animation:rblnw 2.4s steps(4,end) infinite; }
-  #now .rbl2 { animation-delay:.4s; } #now .rbl3 { animation-delay:.8s; } #now .rbl4 { animation-delay:1.2s; }
-  #now .rbeye { transform-origin:center; animation:rbblink 4s infinite; }
-  #now .rbarm { animation:rbtap .6s steps(1,end) infinite; } #now .rbtyp { animation:rbbob 1.2s steps(1,end) infinite; }
-  #now .rbnod { animation:rbnod 2.8s ease-in-out infinite; }
-  #now .rbzz { animation:rbzf 3s ease-out infinite; } #now .rbz2 { animation-delay:.8s; } #now .rbz3 { animation-delay:1.6s; }
-  #now .rbsw0, #now .rbsw1, #now .rbsw2 { animation:rbsway 2.4s ease-in-out infinite; } #now .rbsw1 { animation-delay:.6s; } #now .rbsw2 { animation-delay:1.2s; }
-  #now .rbqe { animation:rblook 7s steps(1,end) infinite; }
+  #now .rbln { transform-origin:left center; animation:rblnw 2.4s steps(4,end) infinite; animation-delay:var(--ph24,0s); }
+  #now .rbl2 { animation-delay:calc(var(--ph24,0s) + .4s); } #now .rbl3 { animation-delay:calc(var(--ph24,0s) + .8s); } #now .rbl4 { animation-delay:calc(var(--ph24,0s) + 1.2s); }
+  #now .rbeye { transform-origin:center; animation:rbblink 4s infinite; animation-delay:var(--ph40,0s); }
+  #now .rbarm { animation:rbtap .6s steps(1,end) infinite; animation-delay:var(--ph06,0s); } #now .rbtyp { animation:rbbob 1.2s steps(1,end) infinite; animation-delay:var(--ph12,0s); }
+  #now .rbnod { animation:rbnod 2.8s ease-in-out infinite; animation-delay:var(--ph28,0s); }
+  #now .rbzz { animation:rbzf 3s ease-out infinite; animation-delay:var(--ph30,0s); } #now .rbz2 { animation-delay:calc(var(--ph30,0s) + .8s); } #now .rbz3 { animation-delay:calc(var(--ph30,0s) + 1.6s); }
+  #now .rbsw0, #now .rbsw1, #now .rbsw2 { animation:rbsway 2.4s ease-in-out infinite; animation-delay:var(--ph24,0s); } #now .rbsw1 { animation-delay:calc(var(--ph24,0s) + .6s); } #now .rbsw2 { animation-delay:calc(var(--ph24,0s) + 1.2s); }
+  #now .rbqe { animation:rblook 7s steps(1,end) infinite; animation-delay:var(--ph70,0s); }
   @keyframes rblnw { 0%,100%{transform:scaleX(1)} 50%{transform:scaleX(.55)} }
   @keyframes rbblink { 0%,93%,100%{transform:scaleY(1)} 96%{transform:scaleY(.1)} }
   @keyframes rbtap { 0%{transform:translateY(0)} 50%{transform:translateY(1px)} }

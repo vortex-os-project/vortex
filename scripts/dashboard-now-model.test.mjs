@@ -367,4 +367,33 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   ok(cols(en.sceneC()) === emptyCols && emptyCols >= 4, "slots: 32 slots use the same columns with and without queued items");
 }
 
+{ // review round 3: lane colours shared by ticket and robot; animation phase continuous across re-renders
+  const html = readFileSync(fileURLToPath(new URL("../dashboard/index.html", import.meta.url)), "utf8");
+  const hex = (n) => { const d = new RegExp("--lane" + n + ":(#[0-9a-f]{6});", "i").exec(html); return d && d[1].toLowerCase(); };
+  const ticketVar = (n) => (new RegExp("#now \\.ln" + n + " \\{ fill:var\\((--lane" + n + ")\\); \\}").exec(html) || [])[1];
+  const robotVar = (n) => (new RegExp("#now \\.rq" + n + " \\{ --shirt:var\\((--lane" + n + ")\\); \\}").exec(html) || [])[1];
+  const lanes = [0, 1, 2, 3, 4, 5];
+  ok(lanes.every((n) => ticketVar(n) && ticketVar(n) === robotVar(n) && hex(n)) && new Set(lanes.map(hex)).size === 6, "lane colours: for lanes 0 to 5 the ticket (.lnN) and the queue robot (.rqN) use the same colour variable, and the six colours differ");
+
+  // every animated rule starts from the wall-clock phase
+  const rules = html.match(/\{[^}]*animation:\s*rb[a-z]+ [^}]*\}/g) || [];
+  ok(rules.length >= 9 && rules.every((r) => /animation-delay:[^;]*var\(--ph[0-9]{2},0s\)/.test(r)), "animation: every shop animation rule takes its delay from the --phNN phase variable (" + rules.length + " rules)");
+
+  // the scene carries the phase, and two renders 5 s apart (a poll) continue the same motion
+  const periods = { ph06: 0.6, ph12: 1.2, ph24: 2.4, ph28: 2.8, ph30: 3, ph40: 4, ph70: 7 };
+  const sceneAt = (ms) => {
+    const FD = function (...a) { return new Date(...a); }; FD.now = () => ms; FD.parse = Date.parse;
+    const sandbox = { document: { getElementById: () => null, createElement: () => { throw new Error("no canvas"); }, readyState: "complete", addEventListener() {} }, location: { hash: "" }, navigator: { language: "en" }, localStorage: { getItem: () => null, setItem() {} }, window: {}, Date: FD, setInterval() {}, clearInterval() {} };
+    sandbox.window = sandbox; vm.runInNewContext(nowSrc, sandbox);
+    const h = sandbox.__vxNowTest;
+    h.set({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items: [{ id: "a", resource: "pc", kind: "session", state: "running", title: "a", startedAt: "2026-01-01T00:00:00Z" }], sources: [] });
+    return h.sceneC();
+  };
+  const vars = (s) => Object.fromEntries(Object.keys(periods).map((k) => [k, +new RegExp("--" + k + ":(-?[0-9.]+)s").exec(s)[1]]));
+  const s1 = sceneAt(1767225600000 + 1234), s2 = sceneAt(1767225600000 + 1234 + 5000);
+  ok(s1.startsWith('<g style="--ph06:') && s1.endsWith("</g>") && Object.keys(periods).every((k) => /^-/.test(String(vars(s1)[k])) || vars(s1)[k] === 0), "animation: the scene sits in a wrapper that carries the phase variables");
+  const v1 = vars(s1), v2 = vars(s2), mod = (x, m) => ((x % m) + m) % m;
+  ok(Object.entries(periods).every(([k, per]) => -v1[k] >= 0 && -v1[k] < per && Math.abs(mod(-v1[k] + 5, per) - mod(-v2[k], per)) < 0.002), "animation: five seconds later (a re-render) the phase has moved on by exactly five seconds, so the motion continues instead of restarting");
+}
+
 rmSync(dir, { recursive: true, force: true });

@@ -551,6 +551,11 @@
   // monitor geometry in desk units, for the tree lines: right edge, top edge, centre x, and the upper third
   const MON = { rbw: { r: 49, top: 12 }, rbi: { r: 48, top: 13 } }, MON_CX = 38, MON_UP = 17;
 
+  // Animation phase from the wall clock. The scene is rebuilt on every poll, which would restart every CSS animation
+  // from zero (a 7 s look-around would never get to move). Each period gets a negative delay of (now mod period),
+  // set as --phNN on the scene wrapper and used as animation-delay in the CSS, so a re-render continues the motion.
+  const PH_PERIODS = [["ph06", 0.6], ["ph12", 1.2], ["ph24", 2.4], ["ph28", 2.8], ["ph30", 3], ["ph40", 4], ["ph70", 7]];
+  const animPhase = () => { const t0 = Date.now() / 1000; return PH_PERIODS.map(([k, p]) => "--" + k + ":" + (-(t0 % p)).toFixed(3) + "s").join(";"); };
   // geometry (SVG units; the scene is 1120 wide)
   const RW = 52, RH = 44;                  // one desk scene in symbol units
   const S_BIG = 2.4, S_KID = 2.4 * 0.65, S_SLOT = 2.0;
@@ -588,7 +593,7 @@
       let inner = "";
       if (e.held) inner += `<rect class="pqbg" x="${bx}" y="${qy}" width="${bw}" height="15" rx="7"/>` + T(mid, qy + 11, clipW(tr(it.state), bw - 8, 10.5, 700), "pqt", "middle");
       else if (lanes.length) inner += `<rect class="ln ln${e.lane % 6}" x="${bx}" y="${qy}" width="${bw}" height="15" rx="7"/>` + T(mid, qy + 11, clipW(lanes[e.lane].label || lanes[e.lane].id, bw - 8, 10.5, 700), "pqb", "middle");
-      inner += `<g class="${e.held ? "held rc-i" : "rq" + (lanes.length ? e.lane % 6 : 1)} rbsw${k % 3}"><g shape-rendering="crispEdges" transform="translate(${mid - 20} ${qy + 18}) scale(2)"><use href="#rbq" width="20" height="28"/>${ANIM_QUEUE}</g></g>` +
+      inner += `<g class="${e.held ? "held rc-i" : (lanes.length ? "rq" + (e.lane % 6) : "rqn")} rbsw${k % 3}"><g shape-rendering="crispEdges" transform="translate(${mid - 20} ${qy + 18}) scale(2)"><use href="#rbq" width="20" height="28"/>${ANIM_QUEUE}</g></g>` +
         T(mid, qy + 88, clipW(it.title, QCW - 6, 11), "sm", "middle") + T(mid, qy + 101, elapsed(it), "tm2", "middle");
       s += G(it, inner, [qx, qy, QCW - 2, QH - 4]);
     });
@@ -631,7 +636,7 @@
     return groups.sort((x, y) => by(x.p, y.p));
   }
   function sceneC(res) {
-    const W = 1120; let y = 12, s = RB_DEFS;
+    const W = 1120; let y = 12, s = `<g style="${animPhase()}">` + RB_DEFS; // the phase variables sit on one wrapper (closed at the end)
     const W1 = RW * S_BIG, H1 = RH * S_BIG, W2 = RW * S_KID, H2 = RH * S_KID;
     const per = W1 + 22, kper = W2 + 14, rowH = H1 + 52, rowsMax = 3;
     for (const r of res) {
@@ -726,7 +731,7 @@
       s += rrow.s + (rrow.more ? T(rrow.x + 2, y + h - 14, tr("more", rrow.more), "sm") : "");
       y += h + 14;
     }
-    return { svg: s, w: W, h: y };
+    return { svg: s + "</g>", w: W, h: y };
   }
 
 
