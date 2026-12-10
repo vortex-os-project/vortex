@@ -9,7 +9,7 @@
 import { execFile } from "node:child_process";
 import os from "node:os";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 export const COLLECT_INTERVAL_MS = 5000;
 export const COLLECT_TIMEOUT_MS = 3000;
@@ -41,7 +41,9 @@ export function resolveCommands({ platform = process.platform, env = process.env
   // Windows: never search PATH for a bare name. A tool that is not at a known absolute location is
   // null and its probe is skipped.
   const first = (list) => list.find((f) => { try { return exists(f); } catch { return false; } }) || null;
-  const sys = env.SystemRoot || env.SYSTEMROOT, pf = env.ProgramFiles || env.PROGRAMFILES;
+  // an env-derived base counts only when it is an absolute Windows path (never ".", never drive-relative)
+  const abs = (v) => (typeof v === "string" && win32.isAbsolute(v) ? v : null);
+  const sys = abs(env.SystemRoot || env.SYSTEMROOT), pf = abs(env.ProgramFiles || env.PROGRAMFILES);
   const nv = [];
   if (sys) nv.push(join(sys, "System32", "nvidia-smi.exe"));
   if (pf) nv.push(join(pf, "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"));

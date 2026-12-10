@@ -176,7 +176,7 @@ ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI:
 
 // 7e. command resolver (Windows absolute paths first)
 {
-  const env = { SystemRoot: join("C:", "Win"), ProgramFiles: join("C:", "PF") };
+  const env = { SystemRoot: "C:/Win", ProgramFiles: "C:/PF" };
   const sysNv = join(env.SystemRoot, "System32", "nvidia-smi.exe"), pfNv = join(env.ProgramFiles, "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe");
   const ps = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   let r = resolveCommands({ platform: "win32", env, exists: (f) => f === sysNv || f === ps });
@@ -185,6 +185,10 @@ ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI:
   ok(r.nvidia === pfNv && r.powershell === null, "resolver: Program Files NVSMI second; PowerShell is null (skipped) when not at the System32 path");
   r = resolveCommands({ platform: "win32", env, exists: () => false });
   ok(r.nvidia === null && r.powershell === null, "resolver (win32): no bare-name fallback, both are null when no known location exists");
+  for (const bad of [".", "", "Windows", "C:Win", "../x"]) {
+    r = resolveCommands({ platform: "win32", env: { SystemRoot: bad, ProgramFiles: bad }, exists: () => true });
+    ok(r.nvidia === null && r.powershell === null, "resolver: a non-absolute SystemRoot / ProgramFiles (" + JSON.stringify(bad) + ") is rejected");
+  }
   r = resolveCommands({ platform: "linux", env, exists: () => true });
   ok(r.nvidia === "nvidia-smi", "resolver: other platforms use the bare name");
   const seen = [];
@@ -202,7 +206,8 @@ ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI:
 
 // 7f. a child that traps SIGTERM is killed (SIGKILL) at the timeout and the next collection does not overlap
 if (process.platform !== "win32") {
-  const pidFile = join(tmpdir(), "vx-trap-" + process.pid + ".pid");
+  const trapDir = mkdtempSync(join(tmpdir(), "vx-trap-"));
+  const pidFile = join(trapDir, "child.pid");
   const trap = "require('fs').writeFileSync(" + JSON.stringify(pidFile) + ",String(process.pid));process.on('SIGTERM',()=>{});setInterval(()=>{},1000)";
   let spawned = 0;
   const run = (cmd, args, o) => { spawned++; return defaultRunner(process.execPath, ["-e", trap], o); };
@@ -217,7 +222,7 @@ if (process.platform !== "win32") {
   await sleep(300);
   let alive2 = true; try { process.kill(pid2, 0); } catch { alive2 = false; }
   ok(spawned === 2 && pid2 !== pid && !alive && !alive2, "the next collection starts a fresh child with none left over");
-  rmSync(pidFile, { force: true });
+  rmSync(trapDir, { recursive: true, force: true });
 } else console.log("SKIP trap-TERM child test (win32)");
 
 // 8. the real server with a fake runner module
@@ -250,11 +255,11 @@ const get = (port, path) => new Promise((resolve, reject) => {
     let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => { try { resolve({ ms: Date.now() - t0, body: JSON.parse(b) }); } catch (e) { reject(e); } });
   }).on("error", reject);
 });
-async function startServer(port, mode) {
+async function startServer(port, mode, extraEnv = {}) {
   writeFileSync(modeFile, mode);
   const t0 = Date.now();
   const proc = spawn(process.execPath, [serverJs, "--port", String(port), "--data-dir", dataDir], {
-    env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile }, stdio: "ignore", windowsHide: true });
+    env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile, ...extraEnv }, stdio: "ignore", windowsHide: true });
   let up = false;
   for (let i = 0; i < 150 && !up; i++) {
     try { await get(port, "/api/server"); up = true; } catch { await sleep(100); }
@@ -264,7 +269,8 @@ async function startServer(port, mode) {
 const localRes = (now) => now.resources.find((r) => r.id === "local");
 try {
   // 8a. GPU present: /api/status keeps its fields, /api/now has local meters
-  let s = await startServer(7791, "ok");
+  // simulates a Windows PC with no NVIDIA tools: the runner hook must still win
+  let s = await startServer(7791, "ok", { VORTEX_DASHBOARD_TEST_NO_TOOLS: "1" });
   ok(s.up, "server starts with the fake runner");
   const st = (await get(7791, "/api/status")).body;
   ok(same(st.gpu, { name: "GPU B (+1)", memUsedMb: 4096, memTotalMb: 16384, utilPct: 70, tempC: 66, source: "nvidia-smi" }), "/api/status gpu: same field names, units and selection rule");
