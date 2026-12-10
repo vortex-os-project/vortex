@@ -22,6 +22,9 @@
       lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
       sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
       moreSlots: (n, busy) => `슬롯 ${n}개 더${busy ? ` (실행 중 ${busy})` : ""}`,
+      cdDetails: "자세히", cdLess: "접기", cdWarnChip: (s) => `주의: ${s}`, cdMem: "메모리", cdFree: "여유", cdOther: "기타 사용", cdSafety: (n) => `안전선 ${n}GiB`,
+      cdUsed: (u, t, p) => `사용 ${u} / ${t}GiB, ${p}%`, cd_model: "모델", cd_system: "시스템", cd_other: "기타",
+      "ml:CPU": "CPU", "ml:Memory": "메모리", "ml:GPU": "GPU", "ml:GPU temp": "GPU 온도", "ml:VRAM": "VRAM",
     },
     en: {
       title: "Active Workloads", viewA: "Runners & queues", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
@@ -36,6 +39,9 @@
       lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
       moreSlots: (n, busy) => `+${n} more slots${busy ? ` (${busy} running)` : ""}`,
+      cdDetails: "Details", cdLess: "Less", cdWarnChip: (s) => `Warning: ${s}`, cdMem: "Memory", cdFree: "free", cdOther: "Other used", cdSafety: (n) => `safety line ${n}GiB`,
+      cdUsed: (u, t, p) => `used ${u} / ${t}GiB, ${p}%`, cd_model: "model", cd_system: "system", cd_other: "other",
+      "ml:CPU": "CPU", "ml:Memory": "Memory", "ml:GPU": "GPU", "ml:GPU temp": "GPU temp", "ml:VRAM": "VRAM",
     },
   };
   L.zh = L.en; L.ja = L.en;
@@ -635,13 +641,16 @@
     for (const g of groups) g.ks.sort(by);
     return groups.sort((x, y) => by(x.p, y.p));
   }
-  function sceneC(res) {
-    const W = 1120; let y = 12, s = `<g style="${animPhase()}">` + RB_DEFS; // the phase variables sit on one wrapper (closed at the end)
+  // opt.tiles === false: no meter tiles (the pixel-shop rows show the meters on the device card);
+  // opt.defs === false: the robot symbols are already in the page (drawn by the first row)
+  function sceneC(res, opt = {}) {
+    const W = 1120; let y = 12, s = `<g style="${animPhase()}">` + (opt.defs === false ? "" : RB_DEFS);
+    const tiles = opt.tiles !== false; // the phase variables sit on one wrapper (closed at the end)
     const W1 = RW * S_BIG, H1 = RH * S_BIG, W2 = RW * S_KID, H2 = RH * S_KID;
     const per = W1 + 22, kper = W2 + 14, rowH = H1 + 52, rowsMax = 3;
     for (const r of res) {
       FLAT = r.flat;
-      const tl = tilesLayout(r, W - 64), shift = tl.h ? tl.h + 6 : 0;
+      const tl = tiles ? tilesLayout(r, W - 64) : { h: 0 }, shift = tl.h ? tl.h + 6 : 0;
       const line = queueList(r), hasQ = !!r.slots || line.length > 0; // a slotted resource always shows its queue, so the columns do not change when it fills or empties
       const left = hasQ ? QLEFT : 32, avail = W - 32 - left;
       const top = y + 46 + shift;
@@ -721,7 +730,7 @@
       s += `<rect class="pxsign${r.state === "maint" ? " gold" : ""}" x="32" y="${y + 10}" width="${signW}" height="26" rx="4"/>` + T(48, y + 28, sign, "lbl");
       if (r.note) s += T(W - 32, y + 28, clip(r.note, 60), "sm", "end");
       s += countChips(r, 44 + signW, y + 28, W - 44 - (r.note ? textW(clip(r.note, 60), 11.5) + 8 : 0));
-      if ((r.meters || []).length) s += meterTiles(r, 32, y + 46, W - 64);
+      if (tiles && (r.meters || []).length) s += meterTiles(r, 32, y + 46, W - 64);
       if (hasQ) s += queueZone(r, line, 32, top, QW, stageH) + `<path class="pxdiv" d="M ${32 + QW + 15} ${top + 4} V ${top + stageH - 4}"/>`;
       s += body + lines;
       // finished work as small receipts along the bottom, repeats folded into "×n"
@@ -806,7 +815,7 @@
     if (u === "%" || isTemp(u) || !m.max) return fmtCompact(m.value) + u;
     return `${fmtCompact(m.value)}/${fmtCompact(m.max)}${u}`;
   }
-  function oneDeviceCard(r, src, items, offline, now, placeholder) {
+  function cardState(r, src, offline, now, placeholder) {
     // "never delivered" = a placeholder card: the client has no resource for this source, whether its first fetch
     // failed (ok:false) or it reported an empty report (stale:true). That reads "no report"; "stale" is kept for
     // real devices that reported before, and "unreachable" (offline) wins when the browser cannot reach the server.
@@ -819,6 +828,10 @@
     // first valid time wins: generatedAt, else fetchedAt
     const ts = src ? [src.generatedAt, src.fetchedAt].map((v) => Date.parse(v)).find((v) => Number.isFinite(v)) : undefined;
     const seen = ts !== undefined ? tr("ago", dur(now - ts)) : "";
+    return { stale, st, dim, stateText, seen };
+  }
+  function oneDeviceCard(r, src, items, offline, now, placeholder) {
+    const { stale, st, dim, stateText, seen } = cardState(r, src, offline, now, placeholder);
     const meters = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, DEV_METERS).map((m) => {
       const lv = dim ? "ok" : meterLevel(m);
       return `<div class="dm"><span class="dml">${esc(m.label)}</span><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(cardMeterText(m))}</span>` +
@@ -867,11 +880,181 @@
     }
   }
 
+  // ── pixel-shop rows: one row per resource = its scene on the left, its device card on the right ──
+  // Local meters arrive with English labels; known ones get a display string, unknown ones are shown as given.
+  function meterLabel(label) {
+    const k = "ml:" + label, d = L[lang()] || L.en;
+    return Object.hasOwn(d, k) ? d[k] : Object.hasOwn(L.en, k) ? L.en[k] : String(label ?? "");
+  }
+  // Interaction state of the cards, kept across the 5 s re-render. Key = "<source id>|<resource id>", so two
+  // sources can never share a card's state. pin: the user opened it; supp: the auto-expand reason (sig) the user
+  // closed it for; sig: the current reason, set while drawing (m = memory bar, w = warning).
+  const CARDS = new Map();
+  const CARDS_MAX = 200;
+  const cardKey = (r, src) => (src ? String(src.id) : "") + "|" + String((r && r.id) ?? "");
+  function cardSt(key) {
+    let s = CARDS.get(key);
+    if (!s) { if (CARDS.size >= CARDS_MAX) CARDS.delete(CARDS.keys().next().value); s = { pin: false, supp: null, sig: "" }; CARDS.set(key, s); }
+    return s;
+  }
+  const cardOpen = (s) => s.pin || (s.sig !== "" && s.supp !== s.sig);
+  function cardClose(s) { s.pin = false; if (s.sig !== "") s.supp = s.sig; }
+  function toggleCard(key) {
+    const s = CARDS.get(key);
+    if (!s) return;
+    if (cardOpen(s)) cardClose(s); else s.pin = true;
+    render();
+  }
+  // Esc: closes the given card (or every open one) and drops its user pin; an auto-opened card stays closed
+  // until its reason changes (see sig above)
+  function escCards(key) {
+    let changed = false;
+    for (const [k, s] of CARDS) if ((key === undefined || key === k) && cardOpen(s)) { cardClose(s); changed = true; }
+    if (changed) render();
+    return changed;
+  }
+  const f1 = (v) => (Math.round(v * 10) / 10).toFixed(1);
+  const f2 = (v) => +v.toFixed(1);
+  // memory budget (contract: total, used in GiB; parts[{label,size,kind}]; safety; note). Anything that does not
+  // fit the contract gives null (no bar). A "free" part is ignored: the free share is total - used.
+  function memParse(m) {
+    if (!m || typeof m !== "object") return null;
+    const num = (v) => typeof v === "number" && Number.isFinite(v);
+    if (!(num(m.total) && m.total > 0 && num(m.used) && m.used >= 0 && m.used <= m.total)) return null;
+    const parts = [];
+    let sum = 0;
+    for (const p of Array.isArray(m.parts) ? m.parts.slice(0, 8) : []) {
+      if (!p || typeof p !== "object" || !num(p.size) || p.size <= 0 || p.kind === "free") continue;
+      const size = Math.min(p.size, m.used - sum);
+      if (size <= 0) break;
+      const kind = p.kind === "model" || p.kind === "system" ? p.kind : "other";
+      parts.push({ label: typeof p.label === "string" && p.label ? p.label : tr("cd_" + kind), size, kind });
+      sum += size;
+    }
+    if (m.used - sum > 0.05) parts.push({ label: tr("cdOther"), size: m.used - sum, kind: "other" });
+    return { label: typeof m.label === "string" ? m.label : "", total: m.total, used: m.used, parts, free: m.total - m.used,
+      safety: num(m.safety) && m.safety > 0 && m.safety <= m.total ? m.safety : null, note: typeof m.note === "string" ? m.note : "" };
+  }
+  // a thin bar: parts as segments, the free rest, an optional safety line; labels go BELOW the bar
+  function memBarHtml(mem, dim) {
+    let mi = 0;
+    const seg = (p) => `<i class="ms mk-${p.kind}${p.kind === "model" ? " mc" + (mi++ % 3) : ""}" style="width:${f2(p.size / mem.total * 100)}%" title="${esc(p.label + " " + f1(p.size) + "GiB")}"></i>`;
+    mi = 0;
+    const segs = mem.parts.map(seg).join("") + `<i class="ms mfree" style="flex:1 1 0"></i>`;
+    mi = 0;
+    const labels = mem.parts.map((p) => `<span class="ml"><i class="sw mk-${p.kind}${p.kind === "model" ? " mc" + (mi++ % 3) : ""}"></i><span class="mln">${esc(p.label)}</span> <span class="mlv">${esc(f1(p.size))}GiB</span></span>`).join("") +
+      `<span class="ml"><i class="sw mfree"></i><span class="mln">${esc(tr("cdFree"))}</span> <span class="mlv">${esc(f1(mem.free))}GiB</span></span>` +
+      (mem.safety !== null ? `<span class="ml msafe">${esc(tr("cdSafety", f1(mem.safety)))}</span>` : "");
+    const pct = Math.round(mem.used / mem.total * 100), used = tr("cdUsed", f1(mem.used), f1(mem.total), pct);
+    return `<div class="dmem${dim ? " dim" : ""}"><div class="dmemh"><b>${esc(mem.label || tr("cdMem"))}</b><span class="dmemu">${esc(used)}</span></div>` +
+      `<div class="mbarw"><div class="mbar" role="img" aria-label="${esc(used)}">${segs}</div>${mem.safety !== null ? `<span class="mlimit" style="left:${f2(mem.safety / mem.total * 100)}%"></span>` : ""}</div>` +
+      `<div class="mlabels">${labels}</div>${mem.note ? `<div class="dmemn">${esc(mem.note)}</div>` : ""}</div>`;
+  }
+  // meter history as a thin line: one sub-path per run of numbers, so a null (gap) is never bridged
+  const SP_W = 120, SP_H = 22;
+  function sparkline(m) {
+    const h = m && m.hist;
+    if (!h || typeof h !== "object" || !Array.isArray(h.v)) return "";
+    const v = h.v.slice(-60).map((x) => (typeof x === "number" && Number.isFinite(x) ? x : null));
+    const real = v.filter((x) => x !== null);
+    if (!real.length) return "";
+    let lo, hi;
+    if (m.unit === "%") { lo = 0; hi = 100; }
+    else if (typeof m.max === "number" && m.max > 0) { lo = 0; hi = m.max; }
+    else { lo = Math.min(...real); hi = Math.max(...real); if (hi - lo < 1e-9) { lo -= 1; hi += 1; } }
+    const n = v.length, px = (i) => (n > 1 ? (i / (n - 1)) * SP_W : SP_W / 2);
+    const py = (val) => 1 + (1 - Math.max(0, Math.min(1, (val - lo) / (hi - lo)))) * (SP_H - 2);
+    let d = "", run = [];
+    const flush = () => {
+      if (run.length === 1) d += `M${f2(run[0][0])} ${f2(run[0][1])}h0.01`;
+      else if (run.length) d += "M" + run.map(([x, y]) => `${f2(x)} ${f2(y)}`).join("L");
+      run = [];
+    };
+    v.forEach((val, i) => { if (val === null) flush(); else run.push([px(i), py(val)]); });
+    flush();
+    return `<svg class="spk" viewBox="0 0 ${SP_W} ${SP_H}" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="${d}"/></svg>`;
+  }
+  const CS_DOT = { ok: "d-ok", busy: "d-busy", maint: "d-maint", down: "d-down", warn: "d-warn", unk: "d-unknown", stale: "d-stale", disc: "d-stale" };
+  // The card of the pixel-shop view. Priority of its state: disconnected > stale > maintenance / down > warning > ok.
+  // A warning is judged on the DISPLAYED values (meterLevel) and only for fresh data: stale data shows "stale".
+  function rowCardHtml(r, src, items, offline, now, placeholder) {
+    const c = cardState(r, src, offline, now, placeholder);
+    const ms = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, METERS_MAX);
+    let worst = null;
+    if (!c.dim) for (const m of ms) {
+      const lv = meterLevel(m);
+      if (lv === "bad" && (!worst || worst.lv !== "bad")) worst = { m, lv };
+      else if (lv === "warn" && !worst) worst = { m, lv };
+    }
+    let cs;
+    if (offline) cs = "disc";
+    else if (c.stale) cs = "stale";
+    else if (placeholder || !src) cs = "unk";
+    else if (c.st === "down") cs = "down";
+    else if (c.st === "maint") cs = "maint";
+    else if (worst) cs = "warn";
+    else cs = c.st === "busy" ? "busy" : c.st === "unknown" ? "unk" : "ok";
+    const mem = placeholder ? null : memParse(r.memory);
+    const key = cardKey(r, src), s = cardSt(key);
+    const sig = (mem ? "m" : "") + (cs === "warn" ? "w" : "");
+    if (s.supp !== null && s.supp !== sig) s.supp = null; // the reason changed: the card may open by itself again
+    s.sig = sig;
+    const open = cardOpen(s);
+    const name = resLabel(r), stateText = cs === "warn" ? tr("lvWarn") : c.stateText;
+    const chip = worst ? `<div class="dchipw"><span class="pill ${worst.lv === "bad" ? "bad" : "warn"} dchip">${esc(tr("cdWarnChip", meterLabel(worst.m.label) + " " + cardMeterText(worst.m)))}</span></div>` : "";
+    let body;
+    if (!open) {
+      const sum = ms.slice(0, 3).map((m) => `<span class="dsi"><b>${esc(meterLabel(m.label))}</b> ${esc(cardMeterText(m))}</span>`).join("");
+      body = (chip ? "" : sum ? `<div class="dsum">${sum}</div>` : "");
+    } else {
+      const rows = ms.map((m) => {
+        const lv = c.dim ? "ok" : meterLevel(m);
+        return `<div class="dm2"><span class="dml">${esc(meterLabel(m.label))}</span>${sparkline(m)}<span class="dmvw"><span class="dmv" title="${esc(String(m.value) + (m.max ? "/" + m.max : "") + (m.unit || ""))}">${esc(cardMeterText(m))}</span>` +
+          (lv === "ok" ? "" : `<span class="pill ${lv === "bad" ? "bad" : "warn"}">${esc(tr(lv === "bad" ? "lvBad" : "lvWarn"))}</span>`) + `</span></div>`;
+      }).join("");
+      const work = placeholder || !Array.isArray(items) ? "" : items.filter((it) => it && typeof it === "object" && it.state === "running" && it.resource === r.id && it.title).slice(0, 2)
+        .map((it) => `<div class="dw" title="${esc(it.title)}">${esc(it.title)}</div>`).join("");
+      body = `<div class="dbody">${r.note ? `<div class="dnote">${esc(r.note)}</div>` : ""}${rows ? `<div class="dms2">${rows}</div>` : ""}${mem ? memBarHtml(mem, c.dim) : ""}${work ? `<div class="dws">${work}</div>` : ""}</div>`;
+    }
+    return `<article class="devcard dev2 cs-${cs}${c.dim ? " stale" : ""}${open ? " open" : ""}" data-cs="${cs}" data-state="${esc(c.stale ? "stale" : c.st)}" data-open="${open}" data-cardbox="${esc(key)}">` +
+      `<div class="dh"><span class="dd ${CS_DOT[cs]}"></span><b class="dn" title="${esc(name)}">${esc(name)}</b><span class="ds">${esc(stateText)}</span></div>` +
+      `<div class="dsub"><span class="dt">${esc(c.seen)}</span><button type="button" class="dtog" data-card="${esc(key)}" aria-expanded="${open}">${esc(tr(open ? "cdLess" : "cdDetails"))}</button></div>` +
+      chip + body + `</article>`;
+  }
+  // one row per resource; a source that reported no resource at all still gets its (card-only) row
+  function rowsHtml(res) {
+    const now = Date.now(), offline = !!ERR;
+    const srcList = (Array.isArray(DOC.sources) ? DOC.sources : []).filter((x) => x && typeof x === "object");
+    const byIdSrc = new Map(srcList.map((x) => [String(x.id), x]));
+    const card = (fn) => { try { return fn(); } catch { return ""; } };
+    let h = "", first = true;
+    for (const r of res) {
+      const sc = sceneC([r], { tiles: false, defs: first });
+      first = false;
+      const real = (DOC.resources || []).includes(r) || (DOC.resources || []).some((x) => x && x.id === r.id);
+      const cd = real ? card(() => rowCardHtml(r, sourceOf(r.id, byIdSrc), DOC.items, offline, now, false)) || brokenDeviceCard(r) : "";
+      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
+        (cd ? `<div class="devside">${cd}</div>` : "") + `</section>`;
+    }
+    for (const x of srcList) {
+      const solo = card(() => {
+        const sid = String(x.id);
+        if ((DOC.resources || []).some((r) => r && sourceOf(r.id, byIdSrc) === x)) return "";
+        return rowCardHtml({ id: sid, label: x.label || (sid === "local" ? tr("thisPc") : sid), state: "unknown" }, x, null, offline, now, true);
+      });
+      if (solo) h += `<section class="devrow solo"><div class="devside">${solo}</div></section>`;
+    }
+    return `<div class="devrows">${h}</div>`;
+  }
+
   // ── render ──
   function render() {
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
-    renderDevices();
+    // the separate #devices column is only hidden (by CSS, on this class) while the pixel-shop view is shown
+    const wide = typeof root.closest === "function" ? root.closest(".wide") : null;
+    if (wide && wide.classList) wide.classList.toggle("rows", VIEW === "c");
+    if (VIEW !== "c") renderDevices();
     const tabs = [["a", "viewA"], ["b", "viewB"], ["c", "viewC"], ["list", "viewList"]]
       .map(([v, k]) => `<button role="tab" data-view="${v}" aria-selected="${VIEW === v}" tabindex="${VIEW === v ? 0 : -1}">${esc(tr(k))}</button>`).join("");
     let body;
@@ -881,19 +1064,23 @@
       const any = (DOC.items || []).length > 0;
       if (VIEW === "list") body = any ? listView(res) : `<div class="muted">${esc(tr("empty"))}</div>`;
       else {
-        const sc = (VIEW === "b" ? sceneB : VIEW === "c" ? sceneC : sceneA)(res);
-        body = `<div class="nowscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>` +
-          (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(res);
+        if (VIEW === "c") body = rowsHtml(res);
+        else { const sc = (VIEW === "b" ? sceneB : sceneA)(res); body = `<div class="nowscene"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>`; }
+        body += (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(res);
       }
       body += sourcesLine();
       if (ERR) body += `<div class="muted" style="margin-top:4px">⚠ ${esc(tr("noConn"))}</div>`;
     }
-    const keepFocus = document.activeElement && root.contains(document.activeElement) ? document.activeElement.getAttribute("data-id") || document.activeElement.getAttribute("data-view") : null;
-    const keepScroll = [...root.querySelectorAll(".nowscene, .nowtbl")].map((el) => [el.className, el.scrollLeft]);
+    // focus comes back to the same scene item, tab or card toggle after the rebuild
+    const ae = document.activeElement;
+    let keepFocus = null;
+    if (ae && root.contains(ae)) for (const a of ["data-id", "data-view", "data-card"]) { const v = ae.getAttribute(a); if (v) { keepFocus = [a, v]; break; } }
+    const keepScroll = [...root.querySelectorAll(".nowscene, .nowtbl")].map((el) => el.scrollLeft);
     root.innerHTML = `<div class="nowhead"><div class="nowtabs" role="tablist" aria-label="${esc(tr("title"))}">${tabs}</div></div>${body}`;
-    for (const [cls, left] of keepScroll) { const el = root.querySelector("." + cls); if (el && left) el.scrollLeft = left; }
+    const scrolled = root.querySelectorAll(".nowscene, .nowtbl");
+    if (scrolled.length === keepScroll.length) keepScroll.forEach((left, i) => { if (left) scrolled[i].scrollLeft = left; });
     if (keepFocus) {
-      const el = root.querySelector(`[data-id="${CSS.escape(keepFocus)}"], [data-view="${CSS.escape(keepFocus)}"]`);
+      const el = root.querySelector(`[${keepFocus[0]}="${CSS.escape(keepFocus[1])}"]`);
       if (el) el.focus({ preventScroll: true });
     }
     if (pinned) {
@@ -967,9 +1154,10 @@
     root.addEventListener("click", (e) => {
       const tab = e.target.closest("[data-view]");
       if (tab) { VIEW = tab.getAttribute("data-view"); lsSet("vx.now.view", VIEW); hidePop(true); render(); root.querySelector(`[data-view="${VIEW}"]`)?.focus(); return; }
+      const cb = e.target.closest("[data-card]");
+      if (cb) { toggleCard(cb.getAttribute("data-card")); return; }
       const g = itOf(e);
       if (!g) return;
-      const id = g.getAttribute("data-id");
       togglePin(g);
     });
     root.addEventListener("keydown", (e) => {
@@ -982,7 +1170,15 @@
       // SVG <g> has no click(): pin directly (works for table rows too)
       if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); togglePin(g); }
     });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") hidePop(true); });
+    // Esc closes a pinned detail layer first; otherwise it closes the card that has the focus (or every open card)
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const had = !!pinned;
+      hidePop(true);
+      if (had) return;
+      const box = document.activeElement && document.activeElement.closest ? document.activeElement.closest("[data-cardbox]") : null;
+      escCards(box ? box.getAttribute("data-cardbox") : undefined);
+    });
     window.addEventListener("scroll", () => { if (!pinned) hidePop(false); }, { passive: true });
   }
 
@@ -1021,6 +1217,6 @@
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
   }
-  window.__vxNowTest = { popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

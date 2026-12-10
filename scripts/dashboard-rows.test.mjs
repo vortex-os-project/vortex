@@ -1,0 +1,170 @@
+// Dashboard pixel-shop rows and device cards (PR D): row structure, card shapes, state priority, sparkline,
+// memory bar, label i18n, interaction state across re-renders. Page-less: now.js runs in a vm sandbox.
+// Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+const nowJs = readFileSync(fileURLToPath(new URL("../dashboard/now.js", import.meta.url)), "utf8");
+const page = readFileSync(fileURLToPath(new URL("../dashboard/index.html", import.meta.url)), "utf8");
+let fails = 0;
+const check = (name, ok, detail = "") => { console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "  " + String(detail).slice(0, 400)}`); if (!ok) fails++; };
+
+// A sandbox with a fake #now element inside a fake .wide, so render() really runs.
+function sandbox(lang = "en", extra = {}) {
+  const wide = { classes: new Set(), classList: { toggle(c, on) { if (on) wide.classes.add(c); else wide.classes.delete(c); } } };
+  const mk = () => ({ innerHTML: "", contains: () => false, querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, getAttribute: () => null });
+  const els = { now: { ...mk(), closest: (s) => (s === ".wide" ? wide : null) }, devices: mk(), lang: mk() };
+  const sb = {
+    document: { getElementById: (id) => els[id] ?? null, createElement: () => { throw new Error("no canvas"); }, readyState: "complete", addEventListener() {}, activeElement: null, querySelectorAll: () => [] },
+    location: { hash: "" }, navigator: { language: lang }, localStorage: { getItem: () => null, setItem() {} }, console,
+    Date, AbortController, setTimeout, clearTimeout, addEventListener() {}, setInterval() {}, clearInterval() {}, fetch: () => new Promise(() => {}), CSS: { escape: (s) => s }, ...extra,
+  };
+  sb.window = sb;
+  vm.runInNewContext(nowJs, sb);
+  return { hook: sb.__vxNowTest, els, wide, sb };
+}
+const iso = (s) => new Date(Date.now() - s * 1000).toISOString();
+const fresh = (id, extra = {}) => ({ id, kind: "remote", ok: true, stale: false, generatedAt: iso(10), ...extra });
+const hist = (v) => ({ step: 5, end: Date.now(), v });
+const mem = { label: "Unified memory", total: 128, used: 94, unit: "GiB", safety: 120, note: "stay resident", parts: [{ label: "model-a", size: 40, kind: "model" }, { label: "OS <b>x</b>", size: 12, kind: "system" }] };
+const doc = (resources, sources, items = []) => ({ resources, items, sources, notices: [] });
+const res = (id, extra = {}) => ({ id, label: id, kind: "gpu", state: "ok", slots: 2, ...extra });
+
+// ---- row structure, #devices hidden only in the pixel-shop view
+{
+  const { hook, els, wide } = sandbox("en");
+  const d = doc([res("a:gpu"), res("b:cpu", { slots: undefined, kind: "pc" })], [fresh("a"), fresh("b"), { id: "quiet", ok: false, stale: true }]);
+  hook.set(d); hook.view("c");
+  const h = els.now.innerHTML;
+  check("pixel shop: one row per resource, each with its scene and its card", (h.match(/<section class="devrow/g) || []).length === 3 && (h.match(/<svg viewBox/g) || []).length === 2 && (h.match(/class="devside"/g) || []).length === 3, h.slice(0, 300));
+  check("pixel shop: the scene sits left of the card inside the same row", /<section class="devrow[^"]*" data-res="a:gpu"><div class="nowscene devscene"><svg[\s\S]*?<\/svg><\/div><div class="devside"><article class="devcard dev2/.test(h));
+  check("pixel shop: the robot symbols are defined once (first row only)", (h.match(/id="rbw"/g) || []).length === 1);
+  check("pixel shop: the scene no longer repeats the meter tiles (the card has them)", !h.includes('class="mtile'), "");
+  check("pixel shop: a source with no resource gets a card-only row", h.includes('class="devrow solo"'));
+  check("#devices is hidden only in the pixel-shop view (class on .wide)", wide.classes.has("rows"));
+  hook.view("a"); check("view A restores the devices column", !wide.classes.has("rows") && els.devices.innerHTML.includes("devcard") && !els.now.innerHTML.includes("devrow"));
+  for (const v of ["b", "list"]) { hook.view(v); check(`view ${v}: no rows, devices column kept`, !wide.classes.has("rows") && !els.now.innerHTML.includes("devrow") && els.devices.innerHTML.includes("devcard")); }
+}
+{
+  const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
+  check("css: .wide.rows hides #devwrap, caps the width at 2000px and drops the grid", /\.wide\.rows \{[^}]*display:block[^}]*max-width:2000px/.test(css) && /\.wide\.rows > #devwrap \{ display:none; \}/.test(css) && page.includes('<div id="devwrap">'));
+  check("css: row = scene + card of clamp(340px,19vw,380px), card centred on the row, stacked below 1280px", /#now \.devrow \{[^}]*clamp\(340px,19vw,380px\)[^}]*align-items:center/.test(css) && /@media \(max-width:1279px\)[^@]*#now \.devrow \{ grid-template-columns:minmax\(0,1fr\)/.test(css));
+  check("css: ucf row styling is scoped to the ucf theme", css.includes('html[data-vx-theme="ucf"] #now .devrow {') && !/\n  #now \.devrow \{[^}]*border:/.test(css));
+}
+
+// ---- card shapes, state priority
+const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); hook.view("c"); return els.now.innerHTML; };
+{
+  const { hook, els } = sandbox("en");
+  const m3 = [{ label: "CPU", value: 12, unit: "%", hist: hist([null, 10, 12, null, 14, 15]) }, { label: "GPU temp", value: 50, unit: "°C", warn: 60 }, { label: "Memory", value: 5, max: 16, unit: "GiB" }, { label: "VRAM", value: 1, max: 8, unit: "GiB" }];
+  let h = one(hook, els, res("a:g", { meters: m3 }), [fresh("a")]);
+  check("plain resource: collapsed (details toggle, 1-line summary of 3 meters, no graph, no body)", h.includes('data-open="false"') && h.includes(">Details<") && h.includes('class="dsum"') && !h.includes("VRAM 1") && !h.includes('class="spk"') && !h.includes("dbody"), h);
+  check("collapsed card shows name, state label and observed age", h.includes(">a:g<") && h.includes(">ok<") && h.includes("10s ago"));
+  h = one(hook, els, res("a:g", { memory: mem, meters: m3 }), [fresh("a")]);
+  check("a resource with memory opens by itself: meters (6 max), sparkline, memory bar", h.includes('data-open="true"') && h.includes(">Less<") && h.includes('class="spk"') && h.includes('class="dmem"') && h.includes("VRAM"), h);
+  hook.view("a"); hook.view("c");
+  h = one(hook, els, res("a:g", { meters: [{ label: "GPU temp", value: 61, unit: "°C", warn: 60, crit: 80 }] }), [fresh("a")]);
+  check("a warning opens the card and shows the reason chip from the displayed value", h.includes('data-cs="warn"') && h.includes("Warning: GPU temp 61°C") && h.includes('data-open="true"') && h.includes("cs-warn"), h);
+  const edge = one(hook, els, res("a:e", { meters: [{ label: "Temp", value: 59.6, unit: "°C", warn: 60 }] }), [fresh("a")]);
+  check("warning uses the rounded value (59.6 shows 60, so warn)", edge.includes('data-cs="warn"') && edge.includes("Temp 60°C"), edge);
+  const ko = sandbox("ko"); const hk = one(ko.hook, ko.els, res("a:g", { meters: [{ label: "GPU temp", value: 61, unit: "°C", warn: 60 }] }), [fresh("a")]);
+  check("ko: chip reads 주의: GPU 온도 61°C and the toggle says 접기", hk.includes("주의: GPU 온도 61°C") && hk.includes(">접기<"), hk);
+  // priority
+  const hot = [{ label: "GPU temp", value: 95, unit: "°C", warn: 60, crit: 90 }];
+  const st = (r, srcs) => (one(hook, els, r, srcs).match(/data-cs="(\w+)"/) || [])[1];
+  check("priority: warning on a fresh ok source", st(res("a:g", { meters: hot }), [fresh("a")]) === "warn");
+  check("priority: down beats warning", st(res("a:g", { state: "down", meters: hot }), [fresh("a")]) === "down");
+  check("priority: maintenance beats warning", st(res("a:g", { state: "maint", meters: hot }), [fresh("a")]) === "maint");
+  check("priority: stale beats down and warning", st(res("a:g", { state: "down", meters: hot }), [fresh("a", { stale: true })]) === "stale");
+  const stale = one(hook, els, res("a:g", { meters: hot, memory: mem }), [fresh("a", { stale: true })]);
+  check("stale data never shows a hot warning: no chip, no red border, no warn pill", !stale.includes("Warning:") && !stale.includes("cs-warn") && !stale.includes("pill bad") && stale.includes(">stale<") && stale.includes("devcard dev2 cs-stale stale"), stale);
+  check("a stale card with memory still opens (memory is a reason of its own), but dimmed", stale.includes('class="dmem dim"'));
+  const disc = hook.rowCard(res("a:g", { state: "down", meters: hot }), fresh("a", { stale: true }), [], true, Date.now(), false);
+  check("priority: disconnected beats stale, down and warning", disc.includes('data-cs="disc"') && disc.includes(">unreachable<") && !disc.includes("Warning:") && !disc.includes("cs-down"), disc);
+  check("no matching source: unknown, never ok, no warning", st(res("zz:g", { meters: hot }), [fresh("a")]) === "unk");
+  check("red border only for warn/down (css)", /\.dev2\.cs-warn, \.dev2\.cs-down \{ border-color:var\(--bad\)/.test(page));
+  // old documents (no hist, no memory) render in all four views
+  const old = doc([{ id: "x", label: "X", kind: "pc", state: "ok", meters: [{ label: "CPU", value: 5, unit: "%" }] }], [{ id: "local", kind: "local", ok: true }], [{ id: "i", resource: "x", state: "running", title: "t", kind: "session", startedAt: iso(30) }]);
+  hook.set(old);
+  const okAll = ["a", "b", "c", "list"].every((v) => { hook.view(v); return els.now.innerHTML.includes("nowhead") && !els.now.innerHTML.includes("undefined") && !els.now.innerHTML.includes("NaN"); });
+  check("old documents without hist/memory render in all four views", okAll);
+}
+
+// ---- sparkline
+{
+  const { hook } = sandbox("en");
+  const sp = (v, extra = {}) => hook.sparkline({ label: "CPU", value: 1, unit: "%", hist: hist(v), ...extra });
+  const runs = (s) => (s.match(/M/g) || []).length;
+  check("sparkline: a null breaks the line (3 runs, never bridged)", runs(sp([1, 2, null, 4, 5, null, null, 8])) === 3, sp([1, 2, null, 4, 5, null, null, 8]));
+  check("sparkline: no gap, one run; a lone point is a dot", runs(sp([1, 2, 3])) === 1 && sp([1, null, 3]).includes("h0.01"));
+  check("sparkline: all null, missing, junk, or non-finite gives nothing", sp([null, null]) === "" && hook.sparkline({ label: "x", value: 1 }) === "" && hook.sparkline({ hist: { v: "no" } }) === "" && sp(["a", NaN, Infinity]) === "");
+  check("sparkline: 60 slots map across the full width, fixed scale for a percentage", (() => { const s = sp(Array.from({ length: 60 }, (_, i) => i)); return s.includes("M0 ") && /L120 /.test(s); })());
+  check("sparkline: values outside the scale are clamped", !/-\d/.test(sp([500, -50, 10])));
+}
+
+// ---- memory bar
+{
+  const { hook, els } = sandbox("en");
+  const bar = hook.memBar(mem);
+  check("memory bar: parts as segments, free rest, labels below the bar (not inside segments)", (bar.match(/class="ms mk-/g) || []).length === 3 && bar.includes("mfree") && bar.indexOf('class="mbar"') < bar.indexOf('class="mlabels"') && !/<i class="ms[^>]*>[^<]+<\/i>/.test(bar), bar);
+  check("memory bar: model segment is 40/128 wide, used text has one decimal", bar.includes("width:31.3%") && bar.includes("used 94.0 / 128.0GiB, 73%"), bar);
+  check("memory bar: parts below used get an 'Other used' remainder, safety line at 120/128", bar.includes("Other used") && bar.includes("left:93.8%") && bar.includes("safety line 120.0GiB"), bar);
+  check("memory bar: every label is escaped", !bar.includes("<b>x") && bar.includes("OS &lt;b&gt;x&lt;/b&gt;"), bar);
+  check("memory bar: a bar is thin (css 8px) and the safety line is optional", /\.dev2 \.mbar \{[^}]*height:8px/.test(page) && !hook.memBar({ ...mem, safety: undefined }).includes("mlimit"));
+  for (const bad of [undefined, null, "x", { total: 0, used: 0 }, { total: 10, used: 11 }, { total: 10, used: -1 }, { total: "10", used: 1 }, { total: 10, used: NaN }]) if (hook.memBar(bad) !== "") { check("memory bar: invalid memory gives no bar", false, JSON.stringify(bad)); break; }
+  check("memory bar: invalid memory gives no bar", true);
+  const h = one(hook, els, res("a:g", { memory: null }), [fresh("a")]);
+  check("memory absent: no bar and the card stays collapsed", !h.includes("dmem") && h.includes('data-open="false"'));
+  check("a free part in the input is ignored; parts above the used total are clamped", (() => { const b = hook.memBar({ total: 10, used: 4, parts: [{ label: "f", size: 6, kind: "free" }, { label: "m", size: 9, kind: "model" }] }); return !b.includes(">f<") && (b.match(/class="ms mk-/g) || []).length === 1 && b.includes("width:40%"); })());
+}
+
+// ---- label i18n
+{
+  const en = sandbox("en").hook, ko = sandbox("ko").hook;
+  check("meter labels: known local labels map to ko, unknown shown as given", ["CPU", "Memory", "GPU", "GPU temp", "VRAM"].map((l) => ko.meterLabel(l)).join("|") === "CPU|메모리|GPU|GPU 온도|VRAM" && ko.meterLabel("Fan") === "Fan" && en.meterLabel("GPU temp") === "GPU temp" && ko.meterLabel("constructor") === "constructor");
+  const { hook, els } = sandbox("ko");
+  const h = one(hook, els, res("a:g", { memory: mem, meters: [{ label: "Memory", value: 5, unit: "%" }, { label: "<i>Fan</i>", value: 1, unit: "rpm" }] }), [fresh("a")]);
+  check("card: mapped label shown, unknown label verbatim but escaped", h.includes(">메모리<") && h.includes("&lt;i&gt;Fan&lt;/i&gt;") && !h.includes("<i>Fan"), h);
+}
+
+// ---- interaction state across the 5 s re-render, keyed by source and resource
+{
+  const { hook, els } = sandbox("en");
+  const mk = (extra) => doc([res("a:g", extra), res("b:g", extra)], [fresh("a"), fresh("b")]);
+  const open = (id) => hook.cards().get(hook.cardKey({ id }, { id: id.split(":")[0] }))?.open;
+  hook.set(mk({ meters: [{ label: "CPU", value: 5, unit: "%" }] })); hook.view("c");
+  check("starts collapsed", open("a:g") === false && open("b:g") === false);
+  hook.toggleCard(hook.cardKey({ id: "a:g" }, { id: "a" }));
+  check("user toggle opens one card; the other source's card with the same name stays closed", open("a:g") === true && open("b:g") === false);
+  hook.set(mk({ meters: [{ label: "CPU", value: 6, unit: "%" }] }));
+  check("the open state survives a re-render", open("a:g") === true && els.now.innerHTML.includes('data-open="true"'));
+  hook.escCards(); check("Esc closes the card and clears the pin", open("a:g") === false);
+  hook.set(mk({ meters: [{ label: "CPU", value: 7, unit: "%" }] })); check("it stays closed after the next refresh", open("a:g") === false);
+  // auto-expand: suppression lasts until the reason changes
+  const key = hook.cardKey({ id: "a:g" }, { id: "a" });
+  hook.set(mk({ memory: mem })); check("memory appears: auto-open", open("a:g") === true);
+  hook.escCards(key); check("Esc on an auto-open card closes it", open("a:g") === false);
+  hook.set(mk({ memory: { ...mem, used: 95 } })); hook.set(mk({ memory: mem }));
+  check("suppression holds while the same reason continues (several refreshes)", open("a:g") === false);
+  hook.set(mk({})); check("memory gone: collapsed", open("a:g") === false);
+  hook.set(mk({ memory: mem })); check("memory back (reason changed): auto-open again", open("a:g") === true);
+  hook.toggleCard(key); check("a user toggle can close an auto-open card; it stays closed on refresh", open("a:g") === false && (hook.set(mk({ memory: mem })), open("a:g") === false));
+  const hot = [{ label: "GPU temp", value: 70, unit: "°C", warn: 60 }];
+  hook.set(mk({ memory: mem, meters: hot })); check("warning added to memory (reason m -> mw): opens again", open("a:g") === true);
+  hook.toggleCard(key); hook.set(mk({ memory: mem, meters: [{ label: "GPU temp", value: 40, unit: "°C", warn: 60 }] })); hook.set(mk({ memory: mem, meters: hot }));
+  check("a warning that goes away and returns changes the reason: opens again", open("a:g") === true);
+}
+{
+  // focus comes back to the card toggle after a re-render
+  const { hook, els, sb } = sandbox("en");
+  const focused = [];
+  const btn = { getAttribute: (a) => (a === "data-card" ? "a|a:g" : null) };
+  els.now.contains = (n) => n === btn;
+  els.now.querySelector = (sel) => (sel === '[data-card="a|a:g"]' ? { focus: (o) => focused.push(o) } : null);
+  sb.document.activeElement = btn;
+  hook.set(doc([res("a:g")], [fresh("a")])); hook.view("c");
+  check("focus is restored on the card toggle after a re-render", focused.length >= 1);
+}
+console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
+process.exitCode = fails ? 1 : 0;
