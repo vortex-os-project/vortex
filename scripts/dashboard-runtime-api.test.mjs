@@ -6,7 +6,7 @@
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
 import { spawn, execFileSync } from "node:child_process";
-import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, statSync, chmodSync, readdirSync, writeSync } from "node:fs";
+import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, statSync, chmodSync, readdirSync, writeSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -296,14 +296,43 @@ cleanupOnExit({ children, dirs: [tmp] });
       for (const platform of ["win32", "linux"]) {
         writeFileSync(f, original);
         let calls = 0;
-        const failing = (fd, buf, off, len) => { if (++calls === 2) throw Object.assign(new Error("disk full"), { code: "EFBIG" }); return writeSync(fd, buf, off, Math.min(len, 1024)); };
+        const failing = (fd, buf, off, len, pos) => { if (++calls === 2) throw Object.assign(new Error("disk full"), { code: "EFBIG" }); return writeSync(fd, buf, off, Math.min(len, 1024), pos); };
         let err = null;
         try { rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = [{ kind: "ollama", enabled: true }]; }, { platform, writeSync: failing }); } catch (x) { err = x; }
         ok(err && /could not be written \(EFBIG\); left unchanged/.test(err.message) && !err.message.includes("7777") && readFileSync(f).equals(original) && readdirSync(wdir).join() === "vortex.json",
-          platform + " branch: a write that fails after 1 KB leaves the original byte for byte, no backup or temp file behind (" + (err && err.message) + ")");
+          platform + " branch: a write that fails after 1 KB leaves the original byte for byte, no temp file behind (" + (err && err.message) + ")");
+      }
+      { // Windows branch: the path is replaced by a new file (an editor's save) during the write, then the write fails.
+        // The restore goes through the SAME handle, so the new file at the path is never overwritten.
+        writeFileSync(f, original);
+        const edited = Buffer.from(J({ savedBy: "editor" }), "utf8");
+        const side = join(tmp, "editor-save.json");
+        let calls = 0, replaced = false;
+        const failing = (fd, buf, off, len, pos) => {
+          if (++calls === 2) {
+            writeFileSync(side, edited);
+            try { renameSync(side, f); replaced = true; } catch { rmSync(side, { force: true }); } // native Windows refuses to replace a file we hold open
+            throw Object.assign(new Error("io"), { code: "EIO" });
+          }
+          return writeSync(fd, buf, off, Math.min(len, 1024), pos);
+        };
+        let err = null;
+        try { rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = []; }, { platform: "win32", writeSync: failing }); } catch (x) { err = x; }
+        ok(err && /EIO/.test(err.message) && readFileSync(f).equals(replaced ? edited : original),
+          replaced ? "win32 branch: a file saved over the config during a failed write is kept (the restore never reopens the path)"
+            : "win32 branch: this OS refuses to replace the config while it is open, and the failed write is restored through the same handle");
+      }
+      { // a temp file that cannot be removed after a failure is reported, never swallowed
+        writeFileSync(f, original);
+        let calls = 0, leftover = null;
+        const failing = (fd, buf, off, len, pos) => { if (++calls === 2) throw Object.assign(new Error("disk full"), { code: "EFBIG" }); return writeSync(fd, buf, off, Math.min(len, 1024), pos); };
+        let err = null;
+        try { rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = []; }, { platform: "linux", writeSync: failing, unlinkSync: (x) => { leftover = x; throw Object.assign(new Error("busy"), { code: "EBUSY" }); } }); } catch (x) { err = x; }
+        ok(err && /EFBIG; the leftover file .*could not be removed \(EBUSY\)/.test(err.message) && readFileSync(f).equals(original) && leftover && existsSync(leftover), "a temp file that cannot be removed is named in the error (" + (err && err.message) + ")");
+        if (leftover) rmSync(leftover, { force: true });
       }
       rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = []; });
-      ok(J(JSON.parse(readFileSync(f, "utf8")).dashboard.localRuntimes) === "[]" && JSON.parse(readFileSync(f, "utf8")).pad.length === 3000 && readdirSync(wdir).join() === "vortex.json", "a normal rewrite keeps other keys and removes its backup");
+      ok(J(JSON.parse(readFileSync(f, "utf8")).dashboard.localRuntimes) === "[]" && JSON.parse(readFileSync(f, "utf8")).pad.length === 3000 && readdirSync(wdir).join() === "vortex.json", "a normal rewrite keeps other keys and leaves no other file");
     }
     const inst = join(tmp, "cli");
     mkdirSync(join(inst, ".agent"), { recursive: true });

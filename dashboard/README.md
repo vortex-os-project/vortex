@@ -267,11 +267,12 @@ memory, and splits the GPU memory bar into one part per model (model name and VR
   [--port N]` (or `--port=N`), `vortex dashboard runtimes disable ollama`. Any other argument is refused. A running
   dashboard picks the change up within seconds. The command keeps every other key and never loses the original:
   it reads the file once (a file that is not valid UTF-8 or JSON, or a link whose target is missing, is refused
-  and left untouched; a live link is followed to its real file), writes a backup of the original bytes next to it
-  first, then on Windows rewrites the file in place (its own ACL stays) and elsewhere renames a new file with the
-  same permission bits over it. If anything fails, the original bytes are written back; the backup is removed
-  either way (if even the restore fails, the error names the backup). Backup and temporary files are only ever
-  created as new files with random names, and a missing config is only ever created as a new file. Errors never show file
+  and left untouched; a live link is followed to its real file) and keeps the original bytes in memory (no
+  backup file is written). On Windows it rewrites the file in place through one open handle (its own ACL stays);
+  if the write fails, the original bytes are written back through the same handle. Elsewhere it renames a new
+  file with the same permission bits over it, so a failure never touches the original. Temporary files are only
+  ever created as new files with random names, and a missing config is only ever created as a new file; a
+  leftover file that cannot be removed is named in the error. Errors never show file
   content. Numbers beyond JavaScript's range in unrelated keys are not preserved exactly by a rewrite.
 - Asked once: `vortex init` and `vortex update` look at the fixed local port of each supported runtime the user
   has not decided on yet (same limits as below; skipped when `dashboard.autoLaunch` is `false`, when the config

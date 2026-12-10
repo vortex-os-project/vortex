@@ -102,7 +102,7 @@ type ConfigRead =
       readonly cfg: Record<string, unknown>;
       readonly target: string;
       readonly mode: number;
-      /** The original bytes, read once: the backup and any restore use exactly these. */
+      /** The original bytes, read once and kept in memory: a restore writes back exactly these. */
       readonly bytes: Buffer;
     };
 
@@ -159,67 +159,67 @@ function readInstanceConfigStrict(path: string): ConfigRead {
   return { state: "ok", cfg: parsed as Record<string, unknown>, target, mode, bytes };
 }
 
-/** Test seam: the platform branch and the write call (to inject a failing write). */
+/** Test seam: the platform branch, the write call (to inject a failing write) and the unlink call. */
 export interface ConfigWriteDeps {
   readonly platform: string;
-  readonly writeSync: (fd: number, buf: Buffer, off: number, len: number) => number;
+  readonly writeSync: (fd: number, buf: Buffer, off: number, len: number, pos: number) => number;
+  readonly unlinkSync?: (p: string) => void;
 }
 const realWriteDeps: ConfigWriteDeps = {
   platform: process.platform,
-  writeSync: (fd, buf, off, len) => writeSync(fd, buf, off, len),
+  writeSync: (fd, buf, off, len, pos) => writeSync(fd, buf, off, len, pos),
+  unlinkSync: (p) => unlinkSync(p),
 };
 
-function writeAll(write: ConfigWriteDeps["writeSync"], fd: number, buf: Buffer): void {
+/** Writes all of `buf` at file offset 0 through `fd` (explicit positions: never depends on the handle's cursor). */
+function writeAllAt0(write: ConfigWriteDeps["writeSync"], fd: number, buf: Buffer): void {
   let off = 0;
-  while (off < buf.length) off += write(fd, buf, off, buf.length - off);
+  while (off < buf.length) off += write(fd, buf, off, buf.length - off, off);
 }
-function unlinkQuiet(p: string): void {
-  try {
-    unlinkSync(p);
-  } catch {
-    /* already gone */
-  }
-}
-/** Writes `buf` into a NEW file at `p`: exclusive create (never follows or reuses an existing path or link). */
-function createExclusive(p: string, buf: Buffer, mode: number | undefined, write: ConfigWriteDeps["writeSync"]): void {
+
+/**
+ * Creates a NEW file at `p` with `buf` (exclusive create: never follows or reuses an existing path or link).
+ * On a failure the half-written file is removed; if even that fails, the error says so (never swallowed).
+ */
+function createExclusive(p: string, buf: Buffer, mode: number | undefined, deps: ConfigWriteDeps): void {
   const fd = mode === undefined ? openSync(p, "wx") : openSync(p, "wx", mode);
   try {
     if (mode !== undefined) fchmodSync(fd, mode); // exactly these bits: the umask must not change them
-    writeAll(write, fd, buf);
+    writeAllAt0(deps.writeSync, fd, buf);
     fsyncSync(fd);
   } catch (e) {
     closeSync(fd);
-    unlinkQuiet(p);
-    throw e;
+    throw withCleanup(e, p, deps);
   }
   closeSync(fd);
 }
-/** Overwrites the file at `p` in place with `buf` (keeps its ACL, owner and links). */
-function writeInPlace(p: string, buf: Buffer, write: ConfigWriteDeps["writeSync"], opened?: () => void): void {
-  const fd = openSync(p, "r+");
-  opened?.();
+
+/** The original error, plus a note when the leftover file at `p` could not be removed. */
+function withCleanup(e: unknown, p: string, deps: ConfigWriteDeps): Error {
   try {
-    writeAll(write, fd, buf);
-    ftruncateSync(fd, buf.length);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    (deps.unlinkSync ?? unlinkSync)(p);
+    return e instanceof Error ? e : new Error(String(e));
+  } catch (u) {
+    const err = new Error(`${errCode(e)}; the leftover file ${p} could not be removed (${errCode(u)})`);
+    (err as NodeJS.ErrnoException).code = errCode(e);
+    return err;
   }
 }
 
 /**
- * Read-modify-write of `.agent/vortex.json` that never loses the original:
+ * Read-modify-write of `.agent/vortex.json` that never loses the original. No backup file is written: the
+ * original bytes stay in memory.
  *  1. the original bytes are read ONCE (strict UTF-8 + JSON, otherwise refused and the file is untouched);
  *  2. no file yet: the config itself is created exclusively (`wx`), and removed again if the write fails;
- *  3. otherwise a backup of the original bytes is written FIRST, exclusively, under a random name in the
- *     real file's directory (permission bits 0600);
- *  4. Windows: the file is rewritten in place, so it keeps its own ACL (a renamed new file would get the
- *     folder's inherited ACL). Elsewhere: a temp file is created exclusively (random name, same directory,
- *     the original permission bits), flushed and renamed over the real file;
- *  5. on any failure the original bytes are written back and the backup is removed; if even that fails, the
- *     error names the backup that still holds them. On success the backup is removed.
- * Every temp and backup path is opened with exclusive create only, so a planted file or link is never
- * followed. Errors carry the path and a reason, never file content.
+ *  3. Windows: the file is opened ONCE and rewritten in place through that handle, so it keeps its own ACL
+ *     (a renamed new file would get the folder's inherited ACL). On a failure the original bytes are written
+ *     back through the SAME handle and the file is cut to its original length; the path is never reopened,
+ *     so a file that replaced it meanwhile (an editor's save) is not touched;
+ *  4. elsewhere: a temp file is created exclusively (random name, same directory, the original permission
+ *     bits), flushed and renamed over the real file; on a failure the original was never touched and the temp
+ *     file is removed.
+ * A cleanup that fails is reported in the error, never swallowed. Errors carry the path and a reason, never
+ * file content.
  */
 export function rewriteInstanceConfig(
   path: string,
@@ -232,48 +232,46 @@ export function rewriteInstanceConfig(
   const data = Buffer.from(JSON.stringify(cfg, null, 2) + "\n", "utf8");
   if (read.state === "missing") {
     try {
-      createExclusive(path, data, undefined, deps.writeSync); // a new file: the default mode and the umask, as before
+      createExclusive(path, data, undefined, deps); // a new file: the default mode and the umask, as before
     } catch (e) {
-      throw new Error(`${path} could not be created (${errCode(e)})`);
+      throw new Error(`${path} could not be created (${(e as Error).message.startsWith(errCode(e) + ";") ? (e as Error).message : errCode(e)})`);
     }
     return;
   }
-  const dir = dirname(read.target);
-  const base = basename(read.target);
-  const backup = join(dir, `.${base}.bak-${randomBytes(6).toString("hex")}`);
-  try {
-    createExclusive(backup, read.bytes, 0o600, realWriteDeps.writeSync);
-  } catch (e) {
-    throw new Error(`${path} was not changed: its backup could not be written (${errCode(e)})`);
-  }
-  let touched = false;
-  try {
-    if (deps.platform === "win32") {
-      writeInPlace(read.target, data, deps.writeSync, () => {
-        touched = true; // opened: from the first byte on, the original may be partly overwritten
-      });
-    } else {
-      const tmp = join(dir, `.${base}.tmp-${randomBytes(6).toString("hex")}`);
-      createExclusive(tmp, data, read.mode, deps.writeSync);
+  if (deps.platform === "win32") {
+    const fd = openSync(read.target, "r+");
+    try {
       try {
-        renameSync(tmp, read.target);
+        writeAllAt0(deps.writeSync, fd, data);
+        ftruncateSync(fd, data.length);
+        fsyncSync(fd);
       } catch (e) {
-        unlinkQuiet(tmp);
-        throw e;
+        try {
+          writeAllAt0(realWriteDeps.writeSync, fd, read.bytes); // the same handle: never the path again
+          ftruncateSync(fd, read.bytes.length);
+          fsyncSync(fd);
+        } catch (r) {
+          throw new Error(`${path} could not be written (${errCode(e)}) and the original could not be written back (${errCode(r)}) — check the file by hand`);
+        }
+        throw new Error(`${path} could not be written (${errCode(e)}); left unchanged`);
       }
+    } finally {
+      closeSync(fd);
+    }
+    return;
+  }
+  const tmp = join(dirname(read.target), `.${basename(read.target)}.tmp-${randomBytes(6).toString("hex")}`);
+  try {
+    createExclusive(tmp, data, read.mode, deps);
+    try {
+      renameSync(tmp, read.target);
+    } catch (e) {
+      throw withCleanup(e, tmp, deps);
     }
   } catch (e) {
-    if (touched) {
-      try {
-        writeInPlace(read.target, read.bytes, realWriteDeps.writeSync);
-      } catch {
-        throw new Error(`${path} could not be written or restored (${errCode(e)}); the original is kept in ${backup}`);
-      }
-    }
-    unlinkQuiet(backup);
-    throw new Error(`${path} could not be written (${errCode(e)}); left unchanged`);
+    const detail = (e as Error).message.startsWith(errCode(e) + ";") ? (e as Error).message : errCode(e);
+    throw new Error(`${path} could not be written (${detail}); left unchanged`);
   }
-  unlinkQuiet(backup);
 }
 
 /** Read-modify-write of `.agent/vortex.json → dashboard` (other keys preserved; see rewriteInstanceConfig). */
