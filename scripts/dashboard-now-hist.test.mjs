@@ -5,7 +5,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
-import { freePorts, isOwnServer } from "./lib/free-port.mjs";
+import { freePorts, listenEphemeral, cleanupOnExit, isOwnServer, failUnlessOwn } from "./lib/free-port.mjs";
 import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -175,7 +175,10 @@ const one = (h, id, r) => decor(h, id, [r])[0].meters.map((m) => unpad(m.hist));
 const root = mkdtempSync(join(tmpdir(), "vx-nowhist-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-const [PORT_SRC, PORT_DASH] = await freePorts(2);
+const { server: srcServer, port: PORT_SRC } = await listenEphemeral();
+const [PORT_DASH] = await freePorts(1);
+const children = [];
+cleanupOnExit({ children, dirs: [root] });
 const url = (p) => `http://127.0.0.1:${PORT_SRC}${p}`;
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
   { id: "hung", label: "hung", url: url("/hung") },
@@ -184,7 +187,7 @@ writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: {
   { id: "mv", label: "mv", url: url("/mvA") },
 ] } } }));
 const reqs = { fast: 0 };
-const src = http.createServer((req, res) => {
+const src = srcServer.on("request", (req, res) => {
   const body = () => JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(),
     resources: [{ id: "g", label: "G", state: "ok", meters: [{ label: "Temp", value: 60 + (reqs.fast % 3), unit: "C", hist: { step: 5, end: 1, v: [1, 2, 3] } }] }], items: [] });
   if (req.url === "/fast") { reqs.fast++; res.writeHead(200, { "content-type": "application/json" }); return res.end(body()); }
@@ -194,14 +197,16 @@ const src = http.createServer((req, res) => {
   }
   if (req.url === "/slow") { setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(body()); }, 4000); return; }
   // /hung: never answers (the dashboard's own timeout ends it)
-}).listen(PORT_SRC, "127.0.0.1");
+});
 
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore" });
+children.push(dash);
 const get = async () => { const t = Date.now(); const d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); return { d, ms: Date.now() - t }; };
 const sm = (d, id) => d.sources.find((s) => s.id === id);
 try {
   let first;
   for (let i = 0; i < 60; i++) { await sleep(250); try { if (!(await isOwnServer(PORT_DASH, dash))) continue; first = await get(); break; } catch { /* not up yet */ } }
+  failUnlessOwn(!!first, PORT_DASH, dash);
   ok(!!first, "dashboard server started");
   // while the slow source (4 s) and the hung source (5 s timeout) are pending, requests answer at once
   let worst = 0, sawPending = false;

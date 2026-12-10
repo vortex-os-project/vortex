@@ -6,12 +6,15 @@ import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePorts, isOwnServer, failUnlessOwn } from "./lib/free-port.mjs";
+import { freePorts, listenEphemeral, cleanupOnExit, ownStatus, isOwnServer, failUnlessOwn } from "./lib/free-port.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "vx-nowsrv-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-const [PORT_SRC, PORT_DASH] = await freePorts(2);
+const { server: srcServer, port: PORT_SRC } = await listenEphemeral();
+const [PORT_DASH] = await freePorts(1);
+const children = [];
+cleanupOnExit({ children, dirs: [root] });
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
   { id: "huge", label: "huge", url: `http://127.0.0.1:${PORT_SRC}/huge` },
   { id: "slots", label: "slots", url: `http://127.0.0.1:${PORT_SRC}/slots` },
@@ -102,7 +105,7 @@ if (process.platform !== "win32") {
 }
 
 let hugeBytesSent = 0, hdrSeen = null;
-const src = http.createServer((req, res) => {
+const src = srcServer.on("request", (req, res) => {
   if (req.url === "/objid") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: { toString: null } }, { id: "ok1", kind: "constructor" }], items: [{ id: { toString: null }, title: "x" }] }));
@@ -140,23 +143,32 @@ const src = http.createServer((req, res) => {
   };
   res.on("close", () => { left = 0; });
   pump();
-}).listen(PORT_SRC, "127.0.0.1");
+});
 
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
+children.push(dash);
 try {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let doc;
 let own = false;
 // every /api/now request re-verifies that the answering server is still our own child
+// A transient miss (timeout, refused) is retried up to 3 times; a foreign pid or a dead child fails at once.
 const getNow = async () => {
-  if (!(await isOwnServer(PORT_DASH, dash))) failUnlessOwn(false, PORT_DASH, dash);
+  let st = "unknown";
+  for (let i = 0; i < 3 && st !== "own"; i++) {
+    st = await ownStatus(PORT_DASH, dash);
+    if (st === "foreign" || st === "exited") break;
+    if (st !== "own") await sleep(200 * (i + 1));
+  }
+  if (st !== "own") failUnlessOwn(false, PORT_DASH, dash);
   return (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json();
 };
 // sources are refreshed in the background: after a config change, poll until the wanted state shows
 const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await getNow(); if (pred(d)) return d; await sleep(250); } return d; };
 for (let i = 0; i < 40; i++) {
   await sleep(250);
-  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; doc = await getNow(); own = true; break; } catch { /* not up yet */ }
+  // start wait: plain retries; nothing here can fail the test except never confirming our own server
+  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); own = true; break; } catch { /* not up yet */ }
 }
 failUnlessOwn(own, PORT_DASH, dash);
 // every configured source must have left "no report yet" before anything is asserted
