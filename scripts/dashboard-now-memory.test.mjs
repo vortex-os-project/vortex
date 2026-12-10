@@ -4,6 +4,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
+import { freePorts, listenEphemeral, cleanupOnExit, isOwnServer, failUnlessOwn } from "./lib/free-port.mjs";
 import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,7 +121,10 @@ const base = (extra = {}) => ({ total: 128, used: 60, unit: "GiB", ...extra });
 const root = mkdtempSync(join(tmpdir(), "vx-nowmem-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-const PORT_SRC = 7785, PORT_DASH = 7786;
+const { server: srcServer, port: PORT_SRC } = await listenEphemeral();
+const [PORT_DASH] = await freePorts(1);
+const children = [];
+cleanupOnExit({ children, dirs: [root] });
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { aiDetect: false, now: { sources: [{ id: "lab", label: "lab", url: `http://127.0.0.1:${PORT_SRC}/now` }] } } }));
 const doc = { schema: "vortex-now/1", generatedAt: new Date().toISOString(), items: [], resources: [
   { id: "box", label: "Box", state: "ok", memory: { total: 119.96, used: 60, unit: "GiB", note: "model info unavailable", junk: 1,
@@ -128,12 +132,14 @@ const doc = { schema: "vortex-now/1", generatedAt: new Date().toISOString(), ite
   { id: "bad", label: "Bad", state: "ok", memory: { total: 8, used: 12 } },
   { id: "old", label: "Old", state: "ok", meters: [{ label: "Temp", value: 50, unit: "C" }] },
 ] };
-const src = http.createServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(J(doc)); }).listen(PORT_SRC, "127.0.0.1");
+const src = srcServer.on("request", (req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(J(doc)); });
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore" });
-const get = async () => (await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json());
+children.push(dash);
+const get = async () => (await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json());
 try {
-  let d;
-  for (let i = 0; i < 80; i++) { await sleep(250); try { d = await get(); if (d.resources.some((r) => r.id === "lab:box")) break; } catch { /* not up yet */ } }
+  let d, own = false;
+  for (let i = 0; i < 80; i++) { await sleep(250); try { if (!(await isOwnServer(PORT_DASH, dash))) continue; own = true; d = await get(); if (d.resources.some((r) => r.id === "lab:box")) break; } catch { /* not up yet */ } }
+  failUnlessOwn(own, PORT_DASH, dash);
   const box = d?.resources.find((r) => r.id === "lab:box");
   ok(!!box, "dashboard server started and the remote source reported");
   ok(box.memory?.total === 120 && box.memory.used === 60 && box.memory.safety === 8 && box.memory.note === "model info unavailable" && box.memory.junk === undefined, `remote memory is normalised in /api/now (${J(box.memory)})`);
@@ -157,7 +163,10 @@ try {
   sb.__vxNowTest.set(d);
   ok(errs.length === 0 && els.devices.innerHTML.includes("devcard") && els.now.innerHTML.includes("nowhead") && !els.devices.innerHTML.includes("<img src=x"), `the current client renders a response that carries memory (errors: ${errs.length})`);
 } finally {
+  const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
   dash.kill();
   src.closeAllConnections();
-  src.close(() => { try { rmSync(root, { recursive: true, force: true }); } catch { /* dashboard child still releasing files */ } });
+  await new Promise((r) => src.close(r));
+  await dashGone;
+  try { rmSync(root, { recursive: true, force: true }); } catch { /* dashboard child still releasing files */ }
 }
