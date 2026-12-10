@@ -77,7 +77,8 @@ export function localGpuMemory(gpu) {
   if (!gpu || typeof gpu !== "object") return undefined;
   if (typeof gpu.name === "string" && /\(\+\d+\)\s*$/.test(gpu.name)) return undefined;
   const { memTotalMb: total, memUsedMb: used } = gpu;
-  if (typeof total !== "number" || typeof used !== "number") return undefined;
+  // validate the raw MiB values first (rounding must not turn an invalid pair into a valid one)
+  if (!Number.isFinite(total) || !Number.isFinite(used) || !(total > 0) || used < 0 || used > total) return undefined;
   // convert MiB to GiB and let normalizeMemory do all the validation (cap, ranges, rounding)
   // round to tenths first and use the SAME used value for the part, so no remainder part appears
   const tR = tenths(total / 1024) / 10, uR = tenths(used / 1024) / 10;
