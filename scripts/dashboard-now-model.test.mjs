@@ -108,11 +108,11 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   const count = (s, re) => (s.match(re) || []).length;
   const family = sceneOf([it("p1"), it("c1", { parent: "p1", kind: "subagent" }), it("c2", { parent: "p1", kind: "subagent" })]);
   ok(count(family, /class="ptrunk"/g) === 1 && count(family, /class="pbranch"/g) === 2, "pixel shop: one trunk and one branch per child");
-  ok(count(family, /width="124\.8"/g) === 1 && count(family, /width="81\.12"/g) === 2, "pixel shop: parent desk at full size, children at 65%");
+  ok(count(family, /scale\(2\.4\)/g) === 1 && count(family, /scale\(1\.56\)/g) === 2, "pixel shop: parent desk at full size, children at 65%");
   ok(["p1", "c1", "c2"].every((id) => family.includes('data-id="' + id + '"')), "pixel shop: parent and children keep their click targets");
   ok(/<symbol id="rbw"/.test(family) && /<symbol id="rbi"/.test(family) && /<symbol id="rbq"/.test(family) && !/class="pskin"/.test(family), "pixel shop: robot symbols are defined once, no human sprite left");
   const orphan = sceneOf([it("o1", { parent: "gone", kind: "subagent" })]);
-  ok(count(orphan, /class="pbranch"/g) === 0 && orphan.includes('data-id="o1"') && count(orphan, /width="124\.8"/g) === 1, "pixel shop: an orphan child stands alone at full size");
+  ok(count(orphan, /class="pbranch"/g) === 0 && orphan.includes('data-id="o1"') && count(orphan, /scale\(2\.4\)/g) === 1, "pixel shop: an orphan child stands alone at full size");
   const ended = sceneOf([it("pe", { state: "done", endedAt: "2026-01-01T00:05:00Z" }), it("ce", { parent: "pe", kind: "subagent" })]);
   ok(count(ended, /class="pbranch"/g) === 0 && ended.includes('data-id="ce"'), "pixel shop: a child of an ended parent stands alone");
   const cyc = sceneOf([it("ca", { parent: "cb" }), it("cb", { parent: "ca", kind: "subagent" }), it("self", { parent: "self" })]);
@@ -202,6 +202,81 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   const sc = en.sceneC();
   ok(!/<img/.test(sc) && sc.includes("&lt;img src=x onerror=alert(1)&gt;") && sc.includes("&quot;q&quot;") && sc.includes("한글"), "pixel shop: quotes, angle brackets, ampersands and Korean render as text");
   ok(!/data-id="[^"]*[<>]/.test(sc), "pixel shop: ids are escaped in attributes");
+}
+
+{ // review round 1: model (cycles, identity), animation placement, badges, titles, tree coordinates, unknown desks
+  const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", ...extra });
+  const doc = (items, res = {}) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok", ...res }], items, sources: [] });
+  const count = (s, re) => (s.match(re) || []).length;
+  const idsUnder = (x, depth = 0) => (depth > 12 ? ["LOOP"] : [x.id, ...x._kids.flatMap((k) => idsUnder(k, depth + 1))]);
+
+  // 1. only an item ON a cycle is promoted; whatever hangs off the cycle stays a child
+  en.set(doc([it("T", { parent: "A" }), it("A", { parent: "B" }), it("B", { parent: "A" })]));
+  let pc = en.model().find((r) => r.id === "pc");
+  ok(pc.roots.map((x) => x.id).join() === "A" && pc.roots[0]._kids.map((x) => x.id).sort().join() === "B,T", "model: a node hanging off a cycle stays a child, one cycle member is the root");
+  const cyc = en.sceneC();
+  ok(count(cyc, /data-id="T"/g) === 1 && count(cyc, /data-id="A"/g) === 1 && count(cyc, /data-id="B"/g) === 1, "pixel shop: every item of the cycle case is drawn exactly once");
+
+  // 2. property check: over random parent graphs every item appears exactly once across roots and _kids
+  let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let bad = "";
+  for (let g = 0; g < 300 && !bad; g++) {
+    const n = 1 + Math.floor(rnd() * 8), names = Array.from({ length: n }, (_, i) => "n" + i);
+    const items = names.map((id) => it(id, rnd() < 0.35 ? {} : { parent: names[Math.floor(rnd() * n)] }));
+    for (const slots of [undefined, 3]) {
+      en.set(doc(items.map((x) => ({ ...x })), slots ? { slots } : {}));
+      const r = en.model().find((x) => x.id === "pc");
+      const all = r.roots.flatMap((x) => idsUnder(x)).sort().join();
+      if (all !== names.slice().sort().join()) bad = JSON.stringify(items.map((x) => [x.id, x.parent])) + " -> " + all;
+      if (!slots && r.top.length !== n) bad = "flat top " + r.top.length + " of " + n + " " + JSON.stringify(items.map((x) => [x.id, x.parent]));
+    }
+  }
+  ok(!bad, "model: over 300 random parent graphs every item appears exactly once " + bad);
+
+  // 3. two children whose (shortened) ids collide are both kept
+  en.set(doc([it("P"), it("dup", { parent: "P", kind: "subagent", title: "first" }), it("dup", { parent: "P", kind: "subagent", title: "second" })]));
+  const dup = en.sceneC();
+  ok(count(dup, /data-id="dup"/g) === 2 && count(dup, /class="pbranch"/g) === 2, "pixel shop: items with the same id are both drawn (identity, not id)");
+
+  // 4. animation: moving parts are real page elements, never inside a symbol (a <use> clone does not animate)
+  en.set(doc([it("w", { state: "waiting" }), it("r")]));
+  const anim = en.sceneC();
+  const defs = anim.slice(anim.indexOf("<defs>"), anim.indexOf("</defs>"));
+  const outside = anim.replace(defs, "");
+  ok(!/class="rb/.test(defs) && /class="rbln rbl1"/.test(outside) && /class="rbeye"/.test(outside) && /class="rbnod"/.test(outside) && /class="rbzz rbz1"/.test(outside), "pixel shop: animated parts sit outside the symbols (working and dozing desks)");
+
+  // 5. an unconfirmed item in a slot: the badge is on its own line, clear of "slot N", and fits the cell
+  en.set({ resources: [{ id: "g", kind: "gpu", label: "G", state: "ok", slots: 2 }], items: [{ id: "u", resource: "g", kind: "job", state: "unknown", title: "u", startedAt: "2026-01-01T00:00:00Z" }], sources: [] });
+  const cell = en.sceneC();
+  const slotY = +/<text x="[0-9.]+" y="([0-9.]+)" class="sm" text-anchor="start">slot 1</.exec(cell)[1];
+  const badgeM = /<text x="[0-9.]+" y="([0-9.]+)" class="bdg b-unk" text-anchor="end">([^<]*)</.exec(cell);
+  ok(!!badgeM && +badgeM[1] > slotY + 8 && badgeM[2].includes("unconfirmed") && badgeM[2].length * 11 * 0.6 <= 124 - 12, "slot cell: the unconfirmed badge has its own line and fits the cell width");
+  ok(/class="pxdim"/.test(cell) && /class="it s-unk"/.test(cell), "slot cell: an unconfirmed item is dimmed");
+
+  // 6. big-desk titles use the .lbl metric (12.5px, 600) and are clipped to the desk pitch
+  const lbl = (title) => { en.set(doc([it("t", { title })])); return /class="lbl" text-anchor="middle">([^<]*)</.exec(en.sceneC())[1]; };
+  const lat = lbl("W".repeat(60)), ko1 = lbl("가".repeat(60));
+  ok(lat.endsWith("…") && lat.length * 12.5 * 0.6 <= 141 && ko1.endsWith("…") && ko1.length * 12.5 <= 141, "pixel shop: a long title is clipped with an ellipsis to the desk pitch");
+
+  // 7. tree lines touch the desks: trunk from the parent's monitor right edge (upper third), each branch ends on the top edge of its child's monitor
+  const near = (a, b) => Math.abs(a - b) < 0.02;
+  const tree = (parentState, kidState) => {
+    en.set(doc([it("p", { state: parentState }), it("c", { parent: "p", kind: "subagent", state: kidState })]));
+    const sc = en.sceneC();
+    const pg = /<g class="rc-[si] rbd0" shape-rendering="crispEdges" transform="translate\(([0-9.]+) ([0-9.]+)\) scale\(2\.4\)"/.exec(sc);
+    const kg = /<g class="rc-[ai] rbd1" shape-rendering="crispEdges" transform="translate\(([0-9.]+) ([0-9.]+)\) scale\(1\.56\)"/.exec(sc);
+    const tr = /class="ptrunk" d="M ([0-9.]+) ([0-9.]+) H ([0-9.]+)"/.exec(sc), br = /class="pbranch" d="M ([0-9.]+) ([0-9.]+) V ([0-9.]+)"/.exec(sc);
+    if (!pg || !kg || !tr || !br) return false;
+    const [gx, ry, kx, ky] = [+pg[1], +pg[2], +kg[1], +kg[2]];
+    const right = parentState === "waiting" ? 48 : 49, ktop = kidState === "waiting" ? 13 : 12;
+    return near(+tr[1], gx + right * 2.4) && near(+tr[2], ry + 17 * 2.4) && near(+br[1], kx + 38 * 1.56) && near(+br[2], +tr[2]) && near(+br[3], ky + ktop * 1.56) && near(+tr[3], +br[1]);
+  };
+  ok(tree("running", "running") && tree("waiting", "running") && tree("running", "waiting"), "pixel shop: trunk starts at the parent monitor edge, branches end on the child monitor top (working and dozing)");
+
+  // 8. an unconfirmed session on a slot-less resource is not drawn like a working one
+  en.set(doc([it("k", { state: "unknown" }), it("w2")]));
+  const unk = en.sceneC();
+  ok(/class="it s-unk"[^>]*data-id="k"/.test(unk) && count(unk, /class="pxdim"/g) === 1 && count(unk, /class="pxcell"/g) === 1 && count(unk, /bdg b-unk/g) === 1 && unk.includes("unconfirmed"), "pixel shop: an unconfirmed session is dimmed, framed and marked; a working one is not");
 }
 
 rmSync(dir, { recursive: true, force: true });

@@ -99,13 +99,19 @@
       }
       r.top.push(it);
     };
-    // an item whose parent is present hangs under it; an item whose parent chain loops back on itself
-    // (a cycle, or a self-parent) would otherwise never be drawn, so its first member becomes a root
+    // An item whose parent is present hangs under it. Only an item that sits ON a parent cycle (or is its own
+    // parent) would never be reached from a root, so exactly one member of each cycle becomes a root and the edge
+    // that closes the loop is cut; whatever hangs off a cycle stays a child of its parent. Items are tracked by
+    // object, not id (the server shortens ids, so two items can share one).
     const reached = new Set();
-    const mark = (it) => { const st = [it]; while (st.length) { const x = st.pop(); if (reached.has(x.id)) continue; reached.add(x.id); st.push(...(kids.get(x.id) || [])); } };
+    const mark = (it) => { const st = [it]; while (st.length) { const x = st.pop(); if (reached.has(x)) continue; reached.add(x); st.push(...(kids.get(x.id) || [])); } };
+    const n = (DOC.items || []).length;
+    const onCycle = (it) => { let cur = it, i = 0; while (cur && cur.parent && i++ <= n) { cur = byId.get(cur.parent); if (cur === it) return true; } return false; };
+    const promote = (it) => { const sib = kids.get(it.parent); const i = sib ? sib.indexOf(it) : -1; if (i >= 0) sib.splice(i, 1); place(it); mark(it); };
     for (const it of DOC.items || []) { if (it.parent && byId.has(it.parent)) continue; place(it); mark(it); }
-    for (const it of DOC.items || []) { if (reached.has(it.id)) continue; place(it); mark(it); }
-    for (const it of DOC.items || []) it._kids = (kids.get(it.id) || []).filter((k) => k !== it);
+    for (const it of DOC.items || []) if (!reached.has(it) && onCycle(it)) promote(it);
+    for (const it of DOC.items || []) if (!reached.has(it)) promote(it); // safety net, e.g. ids that collide
+    for (const it of DOC.items || []) it._kids = kids.get(it.id) || [];
     // Pictures: on a resource without fixed slots (this PC) every sub-task gets its own
     // figure — the background work IS the point there. The list keeps the hierarchy.
     for (const r of res) {
@@ -113,8 +119,8 @@
       r.flat = !r.slots;
       if (r.flat) {
         // every descendant (each once; the tree is drawn two levels deep)
-        const seen = new Set(r.roots.map((i) => i.id));
-        for (const it of r.roots) { const q = [...it._kids]; while (q.length) { const k = q.shift(); if (seen.has(k.id)) continue; seen.add(k.id); r.top.push(k); q.push(...k._kids); } }
+        const seen = new Set(r.roots);
+        for (const it of r.roots) { const q = [...it._kids]; while (q.length) { const k = q.shift(); if (seen.has(k)) continue; seen.add(k); r.top.push(k); q.push(...k._kids); } }
       }
     }
     const order = { running: 0, unknown: 1, queued: 2, held: 3, waiting: 4, failed: 5, stopped: 6, done: 7 };
@@ -501,25 +507,17 @@
   const RS = "var(--shirt,#6b7a90)", RE = "var(--rbeye,#a8ecff)", RV = "#0d1116", RD = "var(--dim,#78838f)", RA = "var(--accent,#3d86e8)";
   const rbRect = (x, y, w, h, f, o = "") => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}"${o ? ` opacity="${o}"` : ""}/>`;
   const rbShade = (x, y, w, h) => rbRect(x, y, w, h, "#000", ".3");
+  // The symbols hold only the STATIC parts. Everything that moves (eyes, typing, monitor lines, nodding head,
+  // Zs) is drawn inline next to the <use>: a CSS animation does not run on the clone a <use> makes, and a
+  // selector under #now does not reach it either, so animated parts must be real elements of the page.
   const RB_DEFS = `<defs>` +
-    `<symbol id="rbp" viewBox="0 0 16 18" shape-rendering="crispEdges">` +
-      rbRect(8, 0, 1, 3, RS) + rbRect(7, 0, 3, 1, RE) + rbRect(3, 3, 10, 7, RS) + rbRect(6, 5, 7, 3, RV) +
-      `<g class="rbeye">` + rbRect(9, 6, 1, 1, RE) + rbRect(11, 6, 1, 1, RE) + `</g>` +
-      rbRect(7, 10, 3, 1, RS) + rbShade(7, 10, 3, 1) +
-      `<g class="rbtyp">` + rbRect(3, 11, 10, 7, RS) + rbRect(9, 13, 2, 2, RE) + `</g>` +
-      `<g class="rbarm">` + rbRect(11, 13, 5, 2, RS) + rbShade(13, 13, 1, 2) + `</g>` +
-    `</symbol>` +
     `<symbol id="rbw" viewBox="0 0 52 44" shape-rendering="crispEdges">` +
       rbRect(2, 11, 2, 21, RD) + rbRect(4, 20, 3, 2, RD) + rbRect(0, 30, 52, 3, RD) +
       `<rect x="0" y="33" width="52" height="11" fill="var(--panel2,#161a20)" stroke="var(--line,#2a313b)" stroke-width="1"/>` +
       rbRect(6, 36, 10, 1, "var(--line,#2a313b)") + rbRect(6, 39, 6, 1, "var(--line,#2a313b)") +
       rbRect(11, 34, 2, 6, RD) + rbRect(6, 40, 12, 1, RD) + rbRect(5, 31, 14, 2, RD) +
-      `<use href="#rbp" x="6" y="12" width="16" height="18"/>` +
+      `<g transform="translate(6,12)">` + rbRect(8, 0, 1, 3, RS) + rbRect(7, 0, 3, 1, RE) + rbRect(3, 3, 10, 7, RS) + rbRect(6, 5, 7, 3, RV) + rbRect(7, 10, 3, 1, RS) + rbShade(7, 10, 3, 1) + `</g>` +
       rbRect(25, 10, 26, 22, RA, ".2") + rbRect(27, 12, 22, 15, RA) + rbRect(28, 13, 20, 13, "#0f2338") +
-      `<rect class="rbln rbl1" x="30" y="15" width="9" height="1" fill="var(--ok,#35d65a)"/>` +
-      `<rect class="rbln rbl2" x="30" y="17" width="13" height="1" fill="#8fc0ff"/>` +
-      `<rect class="rbln rbl3" x="30" y="19" width="7" height="1" fill="var(--info,#3ddbd9)"/>` +
-      `<rect class="rbln rbl4" x="30" y="21" width="11" height="1" fill="#8fc0ff"/>` +
       rbRect(36, 27, 4, 2, RD) + rbRect(33, 29, 10, 1, RD) +
     `</symbol>` +
     `<symbol id="rbi" viewBox="0 0 52 44" shape-rendering="crispEdges">` +
@@ -527,19 +525,28 @@
       `<rect x="0" y="33" width="52" height="11" fill="var(--panel2,#161a20)" stroke="var(--line,#2a313b)" stroke-width="1"/>` +
       rbRect(6, 36, 10, 1, "var(--line,#2a313b)") + rbRect(6, 39, 6, 1, "var(--line,#2a313b)") +
       rbRect(11, 34, 2, 6, RD) + rbRect(6, 40, 12, 1, RD) + rbRect(5, 31, 14, 2, RD) +
-      `<g transform="translate(6,12)">` + rbRect(3, 11, 10, 7, RS) + rbRect(9, 13, 2, 2, RE) + rbRect(11, 14, 2, 4, RS) + rbShade(11, 14, 2, 4) +
-        `<g class="rbnod">` + rbRect(8, 2, 1, 3, RS) + rbRect(7, 2, 3, 1, RE) + rbRect(4, 5, 10, 7, RS) + rbRect(5, 7, 8, 3, RV) + rbRect(6, 8, 2, 1, RE) + rbRect(10, 8, 2, 1, RE) + `</g>` +
-      `</g>` +
+      `<g transform="translate(6,12)">` + rbRect(3, 11, 10, 7, RS) + rbRect(9, 13, 2, 2, RE) + rbRect(11, 14, 2, 4, RS) + rbShade(11, 14, 2, 4) + `</g>` +
       rbRect(28, 13, 20, 13, RD) + rbRect(29, 14, 18, 11, RV) + rbRect(37, 19, 2, 1, "#2a313b") + rbRect(36, 27, 4, 2, RD) + rbRect(33, 29, 10, 1, RD) +
-      [[24, 8], [28, 4], [32, 0]].map(([zx, zy], k) => `<g class="rbzz rbz${k + 1}">` + rbRect(zx, zy, 4, 1, RD) + rbRect(zx + 2, zy + 1, 1, 1, RD) + rbRect(zx + 1, zy + 2, 1, 1, RD) + rbRect(zx, zy + 3, 4, 1, RD) + `</g>`).join("") +
     `</symbol>` +
     `<symbol id="rbq" viewBox="0 0 20 28" shape-rendering="crispEdges">` +
       rbRect(9, 0, 1, 3, RS) + rbRect(8, 0, 3, 1, RE) + rbRect(5, 3, 10, 7, RS) + rbRect(8, 5, 7, 3, RV) +
-      `<g class="rbqe">` + rbRect(11, 6, 1, 1, RE) + rbRect(13, 6, 1, 1, RE) + `</g>` +
       rbRect(9, 10, 3, 1, RS) + rbShade(9, 10, 3, 1) + rbRect(5, 11, 10, 9, RS) + rbRect(9, 13, 2, 2, RE) + rbRect(14, 13, 3, 2, RS) +
       rbRect(16, 8, 4, 6, "#f4f1e6") + rbRect(17, 9, 2, 1, "#9aa3ad") + rbRect(17, 11, 2, 1, "#9aa3ad") +
       rbRect(6, 20, 3, 6, RS) + rbShade(6, 20, 3, 6) + rbRect(11, 20, 3, 6, RS) + rbShade(11, 20, 3, 6) + rbRect(5, 26, 4, 2, RS) + rbRect(10, 26, 4, 2, RS) +
     `</symbol></defs>`;
+  // the moving parts, in the desk's own units (the robot sits at translate(6,12))
+  const ANIM_WORK = `<g transform="translate(6,12)"><g class="rbeye">` + rbRect(9, 6, 1, 1, RE) + rbRect(11, 6, 1, 1, RE) + `</g>` +
+    `<g class="rbtyp">` + rbRect(3, 11, 10, 7, RS) + rbRect(9, 13, 2, 2, RE) + `</g>` +
+    `<g class="rbarm">` + rbRect(11, 13, 5, 2, RS) + rbShade(13, 13, 1, 2) + `</g></g>` +
+    `<rect class="rbln rbl1" x="30" y="15" width="9" height="1" fill="var(--ok,#35d65a)"/>` +
+    `<rect class="rbln rbl2" x="30" y="17" width="13" height="1" fill="#8fc0ff"/>` +
+    `<rect class="rbln rbl3" x="30" y="19" width="7" height="1" fill="var(--info,#3ddbd9)"/>` +
+    `<rect class="rbln rbl4" x="30" y="21" width="11" height="1" fill="#8fc0ff"/>`;
+  const ANIM_IDLE = `<g transform="translate(6,12)"><g class="rbnod">` + rbRect(8, 2, 1, 3, RS) + rbRect(7, 2, 3, 1, RE) + rbRect(4, 5, 10, 7, RS) + rbRect(5, 7, 8, 3, RV) + rbRect(6, 8, 2, 1, RE) + rbRect(10, 8, 2, 1, RE) + `</g></g>` +
+    [[24, 8], [28, 4], [32, 0]].map(([zx, zy], k) => `<g class="rbzz rbz${k + 1}">` + rbRect(zx, zy, 4, 1, RD) + rbRect(zx + 2, zy + 1, 1, 1, RD) + rbRect(zx + 1, zy + 2, 1, 1, RD) + rbRect(zx, zy + 3, 4, 1, RD) + `</g>`).join("");
+  const ANIM_QUEUE = `<g class="rbqe">` + rbRect(11, 6, 1, 1, RE) + rbRect(13, 6, 1, 1, RE) + `</g>`;
+  // monitor geometry in desk units, for the tree lines: right edge, top edge, centre x, and the upper third
+  const MON = { rbw: { r: 49, top: 12 }, rbi: { r: 48, top: 13 } }, MON_CX = 38, MON_UP = 17;
 
   // geometry (SVG units; the scene is 1120 wide)
   const RW = 52, RH = 44;                  // one desk scene in symbol units
@@ -549,7 +556,14 @@
   const QW = QCOLS * QCW + 24;             // width of the queue zone
   const QLEFT = 32 + QW + 30;              // where the desks start when a queue zone is drawn
   const roleCls = (it, r) => (r.slots ? "rc-w" : it.kind === "session" ? "rc-s" : "rc-a");
-  const desk = (id, cls, x, y, sc, k = 0) => `<g class="${cls} rbd${k % 3}"><use href="#${id}" x="${x}" y="${y}" width="${RW * sc}" height="${RH * sc}"/></g>`;
+  const DESK_ANIM = { rbw: ANIM_WORK, rbi: ANIM_IDLE };
+  const desk = (id, cls, x, y, sc, k = 0) => `<g class="${cls} rbd${k % 3}" shape-rendering="crispEdges" transform="translate(${+x.toFixed(2)} ${+y.toFixed(2)}) scale(${+sc.toFixed(3)})"><use href="#${id}" width="${RW}" height="${RH}"/>${DESK_ANIM[id]}</g>`;
+  const deskId = (it) => (it.state === "waiting" ? "rbi" : "rbw");
+  // the desk of one item: dozing when it waits, working otherwise; an unconfirmed one is dimmed and marked
+  const deskOf = (it, r, x, y, sc, k) => {
+    const d = it.state === "waiting" ? desk("rbi", "rc-i", x, y, sc, k) : desk("rbw", roleCls(it, r), x, y, sc, k);
+    return it.state === "unknown" ? `<g class="pxdim">${d}</g>` : d;
+  };
   // the line of waiting robots: queued ones ordered by the line they name (unknown or missing = the last
   // line; no lines = one plain queue), then held / idle ones as dim figures
   // (a resource without slots seats its idle sessions at their own dozing desks, so only held ones queue there)
@@ -571,7 +585,7 @@
       let inner = "";
       if (e.held) inner += `<rect class="pqbg" x="${bx}" y="${qy}" width="${bw}" height="15" rx="7"/>` + T(mid, qy + 11, clipW(tr(it.state), bw - 8, 10.5, 700), "pqt", "middle");
       else if (lanes.length) inner += `<rect class="ln ln${e.lane % 6}" x="${bx}" y="${qy}" width="${bw}" height="15" rx="7"/>` + T(mid, qy + 11, clipW(lanes[e.lane].label || lanes[e.lane].id, bw - 8, 10.5, 700), "pqb", "middle");
-      inner += `<g class="${e.held ? "held rc-i" : "rq" + (lanes.length ? e.lane % 6 : 1)} rbsw${k % 3}"><use href="#rbq" x="${mid - 20}" y="${qy + 18}" width="40" height="56"/></g>` +
+      inner += `<g class="${e.held ? "held rc-i" : "rq" + (lanes.length ? e.lane % 6 : 1)} rbsw${k % 3}"><g shape-rendering="crispEdges" transform="translate(${mid - 20} ${qy + 18}) scale(2)"><use href="#rbq" width="20" height="28"/>${ANIM_QUEUE}</g></g>` +
         T(mid, qy + 88, clipW(it.title, QCW - 6, 11), "sm", "middle") + T(mid, qy + 101, elapsed(it), "tm2", "middle");
       s += G(it, inner, [qx, qy, QCW - 2, QH - 4]);
     });
@@ -589,9 +603,10 @@
     }
     const prog = it.progress && it.progress.total > 0 ? Math.max(0, Math.min(1, it.progress.done / it.progress.total)) : null;
     const inner = `<rect class="pxcell" x="${x}" y="${y}" width="${CW}" height="${CH}" rx="6"/>` + T(x + 8, y + 15, tr("slot", i + 1), "sm") +
-      (it.state === "running" ? "" : badge(x + CW - 6, y + 15, it, "end")) +
-      desk("rbw", roleCls(it, r), sx, sy, sc, i) +
-      T(x + CW / 2, ty, clipW(it.title + kidsNote(it), CW - 12, 12, 600), "lbl", "middle") + T(x + CW / 2, ty + 14, elapsed(it), "tm2", "middle") +
+      // the state badge (only an unconfirmed item gets one here) has its own line, clear of "slot N"
+      (it.state === "running" ? "" : T(x + CW - 6, y + 33, clipW(`${STATE_GLYPH[it.state] || "?"} ${tr(it.state)}`, CW - 12, 11, 700), `bdg b-${STATE_CLS[it.state] || "unk"}`, "end")) +
+      deskOf(it, r, sx, sy, sc, i) +
+      T(x + CW / 2, ty, clipW(it.title + kidsNote(it), CW - 12, 12.5, 600), "lbl", "middle") + T(x + CW / 2, ty + 14, elapsed(it), "tm2", "middle") +
       (prog === null ? "" : `<rect class="gtrack" x="${x + 10}" y="${ty + 21}" width="${CW - 20}" height="5" rx="2"/><rect class="gfill" x="${x + 10}" y="${ty + 21}" width="${((CW - 20) * prog).toFixed(1)}" height="5" rx="2"/>`);
     return G(it, inner, [x, y, CW, CH]);
   }
@@ -603,14 +618,14 @@
     const hasParent = (it) => !!(it.parent && it.parent !== it.id && inRun.has(it.parent));
     const kidsOf = new Map();
     for (const it of run) if (hasParent(it)) { if (!kidsOf.has(it.parent)) kidsOf.set(it.parent, []); kidsOf.get(it.parent).push(it); }
-    const seen = new Set(), groups = [];
+    const seen = new Set(), groups = []; // by object: the server shortens ids, two items can share one
     const take = (p) => {
-      const ks = [], q = [p]; seen.add(p.id);
-      while (q.length) { const x = q.shift(); for (const k of kidsOf.get(x.id) || []) if (!seen.has(k.id)) { seen.add(k.id); ks.push(k); q.push(k); } }
+      const ks = [], q = [p]; seen.add(p);
+      while (q.length) { const x = q.shift(); for (const k of kidsOf.get(x.id) || []) if (!seen.has(k)) { seen.add(k); ks.push(k); q.push(k); } }
       groups.push({ p, ks });
     };
     for (const it of run) if (!hasParent(it)) take(it);
-    for (const it of run) if (!seen.has(it.id)) take(it);
+    for (const it of run) if (!seen.has(it)) take(it);
     return groups;
   }
   function sceneC(res) {
@@ -655,15 +670,22 @@
             const ry = top + ri * rowH; let gx = left;
             for (const { g, kids } of row) {
               const it = g.p;
-              body += G(it, (it.state === "waiting" ? desk("rbi", "rc-i", gx, ry, S_BIG, k++) : desk("rbw", roleCls(it, r), gx, ry, S_BIG, k++)) +
-                T(gx + W1 / 2, ry + H1 + 14, clipW(it.title + kidsNote(it), W1 + 14, 11.5, 600), "lbl", "middle") + T(gx + W1 / 2, ry + H1 + 28, elapsed(it), "tm2", "middle"), [gx - 6, ry - 2, W1 + 12, H1 + 36]);
+              // an unconfirmed item gets a dashed frame, a dimmed desk and a "?" badge (a stale session looks nothing like a working one)
+              const frame = (x0, y0, w0, h0, i0) => (i0.state === "unknown" ? `<rect class="pxcell" x="${+x0.toFixed(2)}" y="${+y0.toFixed(2)}" width="${+w0.toFixed(2)}" height="${+h0.toFixed(2)}" rx="6"/>` : "");
+              body += G(it, frame(gx - 4, ry - 2, W1 + 8, H1 + 34, it) + deskOf(it, r, gx, ry, S_BIG, k++) +
+                (it.state === "unknown" ? T(gx + W1, ry + 12, clipW(`${STATE_GLYPH.unknown} ${tr("unknown")}`, W1, 11, 700), "bdg b-unk", "end") : "") +
+                // the same metric as the .lbl class that draws it (12.5px, weight 600), clipped to the desk pitch
+                T(gx + W1 / 2, ry + H1 + 14, clipW(it.title + kidsNote(it), per - 6, 12.5, 600), "lbl", "middle") + T(gx + W1 / 2, ry + H1 + 28, elapsed(it), "tm2", "middle"), [gx - 6, ry - 2, W1 + 12, H1 + 36]);
               if (kids) {
-                const ky = ry + H1 - H2, trunkY = ry + 26, k0 = gx + W1 + 22, lastC = k0 + (kids - 1) * kper + W2 / 2;
-                body += `<path class="ptrunk" d="M ${gx + W1 - 4} ${trunkY} H ${lastC}"/><path class="ptrunk pflow" d="M ${gx + W1 - 4} ${trunkY} H ${lastC}"/>`;
+                // the trunk leaves the parent's monitor (right edge, upper third); every branch ends on the top edge of its child's monitor, centred
+                const ky = ry + H1 - H2, trunkY = ry + MON_UP * S_BIG, trunkX = gx + MON[deskId(it)].r * S_BIG, k0 = gx + W1 + 22, lastC = k0 + (kids - 1) * kper + MON_CX * S_KID;
+                const trunk = `M ${+trunkX.toFixed(2)} ${+trunkY.toFixed(2)} H ${+lastC.toFixed(2)}`;
+                body += `<path class="ptrunk" d="${trunk}"/><path class="ptrunk pflow" d="${trunk}"/>`;
                 g.ks.slice(0, kids).forEach((c, j) => {
-                  const kx = k0 + j * kper, cxm = kx + W2 / 2;
-                  body += `<path class="pbranch" d="M ${cxm} ${trunkY} V ${ky + 10}"/>` +
-                    G(c, (c.state === "waiting" ? desk("rbi", "rc-i", kx, ky, S_KID, k++) : desk("rbw", roleCls(c, r), kx, ky, S_KID, k++)) +
+                  const kx = k0 + j * kper, cxm = kx + W2 / 2, bx = kx + MON_CX * S_KID, by = ky + MON[deskId(c)].top * S_KID;
+                  body += `<path class="pbranch" d="M ${+bx.toFixed(2)} ${+trunkY.toFixed(2)} V ${+by.toFixed(2)}"/>` +
+                    G(c, frame(kx - 2, ky - 2, kper - 6, H2 + 34, c) + deskOf(c, r, kx, ky, S_KID, k++) +
+                      (c.state === "unknown" ? T(kx + W2 - 2, ky + 11, "?", "bdg b-unk", "end") : "") +
                       `<text x="${cxm}" y="${ry + H1 + 14}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(c.title, kper - 6, 9.5))}</text>` +
                       T(cxm, ry + H1 + 28, elapsed(c), "tm2", "middle"), [kx - 2, ky - 2, kper - 6, H2 + 34]);
                 });
