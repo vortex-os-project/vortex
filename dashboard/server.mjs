@@ -1206,7 +1206,10 @@ function nowConfig() {
         .filter((s, i, a) => a.findIndex((o) => o.id === s.id) === i)
         .slice(0, 8),
     };
-  } catch { return { sources: [] }; }
+  } catch (e) {
+    // no config file = no sources; any other failure (half-written file, busy) must not look like "no sources"
+    return e && e.code === "ENOENT" ? { sources: [] } : { sources: [], failed: true };
+  }
 }
 
 // Background-task completions announced INSIDE a long turn reach the transcript as
@@ -1679,6 +1682,7 @@ function syncNowRefreshers(sources) {
     clearTimeout(r.timer);
     nowRefreshers.delete(id);
     nowRemoteCache.delete(id);
+    nowHist.drop(id); // a re-pointed source starts a new history; a removed one is pruned below anyway
   }
   for (const id of [...nowRemoteCache.keys()]) if (!ids.has(id)) nowRemoteCache.delete(id);
   nowHist.prune(ids);
@@ -1713,8 +1717,10 @@ async function buildNow() {
     items: [...local.items],
     notices: [],
   };
-  const cfgSources = nowConfig().sources;
-  syncNowRefreshers(cfgSources);
+  const cfg = nowConfig();
+  // a config that could not be read keeps everything as it is (it is not "no sources")
+  const cfgSources = cfg.failed ? [...nowRefreshers.values()].map((r) => r.src) : cfg.sources;
+  if (!cfg.failed) syncNowRefreshers(cfgSources);
   const remote = cfgSources.map((s) => readNowSource(s, nowMs));
   for (const r of remote) {
     doc.sources.push(r.meta);
@@ -4242,5 +4248,5 @@ function sampleLocalHist() { nowHist.observeLocal(Date.now(), [{ id: "local", me
 sampleLocalHist();
 { const t = setInterval(sampleLocalHist, 5000); if (t.unref) t.unref(); }
 // Remote sources refresh in the background from the start, so the first /api/now already has their reports.
-syncNowRefreshers(nowConfig().sources);
+{ const c = nowConfig(); if (!c.failed) syncNowRefreshers(c.sources); }
 listen(WANT_PORT);

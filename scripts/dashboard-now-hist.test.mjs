@@ -19,13 +19,16 @@ const res = (id, ...meters) => ({ id, meters });
 const REP = { ok: true, stale: false };
 const rep = (n) => ({ ...REP, generatedAt: new Date(T0 + n).toISOString() }); // a distinct report per n
 const decor = (h, id, resources) => h.decorate([{ id, resources }])[0].resources;
-const one = (h, id, r) => decor(h, id, [r])[0].meters.map((m) => m.hist);
+// hist always has 60 entries, the front padded with null; most checks look at the recorded part only
+const unpad = (h) => h && { ...h, v: h.v.slice(h.v.findIndex((x) => x !== null)) };
+const one = (h, id, r) => decor(h, id, [r])[0].meters.map((m) => unpad(m.hist));
 
 // ---- recording rules (no server, injected clock) ----
 { // 1. normal 10 s reports draw one continuous line
   const h = createNowHistory();
   for (let k = 0; k <= 4; k++) h.observeRemote("lab", T0 + k * 10_000, rep(k * 10_000), [res("lab:g", meter("Temp", 50 + k, "C"))]);
   const [hist] = one(h, "lab", res("lab:g", meter("Temp", 54, "C")));
+  { const raw = decor(h, "lab", [res("lab:g", meter("Temp", 54, "C"))])[0].meters[0].hist.v; ok(raw.length === 60 && raw.slice(0, 51).every((x) => x === null) && raw[59] === 54, "v always has 60 entries, padded with null at the front"); }
   ok(hist.step === 5 && hist.end === T0 + 40_000, `hist shape: step 5, end = server observation time (end=${hist?.end})`);
   ok(hist.v.length === 9 && hist.v.every((x) => x !== null), `10 s reports: slots in between are bridged, no nulls (${JSON.stringify(hist.v)})`);
   ok(hist.v[0] === 50 && hist.v[1] === 50 && hist.v[2] === 51 && hist.v[8] === 54, "bridge uses the previous value, newest last");
@@ -77,7 +80,7 @@ const one = (h, id, r) => decor(h, id, [r])[0].meters.map((m) => m.hist);
   const evil = { label: "CPU", value: 5, unit: "%", hist: { step: 5, end: 1, v: [1, 2, 3] } };
   ok(decor(h, "lab", [res("lab:g", evil)])[0].meters[0].hist === undefined, "a hist sent by a remote source is stripped when nothing was recorded");
   h.observeRemote("lab", T0, rep(0), [res("lab:g", evil)]);
-  const got = decor(h, "lab", [res("lab:g", evil)])[0].meters[0].hist;
+  const got = unpad(decor(h, "lab", [res("lab:g", evil)])[0].meters[0].hist);
   ok(got.end === T0 && got.v.length === 1 && got.v[0] === 5, "and replaced by the server's own record when there is one");
   ok(evil.hist.v.length === 3, "the input object is not modified");
 }
@@ -89,8 +92,35 @@ const one = (h, id, r) => decor(h, id, [r])[0].meters.map((m) => m.hist);
   const c = createNowHistory();
   c.observeLocal(T0, [res("local", meter("CPU", 1))]);
   c.observeRemote("lab", T0, rep(0), Array.from({ length: 40 }, (_, k) => res("lab:r" + k, meter("T", k, "C"))));
-  const got = decor(c, "lab", Array.from({ length: 40 }, (_, k) => res("lab:r" + k, meter("T", k, "C")))).map((r) => !!r.meters[0].hist);
+  const got = c.decorate([{ id: "local", resources: [res("local", meter("CPU", 1))] }, { id: "lab", resources: Array.from({ length: 40 }, (_, k) => res("lab:r" + k, meter("T", k, "C"))) }])[1].resources.map((r) => !!r.meters[0].hist);
   ok(got.filter(Boolean).length === 31 && got[30] && !got[31], `32 resources in all (this PC + 31 more): the 33rd gets none (${got.filter(Boolean).length})`);
+}
+{ // 6b. the 32-resource cap follows display order, not the order reports arrived in
+  const h = createNowHistory();
+  const mk = (p, n) => Array.from({ length: n }, (_, k) => res(p + k, meter("T", k, "C")));
+  h.observeRemote("b", T0, rep(0), mk("b:", 20)); // b reports first
+  h.observeRemote("a", T0 + 1000, rep(1000), mk("a:", 20));
+  const g = h.decorate([{ id: "a", resources: mk("a:", 20) }, { id: "b", resources: mk("b:", 20) }]);
+  const na = g[0].resources.filter((r) => r.meters[0].hist).length, nb = g[1].resources.filter((r) => r.meters[0].hist).length;
+  ok(na === 20 && nb === 12, `config order a,b with b reporting first: a keeps all 20, b gets the remaining 12 (a=${na}, b=${nb})`);
+  // replacement at the cap: a new resource replaces an old one without being skipped
+  const r = createNowHistory();
+  r.observeRemote("s", T0, rep(0), mk("s:", 32));
+  const next = mk("s:", 32).slice(1).concat([res("s:new", meter("T", 5, "C"))]);
+  r.observeRemote("s", T0 + 10_000, rep(10_000), next);
+  const out = decor(r, "s", next);
+  ok(out[31].meters[0].hist && out.every((x) => x.meters[0].hist) && !decor(r, "s", [res("s:0", meter("T", 1, "C"))])[0].meters[0].hist, "at the cap a replacement resource is recorded at once and the old one is dropped");
+}
+{ // 6c. a source whose url changed starts over; a huge finite value is skipped
+  const h = createNowHistory();
+  h.observeRemote("lab", T0, rep(0), [res("lab:g", meter("T", 50, "C"))]);
+  h.drop("lab");
+  h.observeRemote("lab", T0 + 5000, rep(5000), [res("lab:g", meter("T", 99, "C"))]);
+  ok(JSON.stringify(one(h, "lab", res("lab:g", meter("T", 1, "C")))[0].v) === "[99]", "after drop() (url change) the old history and last report are gone");
+  const e = createNowHistory();
+  e.observeRemote("lab", T0, rep(0), [res("lab:g", meter("Big", 1e308, "x"), meter("T", 2, "C"))]);
+  const es = one(e, "lab", res("lab:g", meter("Big", 1, "x"), meter("T", 1, "C")));
+  ok(es[0] === undefined && es[1]?.v[0] === 2, "a finite value that overflows when rounded (1e308) is skipped, not recorded as null");
 }
 { // 7. 40 KB response cap: this PC first, then config order, later resources lose hist first
   const h = createNowHistory();
@@ -186,20 +216,31 @@ try {
   ok(sm(d, "hung")?.ok === false && sm(d, "hung")?.error === "timeout", `the hung source ends as a timeout (${sm(d, "hung")?.error})`);
   // hist sent by the remote is ignored: what shows is the server's own record
   const m0 = d.resources.find((r) => r.id === "fast:g")?.meters[0];
-  ok(m0?.hist?.step === 5 && Array.isArray(m0.hist.v) && m0.hist.end > 1_000_000_000_000 && JSON.stringify(m0.hist.v) !== "[1,2,3]", `a hist sent by a remote source is ignored (${JSON.stringify(m0?.hist)})`);
+  ok(m0?.hist?.step === 5 && m0.hist.v.length === 60 && m0.hist.end > 1_000_000_000_000 && !JSON.stringify(m0.hist.v).includes("[1,2,3]") && m0.hist.v.at(-1) !== 3, `a hist sent by a remote source is ignored (${JSON.stringify(m0?.hist)})`);
   // local history grows, remote history gains the next report without nulls (reports 10 s apart)
   let loc = 0, rem = 0;
   for (let i = 0; i < 60 && !(loc >= 3 && rem >= 2); i++) {
     await sleep(500);
     d = (await get()).d;
-    loc = d.resources.find((r) => r.id === "local")?.meters?.find((m) => m.label === "Memory")?.hist?.v.length || 0;
-    rem = d.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist?.v.length || 0;
+    loc = unpad(d.resources.find((r) => r.id === "local")?.meters?.find((m) => m.label === "Memory")?.hist)?.v.length || 0;
+    rem = unpad(d.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist)?.v.length || 0;
   }
-  const lh = d.resources.find((r) => r.id === "local")?.meters?.find((m) => m.label === "Memory")?.hist;
+  const lh = unpad(d.resources.find((r) => r.id === "local")?.meters?.find((m) => m.label === "Memory")?.hist);
   ok(loc >= 3 && lh.v.every((x) => typeof x === "number") && Math.abs(Date.now() - lh.end) < 15_000, `local meters carry hist that grows every 5 s (${loc} values)`);
-  const fh = d.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist;
+  const fh = unpad(d.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist);
   ok(rem >= 2 && fh.v.every((x) => typeof x === "number"), `a normal 10 s remote feed makes a continuous line (${JSON.stringify(fh?.v)})`);
-  ok(d.resources.find((r) => r.id === "local")?.meters?.every((m) => m.hist === undefined || (m.hist.step === 5 && m.hist.v.length <= 60)), "hist shape: step 5, at most 60 values");
+  ok(d.resources.find((r) => r.id === "local")?.meters?.every((m) => m.hist === undefined || (m.hist.step === 5 && m.hist.v.length === 60)), "hist shape: step 5, always 60 entries");
+
+  // an unreadable config (half-written file) is not "no sources": everything stays as it was
+  const cfgPath = join(root, ".agent", "vortex.json");
+  const goodCfg = readFileSync(cfgPath, "utf8");
+  writeFileSync(cfgPath, '{"dashboard": {');
+  const kept = (await get()).d;
+  ok(sm(kept, "fast")?.ok === true && kept.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist && sm(kept, "slow")?.ok === true, "a config that cannot be read keeps sources, caches and histories");
+  writeFileSync(cfgPath, goodCfg);
+  // the config's history survives the read failure: the next good read still has the same series
+  const back = (await get()).d;
+  ok(unpad(back.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist)?.v.length >= unpad(kept.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist)?.v.length, "history continues after the config is readable again");
 
   // the browser code that ships today copes with the extra field (meters with a hist object)
   const nowJs = readFileSync(fileURLToPath(new URL("../dashboard/now.js", import.meta.url)), "utf8");

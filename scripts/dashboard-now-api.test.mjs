@@ -150,6 +150,8 @@ for (let i = 0; i < 40; i++) {
   await sleep(250);
   try { doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); break; } catch { /* not up yet */ }
 }
+// every configured source must have left "no report yet" before anything is asserted
+doc = await nowUntil((d) => d.sources.filter((x) => x.id !== "local").every((x) => x.error !== "no report yet"));
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process.exitCode = 1; };
 const st = (id) => doc.items.find((i) => i.id === "local:t:" + id)?.state;
 const srcMeta = (id) => doc.sources.find((s) => s.id === id);

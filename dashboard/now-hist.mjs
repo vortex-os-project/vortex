@@ -33,12 +33,6 @@ export function createNowHistory(opts = {}) {
     if (!s) { s = { lastGen: undefined, res: new Map() }; stores.set(id, s); }
     return s;
   }
-  function resourceCount() {
-    let n = 0;
-    for (const s of stores.values()) n += s.res.size;
-    return n;
-  }
-
   // Put `value` into the slot of time t. Slots skipped since the last sample get `fill`.
   function put(series, t, value, fill) {
     const idx = slot(t);
@@ -71,7 +65,9 @@ export function createNowHistory(opts = {}) {
       if (seen.has(key)) return; // a second meter with the same label+unit is not recorded
       seen.add(key);
       if (typeof m.value !== "number" || !Number.isFinite(m.value)) return;
-      if (out.length < maxMeters) out.push([i, m, unit]);
+      const val = r1(m.value);
+      if (!Number.isFinite(val)) return; // 1e308 overflows when rounded: skip, like any non-finite value
+      if (out.length < maxMeters) out.push([i, m, unit, val]);
     });
     return out;
   }
@@ -95,14 +91,12 @@ export function createNowHistory(opts = {}) {
       let ms = s.res.get(r.id);
       if (!picked.length && !ms) continue;
       if (!ms) {
-        if (resourceCount() >= maxResources) continue; // 32-resource cap
         ms = new Map();
         s.res.set(r.id, ms);
       }
       present.add(r.id);
       const keep = new Set();
-      for (const [i, m, unit] of picked) {
-        const val = r1(m.value);
+      for (const [i, m, unit, val] of picked) {
         let ser = ms.get(i);
         if (!ser || ser.label !== m.label || ser.unit !== unit) { ms.set(i, fresh(m.label, unit, t, val)); keep.add(i); continue; } // label or unit changed: reset
         keep.add(i);
@@ -152,8 +146,9 @@ export function createNowHistory(opts = {}) {
   function histOf(sourceId, resId, i, m) {
     const ser = m && typeof m === "object" ? stores.get(sourceId)?.res.get(resId)?.get(i) : undefined;
     if (!ser || ser.label !== m.label || ser.unit !== (typeof m.unit === "string" ? m.unit : "")) return undefined;
-    // the line is padded with nulls up to its own end, never longer than `size`
-    return { step: step / 1000, end: ser.endT, v: ser.v.slice(-size) };
+    // always `size` entries: the front is padded with null (no data yet), a gap is null too
+    const v = ser.v.slice(-size);
+    return { step: step / 1000, end: ser.endT, v: v.length < size ? Array(size - v.length).fill(null).concat(v) : v };
   }
 
   // groups: [{ id: sourceId, resources: [...] }] in display order (this PC first, then config order).
@@ -162,20 +157,27 @@ export function createNowHistory(opts = {}) {
   function decorate(groups) {
     let used = 0;
     let full = false;
+    let withHist = 0; // resources that carry hist so far: the cap follows display order, not arrival order
     return groups.map((g) => ({
       ...g,
       resources: g.resources.map((r) => {
         if (!Array.isArray(r.meters) || !r.meters.length) return r;
         // a `hist` already on a meter (e.g. sent by a remote source) is never passed through
         const plain = r.meters.map((m) => { if (!m || typeof m !== "object" || !("hist" in m)) return m; const { hist, ...rest } = m; return rest; });
-        const hs = full ? [] : r.meters.map((m, i) => histOf(g.id, r.id, i, m));
+        let hs = full || withHist >= maxResources ? [] : r.meters.map((m, i) => histOf(g.id, r.id, i, m));
+        let n = 0;
+        hs = hs.map((h) => (h && n++ < maxMeters ? h : undefined)); // at most maxMeters per resource
         const bytes = hs.reduce((n, h) => n + (h ? JSON.stringify(h).length : 0), 0);
         if (full || used + bytes > maxBytes) { full = true; return { ...r, meters: plain }; }
         used += bytes;
+        if (bytes) withHist++;
         return { ...r, meters: plain.map((m, i) => (hs[i] ? { ...m, hist: hs[i] } : m)) };
       }),
     }));
   }
 
-  return { observeLocal, observeRemote, prune, decorate, _stores: stores };
+  // The source's identity changed (its url): nothing recorded under the old one may carry over.
+  function drop(sourceId) { stores.delete(sourceId); }
+
+  return { drop, observeLocal, observeRemote, prune, decorate, _stores: stores };
 }

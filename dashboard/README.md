@@ -111,7 +111,7 @@ dashboard server reads these variables (and `tokenEnv`) from its own
 environment, so after setting them restart it from a shell that has them
 (`vortex dashboard stop`, then `vortex dashboard`).
 At most 8 sources; each is fetched by the dashboard server in the background,
-every 10 seconds, with a 5-second timeout and a 512 KB limit. Each source has its
+with a 10-second pause after each fetch ends, with a 5-second timeout and a 512 KB limit. Each source has its
 own refresher (one fetch at a time), started when the server starts, so a slow or
 hung source delays neither `/api/now` nor the other sources: a request only reads
 the cache. Until a source has reported once it shows `no report yet`. A source
@@ -192,8 +192,8 @@ empty):
 ```
 
 - `step` is the slot length in seconds (always 5). `end` is the server time (ms since 1970) of the
-  newest observation. `v` holds up to 60 values (5 minutes), oldest first; `null` means no value, so
-  a graph should break the line there. Rounded to 1 decimal.
+  newest observation. `v` always has 60 entries (5 minutes), oldest first; `null` means no value
+  (not recorded yet, or a gap), so a graph should break the line there. Rounded to 1 decimal.
 - This PC: one sample every 5 seconds from the collector. A tick without a value leaves a `null`.
 - Remote sources: a value is recorded only when a NEW report arrives (its `generatedAt` changed), at
   the server's own time of arrival. If the new report arrives within 30 seconds of the previous one,
@@ -203,8 +203,8 @@ empty):
 - Key: source, resource, meter position, label and unit. If a meter's label or unit changes, its
   history starts over. Within one resource, a second meter with the same label and unit gets none.
   Only finite numbers are recorded.
-- Limits: 4 meters per resource, 32 resources in all (this PC first, then sources in configuration
-  order). History of a source removed from the configuration, or of a resource missing from a source's
+- Limits: 4 meters per resource, 32 resources in all, applied when the response is built in display
+  order (this PC first, then sources in configuration order), whatever order reports arrived in. History of a source removed from the configuration, or of a resource missing from a source's
   next report, is dropped. If the serialized `hist` of a response would exceed 40 KB, the later
   resources (sources in configuration order) lose their `hist` first.
 
