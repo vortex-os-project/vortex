@@ -18,9 +18,10 @@ import http from "node:http";
 import { readFileSync, readdirSync, existsSync, statSync, realpathSync, openSync, readSync, closeSync, writeFileSync, fstatSync, constants as fsConstants } from "node:fs";
 import { join, dirname, basename, resolve, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { execFile, exec, execFileSync, spawn } from "node:child_process";
+import { execFile, exec, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
+import { createCollector } from "./collector.mjs";
 import { createUsage } from "./usage.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
@@ -1413,7 +1414,10 @@ function nowSubagentModel(sessionTranscript, taskId) {
 }
 
 function localNow(nowMs) {
-  const out = { resources: [{ id: "local", label: "", kind: "pc", state: "ok" }], items: [], quiet: 0 };
+  const res = { id: "local", label: "", kind: "pc", state: "ok" };
+  const meters = collector.meters(); // measured values only; none yet -> no meters key at all
+  if (meters.length) res.meters = meters;
+  const out = { resources: [res], items: [], quiet: 0 };
   if (!INSTANCE_ROOT) return out;
   const dir = join(INSTANCE_ROOT, "data", "_indexes", "now", "sessions");
   let files = [];
@@ -2796,74 +2800,9 @@ function readKanban() {
 //    Tier 1 nvidia-smi (richest: used/total/util/temp). Tier 2 (AMD/Intel/iGPU) = WDDM WMI perf classes,
 //    whose property names are English regardless of OS locale — unlike Get-Counter paths, which are
 //    localized (e.g. Korean) and break an English-path query. Returns null when no GPU info is obtainable. ──
-let gpuCache = { at: 0, value: undefined };
-const GPU_CACHE_MS = 3000;
-function readGpuNvidia() {
-  try {
-    const out = execFileSync(
-      "nvidia-smi",
-      ["--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"],
-      { timeout: 4000, encoding: "utf8", windowsHide: true }
-    );
-    const lines = String(out || "").split(/\r?\n/).filter(Boolean);
-    if (!lines.length) return null;
-    // multi-GPU: report the GPU with the HIGHEST VRAM use (the one most likely spiking — the reason this
-    // card exists), and note how many others there are, rather than silently showing only GPU 0.
-    const gpus = lines.map((l) => {
-      const p = l.split(",").map((s) => s.trim());
-      return { name: p[0] || null, memUsedMb: Number(p[1]), memTotalMb: Number(p[2]), utilPct: Number(p[3]), tempC: Number(p[4]) };
-    });
-    const g = gpus.reduce((a, b) => ((Number(b.memUsedMb) || 0) > (Number(a.memUsedMb) || 0) ? b : a));
-    return {
-      name: (g.name || "GPU") + (gpus.length > 1 ? ` (+${gpus.length - 1})` : ""),
-      memUsedMb: Number.isFinite(g.memUsedMb) ? g.memUsedMb : null,
-      memTotalMb: Number.isFinite(g.memTotalMb) ? g.memTotalMb : null,
-      utilPct: Number.isFinite(g.utilPct) ? g.utilPct : null,
-      tempC: Number.isFinite(g.tempC) ? g.tempC : null,
-      source: "nvidia-smi",
-    };
-  } catch {
-    return null; // nvidia-smi missing / no NVIDIA GPU
-  }
-}
-function readGpuWindows() {
-  if (process.platform !== "win32") return null;
-  try {
-    const out = psOutput(
-      "$m=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue; " +
-      "$used=[int64](($m | Measure-Object -Property DedicatedUsage -Sum).Sum); " +
-      "$e=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue; " +
-      "$util=[int](($e | Measure-Object -Property UtilizationPercentage -Sum).Sum); " +
-      "$v=Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Sort-Object AdapterRAM -Descending | Select-Object -First 1; " +
-      "Write-Output ($v.Name + '|' + $used + '|' + $util)"
-    );
-    const line = String(out || "").split(/\r?\n/).filter(Boolean)[0];
-    if (!line) return null;
-    const f = line.split("|").map((s) => s.trim());
-    const usedMb = Math.round(Number(f[1]) / 1048576);
-    const util = Number(f[2]);
-    // memTotalMb is deliberately null here: DedicatedUsage is summed across ALL adapters but a per-adapter
-    // total (Win32_VideoController.AdapterRAM) can't be reliably paired with it on multi-GPU boxes — pairing
-    // them would produce a wrong %. So the fallback shows aggregate used VRAM + approx util only, no % bar.
-    return {
-      name: f[0] || null,
-      memUsedMb: Number.isFinite(usedMb) && usedMb >= 0 ? usedMb : null,
-      memTotalMb: null,
-      utilPct: Number.isFinite(util) ? Math.min(100, util) : null,
-      tempC: null,
-      source: "windows",
-    };
-  } catch {
-    return null;
-  }
-}
-function readGpu() {
-  const now = Date.now();
-  if (gpuCache.value !== undefined && now - gpuCache.at < GPU_CACHE_MS) return gpuCache.value;
-  const value = readGpuNvidia() || readGpuWindows() || null;
-  gpuCache = { at: now, value };
-  return value;
-}
+// The GPU probe now lives in collector.mjs: it runs in the background (async, single-flight, hard
+// timeout) and this request path only reads the cache, so a slow nvidia-smi never blocks the server.
+function readGpu() { return collector.getGpu(); }
 async function buildStatus() {
   const ontos = await readOntos();
   const failures = readFailures();
@@ -4225,4 +4164,17 @@ function listen(port, triesLeft = 10) {
     }
   });
 }
+// Background collector (CPU, memory, GPU). Test hook: VORTEX_DASHBOARD_COLLECTOR_RUNNER names a module
+// whose default export replaces the command runner, so tests need no real GPU.
+let collectorRunner;
+if (process.env.VORTEX_DASHBOARD_COLLECTOR_RUNNER) {
+  try { collectorRunner = (await import(pathToFileURL(process.env.VORTEX_DASHBOARD_COLLECTOR_RUNNER).href)).default; } catch { /* default runner */ }
+}
+// With the test runner hook the commands are fixed bare names: the fake runner does not care what is installed
+// on this PC.
+const collectorCommands = collectorRunner ? { nvidia: "nvidia-smi", powershell: "powershell.exe" } : undefined;
+const collector = createCollector({ run: collectorRunner, commands: collectorCommands });
+// Wait for the first sample, at most 3 s, then listen either way (GPU fields stay absent until a success).
+await collector.startupWait();
+collector.start();
 listen(WANT_PORT);

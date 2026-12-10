@@ -825,13 +825,20 @@
     window.addEventListener("scroll", () => { if (!pinned) hidePop(false); }, { passive: true });
   }
 
+  const POLL_DEADLINE_MS = 10000;
+  let polling = false; // a poll never starts while the previous /api/now request is still unfinished
   async function poll() {
+    if (polling) return;
+    polling = true;
+    const ac = new AbortController();
+    const deadline = setTimeout(() => ac.abort(), POLL_DEADLINE_MS); // covers the fetch AND reading the body
     try {
-      const r = await fetch("/api/now", { cache: "no-store" });
-      if (!r.ok) throw new Error("HTTP " + r.status);
+      const r = await fetch("/api/now", { cache: "no-store", signal: ac.signal });
+      if (!r.ok) { ac.abort(); throw new Error("HTTP " + r.status); } // do not leave an error body open
       DOC = await r.json();
       ERR = null;
     } catch (e) { ERR = e; }
+    finally { clearTimeout(deadline); ac.abort(); polling = false; } // abort is a no-op once the body is read
     render();
   }
   function schedule() {

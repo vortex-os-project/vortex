@@ -156,6 +156,24 @@ that differ only in a number (round 1, round 2) are folded into one entry
 drawn as text, never as HTML. Titles are shown to anyone who can open the
 dashboard, so a source should publish short, non-sensitive names.
 
+### Local meters and the collector
+
+The local resource ("This PC") carries meters measured on the machine running the dashboard, so they
+also show in every view that draws meters (device card, machines and queues, conveyor tiles, summary).
+Labels are plain English words (`CPU`, `Memory`, `GPU`, `GPU temp`, `VRAM`), shown as written, like the
+labels a remote source sends. Meters: CPU % (from the difference between two samples), system memory
+in GiB (used of total), GPU % and temperature, VRAM in GiB (used of total). Only values actually
+measured are listed - a meter is never filled with 0 as a placeholder, so a machine without a GPU
+simply has no GPU meters, and CPU appears from the second sample.
+
+A background collector samples every 5 seconds. `nvidia-smi` is run asynchronously, without a shell,
+never twice at once, and killed after 3 seconds; machines without it fall back to the Windows
+(WMI) counters. HTTP requests only read the cached result and never wait for a probe. At start the
+server waits for the first sample for at most 3 seconds, then listens either way. When a GPU probe
+fails, the last good value (with its original time) is kept for up to 15 seconds, then treated as
+no GPU data. `/api/status` takes its `gpu` field from the same cache. The browser page does not
+start a new `/api/now` request while the previous one is still running.
+
 ## Run
 
 ```
