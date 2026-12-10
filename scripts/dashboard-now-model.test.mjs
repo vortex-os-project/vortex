@@ -203,7 +203,7 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   let sc = en.sceneC();
   ok(count(sc, /class="pxcell idle"/g) === 2 && count(sc, /class="pxcell"/g) === 2, "slots: idle desks equal the free slots (4 slots, 2 running)");
   ok(/class="gfill"/.test(sc) && /class="slot-resv"/.test(sc) && sc.includes("reserved: nt"), "slots: progress and reservation are drawn inside the slot");
-  ok(!/class="pxq"/.test(sc), "slots: no queue zone when nobody waits and there are no lanes");
+  ok(/class="pxq"/.test(sc) && sc.includes(">Queue<"), "slots: the queue zone is always drawn, also when nobody waits and there are no lanes");
   const lanes = [{ id: "u", label: "Urgent" }, { id: "n", label: "Normal" }, { id: "b", label: "Batch" }];
   en.set(mk({ lanes }, [...run2, job("qa", "queued", { lane: "b" }), job("qb", "queued", { lane: "u" }), job("qc", "queued", { lane: "zzz" }), job("hh", "held")]));
   sc = en.sceneC();
@@ -307,6 +307,64 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   en.set(doc([it("k", { state: "unknown" }), it("w2")]));
   const unk = en.sceneC();
   ok(/class="it s-unk"[^>]*data-id="k"/.test(unk) && count(unk, /class="pxdim"/g) === 1 && count(unk, /class="pxcell"/g) === 1 && count(unk, /bdg b-unk/g) === 1 && unk.includes("unconfirmed"), "pixel shop: an unconfirmed session is dimmed, framed and marked; a working one is not");
+}
+
+{ // review round 2: one source of truth for the tree, tree lines on top, queue zone always present on slotted resources
+  const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", rank: 1, ...extra });
+  const doc = (items, res = {}) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok", ...res }], items, sources: [] });
+  const count = (s, re) => (s.match(re) || []).length;
+
+  // 10. the scene's groups ARE the model's roots and _kids (same objects), also for cycles and for colliding ids
+  const descendants = (x) => { const out = [], q = [...x._kids]; while (q.length) { const k = q.shift(); out.push(k); q.push(...k._kids); } return out; };
+  const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  en.set(doc([it("T", { parent: "A" }), it("A", { parent: "B" }), it("B", { parent: "A" })]));
+  let model = en.model().find((r) => r.id === "pc"), groups = en.groups()[0];
+  ok(groups.length === 1 && groups[0].p === model.roots[0] && groups[0].p.id === "A" && same(groups[0].ks, model.roots[0]._kids) && count(en.sceneC(), /class="pbranch"/g) === 2, "pixel shop: the cycle case (T under A, A under B, B under A) is one group, root A with T and B, exactly as model() has it");
+  let seed = 4242; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let bad = "";
+  for (let g = 0; g < 300 && !bad; g++) {
+    const n = 1 + Math.floor(rnd() * 14), pool = Math.max(1, Math.round(n * (0.5 + rnd())));   // pool smaller than n gives colliding ids
+    const states = ["running", "running", "running", "unknown", "waiting"];
+    const items = Array.from({ length: n }, (_, i) => it("x" + Math.floor(rnd() * pool), { title: "t" + i, state: states[Math.floor(rnd() * states.length)], rank: i, ...(rnd() < 0.7 ? { parent: "x" + Math.floor(rnd() * pool) } : {}) }));
+    en.set(doc(items));
+    model = en.model().find((r) => r.id === "pc"); groups = en.groups()[0];
+    const seen = new Map(), walk = (x, d) => { seen.set(x, (seen.get(x) || 0) + 1); if (d < 30) x._kids.forEach((k) => walk(k, d + 1)); };
+    model.roots.forEach((x) => walk(x, 0));
+    if (items.some((x) => seen.get(x) !== 1)) bad = "model: an item is not exactly once " + JSON.stringify(items.map((x) => [x.id, x.parent]));
+    else if (groups.length !== model.roots.length || !model.roots.every((x) => groups.some((gr) => gr.p === x && same(gr.ks, descendants(x))))) bad = "groups differ from model " + JSON.stringify(items.map((x) => [x.id, x.parent]));
+    else { const sc = en.sceneC(), drawn = count(sc, /class="it s-/g), more = [...sc.matchAll(/>[+]([0-9]+) more</g)].map((m) => +m[1]); if (drawn + (more[0] || 0) !== n || more.length > 1) bad = `scene drawn ${drawn} more ${more} of ${n}`; }
+  }
+  ok(!bad, "pixel shop: over 300 random forests (cycles, colliding ids) the scene's groups equal model()'s roots and _kids, every item drawn or counted once " + bad);
+
+  // 8. the tree lines are the top layer: after every desk and frame, and they take no pointer events
+  const near = (a, b) => Math.abs(a - b) < 0.02;
+  const lineCase = (ps, ks) => {
+    en.set(doc([it("p", { state: ps }), it("c", { parent: "p", kind: "subagent", state: ks })]));
+    const sc = en.sceneC();
+    const pg = /<g class="rc-[si] rbd0" shape-rendering="crispEdges" transform="translate\(([0-9.]+) ([0-9.]+)\) scale\(2\.4\)"/.exec(sc);
+    const kg = /<g class="rc-[ai] rbd1" shape-rendering="crispEdges" transform="translate\(([0-9.]+) ([0-9.]+)\) scale\(1\.56\)"/.exec(sc);
+    const tr = /class="ptrunk" d="M ([0-9.]+) ([0-9.]+) H ([0-9.]+)"/.exec(sc), br = /class="pbranch" d="M ([0-9.]+) ([0-9.]+) V ([0-9.]+)"/.exec(sc);
+    if (!pg || !kg || !tr || !br) return "missing parts";
+    const [gx, ry, kx, ky] = [+pg[1], +pg[2], +kg[1], +kg[2]];
+    const right = ps === "waiting" ? 48 : 49, ktop = ks === "waiting" ? 13 : 12;
+    const geo = near(+tr[1], gx + right * 2.4) && near(+tr[2], ry + 17 * 2.4) && near(+br[1], kx + 38 * 1.56) && near(+br[3], ky + ktop * 1.56);
+    const onTop = sc.lastIndexOf('class="hit"') < sc.indexOf('class="ptrunk"') && sc.lastIndexOf('class="pxcell"') < sc.indexOf('class="pbranch"') && sc.lastIndexOf("<use ") < sc.indexOf('class="pbranch"');
+    return geo && onTop ? "" : `geo ${geo} onTop ${onTop}`;
+  };
+  const why = ["running", "waiting", "unknown"].flatMap((p) => ["running", "waiting", "unknown"].map((k) => [p, k, lineCase(p, k)])).filter((x) => x[2]);
+  ok(why.length === 0, "pixel shop: trunk and branches end on the monitors and are drawn above every desk and frame, for every mix of working, dozing and unconfirmed " + JSON.stringify(why));
+  ok(/#now \.ptrunk, #now \.pbranch \{ pointer-events:none; \}/.test(readFileSync(fileURLToPath(new URL("../dashboard/index.html", import.meta.url)), "utf8")), "pixel shop: tree lines take no pointer events");
+
+  // 4. a slotted resource always draws its queue zone, so the columns never change
+  const slotted = (items, slots = 32) => ({ resources: [{ id: "g", kind: "gpu", label: "G", state: "ok", slots }], items, sources: [] });
+  const job = (id, state, extra = {}) => ({ id, resource: "g", kind: "job", state, title: id, startedAt: "2026-01-01T00:00:00Z", ...extra });
+  en.set(slotted([]));
+  let sc = en.sceneC();
+  ok(/class="pxq"/.test(sc) && sc.includes(">Queue<") && sc.includes(">empty<"), "slots: an empty queue still shows the zone with its label and an empty hint");
+  const cols = (s) => new Set([...s.matchAll(/class="pxcell(?: idle)?" x="([0-9.]+)"/g)].map((m) => m[1])).size;
+  const emptyCols = cols(sc);
+  en.set(slotted([job("q1", "queued"), job("q2", "queued"), job("h", "held")]));
+  ok(cols(en.sceneC()) === emptyCols && emptyCols >= 4, "slots: 32 slots use the same columns with and without queued items");
 }
 
 rmSync(dir, { recursive: true, force: true });

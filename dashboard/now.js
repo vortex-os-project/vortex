@@ -84,11 +84,14 @@
   function model() {
     const res = (DOC.resources || []).map((r) => ({ ...r, top: [] }));
     const resMap = new Map(res.map((r) => [r.id, r]));
-    const kids = new Map();
     byId = new Map();
+    for (const it of DOC.items || []) byId.set(it.id, it);
+    // children are kept per parent OBJECT (the one the parent id resolves to), so every item has exactly one parent
+    // object and, when ids collide, no child list is shared between two items
+    const kids = new Map();
     for (const it of DOC.items || []) {
-      byId.set(it.id, it);
-      if (it.parent) { if (!kids.has(it.parent)) kids.set(it.parent, []); kids.get(it.parent).push(it); }
+      const p = it.parent ? byId.get(it.parent) : null;
+      if (p) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(it); }
     }
     let orphan = null;
     const place = (it) => {
@@ -104,14 +107,14 @@
     // that closes the loop is cut; whatever hangs off a cycle stays a child of its parent. Items are tracked by
     // object, not id (the server shortens ids, so two items can share one).
     const reached = new Set();
-    const mark = (it) => { const st = [it]; while (st.length) { const x = st.pop(); if (reached.has(x)) continue; reached.add(x); st.push(...(kids.get(x.id) || [])); } };
+    const mark = (it) => { const st = [it]; while (st.length) { const x = st.pop(); if (reached.has(x)) continue; reached.add(x); st.push(...(kids.get(x) || [])); } };
     const n = (DOC.items || []).length;
     const onCycle = (it) => { let cur = it, i = 0; while (cur && cur.parent && i++ <= n) { cur = byId.get(cur.parent); if (cur === it) return true; } return false; };
-    const promote = (it) => { const sib = kids.get(it.parent); const i = sib ? sib.indexOf(it) : -1; if (i >= 0) sib.splice(i, 1); place(it); mark(it); };
+    const promote = (it) => { const sib = kids.get(byId.get(it.parent)); const i = sib ? sib.indexOf(it) : -1; if (i >= 0) sib.splice(i, 1); place(it); mark(it); };
     for (const it of DOC.items || []) { if (it.parent && byId.has(it.parent)) continue; place(it); mark(it); }
     for (const it of DOC.items || []) if (!reached.has(it) && onCycle(it)) promote(it);
     for (const it of DOC.items || []) if (!reached.has(it)) promote(it); // safety net, e.g. ids that collide
-    for (const it of DOC.items || []) it._kids = kids.get(it.id) || [];
+    for (const it of DOC.items || []) it._kids = kids.get(it) || [];
     // Pictures: on a resource without fixed slots (this PC) every sub-task gets its own
     // figure — the background work IS the point there. The list keeps the hierarchy.
     for (const r of res) {
@@ -610,23 +613,22 @@
       (prog === null ? "" : `<rect class="gtrack" x="${x + 10}" y="${ty + 21}" width="${CW - 20}" height="5" rx="2"/><rect class="gfill" x="${x + 10}" y="${ty + 21}" width="${((CW - 20) * prog).toFixed(1)}" height="5" rx="2"/>`);
     return G(it, inner, [x, y, CW, CH]);
   }
-  // running items grouped into trees: a top-level item and everything below it (depth flattened to two
-  // levels, each item once). A child whose parent is absent or not running stands on its own; a cycle is
-  // broken at its first member.
-  function treeGroups(run) {
-    const inRun = new Map(run.map((i) => [i.id, i]));
-    const hasParent = (it) => !!(it.parent && it.parent !== it.id && inRun.has(it.parent));
-    const kidsOf = new Map();
-    for (const it of run) if (hasParent(it)) { if (!kidsOf.has(it.parent)) kidsOf.set(it.parent, []); kidsOf.get(it.parent).push(it); }
-    const seen = new Set(), groups = []; // by object: the server shortens ids, two items can share one
-    const take = (p) => {
-      const ks = [], q = [p]; seen.add(p);
-      while (q.length) { const x = q.shift(); for (const k of kidsOf.get(x.id) || []) if (!seen.has(k)) { seen.add(k); ks.push(k); q.push(k); } }
-      groups.push({ p, ks });
+  // Desk groups come straight from model(): its roots and their _kids are the single source of truth for who hangs
+  // under whom (cycles already broken, each item once). A group is a seated root with every seated descendant beside
+  // it (deeper levels flattened); a seated item under a root that is not seated (finished, queued) with no seated
+  // ancestor stands on its own. Order follows the model's own sort.
+  const isSeated = (i) => i.state === "running" || i.state === "unknown" || i.state === "waiting";
+  function deskGroups(r) {
+    const order = new Map(r.top.map((it, i) => [it, i])), groups = [];
+    const walk = (node, owner) => {
+      let g = owner;
+      if (isSeated(node)) { if (owner) owner.ks.push(node); else { g = { p: node, ks: [] }; groups.push(g); } }
+      for (const k of node._kids) walk(k, g);
     };
-    for (const it of run) if (!hasParent(it)) take(it);
-    for (const it of run) if (!seen.has(it)) take(it);
-    return groups;
+    for (const root of r.roots) walk(root, null);
+    const by = (x, y) => (order.get(x) ?? 1e9) - (order.get(y) ?? 1e9);
+    for (const g of groups) g.ks.sort(by);
+    return groups.sort((x, y) => by(x.p, y.p));
   }
   function sceneC(res) {
     const W = 1120; let y = 12, s = RB_DEFS;
@@ -635,10 +637,10 @@
     for (const r of res) {
       FLAT = r.flat;
       const tl = tilesLayout(r, W - 64), shift = tl.h ? tl.h + 6 : 0;
-      const line = queueList(r), hasQ = line.length > 0 || (!!r.slots && (r.lanes || []).length > 0);
+      const line = queueList(r), hasQ = !!r.slots || line.length > 0; // a slotted resource always shows its queue, so the columns do not change when it fills or empties
       const left = hasQ ? QLEFT : 32, avail = W - 32 - left;
       const top = y + 46 + shift;
-      let body = "", stageH = 0, over = 0;
+      let body = "", lines = "", stageH = 0, over = 0; // tree lines are collected apart and drawn last, above every desk and frame
       if (r.slots) {
         const n = Math.min(32, r.slots), plan = slotPlan(r, n);
         const cols = Math.max(1, Math.floor((avail + CGAP) / (CW + CGAP)));
@@ -648,8 +650,8 @@
         if (over) { stageH += 18; body += T(W - 32, top + stageH - 4, tr("more", over), "sm", "end"); }
       } else {
         // desks: running items and idle (waiting) sessions, in the model's order
-        const seated = r.top.filter((i) => i.state === "running" || i.state === "unknown" || i.state === "waiting");
-        const groups = treeGroups(seated);
+        const seated = r.top.filter(isSeated);
+        const groups = deskGroups(r);
         if (!groups.length) { stageH = CH; body = desk("rbi", "rc-i", left, top + 8, S_SLOT) + T(left + RW * S_SLOT / 2, top + 8 + RH * S_SLOT + 16, tr("freeSlot"), "lbl", "middle"); }
         else {
           // Groups stay together (owner decision 2026-12-10: sub-agents must stay with their session). A group is one
@@ -688,13 +690,13 @@
               if (!kr.length) return;
               const rowY = top + (gr + c) * rowH, ky = rowY + H1 - H2, trunkY = rowY + MON_UP * S_BIG, lastC = k0 + (kr.length - 1) * kper + MON_CX * S_KID;
               const trunk = c === 0 ? `M ${f2(trunkX)} ${f2(trunkY)} H ${f2(lastC)}` : `M ${f2(xv)} ${f2(trunkY)} H ${f2(lastC)}`;
-              body += `<path class="ptrunk" d="${trunk}"/><path class="ptrunk pflow" d="${trunk}"/>`;
+              lines += `<path class="ptrunk" d="${trunk}"/><path class="ptrunk pflow" d="${trunk}"/>`;
               // a continuation row hangs from the first one by a vertical line in the gap beside the session
-              if (c > 0) body += `<path class="ptrunk" d="M ${f2(xv)} ${f2(trunkY0)} V ${f2(trunkY)}"/>`;
+              if (c > 0) lines += `<path class="ptrunk" d="M ${f2(xv)} ${f2(trunkY0)} V ${f2(trunkY)}"/>`;
               kr.forEach((ch, j) => {
                 const kx = k0 + j * kper, cxm = kx + W2 / 2, bx = kx + MON_CX * S_KID, by = ky + MON[deskId(ch)].top * S_KID;
-                body += `<path class="pbranch" d="M ${f2(bx)} ${f2(trunkY)} V ${f2(by)}"/>` +
-                  G(ch, frame(kx - 2, ky - 2, kper - 6, H2 + 34, ch) + deskOf(ch, r, kx, ky, S_KID, k++) +
+                lines += `<path class="pbranch" d="M ${f2(bx)} ${f2(trunkY)} V ${f2(by)}"/>`;
+                body += G(ch, frame(kx - 2, ky - 2, kper - 6, H2 + 34, ch) + deskOf(ch, r, kx, ky, S_KID, k++) +
                     (ch.state === "unknown" ? T(kx + W2 - 2, ky + 11, "?", "bdg b-unk", "end") : "") +
                     `<text x="${cxm}" y="${rowY + H1 + 14}" class="sm" style="font-size:9.5px" text-anchor="middle">${esc(clipW(ch.title, kper - 6, 9.5))}</text>` +
                     T(cxm, rowY + H1 + 28, elapsed(ch), "tm2", "middle"), [kx - 2, ky - 2, kper - 6, H2 + 34]);
@@ -716,7 +718,7 @@
       s += countChips(r, 44 + signW, y + 28, W - 44 - (r.note ? textW(clip(r.note, 60), 11.5) + 8 : 0));
       if ((r.meters || []).length) s += meterTiles(r, 32, y + 46, W - 64);
       if (hasQ) s += queueZone(r, line, 32, top, QW, stageH) + `<path class="pxdiv" d="M ${32 + QW + 15} ${top + 4} V ${top + stageH - 4}"/>`;
-      s += body;
+      s += body + lines;
       // finished work as small receipts along the bottom, repeats folded into "×n"
       const rcpt = (g) => `${STATE_GLYPH[g.it.state]} ${doneTitle(g, 11, 170)}`;
       const rrow = chipRow(fin, 32, W - 32, (g) => textW(rcpt(g), 11) + 18,
@@ -1007,6 +1009,6 @@
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
   }
-  window.__vxNowTest = { popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
