@@ -1179,6 +1179,8 @@ const nowRemoteCache = new Map();
 // id -> { src, timer, running }: one single-flight refresher per configured source
 const nowRefreshers = new Map();
 const nowHist = createNowHistory();
+// the last APPLIED source list, in config order (null = none applied yet); reused when the config cannot be read
+let nowAppliedSources = null;
 
 function nowStr(v, max = 160) {
   if (typeof v !== "string") return "";
@@ -1208,7 +1210,8 @@ function nowConfig() {
     };
   } catch (e) {
     // no config file = no sources; any other failure (half-written file, busy) must not look like "no sources"
-    return e && e.code === "ENOENT" ? { sources: [] } : { sources: [], failed: true };
+    // (a config that was applied once and then goes missing is a failure too: a briefly missing file must not wipe state)
+    return e && e.code === "ENOENT" && nowAppliedSources === null ? { sources: [] } : { sources: [], failed: true };
   }
 }
 
@@ -1675,6 +1678,7 @@ function nowRefreshLoop(id) {
 // Make the running refreshers match the configuration: start new ones, restart a re-pointed one,
 // stop and forget removed ones (their cache and history go with them).
 function syncNowRefreshers(sources) {
+  nowAppliedSources = sources;
   const ids = new Set(sources.map((s) => s.id));
   for (const [id, r] of [...nowRefreshers]) {
     const s = sources.find((x) => x.id === id);
@@ -1719,7 +1723,7 @@ async function buildNow() {
   };
   const cfg = nowConfig();
   // a config that could not be read keeps everything as it is (it is not "no sources")
-  const cfgSources = cfg.failed ? [...nowRefreshers.values()].map((r) => r.src) : cfg.sources;
+  const cfgSources = cfg.failed ? (nowAppliedSources || []).map((s) => nowRefreshers.get(s.id)?.src || s) : cfg.sources;
   if (!cfg.failed) syncNowRefreshers(cfgSources);
   const remote = cfgSources.map((s) => readNowSource(s, nowMs));
   for (const r of remote) {
@@ -4243,10 +4247,13 @@ const collector = createCollector({ run: collectorRunner, commands: collectorCom
 // Wait for the first sample, at most 3 s, then listen either way (GPU fields stay absent until a success).
 await collector.startupWait();
 collector.start();
-// Meter history of this PC: one sample every 5 s from the collector's latest values, from the very start.
-function sampleLocalHist() { nowHist.observeLocal(Date.now(), [{ id: "local", meters: collector.meters() }]); }
+// Meter history of this PC. The sampler looks every second and records each group of values (CPU, memory,
+// GPU) once, when the collector has a NEW observation of it; a group that was not refreshed (a stuck probe)
+// leaves a null instead of repeating the old value.
+const localHistSeen = {};
+function sampleLocalHist() { nowHist.observeLocal(Date.now(), [{ id: "local", meters: collector.meters({ maxAgeMs: 7500, seen: localHistSeen }) }]); }
 sampleLocalHist();
-{ const t = setInterval(sampleLocalHist, 5000); if (t.unref) t.unref(); }
+{ const t = setInterval(sampleLocalHist, 1000); if (t.unref) t.unref(); }
 // Remote sources refresh in the background from the start, so the first /api/now already has their reports.
 { const c = nowConfig(); if (!c.failed) syncNowRefreshers(c.sources); }
 listen(WANT_PORT);

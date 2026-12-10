@@ -260,6 +260,27 @@ try {
   ok(vv.includes(99) && !vv.includes(50) && vv.every((x) => x === null || x === 99), `after the url changed (same id) the history holds only nulls and 99, never 50 (${JSON.stringify(vv.slice(-4))})`);
   writeFileSync(cfgPath, goodCfg);
 
+  // the config can be briefly unreadable or missing, and a reordering changes the display order
+  const srcOrder = (x) => x.sources.filter((q) => q.id !== "local").map((q) => q.id).join();
+  const noWait = (x) => !x.sources.some((q) => q.error === "no report yet");
+  const fh0 = unpad((await get()).d.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist)?.v.length;
+  ok(srcOrder((await get()).d) === "hung,slow,fast,mv", "sources are listed in config order");
+  const cfg3 = JSON.parse(goodCfg);
+  cfg3.dashboard.now.sources.reverse();
+  writeFileSync(cfgPath, JSON.stringify(cfg3));
+  ok(srcOrder((await get()).d) === "mv,fast,slow,hung", "a reordered config changes the order at once");
+  writeFileSync(cfgPath, '{"dashboard": {');
+  let bd = (await get()).d;
+  ok(srcOrder(bd) === "mv,fast,slow,hung" && noWait(bd), "an unreadable config keeps the last applied order (not insertion order)");
+  const { renameSync } = await import("node:fs");
+  renameSync(cfgPath, cfgPath + ".away");
+  bd = (await get()).d;
+  const fhv = unpad(bd.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist)?.v.length;
+  ok(srcOrder(bd) === "mv,fast,slow,hung" && noWait(bd) && fhv >= fh0, "a config that is briefly missing keeps sources, order and history (no 'no report yet')");
+  renameSync(cfgPath + ".away", cfgPath);
+  writeFileSync(cfgPath, goodCfg);
+  ok(srcOrder((await get()).d) === "hung,slow,fast,mv", "after the config is back, its order applies");
+
   // the browser code that ships today copes with the extra field (meters with a hist object)
   const nowJs = readFileSync(fileURLToPath(new URL("../dashboard/now.js", import.meta.url)), "utf8");
   const mkEl = () => ({ innerHTML: "", className: "", contains: () => false, querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, getAttribute: () => null });

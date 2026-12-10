@@ -380,4 +380,28 @@ try {
   tick(); await sleep(20); tick(); await sleep(20); tick(); await sleep(20);
   ok(openAtStart.length === 3 && openAtStart.every((n) => n === 0) && open === 0, "poller: an error response's body is cancelled, no two requests are open at once (open at start: " + openAtStart.join() + ")");
 }
+// 12. a stuck GPU probe: CPU and memory keep updating, and the history never records a value twice
+{
+  const { createNowHistory } = await import("../dashboard/now-hist.mjs");
+  let t = 5_000_000, busy = 100, idle = 100, hang = false;
+  const run = fakeRunner(() => (hang ? new Promise(() => {}) : Promise.resolve(SMI_ONE)));
+  const c = createCollector({ run, now: () => t, cpus: () => fakeCpus(idle, busy)(), totalmem: () => 32 * 1024 ** 3, freemem: () => 24 * 1024 ** 3, timeoutMs: 400 });
+  const h = createNowHistory();
+  const seen = {};
+  const sample = () => h.observeLocal(t, [{ id: "local", meters: c.meters({ maxAgeMs: 7500, seen }) }]);
+  const hist = (label) => h.decorate([{ id: "local", resources: [{ id: "local", meters: c.meters().map((m) => ({ ...m })) }] }])[0].resources[0].meters.find((m) => m.label === label)?.hist?.v.slice(60 - 60).filter((x, i, a) => a.findIndex((y) => y !== null) <= i);
+  await c.collect();                           // CPU needs a second sample for its first value
+  t += 5000; busy += 50; idle += 50; await c.collect(); sample(); // t0 of the history: CPU, memory and GPU all fresh
+  hang = true;
+  t += 5000; busy += 100; idle += 0; c.collect(); sample();    // GPU probe now stuck; CPU keeps updating
+  t += 5000; busy += 100; c.collect(); sample();
+  t += 1000; sample(); // a second look at the same observation records nothing new
+  t += 4000; busy += 100; c.collect(); sample();
+  const cpuV = hist("CPU"), gpuV = hist("GPU");
+  { const m = c.meters({ maxAgeMs: 7500 }); ok(m.find((x) => x.label === "CPU").value !== null && m.find((x) => x.label === "GPU").value === null, "a stuck GPU probe: CPU is still fresh, the old GPU value is not handed out again (null, same position)"); }
+  ok(c.meters().some((m) => m.label === "GPU"), "without a max age the old GPU value is still returned (status page behavior unchanged)");
+  ok(cpuV && cpuV.length === 4 && cpuV.every((x) => x !== null), "CPU history keeps growing while the GPU probe is slow (" + JSON.stringify(cpuV) + ")");
+  ok(gpuV && gpuV[0] === 17 && gpuV.slice(1).every((x) => x === null) && gpuV.length === 4, "GPU history is [value, null, null, null], not the old value repeated (" + JSON.stringify(gpuV) + ")");
+  await sleep(450); // let the stuck probe hit its own timeout so the process can end
+}
 process.exit(process.exitCode || 0);

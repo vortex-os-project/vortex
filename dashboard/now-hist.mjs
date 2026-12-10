@@ -49,6 +49,9 @@ export function createNowHistory(opts = {}) {
     }
     if (value !== null) { series.lastReal = value; series.lastRealT = t; }
   }
+  // A local meter with no value this look: the line breaks only once the last real value is older than the
+  // tolerance (the sampler looks more often than values arrive, so a look without news is normal).
+  function missLocal(ser, t) { if (t - ser.lastRealT > localFillMs) put(ser, t, null, null); }
   function fresh(label, unit, t, value) {
     return { label, unit, endIdx: slot(t), endT: t, v: [value], lastReal: value, lastRealT: t };
   }
@@ -107,14 +110,14 @@ export function createNowHistory(opts = {}) {
       // cap, not a finite number) loses its history
       for (const [i, ser] of [...ms]) {
         if (keep.has(i)) continue;
-        if (local) put(ser, t, null, null);
+        if (local) missLocal(ser, t);
         else ms.delete(i);
       }
     }
     // a resource missing from the document: dropped (remote), or its line breaks and ends (local)
     for (const [rid, ms] of s.res) {
       if (present.has(rid)) continue;
-      if (local) for (const ser of ms.values()) put(ser, t, null, null);
+      if (local) for (const ser of ms.values()) missLocal(ser, t);
       else s.res.delete(rid);
     }
     sweep(s);
