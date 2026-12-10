@@ -144,10 +144,14 @@ const src = http.createServer((req, res) => {
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let doc;
+// sources are refreshed in the background: after a config change, poll until the wanted state shows
+const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); if (pred(d)) return d; await sleep(250); } return d; };
 for (let i = 0; i < 40; i++) {
   await sleep(250);
   try { doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); break; } catch { /* not up yet */ }
 }
+// every configured source must have left "no report yet" before anything is asserted
+doc = await nowUntil((d) => d.sources.filter((x) => x.id !== "local").every((x) => x.error !== "no report yet"));
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process.exitCode = 1; };
 const st = (id) => doc.items.find((i) => i.id === "local:t:" + id)?.state;
 const srcMeta = (id) => doc.sources.find((s) => s.id === id);
@@ -204,7 +208,7 @@ ok(doc.items.find((i) => i.id === "rich:q")?.lane === "1" && doc.items.find((i) 
 const cfg = JSON.parse(readFileSync(join(root, ".agent", "vortex.json"), "utf8"));
 cfg.dashboard.now.sources.find((x) => x.id === "moved").url = `http://127.0.0.1:${PORT_SRC}/missing`;
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
-doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+doc = await nowUntil((d) => d.sources.find((x) => x.id === "moved")?.error === "HTTP 404");
 ok(!doc.resources.some((r) => r.id === "moved:r") && srcMeta("moved")?.ok === false, `after an address change that fails, old data is gone (error=${srcMeta("moved")?.error})`);
 // inherited property names must read as unset, not as a function turned into text
 // (new url so the 10-second cache does not answer; at most 8 sources, so reuse one)
@@ -212,12 +216,12 @@ cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.
 cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "constructor" };
 cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").tokenEnv = "toString";
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
-doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+doc = await nowUntil((d) => d.sources.find((x) => x.id === "hdrmiss")?.error === "missing env constructor");
 ok(srcMeta("hdrmiss")?.error === "missing env constructor", `an inherited name such as constructor counts as unset (error=${srcMeta("hdrmiss")?.error})`);
 cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.1:${PORT_SRC}/hdr?blank`;
 cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "NOW_TEST_BLANK" };
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
-doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+doc = await nowUntil((d) => d.sources.find((x) => x.id === "hdrmiss")?.error === "missing env NOW_TEST_BLANK");
 ok(srcMeta("hdrmiss")?.error === "missing env NOW_TEST_BLANK", `a whitespace-only value counts as unset (error=${srcMeta("hdrmiss")?.error})`);
 dash.kill();
 src.closeAllConnections();

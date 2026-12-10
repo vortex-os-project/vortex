@@ -22,6 +22,7 @@ import { execFile, exec, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
 import { createCollector } from "./collector.mjs";
+import { createNowHistory } from "./now-hist.mjs";
 import { createUsage } from "./usage.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
@@ -1173,7 +1174,13 @@ const NOW_SESSION_QUIET_MS = 30 * 60_000;   // idle session with nothing running
 const NOW_SESSION_LOST_MS = 60 * 60_000;    // "working" but no sign of life → unknown
 const NOW_SESSION_DROP_MS = 12 * 60 * 60_000;
 const NOW_KEEP_FINISHED_MS = 15 * 60_000;     // same as the recorder's KEEP_FINISHED_MS
+// id -> { url, at, result, lastGood }: the newest outcome of the background refresher of each remote source
 const nowRemoteCache = new Map();
+// id -> { src, timer, running }: one single-flight refresher per configured source
+const nowRefreshers = new Map();
+const nowHist = createNowHistory();
+// the last APPLIED source list, in config order (null = none applied yet); reused when the config cannot be read
+let nowAppliedSources = null;
 
 function nowStr(v, max = 160) {
   if (typeof v !== "string") return "";
@@ -1201,7 +1208,11 @@ function nowConfig() {
         .filter((s, i, a) => a.findIndex((o) => o.id === s.id) === i)
         .slice(0, 8),
     };
-  } catch { return { sources: [] }; }
+  } catch (e) {
+    // no config file = no sources; any other failure (half-written file, busy) must not look like "no sources"
+    // (a config that was applied once and then goes missing is a failure too: a briefly missing file must not wipe state)
+    return e && e.code === "ENOENT" && nowAppliedSources === null ? { sources: [] } : { sources: [], failed: true };
+  }
 }
 
 // Background-task completions announced INSIDE a long turn reach the transcript as
@@ -1588,9 +1599,10 @@ function nowSourceHeaders(src) {
   return out;
 }
 
-async function fetchNowSource(src, nowMs) {
-  const hit = nowRemoteCache.get(src.id);
-  if (hit && hit.url === src.url && nowMs - hit.at < NOW_REMOTE_TTL_MS) return hit.result;
+// One fetch of a remote source, run by that source's background refresher (never by a request).
+// `hit` is the previous cache entry, used only for the last good picture.
+async function fetchNowSource(src, hit) {
+  const nowMs = Date.now();
   const meta = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString() };
   let result;
   try {
@@ -1642,8 +1654,60 @@ async function fetchNowSource(src, nowMs) {
       : { meta, resources: [], items: [], notices: [] };
   }
   const lastGood = result.meta.ok ? result : hit && hit.url === src.url ? hit.lastGood : undefined;
-  nowRemoteCache.set(src.id, { url: src.url, at: nowMs, result, lastGood });
-  return result;
+  return { url: src.url, at: nowMs, okAt: result.meta.ok ? nowMs : hit && hit.url === src.url ? hit.okAt : undefined, result, lastGood };
+}
+
+// Background refresh: each configured source gets its own loop (fetch, record, wait, repeat), so a
+// slow or hung source delays nobody and /api/now never waits for a fetch.
+function nowRefreshLoop(id) {
+  const r = nowRefreshers.get(id);
+  if (!r || r.running) return;
+  r.running = true;
+  const src = r.src;
+  fetchNowSource(src, nowRemoteCache.get(id)).then((entry) => {
+    if (nowRefreshers.get(id) !== r || r.src.url !== src.url) return; // removed or re-pointed meanwhile
+    nowRemoteCache.set(id, entry);
+    nowHist.observeRemote(id, Date.now(), entry.result.meta, entry.result.resources);
+  }).catch(() => { /* fetchNowSource handles its own errors */ }).finally(() => {
+    r.running = false;
+    if (nowRefreshers.get(id) !== r) return;
+    r.timer = setTimeout(() => nowRefreshLoop(id), NOW_REMOTE_TTL_MS);
+    if (r.timer.unref) r.timer.unref();
+  });
+}
+// Make the running refreshers match the configuration: start new ones, restart a re-pointed one,
+// stop and forget removed ones (their cache and history go with them).
+function syncNowRefreshers(sources) {
+  nowAppliedSources = sources;
+  const ids = new Set(sources.map((s) => s.id));
+  for (const [id, r] of [...nowRefreshers]) {
+    const s = sources.find((x) => x.id === id);
+    if (s && s.url === r.src.url) { r.src = s; continue; } // other fields (token, headers, label) apply from the next fetch
+    clearTimeout(r.timer);
+    nowRefreshers.delete(id);
+    nowRemoteCache.delete(id);
+    nowHist.drop(id); // a re-pointed source starts a new history; a removed one is pruned below anyway
+  }
+  for (const id of [...nowRemoteCache.keys()]) if (!ids.has(id)) nowRemoteCache.delete(id);
+  nowHist.prune(ids);
+  for (const s of sources) {
+    if (nowRefreshers.has(s.id)) continue;
+    nowRefreshers.set(s.id, { src: s, timer: null, running: false });
+    nowRefreshLoop(s.id);
+  }
+}
+// What a request sees of a source: only the cache. Before its first report: a fixed "no report yet"
+// error (same shape as a failed source). Freshness is judged from the last good observation, so a
+// report that stops being refreshed is never shown as fresh.
+function readNowSource(src, nowMs) {
+  const e = nowRemoteCache.get(src.id);
+  if (!e || e.url !== src.url) {
+    return { meta: { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString(), error: "no report yet" }, resources: [], items: [], notices: [] };
+  }
+  const m = e.result.meta;
+  if (!m.ok) return e.result; // a failed read is already marked (stale from the last good picture)
+  const stale = !m.generatedAt || nowMs - Date.parse(m.generatedAt) > NOW_FEED_STALE_MS || nowMs - e.okAt > NOW_FEED_STALE_MS;
+  return stale === m.stale ? e.result : { ...e.result, meta: { ...m, stale } };
 }
 
 async function buildNow() {
@@ -1657,13 +1721,19 @@ async function buildNow() {
     items: [...local.items],
     notices: [],
   };
-  const remote = await Promise.all(nowConfig().sources.map((s) => fetchNowSource(s, nowMs)));
+  const cfg = nowConfig();
+  // a config that could not be read keeps everything as it is (it is not "no sources")
+  const cfgSources = cfg.failed ? (nowAppliedSources || []).map((s) => nowRefreshers.get(s.id)?.src || s) : cfg.sources;
+  if (!cfg.failed) syncNowRefreshers(cfgSources);
+  const remote = cfgSources.map((s) => readNowSource(s, nowMs));
   for (const r of remote) {
     doc.sources.push(r.meta);
-    doc.resources.push(...r.resources);
     doc.items.push(...r.items);
     doc.notices.push(...r.notices);
   }
+  // meter history (`hist`): this PC first, then sources in config order; copies, the cache is not touched
+  const groups = nowHist.decorate([{ id: "local", resources: local.resources }, ...remote.map((r, i) => ({ id: cfgSources[i].id, resources: r.resources }))]);
+  doc.resources = groups.flatMap((g) => g.resources);
   return doc;
 }
 
@@ -4177,4 +4247,13 @@ const collector = createCollector({ run: collectorRunner, commands: collectorCom
 // Wait for the first sample, at most 3 s, then listen either way (GPU fields stay absent until a success).
 await collector.startupWait();
 collector.start();
+// Meter history of this PC. The sampler looks every second and records each group of values (CPU, memory,
+// GPU) once, when the collector has a NEW observation of it; a group that was not refreshed (a stuck probe)
+// leaves a null instead of repeating the old value.
+const localHistSeen = {};
+function sampleLocalHist() { nowHist.observeLocal(Date.now(), [{ id: "local", meters: collector.meters({ maxAgeMs: 7500, seen: localHistSeen }) }]); }
+sampleLocalHist();
+{ const t = setInterval(sampleLocalHist, 1000); if (t.unref) t.unref(); }
+// Remote sources refresh in the background from the start, so the first /api/now already has their reports.
+{ const c = nowConfig(); if (!c.failed) syncNowRefreshers(c.sources); }
 listen(WANT_PORT);

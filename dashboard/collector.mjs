@@ -181,10 +181,12 @@ export function createCollector(opts = {}) {
   }
 
   // Single-flight: a tick while a collection is still running returns the same promise.
+  // CPU and memory are sampled on every call, even while a slow GPU probe is still running, so they
+  // keep their own observation times; only the GPU probe is single-flight.
   function collect() {
+    collectCpuMem();
     if (inflight) return inflight;
     inflight = (async () => {
-      collectCpuMem();
       const v = await collectGpu();
       if (v) gpu = { value: v, observedAt: now() };
     })().catch(() => {}).finally(() => { inflight = null; });
@@ -213,21 +215,34 @@ export function createCollector(opts = {}) {
   function getGpuObservedAt() { return gpu && now() - gpu.observedAt <= retainMs ? gpu.observedAt : null; }
 
   // Meters for the local resource: only values actually measured, never a placeholder 0.
-  function meters() {
+  // For the history sampler: opts.maxAgeMs and opts.seen (an object it keeps between calls). A group of
+  // meters (cpu, mem, gpu) whose last observation is too old, or was already handed out through `seen`,
+  // keeps its entries with value null: the positions stay the same (history keys use them) but nothing
+  // is recorded twice. Without opts the plain current values come back.
+  function meters(opts) {
+    const maxAge = opts && Number.isFinite(opts.maxAgeMs) ? opts.maxAgeMs : null;
+    const seen = opts && opts.seen && typeof opts.seen === "object" ? opts.seen : null;
+    const fresh = (o, key) => {
+      if (!o) return false;
+      if (maxAge !== null && now() - o.observedAt > maxAge) return false;
+      if (seen) { if (seen[key] === o.observedAt) return false; seen[key] = o.observedAt; }
+      return true;
+    };
+    const cpuOk = fresh(cpu, "cpu"), memOk = fresh(mem, "mem"), gpuOk = fresh(getGpu() ? gpu : null, "gpu");
     const out = [];
     const r1 = (n) => Math.round(n * 10) / 10;
-    if (cpu) out.push({ label: "CPU", value: cpu.value, max: 100, unit: "%" });
-    if (mem) out.push({ label: "Memory", value: r1(mem.value.usedGiB), max: r1(mem.value.totalGiB), unit: "GiB" });
+    if (cpu) out.push({ label: "CPU", value: cpuOk ? cpu.value : null, max: 100, unit: "%" });
+    if (mem) out.push({ label: "Memory", value: memOk ? r1(mem.value.usedGiB) : null, max: r1(mem.value.totalGiB), unit: "GiB" });
     const g = getGpu();
     if (g) {
       // order matters: the device card shows only the first four, so temperature goes last
-      if (g.utilPct != null) out.push({ label: "GPU", value: g.utilPct, max: 100, unit: "%" });
+      if (g.utilPct != null) out.push({ label: "GPU", value: gpuOk ? g.utilPct : null, max: 100, unit: "%" });
       if (g.memUsedMb != null) {
-        const m = { label: "VRAM", value: r1(g.memUsedMb / 1024), unit: "GiB" };
+        const m = { label: "VRAM", value: gpuOk ? r1(g.memUsedMb / 1024) : null, unit: "GiB" };
         if (g.memTotalMb) m.max = r1(g.memTotalMb / 1024);
         out.push(m);
       }
-      if (g.tempC != null) out.push({ label: "GPU temp", value: g.tempC, unit: DEG_C });
+      if (g.tempC != null) out.push({ label: "GPU temp", value: gpuOk ? g.tempC : null, unit: DEG_C });
     }
     return out.slice(0, 6);
   }
