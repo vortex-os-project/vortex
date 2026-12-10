@@ -180,12 +180,17 @@ writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: {
   { id: "hung", label: "hung", url: url("/hung") },
   { id: "slow", label: "slow", url: url("/slow") },
   { id: "fast", label: "fast", url: url("/fast") },
+  { id: "mv", label: "mv", url: url("/mvA") },
 ] } } }));
 const reqs = { fast: 0 };
 const src = http.createServer((req, res) => {
   const body = () => JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(),
     resources: [{ id: "g", label: "G", state: "ok", meters: [{ label: "Temp", value: 60 + (reqs.fast % 3), unit: "C", hist: { step: 5, end: 1, v: [1, 2, 3] } }] }], items: [] });
   if (req.url === "/fast") { reqs.fast++; res.writeHead(200, { "content-type": "application/json" }); return res.end(body()); }
+  if (req.url === "/mvA" || req.url === "/mvB") {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), resources: [{ id: "g", label: "G", state: "ok", meters: [{ label: "Temp", value: req.url === "/mvA" ? 50 : 99, unit: "C" }] }], items: [] }));
+  }
   if (req.url === "/slow") { setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(body()); }, 4000); return; }
   // /hung: never answers (the dashboard's own timeout ends it)
 }).listen(PORT_SRC, "127.0.0.1");
@@ -241,6 +246,19 @@ try {
   // the config's history survives the read failure: the next good read still has the same series
   const back = (await get()).d;
   ok(unpad(back.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist)?.v.length >= unpad(kept.resources.find((r) => r.id === "fast:g")?.meters[0]?.hist)?.v.length, "history continues after the config is readable again");
+
+  // a source whose url changes (same id) starts a new history: nothing of the old address carries over
+  const mvHist = (x) => x.resources.find((r) => r.id === "mv:g")?.meters[0]?.hist?.v;
+  let mv = (await get()).d;
+  for (let i = 0; i < 40 && !mvHist(mv)?.includes(50); i++) { await sleep(250); mv = (await get()).d; }
+  ok(mvHist(mv)?.at(-1) === 50, "source mv reports 50 from address A");
+  const cfg2 = JSON.parse(goodCfg);
+  cfg2.dashboard.now.sources.find((x) => x.id === "mv").url = url("/mvB");
+  writeFileSync(cfgPath, JSON.stringify(cfg2));
+  for (let i = 0; i < 40 && !mvHist(mv)?.includes(99); i++) { await sleep(250); mv = (await get()).d; }
+  const vv = mvHist(mv) || [];
+  ok(vv.includes(99) && !vv.includes(50) && vv.every((x) => x === null || x === 99), `after the url changed (same id) the history holds only nulls and 99, never 50 (${JSON.stringify(vv.slice(-4))})`);
+  writeFileSync(cfgPath, goodCfg);
 
   // the browser code that ships today copes with the extra field (meters with a hist object)
   const nowJs = readFileSync(fileURLToPath(new URL("../dashboard/now.js", import.meta.url)), "utf8");
