@@ -257,16 +257,22 @@ memory, and splits the GPU memory bar into one part per model (model name and VR
   [api/types.go](https://github.com/ollama/ollama/blob/main/api/types.go)). LM Studio, the llama.cpp server and vLLM
   are not supported: their model lists do not say how much GPU memory each model holds.
 - Entries: `kind` (required), `port` (optional, an integer 1-65535; default the runtime's own port),
-  `enabled` (optional; an entry is on unless `enabled` is `false`). At most 4 entries are used. An entry with
-  `enabled: false` records "no": that runtime is never queried and never offered again; it wins over any other
-  entry for the same runtime and port. No entry (the default) means no request at all, and so does a missing
-  config file: if `.agent/vortex.json` disappears while the dashboard runs, the queries stop at once.
+  `enabled` (optional; an entry is on unless `enabled` is `false`). Every entry is read; at most 4 targets are
+  queried. An entry with `enabled: false` records "no": that runtime is never queried and never offered again; it
+  wins over any other entry for the same runtime and port, wherever it sits in the list. No entry (the default)
+  means no request at all. The consent counts only from a config file that was just read successfully: if
+  `.agent/vortex.json` disappears, cannot be read or holds broken JSON while the dashboard runs, the queries stop
+  at once (the AI tool detection keeps its last good setting).
 - From the command line: `vortex dashboard runtimes` (what is queried), `vortex dashboard runtimes enable ollama
   [--port N]` (or `--port=N`), `vortex dashboard runtimes disable ollama`. Any other argument is refused. A running
-  dashboard picks the change up within seconds. The command keeps every other key and the file's protection: on
-  Windows the file is rewritten in place (its own ACL stays), elsewhere a temporary file with the same permission
-  bits replaces it. A file that is not valid UTF-8 or JSON, or a link whose target is missing, is refused and left
-  untouched, and the error never shows file content.
+  dashboard picks the change up within seconds. The command keeps every other key and never loses the original:
+  it reads the file once (a file that is not valid UTF-8 or JSON, or a link whose target is missing, is refused
+  and left untouched; a live link is followed to its real file), writes a backup of the original bytes next to it
+  first, then on Windows rewrites the file in place (its own ACL stays) and elsewhere renames a new file with the
+  same permission bits over it. If anything fails, the original bytes are written back; the backup is removed
+  either way (if even the restore fails, the error names the backup). Backup and temporary files are only ever
+  created as new files with random names, and a missing config is only ever created as a new file. Errors never show file
+  content. Numbers beyond JavaScript's range in unrelated keys are not preserved exactly by a rewrite.
 - Asked once: `vortex init` and `vortex update` look at the fixed local port of each supported runtime the user
   has not decided on yet (same limits as below; skipped when `dashboard.autoLaunch` is `false`, when the config
   cannot be read, or with the environment variable `VORTEX_RUNTIME_PROBE=0`). If one answers, their output

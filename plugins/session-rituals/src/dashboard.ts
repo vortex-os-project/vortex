@@ -37,9 +37,9 @@ import {
   renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
   writeSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -77,7 +77,7 @@ export function readDashboardConfig(instanceRoot: string): DashboardConfig {
 
 /**
  * Persist `dashboard.autoLaunch` (other keys preserved; the file keeps its permissions, see
- * writeConfigPreserving).
+ * rewriteInstanceConfig).
  * A MISSING file is created fresh; an existing-but-unparseable file is REFUSED — writing
  * `{dashboard:…}` over it would destroy whatever the user had there (Codex round 2).
  * (Known residual, accepted: two concurrent writers can still lose the other's unrelated
@@ -97,16 +97,23 @@ function stripBom(s: string): string {
 
 type ConfigRead =
   | { readonly state: "missing" }
-  | { readonly state: "ok"; readonly cfg: Record<string, unknown>; readonly target: string; readonly mode: number };
+  | {
+      readonly state: "ok";
+      readonly cfg: Record<string, unknown>;
+      readonly target: string;
+      readonly mode: number;
+      /** The original bytes, read once: the backup and any restore use exactly these. */
+      readonly bytes: Buffer;
+    };
 
 const errCode = (e: unknown): string => String((e as NodeJS.ErrnoException)?.code ?? "error");
 
 /**
  * Strict read of `.agent/vortex.json` for a rewrite. "missing" only when the path itself does not exist; a
  * link is followed to its real file and a broken link is refused (writing would replace the link). Bytes are
- * decoded as strict UTF-8 (an invalid byte is refused, never turned into U+FFFD and written back). Every
- * error message names the path and a reason only — never any file content (a JSON parser excerpt could
- * carry a token).
+ * read once and decoded as strict UTF-8 (an invalid byte is refused, never turned into U+FFFD and written
+ * back). Every error message names the path and a reason only — never any file content (a JSON parser
+ * excerpt could carry a token).
  */
 function readInstanceConfigStrict(path: string): ConfigRead {
   let st;
@@ -149,70 +156,133 @@ function readInstanceConfigStrict(path: string): ConfigRead {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error(`${path} does not hold a JSON object — fix it by hand first`);
   }
-  return { state: "ok", cfg: parsed as Record<string, unknown>, target, mode };
+  return { state: "ok", cfg: parsed as Record<string, unknown>, target, mode, bytes };
 }
 
-/**
- * Writes the new config text so the existing file keeps its protection:
- *  - no file yet: temp file next to it + rename (as before);
- *  - Windows: rewritten IN PLACE (open, write, truncate, flush), so the file keeps its own ACL, owner and
- *    links — a renamed temp file would get the folder's default ACL instead. A reader that catches the file
- *    mid-write sees invalid JSON and keeps its last good config (the dashboard's reader does);
- *  - elsewhere: a temp file in the SAME directory as the real file, created exclusively with the original
- *    permission bits (set again with fchmod, so the umask cannot widen them), flushed, then renamed over it.
- */
-function writeConfigPreserving(path: string, read: ConfigRead, text: string): void {
-  const data = Buffer.from(text, "utf8");
-  const writeAll = (fd: number): void => {
-    let off = 0;
-    while (off < data.length) off += writeSync(fd, data, off, data.length - off);
-  };
-  if (read.state === "missing") {
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, data);
-    renameSync(tmp, path);
-    return;
-  }
-  if (process.platform === "win32") {
-    const fd = openSync(read.target, "r+");
-    try {
-      writeAll(fd);
-      ftruncateSync(fd, data.length);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    return;
-  }
-  const tmp = join(dirname(read.target), `.${basename(read.target)}.tmp-${process.pid}`);
-  const fd = openSync(tmp, "wx", read.mode);
+/** Test seam: the platform branch and the write call (to inject a failing write). */
+export interface ConfigWriteDeps {
+  readonly platform: string;
+  readonly writeSync: (fd: number, buf: Buffer, off: number, len: number) => number;
+}
+const realWriteDeps: ConfigWriteDeps = {
+  platform: process.platform,
+  writeSync: (fd, buf, off, len) => writeSync(fd, buf, off, len),
+};
+
+function writeAll(write: ConfigWriteDeps["writeSync"], fd: number, buf: Buffer): void {
+  let off = 0;
+  while (off < buf.length) off += write(fd, buf, off, buf.length - off);
+}
+function unlinkQuiet(p: string): void {
   try {
-    fchmodSync(fd, read.mode);
-    writeAll(fd);
+    unlinkSync(p);
+  } catch {
+    /* already gone */
+  }
+}
+/** Writes `buf` into a NEW file at `p`: exclusive create (never follows or reuses an existing path or link). */
+function createExclusive(p: string, buf: Buffer, mode: number | undefined, write: ConfigWriteDeps["writeSync"]): void {
+  const fd = mode === undefined ? openSync(p, "wx") : openSync(p, "wx", mode);
+  try {
+    if (mode !== undefined) fchmodSync(fd, mode); // exactly these bits: the umask must not change them
+    writeAll(write, fd, buf);
     fsyncSync(fd);
   } catch (e) {
     closeSync(fd);
-    try { unlinkSync(tmp); } catch { /* already gone */ }
+    unlinkQuiet(p);
     throw e;
   }
   closeSync(fd);
+}
+/** Overwrites the file at `p` in place with `buf` (keeps its ACL, owner and links). */
+function writeInPlace(p: string, buf: Buffer, write: ConfigWriteDeps["writeSync"], opened?: () => void): void {
+  const fd = openSync(p, "r+");
+  opened?.();
   try {
-    renameSync(tmp, read.target);
-  } catch (e) {
-    try { unlinkSync(tmp); } catch { /* already gone */ }
-    throw e;
+    writeAll(write, fd, buf);
+    ftruncateSync(fd, buf.length);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
   }
 }
 
-/** Read-modify-write of `.agent/vortex.json → dashboard` (other keys preserved; refusal rules above). */
-function updateDashboardSection(instanceRoot: string, mutate: (dash: Record<string, unknown>) => void): void {
-  const path = join(instanceRoot, ".agent", "vortex.json");
+/**
+ * Read-modify-write of `.agent/vortex.json` that never loses the original:
+ *  1. the original bytes are read ONCE (strict UTF-8 + JSON, otherwise refused and the file is untouched);
+ *  2. no file yet: the config itself is created exclusively (`wx`), and removed again if the write fails;
+ *  3. otherwise a backup of the original bytes is written FIRST, exclusively, under a random name in the
+ *     real file's directory (permission bits 0600);
+ *  4. Windows: the file is rewritten in place, so it keeps its own ACL (a renamed new file would get the
+ *     folder's inherited ACL). Elsewhere: a temp file is created exclusively (random name, same directory,
+ *     the original permission bits), flushed and renamed over the real file;
+ *  5. on any failure the original bytes are written back and the backup is removed; if even that fails, the
+ *     error names the backup that still holds them. On success the backup is removed.
+ * Every temp and backup path is opened with exclusive create only, so a planted file or link is never
+ * followed. Errors carry the path and a reason, never file content.
+ */
+export function rewriteInstanceConfig(
+  path: string,
+  mutate: (cfg: Record<string, unknown>) => void,
+  deps: ConfigWriteDeps = realWriteDeps,
+): void {
   const read = readInstanceConfigStrict(path);
   const cfg: Record<string, unknown> = read.state === "ok" ? read.cfg : {};
-  const dash = (cfg.dashboard && typeof cfg.dashboard === "object" && !Array.isArray(cfg.dashboard) ? cfg.dashboard : {}) as Record<string, unknown>;
-  mutate(dash);
-  cfg.dashboard = dash;
-  writeConfigPreserving(path, read, JSON.stringify(cfg, null, 2) + "\n");
+  mutate(cfg);
+  const data = Buffer.from(JSON.stringify(cfg, null, 2) + "\n", "utf8");
+  if (read.state === "missing") {
+    try {
+      createExclusive(path, data, undefined, deps.writeSync); // a new file: the default mode and the umask, as before
+    } catch (e) {
+      throw new Error(`${path} could not be created (${errCode(e)})`);
+    }
+    return;
+  }
+  const dir = dirname(read.target);
+  const base = basename(read.target);
+  const backup = join(dir, `.${base}.bak-${randomBytes(6).toString("hex")}`);
+  try {
+    createExclusive(backup, read.bytes, 0o600, realWriteDeps.writeSync);
+  } catch (e) {
+    throw new Error(`${path} was not changed: its backup could not be written (${errCode(e)})`);
+  }
+  let touched = false;
+  try {
+    if (deps.platform === "win32") {
+      writeInPlace(read.target, data, deps.writeSync, () => {
+        touched = true; // opened: from the first byte on, the original may be partly overwritten
+      });
+    } else {
+      const tmp = join(dir, `.${base}.tmp-${randomBytes(6).toString("hex")}`);
+      createExclusive(tmp, data, read.mode, deps.writeSync);
+      try {
+        renameSync(tmp, read.target);
+      } catch (e) {
+        unlinkQuiet(tmp);
+        throw e;
+      }
+    }
+  } catch (e) {
+    if (touched) {
+      try {
+        writeInPlace(read.target, read.bytes, realWriteDeps.writeSync);
+      } catch {
+        throw new Error(`${path} could not be written or restored (${errCode(e)}); the original is kept in ${backup}`);
+      }
+    }
+    unlinkQuiet(backup);
+    throw new Error(`${path} could not be written (${errCode(e)}); left unchanged`);
+  }
+  unlinkQuiet(backup);
+}
+
+/** Read-modify-write of `.agent/vortex.json → dashboard` (other keys preserved; see rewriteInstanceConfig). */
+function updateDashboardSection(instanceRoot: string, mutate: (dash: Record<string, unknown>) => void): void {
+  rewriteInstanceConfig(join(instanceRoot, ".agent", "vortex.json"), (cfg) => {
+    const dash = (cfg.dashboard && typeof cfg.dashboard === "object" && !Array.isArray(cfg.dashboard) ? cfg.dashboard : {}) as Record<string, unknown>;
+    mutate(dash);
+    cfg.dashboard = dash;
+  });
 }
 
 /** The packaged dashboard/runtime-api.mjs (opt-in local AI runtime queries), or null when not shipped. */

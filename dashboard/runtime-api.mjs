@@ -20,8 +20,7 @@ export const RUNTIME_INTERVAL_MS = 5000;   // same rhythm as the collector
 export const RUNTIME_TIMEOUT_MS = 1000;    // whole request, body included
 export const RUNTIME_MAX_BYTES = 65536;    // response body cap
 export const RUNTIME_RETAIN_MS = 15000;    // a failed query keeps the last good answer this long (collector rule)
-export const RUNTIME_MAX_ENTRIES = 4;      // configured runtimes looked at
-const MAX_MODELS = 64;                     // models read from one answer
+export const RUNTIME_MAX_ENTRIES = 4;      // targets queried at most (an output cap: every entry is still read, so a refusal anywhere counts)
 const GIB = 1024 * 1024 * 1024;
 const MAX_VRAM_BYTES = 1_000_000 * GIB;    // the memory contract's plausibility cap (1,000,000 GiB)
 
@@ -42,7 +41,7 @@ export function parseOllamaPs(body) {
   try { j = typeof body === "string" ? JSON.parse(body) : body; } catch { return null; }
   if (!j || typeof j !== "object" || Array.isArray(j) || !Array.isArray(j.models)) return null; // not the documented shape
   const out = [];
-  for (const m of j.models.slice(0, MAX_MODELS)) {
+  for (const m of j.models) { // every model counts: the body is already capped at 64 KB
     if (!m || typeof m !== "object") continue;
     const name = typeof m.name === "string" && m.name.trim() ? m.name.trim() : typeof m.model === "string" ? m.model.trim() : "";
     const v = m.size_vram;
@@ -67,7 +66,7 @@ const validPort = (v) => (Number.isInteger(v) && v >= 1 && v <= 65535 ? v : null
 export function enabledRuntimes(raw) {
   if (!Array.isArray(raw)) return [];
   const entries = [];
-  for (const e of raw.slice(0, 32)) {
+  for (const e of raw) {
     if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.kind !== "string" || !Object.hasOwn(RUNTIME_KINDS, e.kind)) continue;
     const spec = RUNTIME_KINDS[e.kind];
     const port = e.port === undefined ? spec.defaultPort : validPort(e.port);
@@ -90,7 +89,7 @@ export function enabledRuntimes(raw) {
 export function decidedKinds(raw) {
   const out = new Set();
   if (!Array.isArray(raw)) return out;
-  for (const e of raw.slice(0, 32)) if (e && typeof e === "object" && typeof e.kind === "string" && Object.hasOwn(RUNTIME_KINDS, e.kind)) out.add(e.kind);
+  for (const e of raw) if (e && typeof e === "object" && typeof e.kind === "string" && Object.hasOwn(RUNTIME_KINDS, e.kind)) out.add(e.kind);
   return out;
 }
 

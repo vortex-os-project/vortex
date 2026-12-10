@@ -6,7 +6,7 @@
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
 import { spawn, execFileSync } from "node:child_process";
-import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, statSync, chmodSync } from "node:fs";
+import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, statSync, chmodSync, readdirSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -40,7 +40,7 @@ const ps = (...models) => J({ models: models.map(([name, vramGiB, sizeGiB]) => (
     { name: "inf", size_vram: Infinity }, { name: "huge", size_vram: 1e300 }, { name: "  ", size_vram: GIB }, { model: "from-model", size_vram: GIB }, null, 7,
   ] });
   ok(J(odd) === J([{ name: "from-model", vramBytes: GIB }]), `numeric edges skipped, name falls back to "model" (${J(odd)})`);
-  ok(parseOllamaPs({ models: Array.from({ length: 100 }, (_, i) => ({ name: "m" + i, size_vram: GIB })) }).length === 64, "at most 64 models are read from one answer");
+  ok(parseOllamaPs({ models: Array.from({ length: 100 }, (_, i) => ({ name: "m" + i, size_vram: GIB })) }).length === 100, "every model of an answer is read (the body is already capped at 64 KB)");
 }
 
 // ---- 2. config ----
@@ -55,6 +55,8 @@ const ps = (...models) => J({ models: models.map(([name, vramGiB, sizeGiB]) => (
   ok(enabledRuntimes([{ kind: "ollama", enabled: false }, { kind: "ollama", port: 11434 }]).length === 0 && enabledRuntimes([{ kind: "ollama" }, { kind: "ollama", enabled: false }]).length === 0, "a refusal wins over an enable for the same target, in either order");
   ok(J(enabledRuntimes([{ kind: "ollama", enabled: false }, { kind: "ollama", port: 12000 }])) === J([{ kind: "ollama", port: 12000 }]), "a refusal covers its own target (kind and port) only");
   ok(enabledRuntimes(Array.from({ length: 10 }, (_, i) => ({ kind: "ollama", port: 20000 + i }))).length === 4, "at most 4 runtimes");
+  ok(enabledRuntimes([...Array.from({ length: 32 }, () => ({ kind: "ollama" })), { kind: "ollama", enabled: false }]).length === 0, "a refusal after 32 enabled copies still wins (the whole list is read)");
+  ok(J(enabledRuntimes([...Array(40).fill(null), { kind: "ollama" }])) === J([{ kind: "ollama", port: 11434 }]) && decidedKinds([...Array(40).fill(null), { kind: "ollama", enabled: false }]).has("ollama"), "a decision after 40 ignored entries is read");
   ok(J([...decidedKinds([{ kind: "ollama", enabled: false }])]) === J(["ollama"]) && decidedKinds([{ kind: "x" }]).size === 0 && decidedKinds(undefined).size === 0, "a recorded yes or no counts as decided");
   const other = { kind: "future", port: 1 };
   ok(J(setRuntimeDecision(undefined, "ollama", true)) === J([{ kind: "ollama", enabled: true }]), "enable records an entry");
@@ -196,6 +198,27 @@ try {
     const c = await reader();
     ok(w.getModels().length === 0 && srv.hits === hits && c.localRuntimes === undefined && c.aiDetect === false, "config file gone: no further request, models forgotten, detection keeps its last setting");
   }
+  { // good, missing, then broken content: the old consent must not come back (consent only from a file just read)
+    let mode = "good";
+    const srv = await fake((req, res) => { res.writeHead(200); res.end(ps(["m", 1])); });
+    const reader = createConfigReader({ log: () => {}, readFile: async () => {
+      if (mode === "gone") throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      if (mode === "broken") return "{";
+      if (mode === "eacces") throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return J({ dashboard: { aiDetect: false, localRuntimes: [{ kind: "ollama", port: srv.port }] } });
+    } });
+    const w = createRuntimeWatcher({ getConfig: reader });
+    await w.refresh(); ok(w.getModels().length === 1, "consent read: model present");
+    mode = "gone"; await w.refresh();
+    const hits = srv.hits;
+    mode = "broken"; await w.refresh();
+    const c1 = await reader();
+    mode = "eacces"; await w.refresh();
+    const c2 = await reader();
+    ok(srv.hits === hits && w.getModels().length === 0 && c1.localRuntimes === undefined && c2.localRuntimes === undefined && c1.aiDetect === false && c2.aiDetect === false, "missing, then broken or unreadable: no request, the old consent stays gone, detection keeps its last setting");
+    mode = "good"; await w.refresh();
+    ok(srv.hits === hits + 1 && w.getModels().length === 1, "a good read again: consent is back from the file itself");
+  }
   { // config read failure: off (the shared reader returns { aiDetect: false } without localRuntimes)
     let calls = 0;
     const w = createRuntimeWatcher({ getConfig: async () => { throw new Error("x"); }, get: async () => { calls++; return "{}"; } });
@@ -221,6 +244,13 @@ try {
   ok(localMemory(null, [], [mod("m", 1)]) === undefined && localMemory({ ...gpu, name: "Test GPU (+1)" }, [], [mod("m", 1)]) === undefined, "no GPU or several GPUs: no bar");
   const nine = localMemory(gpu, [], Array.from({ length: 9 }, (_, i) => mod("m" + i, 0.75))); // 6.75 GiB of models, 6 GiB used
   ok(nine && nine.parts.length === 1 && nine.parts[0].label === "Ollama", `nine models above used (8 kept parts would fit): the total counts, layer-1 bar (${J(nine?.parts)})`);
+  { // 64 small models and then one 3 GiB model: 7 GiB in all against 6 GiB used, through the real parser
+    const body = J({ models: [...Array.from({ length: 64 }, (_, i) => ({ name: "s" + i, size_vram: GIB / 16 })), { name: "big", size_vram: 3 * GIB }] });
+    ok(body.length < 64 * 1024, "the 65-model answer fits in 64 KB (" + body.length + " bytes)");
+    const parsed = parseOllamaPs(body).map((m) => ({ kind: "ollama", name: m.name, gib: m.vramBytes / GIB })).sort((a, b) => b.gib - a.gib);
+    const m65 = localMemory(gpu, [], parsed);
+    ok(parsed.length === 65 && m65.parts.length === 1 && m65.parts[0].label === "Ollama", `the 65th model counts in the sum: layer-1 bar (${J(m65.parts)})`);
+  }
   const ten = localMemory({ name: "G", memUsedMb: 20 * 1024, memTotalMb: 24 * 1024 }, [], Array.from({ length: 10 }, (_, i) => mod("m" + i, 1.9 - i * 0.1)));
   ok(ten.parts.length === 8 && ten.parts.at(-1).label === "other", `ten models: at most 8 parts, the rest in "other" (${ten.parts.length})`);
   const weird = localMemory(gpu, [], [mod("bad\u0007name" + "x".repeat(80), 1)]);
@@ -255,7 +285,26 @@ cleanupOnExit({ children, dirs: [tmp] });
   const dist = fileURLToPath(new URL("../plugins/session-rituals/dist/dashboard.js", import.meta.url));
   if (!existsSync(dist)) console.log("SKIP CLI: plugins/session-rituals is not built (npm run build)");
   else {
-    const { runDashboardCli, localRuntimeOfferNotes } = await import(pathToFileURL(dist).href);
+    const { runDashboardCli, localRuntimeOfferNotes, rewriteInstanceConfig } = await import(pathToFileURL(dist).href);
+    { // creation: exclusive, no helper file left; failing writes on both branches restore the original exactly
+      const wdir = join(tmp, "write");
+      mkdirSync(wdir, { recursive: true });
+      const f = join(wdir, "vortex.json");
+      rewriteInstanceConfig(f, (c) => { c.dashboard = { autoLaunch: true }; });
+      ok(JSON.parse(readFileSync(f, "utf8")).dashboard.autoLaunch === true && readdirSync(wdir).join() === "vortex.json", "a missing config is created, nothing else is left in the folder");
+      const original = Buffer.from(String.fromCharCode(0xfeff) + J({ dashboard: { port: 7777 }, pad: "x".repeat(3000) }), "utf8");
+      for (const platform of ["win32", "linux"]) {
+        writeFileSync(f, original);
+        let calls = 0;
+        const failing = (fd, buf, off, len) => { if (++calls === 2) throw Object.assign(new Error("disk full"), { code: "EFBIG" }); return writeSync(fd, buf, off, Math.min(len, 1024)); };
+        let err = null;
+        try { rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = [{ kind: "ollama", enabled: true }]; }, { platform, writeSync: failing }); } catch (x) { err = x; }
+        ok(err && /could not be written \(EFBIG\); left unchanged/.test(err.message) && !err.message.includes("7777") && readFileSync(f).equals(original) && readdirSync(wdir).join() === "vortex.json",
+          platform + " branch: a write that fails after 1 KB leaves the original byte for byte, no backup or temp file behind (" + (err && err.message) + ")");
+      }
+      rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = []; });
+      ok(J(JSON.parse(readFileSync(f, "utf8")).dashboard.localRuntimes) === "[]" && JSON.parse(readFileSync(f, "utf8")).pad.length === 3000 && readdirSync(wdir).join() === "vortex.json", "a normal rewrite keeps other keys and removes its backup");
+    }
     const inst = join(tmp, "cli");
     mkdirSync(join(inst, ".agent"), { recursive: true });
     const cfgPath = join(inst, ".agent", "vortex.json");
@@ -281,7 +330,9 @@ cleanupOnExit({ children, dirs: [tmp] });
     // a broken config never leaks its content and is never overwritten
     const secret = "{\"dashboard\":{\"now\":{\"sources\":[{\"token\":\"tok-SECRET-123456\",\"\":!}]}}}";
     writeFileSync(cfgPath, secret);
-    ok((await run(["runtimes", "disable", "ollama"])) === 1 && !e.includes("123456") && !e.includes("SECRET") && /not valid JSON/.test(e) && readFileSync(cfgPath, "utf8") === secret, `invalid JSON: refused, the error shows no file content (${e.trim()})`);
+    let rawMsg = ""; try { JSON.parse(secret); } catch (x) { rawMsg = x.message; }
+    ok(rawMsg.includes("23456"), "fixture check: the raw JSON parser error would show the token suffix 23456");
+    ok((await run(["runtimes", "disable", "ollama"])) === 1 && !e.includes("23456") && !e.includes("SECRET") && !e.includes("tok-") && /is not valid JSON — fix it by hand first/.test(e) && readFileSync(cfgPath, "utf8") === secret, `invalid JSON: refused, the error shows no fragment of the file (${e.trim()})`);
     writeFileSync(cfgPath, "{\"dashboard\": {");
     ok((await run(["runtimes", "enable", "ollama"])) === 1 && readFileSync(cfgPath, "utf8") === "{\"dashboard\": {", "an unreadable config is never overwritten");
     const latin1 = Buffer.from([0x7b, 0x22, 0x75, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]); // {"u":"<FF>"}: not UTF-8
