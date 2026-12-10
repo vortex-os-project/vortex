@@ -8,7 +8,9 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createCollector, parseNvidia, parseWmi } from "../dashboard/collector.mjs";
+import { createCollector as createReal, parseNvidia, parseWmi, resolveCommands, defaultRunner } from "../dashboard/collector.mjs";
+// tests see the bare command names unless they pass their own
+const createCollector = (o = {}) => createReal({ commands: { nvidia: "nvidia-smi", powershell: "powershell.exe" }, ...o });
 
 const ok = (cond, m) => { console.log((cond ? "PASS " : "FAIL ") + m); if (!cond) process.exitCode = 1; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,14 +42,14 @@ ok(parseWmi("Dev|1|250").utilPct === 100, "WMI fallback: utilization is capped a
 
 // 2. success, CPU delta, memory
 {
-  let t = 1000, idle = 0, busy = 0;
+  let t = 1000, idle = 100, busy = 100;
   const run = fakeRunner(async () => SMI_ONE);
   const c = createCollector({ run, now: () => t, cpus: () => fakeCpus(idle, busy)(), totalmem: () => 32 * 1024 ** 3, freemem: () => 24 * 1024 ** 3, timeoutMs: 200 });
   await c.collect();
   let m = c.meters();
   ok(!m.some((x) => x.label === "CPU"), "first collection: CPU is absent (no delta yet), never a 0 placeholder");
   ok(same(c.getGpu(), GPU_5090) && c.getGpuObservedAt() === 1000, "GPU cached with observedAt");
-  idle = 300; busy = 100; t = 6000;
+  idle = 400; busy = 200; t = 6000;
   await c.collect();
   m = c.meters();
   const by = Object.fromEntries(m.map((x) => [x.label, x]));
@@ -133,6 +135,74 @@ ok(parseWmi("Dev|1|250").utilPct === 100, "WMI fallback: utilization is capped a
   ok(Date.now() - t1 < 500 && fast.getGpu() !== null, "startup wait returns as soon as the first collection is done");
 }
 
+// 7b. WMI: an unidentified, all-zero reading is not a GPU
+ok(parseWmi("|0|0") === null && parseWmi("") === null, "WMI: empty name with 0 used and 0 util is no GPU");
+ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI: a named GPU or any measured value still counts");
+{
+  let n = 0;
+  const c = createCollector({ run: fakeRunner(async (cmd) => { if (cmd.includes("nvidia")) throw new Error("x"); n++; return n === 1 ? WMI_OUT : "|0|0"; }), platform: "win32", commands: { nvidia: "nvidia-smi", powershell: "powershell.exe" }, cpus: fakeCpus(1, 1), timeoutMs: 200 });
+  await c.collect(); await c.collect();
+  ok(c.getGpu()?.name === "Intel UHD Graphics" && !c.meters().some((m) => m.label === "GPU" && m.value === 0), "WMI: an empty reading keeps the last good value and adds no 0 meters");
+}
+
+// 7c. meter order: the device card shows the first four
+{
+  let idle = 100, busy = 100;
+  const c = createCollector({ run: fakeRunner(async () => SMI_ONE), cpus: () => fakeCpus(idle, busy)(), timeoutMs: 200 });
+  await c.collect(); idle = 400; busy = 200; await c.collect();
+  const names = c.meters().map((m) => m.label);
+  ok(names.slice(0, 4).join() === "CPU,Memory,GPU,VRAM" && names[4] === "GPU temp", "meter order: VRAM is within the first four, temperature last (" + names.join() + ")");
+}
+
+// 7d. an empty CPU sample does not reset the baseline
+{
+  let sample = [{ times: { user: 1000, nice: 0, sys: 0, idle: 1000, irq: 0 } }];
+  const c = createCollector({ run: fakeRunner(async () => { throw new Error("x"); }), platform: "linux", cpus: () => sample, timeoutMs: 100 });
+  await c.collect();
+  sample = []; await c.collect();
+  ok(!c.meters().some((m) => m.label === "CPU"), "empty CPU sample: no CPU meter");
+  sample = [{ times: { user: 1200, nice: 0, sys: 0, idle: 1000, irq: 0 } }]; await c.collect();
+  ok(c.meters().find((m) => m.label === "CPU")?.value === 100, "after an empty sample the delta is against the last real sample (100%, not boot-time cumulative)");
+}
+
+// 7e. command resolver (Windows absolute paths first)
+{
+  const env = { SystemRoot: join("C:", "Win"), ProgramFiles: join("C:", "PF") };
+  const sysNv = join(env.SystemRoot, "System32", "nvidia-smi.exe"), pfNv = join(env.ProgramFiles, "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe");
+  const ps = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  let r = resolveCommands({ platform: "win32", env, exists: (f) => f === sysNv || f === ps });
+  ok(r.nvidia === sysNv && r.powershell === ps, "resolver: System32 nvidia-smi and the absolute PowerShell path");
+  r = resolveCommands({ platform: "win32", env, exists: (f) => f === pfNv });
+  ok(r.nvidia === pfNv && r.powershell === "powershell.exe", "resolver: Program Files NVSMI second, bare PowerShell only when not found");
+  r = resolveCommands({ platform: "win32", env, exists: () => false });
+  ok(r.nvidia === "nvidia-smi" && r.powershell === "powershell.exe", "resolver: bare names only when no known location exists");
+  r = resolveCommands({ platform: "linux", env, exists: () => true });
+  ok(r.nvidia === "nvidia-smi", "resolver: other platforms use the bare name");
+  const seen = [];
+  await createCollector({ run: fakeRunner(async (cmd) => { seen.push(cmd); throw new Error("x"); }), platform: "win32", commands: r = { nvidia: sysNv, powershell: ps }, timeoutMs: 100 }).collect();
+  ok(seen[0] === sysNv && seen[1] === ps, "collector runs the resolved commands");
+}
+
+// 7f. a child that traps SIGTERM is killed (SIGKILL) at the timeout and the next collection does not overlap
+if (process.platform !== "win32") {
+  const pidFile = join(tmpdir(), "vx-trap-" + process.pid + ".pid");
+  const trap = "require('fs').writeFileSync(" + JSON.stringify(pidFile) + ",String(process.pid));process.on('SIGTERM',()=>{});setInterval(()=>{},1000)";
+  let spawned = 0;
+  const run = (cmd, args, o) => { spawned++; return defaultRunner(process.execPath, ["-e", trap], o); };
+  const c = createCollector({ run, platform: "linux", timeoutMs: 300, cpus: fakeCpus(1, 1) });
+  await c.collect();
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  await sleep(300);
+  let alive = true; try { process.kill(pid, 0); } catch { alive = false; }
+  ok(!alive, "a child that traps SIGTERM is dead shortly after the timeout");
+  await c.collect();
+  const pid2 = Number(readFileSync(pidFile, "utf8"));
+  await sleep(300);
+  let alive2 = true; try { process.kill(pid2, 0); } catch { alive2 = false; }
+  ok(spawned === 2 && pid2 !== pid && !alive && !alive2, "the next collection starts a fresh child with none left over");
+  rmSync(pidFile, { force: true });
+} else console.log("SKIP trap-TERM child test (win32)");
+
 // 8. the real server with a fake runner module
 const tmp = mkdtempSync(join(tmpdir(), "vx-collector-"));
 const dataDir = join(tmp, "data");
@@ -141,12 +211,15 @@ mkdirSync(join(tmp, ".agent"), { recursive: true });
 writeFileSync(join(tmp, ".agent", "vortex.json"), "{}");
 const modeFile = join(tmp, "mode.txt");
 const runnerFile = join(tmp, "runner.mjs");
-writeFileSync(runnerFile, `import { readFileSync } from "node:fs";
+const startLog = join(tmp, "starts.log");
+writeFileSync(runnerFile, `import { readFileSync, appendFileSync } from "node:fs";
 const mode = () => { try { return readFileSync(${JSON.stringify(modeFile)}, "utf8").trim(); } catch { return "ok"; } };
 export default function run(cmd, args, o) {
   const m = mode();
+  appendFileSync(${JSON.stringify(startLog)}, "start" + String.fromCharCode(10));
+  if (m === "busy") { const e = Date.now() + 400; while (Date.now() < e) { /* synchronous work blocks the loop */ } return Promise.reject(new Error("busy")); }
   if (m === "slow") return new Promise((_, rej) => { o.signal.addEventListener("abort", () => rej(new Error("aborted"))); });
-  if (cmd === "nvidia-smi") {
+  if (cmd.includes("nvidia")) {
     if (m === "nogpu") return Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
     return Promise.resolve(${JSON.stringify(SMI_TWO)});
   }
@@ -205,9 +278,14 @@ try {
   ok(s.up && s.startMs >= 2800, "startup waits for the first collection at most about 3 s, then listens (" + s.startMs + " ms)");
   const st3 = (await get(7793, "/api/status")).body;
   ok(st3.gpu === null, "GPU fields absent until the first success");
+  // measure continuously for 6 s: that window contains the next 5 s tick, i.e. a collection really in flight
+  // (the runner logs every start). A synchronous collector would stall the loop at that moment.
+  const starts = () => { try { return readFileSync(startLog, "utf8").split(String.fromCharCode(10)).filter(Boolean).length; } catch { return 0; } };
   const times = [];
-  for (let i = 0; i < 8; i++) { times.push((await get(7793, "/api/server")).ms); await sleep(20); }
-  ok(Math.max(...times) < 100, "event loop stays free while a slow collection runs (max " + Math.max(...times) + " ms)");
+  const w0 = Date.now();
+  while (Date.now() - w0 < 6000) { times.push((await get(7793, "/api/server")).ms); await sleep(15); }
+  const inFlight = starts() >= 2;
+  ok(inFlight && Math.max(...times) < 100, "event loop stays free while a slow collection is in flight (second start seen: " + inFlight + ", " + times.length + " probes, max " + Math.max(...times) + " ms)");
   writeFileSync(modeFile, "ok");
   await sleep(5600);
   ok((await get(7793, "/api/status")).body.gpu?.name === "GPU B (+1)", "GPU appears after the first successful collection");
@@ -226,8 +304,10 @@ try {
   const sandbox = {
     document: { getElementById: (id) => (id === "now" || /now/i.test(id) ? el : null), createElement: () => { throw new Error("no canvas"); }, readyState: "complete", addEventListener() {}, hidden: false, body: el },
     location: { hash: "" }, navigator: { language: "en" }, localStorage: { getItem: () => null, setItem() {} },
-    window: {}, addEventListener() {}, Date, setInterval: (f) => { tick = f; return 1; }, clearInterval() {}, setTimeout, clearTimeout,
-    fetch: () => { fetches++; return new Promise((res) => { finish = () => res({ ok: true, json: async () => ({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), sources: [], resources: [], items: [], notices: [] }) }); }); },
+    window: {}, addEventListener() {}, Date, AbortController, setInterval: (f) => { tick = f; return 1; }, clearInterval() {},
+    // the 10 s request deadline is shortened so the test does not wait for it
+    setTimeout: (f, ms) => setTimeout(f, ms >= 10000 ? 80 : ms), clearTimeout,
+    fetch: (url, o) => { fetches++; return new Promise((res, rej) => { if (o && o.signal) o.signal.addEventListener("abort", () => rej(new Error("aborted"))); finish = () => res({ ok: true, json: async () => ({ schema: "vortex-now/1", generatedAt: new Date().toISOString(), sources: [], resources: [], items: [], notices: [] }) }); }); },
   };
   sandbox.window = sandbox;
   const idm = /ROOT_ID\s*=\s*"([^"]+)"/.exec(src);
@@ -242,5 +322,11 @@ try {
   if (tick) tick();
   await sleep(20);
   ok(fetches === 2, "poller: the next poll runs once the previous request finished");
+  // a stalled request: the deadline aborts it and polling resumes
+  tick(); await sleep(20);
+  ok(fetches === 2, "poller: a stalled request is still counted as in flight before the deadline");
+  await sleep(150);
+  tick(); await sleep(20);
+  ok(fetches === 3, "poller: after the deadline aborts a stalled request, polling resumes (" + fetches + " fetches)");
 }
 process.exit(process.exitCode || 0);

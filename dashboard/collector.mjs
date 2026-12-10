@@ -8,6 +8,8 @@
 // All inputs are injectable (command runner, clock, os readers) so tests need no real GPU.
 import { execFile } from "node:child_process";
 import os from "node:os";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 export const COLLECT_INTERVAL_MS = 5000;
 export const COLLECT_TIMEOUT_MS = 3000;
@@ -18,13 +20,32 @@ const GIB = 1024 * 1024 * 1024;
 const DEG_C = String.fromCharCode(176) + "C";
 
 // Default runner: no shell, hard timeout that kills the child, abortable.
+// The abort signal is handled here (not passed to execFile, which would only send SIGTERM): the
+// child is killed with SIGKILL so a process that traps TERM cannot outlive the timeout.
 export function defaultRunner(cmd, args, { timeout, signal } = {}) {
   return new Promise((resolve, reject) => {
     try {
-      execFile(cmd, args, { timeout, signal, killSignal: "SIGKILL", encoding: "utf8", windowsHide: true, maxBuffer: 1 << 20 },
+      const child = execFile(cmd, args, { timeout, killSignal: "SIGKILL", encoding: "utf8", windowsHide: true, maxBuffer: 1 << 20 },
         (err, stdout) => (err ? reject(err) : resolve(String(stdout || ""))));
+      const kill = () => { try { child.kill("SIGKILL"); } catch { /* already gone */ } };
+      if (signal) { if (signal.aborted) kill(); else signal.addEventListener("abort", kill, { once: true }); }
     } catch (e) { reject(e); }
   });
+}
+
+// On Windows, resolve the tools to absolute system paths first (no PATH search for a bare name).
+// Resolved once. Falls back to the bare name only when no known location exists.
+export function resolveCommands({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  const out = { nvidia: "nvidia-smi", powershell: "powershell.exe" };
+  if (platform !== "win32") return out;
+  const first = (list, fallback) => list.find((f) => { try { return exists(f); } catch { return false; } }) || fallback;
+  const sys = env.SystemRoot || env.SYSTEMROOT, pf = env.ProgramFiles || env.PROGRAMFILES;
+  const nv = [];
+  if (sys) nv.push(join(sys, "System32", "nvidia-smi.exe"));
+  if (pf) nv.push(join(pf, "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"));
+  out.nvidia = first(nv, out.nvidia);
+  out.powershell = first(sys ? [join(sys, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")] : [], out.powershell);
+  return out;
 }
 
 // nvidia-smi: with several GPUs report the one with the HIGHEST VRAM use (the one most likely
@@ -65,6 +86,8 @@ export function parseWmi(out) {
   const f = line.split("|").map((s) => s.trim());
   const usedMb = Math.round(Number(f[1]) / 1048576);
   const util = Number(f[2]);
+  // nothing identified and nothing measured: not a GPU reading (it would show 0% / 0 GiB)
+  if (!f[0] && !(usedMb > 0) && !(util > 0)) return null;
   return {
     name: f[0] || null,
     memUsedMb: Number.isFinite(usedMb) && usedMb >= 0 ? usedMb : null,
@@ -95,6 +118,7 @@ export function createCollector(opts = {}) {
   const intervalMs = opts.intervalMs ?? COLLECT_INTERVAL_MS;
   const timeoutMs = opts.timeoutMs ?? COLLECT_TIMEOUT_MS;
   const retainMs = opts.retainMs ?? GPU_RETAIN_MS;
+  const cmds = opts.commands || resolveCommands({ platform });
 
   let cpu, mem, gpu; // each { value, observedAt }
   let prevCpu = null;
@@ -115,12 +139,12 @@ export function createCollector(opts = {}) {
 
   async function collectGpu() {
     try {
-      const v = parseNvidia(await probe("nvidia-smi", NVIDIA_ARGS));
+      const v = parseNvidia(await probe(cmds.nvidia, NVIDIA_ARGS));
       if (v) return v;
     } catch { /* nvidia-smi missing, no NVIDIA GPU or timed out: try the Windows fallback */ }
     if (platform !== "win32") return null;
     try {
-      return parseWmi(await probe("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WMI_SCRIPT]));
+      return parseWmi(await probe(cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", WMI_SCRIPT]));
     } catch { return null; }
   }
 
@@ -128,11 +152,13 @@ export function createCollector(opts = {}) {
     const t = now();
     try {
       const cur = cpuTimes(readCpus());
-      if (prevCpu && cur.total > prevCpu.total) {
-        const dt = cur.total - prevCpu.total, di = cur.idle - prevCpu.idle;
-        cpu = { value: Math.max(0, Math.min(100, Math.round((1 - di / dt) * 100))), observedAt: t };
+      if (cur.total > 0) { // an empty sample must not reset the baseline
+        if (prevCpu && cur.total > prevCpu.total) {
+          const dt = cur.total - prevCpu.total, di = cur.idle - prevCpu.idle;
+          cpu = { value: Math.max(0, Math.min(100, Math.round((1 - di / dt) * 100))), observedAt: t };
+        }
+        prevCpu = cur;
       }
-      prevCpu = cur;
     } catch { /* keep the previous value */ }
     try {
       const total = totalmem(), free = freemem();
@@ -182,13 +208,14 @@ export function createCollector(opts = {}) {
     if (mem) out.push({ label: "Memory", value: r1(mem.value.usedGiB), max: r1(mem.value.totalGiB), unit: "GiB" });
     const g = getGpu();
     if (g) {
+      // order matters: the device card shows only the first four, so temperature goes last
       if (g.utilPct != null) out.push({ label: "GPU", value: g.utilPct, max: 100, unit: "%" });
-      if (g.tempC != null) out.push({ label: "GPU temp", value: g.tempC, unit: DEG_C });
       if (g.memUsedMb != null) {
         const m = { label: "VRAM", value: r1(g.memUsedMb / 1024), unit: "GiB" };
         if (g.memTotalMb) m.max = r1(g.memTotalMb / 1024);
         out.push(m);
       }
+      if (g.tempC != null) out.push({ label: "GPU temp", value: g.tempC, unit: DEG_C });
     }
     return out.slice(0, 6);
   }

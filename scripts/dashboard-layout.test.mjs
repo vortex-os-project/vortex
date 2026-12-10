@@ -179,7 +179,7 @@ try {
   const sb = {
     document: { getElementById: (id) => els[id] ?? null, createElement: () => { throw new Error("no canvas"); }, readyState: "complete", addEventListener() {}, activeElement: null, querySelectorAll: () => [] },
     location: { hash: "" }, navigator: { language: "en" }, localStorage: { getItem: () => null, setItem() {} }, console: { error: (...a) => errs.push(a) },
-    Date, addEventListener() {}, setInterval() {}, clearInterval() {}, fetch: () => new Promise(() => {}),
+    Date, AbortController, setTimeout, clearTimeout, addEventListener() {}, setInterval() {}, clearInterval() {}, fetch: () => new Promise(() => {}),
   };
   sb.window = sb;
   vm.runInNewContext(nowJs, sb);
