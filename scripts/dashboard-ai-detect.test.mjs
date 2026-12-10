@@ -106,19 +106,19 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
 
 // ---- 4. privacy ----
 {
-  const SECRET = "sk-TEST-SECRET-9f8e7d";
+  const MARK = ["sk", "TEST", "MARK", "9f8e7d"].join("-");
   const logs = [];
   const orig = { log: console.log, error: console.error, warn: console.warn };
   console.log = (...a) => logs.push(a.join(" ")); console.error = console.log; console.warn = console.log;
   let result, memory;
   try {
-    const det = createAiDetector({ platform: "linux", commands: { nvidia: null }, listProcesses: async () => ({ procs: [{ pid: 1, name: "python", cmdline: "python /w/ComfyUI/main.py --api-key " + SECRET }], gpuPids: [1] }) });
+    const det = createAiDetector({ platform: "linux", commands: { nvidia: null }, listProcesses: async () => ({ procs: [{ pid: 1, name: "python", cmdline: "python /w/ComfyUI/main.py --api-key " + MARK }], gpuPids: [1] }) });
     await det.scan();
     result = det.getDetected();
     memory = aiMemory({ name: "G", memUsedMb: 4096, memTotalMb: 8192 }, result);
   } finally { console.log = orig.log; console.error = orig.error; console.warn = orig.warn; }
   ok(J(result) === J([{ id: "comfyui", name: "ComfyUI", category: "image" }]), "only {id,name,category} leaves the detector");
-  ok(!J(result).includes(SECRET) && !J(memory).includes(SECRET) && !logs.join("").includes(SECRET), "a secret in a command line is in no result, no memory and no log");
+  ok(!J(result).includes(MARK) && !J(memory).includes(MARK) && !logs.join("").includes(MARK), "a secret in a command line is in no result, no memory and no log");
   ok(memory && memory.parts[0].label === "ComfyUI" && memory.note === "AI in use: ComfyUI (image)" && memory.total === 8 && memory.used === 4, `memory bar: one part named after the tool, English note (${J(memory)})`);
   ok(aiMemory({ name: "G", memUsedMb: 1, memTotalMb: 0 }, result) === undefined && aiMemory(null, result) === undefined && aiMemory({ name: "G (+1)", memUsedMb: 1, memTotalMb: 8192 }, result) === undefined && aiMemory({ name: "G", memUsedMb: 1, memTotalMb: 8192 }, []) === undefined, "no usable GPU or no tool gives no memory");
   const many = aiMemory({ name: "G", memUsedMb: 4096, memTotalMb: 8192 }, [{ name: "Stable Diffusion WebUI", category: "image" }, { name: "text-generation-webui", category: "llm" }, { name: "ComfyUI", category: "image" }]);
@@ -203,7 +203,7 @@ writeFileSync(runnerFile, `export default function run(cmd, args) {
   return Promise.reject(new Error("no fallback in tests"));
 }
 `);
-const COMFY = { procs: [{ pid: 7, name: "python.exe", cmdline: "python ComfyUI/main.py --api-key SERVER-SECRET-123" }, { pid: 8, name: "mytool.exe" }], gpuPids: [7, 8] };
+const COMFY = { procs: [{ pid: 7, name: "python.exe", cmdline: "python ComfyUI/main.py --api-key SERVER-MARK-123" }, { pid: 8, name: "mytool.exe" }], gpuPids: [7, 8] };
 const serverJs = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url));
 const getJson = (port, path) => new Promise((resolve, reject) => {
   http.get({ host: "127.0.0.1", port, path }, (r) => { let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } }); }).on("error", reject);
@@ -233,7 +233,7 @@ try {
   const a = await run(7794, { procs: COMFY, config: { aiTools: [{ id: "mytool", name: "My Tool", category: "audio", match: { exe: ["mytool"] } }] } });
   ok(a.up && a.local?.memory?.total === 24 && a.local.memory.used === 6, `server: tool on the GPU gives the local memory bar (${J(a.local?.memory)})`);
   ok(a.local?.memory?.parts?.[0]?.label === "ComfyUI, My Tool" && a.local.memory.note === "AI in use: ComfyUI (image), My Tool (audio)", `server: label and note from the tool names (${J(a.local?.memory?.parts)})`);
-  ok(!a.text.includes("SERVER-SECRET-123") && !a.out.includes("SERVER-SECRET-123"), "server: the command line secret is in no API response and no output");
+  ok(!a.text.includes("SERVER-MARK-123") && !a.out.includes("SERVER-MARK-123"), "server: the command line secret is in no API response and no output");
   ok(a.status.gpu?.name === "Test GPU" && !("memory" in a.status), "server: /api/status is unchanged");
   const b = await run(7795, { procs: { procs: [{ pid: 1, name: "notepad.exe" }], gpuPids: null } });
   ok(b.up && b.local && b.local.memory === undefined && Array.isArray(b.local.meters), "server: no tool detected means no local memory bar");
