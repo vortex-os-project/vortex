@@ -80,6 +80,8 @@ check('unrelated compatibility text is left alone (⒈ stays, ㅋ stays U+314B)'
 check('a multi-letter compatibility char inside a key is judged by its NFKD (Ⅳ → IV)', redactOpaqueTokens('Ab1Cd2Ef3Gh4Ij5Kl6ⅣZ') === '[가림]');
 check('a combining mark INSIDE a key does not split the run', redactOpaqueTokens('A\u0301b1Cd2Ef3Gh4Ij5Kl6Mnop') === '[가림]');
 check('non-key text is never rewritten (2³ stays 2³)', redactOpaqueTokens('정답은 2³입니다.') === '정답은 2³입니다.');
+check('a precomposed accented letter inside a key counts like its base letter (É)', redactOpaqueTokens('Ab1Cd2Ef3Éh4Ij5Kl6Mn') === '[가림]' && redactOpaqueTokens('Ab1Cd2Ef3Gh4Ij5Kl6Mnéop') === '[가림]');
+check('accented words outside keys are untouched (café)', redactOpaqueTokens('café 에서 만나요') === 'café 에서 만나요');
 check('19-char run is not touched', redactOpaqueTokens('Ab1Cd2Ef3Gh4Ij5Kl6M') === 'Ab1Cd2Ef3Gh4Ij5Kl6M');
 
 // ── VORTEX_CU_SPEAK_LOCK_WAIT_MS — one parser for server, renderer and hook ──

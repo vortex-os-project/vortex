@@ -35,7 +35,8 @@ export function redactOpaqueTokens(s) {
     // Grow a run: characters whose NFKD is all token chars, plus transparent combining marks inside it.
     let j = i, view = '';
     while (j < chars.length) {
-      const d = chars[j].normalize('NFKD');
+      // Marks left by NFKD are dropped from the view: a precomposed É must count like E + U+0301 (PR #33 r5).
+      const d = chars[j].normalize('NFKD').replace(/\p{M}/gu, '');
       if (TOKEN_CHARS.test(d)) { view += d; j++; continue; }
       if (view && /^\p{M}+$/u.test(chars[j])) { j++; continue; }
       break;
