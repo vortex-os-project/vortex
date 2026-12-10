@@ -95,7 +95,8 @@
   };
   btn.addEventListener("click", () => setOpen(!document.documentElement.classList.contains("vx-menu-open")));
   overlay.addEventListener("click", () => setOpen(false));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setOpen(false); });
+  // Esc closes the menu only when it is open, and marks the event handled so the page's own Esc layers (tooltip, cards) stay out of it
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.documentElement.classList.contains("vx-menu-open")) { e.preventDefault(); setOpen(false); } });
   // 메뉴 항목 클릭 = 그 지면으로 이동하겠다는 뜻 — 드로어를 닫고(다음 지면도 닫힌 채로
   // 시작하도록 기억) 이동한다. 이전 동작(열림 상태 유지·복원)은 새 지면이 오버레이에
   // 덮인 채 떠서 한 번 더 클릭해야 밝아지는 불편을 만들었다 (2026-08-13 사용자 보고).
