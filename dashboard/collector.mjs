@@ -9,7 +9,7 @@
 import { execFile } from "node:child_process";
 import os from "node:os";
 import { existsSync } from "node:fs";
-import { join, win32 } from "node:path";
+import { join } from "node:path";
 
 export const COLLECT_INTERVAL_MS = 5000;
 export const COLLECT_TIMEOUT_MS = 3000;
@@ -41,8 +41,10 @@ export function resolveCommands({ platform = process.platform, env = process.env
   // Windows: never search PATH for a bare name. A tool that is not at a known absolute location is
   // null and its probe is skipped.
   const first = (list) => list.find((f) => { try { return exists(f); } catch { return false; } }) || null;
-  // an env-derived base counts only when it is an absolute Windows path (never ".", never drive-relative)
-  const abs = (v) => (typeof v === "string" && win32.isAbsolute(v) ? v : null);
+  // an env-derived base counts only as a drive-letter absolute path ("C:" then a slash). UNC, root-relative
+  // and drive-relative forms are rejected. The backslash is built from its char code.
+  const BS = String.fromCharCode(92);
+  const abs = (v) => (typeof v === "string" && /^[A-Za-z]:/.test(v) && (v[2] === "/" || v[2] === BS) ? v : null);
   const sys = abs(env.SystemRoot || env.SYSTEMROOT), pf = abs(env.ProgramFiles || env.PROGRAMFILES);
   const nv = [];
   if (sys) nv.push(join(sys, "System32", "nvidia-smi.exe"));

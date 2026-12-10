@@ -185,10 +185,14 @@ ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI:
   ok(r.nvidia === pfNv && r.powershell === null, "resolver: Program Files NVSMI second; PowerShell is null (skipped) when not at the System32 path");
   r = resolveCommands({ platform: "win32", env, exists: () => false });
   ok(r.nvidia === null && r.powershell === null, "resolver (win32): no bare-name fallback, both are null when no known location exists");
-  for (const bad of [".", "", "Windows", "C:Win", "../x"]) {
+  const BS = String.fromCharCode(92);
+  for (const bad of [".", "", "Windows", "C:Win", "../x", BS + BS + "server" + BS + "share", BS + "Windows", "/Windows", "C:", 5, null]) {
     r = resolveCommands({ platform: "win32", env: { SystemRoot: bad, ProgramFiles: bad }, exists: () => true });
     ok(r.nvidia === null && r.powershell === null, "resolver: a non-absolute SystemRoot / ProgramFiles (" + JSON.stringify(bad) + ") is rejected");
   }
+  const sysBs = "C:" + BS + "Win";
+  r = resolveCommands({ platform: "win32", env: { SystemRoot: sysBs, ProgramFiles: "C:" + BS + "PF" }, exists: (f) => f === join(sysBs, "System32", "nvidia-smi.exe") });
+  ok(r.nvidia === join(sysBs, "System32", "nvidia-smi.exe"), "resolver: a drive-letter path with a backslash is accepted (the forward-slash form was accepted above)");
   r = resolveCommands({ platform: "linux", env, exists: () => true });
   ok(r.nvidia === "nvidia-smi", "resolver: other platforms use the bare name");
   const seen = [];
@@ -202,6 +206,19 @@ ok(parseWmi("Dev|0|0")?.name === "Dev" && parseWmi("|2097152|0") !== null, "WMI:
   const op = createCollector({ run: fakeRunner(async (cmd) => { onlyPs.push(cmd); return WMI_OUT; }), platform: "win32", commands: { nvidia: null, powershell: ps }, cpus: fakeCpus(1, 1), timeoutMs: 100 });
   await op.collect();
   ok(onlyPs.join() === ps && op.getGpu()?.source === "windows", "win32 without nvidia-smi: goes straight to the WMI fallback");
+}
+
+// 7g. the REAL defaultRunner is asynchronous: the event loop keeps running while a ~1 s child runs
+{
+  let ticks = 0;
+  const iv = setInterval(() => { ticks++; }, 20);
+  const t0 = Date.now();
+  const pr = defaultRunner(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], { timeout: 5000 });
+  const returnedAt = Date.now() - t0;
+  await pr;
+  clearInterval(iv);
+  const total = Date.now() - t0;
+  ok(returnedAt < 200 && total >= 900 && ticks >= 30, "defaultRunner is asynchronous (returned in " + returnedAt + " ms, child took " + total + " ms, " + ticks + " timer ticks meanwhile)");
 }
 
 // 7f. a child that traps SIGTERM is killed (SIGKILL) at the timeout and the next collection does not overlap
@@ -255,11 +272,11 @@ const get = (port, path) => new Promise((resolve, reject) => {
     let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => { try { resolve({ ms: Date.now() - t0, body: JSON.parse(b) }); } catch (e) { reject(e); } });
   }).on("error", reject);
 });
-async function startServer(port, mode, extraEnv = {}) {
+async function startServer(port, mode) {
   writeFileSync(modeFile, mode);
   const t0 = Date.now();
   const proc = spawn(process.execPath, [serverJs, "--port", String(port), "--data-dir", dataDir], {
-    env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile, ...extraEnv }, stdio: "ignore", windowsHide: true });
+    env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile }, stdio: "ignore", windowsHide: true });
   let up = false;
   for (let i = 0; i < 150 && !up; i++) {
     try { await get(port, "/api/server"); up = true; } catch { await sleep(100); }
@@ -269,8 +286,7 @@ async function startServer(port, mode, extraEnv = {}) {
 const localRes = (now) => now.resources.find((r) => r.id === "local");
 try {
   // 8a. GPU present: /api/status keeps its fields, /api/now has local meters
-  // simulates a Windows PC with no NVIDIA tools: the runner hook must still win
-  let s = await startServer(7791, "ok", { VORTEX_DASHBOARD_TEST_NO_TOOLS: "1" });
+  let s = await startServer(7791, "ok");
   ok(s.up, "server starts with the fake runner");
   const st = (await get(7791, "/api/status")).body;
   ok(same(st.gpu, { name: "GPU B (+1)", memUsedMb: 4096, memTotalMb: 16384, utilPct: 70, tempC: 66, source: "nvidia-smi" }), "/api/status gpu: same field names, units and selection rule");

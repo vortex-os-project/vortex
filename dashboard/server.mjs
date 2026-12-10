@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile, exec, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
-import { createCollector, resolveCommands } from "./collector.mjs";
+import { createCollector } from "./collector.mjs";
 import { createUsage } from "./usage.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
@@ -4171,11 +4171,8 @@ if (process.env.VORTEX_DASHBOARD_COLLECTOR_RUNNER) {
   try { collectorRunner = (await import(pathToFileURL(process.env.VORTEX_DASHBOARD_COLLECTOR_RUNNER).href)).default; } catch { /* default runner */ }
 }
 // With the test runner hook the commands are fixed bare names: the fake runner does not care what is installed
-// on this PC. VORTEX_DASHBOARD_TEST_NO_TOOLS=1 (test only) simulates a Windows PC with no NVIDIA tools for the
-// real resolution, which the hook must still override.
-const collectorCommands = collectorRunner
-  ? { nvidia: "nvidia-smi", powershell: "powershell.exe" }
-  : process.env.VORTEX_DASHBOARD_TEST_NO_TOOLS === "1" ? resolveCommands({ platform: "win32", exists: () => false }) : undefined;
+// on this PC.
+const collectorCommands = collectorRunner ? { nvidia: "nvidia-smi", powershell: "powershell.exe" } : undefined;
 const collector = createCollector({ run: collectorRunner, commands: collectorCommands });
 // Wait for the first sample, at most 3 s, then listen either way (GPU fields stay absent until a success).
 await collector.startupWait();
