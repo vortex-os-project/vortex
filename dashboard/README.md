@@ -181,6 +181,7 @@ The server checks it and drops the whole `memory` (the resource itself stays) wh
   `total`, `used`, part `size` or `safety` above 1,000,000 GiB (or not finite) is invalid: it drops `memory`
   (`total`, `used`), skips the part (`size`) or omits the field (`safety`). `unit`, if sent, must be `"GiB"`
   (another unit drops `memory`; a missing one is accepted).
+- A positive `total` that rounds to 0.0 GiB (below 0.05 GiB) also drops `memory`.
 - `parts`: what the used memory consists of. Each part needs a short `label` (control characters removed,
   at most 40 characters) and a size that is valid and `>= 0`; a part failing this is skipped. `kind` is
   optional and one of `model`, `system`, `other` (anything else is omitted). A part whose label is `free`

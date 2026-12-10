@@ -76,7 +76,8 @@ export function normalizeMemory(raw) {
 export function localGpuMemory(gpu) {
   if (!gpu || typeof gpu !== "object") return undefined;
   if (typeof gpu.name === "string" && /\(\+\d+\)\s*$/.test(gpu.name)) return undefined;
-  const total = num(gpu.memTotalMb), used = num(gpu.memUsedMb);
-  if (total === undefined || used === undefined || !(total > 0) || used < 0 || used > total) return undefined;
+  const { memTotalMb: total, memUsedMb: used } = gpu;
+  if (typeof total !== "number" || typeof used !== "number") return undefined;
+  // convert MiB to GiB and let normalizeMemory do all the validation (cap, ranges, rounding)
   return normalizeMemory({ total: total / 1024, used: used / 1024, unit: MEMORY_UNIT, parts: [{ label: "GPU used", size: used / 1024, kind: "other" }] });
 }
