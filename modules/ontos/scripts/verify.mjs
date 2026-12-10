@@ -66,7 +66,7 @@ import { domainRangeViolated, DOMAIN_RANGE, RELATION_TYPES } from "../dist/enric
 import { pendingLinkCandidates } from "../dist/enrich/index.js";
 import * as sync from "../dist/sync/index.js";
 import { verdictWrittenMessage } from "./sync-mode.mjs";
-import { cpSync, statSync, symlinkSync, readdirSync, rmdirSync, writeSync, utimesSync, renameSync } from "node:fs";
+import { cpSync, statSync, symlinkSync, readdirSync, rmdirSync, unlinkSync, writeSync, utimesSync, renameSync } from "node:fs";
 import { relative, sep } from "node:path";
 
 let passed = 0;
@@ -3559,7 +3559,10 @@ console.log("\n[extraction sync]");
         symlinkSync(elsewhere, join(A.d, "ontos", "sync", "extract", "2026"), "junction");
         assert.throws(() => art(A.d, { kind: "record", key: WKEY, outcome: "reviewed-empty" }), /symlink/);
         assert.deepEqual(readdirSync(elsewhere), [], "nothing was written through the junction");
-        rmdirSync(join(A.d, "ontos", "sync", "extract", "2026")); // drop the junction (not its target)
+        // drop the junction (not its target): rmdir removes a Windows junction, but a POSIX directory symlink is a
+        // plain link and rmdir refuses it (ENOTDIR) — unlink there.
+        const link2026 = join(A.d, "ontos", "sync", "extract", "2026");
+        if (process.platform === "win32") rmdirSync(link2026); else unlinkSync(link2026);
         // A verdict dir behind a junction is never read.
         const C = machine("C");
         try {
@@ -3863,7 +3866,10 @@ console.log("\n[extraction sync]");
         assert.ok(until(() => existsSync(holding), 20000), "holder entered the transaction");
         assert.equal(tryWrite(), false, "the write lock is really held");
         proc.kill("SIGKILL");
-        const dead = () => { try { process.kill(proc.pid, 0); return false; } catch { return true; } };
+        // POSIX: `until` blocks the event loop, so Node cannot reap the killed child — it stays a zombie whose pid
+        // still answers kill(pid, 0). A zombie has exited and released its files and locks, so it counts as dead.
+        const zombie = () => process.platform !== "win32" && /^Z/.test(String(spawnSync("/bin/ps", ["-o", "stat=", "-p", String(proc.pid)], { encoding: "utf8", timeout: 2000 }).stdout || "").trim());
+        const dead = () => { try { process.kill(proc.pid, 0); return zombie(); } catch { return true; } };
         assert.ok(until(dead, 10000), "holder died");
         assert.ok(until(tryWrite, 5000), "the OS released the lock — no stale state");
         const st = new OntosStore(K.db);
@@ -4424,9 +4430,8 @@ console.log("\n[extraction sync — CLI end-to-end]");
       mkdirSync(oldDir, { recursive: true });
       try {
         for (const s of ["enrich-ontos.mjs", "enrich-conversation.mjs", "rebuild-ontos.mjs", "instance-root.mjs"]) {
-          const r = spawnSync("git", ["show", `3c022d2:modules/ontos/scripts/${s}`], { cwd: SCRIPTS_DIR, encoding: "utf8", maxBuffer: 1 << 26 });
-          assert.equal(r.status, 0, r.stderr);
-          writeFileSync(join(oldDir, s), r.stdout);
+          // Frozen copy of the pre-sync scripts (commit 3c022d2, absent from the public history) — see the README there.
+          writeFileSync(join(oldDir, s), readFileSync(join(SCRIPTS_DIR, "fixtures", "pre-sync-3c022d2", s)));
         }
         const scenario = (scriptsDir, m) => {
           const out = [];

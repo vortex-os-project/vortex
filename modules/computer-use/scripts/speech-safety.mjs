@@ -19,6 +19,45 @@ const PROVENANCE = { ocr: '화면 글자: ', vision: '로컬 비전: ' };
 // whitespace, trim, and cap. Optionally redact long opaque tokens (api-key / hash / base64-like runs of
 // 20+ url-safe chars) which are almost never legitimate spoken content — but leave plain digit groups and
 // words alone so a game's money/population/score still reads naturally.
+// Reply-voice masking. The guarantee: a random-looking run of 20+ token characters (A–Z a–z 0–9 + / _ -) that the
+// reply shows is never voiced, in any form. "Random-looking" = it has a digit, or mixes upper and lower case — a key,
+// token, hash or base64 blob; a long readable name (`get-computer-use-status`) stays readable (0.11.4 policy).
+//
+// Detection looks at what the RENDERER will voice: it applies NFKD, so each character is judged by its NFKD form
+// (Ａ → A, Ⅳ → IV, ㎏ → kg). Combining marks are transparent (zero length, they don't break a run). The text itself
+// is NEVER rewritten — only a detected run is replaced, by "[가림]", in the ORIGINAL text. (PR #33 r2–r4: folding the
+// text first either recomposed n+U+0301 into ń and shortened a key, or changed unrelated text: ㅋ, ⒈, 2³ → 23.)
+const TOKEN_CHARS = /^[A-Za-z0-9+/_-]+$/;
+export function redactOpaqueTokens(s) {
+  const chars = Array.from(String(s ?? ''));
+  let out = '', i = 0;
+  while (i < chars.length) {
+    // Grow a run: characters whose NFKD is all token chars, plus transparent combining marks inside it.
+    let j = i, view = '';
+    while (j < chars.length) {
+      // Marks left by NFKD are dropped from the view: a precomposed É must count like E + U+0301 (PR #33 r5).
+      const d = chars[j].normalize('NFKD').replace(/\p{M}/gu, '');
+      if (TOKEN_CHARS.test(d)) { view += d; j++; continue; }
+      if (view && /^\p{M}+$/u.test(chars[j])) { j++; continue; }
+      break;
+    }
+    if (j === i) { out += chars[i]; i++; continue; }
+    const random = /\d/.test(view) || (/[a-z]/.test(view) && /[A-Z]/.test(view));
+    out += view.length >= 20 && random ? '[가림]' : chars.slice(i, j).join('');
+    i = j;
+  }
+  return out;
+}
+
+// VORTEX_CU_SPEAK_LOCK_WAIT_MS as milliseconds: unset, empty or not a non-negative number → the default (60 s);
+// capped at 5 min. The MCP server, the macOS renderer and the reply hook all read it through this one parser.
+export function lockWaitMsFromEnv(env = process.env, dflt = 60000) {
+  const raw = env.VORTEX_CU_SPEAK_LOCK_WAIT_MS;
+  if (raw == null || String(raw).trim() === '') return dflt;
+  const v = Number(raw);
+  return Number.isFinite(v) && v >= 0 ? Math.min(v, 300000) : dflt;
+}
+
 export function sanitizeForSpeech(text, { maxChars = 300, redactTokens = true } = {}) {
   let s = typeof text === 'string' ? text : String(text ?? '');
   if (s.length > maxChars * 8) s = s.slice(0, maxChars * 8);   // hard pre-cap BEFORE the regex passes, so an induced huge input can't waste CPU / blow a command line (codex r1 LOW)

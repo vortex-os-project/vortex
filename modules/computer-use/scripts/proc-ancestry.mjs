@@ -74,21 +74,49 @@ function posixTable() {
   } catch {}
   // No /proc (macOS): GNU-only `etimes` first, then portable `etime` parsed by hand (Codex r2 #2 — Darwin ps
   // has no `etimes`, and an empty table here would push every lookup into the degraded unverified mode).
+  // absolute path: an inherited PATH must not substitute ps
+  // A run that did not finish cleanly is refused at the door (psStdoutOrThrow): its partial stdout never becomes a table.
+  return posixTableFromPs((col) => psStdoutOrThrow(spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 })));
+}
+
+// The door for a `ps` run: only a run that EXITED by itself is accepted. A spawn error or timeout (`error`) and a
+// run killed by a signal (`signal` set, no `error` — PR #33 r3, reproduced) both mean partial output. A non-zero
+// exit STATUS is fine: Darwin ps exits 1 on the unknown `etimes` keyword yet prints a usable pid/ppid table.
+export function psStdoutOrThrow(r) {
+  if (!r || r.error) throw (r && r.error) || new Error('ps did not run');
+  if (r.signal) throw new Error(`ps killed by ${r.signal}`);
+  return String(r.stdout || '');
+}
+
+// The `ps` half of posixTable, with the command injected (`runPs(col)` → stdout, or throws) so the pass logic is
+// testable without a real process table. Darwin ps does NOT fail on the unknown `etimes` keyword: it warns on
+// stderr and still prints pid/ppid with an EMPTY time column. Accepting that table left every `created` null on
+// macOS (PID-reuse detection off, measured 2026-12-10), so a pass with no times at all falls through to the
+// portable `etime` — but its pid/ppid rows are kept, so a failing second pass can't throw the ancestry away.
+// `now` is taken AFTER each pass returns (a number fixes it, for tests): a first pass that hung for seconds must
+// not skew the second pass's creation times past the 5 s tolerance (PR #33 r4).
+export function posixTableFromPs(runPs, now = () => Math.floor(Date.now() / 1000)) {
+  const nowFn = typeof now === 'function' ? now : () => now;
+  let untimed = null;
   for (const col of ['etimes=', 'etime=']) {
+    const map = new Map();
+    let timed = 0;
     try {
-      const r = spawnSync(existsSync('/bin/ps') ? '/bin/ps' : 'ps', ['-eo', `pid=,ppid=,${col}`], { encoding: 'utf8', timeout: 5000 });   // absolute path: an inherited PATH must not substitute ps
-      for (const line of String(r.stdout || '').split(/\n/)) {
+      const out = String(runPs(col) || '');
+      const t = nowFn();
+      for (const line of out.split(/\n/)) {
         const [pid, ppid, et] = line.trim().split(/\s+/);
         const p = parseInt(pid, 10);
         if (!Number.isInteger(p) || p <= 0) continue;
         const e = col === 'etimes=' ? (/^\d+$/.test(et || '') ? parseInt(et, 10) : null) : parseEtime(et);
-        map.set(p, { ppid: parseInt(ppid, 10) || 0, created: e != null ? now - e : null });
+        if (e != null) timed++;
+        map.set(p, { ppid: parseInt(ppid, 10) || 0, created: e != null ? t - e : null });
       }
-      if (map.size) return map;
-    } catch {}
-    map.clear();
+    } catch { continue; }
+    if (map.size && (timed > 0 || col === 'etime=')) return map;
+    if (map.size && !untimed) untimed = map;
   }
-  return map;
+  return untimed || new Map();
 }
 
 // One snapshot of the live process table: Map<pid, {ppid, created|null}>. Empty map on total failure.

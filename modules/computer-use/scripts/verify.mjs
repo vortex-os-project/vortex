@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Verification harness for @vortex-os/computer-use. Spawns the local MCP server and exercises the perception tools
 // plus the §21.4d redaction + audit gate. Requires a desktop session (captures the real screen, consented by running this).
-// Windows-only. Run: node scripts/verify.mjs  (or: npm run verify)
+// Windows runs everything. macOS runs only the tools its backend supports (probe, capture_screen, poll_change) and
+// reports the Windows-only checks (read_ui, watch_capture, the WinForms redaction windows) as SKIP — the macOS
+// backend's own checks live in test-mac-backend.mjs / test-mac-audio.mjs. Run: node scripts/verify.mjs  (or: npm run verify)
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
@@ -13,13 +15,17 @@ import { spawn } from 'node:child_process';
 const dir = dirname(fileURLToPath(import.meta.url));
 const serverPath = join(dir, 'mcp-stdio.mjs');
 const ALPHA = 'VORTEXALPHA', GAMMA = 'VORTEXGAMMA';
-const reqDirs = () => { try { return readdirSync(tmpdir()).filter((n) => n.startsWith('vortex-cu-')); } catch { return []; } };
+// Capture work dirs only: `vortex-cu-tts-*` belongs to a reading another session's renderer may be playing right now.
+const reqDirs = () => { try { return readdirSync(tmpdir()).filter((n) => n.startsWith('vortex-cu-') && !n.startsWith('vortex-cu-tts-')); } catch { return []; } };
 const imgs = (res) => (res.content || []).filter((c) => c.type === 'image').length;
 const meta = (res) => { try { return JSON.parse((res.content.find((c) => c.type === 'text') || {}).text); } catch { return {}; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FULL = { x: 0, y: 0, w: 3840, h: 2160 };
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, skipped = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
+const WIN = process.platform === 'win32';
+const skip = (name, why) => { console.log(`  SKIP  ${name} — ${why}`); skipped++; };
+const result = () => `${pass} passed, ${fail} failed${skipped ? `, ${skipped} skipped` : ''}`;
 
 async function withServer(denyTitles, fn) {
   const env = { ...process.env, VORTEX_CU_DENY_TITLES: JSON.stringify(denyTitles || []), VORTEX_CU_DENY_PROCS: JSON.stringify([]) };
@@ -35,8 +41,10 @@ await withServer([], async (client) => {
   const probe = meta(await client.callTool({ name: 'probe', arguments: {} }));
   check('probe reports a display', probe.displayCount >= 1, `displays=${probe.displayCount}`);
 
-  const read = meta(await client.callTool({ name: 'read_ui', arguments: { target: 'foreground' } }));
-  check('read_ui returns a structured tree, 0 image tokens', read.elements >= 1 && read.imageTokens === 0, `elements=${read.elements}`);
+  if (WIN) {
+    const read = meta(await client.callTool({ name: 'read_ui', arguments: { target: 'foreground' } }));
+    check('read_ui returns a structured tree, 0 image tokens', read.elements >= 1 && read.imageTokens === 0, `elements=${read.elements}`);
+  } else skip('read_ui returns a structured tree, 0 image tokens', 'Windows-only tool');
 
   const cap = await client.callTool({ name: 'capture_screen', arguments: { boxW: 200, boxH: 150 } });
   check('capture_screen returns an inline image', imgs(cap) >= 1 && meta(cap).image === 'inline');
@@ -46,9 +54,18 @@ await withServer([], async (client) => {
   const p2 = meta(await client.callTool({ name: 'poll_change', arguments: { boxW: 200, boxH: 150 } }));
   check('poll_change baseline then continuity', p1.baseline === true && p2.baseline === false);
 
-  const w = meta(await client.callTool({ name: 'watch_capture', arguments: { frames: 2, intervalMs: 150, boxW: 200, boxH: 150, changeOnly: true } }));
-  check('watch_capture runs and returns frames', !!w.watch && Array.isArray(w.captures), `saved=${w.saved}`);
+  if (WIN) {
+    const w = meta(await client.callTool({ name: 'watch_capture', arguments: { frames: 2, intervalMs: 150, boxW: 200, boxH: 150, changeOnly: true } }));
+    check('watch_capture runs and returns frames', !!w.watch && Array.isArray(w.captures), `saved=${w.saved}`);
+  } else skip('watch_capture runs and returns frames', 'Windows-only tool');
 });
+
+// The redaction section opens real WinForms windows through PowerShell — Windows only.
+if (!WIN) {
+  skip('redaction + audit gate (WinForms test windows)', 'Windows-only; macOS denylist logic is covered by test-mac-backend.mjs');
+  console.log(`\n=== RESULT: ${result()} ===`);
+  process.exit(fail ? 1 : 0);
+}
 
 // ── 2. redaction + audit gate (§21.4d) ──
 console.log('\n=== redaction + audit gate ===');
@@ -109,5 +126,5 @@ if (existsSync(auditFile)) {
 check('no temp dir left behind after redaction tests', reqDirs().length === 0, `${reqDirs().length} leftover`);
 
 try { procA.kill(); } catch {} try { procB.kill(); } catch {}
-console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
+console.log(`\n=== RESULT: ${result()} ===`);
 process.exit(fail ? 1 : 0);

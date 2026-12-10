@@ -11,12 +11,12 @@
 import { spawnSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { readFileSync, readdirSync, unlinkSync, statSync, mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { createHmac, randomBytes } from 'node:crypto';
 import { NoiseFilter, resolveFilterConfig } from './noise-filter.mjs';
-import { sanitizeForSpeech, buildUtterance, estimateSpeechMs, SpeechBudget } from './speech-safety.mjs';
+import { sanitizeForSpeech, buildUtterance, estimateSpeechMs, SpeechBudget, lockWaitMsFromEnv } from './speech-safety.mjs';
 import { parseVlmConfig, vlmGate, buildChatBody, extractText, SYNTH_PNG_B64, DEFAULT_VLM_PROMPT } from './vlm.mjs';
 import { classifyActivity } from './activity.mjs';
 import { procTable, chainFromTable, sameInstance } from './proc-ancestry.mjs';
@@ -568,6 +568,9 @@ const TTS_VOICE = (TTS_ENGINE === 'supertonic' && !/^[MF][1-5]$/.test(TTS_VOICE_
   : (/^[MF][1-5]$/.test(TTS_VOICE_CFG) ? TTS_VOICE_CFG : 'F1');
 // macOS: Supertonic renderers in flight (each loads ONNX — bounded) and every speech child, killed on server exit.
 const macTtsChildren = new Set();   // live renderer processes (killed on server exit)
+// How long a macOS agent line may wait for another host's turn — the renderer reads the same env (default 60 s), so
+// the watchdogs below budget exactly that wait instead of a fixed 60 s.
+const MAC_LOCK_WAIT_MS = lockWaitMsFromEnv();
 const MAC_TTS_MAX = 4;              // queued + running utterances per server
 let macTtsPending = 0;
 let macTtsTail = Promise.resolve();
@@ -586,7 +589,7 @@ function macNeuralSpeak(utt, sargs, isAgent, renderMs) {
     catch { proc = null; }
     if (!proc) {   // couldn't even start the renderer — the agent's line still gets the built-in voice
       let fb = null;
-      if (isAgent && !SPEAK_TOWAV_DIR) { try { fb = MAC.spawnSay(utt, { priority: 'agent', maxMs: Math.min(300000, utt.length * 220 + 15000) }); } catch {} }
+      if (isAgent && !SPEAK_TOWAV_DIR) { try { fb = MAC.spawnSay(utt, { priority: 'agent', waitMs: MAC_LOCK_WAIT_MS, maxMs: Math.min(300000, utt.length * 220 + 15000) }); } catch {} }
       if (fb) { fb.once('exit', () => { finish(); resolve(); }); return; }
       finish(); return resolve();
     }
@@ -623,7 +626,7 @@ function macNeuralSpeak(utt, sargs, isAgent, renderMs) {
       // fallback can't be squeezed out by later lines (codex r4).
       if (isAgent && !SPEAK_TOWAV_DIR && !fine && !skippedBusy && !playing && !killedByUs && !cancelled) {
         let fb = null;
-        try { fb = MAC.spawnSay(utt, { priority: 'agent', maxMs: Math.min(300000, utt.length * 220 + 15000) }); } catch {}
+        try { fb = MAC.spawnSay(utt, { priority: 'agent', waitMs: MAC_LOCK_WAIT_MS, maxMs: Math.min(300000, utt.length * 220 + 15000) }); } catch {}
         if (fb) { fb.once('exit', () => { finish(); resolve(); }); return; }
       }
       finish(); resolve();
@@ -671,7 +674,10 @@ function writeJsonAtomic(p, obj) {
   renameSync(tmp, p);
 }
 try {
-  const payload = { engine: TTS_ENGINE, voice: TTS_VOICE, gain: TTS_GAIN, speed: TTS_SPEED, lang: TTS_LANG, modelDir: TTS_MODEL_DIR, agentMaxChars: AGENT_MAX_CHARS, pid: process.pid };
+  // modelDir absolute: the hook may run from another cwd. sayVoice: a macOS voice NAME the user configured (not a
+  // neural style id), so the hook's in-box fallback speaks with the same voice as the `speak` tool.
+  const sayVoice = plat === 'darwin' && TTS_VOICE_CFG && TTS_VOICE_CFG !== 'auto' && !/^[MF][1-5]$/.test(TTS_VOICE_CFG) ? TTS_VOICE_CFG : undefined;
+  const payload = { engine: TTS_ENGINE, voice: TTS_VOICE, gain: TTS_GAIN, speed: TTS_SPEED, lang: TTS_LANG, modelDir: resolvePath(TTS_MODEL_DIR), agentMaxChars: AGENT_MAX_CHARS, pid: process.pid, ...(sayVoice ? { sayVoice } : {}) };
   // One process-table snapshot serves the ancestor chain, our own creation stamp (lets the hook detect PID
   // reuse — Codex r1 #4), and the housekeeping prune of files whose publisher instance is gone. Best-effort:
   // on snapshot failure `hosts` degrades to [ppid] and `created` to null.
@@ -746,7 +752,7 @@ function reflexSpeak(kind, text) {
     if (TTS_ENGINE === 'say') {
       // macOS: in-box `say` (first ko_KR voice, or VORTEX_CU_TTS_VOICE when it names an installed voice). Same
       // lifecycle as below (watchdog + exactly-once budget release). Hosts take turns via the mac-audio speak lock.
-      child = MAC.spawnSay(utt, { priority, maxMs: isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS,
+      child = MAC.spawnSay(utt, { priority, waitMs: MAC_LOCK_WAIT_MS, maxMs: isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS,
         toFile: SPEAK_TOWAV_DIR ? join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.aiff`) : '' });
       if (!child) { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'busy' }; }
     } else if (TTS_ENGINE === 'supertonic' && plat === 'darwin') {
@@ -760,7 +766,7 @@ function reflexSpeak(kind, text) {
       if (isAgent) sargs.push('--max-chars', String(AGENT_MAX_CHARS));
       if (earcon) sargs.push('--earcon');
       if (SPEAK_TOWAV_DIR) sargs.push('--to-wav', join(SPEAK_TOWAV_DIR, `utt-${++speakSeq}.wav`));
-      const renderMs = (isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS) + 60000;   // + lock wait
+      const renderMs = (isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS) + MAC_LOCK_WAIT_MS;   // + lock wait
       child = macNeuralSpeak(utt, sargs, isAgent, renderMs);
       if (!child) { if (!isAgent) speechBudget.release(); return { ok: false, reason: 'busy' }; }
     } else if (TTS_ENGINE === 'supertonic') {
@@ -799,7 +805,7 @@ function reflexSpeak(kind, text) {
     // truncating a real long reply. Reflex/OCR (automatic, screen-derived) keeps the short 30s cap.
     // macOS Supertonic: the agent line may first WAIT for another host's turn (speak lock, up to 60 s), so its
     // watchdog gets that wait on top.
-    const killMs = (isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS) + (plat === 'darwin' && TTS_ENGINE === 'supertonic' && isAgent ? 60000 : 0);
+    const killMs = (isAgent ? Math.min(300000, utt.length * 220 + 15000) : MAX_SPEAK_MS) + (plat === 'darwin' && TTS_ENGINE === 'supertonic' && isAgent ? MAC_LOCK_WAIT_MS : 0);
     // macOS `say` handles carry their own playback timer (started when the utterance starts, not while queued),
     // so the spawn-time watchdog would kill a queued line before it plays (codex r2).
     const killer = (TTS_ENGINE === 'say' || (TTS_ENGINE === 'supertonic' && plat === 'darwin')) ? null : setTimeout(() => { try { child.kill(); } catch {} done(); }, killMs);

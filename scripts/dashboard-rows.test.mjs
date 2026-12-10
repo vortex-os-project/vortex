@@ -28,7 +28,7 @@ const plain = (h) => h.replace(/<[^>]*>/g, "");
 const iso = (s) => new Date(Date.now() - s * 1000).toISOString();
 const fresh = (id, extra = {}) => ({ id, kind: "remote", ok: true, stale: false, generatedAt: iso(10), ...extra });
 const hist = (v) => ({ step: 5, end: Date.now(), v });
-const mem = { label: "Unified memory", total: 128, used: 94, unit: "GiB", safety: 120, note: "stay resident", parts: [{ label: "model-a", size: 40, kind: "model" }, { label: "OS <b>x</b>", size: 12, kind: "system" }] };
+const mem = { label: "Unified memory", total: 128, used: 94, unit: "GiB", safety: 8, note: "stay resident", parts: [{ label: "model-a", size: 40, kind: "model" }, { label: "OS <b>x</b>", size: 12, kind: "system" }] };
 const doc = (resources, sources, items = []) => ({ resources, items, sources, notices: [] });
 const res = (id, extra = {}) => ({ id, label: id, kind: "gpu", state: "ok", slots: 2, ...extra });
 
@@ -111,7 +111,7 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   const bar = hook.memBar(mem);
   check("memory bar: parts as segments, free rest, labels below the bar (not inside segments)", (bar.match(/class="ms mk-/g) || []).length === 3 && bar.includes("mfree") && bar.indexOf('class="mbar"') < bar.indexOf('class="mlabels"') && !/<i class="ms[^>]*>[^<]+<\/i>/.test(bar), bar);
   check("memory bar: model segment is 40/128 wide, used text has one decimal", bar.includes("width:31.3%") && bar.includes("used 94.0 / 128.0GiB, 73%"), bar);
-  check("memory bar: parts below used get an 'Other used' remainder, safety line at 120/128", bar.includes("Other used") && bar.includes("left:93.8%") && bar.includes("safety line 120.0GiB"), bar);
+  check("memory bar: parts below used get an 'Other used' remainder, headroom line at total - safety = 120/128", bar.includes("Other used") && bar.includes("left:93.8%") && bar.includes("headroom line 120.0GiB"), bar);
   check("memory bar: every label is escaped", !bar.includes("<b>x") && bar.includes("OS &lt;b&gt;x&lt;/b&gt;"), bar);
   check("memory bar: a bar is thin (css 8px) and the safety line is optional", /\.dev2 \.mbar \{[^}]*height:8px/.test(page) && !hook.memBar({ ...mem, safety: undefined }).includes("mlimit"));
   for (const bad of [undefined, null, "x", { total: 0, used: 0 }, { total: 10, used: 11 }, { total: 10, used: -1 }, { total: "10", used: 1 }, { total: 10, used: NaN }]) if (hook.memBar(bad) !== "") { check("memory bar: invalid memory gives no bar", false, JSON.stringify(bad)); break; }
@@ -334,6 +334,57 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   check("scroll: pixel-shop scenes carry shop|source|resource", t.els.now.innerHTML.includes('data-scroll="shop|a|a:g"'));
   t.hook.view("b"); check("scroll: view B/A scenes carry scene|view", t.els.now.innerHTML.includes('data-scroll="scene|b"'));
   t.hook.view("list"); check("scroll: the list carries list|table", t.els.now.innerHTML.includes('data-scroll="list|table"') || !t.els.now.innerHTML.includes("nowtbl"));
+}
+
+// ---- review round 5: tooltip suppression is simple and only follows the pointer or a user's focus move
+{
+  const popNode = { hidden: true, style: {}, offsetHeight: 40, classList: { add() {}, remove() {} }, setAttribute() {}, set innerHTML(v) { this._h = v; }, get innerHTML() { return this._h || ""; } };
+  const mkSb = () => {
+    const t = sandbox("en", {});
+    t.sb.document.createElement = () => popNode; t.sb.document.body = { appendChild() {} }; t.sb.document.documentElement = { classList: { contains: () => false } };
+    t.sb.window.innerWidth = 1920; t.sb.window.innerHeight = 1000;
+    return t;
+  };
+  const mkItem = (id, sb, ev) => ({ id, getAttribute(a) { return a === "data-id" ? id : null; }, getBoundingClientRect: () => ({ left: 10, top: 10, bottom: 30, width: 20 }), classList: { add() {}, remove() {} }, contains: () => false,
+    focus() { sb.document.activeElement = this; ev.focusin({ target: { closest: () => this } }); } });
+  const items = [{ id: "i1", resource: "a:g", state: "running", title: "A", kind: "session", startedAt: iso(30) }, { id: "i2", resource: "a:g", state: "running", title: "B", kind: "session", startedAt: iso(30) }];
+  const esc = (hook) => hook.onEscape({ key: "Escape", defaultPrevented: false, preventDefault() {} });
+  { // (a) pointer on A, A pinned, Tab to a card button, refresh pushes A away, Esc: the next hover on A shows
+    const { hook, els, sb } = mkSb(); const ev = els.now.ev;
+    const A = mkItem("i1", sb, ev), btn = { getAttribute: () => null, closest: () => null };
+    els.now.contains = (n) => n === A || n === btn;
+    els.now.querySelector = (sel) => (sel.includes('data-id="i1"') ? A : null);
+    hook.set(doc([res("a:g")], [fresh("a")], items)); hook.view("c");
+    const target = (sel) => (sel === "[data-view]" || sel === "[data-card]" ? null : A);
+    ev.mouseover({ target: { closest: target } }); ev.click({ target: { closest: target } });
+    check("(a) pinned by click while the pointer is on A", hook.tipVisible());
+    sb.document.activeElement = btn; ev.focusin({ target: { closest: () => null } });
+    hook.set(doc([res("a:g")], [fresh("a")], items)); // refresh: the DOM is replaced, hover is forgotten
+    check("(a) the pinned tooltip survives the refresh", hook.tipVisible());
+    check("(a) Esc closes it", esc(hook) === "tip" && !hook.tipVisible());
+    ev.mouseover({ target: { closest: () => A } });
+    check("(a) the pointer is not known to be on A after the refresh, so the next hover on A shows", hook.tipVisible());
+  }
+  { // (b) focus on B, pointer on A, Esc closes A's tooltip, the refresh restores the focus to B: A stays closed until the pointer leaves
+    const { hook, els, sb } = mkSb(); const ev = els.now.ev;
+    const A = mkItem("i1", sb, ev), B = mkItem("i2", sb, ev);
+    els.now.contains = (n) => n === A || n === B;
+    els.now.querySelector = (sel) => (sel.includes('data-id="i2"') ? B : sel.includes('data-id="i1"') ? A : null);
+    hook.set(doc([res("a:g")], [fresh("a")], items)); hook.view("c");
+    sb.document.activeElement = B;
+    ev.mouseover({ target: { closest: () => A } }); ev.pointermove({ target: { closest: () => A } });
+    check("(b) hover shows A's tooltip", hook.tipVisible());
+    check("(b) Esc closes it", esc(hook) === "tip" && !hook.tipVisible());
+    hook.set(doc([res("a:g")], [fresh("a")], items)); // the refresh restores the focus to B (programmatic)
+    check("(b) the programmatic focus restore shows no tooltip", !hook.tipVisible());
+    ev.pointermove({ target: { closest: () => A } }); ev.mouseover({ target: { closest: () => A } });
+    check("(b) A's tooltip stays closed while the pointer stays on A", !hook.tipVisible());
+    ev.mouseout({ target: { closest: () => A }, relatedTarget: null }); ev.mouseover({ target: { closest: () => A } });
+    check("(b) after the pointer left A and came back it shows", hook.tipVisible());
+    // a user's focus move to a DIFFERENT item clears the suppression
+    esc(hook); ev.focusin({ target: { closest: () => B } });
+    check("(b) the user focusing another item shows that item's tooltip (and clears the mark)", hook.tipVisible());
+  }
 }
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
 process.exitCode = fails ? 1 : 0;

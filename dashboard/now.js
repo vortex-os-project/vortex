@@ -22,7 +22,7 @@
       lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
       sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
       moreSlots: (n, busy) => `슬롯 ${n}개 더${busy ? ` (실행 중 ${busy})` : ""}`,
-      cdDetails: "자세히", cdLess: "접기", cdWarnChip: (s) => `주의: ${s}`, cdMem: "메모리", cdFree: "여유", cdOther: "기타 사용", cdSafety: (n) => `안전선 ${n}GiB`,
+      cdDetails: "자세히", cdLess: "접기", cdWarnChip: (s) => `주의: ${s}`, cdMem: "메모리", cdFree: "여유", cdOther: "기타 사용", cdSafety: (n) => `여유선 ${n}GiB`,
       cdUsed: (u, t, p) => `사용 ${u} / ${t}GiB, ${p}%`, cd_model: "모델", cd_system: "시스템", cd_other: "기타",
       "ml:CPU": "CPU", "ml:Memory": "메모리", "ml:GPU": "GPU", "ml:GPU temp": "GPU 온도", "ml:VRAM": "VRAM",
     },
@@ -39,7 +39,7 @@
       lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
       moreSlots: (n, busy) => `+${n} more slots${busy ? ` (${busy} running)` : ""}`,
-      cdDetails: "Details", cdLess: "Less", cdWarnChip: (s) => `Warning: ${s}`, cdMem: "Memory", cdFree: "free", cdOther: "Other used", cdSafety: (n) => `safety line ${n}GiB`,
+      cdDetails: "Details", cdLess: "Less", cdWarnChip: (s) => `Warning: ${s}`, cdMem: "Memory", cdFree: "free", cdOther: "Other used", cdSafety: (n) => `headroom line ${n}GiB`,
       cdUsed: (u, t, p) => `used ${u} / ${t}GiB, ${p}%`, cd_model: "model", cd_system: "system", cd_other: "other",
       "ml:CPU": "CPU", "ml:Memory": "Memory", "ml:GPU": "GPU", "ml:GPU temp": "GPU temp", "ml:VRAM": "VRAM",
     },
@@ -63,7 +63,9 @@
   const hashView = (location.hash.match(/^#now-(a|b|c|list)$/) || [])[1];
   let DOC = null, ERR = null, VIEW = hashView || (VIEWS.includes(lsGet("vx.now.view")) ? lsGet("vx.now.view") : "a");
   let byId = new Map(), pinned = null, timer = null;
-  let curTip = null, tipOff = null, hoverId = null; // hoverId: the item under the pointer; // id of the item whose tooltip is shown; id whose tooltip Esc closed (no re-show until the pointer or focus moves on)
+  // tooltip state: curTip = item whose tooltip is shown; hoverId = item under the pointer (forgotten at every re-render, the DOM is
+  // replaced; found again on the next pointer move); tipOff = item whose tooltip Esc closed while it was under the pointer or focused
+  let curTip = null, tipOff = null, hoverId = null, restoring = false;
 
   // ── time ──
   function dur(ms) {
@@ -947,7 +949,8 @@
     return { label: typeof m.label === "string" ? m.label : "", total: m.total, used: m.used, parts, free: m.total - m.used,
       safety: num(m.safety) && m.safety > 0 && m.safety <= m.total ? m.safety : null, note: typeof m.note === "string" ? m.note : "" };
   }
-  // a thin bar: parts as segments, the free rest, an optional safety line; labels go BELOW the bar
+  // a thin bar: parts as segments, the free rest, an optional headroom line; labels go BELOW the bar.
+  // `safety` is the capacity to keep free (README, Memory budget), so the line is drawn at total - safety.
   function memBarHtml(mem, dim) {
     let mi = 0;
     const seg = (p) => `<i class="ms mk-${p.kind}${p.kind === "model" ? " mc" + (mi++ % 3) : ""}" style="width:${f2(p.size / mem.total * 100)}%" title="${esc(p.label + " " + f1(p.size) + "GiB")}"></i>`;
@@ -956,10 +959,10 @@
     mi = 0;
     const labels = mem.parts.map((p) => `<span class="ml"><i class="sw mk-${p.kind}${p.kind === "model" ? " mc" + (mi++ % 3) : ""}"></i><span class="mln">${esc(p.label)}</span> <span class="mlv">${esc(f1(p.size))}GiB</span></span>`).join("") +
       `<span class="ml"><i class="sw mfree"></i><span class="mln">${esc(tr("cdFree"))}</span> <span class="mlv">${esc(f1(mem.free))}GiB</span></span>` +
-      (mem.safety !== null ? `<span class="ml msafe">${esc(tr("cdSafety", f1(mem.safety)))}</span>` : "");
+      (mem.safety !== null ? `<span class="ml msafe" title="${esc(f1(mem.safety) + "GiB")}">${esc(tr("cdSafety", f1(mem.total - mem.safety)))}</span>` : "");
     const pct = Math.round(mem.used / mem.total * 100), used = tr("cdUsed", f1(mem.used), f1(mem.total), pct);
     return `<div class="dmem${dim ? " dim" : ""}"><div class="dmemh"><b>${esc(mem.label || tr("cdMem"))}</b><span class="dmemu">${esc(used)}</span></div>` +
-      `<div class="mbarw"><div class="mbar" role="img" aria-label="${esc(used)}">${segs}</div>${mem.safety !== null ? `<span class="mlimit" style="left:${f2(mem.safety / mem.total * 100)}%"></span>` : ""}</div>` +
+      `<div class="mbarw"><div class="mbar" role="img" aria-label="${esc(used)}">${segs}</div>${mem.safety !== null ? `<span class="mlimit" style="left:${f2((mem.total - mem.safety) / mem.total * 100)}%"></span>` : ""}</div>` +
       `<div class="mlabels">${labels}</div>${mem.note ? `<div class="dmemn">${esc(mem.note)}</div>` : ""}</div>`;
   }
   // meter history as a thin line: one sub-path per run of numbers, so a null (gap) is never bridged
@@ -1076,6 +1079,7 @@
   function render() {
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
+    hoverId = null; // the DOM is replaced below: what is under the pointer is unknown until it moves
     // the separate #devices column is only hidden (by CSS, on this class) while the pixel-shop view is shown
     const wide = typeof root.closest === "function" ? root.closest(".wide") : null;
     if (wide && wide.classList) wide.classList.toggle("rows", VIEW === "c");
@@ -1108,7 +1112,7 @@
     [...scrolled].forEach((el, i) => { const left = keepScroll.get(scrollKey(el, i)); if (left) el.scrollLeft = left; });
     if (keepFocus) {
       const el = root.querySelector(`[${keepFocus[0]}="${CSS.escape(keepFocus[1])}"]`);
-      if (el) el.focus({ preventScroll: true });
+      if (el) { restoring = true; try { el.focus({ preventScroll: true }); } finally { restoring = false; } } // programmatic: no tooltip logic
     }
     if (pinned) {
       const el = root.querySelector(`[data-id="${CSS.escape(pinned)}"]`);
@@ -1202,10 +1206,18 @@
     root.__nowWired = true;
     const itOf = (e) => e.target.closest && e.target.closest(".it[data-id]");
     // a tooltip that Esc closed stays closed for its item until the pointer leaves it or the focus moves to another item
-    const mayShow = (g) => { const id = g.getAttribute("data-id"); if (tipOff !== null && tipOff !== id) tipOff = null; return !pinned && tipOff !== id; };
+    // tipOff is cleared only when the pointer leaves that item, or the focus moves to a DIFFERENT item by the user
+    const mayShow = (g) => !pinned && tipOff !== g.getAttribute("data-id");
     root.addEventListener("mouseover", (e) => { const g = itOf(e); if (!g) return; hoverId = g.getAttribute("data-id"); if (mayShow(g)) showPop(g); });
+    root.addEventListener("pointermove", (e) => { const g = itOf(e); hoverId = g ? g.getAttribute("data-id") : null; });
     root.addEventListener("mouseout", (e) => { const g = itOf(e); if (g && !g.contains(e.relatedTarget)) { const id = g.getAttribute("data-id"); if (hoverId === id) hoverId = null; if (tipOff === id) tipOff = null; hidePop(false); } });
-    root.addEventListener("focusin", (e) => { const g = itOf(e); if (g && mayShow(g)) showPop(g); });
+    root.addEventListener("focusin", (e) => {
+      if (restoring) return; // the refresh gave the focus back: not a user action
+      const g = itOf(e);
+      if (!g) return;
+      if (tipOff !== null && tipOff !== g.getAttribute("data-id")) tipOff = null;
+      if (mayShow(g)) showPop(g);
+    });
     root.addEventListener("focusout", () => hidePop(false));
     root.addEventListener("click", (e) => {
       const tab = e.target.closest("[data-view]");
@@ -1217,7 +1229,6 @@
       togglePin(g);
     });
     root.addEventListener("keydown", (e) => {
-      if (e.key === "Tab") tipOff = null;
       const tab = e.target.closest("[data-view]");
       if (tab && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
         const i = VIEWS.indexOf(VIEW), n = VIEWS[(i + (e.key === "ArrowRight" ? 1 : VIEWS.length - 1)) % VIEWS.length];
