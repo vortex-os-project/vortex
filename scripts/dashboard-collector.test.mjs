@@ -4,7 +4,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
-import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
+import { freePorts, failUnlessOwn } from "./lib/free-port.mjs";
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -269,9 +269,11 @@ export default function run(cmd, args, o) {
 const serverJs = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url));
 const get = (port, path) => new Promise((resolve, reject) => {
   const t0 = Date.now();
-  http.get({ host: "127.0.0.1", port, path }, (r) => {
+  const req = http.get({ host: "127.0.0.1", port, path, timeout: 1500 }, (r) => {
     let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => { try { resolve({ ms: Date.now() - t0, body: JSON.parse(b) }); } catch (e) { reject(e); } });
-  }).on("error", reject);
+  });
+  req.on("timeout", () => req.destroy(new Error("request timeout")));
+  req.on("error", reject);
 });
 async function startServer(port, mode) {
   writeFileSync(modeFile, mode);
@@ -282,6 +284,7 @@ async function startServer(port, mode) {
   for (let i = 0; i < 150 && !up; i++) {
     try { const r = await get(port, "/api/server"); up = r.body?.server?.pid === proc.pid; if (!up) await sleep(100); } catch { await sleep(100); }
   }
+  failUnlessOwn(up, port, proc); // never talk to (or pass on) a server that is not our own child
   return { proc, up, startMs: Date.now() - t0 };
 }
 const [P1, P2, P3] = await freePorts(3);

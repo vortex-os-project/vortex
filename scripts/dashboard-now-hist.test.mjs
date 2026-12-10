@@ -5,7 +5,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
-import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
+import { freePorts, isOwnServer } from "./lib/free-port.mjs";
 import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -197,7 +197,7 @@ const src = http.createServer((req, res) => {
 }).listen(PORT_SRC, "127.0.0.1");
 
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore" });
-const get = async () => { const t = Date.now(); const d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); return { d, ms: Date.now() - t }; };
+const get = async () => { const t = Date.now(); const d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); return { d, ms: Date.now() - t }; };
 const sm = (d, id) => d.sources.find((s) => s.id === id);
 try {
   let first;

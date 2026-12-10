@@ -4,7 +4,7 @@
 import http from "node:http";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
-import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
+import { freePorts, isOwnServer } from "./lib/free-port.mjs";
 import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,7 +131,7 @@ const doc = { schema: "vortex-now/1", generatedAt: new Date().toISOString(), ite
 ] };
 const src = http.createServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(J(doc)); }).listen(PORT_SRC, "127.0.0.1");
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore" });
-const get = async () => (await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json());
+const get = async () => (await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json());
 try {
   let d;
   for (let i = 0; i < 80; i++) { await sleep(250); try { if (!(await isOwnServer(PORT_DASH, dash))) continue; d = await get(); if (d.resources.some((r) => r.id === "lab:box")) break; } catch { /* not up yet */ } }

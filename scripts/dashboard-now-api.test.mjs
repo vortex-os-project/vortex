@@ -6,7 +6,7 @@ import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort, freePorts, isOwnServer } from "./lib/free-port.mjs";
+import { freePorts, isOwnServer, failUnlessOwn } from "./lib/free-port.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "vx-nowsrv-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
@@ -145,12 +145,14 @@ const src = http.createServer((req, res) => {
 const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let doc;
+let own = false;
 // sources are refreshed in the background: after a config change, poll until the wanted state shows
-const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); if (pred(d)) return d; await sleep(250); } return d; };
+const nowUntil = async (pred) => { let d; for (let i = 0; i < 60; i++) { d = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); if (pred(d)) return d; await sleep(250); } return d; };
 for (let i = 0; i < 40; i++) {
   await sleep(250);
-  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json(); break; } catch { /* not up yet */ }
+  try { if (!(await isOwnServer(PORT_DASH, dash))) continue; own = true; doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json(); break; } catch { /* not up yet */ }
 }
+failUnlessOwn(own, PORT_DASH, dash);
 // every configured source must have left "no report yet" before anything is asserted
 doc = await nowUntil((d) => d.sources.filter((x) => x.id !== "local").every((x) => x.error !== "no report yet"));
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process.exitCode = 1; };
@@ -187,7 +189,7 @@ const filler = JSON.stringify({ type: "assistant", timestamp: iso(Date.now()), m
 let blob = ""; while (blob.length < 2 * 1024 * 1024) blob += filler;
 const notice = ["<task-notification>", "<task-id>late1</task-id>", "<status>killed</status>", "</task-notification>"].join(NL);
 appendFileSync(transcript, blob + JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: iso(Date.now()), content: notice }) + NL + blob);
-doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`)).json();
+doc = await (await fetch(`http://127.0.0.1:${PORT_DASH}/api/now`, { signal: AbortSignal.timeout(3000) })).json();
 ok(st("late1") === "stopped", `notice after 2 MB appended, followed by 2 MB more, still found (state=${st("late1")})`);
 ok(st("real1") === "done", "earlier notice still remembered after incremental reads");
 const raw = JSON.stringify(doc);

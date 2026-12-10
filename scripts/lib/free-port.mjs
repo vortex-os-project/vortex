@@ -3,21 +3,25 @@
 import net from "node:net";
 
 // Reserve n distinct free loopback ports (all held open together so they cannot repeat), then release them.
+// Close never waits on a stranger: accepted sockets are destroyed and there is an overall timeout.
 export async function freePorts(n = 1) {
   const servers = [];
+  const socks = new Set();
   try {
     for (let i = 0; i < n; i++) {
-      const s = net.createServer();
+      const s = net.createServer((c) => { socks.add(c); c.on("close", () => socks.delete(c)); c.destroy(); });
       await new Promise((resolve, reject) => { s.once("error", reject); s.listen(0, "127.0.0.1", resolve); });
       servers.push(s);
     }
     return servers.map((s) => s.address().port);
   } finally {
-    await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
+    for (const c of socks) c.destroy();
+    await Promise.race([
+      Promise.all(servers.map((s) => new Promise((r) => s.close(r)))),
+      new Promise((r) => setTimeout(r, 2000)),
+    ]);
   }
 }
-
-export async function freePort() { return (await freePorts(1))[0]; }
 
 // True only when /api/server on `port` reports the pid of `child` (not some other run's server).
 export async function isOwnServer(port, child) {
@@ -26,4 +30,12 @@ export async function isOwnServer(port, child) {
     const j = await r.json();
     return !!child?.pid && j?.server?.pid === child.pid;
   } catch { return false; }
+}
+
+// After a start-wait: if our own server was never confirmed, fail loudly (port and pid) and stop.
+export function failUnlessOwn(confirmed, port, child) {
+  if (confirmed) return;
+  console.log(`FAIL own dashboard server not confirmed on port ${port} (spawned child pid ${child?.pid}); refusing to continue`);
+  try { child?.kill(); } catch { /* already gone */ }
+  process.exit(1);
 }
