@@ -26,7 +26,9 @@ writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: {
   { id: ["local"], label: "ArrayImpostor", url: `http://127.0.0.1:${FAKE}/local` },
   { id: 7, label: "NumId", url: `http://127.0.0.1:${FAKE}/local` },
   { id: "lab", label: "Lab", url: `http://127.0.0.1:${FAKE}/lab` },
-  { id: "lab", label: "LabDup", url: `http://127.0.0.1:${FAKE}/local` },
+  // one id namespace: an id used twice rejects every entry with it (never fetched)
+  { id: "dup", label: "Dup1", url: `http://127.0.0.1:${FAKE}/local` },
+  { id: "dup", label: "Dup2", url: `http://127.0.0.1:${FAKE}/local` },
 ] } } }));
 // A random high port, so an older dashboard already listening on a fixed port cannot answer for this one.
 const PORT = 20000 + Math.floor(Math.random() * 20000);
@@ -207,7 +209,7 @@ try {
   check("the maintenance alias reaches the client as maint (server path)", gpu?.state === "maint", JSON.stringify(gpu));
   check("a remote source with the reserved id local is rejected: one local source, never fetched", nowDoc.sources.filter((x) => x.id === "local").length === 1 && nowDoc.sources.find((x) => x.id === "local").kind === "local" && hits.local === 0 && !nowDoc.sources.some((x) => x.label === "Impostor"), JSON.stringify(nowDoc.sources) + " hits=" + hits.local);
   check("array and number ids are rejected (reserved-id check cannot be bypassed)", !nowDoc.sources.some((x) => x.label === "ArrayImpostor" || x.label === "NumId") && !nowDoc.resources.some((r) => /ArrayImpostor/.test(r.label || "")) && hits.local === 0, JSON.stringify(nowDoc.sources));
-  check("two sources with the same id yield one source: the first", nowDoc.sources.filter((x) => x.id === "lab").length === 1 && nowDoc.sources.find((x) => x.id === "lab").label === "Lab" && !nowDoc.sources.some((x) => x.label === "LabDup"), JSON.stringify(nowDoc.sources));
+  check("two sources with the same id are both rejected: one refused entry, never fetched", nowDoc.sources.filter((x) => x.id === "dup").length === 1 && nowDoc.sources.find((x) => x.id === "dup").error === "duplicate id" && !nowDoc.sources.some((x) => /^Dup/.test(x.label)) && hits.local === 0, JSON.stringify(nowDoc.sources));
   check("the other remote source still works", hits.lab > 0 && nowDoc.sources.some((x) => x.id === "lab" && x.ok === true));
 } finally {
   fake.close();

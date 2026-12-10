@@ -17,6 +17,13 @@
  *
  * Multi-instance safety mirrors launch.mjs: a server is only ever stopped when
  * the identity it reports (`dataDir`) belongs to THIS instance.
+ *
+ * Authenticated remote sources (dashboard.now.feeds, see dashboard/now-feeds.mjs):
+ *   vortex dashboard feeds approve <id>                  show exactly what would be sent
+ *                                                        (TLS check only, no credential)
+ *   vortex dashboard feeds approve <id> --confirm <code> record that approval
+ *   vortex dashboard feeds revoke <id>                   revoke; returns once the running
+ *                                                        dashboard has applied it
  */
 
 import http from "node:http";
@@ -175,6 +182,7 @@ export async function runDashboardCli(
     validPort(process.env.VORTEX_DASHBOARD_PORT) ??
     7777;
   const dataDir = join(instanceRoot, "data");
+  if (sub === "feeds") return runFeedsCommand(argv.slice(1), instanceRoot, port, out, err);
 
   if (sub === "enable" || sub === "disable") {
     const on = sub === "enable";
@@ -250,7 +258,7 @@ export async function runDashboardCli(
   }
 
   if (sub !== "start") {
-    err(`unknown dashboard subcommand: ${sub} (use: start | status | stop | enable | disable)\n`);
+    err(`unknown dashboard subcommand: ${sub} (use: start | status | stop | enable | disable | feeds)\n`);
     return 1;
   }
 
@@ -275,4 +283,31 @@ export async function runDashboardCli(
     return 1;
   }
   return res.status ?? 1;
+}
+
+/**
+ * `vortex dashboard feeds approve|revoke <id>`: the logic ships in the packaged dashboard/now-feeds.mjs, shared
+ * with the server (one implementation of the snapshot, fingerprint and record rules). `port` is where this
+ * instance's dashboard is looked for; the records' lock also names the port of the server that owns them.
+ */
+async function runFeedsCommand(
+  argv: readonly string[],
+  instanceRoot: string,
+  port: number,
+  out: (s: string) => void,
+  err: (s: string) => void,
+): Promise<number> {
+  const dir = resolveDashboardDir();
+  if (!dir || !existsSync(join(dir, "now-feeds.mjs"))) {
+    err("dashboard files with authenticated source support not found in this @vortex-os/base install\n");
+    return 1;
+  }
+  const { pathToFileURL } = await import("node:url");
+  const mod = (await import(pathToFileURL(join(dir, "now-feeds.mjs")).href)) as {
+    runFeedsCli(
+      argv: readonly string[],
+      opts: { instanceRoot: string; port: number; out: (s: string) => void; err: (s: string) => void },
+    ): Promise<number>;
+  };
+  return mod.runFeedsCli(argv, { instanceRoot, port, out, err });
 }
