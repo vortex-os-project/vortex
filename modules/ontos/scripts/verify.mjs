@@ -3868,7 +3868,7 @@ console.log("\n[extraction sync]");
         proc.kill("SIGKILL");
         // POSIX: `until` blocks the event loop, so Node cannot reap the killed child — it stays a zombie whose pid
         // still answers kill(pid, 0). A zombie has exited and released its files and locks, so it counts as dead.
-        const zombie = () => process.platform !== "win32" && /^Z/.test(String(spawnSync("ps", ["-o", "stat=", "-p", String(proc.pid)], { encoding: "utf8" }).stdout || "").trim());
+        const zombie = () => process.platform !== "win32" && /^Z/.test(String(spawnSync("/bin/ps", ["-o", "stat=", "-p", String(proc.pid)], { encoding: "utf8", timeout: 2000 }).stdout || "").trim());
         const dead = () => { try { process.kill(proc.pid, 0); return zombie(); } catch { return true; } };
         assert.ok(until(dead, 10000), "holder died");
         assert.ok(until(tryWrite, 5000), "the OS released the lock — no stale state");

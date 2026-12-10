@@ -19,11 +19,15 @@ const PROVENANCE = { ocr: '화면 글자: ', vision: '로컬 비전: ' };
 // whitespace, trim, and cap. Optionally redact long opaque tokens (api-key / hash / base64-like runs of
 // 20+ url-safe chars) which are almost never legitimate spoken content — but leave plain digit groups and
 // words alone so a game's money/population/score still reads naturally.
+// Long opaque runs (api keys, hashes, base64) → "[가림]". Shared with the reply-voice hook so a reading never
+// says aloud what the `speak` tool would have masked.
+export function redactOpaqueTokens(s) { return String(s ?? '').replace(/[A-Za-z0-9+/_-]{20,}/g, '[가림]'); }
+
 export function sanitizeForSpeech(text, { maxChars = 300, redactTokens = true } = {}) {
   let s = typeof text === 'string' ? text : String(text ?? '');
   if (s.length > maxChars * 8) s = s.slice(0, maxChars * 8);   // hard pre-cap BEFORE the regex passes, so an induced huge input can't waste CPU / blow a command line (codex r1 LOW)
   s = s.replace(/\p{C}/gu, ' ');
-  if (redactTokens) s = s.replace(/[A-Za-z0-9+/_-]{20,}/g, '[가림]');
+  if (redactTokens) s = redactOpaqueTokens(s);
   s = s.replace(/\s+/g, ' ').trim();
   if (s.length > maxChars) s = s.slice(0, maxChars).trim();
   return s;
