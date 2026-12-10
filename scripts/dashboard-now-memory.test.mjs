@@ -44,8 +44,9 @@ const base = (extra = {}) => ({ total: 128, used: 60, unit: "GiB", ...extra });
   ok(nm(base({ used: 10, parts: [{ label: "a", size: 6 }, { label: "b", size: 4.04 }] })) !== undefined, "parts sum a hair above used (within 0.05) is tolerated");
   const rem = nm(base({ used: 10, parts: [{ label: "a", size: 6 }] }));
   ok(J(rem.parts) === J([{ label: "a", size: 6 }, { label: "other", size: 4, kind: "other" }]), "parts below used: a remainder part is appended");
-  ok(nm(base({ used: 10, parts: [{ label: "a", size: 9.95 }] })).parts.length === 1, "a remainder below 0.1 GiB is not added");
-  ok(nm(base({ used: 10, parts: [{ label: "a", size: 9.9 }] })).parts.length === 2, "a remainder of 0.1 GiB is added");
+  ok(nm(base({ used: 10, parts: [{ label: "a", size: 10 }] })).parts.length === 1, "no remainder when the parts fill used");
+  ok(J(nm(base({ used: 1, parts: [{ label: "a", size: 1.05 }] })).parts) === J([{ label: "a", size: 1 }]), "part sizes are floored to tenths (1.05 becomes 1.0)");
+  ok(nm(base({ used: 10, parts: [{ label: "a", size: 9.9 }] })).parts.length === 2 && nm(base({ used: 10, parts: [{ label: "a", size: 9.95 }] })).parts[1].size === 0.1, "a remainder of 0.1 GiB is added (flooring makes 9.95 leave 0.1)");
   ok(nm(base({ parts: "nope" })).parts.length === 1 && nm(base({ parts: [null, 5, "x", []] })).parts.length === 1, "malformed parts are skipped");
   const kk = nm(base({ used: 5, parts: [{ label: "a", size: 5, kind: "gpu" }, { label: "b", size: 0, kind: "System" }] })).parts;
   ok(J(kk) === J([{ label: "a", size: 5 }, { label: "b", size: 0, kind: "system" }]), "an unknown kind is omitted, a known one is kept (case-insensitive)");
@@ -86,6 +87,30 @@ const base = (extra = {}) => ({ total: 128, used: 60, unit: "GiB", ...extra });
   ok(!J(nm(base({ safety: 8 }))).includes("null"), "no null in output");
   const fl = nm({ total: 1, used: 0.25, parts: [{ label: "a", size: 0.1 }, { label: "b", size: 0.2 }] });
   ok(fl && fl.parts.length === 2, "float noise: parts 0.1 + 0.2 against used 0.25 (sum 0.30000000000000004) keeps memory");
+}
+
+{ // plausibility cap
+  ok(nm({ total: 1_000_000, used: 1 }) !== undefined && nm({ total: 1_000_001, used: 1 }) === undefined && nm({ total: 1_000_000, used: 1_000_001 }) === undefined, "total or used above 1,000,000 GiB drops memory");
+  ok(nm(base({ used: 1, parts: [{ label: "a", size: 1_000_001 }, { label: "b", size: 1 }] })).parts.length === 1, "a part size above the cap is skipped");
+  ok(nm(base({ safety: 1_000_001 })).safety === undefined && nm({ total: 1_000_000, used: 1_000_000, parts: [{ label: "a", size: 1_000_000 }] })?.parts[0].size === 1_000_000, "safety above the cap omitted; exact large boundary passes");
+}
+{ // property: every kept output is consistent and stable when fed back
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const val = () => pick([0, 0.05, 0.1, 0.25, 0.3, 1, 1.05, 7.25, 33.349, 59.94, 119.96, rnd() * 200, rnd() * 1e6, 1e6, 999999.95, 1e6 + 1, 1e308, Number.MAX_VALUE, NaN, Infinity, -1]);
+  let kept = 0, bad = 0;
+  for (let i = 0; i < 20000; i++) {
+    const total = val(), used = rnd() < 0.5 ? val() : total * rnd();
+    const parts = Array.from({ length: Math.floor(rnd() * 12) }, () => ({ label: "p" + i, size: rnd() < 0.5 ? val() : (used / 3) * rnd() * 2, kind: pick(["model", "system", "other", "free", "x", undefined]) }));
+    const m = nm({ total, used, parts, safety: rnd() < 0.5 ? val() : undefined });
+    if (!m) continue;
+    kept++;
+    const sum = m.parts.reduce((a, p) => a + p.size, 0);
+    const finite = [m.total, m.used, ...m.parts.map((p) => p.size), ...(m.safety === undefined ? [] : [m.safety])].every(Number.isFinite);
+    if (!finite || sum > m.used + 1e-6 || m.used > m.total || m.parts.length > 8 || J(nm(m)) !== J(m) || J(m).includes("null")) { bad++; if (bad < 4) console.log("counterexample", J({ total, used, parts }), J(m)); }
+  }
+  ok(kept > 500 && bad === 0, `property: ${kept} kept outputs are finite, sum(parts) <= used <= total, <= 8 parts, and stable when re-fed (bad: ${bad})`);
 }
 
 // ---- the real server with a fake remote source ----

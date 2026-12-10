@@ -177,24 +177,31 @@ memory), always in GiB:
 
 The server checks it and drops the whole `memory` (the resource itself stays) when it is unusable:
 
-- `total` must be a finite number above 0, `used` a finite number with `0 <= used <= total`. `unit`, if
-  sent, must be `"GiB"` (another unit drops `memory`; a missing one is accepted).
+- `total` must be a finite number above 0, `used` a finite number with `0 <= used <= total`. Any
+  `total`, `used`, part `size` or `safety` above 1,000,000 GiB (or not finite) is invalid: it drops `memory`
+  (`total`, `used`), skips the part (`size`) or omits the field (`safety`). `unit`, if sent, must be `"GiB"`
+  (another unit drops `memory`; a missing one is accepted).
 - `parts`: what the used memory consists of. Each part needs a short `label` (control characters removed,
-  at most 40 characters) and a finite `size >= 0`; a part failing this is skipped. `kind` is optional and
-  one of `model`, `system`, `other` (anything else is omitted). A part whose label is `free` (any case) or
-  whose kind is `free` is ignored: free memory is never sent, the client draws `total - used`.
-  Only the first 64 entries of `parts` are scanned, and of those only the first 8 valid parts are kept; the rest is not kept and is covered by the remainder rule. A size or total too large to be a finite number after rounding counts as invalid (a part is skipped, `total` or `used` drops `memory`, `safety` is omitted).
-- Parts are never rescaled. If their sizes add up to more than `used` (by more than 0.05 GiB), the whole
-  `memory` is dropped. If they add up to less, the server appends the rest as
-  `{ "label": "other", "size": used - sum, "kind": "other" }`, but only when the rest is at least 0.1 GiB. The
+  at most 40 characters) and a size that is valid and `>= 0`; a part failing this is skipped. `kind` is
+  optional and one of `model`, `system`, `other` (anything else is omitted). A part whose label is `free`
+  (any case) or whose kind is `free` is ignored: free memory is never sent, the client draws `total - used`.
+  Only the first 64 entries of `parts` are scanned, and of those only the first 8 valid parts are kept; the
+  rest is not kept and is covered by the remainder rule.
+- Arithmetic is done in whole tenths of a GiB. `total` and `used` are rounded to the nearest tenth; each part
+  size is FLOORED to a tenth (1.05 becomes 1.0), so the parts never add up to more than `used`.
+- Parts are never rescaled. If the raw sizes add up to more than `used` (by more than 0.05 GiB plus 1e-9 of
+  `used`), the whole `memory` is dropped. Otherwise, if the (floored) parts add up to less than `used` by at
+  least 0.1 GiB, the server appends the rest as `{ "label": "other", "size": used - sum, "kind": "other" }`. The
   result never has more than 8 parts: when 8 are already there and a remainder is needed, the last part is
   merged into the remainder.
-- `safety` (optional, a reserved headroom line in GiB) is kept only when `0 < safety <= total`, otherwise
-  just that field is omitted.
+- `safety` (optional, a reserved headroom line in GiB) is kept only when `0 < safety <= total` (rounded to a
+  tenth), otherwise just that field is omitted.
 - `note` (optional) is a short plain string (control characters removed, at most 60 characters), for
   example `model info unavailable`.
-- All numbers are rounded to 1 decimal. Unknown keys, here and inside parts, are dropped. Strings stay plain
-  text; the page escapes them when drawing.
+- Unknown keys, here and inside parts, are dropped. Strings stay plain text; the page escapes them when
+  drawing.
+- The output is stable: feeding the server's own output through the same rules returns it unchanged. It is
+  always finite, with `sum(parts) <= used <= total` and at most 8 parts.
 
 Sources that do not send `memory` are unaffected. This PC does not get a `memory` yet; the server has a
 helper that builds a single-pool bar from the collector's GPU values (`localGpuMemory` in
