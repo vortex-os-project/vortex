@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, copyFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePorts, ownStatus, failUnlessOwn, cleanupOnExit } from "./lib/free-port.mjs";
 import {
   BUILTIN_REGISTRY, buildRegistry, validateEntry, hasToken, detectTools, procMatches, parseComputeApps, parseCimRows, cimScript,
   parseProcCmdline, parseProcStat, parsePs, createConfigReader, cimRules, cimRulesInput, createAiDetector, aiMemory, AI_USER_TOOLS_MAX, listProcProcs,
@@ -383,6 +384,8 @@ if (process.platform === "win32") {
 
 // ---- 7. the real server ----
 const dir = mkdtempSync(join(tmpdir(), "vx-aidetect-"));
+const children = [];
+cleanupOnExit({ children, dirs: [dir] });
 const runnerFile = join(dir, "runner.mjs");
 writeFileSync(runnerFile, `export default function run(cmd, args) {
   const a = String(args && args[0]);
@@ -395,7 +398,8 @@ const serverJs = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.ur
 const getJson = (port, path) => new Promise((resolve, reject) => {
   http.get({ host: "127.0.0.1", port, path }, (r) => { let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } }); }).on("error", reject);
 });
-async function run(port, { procs, config, gpu = "1", bom = false }) {
+async function run({ procs, config, gpu = "1", bom = false }) {
+  const [port] = await freePorts(1);
   const root = mkdtempSync(join(dir, "inst-"));
   mkdirSync(join(root, ".agent"), { recursive: true });
   mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
@@ -405,11 +409,16 @@ async function run(port, { procs, config, gpu = "1", bom = false }) {
   let out = "";
   const proc = spawn(process.execPath, [serverJs, "--port", String(port), "--data-dir", join(root, "data")], {
     env: { ...process.env, VORTEX_DASHBOARD_COLLECTOR_RUNNER: runnerFile, VORTEX_DASHBOARD_AI_PROCS: procsFile, VX_TEST_GPU: gpu }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  children.push(proc);
   proc.stdout.on("data", (d) => (out += d)); proc.stderr.on("data", (d) => (out += d));
   try {
-    let now = null;
-    for (let i = 0; i < 100 && !now; i++) { try { now = await getJson(port, "/api/now"); } catch { await sleep(100); } }
-    if (!now) return { up: false };
+    let now = null, own = false;
+    for (let i = 0; i < 100 && !own; i++) {
+      const st = await ownStatus(port, proc);
+      if (st === "own") own = true; else if (st === "foreign" || st === "exited") break; else await sleep(100);
+    }
+    failUnlessOwn(own, port, proc); // never trust an answer from a server that is not our own child
+    now = await getJson(port, "/api/now");
     await sleep(600); // the first scan runs at start
     now = await getJson(port, "/api/now");
     const status = await getJson(port, "/api/status");
@@ -417,19 +426,19 @@ async function run(port, { procs, config, gpu = "1", bom = false }) {
   } finally { proc.kill(); await sleep(150); }
 }
 try {
-  const a = await run(7794, { procs: COMFY, config: { aiTools: [{ id: "mytool", name: "My Tool", category: "audio", match: { exe: ["mytool"] } }] } });
+  const a = await run({ procs: COMFY, config: { aiTools: [{ id: "mytool", name: "My Tool", category: "audio", match: { exe: ["mytool"] } }] } });
   ok(a.up && a.local?.memory?.total === 24 && a.local.memory.used === 6, `server: tool on the GPU gives the local memory bar (${J(a.local?.memory)})`);
   ok(a.local?.memory?.parts?.[0]?.label === "ComfyUI, My Tool" && a.local.memory.note === "AI in use: ComfyUI (image), My Tool (audio)", `server: label and note from the tool names (${J(a.local?.memory?.parts)})`);
   ok(!a.text.includes("SERVER-MARK-123") && !a.out.includes("SERVER-MARK-123"), "server: the command line secret is in no API response and no output");
   ok(a.status.gpu?.name === "Test GPU" && !("memory" in a.status), "server: /api/status is unchanged");
-  const b = await run(7795, { procs: { procs: [{ pid: 1, name: "notepad.exe" }], gpuPids: null } });
+  const b = await run({ procs: { procs: [{ pid: 1, name: "notepad.exe" }], gpuPids: null } });
   ok(b.up && b.local && b.local.memory === undefined && Array.isArray(b.local.meters), "server: no tool detected means no local memory bar");
-  const c = await run(7796, { procs: COMFY, gpu: "0" });
+  const c = await run({ procs: COMFY, gpu: "0" });
   ok(c.up && c.local && c.local.memory === undefined, "server: a tool but no GPU gives no memory bar");
-  const d = await run(7797, { procs: COMFY, config: { aiDetect: false } });
+  const d = await run({ procs: COMFY, config: { aiDetect: false } });
   ok(d.up && d.local && d.local.memory === undefined, "server: dashboard.aiDetect false turns detection off");
-  const e = await run(7798, { procs: { procs: [{ pid: 7, name: "python.exe", cmdline: "python ComfyUI/main.py" }], gpuPids: [99] } });
+  const e = await run({ procs: { procs: [{ pid: 7, name: "python.exe", cmdline: "python ComfyUI/main.py" }], gpuPids: [99] } });
   ok(e.up && e.local && e.local.memory === undefined, "server: a tool that is not on the GPU gives no memory bar");
-  const g = await run(7790, { procs: COMFY, config: { aiDetect: false }, bom: true });
+  const g = await run({ procs: COMFY, config: { aiDetect: false }, bom: true });
   ok(g.up && g.local && g.local.memory === undefined, "server: a BOM config with aiDetect false keeps detection off");
 } finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
