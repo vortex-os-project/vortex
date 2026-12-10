@@ -121,7 +121,7 @@ const root = mkdtempSync(join(tmpdir(), "vx-nowmem-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
 mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
 const PORT_SRC = 7785, PORT_DASH = 7786;
-writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [{ id: "lab", label: "lab", url: `http://127.0.0.1:${PORT_SRC}/now` }] } } }));
+writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { aiDetect: false, now: { sources: [{ id: "lab", label: "lab", url: `http://127.0.0.1:${PORT_SRC}/now` }] } } }));
 const doc = { schema: "vortex-now/1", generatedAt: new Date().toISOString(), items: [], resources: [
   { id: "box", label: "Box", state: "ok", memory: { total: 119.96, used: 60, unit: "GiB", note: "model info unavailable", junk: 1,
     parts: [{ label: "<img src=x onerror=alert(1)> & co", size: 40, kind: "model" }, { label: "free", size: 60 }], safety: 8 } },
@@ -141,7 +141,7 @@ try {
   ok(d.resources.find((r) => r.id === "lab:bad").memory === undefined, "inconsistent remote memory is dropped, the resource stays");
   const old = d.resources.find((r) => r.id === "lab:old");
   ok(old.memory === undefined && old.meters.length === 1, "a source without memory is unaffected");
-  ok(d.resources.find((r) => r.id === "local").memory === undefined, "this PC gets no memory yet");
+  ok(d.resources.find((r) => r.id === "local").memory === undefined, "this PC gets no memory while no AI tool is detected (detection is off here, so the PC state cannot matter)");
 
   const nowJs = readFileSync(fileURLToPath(new URL("../dashboard/now.js", import.meta.url)), "utf8");
   const mkEl = () => ({ innerHTML: "", className: "", contains: () => false, querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, getAttribute: () => null });

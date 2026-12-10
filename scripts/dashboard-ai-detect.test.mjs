@@ -3,14 +3,14 @@
 // timeout, a responsive event loop, and the real server's local memory bar.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
-import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn, execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, copyFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_REGISTRY, buildRegistry, validateEntry, hasToken, detectTools, procMatches, parseComputeApps, parseCimRows, cimScript,
-  parseProcCmdline, parseProcStat, parsePs, createConfigReader, cimRules, createAiDetector, aiMemory, AI_USER_TOOLS_MAX, listProcProcs,
+  parseProcCmdline, parseProcStat, parsePs, createConfigReader, cimRules, cimRulesInput, createAiDetector, aiMemory, AI_USER_TOOLS_MAX, listProcProcs,
 } from "../dashboard/ai-detect.mjs";
 
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process.exitCode = 1; };
@@ -91,8 +91,8 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
     ok(!sc.includes('"') && cimScript("Name='x'", []).includes("''x''"), "CIM script has no double quotes and escapes single quotes");
     const out = sc.slice(sc.lastIndexOf("@($_.ProcessId"));
     ok(!/CommandLine/.test(out) && out.includes("-join '|'"), "the CIM script output expression never contains the command line");
-    const decoded = Buffer.from(sc.split("FromBase64String('")[1].split("'")[0], "base64").toString();
-    ok(JSON.parse(decoded).length === cimRules(reg).length && cimRules(reg).every((r) => /^[a-z0-9._-]+#[0-9]+$/.test(r.id)), "rules travel as base64 JSON with plain ids"); }
+    const decoded = Buffer.from(cimRulesInput(cimRules(reg)), "base64").toString();
+    ok(!sc.includes("FromBase64String('") && sc.includes("[Console]::In.ReadToEnd()") && JSON.parse(decoded).rules.length === cimRules(reg).length && cimRules(reg).every((r) => /^[a-z0-9._-]+#[0-9]+$/.test(r.id)), "rules travel on stdin as base64 JSON with plain ids, not in the script"); }
 }
 
 // ---- 3. user entries, cap, off switch ----
@@ -217,7 +217,7 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   content = J({ dashboard: { aiTools: [] } });
   ok((await rd()).aiDetect === undefined, "a good read replaces the kept config");
   err = Object.assign(new Error("gone"), { code: "ENOENT" });
-  ok(J(await rd()) === "{}", "a missing file means defaults (detection on)");
+  ok(J(await rd()) === J({ aiTools: [] }), "a missing file after a good read keeps the last good config");
   const rd2 = createConfigReader({ readFile: async () => "{ broken", log: () => {} });
   ok((await rd2()).aiDetect === false, "no good config yet and a parse error: detection stays off");
   const rd3 = createConfigReader({ readFile: async () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); }, log: () => {} });
@@ -259,6 +259,89 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok(reads === 2, "the next tick scans again after a stuck one");
   release(["1"]); await sleep(30);
   ok(sd.getDetected().length === 0, "a late finish of an abandoned scan is ignored");
+}
+
+// ---- 6c. round 2: the generated script in REAL Windows PowerShell 5.1 (and 7 when installed), win32 only ----
+if (process.platform === "win32") {
+  const tmp = mkdtempSync(join(tmpdir(), "vx-ps-"));
+  const kids = [];
+  const dummy = (args) => { // a process NAMED python.exe (a copy of node) with the given extra command line words
+    const exe = join(tmp, "python.exe");
+    if (!existsSync(exe)) copyFileSync(process.execPath, exe);
+    const k = spawn(exe, ["-e", "setTimeout(() => {}, 60000)", ...args], { stdio: "ignore", windowsHide: true });
+    kids.push(k);
+    return k.pid;
+  };
+  const sys = process.env.SystemRoot || "C:" + BS + "Windows";
+  const ps51 = join(sys, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const ps7 = join(process.env.ProgramFiles || "C:" + BS + "Program Files", "PowerShell", "7", "pwsh.exe");
+  const runPs = (exe, filter, rules) => execFileSync(exe, ["-NoProfile", "-NonInteractive", "-Command", cimScript(filter)], { input: cimRulesInput(rules), encoding: "utf8", timeout: 30000, windowsHide: true });
+  const rowsOf = (out) => parseCimRows(out).map((x) => x.pid + ":" + x.rules.join("+"));
+  try {
+    const pComfy = dummy([win("C:", "x", "ComfyUI", "main.py")]);
+    const pBare = dummy(["main.py"]);
+    const pStr = dummy([win("C:", "x", "stra" + String.fromCharCode(223) + "e.py")]);
+    const pKo = dummy([win("C:", "x", String.fromCharCode(0xbaa8, 0xb378) + "-tool", "run.py")]);
+    await sleep(800);
+    // a large user rule set with non-ASCII tokens (well over 32,767 characters as JSON)
+    const user = Array.from({ length: 48 }, (_, i) => ({ id: "big" + i, name: "Big" + i, category: "llm", match: { cmdline: Array.from({ length: 10 }, (_, j) => ({ all: ["zz" + String.fromCharCode(0xbaa8, 0xb378) + "-" + i + "-" + j + "-" + "x".repeat(60), "run.py"] })) } }));
+    user.push({ id: "ko", name: "Ko", category: "llm", match: { cmdline: [{ all: [String.fromCharCode(0xbaa8, 0xb378) + "-tool", "run.py"] }] } });
+    user.push({ id: "strasse", name: "Strasse", category: "llm", match: { cmdline: [{ all: ["strasse.py"] }] } });
+    const big = buildRegistry(user);
+    const rules = cimRules(big), regRules = cimRules(reg);
+    const bigInput = cimRulesInput(rules);
+    ok(Buffer.from(bigInput, "base64").length > 32767 || bigInput.length > 32767, "the large rule set is longer than the Windows command line limit (" + bigInput.length + " chars of stdin)");
+    ok(cimScript("ProcessId=" + pComfy).length < 3000, "the script text (the only argument) stays small");
+    const filter = [pComfy, pBare, pStr, pKo].map((p) => "ProcessId=" + p).join(" OR ");
+    for (const [label, exe] of [["Windows PowerShell 5.1", ps51], ["PowerShell 7", ps7]]) {
+      if (!existsSync(exe)) { console.log("SKIP " + label + " is not installed"); continue; }
+      const rows = rowsOf(runPs(exe, filter, regRules));
+      console.log("INFO " + label + " output (ids only): " + rows.join(" "));
+      ok(rows.includes(pComfy + ":comfyui#1"), label + ": a python.exe with ComfyUI" + BS + "main.py matches comfyui#1 (each rule is iterated)");
+      ok(rows.includes(pBare + ":") && rows.includes(pStr + ":"), label + ": a bare main.py matches nothing");
+      const bigRows = rowsOf(runPs(exe, filter, rules));
+      ok(bigRows.includes(pKo + ":ko#0") && !bigRows.some((x) => x.startsWith(pStr + ":strasse")), label + ": a 48x10 non-ASCII rule set arrives intact on stdin, and matching is ordinal (strasse does not match the sharp s)");
+      ok(!runPs(exe, filter, rules).includes("main.py") && !runPs(exe, filter, rules).includes("ComfyUI"), label + ": the output has no command line text");
+    }
+  } finally {
+    for (const k of kids) { try { k.kill(); } catch { /* gone */ } }
+    await sleep(300);
+    try { rmSync(tmp, { recursive: true, force: true }); } catch { /* temp */ }
+  }
+}
+
+// ---- 6d. round 2: stale scans, config ----
+{
+  // an abandoned scan that finishes late must change nothing (both orders)
+  const mk = (cfgs) => {
+    const waits = [];
+    let n = 0;
+    const det = createAiDetector({ platform: "linux", commands: { nvidia: null }, timeoutMs: 50, scanTimeoutMs: 100,
+      getConfig: () => { const i = n++; return new Promise((res) => { waits[i] = () => res(cfgs[i]); if (i > 0) waits[i](); }); },
+      listProcesses: async () => ({ procs: [{ pid: 1, name: "ollama" }], gpuPids: null }) });
+    return { det, waits };
+  };
+  { // old scan says "off" and finishes after a newer "on" scan
+    const { det, waits } = mk([{ aiDetect: false }, {}]);
+    await det.scan();            // scan 0 hangs in getConfig and is abandoned at the deadline
+    await det.scan();            // scan 1 sees detection on
+    ok(det.getDetected().length === 1, "new scan (on) applied");
+    waits[0](); await sleep(30);
+    ok(det.getDetected().length === 1, "a late old scan that says off does not turn detection off");
+  }
+  { // old scan says "on" and finishes after a newer "off" scan
+    const { det, waits } = mk([{}, { aiDetect: false }]);
+    await det.scan(); await det.scan();
+    ok(det.getDetected().length === 0, "new scan (off) applied");
+    waits[0](); await sleep(30);
+    ok(det.getDetected().length === 0, "a late old scan that says on does not turn detection back on");
+  }
+  // ENOENT after a good read keeps the last good config
+  let mode = "good";
+  const rd = createConfigReader({ readFile: async () => { if (mode === "gone") throw Object.assign(new Error("gone"), { code: "ENOENT" }); if (mode === "cut") return '{"dashboard":{"aiDet'; return J({ dashboard: { aiDetect: false } }); }, log: () => {} });
+  ok((await rd()).aiDetect === false, "good read: off");
+  mode = "gone"; ok((await rd()).aiDetect === false, "ENOENT after a good read keeps the last good config");
+  mode = "cut"; ok((await rd()).aiDetect === false, "then truncated JSON still keeps it");
 }
 
 // ---- 7. the real server ----

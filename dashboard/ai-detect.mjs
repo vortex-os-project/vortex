@@ -193,29 +193,34 @@ export function parseCimRows(out) {
 }
 
 const safeName = (n) => /^[A-Za-z0-9._-]{1,80}$/.test(n);
-// The command line rules, flattened: [{ id, all, none }] (at most about 20 KB of JSON).
+// The command line rules, flattened: [{ id, all, none }] (at most about 400 KB of JSON; it travels on stdin).
 export function cimRules(registry) {
   const out = [];
   let size = 0;
   for (const e of registry) e.match.cmdline.forEach((r, i) => {
     const x = { id: ruleId(e, i), all: r.all, none: r.none };
     size += JSON.stringify(x).length;
-    if (size <= 20000) out.push(x);
+    if (size <= 400000) out.push(x);
   });
   return out;
 }
-// One PowerShell script. The rules travel inside it as base64 JSON; the whole-word matching runs inside
-// PowerShell and the output is "pid|name|path|matched rule ids": the command line text itself is never
-// written to the output (PowerShell transcription could otherwise record it).
-export function cimScript(filter, rules) {
+// The rules go to PowerShell on STDIN (base64 of UTF-8 JSON {"rules":[...]}), so the command line stays short
+// however many rules there are. The matching runs inside PowerShell, case-sensitive on lower-cased text
+// (the same word-boundary rule as hasToken), and the output is "pid|name|path|matched rule ids": the command
+// line text itself is never written to the output (PowerShell transcription could otherwise record it).
+// The rules are read from an object property ($o.rules) so Windows PowerShell 5.1 and 7 iterate them alike.
+export function cimRulesInput(rules) {
+  return Buffer.from(JSON.stringify({ rules: rules || [] }), "utf8").toString("base64");
+}
+export function cimScript(filter) {
   const q = "'" + filter.split("'").join("''") + "'";
-  const b64 = Buffer.from(JSON.stringify(rules || []), "utf8").toString("base64");
   return "$ErrorActionPreference='SilentlyContinue'; " +
-    "$rules=@([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64 + "')) | ConvertFrom-Json); " +
-    "function Has($h,$t){ $i=$h.IndexOf($t); while($i -ge 0){ $e=$i+$t.Length; " +
-    "if(($i -eq 0 -or $h[$i-1] -notmatch '[a-z0-9_]') -and ($e -ge $h.Length -or $h[$e] -notmatch '[a-z0-9_]')){ return $true }; $i=$h.IndexOf($t,$i+1) }; return $false }; " +
+    "$o=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())) | ConvertFrom-Json; " +
+    "$ord=[StringComparison]::Ordinal; " +
+    "function Has($h,$t){ $i=$h.IndexOf($t,$ord); while($i -ge 0){ $e=$i+$t.Length; " +
+    "if(($i -eq 0 -or $h[$i-1] -cnotmatch '[a-z0-9_]') -and ($e -ge $h.Length -or $h[$e] -cnotmatch '[a-z0-9_]')){ return $true }; $i=$h.IndexOf($t,$i+1,$ord) }; return $false }; " +
     "Get-CimInstance Win32_Process -Filter " + q + " | ForEach-Object { $c=([string]$_.CommandLine).ToLowerInvariant(); $m=@(); " +
-    "foreach($r in $rules){ $ok=$true; foreach($t in @($r.all)){ if(-not (Has $c $t)){ $ok=$false; break } }; " +
+    "foreach($r in $o.rules){ $ok=$true; foreach($t in @($r.all)){ if(-not (Has $c $t)){ $ok=$false; break } }; " +
     "if($ok){ foreach($t in @($r.none)){ if(Has $c $t){ $ok=$false; break } } }; if($ok){ $m+=$r.id } }; " +
     "@($_.ProcessId, $_.Name, $_.ExecutablePath, ($m -join ',')) -join '|' }";
 }
@@ -312,7 +317,7 @@ export function createAiDetector(opts = {}) {
   const scanDeadlineMs = opts.scanTimeoutMs ?? timeoutMs * 2; // two probes at most (nvidia-smi, then PowerShell or ps)
   let regRaw = null, registry = buildRegistry();
 
-  const probe = (cmd, args) => runWithTimeout(run, cmd, args, timeoutMs);
+  const probe = (cmd, args, input) => runWithTimeout(run, cmd, args, timeoutMs, input);
 
   // pids: Set of pids using the GPU, or null when there is no NVIDIA at all (then any running tool counts).
   // failed: NVIDIA is there but the query failed (timeout, error): the answer for this tick is unknown.
@@ -348,7 +353,7 @@ export function createAiDetector(opts = {}) {
       }
       if (filter) {
         try {
-          for (const r of parseCimRows(await probe(cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", cimScript(filter, cimRules(registry))]))) {
+          for (const r of parseCimRows(await probe(cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", cimScript(filter)], cimRulesInput(cimRules(registry))))) {
             const cur = byPid.get(r.pid) || { pid: r.pid };
             byPid.set(r.pid, { ...cur, name: r.name || cur.name, path: r.path || cur.path, rules: r.rules });
           }
@@ -388,6 +393,7 @@ export function createAiDetector(opts = {}) {
   async function scanOnce(gen) {
     let cfg = {};
     try { cfg = (await getConfig()) || {}; } catch { cfg = {}; }
+    if (gen !== curGen) return; // abandoned at its deadline: no side effects at all
     if (cfg.aiDetect === false) { enabled = false; seen.clear(); return; }
     enabled = true;
     const raw = JSON.stringify(cfg.aiTools ?? null);
@@ -462,7 +468,7 @@ export function createConfigReader({ readFile, log = () => {} }) {
       logged = false;
       return (last = { aiDetect: d.aiDetect, aiTools: d.aiTools });
     } catch (e) {
-      if (e && e.code === "ENOENT") return (last = {});
+      if (e && e.code === "ENOENT") return last || {}; // only a first start with no good config means defaults
       if (!logged) { logged = true; log("[dashboard] AI detection: the instance config could not be read; keeping the last good setting"); }
       return last || { aiDetect: false };
     }
