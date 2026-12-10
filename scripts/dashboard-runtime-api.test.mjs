@@ -293,13 +293,15 @@ cleanupOnExit({ children, dirs: [tmp] });
       rewriteInstanceConfig(f, (c) => { c.dashboard = { autoLaunch: true }; });
       ok(JSON.parse(readFileSync(f, "utf8")).dashboard.autoLaunch === true && readdirSync(wdir).join() === "vortex.json", "a missing config is created, nothing else is left in the folder");
       const original = Buffer.from(String.fromCharCode(0xfeff) + J({ dashboard: { port: 7777 }, pad: "x".repeat(3000) }), "utf8");
+      // the message without any file name in it (paths may hold "(" or ")"; a random temp name may hold "7777")
+      const words = (m) => String(m).split(wdir).join("<dir>").replace(/[.]vortex[.]json[.]tmp-[0-9a-f]+/g, "<tmp>");
       for (const platform of ["win32", "linux"]) {
         writeFileSync(f, original);
         let calls = 0;
         const failing = (fd, buf, off, len, pos) => { if (++calls === 2) throw Object.assign(new Error("disk full"), { code: "EFBIG" }); return writeSync(fd, buf, off, Math.min(len, 1024), pos); };
         let err = null;
         try { rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = [{ kind: "ollama", enabled: true }]; }, { platform, writeSync: failing }); } catch (x) { err = x; }
-        ok(err && /could not be written \(EFBIG( at [^)]*)?\); left unchanged/.test(err.message) && !err.message.includes("7777") && readFileSync(f).equals(original) && readdirSync(wdir).join() === "vortex.json",
+        ok(err && err.message.startsWith(f + " could not be written (EFBIG") && err.message.endsWith("); left unchanged") && !words(err.message).includes("7777") && readFileSync(f).equals(original) && readdirSync(wdir).join() === "vortex.json",
           platform + " branch: a write that fails after 1 KB leaves the original byte for byte, no temp file behind (" + (err && err.message) + ")");
       }
       { // Windows branch: the path is replaced by a new file (an editor's save) during the write, then the write fails.
@@ -328,7 +330,7 @@ cleanupOnExit({ children, dirs: [tmp] });
         const failing = (fd, buf, off, len, pos) => { if (++calls === 2) throw Object.assign(new Error("disk full"), { code: "EFBIG" }); return writeSync(fd, buf, off, Math.min(len, 1024), pos); };
         let err = null;
         try { rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = []; }, { platform: "linux", writeSync: failing, unlinkSync: (x) => { leftover = x; throw Object.assign(new Error("busy"), { code: "EBUSY" }); } }); } catch (x) { err = x; }
-        ok(err && /EFBIG at .*; the leftover file .*could not be removed \(EBUSY\)/.test(err.message) && readFileSync(f).equals(original) && leftover && existsSync(leftover), "a temp file that cannot be removed is named in the error (" + (err && err.message) + ")");
+        ok(err && leftover && words(err.message).includes("(EFBIG at <dir>") && err.message.includes("; the leftover file " + leftover + " could not be removed (EBUSY)") && readFileSync(f).equals(original) && leftover && existsSync(leftover), "a temp file that cannot be removed is named in the error (" + (err && err.message) + ")");
         if (leftover) rmSync(leftover, { force: true });
       }
       { // creating a missing config fails, and an editor saved a file at that path before the cleanup: it is kept
@@ -339,18 +341,29 @@ cleanupOnExit({ children, dirs: [tmp] });
         const failing = (fd, buf, off, len, pos) => { if (++calls === 2) throw Object.assign(new Error("disk full"), { code: "EFBIG" }); return writeSync(fd, buf, off, Math.min(len, 1), pos); };
         let err = null;
         try { rewriteInstanceConfig(f, (c) => { c.dashboard = {}; }, { platform: process.platform, writeSync: failing, beforeCleanup: () => { writeFileSync(side, edited); renameSync(side, f); } }); } catch (x) { err = x; }
-        ok(err && /could not be created \(EFBIG at .*now holds another file, which was left as it is\)/.test(err.message) && readFileSync(f).equals(edited), "creation cleanup never deletes a file saved at the path meanwhile (" + (err && err.message) + ")");
+        ok(err && err.message.startsWith(f + " could not be created (EFBIG at " + f) && err.message.includes("; " + f + " now holds another file, which was left as it is") && readFileSync(f).equals(edited), "creation cleanup never deletes a file saved at the path meanwhile (" + (err && err.message) + ")");
         rmSync(f, { force: true });
         calls = 0; err = null;
         try { rewriteInstanceConfig(f, (c) => { c.dashboard = {}; }, { platform: process.platform, writeSync: failing }); } catch (x) { err = x; }
-        ok(err && /could not be created \(EFBIG at /.test(err.message) && !existsSync(f) && readdirSync(wdir).length === 0, "a failed creation removes its own half-written file");
+        ok(err && err.message.startsWith(f + " could not be created (EFBIG at " + f) && !existsSync(f) && readdirSync(wdir).length === 0, "a failed creation removes its own half-written file");
+        // the identity (fstat) cannot be read: the write still happens; on a failure the file is removed by name
+        rmSync(f, { force: true });
+        const noStat = () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); };
+        rewriteInstanceConfig(f, (c) => { c.dashboard = { ok: 1 }; }, { platform: process.platform, writeSync: (fd, buf, off, len, pos) => writeSync(fd, buf, off, len, pos), fstatSync: noStat });
+        ok(JSON.parse(readFileSync(f, "utf8")).dashboard.ok === 1 && readdirSync(wdir).join() === "vortex.json", "an identity read that fails (EACCES) does not stop the write: a complete config, not 0 bytes");
+        rewriteInstanceConfig(f, (c) => { c.dashboard.ok = 2; });
+        ok(JSON.parse(readFileSync(f, "utf8")).dashboard.ok === 2, "and the next rewrite works");
+        rmSync(f, { force: true });
+        calls = 0; err = null;
+        try { rewriteInstanceConfig(f, (c) => { c.dashboard = {}; }, { platform: process.platform, writeSync: failing, fstatSync: noStat }); } catch (x) { err = x; }
+        ok(err && err.message.startsWith(f + " could not be created (EFBIG at " + f + ")") && !existsSync(f) && readdirSync(wdir).length === 0, "identity unreadable and the write fails: the new file is removed by name, nothing left (" + (err && err.message) + ")");
       }
       { // a close that fails still cleans up, and the error names the file
         writeFileSync(f, original);
         const closing = (fd) => { closeSync(fd); throw Object.assign(new Error("io"), { code: "EIO" }); };
         let err = null;
         try { rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = []; }, { platform: "linux", writeSync: (fd, buf, off, len, pos) => writeSync(fd, buf, off, len, pos), closeSync: closing }); } catch (x) { err = x; }
-        ok(err && /could not be written \(EIO at .*\.vortex\.json\.tmp-[0-9a-f]+\); left unchanged/.test(err.message) && readFileSync(f).equals(original) && readdirSync(wdir).join() === "vortex.json", "a temp file whose close fails is still removed, and the error names it (" + (err && err.message) + ")");
+        ok(err && words(err.message) === join("<dir>", "vortex.json") + " could not be written (EIO at " + join("<dir>", "<tmp>") + "); left unchanged" && readFileSync(f).equals(original) && readdirSync(wdir).join() === "vortex.json", "a temp file whose close fails is still removed, and the error names it (" + (err && err.message) + ")");
       }
       rewriteInstanceConfig(f, (c) => { c.dashboard.localRuntimes = []; });
       ok(J(JSON.parse(readFileSync(f, "utf8")).dashboard.localRuntimes) === "[]" && JSON.parse(readFileSync(f, "utf8")).pad.length === 3000 && readdirSync(wdir).join() === "vortex.json", "a normal rewrite keeps other keys and leaves no other file");

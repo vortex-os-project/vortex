@@ -167,6 +167,7 @@ export interface ConfigWriteDeps {
   readonly closeSync?: (fd: number) => void;
   readonly unlinkSync?: (p: string) => void;
   readonly beforeCleanup?: (p: string) => void;
+  readonly fstatSync?: (fd: number) => { dev: bigint; ino: bigint };
 }
 const realWriteDeps: ConfigWriteDeps = {
   platform: process.platform,
@@ -186,13 +187,14 @@ interface FileId {
 }
 
 /**
- * Removes the file WE created at `p`, and only that file: the path is checked first (same device and inode as
- * the file we created), so a file someone saved there meanwhile (an editor) is left alone. Returns a note for
- * the error message, or "" when the file was removed.
+ * Removes the file WE created at `p`, and only that file: with its identity known, the path is checked first
+ * (same device and inode), so a file someone saved there meanwhile (an editor) is left alone. Without an
+ * identity (it could not be read right after the exclusive create) the file is removed by name at once: the
+ * exclusive create made it ours a moment ago. Returns a note for the error message, or "" when removed.
  */
 function removeOwnFile(p: string, id: FileId | null, deps: ConfigWriteDeps): string {
   deps.beforeCleanup?.(p);
-  if (!id) return `; the file ${p} was left in place (its identity could not be read)`;
+  if (!id) return unlinkNote(p, deps);
   let now;
   try {
     now = lstatSync(p, { bigint: true });
@@ -200,11 +202,14 @@ function removeOwnFile(p: string, id: FileId | null, deps: ConfigWriteDeps): str
     return errCode(e) === "ENOENT" ? "" : `; the file ${p} was left in place (${errCode(e)})`;
   }
   if (now.dev !== id.dev || now.ino !== id.ino) return `; ${p} now holds another file, which was left as it is`;
+  return unlinkNote(p, deps);
+}
+function unlinkNote(p: string, deps: ConfigWriteDeps): string {
   try {
     (deps.unlinkSync ?? unlinkSync)(p);
     return "";
   } catch (u) {
-    return `; the leftover file ${p} could not be removed (${errCode(u)})`;
+    return errCode(u) === "ENOENT" ? "" : `; the leftover file ${p} could not be removed (${errCode(u)})`;
   }
 }
 
@@ -217,16 +222,21 @@ function failure(e: unknown, p: string, note: string): Error {
 
 /**
  * Creates a NEW file at `p` with `buf` (exclusive create: never follows or reuses an existing path or link) and
- * returns its identity. On any failure, closing included, the file is closed and our own file is removed
- * (see removeOwnFile); a cleanup that cannot be done is named in the error, never swallowed.
+ * returns its identity, or null when it could not be read. Reading the identity is only for a later cleanup and
+ * never stops the write. On any failure, closing included, the file is closed and our own file is removed (see
+ * removeOwnFile); a cleanup that cannot be done is named in the error, never swallowed.
  */
-function createExclusive(p: string, buf: Buffer, mode: number | undefined, deps: ConfigWriteDeps): FileId {
+function createExclusive(p: string, buf: Buffer, mode: number | undefined, deps: ConfigWriteDeps): FileId | null {
   const fd = mode === undefined ? openSync(p, "wx") : openSync(p, "wx", mode);
   let id: FileId | null = null;
+  try {
+    const st = deps.fstatSync ? deps.fstatSync(fd) : fstatSync(fd, { bigint: true });
+    id = { dev: st.dev, ino: st.ino };
+  } catch {
+    id = null; // cleanup then removes the file by name (it is ours: we just created it exclusively)
+  }
   let err: unknown = null;
   try {
-    const st = fstatSync(fd, { bigint: true });
-    id = { dev: st.dev, ino: st.ino };
     if (mode !== undefined) fchmodSync(fd, mode); // exactly these bits: the umask must not change them
     writeAllAt0(deps.writeSync, fd, buf);
     fsyncSync(fd);
@@ -238,7 +248,7 @@ function createExclusive(p: string, buf: Buffer, mode: number | undefined, deps:
   } catch (c) {
     err ??= c;
   }
-  if (err !== null || !id) throw failure(err, p, removeOwnFile(p, id, deps));
+  if (err !== null) throw failure(err, p, removeOwnFile(p, id, deps));
   return id;
 }
 
