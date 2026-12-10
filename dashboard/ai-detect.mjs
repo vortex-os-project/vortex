@@ -118,15 +118,20 @@ export function baseName(p) {
 
 // proc: { pid, ppid?, name, path?, cmdline? }. A command line is only looked at for interpreter-like
 // processes (python, uv, ...) and for processes whose own name is one of the entry's exe names.
+export const ruleId = (entry, i) => entry.id + "#" + i;
 export function procMatches(proc, entry) {
   const name = normExe(proc.name), path = String(proc.path || "").toLowerCase();
   const m = entry.match;
   const exeHit = m.exe.length > 0 && m.exe.some((x) => normExe(x) === name);
   if (exeHit && !(m.notPath.length && m.notPath.some((p) => path.includes(p)))) return true;
   for (const r of m.exePath) if (r.exe.some((x) => normExe(x) === name) && r.path.some((p) => path.includes(p))) return true;
-  if (m.cmdline.length && typeof proc.cmdline === "string" && proc.cmdline && (isInterpreter(name) || exeHit)) {
-    const c = proc.cmdline.toLowerCase();
-    for (const r of m.cmdline) if (r.all.every((t) => hasToken(c, t)) && !r.none.some((t) => hasToken(c, t))) return true;
+  if (m.cmdline.length && (isInterpreter(name) || exeHit)) {
+    // rule hits computed inside PowerShell (Windows): the raw command line never reaches this process
+    if (Array.isArray(proc.rules) && m.cmdline.some((_, i) => proc.rules.includes(ruleId(entry, i)))) return true;
+    if (typeof proc.cmdline === "string" && proc.cmdline) {
+      const c = proc.cmdline.toLowerCase();
+      for (const r of m.cmdline) if (r.all.every((t) => hasToken(c, t)) && !r.none.some((t) => hasToken(c, t))) return true;
+    }
   }
   return false;
 }
@@ -174,25 +179,45 @@ export function parseComputeApps(out) {
   return res;
 }
 
-// "pid|name|path|cmdline" lines (the cmdline is last and may contain "|").
+// "pid|name|path|ruleIds" lines. The script prints matched rule ids only, never command line text.
 export function parseCimRows(out) {
   const res = [];
   for (const line of String(out || "").split(/\r?\n/)) {
     const f = line.split("|");
-    if (f.length < 4) continue;
+    if (f.length !== 4) continue;
     const pid = Number(f[0]);
     if (!Number.isInteger(pid) || pid <= 0) continue;
-    res.push({ pid, name: f[1].trim(), path: f[2].trim(), cmdline: f.slice(3).join("|").trim() });
+    res.push({ pid, name: f[1].trim(), path: f[2].trim(), rules: f[3].split(",").map((x) => x.trim()).filter((x) => /^[a-z0-9._-]+#[0-9]+$/.test(x)) });
   }
   return res;
 }
 
 const safeName = (n) => /^[A-Za-z0-9._-]{1,80}$/.test(n);
-// One PowerShell script, fixed text apart from a filter built from digits and sanitised names.
-export function cimScript(filter) {
+// The command line rules, flattened: [{ id, all, none }] (at most about 20 KB of JSON).
+export function cimRules(registry) {
+  const out = [];
+  let size = 0;
+  for (const e of registry) e.match.cmdline.forEach((r, i) => {
+    const x = { id: ruleId(e, i), all: r.all, none: r.none };
+    size += JSON.stringify(x).length;
+    if (size <= 20000) out.push(x);
+  });
+  return out;
+}
+// One PowerShell script. The rules travel inside it as base64 JSON; the whole-word matching runs inside
+// PowerShell and the output is "pid|name|path|matched rule ids": the command line text itself is never
+// written to the output (PowerShell transcription could otherwise record it).
+export function cimScript(filter, rules) {
   const q = "'" + filter.split("'").join("''") + "'";
-  return "Get-CimInstance Win32_Process -Filter " + q + " -ErrorAction SilentlyContinue | ForEach-Object { " +
-    "@($_.ProcessId, $_.Name, $_.ExecutablePath, ([string]$_.CommandLine).Replace([string][char]13,' ').Replace([string][char]10,' ')) -join '|' }";
+  const b64 = Buffer.from(JSON.stringify(rules || []), "utf8").toString("base64");
+  return "$ErrorActionPreference='SilentlyContinue'; " +
+    "$rules=@([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64 + "')) | ConvertFrom-Json); " +
+    "function Has($h,$t){ $i=$h.IndexOf($t); while($i -ge 0){ $e=$i+$t.Length; " +
+    "if(($i -eq 0 -or $h[$i-1] -notmatch '[a-z0-9_]') -and ($e -ge $h.Length -or $h[$e] -notmatch '[a-z0-9_]')){ return $true }; $i=$h.IndexOf($t,$i+1) }; return $false }; " +
+    "Get-CimInstance Win32_Process -Filter " + q + " | ForEach-Object { $c=([string]$_.CommandLine).ToLowerInvariant(); $m=@(); " +
+    "foreach($r in $rules){ $ok=$true; foreach($t in @($r.all)){ if(-not (Has $c $t)){ $ok=$false; break } }; " +
+    "if($ok){ foreach($t in @($r.none)){ if(Has $c $t){ $ok=$false; break } } }; if($ok){ $m+=$r.id } }; " +
+    "@($_.ProcessId, $_.Name, $_.ExecutablePath, ($m -join ',')) -join '|' }";
 }
 
 // /proc/<pid>/cmdline (NUL separated) -> { name (argv0 base name), path (argv0), cmdline }
@@ -213,20 +238,23 @@ export function parseProcStat(raw) {
   return { ppid: Number.isInteger(ppid) ? ppid : undefined, comm };
 }
 
-// macOS `ps -axo pid=,ppid=,comm=,args=`: comm can contain spaces; args normally starts with comm.
-export function parsePs(out) {
+// macOS: `ps -axww -o pid= -o ppid= -o args=` and, separately, `ps -axww -o pid= -o comm=`. Only the LAST
+// column of each query is free text (paths can contain spaces), so no padded middle column is ever split.
+export function parsePs(argsOut, commOut) {
+  const comm = new Map();
+  for (const line of String(commOut || "").split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(.*\S)\s*$/.exec(line);
+    if (m) comm.set(Number(m[1]), m[2]);
+  }
   const res = [];
-  for (const line of String(out || "").split(/\r?\n/)) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+  for (const line of String(argsOut || "").split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*\S)\s*$/.exec(line);
     if (!m) continue;
-    const rest = m[3];
-    let split = -1;
-    for (let k = rest.indexOf(" "); k > 0; k = rest.indexOf(" ", k + 1)) {
-      if (rest.slice(k + 1).startsWith(rest.slice(0, k))) { split = k; break; }
-    }
-    const comm = split > 0 ? rest.slice(0, split) : rest.split(" ")[0];
-    const args = split > 0 ? rest.slice(split + 1) : rest;
-    res.push({ pid: Number(m[1]), ppid: Number(m[2]), name: baseName(comm), path: comm, cmdline: args });
+    const pid = Number(m[1]), args = m[3];
+    let path = comm.get(pid);
+    // without comm: the longest leading part of args that exists nowhere else is unknown, so use argv[0] up to the first space
+    if (!path) path = args.split(" ")[0];
+    res.push({ pid, ppid: Number(m[2]), name: baseName(path), path, cmdline: args });
   }
   return res;
 }
@@ -242,12 +270,12 @@ async function readHead(path, bytes) {
 export const realProcFs = { readdir: (p) => readdir(p), readFile: (p) => readHead(p, 8192) };
 
 // Bounded async /proc walk: at most MAX_PIDS processes, chunks of 64 reads, stops at the deadline.
-export async function listProcProcs(fsApi, deadlineAt, nowFn) {
+export async function listProcProcs(fsApi, deadlineAt, nowFn, aborted = () => false) {
   let names = [];
   try { names = (await fsApi.readdir("/proc")).filter((n) => /^[0-9]+$/.test(String(n))).slice(0, MAX_PIDS); } catch { return []; }
   const res = [];
   for (let i = 0; i < names.length; i += 64) {
-    if (nowFn() > deadlineAt) break;
+    if (nowFn() > deadlineAt || aborted()) break;
     const chunk = names.slice(i, i + 64);
     const got = await Promise.all(chunk.map(async (n) => {
       try {
@@ -280,21 +308,28 @@ export function createAiDetector(opts = {}) {
   const seen = new Map(); // id -> { tool, at }
   let order = [];         // registry order of the last scan
   let enabled = true;
-  let inflight = null, timer = null;
+  let inflight = null, timer = null, curGen = 0;
+  const scanDeadlineMs = opts.scanTimeoutMs ?? timeoutMs * 2; // two probes at most (nvidia-smi, then PowerShell or ps)
   let regRaw = null, registry = buildRegistry();
 
   const probe = (cmd, args) => runWithTimeout(run, cmd, args, timeoutMs);
 
-  async function gpuUsers() { // Set of pids using the GPU, or null when unknown
-    if (!cmds.nvidia) return { pids: null, list: [] };
+  // pids: Set of pids using the GPU, or null when there is no NVIDIA at all (then any running tool counts).
+  // failed: NVIDIA is there but the query failed (timeout, error): the answer for this tick is unknown.
+  async function gpuUsers() {
+    if (!cmds.nvidia) return { pids: null, list: [], failed: false };
     try {
       const list = parseComputeApps(await probe(cmds.nvidia, COMPUTE_APPS_ARGS));
-      return { pids: new Set(list.map((x) => x.pid)), list };
-    } catch { return { pids: null, list: [] }; }
+      return { pids: new Set(list.map((x) => x.pid)), list, failed: false };
+    } catch (e) {
+      if (e && e.code === "ENOENT") return { pids: null, list: [], failed: false }; // nvidia-smi is not installed
+      return { pids: null, list: [], failed: true };
+    }
   }
 
   async function gatherWindows() {
-    const { pids, list } = await gpuUsers();
+    const { pids, list, failed } = await gpuUsers();
+    if (failed) return null;
     const byPid = new Map(list.map((x) => [x.pid, { pid: x.pid, name: baseName(x.path), path: x.path }]));
     if (cmds.powershell) {
       let filter = null;
@@ -313,9 +348,9 @@ export function createAiDetector(opts = {}) {
       }
       if (filter) {
         try {
-          for (const r of parseCimRows(await probe(cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", cimScript(filter)]))) {
+          for (const r of parseCimRows(await probe(cmds.powershell, ["-NoProfile", "-NonInteractive", "-Command", cimScript(filter, cimRules(registry))]))) {
             const cur = byPid.get(r.pid) || { pid: r.pid };
-            byPid.set(r.pid, { ...cur, name: r.name || cur.name, path: r.path || cur.path, cmdline: r.cmdline });
+            byPid.set(r.pid, { ...cur, name: r.name || cur.name, path: r.path || cur.path, rules: r.rules });
           }
         } catch { /* the command line probe failed: exe based matches still work */ }
       }
@@ -323,27 +358,34 @@ export function createAiDetector(opts = {}) {
     return { procs: [...byPid.values()], gpuPids: pids };
   }
 
-  async function gatherLinux() {
-    const { pids } = await gpuUsers();
-    const procs = await listProcProcs(procFs, now() + timeoutMs, now);
+  async function gatherLinux(gen) {
+    const { pids, failed } = await gpuUsers();
+    if (failed) return null;
+    const procs = await listProcProcs(procFs, now() + timeoutMs, now, () => gen !== curGen);
     return { procs, gpuPids: pids };
   }
 
   async function gatherMac() {
-    const { pids } = await gpuUsers();
+    const { pids, failed } = await gpuUsers();
+    if (failed) return null;
     let procs = [];
-    try { procs = parsePs(await probe("/bin/ps", ["-axo", "pid=,ppid=,comm=,args="])); } catch { /* ps failed */ }
+    try {
+      const argsOut = await probe("/bin/ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", "args="]);
+      let commOut = "";
+      try { commOut = await probe("/bin/ps", ["-axww", "-o", "pid=", "-o", "comm="]); } catch { /* argv[0] is used instead */ }
+      procs = parsePs(argsOut, commOut);
+    } catch { /* ps failed */ }
     return { procs, gpuPids: pids };
   }
 
-  async function gather() {
+  async function gather(gen) {
     if (listOverride) return listOverride();
     if (platform === "win32") return gatherWindows();
     if (platform === "darwin") return gatherMac();
-    return gatherLinux();
+    return gatherLinux(gen);
   }
 
-  async function scanOnce() {
+  async function scanOnce(gen) {
     let cfg = {};
     try { cfg = (await getConfig()) || {}; } catch { cfg = {}; }
     if (cfg.aiDetect === false) { enabled = false; seen.clear(); return; }
@@ -351,8 +393,9 @@ export function createAiDetector(opts = {}) {
     const raw = JSON.stringify(cfg.aiTools ?? null);
     if (raw !== regRaw) { regRaw = raw; registry = buildRegistry(cfg.aiTools); }
     order = registry.map((e) => e.id);
-    const snap = await gather();
-    if (!snap || !Array.isArray(snap.procs)) return;
+    const snap = await gather(gen);
+    // null: GPU users unknown this tick (NVIDIA present, query failed) or a late result of an abandoned scan: keep the state
+    if (gen !== curGen || !snap || !Array.isArray(snap.procs)) return;
     const t = now();
     for (const d of detectTools(snap.procs, registry, snap.gpuPids ? new Set(snap.gpuPids) : null)) {
       if (d.inUse) seen.set(d.id, { tool: { id: d.id, name: d.name, category: d.category }, at: t });
@@ -362,8 +405,13 @@ export function createAiDetector(opts = {}) {
   // Single-flight: a tick while a scan is still running gets the same promise.
   function scan() {
     if (inflight) return inflight;
-    inflight = scanOnce().catch(() => {}).finally(() => { inflight = null; });
-    return inflight;
+    // The whole scan races a deadline: a stuck read cannot hold the single-flight forever. When the deadline wins,
+    // the scan counts as "no result this tick" (state kept) and a late finish of it is ignored.
+    const gen = ++curGen;
+    let t;
+    const limit = new Promise((res) => { t = setTimeout(() => { curGen++; res(); }, scanDeadlineMs); });
+    const p = inflight = Promise.race([scanOnce(gen).catch(() => {}), limit]).finally(() => { clearTimeout(t); if (inflight === p) inflight = null; });
+    return p;
   }
   function start() {
     if (timer) return;
@@ -395,4 +443,28 @@ export function aiMemory(gpu, tools) {
   const label = tools.map((t) => t.name).join(", ");
   const note = "AI in use: " + tools.map((t) => t.name + " (" + t.category + ")").join(", ");
   return normalizeMemory({ total: base.total, used: base.used, unit: base.unit, parts: [{ label, size: base.used, kind: "model" }], note });
+}
+
+// Reads `dashboard.aiDetect` / `dashboard.aiTools` from an instance config file. A failed read must never turn
+// a "detection off" choice back on: a leading BOM is stripped (PowerShell 5.1 writes one); on a read or parse
+// failure the last good config is kept; with no good config yet, detection stays OFF unless the file is
+// simply missing (ENOENT). The failure is logged once (no file content is logged).
+export function createConfigReader({ readFile, log = () => {} }) {
+  let last = null, logged = false;
+  const BOM = String.fromCharCode(0xfeff);
+  return async function getConfig() {
+    try {
+      let txt = String(await readFile());
+      if (txt.startsWith(BOM)) txt = txt.slice(1);
+      const j = JSON.parse(txt);
+      if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("not an object");
+      const d = j.dashboard && typeof j.dashboard === "object" ? j.dashboard : {};
+      logged = false;
+      return (last = { aiDetect: d.aiDetect, aiTools: d.aiTools });
+    } catch (e) {
+      if (e && e.code === "ENOENT") return (last = {});
+      if (!logged) { logged = true; log("[dashboard] AI detection: the instance config could not be read; keeping the last good setting"); }
+      return last || { aiDetect: false };
+    }
+  };
 }

@@ -22,7 +22,7 @@ import { execFile, exec, spawn } from "node:child_process";
 import { tmpdir, homedir } from "node:os";
 import { EXTRA_PAGES } from "./pages.mjs";
 import { createCollector, resolveCommands } from "./collector.mjs";
-import { createAiDetector, aiMemory } from "./ai-detect.mjs";
+import { createAiDetector, aiMemory, createConfigReader } from "./ai-detect.mjs";
 import { createNowHistory } from "./now-hist.mjs";
 import { normalizeMemory } from "./now-memory.mjs";
 import { createUsage } from "./usage.mjs";
@@ -4258,10 +4258,7 @@ const collector = createCollector({ run: collectorRunner, commands: collectorCom
 const aiProcsFile = process.env.VORTEX_DASHBOARD_AI_PROCS;
 const aiDetector = createAiDetector({
   commands: collectorCommands,
-  getConfig: async () => {
-    if (!INSTANCE_ROOT) return {};
-    try { const d = JSON.parse(await readFileAsync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"))?.dashboard; return { aiDetect: d?.aiDetect, aiTools: d?.aiTools }; } catch { return {}; }
-  },
+  getConfig: INSTANCE_ROOT ? createConfigReader({ readFile: () => readFileAsync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"), log: (m) => console.log(m) }) : async () => ({}),
   // with the collector test hook and no process file the scan sees an empty process list (tests stay hermetic)
   listProcesses: aiProcsFile ? async () => JSON.parse(await readFileAsync(aiProcsFile, "utf8")) : collectorRunner ? async () => ({ procs: [], gpuPids: null }) : undefined,
 });

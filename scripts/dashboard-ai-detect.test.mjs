@@ -10,13 +10,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_REGISTRY, buildRegistry, validateEntry, hasToken, detectTools, procMatches, parseComputeApps, parseCimRows, cimScript,
-  parseProcCmdline, parseProcStat, parsePs, createAiDetector, aiMemory, AI_USER_TOOLS_MAX, listProcProcs,
+  parseProcCmdline, parseProcStat, parsePs, createConfigReader, cimRules, createAiDetector, aiMemory, AI_USER_TOOLS_MAX, listProcProcs,
 } from "../dashboard/ai-detect.mjs";
 
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process.exitCode = 1; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = (x) => JSON.stringify(x);
 const BS = String.fromCharCode(92);
+const NL = String.fromCharCode(10);
 const win = (...p) => p.join(BS);
 const reg = buildRegistry();
 const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id).sort().join(",");
@@ -69,9 +70,13 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok(parseProcCmdline("") === null, "empty /proc cmdline (kernel thread) is skipped");
   ok(parseProcStat("123 (my (weird) proc) S 45 1 1").ppid === 45, "parse /proc stat with parentheses in the name");
   // macOS ps
-  const ps = parsePs("  100     1 /Applications/Ollama.app/Contents/Resources/ollama /Applications/Ollama.app/Contents/Resources/ollama serve\n  101   100 /opt/My Tools/llama-server /opt/My Tools/llama-server --port 1\n");
-  ok(ps.length === 2 && ps[0].name === "ollama" && ps[0].cmdline.endsWith("serve") && ps[1].name === "llama-server" && ps[1].path === "/opt/My Tools/llama-server", `parse ps output (${J(ps.map((p) => p.name))})`);
-  ok(ids(ps) === "llamacpp,ollama", "macOS: Ollama and a llama-server");
+  // padded pid and ppid columns; comm comes from its own query, so a path with spaces is never split
+  const psArgs = "  100     1 /Applications/Ollama.app/Contents/Resources/ollama serve" + NL + "  101   100 /Users/Jane Doe/bin/llama-server --port 1" + NL + "12345 99999 /opt/x/python3 /srv/ComfyUI/main.py --listen" + NL;
+  const psComm = "  100 /Applications/Ollama.app/Contents/Resources/ollama" + NL + "  101 /Users/Jane Doe/bin/llama-server" + NL + "12345 /opt/x/python3" + NL;
+  const ps = parsePs(psArgs, psComm);
+  ok(ps.length === 3 && ps[0].name === "ollama" && ps[0].cmdline.endsWith("serve") && ps[1].name === "llama-server" && ps[1].path === "/Users/Jane Doe/bin/llama-server" && ps[1].ppid === 100 && ps[2].pid === 12345, `parse ps output, a padded fixture with spaces in a path (${J(ps.map((p) => p.name))})`);
+  { const n = parsePs(psArgs, "").map((p) => p.name); ok(n[0] === "ollama" && n[2] === "python3", "without the comm query argv[0] is used (a path with spaces is only exact with comm)"); }
+  ok(ids(ps) === "comfyui,llamacpp,ollama", "macOS: Ollama, a llama-server and ComfyUI");
   // GPU use
   const procs = [{ pid: 1, ppid: 0, name: "ollama", path: "/usr/bin/ollama", cmdline: "ollama serve" }, { pid: 2, ppid: 1, name: "llama-server", path: "/usr/lib/ollama/llama-server", cmdline: "llama-server" }];
   ok(J(detectTools(procs, reg, new Set([2])).map((d) => [d.id, d.inUse])) === J([["ollama", true]]), "a GPU child process attributes the use to Ollama (llama-server under ollama is not llama.cpp)");
@@ -81,8 +86,13 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   // parsers
   const ca = parseComputeApps("22908, C:" + BS + "Windows" + BS + "System32" + BS + "ShellHost.exe, [N/A]\n1, C:" + BS + "Program Files, x" + BS + "a.exe, 100 MiB\nbad line\n");
   ok(ca.length === 2 && ca[0].pid === 22908 && ca[0].path.endsWith("ShellHost.exe") && ca[1].path === "C:" + BS + "Program Files, x" + BS + "a.exe", "parse nvidia compute-apps (real shape, comma inside a path)");
-  ok(J(parseCimRows("10|python.exe|C:" + BS + "p" + BS + "python.exe|python a|b\n")) === J([{ pid: 10, name: "python.exe", path: "C:" + BS + "p" + BS + "python.exe", cmdline: "python a|b" }]), "parse CIM rows (a | inside the command line survives)");
-  ok(!cimScript("ProcessId=1 OR ProcessId=2").includes('"') && cimScript("Name='x'").includes("''x''"), "CIM script has no double quotes and escapes single quotes");
+  ok(J(parseCimRows("10|python.exe|C:" + BS + "p" + BS + "python.exe|comfyui#1,bad rule,vllm#0" + NL)) === J([{ pid: 10, name: "python.exe", path: "C:" + BS + "p" + BS + "python.exe", rules: ["comfyui#1", "vllm#0"] }]), "parse CIM rows: pid, name, path and matched rule ids only");
+  { const sc = cimScript("ProcessId=1 OR ProcessId=2", cimRules(reg));
+    ok(!sc.includes('"') && cimScript("Name='x'", []).includes("''x''"), "CIM script has no double quotes and escapes single quotes");
+    const out = sc.slice(sc.lastIndexOf("@($_.ProcessId"));
+    ok(!/CommandLine/.test(out) && out.includes("-join '|'"), "the CIM script output expression never contains the command line");
+    const decoded = Buffer.from(sc.split("FromBase64String('")[1].split("'")[0], "base64").toString();
+    ok(JSON.parse(decoded).length === cimRules(reg).length && cimRules(reg).every((r) => /^[a-z0-9._-]+#[0-9]+$/.test(r.id)), "rules travel as base64 JSON with plain ids"); }
 }
 
 // ---- 3. user entries, cap, off switch ----
@@ -150,9 +160,9 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok(a === b && det.inflight(), "single-flight: a second scan while one runs is the same promise");
   await a;
   const took = Date.now() - t0;
-  ok(calls === 2 && aborted === 2 && took >= 390 && took < 2000 && !det.inflight(), `a hung probes (nvidia-smi, then PowerShell) are each aborted at the timeout and the scan ends (${took} ms, calls ${calls}, aborted ${aborted})`);
+  ok(calls === 1 && aborted === 1 && took >= 190 && took < 2000 && !det.inflight(), `a hung nvidia-smi probe is aborted at the timeout and the scan ends with no result (${took} ms, calls ${calls}, aborted ${aborted})`);
   await det.scan();
-  ok(calls === 4, "a new scan can start after the previous one ended");
+  ok(calls === 2, "a new scan can start after the previous one ended");
 
   // a slow (but answering) runner must not stall the event loop
   const slow = (cmd, args) => new Promise((r) => setTimeout(() => r(args[0].startsWith("--query-compute-apps") ? "1, C:" + BS + "x" + BS + "ollama.exe, [N/A]\n" : ""), 400));
@@ -164,17 +174,17 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok(maxGap < 150 && d2.getDetected()[0]?.id === "ollama", `event loop stays responsive during a slow scan (max gap ${maxGap} ms)`);
 
   // a failing nvidia-smi: GPU users unknown, so only what the process list shows counts
-  const failing = () => Promise.reject(new Error("no nvidia"));
-  const d3 = createAiDetector({ platform: "win32", commands: { nvidia: "nvidia-smi", powershell: "powershell.exe" }, run: (c, a) => (c === "powershell.exe" ? Promise.resolve("10|python.exe|C:" + BS + "p.exe|python " + win("ComfyUI", "main.py") + "\n") : failing()), timeoutMs: 500 });
+  const failing = () => Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+  const d3 = createAiDetector({ platform: "win32", commands: { nvidia: "nvidia-smi", powershell: "powershell.exe" }, run: (c, a) => (c === "powershell.exe" ? Promise.resolve("10|python.exe|C:" + BS + "p.exe|comfyui#1" + NL) : failing()), timeoutMs: 500 });
   await d3.scan();
-  ok(d3.getDetected()[0]?.id === "comfyui", "Windows without compute-apps: the python command line query decides");
+  ok(d3.getDetected()[0]?.id === "comfyui", "Windows without NVIDIA (ENOENT): the python rule query decides and a running tool counts");
 
   // Windows with compute-apps: only GPU processes count, python ones get their command line from one PowerShell call
   const psCalls = [];
   const run4 = (c, a) => {
     if (c === "nvidia-smi") return Promise.resolve("10, C:" + BS + "py" + BS + "python.exe, [N/A]\n20, C:" + BS + "Windows" + BS + "ShellHost.exe, [N/A]\n");
     psCalls.push(a.join(" "));
-    return Promise.resolve("10|python.exe|C:" + BS + "py" + BS + "python.exe|python -m vllm.entrypoints.openai.api_server --key s3cr3t\n");
+    return Promise.resolve("10|python.exe|C:" + BS + "py" + BS + "python.exe|vllm#1" + NL);
   };
   const d4 = createAiDetector({ platform: "win32", commands: { nvidia: "nvidia-smi", powershell: "powershell.exe" }, run: run4 });
   await d4.scan();
@@ -194,6 +204,63 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok(d6.getDetected().map((x) => x.id).join() === "ollama,comfyui", "Linux scan end to end with a fake /proc");
 }
 
+// ---- 6b. review fixes: config reads, GPU query failure, stuck reads ----
+{
+  const BOM = String.fromCharCode(0xfeff);
+  const logs = [];
+  let content = BOM + J({ dashboard: { aiDetect: false } }), err = null;
+  const rd = createConfigReader({ readFile: async () => { if (err) throw err; return content; }, log: (m) => logs.push(m) });
+  ok((await rd()).aiDetect === false, "a config file with a UTF-8 BOM is read: aiDetect false stays off");
+  content = '{"dashboard":{"aiDetect":fal'; // a partial write
+  ok((await rd()).aiDetect === false && (await rd()).aiDetect === false, "a truncated config keeps the last good one");
+  ok(logs.length === 1 && !logs[0].includes("aiDetect"), "the failure is logged once, without file content");
+  content = J({ dashboard: { aiTools: [] } });
+  ok((await rd()).aiDetect === undefined, "a good read replaces the kept config");
+  err = Object.assign(new Error("gone"), { code: "ENOENT" });
+  ok(J(await rd()) === "{}", "a missing file means defaults (detection on)");
+  const rd2 = createConfigReader({ readFile: async () => "{ broken", log: () => {} });
+  ok((await rd2()).aiDetect === false, "no good config yet and a parse error: detection stays off");
+  const rd3 = createConfigReader({ readFile: async () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); }, log: () => {} });
+  ok(J(await rd3()) === "{}", "no good config yet and the file is missing: detection on");
+  const rd4 = createConfigReader({ readFile: async () => J({ dashboard: { aiDetect: false, aiTools: [{ id: "x1" }] } }), log: () => {} });
+  const c4 = await rd4();
+  ok(c4.aiDetect === false && Array.isArray(c4.aiTools) && Object.keys(c4).sort().join() === "aiDetect,aiTools", "only the two dashboard keys are passed on");
+
+  // NVIDIA present but the compute-apps query fails: keep the state, mark nothing new; no NVIDIA (ENOENT): running counts
+  let mode = "ok";
+  const procsNow = [{ pid: 1, name: "ollama" }, { pid: 2, name: "python", cmdline: "python /w/ComfyUI/main.py" }];
+  const run = (c) => (mode === "ok" ? Promise.resolve("1, /usr/bin/ollama, 100 MiB" + NL) : mode === "fail" ? Promise.reject(new Error("driver error")) : Promise.reject(Object.assign(new Error("x"), { code: "ENOENT" })));
+  let t = 0;
+  const det = createAiDetector({ platform: "linux", commands: { nvidia: "nvidia-smi" }, run, now: () => t, procFs: { readdir: async () => ["1", "2"], readFile: async (p) => ({ "/proc/1/cmdline": "ollama", "/proc/2/cmdline": "python" + String.fromCharCode(0) + "/w/ComfyUI/main.py" })[p] } });
+  await det.scan();
+  ok(det.getDetected().map((x) => x.id).join() === "ollama", "GPU user list known: only the tool on the GPU is in use");
+  mode = "fail"; t += 5000; await det.scan();
+  ok(det.getDetected().map((x) => x.id).join() === "ollama", "nvidia-smi present but failing: the previous state is held and nothing new is marked in use");
+  mode = "enoent"; t += 5000; await det.scan();
+  ok(det.getDetected().map((x) => x.id).join() === "ollama,comfyui", "no NVIDIA at all: running tools count as in use");
+
+  // Windows: the PowerShell output has only pid, name, path and rule ids; the secret in the command line is not in any argument
+  const seenArgs = [];
+  const winRun = (c, a) => { if (c === "nvidia-smi") return Promise.resolve("10, C:" + BS + "py" + BS + "python.exe, [N/A]" + NL); seenArgs.push(a.join(" ")); return Promise.resolve("10|python.exe|C:" + BS + "py" + BS + "python.exe|comfyui#1" + NL); };
+  const wd = createAiDetector({ platform: "win32", commands: { nvidia: "nvidia-smi", powershell: "powershell.exe" }, run: winRun });
+  await wd.scan();
+  ok(wd.getDetected()[0]?.id === "comfyui" && seenArgs.length === 1 && !/CommandLine[)]? *[|]/.test(seenArgs[0].split("ForEach-Object")[1] || "") && !seenArgs[0].includes("--api-key"), "Windows: detection works from rule ids alone");
+
+  // stuck /proc read: the scan gives up at its deadline, the next tick runs again, a late finish changes nothing
+  let reads = 0, release;
+  const gate = new Promise((r) => { release = r; });
+  const stuckFs = { readdir: () => { reads++; return gate; }, readFile: async () => "" };
+  const sd = createAiDetector({ platform: "linux", commands: { nvidia: null }, procFs: stuckFs, timeoutMs: 100, scanTimeoutMs: 200 });
+  const t0 = Date.now();
+  await sd.scan();
+  const took2 = Date.now() - t0;
+  ok(took2 >= 180 && took2 < 1500 && !sd.inflight() && reads === 1, "a stuck /proc read ends the scan at its deadline and frees the single-flight (" + took2 + " ms)");
+  await sd.scan();
+  ok(reads === 2, "the next tick scans again after a stuck one");
+  release(["1"]); await sleep(30);
+  ok(sd.getDetected().length === 0, "a late finish of an abandoned scan is ignored");
+}
+
 // ---- 7. the real server ----
 const dir = mkdtempSync(join(tmpdir(), "vx-aidetect-"));
 const runnerFile = join(dir, "runner.mjs");
@@ -208,11 +275,11 @@ const serverJs = fileURLToPath(new URL("../dashboard/server.mjs", import.meta.ur
 const getJson = (port, path) => new Promise((resolve, reject) => {
   http.get({ host: "127.0.0.1", port, path }, (r) => { let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } }); }).on("error", reject);
 });
-async function run(port, { procs, config, gpu = "1" }) {
+async function run(port, { procs, config, gpu = "1", bom = false }) {
   const root = mkdtempSync(join(dir, "inst-"));
   mkdirSync(join(root, ".agent"), { recursive: true });
   mkdirSync(join(root, "data", "_indexes", "now", "sessions"), { recursive: true });
-  writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: config || {} }));
+  writeFileSync(join(root, ".agent", "vortex.json"), (bom ? String.fromCharCode(0xfeff) : "") + JSON.stringify({ dashboard: config || {} }));
   const procsFile = join(root, "procs.json");
   writeFileSync(procsFile, JSON.stringify(procs));
   let out = "";
@@ -243,4 +310,6 @@ try {
   ok(d.up && d.local && d.local.memory === undefined, "server: dashboard.aiDetect false turns detection off");
   const e = await run(7798, { procs: { procs: [{ pid: 7, name: "python.exe", cmdline: "python ComfyUI/main.py" }], gpuPids: [99] } });
   ok(e.up && e.local && e.local.memory === undefined, "server: a tool that is not on the GPU gives no memory bar");
+  const g = await run(7790, { procs: COMFY, config: { aiDetect: false }, bom: true });
+  ok(g.up && g.local && g.local.memory === undefined, "server: a BOM config with aiDetect false keeps detection off");
 } finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }

@@ -216,9 +216,12 @@ one part named after the tools (for example `Ollama, ComfyUI`) and a short note 
 `AI in use: ComfyUI (image)`. Without a usable single GPU value there is no bar. `/api/status` is unchanged.
 
 - What is scanned: the process list only, no network request. Windows: the GPU process list of
-  `nvidia-smi` (a tool counts when its process uses the GPU), plus one PowerShell query for the command
-  lines of the python processes on the GPU. Linux: `/proc` (at most 5000 processes). macOS: `ps`.
-  Without `nvidia-smi` any running registry tool counts as in use.
+  `nvidia-smi` (a tool counts when its process uses the GPU), plus one PowerShell query for the python
+  processes on the GPU. The matching rules are passed into that script and compared there, and it prints only
+  pid, name, path and matched rule ids, so no command line text is ever written to PowerShell output or transcripts. Linux: `/proc` (at most 5000 processes). macOS: `ps`.
+  Without NVIDIA at all, any running registry tool counts as in use; with NVIDIA present but a failed query
+  the previous state is kept for that tick. A scan that does not finish in 6 seconds is dropped and the next
+  tick starts a new one.
 - How often: every 15 seconds, asynchronously, never twice at once, each probe killed after 3 seconds.
   A tool stays detected for 30 seconds after it disappears, so the bar does not flicker.
 - Privacy: command lines are matched in memory only. They are never logged, stored or returned by any
@@ -236,7 +239,8 @@ one part named after the tools (for example `Ollama, ComfyUI`) and a short note 
   ```
 
   `category` is `llm`, `image` or `audio`; tokens are at least 3 characters and match whole words.
-- Turn it off: `{ "dashboard": { "aiDetect": false } }`.
+- Turn it off: `{ "dashboard": { "aiDetect": false } }`. A config file that cannot be read (partial write, BOM is
+  fine) keeps the last good setting; if there was none, detection stays off until the file reads again.
 
 ### Local meters and the collector
 
