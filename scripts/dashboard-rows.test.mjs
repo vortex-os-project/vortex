@@ -294,6 +294,20 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   check("hover and focus events of the same item do not show it again", !hook.tipVisible());
   out(item); over(item);
   check("after the pointer left and came back it shows again", hook.tipVisible());
+  // a PINNED tooltip closed by Esc while the pointer is elsewhere: no suppression, the next hover shows it
+  out(item); hook.showTip(item);
+  check("pointer away: the tooltip is shown (as by a pin) and Esc closes it", hook.tipVisible() && esc() === "tip" && !hook.tipVisible());
+  over(item);
+  check("pointer away at Esc time: the next hover shows the tooltip", hook.tipVisible());
+  // pointer ON the item at Esc time: suppressed until the pointer leaves
+  esc(); over(item);
+  check("pointer on the item at Esc time: hover does not bring it back", !hook.tipVisible());
+  out(item); over(item);
+  check("... until the pointer leaves and comes back", hook.tipVisible());
+  // focus on the item at Esc time suppresses the focus re-show
+  out(item); hook.showTip(item); sb.document.activeElement = item; esc(); ev.focusin({ target: { closest: () => item } });
+  check("item focused at Esc time: focus events do not bring it back", !hook.tipVisible());
+  sb.document.activeElement = null;
 }
 {
   const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));

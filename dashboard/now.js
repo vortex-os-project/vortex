@@ -63,7 +63,7 @@
   const hashView = (location.hash.match(/^#now-(a|b|c|list)$/) || [])[1];
   let DOC = null, ERR = null, VIEW = hashView || (VIEWS.includes(lsGet("vx.now.view")) ? lsGet("vx.now.view") : "a");
   let byId = new Map(), pinned = null, timer = null;
-  let curTip = null, tipOff = null; // id of the item whose tooltip is shown; id whose tooltip Esc closed (no re-show until the pointer or focus moves on)
+  let curTip = null, tipOff = null, hoverId = null; // hoverId: the item under the pointer; // id of the item whose tooltip is shown; id whose tooltip Esc closed (no re-show until the pointer or focus moves on)
 
   // ── time ──
   function dur(ms) {
@@ -1182,7 +1182,9 @@
     const de = document.documentElement;
     if (e.defaultPrevented || (de && de.classList && de.classList.contains("vx-menu-open"))) return "menu";
     if (pop && !pop.hidden) {
-      tipOff = curTip;
+      // keep the tooltip from coming back only where something would bring it back: the item is under the pointer or focused
+      const ae = document.activeElement, focusId = ae && ae.getAttribute ? ae.getAttribute("data-id") : null;
+      tipOff = curTip !== null && (curTip === hoverId || curTip === focusId) ? curTip : null;
       hidePop(true);
       if (e.preventDefault) e.preventDefault();
       return "tip";
@@ -1201,8 +1203,8 @@
     const itOf = (e) => e.target.closest && e.target.closest(".it[data-id]");
     // a tooltip that Esc closed stays closed for its item until the pointer leaves it or the focus moves to another item
     const mayShow = (g) => { const id = g.getAttribute("data-id"); if (tipOff !== null && tipOff !== id) tipOff = null; return !pinned && tipOff !== id; };
-    root.addEventListener("mouseover", (e) => { const g = itOf(e); if (g && mayShow(g)) showPop(g); });
-    root.addEventListener("mouseout", (e) => { const g = itOf(e); if (g && !g.contains(e.relatedTarget)) { if (tipOff === g.getAttribute("data-id")) tipOff = null; hidePop(false); } });
+    root.addEventListener("mouseover", (e) => { const g = itOf(e); if (!g) return; hoverId = g.getAttribute("data-id"); if (mayShow(g)) showPop(g); });
+    root.addEventListener("mouseout", (e) => { const g = itOf(e); if (g && !g.contains(e.relatedTarget)) { const id = g.getAttribute("data-id"); if (hoverId === id) hoverId = null; if (tipOff === id) tipOff = null; hidePop(false); } });
     root.addEventListener("focusin", (e) => { const g = itOf(e); if (g && mayShow(g)) showPop(g); });
     root.addEventListener("focusout", () => hidePop(false));
     root.addEventListener("click", (e) => {
