@@ -10,7 +10,7 @@ import { spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { covers, parseMapping, PAGE_SOURCES, MAPPING_PATH } from "./require-docs-pages-pr.mjs";
 
 const checker = fileURLToPath(new URL("./require-docs-pages-pr.mjs", import.meta.url));
@@ -223,7 +223,7 @@ test("a shallow clone fails closed", (t) => {
   const head = r.commit("second");
   const shallow = mkdtempSync(join(tmpdir(), "docs-pages-shallow-"));
   t.after(() => rmSync(shallow, { recursive: true, force: true }));
-  execFileSync("git", ["clone", "-q", "--depth", "1", "file://" + r.dir.replace(/\\/g, "/"), shallow], { env });
+  execFileSync("git", ["clone", "-q", "--depth", "1", pathToFileURL(r.dir).href, shallow], { env });
   const res = run(shallow, head, head);
   assert.equal(res.code, 1, res.out);
   assert.match(res.out, /shallow clone/);
