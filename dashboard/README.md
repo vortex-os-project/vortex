@@ -145,6 +145,19 @@ refused. A source like this sends no credential and needs no approval.
   dashboard sets itself (`Host`, `Authorization`, `Accept`, `Cookie`, hop-by-hop
   headers such as `Connection` or `Keep-Alive`), is ignored. If a named variable
   is not set (or only blank), the source is not fetched and shows `missing env <NAME>`.
+- On Windows, a program keeps the environment of the window it was started from, so a
+  dashboard started from a window opened before a variable was set for the user
+  (`setx`, or the Environment Variables dialog) would not see it. For a variable named
+  by a source (`tokenEnv`, a `headers` value, the same in `lan`) that the dashboard
+  process does not have, the dashboard reads the user's saved value with
+  `reg.exe query HKCU\Environment /v <NAME>` (by full path, no shell, a 3-second
+  limit). An answer, found or not, is reused for a minute, so a variable set later is
+  picked up within a minute without a restart. `REG_EXPAND_SZ` references (`%NAME%`)
+  are expanded from the dashboard's own environment. A value with anything but plain
+  ASCII text is not taken from there (`reg.exe` prints in the console code page).
+  System-wide variables (`HKLM`) are not read. The value is never logged and the
+  approval rules below apply unchanged (the value read this way is part of the
+  approved request). Other systems are unchanged.
 - `ca` (optional) is a PEM file, relative to the instance folder or absolute: the
   server certificate must chain to it and match the URL's host name or IP
   address. Without `ca`, Node's built-in root certificates are used, together with the

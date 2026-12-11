@@ -158,7 +158,7 @@ const src = srcServer.on("request", (req, res) => {
 });
 
 // HOME / USERPROFILE: a temporary home, so no approval record of this machine is read or written
-const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home"), NOW_TEST_CFID: "cfid-123" } });
+const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home"), NOW_TEST_CFID: "cfid-123", VORTEX_DASHBOARD_TEST_NO_USER_ENV: "1" } });
 children.push(dash);
 try {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

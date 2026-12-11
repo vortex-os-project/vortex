@@ -220,7 +220,7 @@ writeCfg();
 
 // ── dashboard and CLI processes ─────────────────────────────────────────────
 const baseEnv = () => {
-  const e = { ...process.env, HOME: home, USERPROFILE: home, FEED_TOKEN: TOKEN, FEED_CID: CID, FEED_CID2: CID, FEED_BADVAL: BADVAL, FEED_UNSET: "", VORTEX_DASHBOARD_TEST_NOW_TTL_MS: "300" };
+  const e = { ...process.env, HOME: home, USERPROFILE: home, FEED_TOKEN: TOKEN, FEED_CID: CID, FEED_CID2: CID, FEED_BADVAL: BADVAL, FEED_UNSET: "", VORTEX_DASHBOARD_TEST_NOW_TTL_MS: "300", VORTEX_DASHBOARD_TEST_NO_USER_ENV: "1" };
   delete e.NODE_TLS_REJECT_UNAUTHORIZED;
   delete e.VORTEX_DASHBOARD_TEST_KEEP_INFLIGHT;
   return e;

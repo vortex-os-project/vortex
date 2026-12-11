@@ -59,7 +59,7 @@ writeFileSync(join(inst, ".agent", "vortex.json"), JSON.stringify({ dashboard: {
     lan: { url: `https://127.0.0.1:${LAN}/noca`, tokenEnv: "LAN_TOKEN" } },
 ] } } }, null, 2));
 
-const env = () => { const e = { ...process.env, HOME: home, USERPROFILE: home, LAN_TOKEN, OUT_TOKEN, VORTEX_DASHBOARD_TEST_NOW_TTL_MS: "300" }; delete e.NODE_TLS_REJECT_UNAUTHORIZED; return e; };
+const env = () => { const e = { ...process.env, HOME: home, USERPROFILE: home, LAN_TOKEN, OUT_TOKEN, VORTEX_DASHBOARD_TEST_NOW_TTL_MS: "300", VORTEX_DASHBOARD_TEST_NO_USER_ENV: "1" }; delete e.NODE_TLS_REJECT_UNAUTHORIZED; return e; };
 const [PORT] = await freePorts(1);
 let dash = null, dashOut = "";
 async function startDash() {

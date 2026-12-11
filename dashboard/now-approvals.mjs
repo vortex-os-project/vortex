@@ -60,12 +60,12 @@ export function approvalsPaths(instanceRoot, home = homedir()) {
 // ── owner-only directory ────────────────────────────────────────────────────
 // Windows system tools by absolute path (never a same-named program from the working folder or PATH), with
 // a minimal environment (the dashboard's credential variables are not handed to them).
-function system32(exe) {
+export function system32(exe) {
   const root = process.env.SystemRoot || process.env.windir || "C:\\Windows";
   if (!isAbsolute(root)) throw new Error("SystemRoot is not absolute");
   return join(root, "System32", exe);
 }
-function sysEnv() {
+export function sysEnv() {
   return { SystemRoot: process.env.SystemRoot || process.env.windir || "C:\\Windows" };
 }
 let cachedSid = null;
