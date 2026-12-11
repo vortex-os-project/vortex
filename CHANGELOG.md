@@ -20,6 +20,8 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.18.62] — 2026-12-12
+
 ### Changed
 
 - Dashboard: one look only. The `ucf` design (light and dark, following the system) is now always on and the theme selector is gone; the old "classic" CSS stays as its base. A remembered `classic` choice or `?theme=` in the address no longer changes the look.
