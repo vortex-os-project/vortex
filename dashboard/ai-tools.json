@@ -12,8 +12,18 @@
     ]
   },
   {
+    "id": "lmstudio", "name": "LM Studio", "category": "llm",
+    "match": {
+      "exePath": [{ "exe": ["llama-server"], "path": [".lmstudio"] }]
+    },
+    "sources": [
+      "https://lmstudio.ai/docs",
+      "https://github.com/lmstudio-ai/lms"
+    ]
+  },
+  {
     "id": "llamacpp", "name": "llama.cpp", "category": "llm",
-    "match": { "exe": ["llama-server"], "notPath": ["ollama"] },
+    "match": { "exe": ["llama-server"], "notPath": ["ollama", ".lmstudio"] },
     "sources": [
       "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
       "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server.cpp"
