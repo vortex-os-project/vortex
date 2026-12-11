@@ -22,6 +22,9 @@ Frontmatter (3 top-level fields required by verify.mjs):
 Optional frontmatter (control how the memory loads at session start):
   · scope: always   — always-on rule: full body injected every session (keep it small + short).
                       Omit for the default on-demand tier (only the index one-liner loads; body read when relevant).
+  · roles: [main]   — with scope: always, the roles the rule is for (lowercase letters, digits, `-`, 1-30 chars).
+                      Where VORTEX_ROLE names another role, the body is left out of the always-on bundle and named
+                      on its `Role:` line. Omit for every role. VORTEX_ROLE unset = main, which ignores `roles:`.
   · load_policy     — for on-demand memories, whether they surface in the session-start action-trigger
                       catalog (compact `slug — description` hints): action-trigger = include, topic = exclude.
                       Omit to use the type default (feedback → include; user/project/reference → exclude).
