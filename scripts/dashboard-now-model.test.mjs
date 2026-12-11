@@ -111,6 +111,15 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   ok(kindRow(ko, ex) === "추출" && kindRow(en, ex) === "extraction" && progRow(ko, ex) === "10/72", "extraction item: translated kind and done/total in the detail layer");
 }
 
+// 7c. a request handed to a machine (kind "request", e.g. a review job on a GPU box): translated kind, own figure
+{
+  const rq = { id: "r1", kind: "request", resource: "pc", state: "running", title: "shadow review (tier 3)" };
+  const kindOf = (h, it) => h.popRows(it, null).find(([k]) => k === "종류" || k === "Kind")?.[1];
+  ok(kindOf(ko, rq) === "요청" && kindOf(en, rq) === "request", "request item: translated kind");
+  ok(/class="ico-scr"/.test(ko.figure(rq)) && !/class="ico-scr"/.test(ko.figure({ ...rq, kind: "extract" })) && /class="ico-o"/.test(ko.figure({ ...rq, kind: "review" })), "request item: drawn as an envelope; extraction keeps the worker figure");
+  ok(kindOf(ko, { ...rq, kind: "constructor" }) === "constructor", "an unknown kind is still shown as written");
+}
+
 // 8. pixel shop (robots at desks). Rewritten for the redraw: working robots are one reusable symbol at a desk;
 // a parent desk is full size, its children are 65% desks joined by a tree (one trunk, one branch per child).
 {

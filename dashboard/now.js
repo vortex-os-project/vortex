@@ -13,7 +13,7 @@
       title: "작업 현황", viewA: "실행기와 대기열", viewB: "컨베이어", viewC: "픽셀 가게", viewList: "목록",
       thisPc: "이 PC", empty: "실행 중인 작업이 없습니다.", loading: "불러오는 중…", noConn: "자료를 못 받았습니다",
       running: "실행 중", queued: "대기 중", held: "보류", waiting: "유휴", done: "완료", failed: "실패", stopped: "멈춤", unknown: "확인 안 됨",
-      session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업", extract: "추출",
+      session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업", extract: "추출", request: "요청",
       extractTitle: (t) => "지식 그래프 추출" + (t === "worklog" ? " (작업일지)" : t === "conversation" ? " (대화)" : t === "records" ? " (기록)" : ""),
       kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델", kEffort: "추론 강도",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
@@ -32,7 +32,7 @@
       title: "Active Workloads", viewA: "Runners & queues", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
       thisPc: "This PC", empty: "No active workloads.", loading: "Loading…", noConn: "No data received",
       running: "running", queued: "queued", held: "held", waiting: "idle", done: "done", failed: "failed", stopped: "stopped", unknown: "unconfirmed",
-      session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task", extract: "extraction",
+      session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task", extract: "extraction", request: "request",
       extractTitle: (t) => "Knowledge graph extraction" + (t === "worklog" ? " (worklog)" : t === "conversation" ? " (conversations)" : t === "records" ? " (records)" : ""),
       kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model", kEffort: "Effort",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
@@ -143,7 +143,7 @@
 
   // ── model ──
   // free-text kinds from a source are shown as written; only these get a translated label
-  const KNOWN_KINDS = ["session", "subagent", "shell", "review", "schedule", "other", "extract"];
+  const KNOWN_KINDS = ["session", "subagent", "shell", "review", "schedule", "other", "extract", "request"];
   const kindLabel = (k) => (KNOWN_KINDS.includes(k) ? tr(k) : String(k ?? ""));
   const STATE_CLS = { running: "run", queued: "wait", held: "held", waiting: "idle", done: "done", failed: "bad", stopped: "done", unknown: "unk" };
   const STATE_GLYPH = { running: "●", queued: "◔", held: "⏸", waiting: "○", done: "✓", failed: "✕", stopped: "■", unknown: "?" };
@@ -406,6 +406,8 @@
     if (it.kind === "shell") return `<g class="${anim ? "bob" : ""}"><rect class="ico-scr" x="${cx - 20}" y="${cy - 8}" width="40" height="28" rx="3"/><path class="ico-ln" d="M${cx - 13} ${cy + 1} l5 4 l-5 4 M${cx - 3} ${cy + 11} h12"/><rect class="ico-st" x="${cx - 4}" y="${cy + 20}" width="8" height="10"/><rect class="ico-st" x="${cx - 14}" y="${cy + 30}" width="28" height="5" rx="2"/></g>`;
     if (it.kind === "review") return `<g class="${anim ? "bob" : ""}"><circle class="ico-o" cx="${cx - 4}" cy="${cy + 8}" r="13"/><path class="ico-h" d="M${cx + 5} ${cy + 17} l12 14"/></g>`;
     if (it.kind === "schedule") return `<g class="${anim ? "bob" : ""}"><path class="ico-bell" d="M${cx - 15} ${cy + 26} q4 -4 4 -14 q0 -14 11 -16 q11 2 11 16 q0 10 4 14 z"/><circle class="ico-bell" cx="${cx}" cy="${cy + 31}" r="4"/></g>`;
+    // a request handed to a machine (e.g. a review job queued on a GPU box): an envelope
+    if (it.kind === "request") return `<g class="${anim ? "bob" : ""}"><rect class="ico-scr" x="${cx - 20}" y="${cy - 2}" width="40" height="28" rx="3"/><path class="ico-ln" d="M${cx - 20} ${cy - 1} l20 15 l20 -15"/></g>`;
     return person(cx, cy, bodyCls(it), anim);
   }
 
@@ -1461,6 +1463,6 @@
     let rt = null;
     window.addEventListener("resize", () => { if (VIEW === "list") return; clearTimeout(rt); rt = setTimeout(render, 150); });
   }
-  window.__vxNowTest = { onEscape, showTip: (el) => showPop(el), tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
+  window.__vxNowTest = { figure: (it) => figure(it, 100, 100), onEscape, showTip: (el) => showPop(el), tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
