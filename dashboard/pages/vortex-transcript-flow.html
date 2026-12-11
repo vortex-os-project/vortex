@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- reviewed: 0.18.56 2026-12-11 -->
+<!-- reviewed: 0.18.61 2026-12-12 (memory-extended 0.8.0 embedder.ts: cached model loads with no network, localFilesOnly never downloads; rest of the page unchanged by that diff) -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -375,7 +375,7 @@
           <tr>
             <td style="padding:7px 10px">🛢 <code>memory.sqlite</code> (<code>_indexes/</code>)</td>
             <td style="padding:7px 10px">벡터 색인 (의미검색)</td>
-            <td style="padding:7px 10px">파생물 — metadata에서 재생성. 임베딩 모델 자체는 인스턴스 밖 <code>~/.vortex/memory-extended/models</code>에 저장(업데이트해도 다시 받지 않음)</td>
+            <td style="padding:7px 10px">파생물 — metadata에서 재생성. 임베딩 모델 자체는 인스턴스 밖 <code>~/.vortex/memory-extended/models</code>에 저장(업데이트해도 다시 받지 않음). 모델이 그 폴더에 있으면 불러올 때 네트워크를 전혀 쓰지 않아 오프라인에서도 색인되고, 세션 시작의 자동 색인은 모델이 없으면 내려받지 않고 건너뜀</td>
             <td style="padding:7px 10px">gitignore</td>
           </tr>
         </tbody>

@@ -64,6 +64,8 @@ export interface LocalEmbedderOptions {
   /**
    * Where the model weights are cached. Default {@link defaultModelCacheDir}
    * (a per-user folder OUTSIDE node_modules). See that function for why.
+   * It also becomes the library's global `env.cacheDir` when the model loads
+   * (see getPipe), so other transformers.js users in the same process share it.
    */
   readonly cacheDir?: string;
 }
@@ -187,6 +189,24 @@ export async function migrateLegacyModelCache(
     return "skipped";
   }
 }
+/**
+ * The library's cache setting as found on the first load (normally its
+ * in-package `.cache` default), captured before {@link createLocalEmbedder} repoints the global
+ * `env.cacheDir`, so it stays the legacy carry-over source for every embedder.
+ */
+let libraryDefaultCacheDir: string | null | undefined;
+
+/** Tail of the module-wide load queue (see getPipe in createLocalEmbedder). */
+let loadQueue: Promise<void> = Promise.resolve();
+
+/** The two files transformers 4.x's discovery step reads before any load (see getPipe). */
+async function hasDiscoveryFiles(cacheDir: string, model: string): Promise<boolean> {
+  const parts = model.split("/");
+  if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
+  const dir = join(cacheDir, ...parts);
+  return (await exists(join(dir, "config.json"))) && (await exists(join(dir, "tokenizer_config.json")));
+}
+
 const E5_PREFIXES = { query: "query: ", passage: "passage: " } as const;
 
 /**
@@ -243,13 +263,15 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
 
   async function getPipe() {
     if (pipePromise) return pipePromise;
-    pipePromise = (async () => {
+    // Loads run one at a time across embedders: each sets the library's global
+    // cache folder (below) and needs it to stay put until its load is done.
+    pipePromise = loadQueue.then(async () => {
       // Runtime-resolved specifier: keeps tsc from requiring the module's
       // types at build time. The package is a runtime dependency.
       const specifier = "@huggingface/transformers";
       let mod: {
         pipeline: (task: string, model: string, opts?: unknown) => Promise<unknown>;
-        env?: { cacheDir?: string | null };
+        env?: { cacheDir: string | null };
       };
       try {
         mod = (await import(specifier)) as typeof mod;
@@ -263,11 +285,31 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
       }
       const pipeline = mod.pipeline;
       // Move the cache out of node_modules (see defaultModelCacheDir), carrying
-      // over a model the old in-package cache already holds. The library's
-      // global `env.cacheDir` is left untouched (it stays the legacy source for
-      // other embedders/models); the new dir is passed per pipeline as
-      // `cache_dir`, which 3.x and 4.x both honour for every file request.
-      if (cacheDir) await migrateLegacyModelCache(mod.env?.cacheDir, cacheDir, model);
+      // over a model the old in-package cache already holds. The legacy source
+      // is the library's cache setting as found on the first load (normally its
+      // in-package default), captured before we first change it below.
+      if (libraryDefaultCacheDir === undefined) libraryDefaultCacheDir = mod.env?.cacheDir ?? null;
+      if (cacheDir) await migrateLegacyModelCache(libraryDefaultCacheDir, cacheDir, model);
+      // The new dir is passed per pipeline as `cache_dir`, but 4.x (through at
+      // least 4.3.2) first runs a file-discovery step that ignores `cache_dir`
+      // and `local_files_only`: it reads config.json and probes
+      // tokenizer_config.json through the GLOBAL `env.cacheDir`, going to the
+      // network on a miss. Pointing the global at the same dir lets that step
+      // find the cached files, so a cached model loads with no network at all
+      // (offline, it otherwise failed before reaching the cached weights).
+      if (cacheDir && mod.env) mod.env.cacheDir = cacheDir;
+      // `local_files_only` cannot stop that discovery step from fetching, so
+      // check the two files it reads ourselves and fail fast before calling the
+      // library — the background no-network guarantee, kept on any version.
+      if (localFilesOnly) {
+        const dir = cacheDir ?? mod.env?.cacheDir ?? null;
+        if (!dir || !(await hasDiscoveryFiles(dir, model))) {
+          throw new Error(
+            `createLocalEmbedder: model "${model}" is not in the local cache (${dir}) ` +
+              `and localFilesOnly is set, so it is not downloaded.`,
+          );
+        }
+      }
       // Pin CPU explicitly. The local embedder must NEVER run on the GPU: on a
       // machine with an integrated GPU (which shares system RAM) a GPU execution
       // provider would contend with the desktop compositor and risk a driver
@@ -294,7 +336,12 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
         },
       )) as (text: string, opts: unknown) => Promise<{ data: ArrayLike<number> }>;
       return extractor;
-    })();
+    });
+    // The next load waits for this one to settle, success or failure.
+    loadQueue = pipePromise.then(
+      () => undefined,
+      () => undefined,
+    );
     return pipePromise;
   }
 

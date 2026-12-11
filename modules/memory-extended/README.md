@@ -1,6 +1,6 @@
 # @vortex-os/memory-extended
 
-<!-- docs-version: 0.7.8 -->
+<!-- docs-version: 0.8.0 -->
 
 Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `@vortex-os/base`. Adds derived indexes and a conversation archive while keeping the base's markdown `_memory/` layer as the single source of truth.
 
@@ -235,9 +235,13 @@ The consolidator queries recently-ingested sessions from `sessionArchive`, asks 
   whenever the library is upgraded — so every upgrade used to re-download the
   model. A model already cached in that old in-package folder is copied over once,
   on first use, so moving the cache costs no download. The cache is shared by every
-  instance on the machine. To run fully offline: set `HF_HUB_OFFLINE=1`, pre-seed
-  that folder, or pass your own `EmbedFn` to skip the bundled
-  model entirely. No data is uploaded — the download is one-directional.
+  instance on the machine. Once the model is in that folder it loads with no
+  network request at all, so it works offline; to set up a machine with no
+  network, copy the model folder there from another machine, or pass your own
+  `EmbedFn` to skip the bundled model entirely. Background indexing passes
+  `localFilesOnly`, which never downloads: with the model absent it fails at
+  once without a request and the pass is skipped. No data is uploaded — the
+  download is one-directional.
 - **Consolidation and the host LLM.** The `consolidate` namespace sends excerpts
   of your archived session transcripts to whatever LLM adapter the host wires in
   (the `LLMJudge` you supply). Those excerpts leave the process only through that
