@@ -1863,9 +1863,12 @@ function readAuthedSource(src, nowMs, suspended) {
 // Check 3, right before an /api/now response is committed: any authenticated source whose approval mark changed
 // since the document was built loses all its data in this response.
 function commitNowDoc(doc) {
-  const store = nowApprovalStore().store; // once for the whole answer (no store: nothing authenticated is shown)
+  // the store is taken only when an approved authenticated source needs it (a dashboard without one opens no
+  // approval file), and then once for the whole answer (no store: nothing authenticated is shown)
+  let store;
   for (const meta of doc.sources) {
     if (!meta.auth || !meta.approval) continue;
+    if (store === undefined) store = nowApprovalStore().store || null;
     if (nowMarkIn(store, meta.id) === meta.approval) continue;
     const pre = meta.id + ":";
     doc.resources = doc.resources.filter((r) => !String(r.id).startsWith(pre));

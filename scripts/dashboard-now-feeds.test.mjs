@@ -293,6 +293,20 @@ const QUIET_MS = 1500;
 async function stays(srv, prefix) { const c1 = count(srv, prefix); await sleep(QUIET_MS); return { c1, c2: count(srv, prefix) }; }
 
 try {
+  // ── phase 0: no authenticated source → the approval store is never opened ─
+  {
+    const plainHome = join(root, "home-plain");
+    mkdirSync(plainHome, { recursive: true });
+    writeCfg({ dashboard: { now: { sources: [{ id: "open", label: "open", url: `http://127.0.0.1:${P}/open` }] } } });
+    await startDash({ HOME: plainHome, USERPROFILE: plainHome });
+    const d0 = await until((d) => meta(d, "open")?.ok === true);
+    await sleep(QUIET_MS);
+    await getNow();
+    ok(meta(d0, "open")?.ok === true && !existsSync(join(plainHome, ".vortex")), "a dashboard without authenticated sources creates no approval files or lock in the home folder");
+    await stopDash();
+    writeCfg();
+  }
+
   // ── phase 1: dashboard running ──────────────────────────────────────────
   await startDash();
   let doc = await until((d) => ["alpha", "plain", "query", "littok", "badhdr", "hdrmiss", "open"].every((id) => meta(d, id) && meta(d, id).error !== "no report yet"));
@@ -505,6 +519,10 @@ try {
   doc = await until((d) => meta(d, "alpha")?.error === "TLS verification disabled");
   st = await stays("A", "/ok/");
   ok(meta(doc, "alpha")?.error === "TLS verification disabled" && count("A", "/ok/") === before3, "TLS verification switched off process-wide: nothing authenticated is sent");
+  // every authenticated source was refused before any approval decision, so this server has not opened the
+  // records yet; the first approval request makes it take them (the stale key is refused), then the CLI asks it
+  const firstAsk = await post("/api/now/feeds/approve", { id: "beta" });
+  ok(firstAsk.status === 401, `a server that never needed the approval records takes them on the first approval request (${firstAsk.status})`);
   const tlsOff = await cli(["approve", "beta"]);
   ok(tlsOff.code === 1 && tlsOff.err.includes("TLS verification disabled"), "and nothing can be approved");
   await stopDash();
