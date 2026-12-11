@@ -111,6 +111,10 @@ const QUIET = 1500;
   const feedOf = (url, lanUrl, extra = {}) => parseNowSources({ dashboard: { now: { feeds: [{ id: "f", url, tokenEnv: "OUT_K", lan: { url: lanUrl, tokenEnv: "LAN_K", ca: ".agent/certs/lan-ca.pem", ...extra } }] } } }).sources[0];
   const f1 = feedOf("https://out.example/lanKey-IIII9999/now", "https://127.0.0.1/now");
   ok(buildSnapshot(f1, { instanceRoot: inst, env: uenv }).error === "credential in url", "the LAN key inside the outside URL is refused");
+  // fields the code uses internally cannot come from the config: an entry that claims to be a LAN address, or
+  // brings its own "other address", is still checked against its real LAN credentials
+  const forged = parseNowSources({ dashboard: { now: { feeds: [{ id: "f", url: "https://out.example/lanKey-IIII9999/now", tokenEnv: "OUT_K", route: "lan", peer: {}, lan: { url: "https://127.0.0.1/now", tokenEnv: "LAN_K", ca: ".agent/certs/lan-ca.pem" } }] } } }).sources[0];
+  ok(forged.route === undefined && forged.peer === undefined && buildSnapshot(forged, { instanceRoot: inst, env: uenv }).error === "credential in url", "config fields route and peer are ignored: the other address's key is still refused in the URL");
   const f2 = feedOf("https://out.example/now", "https://127.0.0.1/outKey-HHHH8888");
   ok(buildSnapshot(routeEntry(f2, "lan"), { instanceRoot: inst, env: uenv }).error === "credential in url", "the outside key inside the LAN URL is refused");
   const f3 = feedOf("https://out.example/now", "https://127.0.0.1/now");

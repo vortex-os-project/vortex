@@ -53,6 +53,15 @@ export function isCredentialed(s) {
  * so an id always names exactly one entry (CLI, cache, approval mark, /api/now). Each kept entry gets
  * `list` ("sources" | "feeds") and `authed`. At most 8 entries per list; "local" is reserved for this PC.
  */
+// Only the documented fields of a config entry are taken; everything else the dashboard derives itself (a field
+// the code uses internally can never be set from a config file, which may be synced from elsewhere).
+const SOURCE_KEYS = ["id", "label", "url", "tokenEnv", "token", "headers", "ca"];
+const FEED_KEYS = [...SOURCE_KEYS, "lan"];
+function configFields(s, keys) {
+  const o = {};
+  for (const k of keys) if (Object.hasOwn(s, k)) o[k] = s[k];
+  return o;
+}
 export function parseNowSources(cfg) {
   const now = cfg && typeof cfg === "object" ? cfg.dashboard?.now : undefined;
   const srcs = Array.isArray(now?.sources) ? now.sources : [];
@@ -65,11 +74,11 @@ export function parseNowSources(cfg) {
     // string ids only (an array like ["local"] must not slip past the reserved-id check)
     .filter((s) => okId(s) && typeof s.url === "string" && /^https?:\/\//i.test(s.url))
     .slice(0, MAX_SOURCES_PER_LIST)
-    .map((s) => ({ ...s, list: "sources", authed: isCredentialed(s) }));
+    .map((s) => ({ ...configFields(s, SOURCE_KEYS), list: "sources", authed: isCredentialed(s) }));
   const fl = feeds
     .filter((s) => okId(s) && typeof s.url === "string")
     .slice(0, MAX_SOURCES_PER_LIST)
-    .map((s) => ({ ...s, list: "feeds", authed: true }));
+    .map((s) => ({ ...configFields(s, FEED_KEYS), list: "feeds", authed: true }));
   const rejected = [...dup].filter((id) => ID_RE.test(id) && id !== "local").map((id) => ({ id, error: "duplicate id" }));
   return { sources: [...sources, ...fl], rejected };
 }
@@ -77,19 +86,22 @@ export function parseNowSources(cfg) {
 /** The approval record of one address of a source: "<id>" (outside, the entry's own url) or "<id>:lan". */
 export function recordKey(id, route) { return route === "lan" ? id + ":lan" : id; }
 
+// LAN entry made by routeEntry → the feed entry it belongs to. Kept outside the entry objects: what an entry is
+// (an outside or a LAN address) is decided by how the code built it, never by a field that could come from config.
+const LAN_PARENT = new WeakMap();
+const isLanEntry = (entry) => LAN_PARENT.has(entry);
+
 /**
  * The LAN address of a `feeds` entry as an entry of its own (record key "<id>:lan"), or null when it has none.
  * Only its own url, credentials and CA are taken (nothing of the outside address carries over).
  */
 export function routeEntry(entry, route) {
   if (route !== "lan") return entry;
-  const l = entry && entry.list === "feeds" ? entry.lan : undefined;
+  const l = entry && entry.list === "feeds" && !isLanEntry(entry) ? entry.lan : undefined;
   if (!l || typeof l !== "object" || Array.isArray(l)) return null;
-  const pick = {};
-  for (const k of ["url", "tokenEnv", "token", "headers", "ca"]) if (l[k] !== undefined) pick[k] = l[k];
-  return { ...pick, id: recordKey(entry.id, "lan"), label: entry.label, list: entry.list, authed: true, route: "lan",
-    // the outside credentials, only so that none of them may appear in the LAN url (never sent here)
-    peer: { tokenEnv: entry.tokenEnv, headers: entry.headers } };
+  const lanEntry = { ...configFields(l, ["url", "tokenEnv", "token", "headers", "ca"]), id: recordKey(entry.id, "lan"), label: entry.label, list: entry.list, authed: true };
+  LAN_PARENT.set(lanEntry, entry);
+  return lanEntry;
 }
 
 /** The entry an approval command may act on (`route` "lan": its LAN address). → { entry } | { status, error } */
@@ -122,10 +134,10 @@ function caCertificates(bytes) {
   return certs;
 }
 
-// The credential values of the source's other address (blank or unset ones are skipped): for the outside entry
-// its `lan` block, for a LAN entry (routeEntry) the outside entry's own credentials.
+// The credential values of the source's other address (blank or unset ones are skipped), from the feed's own
+// structure: for a LAN entry (routeEntry) the outside entry's credentials, for a feed entry its `lan` block.
 function peerSecrets(entry, env) {
-  const peer = entry.route === "lan" ? entry.peer : entry.list === "feeds" ? entry.lan : null;
+  const peer = isLanEntry(entry) ? LAN_PARENT.get(entry) : entry.list === "feeds" ? entry.lan : null;
   if (!peer || typeof peer !== "object" || Array.isArray(peer)) return [];
   const names = [];
   if (typeof peer.tokenEnv === "string" && ENV_RE.test(peer.tokenEnv)) names.push(peer.tokenEnv);
@@ -243,7 +255,7 @@ export function buildSnapshot(entry, { instanceRoot, env = process.env, skipCa =
   }
   let caBytes = null, caSha256 = "", caPath = null;
   // a LAN address is trusted only through its own CA (a private address proves nothing by itself)
-  if (entry.route === "lan" && entry.ca === undefined) return { error: "LAN address needs a CA file" };
+  if (isLanEntry(entry) && entry.ca === undefined) return { error: "LAN address needs a CA file" };
   if (entry.ca !== undefined) {
     if (typeof entry.ca !== "string" || !entry.ca.trim()) return { error: "invalid ca" };
     // a network share or device path would make the OS reach out (or block) just to open it: local files only
