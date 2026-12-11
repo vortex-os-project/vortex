@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- reviewed: 0.18.59 2026-12-11 (roles 5d740dc: no change needed) -->
+<!-- reviewed: 0.18.60 2026-12-11 (content audit vs source) -->
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -96,7 +96,7 @@
     <div class="step"><div class="stepnum v">3</div>
       <div class="node hook"><b>지난 대화 거둬들이기(catch-up)</b> — 끝났지만 아직 보관 안 된 대화들을 <code>_session-archive/</code>로 접어 넣고 그 경로만 자동 커밋. 검색 색인 반영은 배경 워커가 조용히 처리(시작을 막지 않음).</div></div>
     <div class="step"><div class="stepnum v">4</div>
-      <div class="node hook"><b>시작 보고 생성 → 에이전트 컨텍스트에 주입</b> — 시각·버전·최근 작업·핸드오프·실패 경고·업데이트 알림·<b>🧠 지식그래프 상태</b>·<b>⛏️ 워크로그 채굴 제안</b>·<b>🎯 코치 신호</b>·<b>⚠️ 시크릿 정책 경고</b>까지 이모지 섹션으로 묶어 한 보고로. 항상-켜짐 규칙 본문은 보고에 싣지 않고 세션 시작이 다시 만드는 상시 규칙 묶음 <code>data/_indexes/always-on.md</code>로 전달하며(<code>CLAUDE.md</code>·<code>GEMINI.md</code>가 import, <code>AGENTS.md</code>·<code>.cursorrules</code>는 읽으라고 지시), 보고에는 요약 한 줄만 남음. 보고는 어떤 경우에도 <b>9,000자 이하</b>(넘으면 덜 중요한 구역부터 한 줄로 접음, 줄이지 않은 전체는 <code>npx vortex session-start --full</code>)이고, 가이드 점검 줄(📖)은 접히지 않음. <small>화면에 안 보임 — 다음 단계가 필요한 이유.</small></div></div>
+      <div class="node hook"><b>시작 보고 생성 → 에이전트 컨텍스트에 주입</b> — 시각·버전·최근 작업·핸드오프·실패 경고·업데이트 알림·<b>🧠 지식그래프 상태</b>·<b>⛏️ 워크로그 채굴 제안</b>·<b>🎯 코치 신호</b>·<b>⚠️ 시크릿 정책 경고</b>까지 이모지 섹션으로 묶어 한 보고로. 항상-켜짐 규칙 본문은 보고에 싣지 않고 세션 시작이 다시 만드는 상시 규칙 묶음 <code>data/_indexes/always-on.md</code>로 전달하며(<code>CLAUDE.md</code>·<code>GEMINI.md</code>가 import, <code>AGENTS.md</code>·<code>.cursorrules</code>는 읽으라고 지시), 보고에는 요약 한 줄만 남음(역할을 준 환경이면 역할 때문에 빠진 규칙 수도 표시). 보고는 어떤 경우에도 <b>9,000자 이하</b>(넘으면 덜 중요한 구역부터 한 줄로 접음, 줄이지 않은 전체는 <code>npx vortex session-start --full</code>)이고, 가이드 점검 줄(📖)은 접히지 않음. <small>화면에 안 보임 — 다음 단계가 필요한 이유.</small></div></div>
     <div class="step"><div class="stepnum g">5</div>
       <div class="node auto"><b>에이전트가 첫 응답에서 사용자에게 전달</b> — "최근엔 이걸 했고, 다음 할 일은 이것" + 경고·제안. 🎯 신호가 있으면 발들이기 코치 가동(별도 순서도 참조). <small>새로 시작한 세션(처음 실행·<code>/clear</code>)에서만 전달 — 이어가기·분기·컨텍스트 압축으로 열린 세션엔 같은 보고가 배경 정보로만 들어가고 다시 낭독하지 않음.</small></div></div>
   </div>
