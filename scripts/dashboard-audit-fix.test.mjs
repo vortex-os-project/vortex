@@ -20,8 +20,20 @@ const report = (counts, names = []) => JSON.stringify({
 
 // ---- unit: overrideNames ----
 check("overrides: top-level keys, version selector stripped, scoped kept",
-  same(overrideNames(JSON.stringify({ overrides: { tar: "^6", "@hono/node-server@1": "1.0.0", "foo@^2": { bar: "1" } } })), ["tar", "@hono/node-server", "foo"]));
-check("overrides: nested keys are not read", !overrideNames(JSON.stringify({ overrides: { foo: { bar: "1" } } })).includes("bar"));
+  same(overrideNames(JSON.stringify({ overrides: { tar: "^6", "@hono/node-server@1": "1.0.0", "foo@^2": { bar: "1" } } })), ["tar", "@hono/node-server", "bar"]));
+// PR #56 round 1: a parent with only nested children has no version of its own; its pinned children do
+check("overrides: nested-only parent not named, pinned child named",
+  same(overrideNames(JSON.stringify({ overrides: { foo: { bar: "1.0.0" } } })), ["bar"]));
+check("overrides: a '.' key pins the parent itself",
+  same(overrideNames(JSON.stringify({ overrides: { foo: { ".": "1.0.0", bar: "2" } } })), ["foo", "bar"]));
+check("overrides: non-string '.' and empty objects pin nothing",
+  same(overrideNames(JSON.stringify({ overrides: { foo: { ".": 1 }, baz: {} } })), []));
+{
+  let deep = { leaf: "1" }; for (let i = 0; i < 50; i++) deep = { ["p" + i]: deep };
+  const wide = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => ["n" + i, "1"]));
+  check("overrides: depth and size are capped", overrideNames(JSON.stringify({ overrides: deep })).length === 0
+    && overrideNames(JSON.stringify({ overrides: wide })).length <= 200);
+}
 check("overrides: missing / broken / wrong type → []",
   same(overrideNames(JSON.stringify({ name: "x" })), []) && same(overrideNames("{ not json"), []) && same(overrideNames(null), [])
   && same(overrideNames(JSON.stringify({ overrides: ["tar"] })), []) && same(overrideNames(JSON.stringify([1])), []));

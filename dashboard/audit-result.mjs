@@ -34,11 +34,24 @@ function parseJson(text) {
 export function overrideNames(packageJsonText) {
   const pkg = parseJson(packageJsonText);
   if (!isPlainObject(pkg) || !isPlainObject(pkg.overrides)) return [];
+  // A name counts only where a version is actually set for it: a string value, or an object with a "." key
+  // (npm's "this package itself" inside a nested override). Children of a nested override are pinned too
+  // ({"foo": {"bar": "1"}} pins bar under foo), so they count; the parent alone does not (PR #56 round 1).
+  // Depth and size are capped so a hostile package.json cannot make this walk large.
   const names = new Set();
-  for (const key of Object.keys(pkg.overrides)) {
-    const m = /^(@?[^@]+)(?:@.*)?$/.exec(key);
-    if (m && validName(m[1])) names.add(m[1]);
-  }
+  const nameOf = (key) => { const m = /^(@?[^@]+)(?:@.*)?$/.exec(key); return m && validName(m[1]) ? m[1] : null; };
+  const walk = (obj, depth) => {
+    for (const key of Object.keys(obj).slice(0, 500)) {
+      if (key === "." || names.size >= 200) continue;
+      const v = obj[key], n = nameOf(key);
+      if (typeof v === "string") { if (n) names.add(n); }
+      else if (isPlainObject(v)) {
+        if (n && typeof v["."] === "string") names.add(n);
+        if (depth < 4) walk(v, depth + 1);
+      }
+    }
+  };
+  walk(pkg.overrides, 1);
   return [...names];
 }
 
