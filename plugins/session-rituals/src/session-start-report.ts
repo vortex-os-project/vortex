@@ -598,7 +598,7 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
       );
     } else {
       lines.push(
-        `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted}${omitted} ·${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
+        `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted}${omitted} · ${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
       );
     }
     const why = ao.notRefreshed ? [] : (ao.readNow ?? []).map((r) => capLine(r, lim(200)));

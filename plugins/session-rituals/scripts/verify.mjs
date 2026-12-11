@@ -1353,6 +1353,8 @@ try {
         fail(`roles test 9 (counters): main ${main9.bodies}/${main9.truncated}/${main9.roleOmitted}, bot ${bot9.bodies}/${bot9.truncated}/${bot9.roleOmitted}/${bot9.demoted}`);
       } else if (!line(bot9).includes("1 loaded in full, 1 left out for role bot") || line(main9).includes("left out")) {
         fail(`roles test 9 (counters): the report must say what the role left out (and only then), got ${JSON.stringify([line(main9), line(bot9)])}`);
+      } else if (![line(main9), line(bot9)].every((l) => /\S · [\d,]+\/[\d,]+ chars · always-on rev /.test(l) && !/·\S/.test(l))) {
+        fail(`roles test 9 (counters): the summary line must keep its " · " separators (main output unchanged), got ${JSON.stringify([line(main9), line(bot9)])}`);
       } else {
         log("roles test 9 (counters) OK (main bodies 2 truncated 1; bot bodies 1 truncated 0 roleOmitted 1; report line)");
       }
