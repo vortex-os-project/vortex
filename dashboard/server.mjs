@@ -30,6 +30,7 @@ import { normalizeNowDoc, expireNowBody, pruneSeen, earliestExpiry, parsePublish
 import { openApprovals, ID_RE } from "./now-approvals.mjs";
 import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, probeTls, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, recordKey, routeEntry, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
 import { createUsage } from "./usage.mjs";
+import { auditFixOutcome } from "./audit-result.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -4383,12 +4384,26 @@ const server = http.createServer(async (req, res) => {
       const action = FIX_ACTIONS[key];
       if (action.argv === null) return send(res, 400, JSON.stringify({ error: "fix unavailable" }));
       const cwd = INSTANCE_ROOT;
-      const done = (err, stdout, stderr) => {
-        const out = `${stdout || ""}\n${stderr || ""}`.trim().slice(-4000) || "(no output)";
-        send(res, 200, JSON.stringify({ key, label: action.label, ok: !err, output: out }));
-      };
+      const outputOf = (stdout, stderr) => `${stdout || ""}\n${stderr || ""}`.trim().slice(-4000) || "(no output)";
+      const done = (err, stdout, stderr) => send(res, 200, JSON.stringify({ key, label: action.label, ok: !err, output: outputOf(stdout, stderr) }));
       if (action.shell) {
-        exec(action.shell, { cwd, timeout: 180000, windowsHide: true }, done); // fixed literal string, no interpolation
+        // The only shell action is `npm audit fix` (fixed literal strings, no interpolation). It exits 1
+        // whenever vulnerabilities remain, even when it changed nothing, so its exit code alone cannot
+        // tell "broken" from "nothing more it can do". Follow it with `npm audit --json` (also exits 1
+        // while any remain; its stdout is still the report) and send a validated summary
+        // (audit-result.mjs): result = clean | remaining | failed | unknown, plus the counts.
+        exec(action.shell, { cwd, timeout: 180000, windowsHide: true }, (err, stdout, stderr) => {
+          exec("npm audit --json", { cwd, timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (_auditErr, auditStdout) => {
+            let packageJsonText = null;
+            try {
+              packageJsonText = readFileSync(join(cwd, "package.json"), "utf8");
+            } catch {
+              /* no package.json → no overrides */
+            }
+            const { ok, result, audit } = auditFixOutcome({ fixOk: !err, auditStdout, packageJsonText });
+            send(res, 200, JSON.stringify({ key, label: action.label, ok, result, audit, output: outputOf(stdout, stderr) }));
+          });
+        });
         return;
       }
       execFile(process.execPath, action.argv, { cwd, timeout: 180000, windowsHide: true }, done);

@@ -24,6 +24,10 @@ Entries are in reverse-chronological order (newest first).
 
 - Dashboard: the `vortex doctor` section is titled in plain words ("Installation check (takes tens of seconds, runs on click)"; Korean "설치 상태 점검 …") instead of "System health (doctor · heavy → button)", in all four languages.
 
+### Fixed
+
+- Dashboard: the "npm audit fix" button no longer shows a red "failed" when npm simply had nothing it could change. npm exits 1 whenever any vulnerability remains, so the dashboard now runs `npm audit` right after and shows "done, 0 vulnerabilities left", a "warning" saying how many remain (high, critical) and that they need package updates (naming the vulnerable packages whose version `overrides` in `package.json` sets, which can block the fixed version), or "failed" only when the fix errored and no audit result could be read. `/api/fix?key=audit` adds `result` and `audit`; `ok` keeps its meaning.
+
 ## [@vortex-os/base 0.18.61] — 2026-12-12
 
 ### Added
