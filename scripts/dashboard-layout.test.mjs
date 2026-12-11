@@ -73,10 +73,10 @@ try {
     check(`sec.devices in ${lang}`, html.includes(`"sec.devices":"${word}"`));
   }
   const css = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
-  check("the rest of the page (.rest, inside main) keeps its 1180px width", /\.rest \{[^}]*max-width:1180px/.test(css) && !/\.rest \{[^}]*2200/.test(css) && !/\bmain \{[^}]*max-width/.test(css));
+  check("one page width for every section: .rest uses --page-max (1180px by default)", /:root \{ --page-max:1180px; \}/.test(css) && /\.rest \{[^}]*max-width:var\(--page-max\)/.test(css) && !/\bmain \{[^}]*max-width/.test(css));
   const mainHtml = html.slice(html.indexOf("<main>"), html.indexOf("</main>"));
   check("the work-status panel and devices are inside <main>", html.includes("<main>") && mainHtml.includes('id="now"') && mainHtml.includes('id="devices"') && mainHtml.includes('id="activity"'));
-  check("the top block is 1180px below 1700px and widens to 2200px only with its two columns", /\.wide \{[^}]*max-width:1180px/.test(css) && /@media \(min-width:1700px\)\s*\{[^@]*\.wide \{[^}]*max-width:2200px/.test(css));
+  check("the top block shares the page width; at 1700px+ the page width is 1760px and no section has its own wider cap", /\.wide \{[^}]*max-width:var\(--page-max\)/.test(css) && /@media \(min-width:1700px\)\s*\{\s*:root \{ --page-max:1760px; \}/.test(css) && !/\.wide[^{]*\{[^}]*max-width:(2000|2200)px/.test(css));
   // the LAST rule that sets .wide columns must be the 68/32 one inside the 1700px query (nothing later overrides it)
   const wideCols = [...css.matchAll(/\.wide \{[^}]*grid-template-columns:([^;}]+)/g)];
   const mediaAt = css.indexOf("@media (min-width:1700px)");
