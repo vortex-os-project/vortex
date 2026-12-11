@@ -20,6 +20,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard: the `vortex doctor` section is titled in plain words ("Installation check (takes tens of seconds, runs on click)"; Korean "설치 상태 점검 …") instead of "System health (doctor · heavy → button)", in all four languages.
+
 ## [@vortex-os/base 0.18.61] — 2026-12-12
 
 ### Added
