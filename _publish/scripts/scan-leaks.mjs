@@ -77,7 +77,18 @@ const findings = [];
 let denyLiterals = [];
 let denyPatterns = [];
 let denylistLoaded = false;
-const denylistPath = join(publishRoot, "scripts", "leak-denylist.json");
+const denylistPath = (() => {
+  const local = join(publishRoot, "scripts", "leak-denylist.json");
+  if (existsSync(local)) return local;
+  // Gitignored, so a linked git worktree lacks it: fall back to the main worktree.
+  try {
+    const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const main = join(common, "..", "_publish", "scripts", "leak-denylist.json");
+    if (common && existsSync(main)) return main;
+  } catch { /* keep the local path */ }
+  return local;
+})();
 if (existsSync(denylistPath)) {
   try {
     const dl = JSON.parse(readFileSync(denylistPath, "utf8"));
