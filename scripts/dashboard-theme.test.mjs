@@ -1,11 +1,10 @@
-// Dashboard theme switch ("classic" / "ucf"): checks the page a user actually gets from the server.
+// Dashboard theme ("ucf" on top of the classic base CSS): checks the page a user actually gets from the server.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
 
 const root = mkdtempSync(join(tmpdir(), "vx-theme-"));
 mkdirSync(join(root, ".agent"), { recursive: true });
@@ -36,39 +35,15 @@ async function getPage() {
   throw new Error("dashboard did not start");
 }
 
-// Runs the page's head boot script against a fake browser and reports the theme it chose.
-function boot(script, { search = "", stored = null, storageThrows = false } = {}) {
-  const store = new Map(stored == null ? [] : [["vx_theme", stored]]);
-  const attrs = new Map();
-  const localStorage = {
-    getItem: (k) => { if (storageThrows) throw new Error("blocked"); return store.has(k) ? store.get(k) : null; },
-    setItem: (k, v) => { if (storageThrows) throw new Error("blocked"); store.set(k, String(v)); },
-  };
-  const document = { documentElement: { setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k) } };
-  vm.runInNewContext(script, { localStorage, document, location: { search }, URLSearchParams });
-  return { theme: attrs.get("data-vx-theme") ?? "classic", stored: store.get("vx_theme") ?? null };
-}
-
 try {
   const html = await getPage();
 
-  const sel = html.match(/<select id="theme"[^>]*>([\s\S]*?)<\/select>/);
-  check("header has a theme picker with classic and ucf", !!sel && /value="classic"/.test(sel[1]) && /value="ucf"/.test(sel[1]));
-
+  // 2026-12-12: one look only. The ucf theme is the dashboard; the classic CSS stays underneath as its base.
+  check("the page is always in the ucf theme (set on <html>, no script needed)", /<html[^>]*\sdata-vx-theme="ucf"/.test(html));
+  check("no theme picker and no theme switching code left",
+    !html.includes('<select id="theme"') && !html.includes('$("theme")') && !html.includes("vx_theme"));
+  check("no leftover theme strings in the four languages", !html.includes('"hdr.theme"') && !html.includes('"theme.classic"'));
   const firstStyle = html.indexOf("<style>");
-  const bootMatch = html.slice(0, firstStyle).match(/<script>([\s\S]*?)<\/script>/);
-  check("theme is chosen by a script that runs before the first stylesheet", !!bootMatch && firstStyle > 0);
-  const script = bootMatch ? bootMatch[1] : "";
-
-  check("no saved choice: classic", boot(script).theme === "classic");
-  check("saved ucf: ucf", boot(script, { stored: "ucf" }).theme === "ucf");
-  check("unknown saved value: classic", boot(script, { stored: "neon" }).theme === "classic");
-  const url = boot(script, { search: "?theme=classic", stored: "ucf" });
-  check("?theme=classic wins over a saved ucf and is remembered", url.theme === "classic" && url.stored === "classic");
-  const urlUcf = boot(script, { search: "?theme=ucf" });
-  check("?theme=ucf applies and is remembered", urlUcf.theme === "ucf" && urlUcf.stored === "ucf");
-  check("blocked storage: still classic, no crash", boot(script, { storageThrows: true }).theme === "classic");
-  check("blocked storage: the URL choice still applies", boot(script, { search: "?theme=ucf", storageThrows: true }).theme === "ucf");
 
   // The ucf look must never leak into the classic theme: every rule that names the ucf theme is scoped to it,
   // and the page asks for no external font or stylesheet (the dashboard must work offline).
@@ -122,7 +97,6 @@ try {
     const low = pairs.map(([n, f, b]) => [n, ratio(f, b)]).filter(([, r]) => !(r >= 4.5));
     check(`ucf ${mode}: every recolored text pair is at least 4.5:1`, Object.keys(tk).length > 5 && low.length === 0, low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", "));
   }
-  check("the theme picker opts out of form restore (back/forward shows the real theme)", !!sel && /<select id="theme" autocomplete="off">/.test(html));
   // pixel shop: it must draw in the classic theme too, so no robot or desk colour may rely on a variable the
   // classic :root does not define (ucf-only tokens need a fallback), and motion must stop under reduced motion
   const nowJs = await (await fetch(`http://127.0.0.1:${PORT}/now.js`)).text();

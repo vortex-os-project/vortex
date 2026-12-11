@@ -17,6 +17,16 @@ dashboard's own header + a same-host origin):
   `rebuild-ontos` (regenerates the derived knowledge-graph index; with
   extraction sync on, its first run on a machine also exports existing
   verdicts to `data/ontos/sync/`).
+  `npm audit fix` exits 1 whenever any vulnerability remains, even when it had
+  nothing it could change, so after it the dashboard runs `npm audit --json`
+  (read-only) and the response adds `result` and `audit`. `result` is `clean`
+  (0 left: "done"), `remaining` (a "warning" with the count, how many are high
+  and critical, and that package updates are needed; `audit.overridden` names
+  vulnerable packages whose version `overrides` in the instance `package.json`
+  sets, which can block the fixed version), `unknown` (the fix succeeded but the
+  audit could not be read) or `failed` (the fix errored and no audit could be
+  read). `ok` is true for `clean` and `unknown`. The raw npm output is still
+  shown below.
 - **Knowledge-graph extraction** (`/api/extraction/run`) — runs a mining batch
   that spends LLM tokens and records new candidates.
 - **Code map** (`/api/code-map/add-target` · `/index` · `/remove-target`) —
@@ -48,14 +58,14 @@ contacts the registry then as well. The "Active Workloads" slot contacts only th
 sources you list in `dashboard.now.sources` and `dashboard.now.feeds` (none by default;
 an authenticated one only after you approved it).
 
-## Page name, usage strip and themes
+## Page name, usage strip and look
 
 The page is titled "VortEX Command Center". The header carries a usage strip: per
 provider (Claude, Codex) the tokens used today on this PC and the weekly allowance
 left, read from local logs only (Claude's allowance needs `dashboard.usage.claudeLimitsFile`;
-otherwise it shows "unavailable"). A theme selector switches between `classic` (default)
-and `ucf`; the choice is remembered in the browser, and `?theme=classic` or `?theme=ucf`
-in the address wins over the remembered choice.
+otherwise it shows "unavailable"). The page has one look (the `ucf` design, set on `<html data-vx-theme="ucf">`, layered over
+the base CSS); light or dark follows the system setting. There is no theme selector; a
+`vx_theme` value an older version left in the browser is ignored.
 
 ## "Active Workloads" slot (formerly "Running now")
 

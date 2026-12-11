@@ -1,20 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-vx-theme="ucf">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>VortEX Command Center</title>
-<script>
-  // Theme choice is applied before the stylesheet paints, so a saved "ucf" never flashes the classic look first.
-  // ?theme=ucf|classic in the URL wins for this load (and is remembered), so a link or a test can pick it.
-  (function () {
-    let want = new URLSearchParams(location.search).get("theme");
-    try {
-      if (want === "ucf" || want === "classic") localStorage.setItem("vx_theme", want); else want = localStorage.getItem("vx_theme");
-    } catch { /* storage blocked: the URL choice still applies to this load */ }
-    if (want === "ucf") document.documentElement.setAttribute("data-vx-theme", "ucf");
-  })();
-</script>
 <style>
   /* Redesign: angular console (radius 3px + top accent line) · teal accent · monospace numerals.
      Self-contained — no external fonts/CDN (loopback-only local dashboard, must work offline).
@@ -394,12 +383,6 @@
       <option value="zh">中文</option>
     </select>
   </span>
-  <span class="ctrl"><label for="theme" data-i18n="hdr.theme">theme</label>
-    <select id="theme" autocomplete="off">
-      <option value="classic" data-i18n="theme.classic">Classic</option>
-      <option value="ucf">UCF</option>
-    </select>
-  </span>
 </header>
 <main>
 <div class="wide">
@@ -484,7 +467,7 @@ const I18N = {
   en: {
     "usage.today":"Tokens today","usage.weekLeft":"Week left","usage.resets":"Resets","usage.unknown":"unknown","usage.partial":"still counting","usage.breakdown":"input {0}, output {1}, cache write {2}, cache read {3} (not counted)",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"Connecting…","hdr.refresh":"↻ Refresh","hdr.pause":"⏸ Pause","hdr.resume":"▶ Resume",
-    "hdr.interval":"Interval","hdr.lang":"Language","hdr.theme":"Theme","theme.classic":"Classic","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
+    "hdr.interval":"Interval","hdr.lang":"Language","opt.sec":"{0}s","opt.manual":"Manual","hdr.updated":"Updated {0}","hdr.paused":" · paused",
     "sec.now":"Active Workloads","sec.devices":"Devices","sec.activity":"Current activity (agent · transcript)","sec.workers":"Background work (workers)","sec.attn":"Needs attention",
     "sec.glance":"At a glance","sec.ontos":"Ontology (ontos)","link.graph":"🕸 View knowledge graph →","link.concepts":"📖 Concept guide →","sec.sessions":"Conversation sessions",
     "sec.failures":"Recurring failures (ladder)","sec.handoffs":"Active hand-offs (next steps)","sec.worklogs":"Recent worklogs",
@@ -525,13 +508,14 @@ const I18N = {
     "health.run":"Run check now","health.fixLabel":"Fix (run after confirm):","health.cached":" (cached {0}s ago)","health.justRan":" (just ran)",
     "health.overall":"Overall: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"Fix (manual): ","health.checking":"Checking… (incl. npm audit, may take tens of seconds)","health.failed":"Check failed",
     "health.running":"{0} running… (may take tens of seconds)","health.fixOk":"done","health.fixFail":"failed / warn","health.fixNoOut":"(no output)","health.runFail":"Run failed (server connection?)",
+    "health.fixWarn":"warning","health.auditClean":"0 vulnerabilities left","health.auditRemain":"Nothing more could be fixed automatically, or everything fixable was fixed. The {0} remaining vulnerabilities ({1} high, {2} critical) need package updates.","health.auditOverrides":"The overrides in package.json set the version of {0}, which can stop the fixed versions from being installed.","health.auditUnknown":"Could not check how many vulnerabilities remain; see the check results below.",
     "fix.audit":"Run `npm audit fix`? It changes dependencies (package-lock).","fix.reindex":"Run `vortex reindex`? It regenerates the _INDEX.md files.","fix.rebuild-ontos":"Run `rebuild-ontos`? It regenerates the ontos index (a derived artifact). With extraction sync on, the first run on this machine also exports existing verdicts to data/ontos/sync/.",
     "foot":"127.0.0.1 only · Viewing never changes your records (with extraction sync on, opening the extraction view may start a background rebuild that, the first time, exports existing verdicts to data/ontos/sync/); only explicit buttons act — health fixes (npm audit fix, reindex, rebuild-ontos), knowledge-graph extraction runs (spend LLM tokens), and code-map register / analyze / remove. Click an item to open the source file read-only.",
   },
   ko: {
     "usage.today":"오늘 토큰","usage.weekLeft":"주간 남음","usage.resets":"초기화","usage.unknown":"확인 불가","usage.partial":"집계 중","usage.breakdown":"입력 {0}, 출력 {1}, 캐시 쓰기 {2}, 캐시 읽기 {3}(합계에서 뺌)",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"연결 중…","hdr.refresh":"↻ 갱신","hdr.pause":"⏸ 일시정지","hdr.resume":"▶ 재개",
-    "hdr.interval":"주기","hdr.lang":"언어","hdr.theme":"테마","theme.classic":"기존","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
+    "hdr.interval":"주기","hdr.lang":"언어","opt.sec":"{0}초","opt.manual":"수동","hdr.updated":"갱신 {0}","hdr.paused":" · 정지됨",
     "sec.now":"작업 현황","sec.devices":"장비","sec.activity":"현재 활동 (에이전트 · transcript)","sec.workers":"백그라운드 작업 (워커)","sec.attn":"주의 필요",
     "sec.glance":"한눈에","sec.ontos":"온톨로지 (ontos)","link.graph":"🕸 지식 그래프 보기 →","link.concepts":"📖 개념 가이드 →","sec.sessions":"대화 세션",
     "sec.failures":"반복 실패 (사다리)","sec.handoffs":"활성 핸드오프 (다음 단계)","sec.worklogs":"최근 워크로그",
@@ -572,13 +556,14 @@ const I18N = {
     "health.run":"지금 점검 실행","health.fixLabel":"수정(확인 후 실행):","health.cached":" (캐시 {0}초 전)","health.justRan":" (방금 실행)",
     "health.overall":"전체: {0} (pass {1} · warn {2} · fail {3})","health.fixHint":"고치기(수동): ","health.checking":"점검 중… (npm audit 포함, 수십 초 가능)","health.failed":"점검 실패",
     "health.running":"{0} 실행 중… (수십 초 걸릴 수 있음)","health.fixOk":"완료","health.fixFail":"실패 / 경고","health.fixNoOut":"(출력 없음)","health.runFail":"실행 실패 (서버 연결?)",
+    "health.fixWarn":"경고","health.auditClean":"남은 취약점 0건","health.auditRemain":"자동으로 고칠 수 있는 것은 없거나 다 고쳤습니다. 남은 취약점 {0}건(높음 {1}, 심각 {2})은 패키지 업데이트가 필요합니다.","health.auditOverrides":"package.json의 overrides가 {0}의 판을 따로 정해 두고 있어 수정판 설치를 막을 수 있습니다.","health.auditUnknown":"남은 취약점 수는 확인하지 못했습니다. 아래 점검 결과를 확인해 주세요.",
     "fix.audit":"`npm audit fix` 를 실행할까요? 의존성(package-lock)을 바꿉니다.","fix.reindex":"`vortex reindex` 를 실행할까요? _INDEX.md 들을 재생성합니다.","fix.rebuild-ontos":"`rebuild-ontos` 를 실행할까요? ontos 색인(파생물)을 재생성합니다. 추출 동기화를 켠 경우 이 PC의 첫 실행은 기존 판정을 data/ontos/sync/로 내보냅니다.",
     "foot":"127.0.0.1 전용 · 화면을 보기만 해서는 기록이 바뀌지 않습니다(추출 동기화를 켠 경우 추출 화면을 열면 백그라운드 재구성이 시작될 수 있고, 처음 한 번은 기존 판정을 data/ontos/sync/로 내보냅니다). 명시적인 버튼만 동작합니다 — 점검 수정(npm audit fix · 재색인 · rebuild-ontos), 지식그래프 추출 실행(LLM 토큰 사용), 코드맵 등록·분석·삭제. 항목 클릭 시 원본 파일을 읽기 전용으로 엽니다(뒤로가기로 복귀).",
   },
   ja: {
     "usage.today":"今日のトークン","usage.weekLeft":"週の残り","usage.resets":"リセット","usage.unknown":"確認不可","usage.partial":"集計中","usage.breakdown":"入力 {0}、出力 {1}、キャッシュ書込 {2}、キャッシュ読込 {3}（合計外）",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"接続中…","hdr.refresh":"↻ 更新","hdr.pause":"⏸ 一時停止","hdr.resume":"▶ 再開",
-    "hdr.interval":"間隔","hdr.lang":"言語","hdr.theme":"テーマ","theme.classic":"クラシック","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
+    "hdr.interval":"間隔","hdr.lang":"言語","opt.sec":"{0}秒","opt.manual":"手動","hdr.updated":"更新 {0}","hdr.paused":" · 停止中",
     "sec.now":"作業状況","sec.devices":"デバイス","sec.activity":"現在の活動（エージェント・transcript）","sec.workers":"バックグラウンド処理（ワーカー）","sec.attn":"要注意",
     "sec.glance":"ひと目で","sec.ontos":"オントロジー（ontos）","link.graph":"🕸 ナレッジグラフを見る →","link.concepts":"📖 コンセプトガイド →","sec.sessions":"会話セッション",
     "sec.failures":"繰り返す失敗（ラダー）","sec.handoffs":"アクティブな引き継ぎ（次のステップ）","sec.worklogs":"最近のワークログ",
@@ -617,13 +602,14 @@ const I18N = {
     "health.run":"今すぐ点検","health.fixLabel":"修正（確認後に実行）:","health.cached":"（キャッシュ {0}秒前）","health.justRan":"（実行直後）",
     "health.overall":"全体: {0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修正（手動）: ","health.checking":"点検中…（npm audit を含む、数十秒かかる場合あり）","health.failed":"点検失敗",
     "health.running":"{0} 実行中…（数十秒かかる場合あり）","health.fixOk":"完了","health.fixFail":"失敗 / 警告","health.fixNoOut":"（出力なし）","health.runFail":"実行失敗（サーバー接続?）",
+    "health.fixWarn":"警告","health.auditClean":"残りの脆弱性 0 件","health.auditRemain":"自動で直せるものはないか、すべて直しました。残りの脆弱性 {0} 件（高 {1}、重大 {2}）はパッケージの更新が必要です。","health.auditOverrides":"package.json の overrides が {0} の版を指定しているため、修正版を入れられない可能性があります。","health.auditUnknown":"残りの脆弱性の数を確認できませんでした。下の点検結果をご確認ください。",
     "fix.audit":"`npm audit fix` を実行しますか? 依存関係（package-lock）を変更します。","fix.reindex":"`vortex reindex` を実行しますか? _INDEX.md を再生成します。","fix.rebuild-ontos":"`rebuild-ontos` を実行しますか? ontos インデックス（派生物）を再生成します。抽出同期を有効にしている場合、この PC での初回実行は既存の判定を data/ontos/sync/ に書き出します。",
     "foot":"127.0.0.1 のみ · 閲覧するだけでは記録は変わりません（抽出同期を有効にしている場合、抽出画面を開くとバックグラウンドの再構築が始まることがあり、初回は既存の判定を data/ontos/sync/ に書き出します）。明示的なボタンだけが動作します — 点検の修正（npm audit fix・再インデックス・rebuild-ontos）、知識グラフ抽出の実行（LLM トークンを使用）、コードマップの登録・分析・削除。項目をクリックすると元ファイルを読み取り専用で開きます（戻るで復帰）。",
   },
   zh: {
     "usage.today":"今日令牌","usage.weekLeft":"本周剩余","usage.resets":"重置","usage.unknown":"无法确认","usage.partial":"统计中","usage.breakdown":"输入 {0}，输出 {1}，缓存写入 {2}，缓存读取 {3}（不计入）",
     "app.title":"🌀 VortEX Command Center","hdr.connecting":"连接中…","hdr.refresh":"↻ 刷新","hdr.pause":"⏸ 暂停","hdr.resume":"▶ 继续",
-    "hdr.interval":"间隔","hdr.lang":"语言","hdr.theme":"主题","theme.classic":"经典","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
+    "hdr.interval":"间隔","hdr.lang":"语言","opt.sec":"{0}秒","opt.manual":"手动","hdr.updated":"更新 {0}","hdr.paused":" · 已暂停",
     "sec.now":"工作负载","sec.devices":"设备","sec.activity":"当前活动（智能体 · transcript）","sec.workers":"后台任务（worker）","sec.attn":"需要关注",
     "sec.glance":"概览","sec.ontos":"本体（ontos）","link.graph":"🕸 查看知识图谱 →","link.concepts":"📖 概念指南 →","sec.sessions":"对话会话",
     "sec.failures":"重复失败（阶梯）","sec.handoffs":"活动交接（后续步骤）","sec.worklogs":"最近的工作日志",
@@ -662,6 +648,7 @@ const I18N = {
     "health.run":"立即检查","health.fixLabel":"修复（确认后执行）：","health.cached":"（缓存 {0} 秒前）","health.justRan":"（刚刚执行）",
     "health.overall":"总体：{0}（pass {1} · warn {2} · fail {3}）","health.fixHint":"修复（手动）：","health.checking":"检查中…（含 npm audit，可能耗时数十秒）","health.failed":"检查失败",
     "health.running":"{0} 执行中…（可能耗时数十秒）","health.fixOk":"完成","health.fixFail":"失败 / 警告","health.fixNoOut":"（无输出）","health.runFail":"执行失败（服务器连接?）",
+    "health.fixWarn":"警告","health.auditClean":"剩余漏洞 0 个","health.auditRemain":"没有可以自动修复的项，或已全部修复。剩余的 {0} 个漏洞（高 {1}，严重 {2}）需要更新软件包。","health.auditOverrides":"package.json 中的 overrides 指定了 {0} 的版本，可能导致无法安装修复后的版本。","health.auditUnknown":"未能确认剩余漏洞数量，请查看下方的检查结果。",
     "fix.audit":"运行 `npm audit fix`？它会改动依赖（package-lock）。","fix.reindex":"运行 `vortex reindex`？它会重新生成各 _INDEX.md。","fix.rebuild-ontos":"运行 `rebuild-ontos`？它会重新生成 ontos 索引（派生物）。开启抽取同步时，本机首次运行还会把已有判定导出到 data/ontos/sync/。",
     "foot":"仅 127.0.0.1 · 仅浏览不会改变你的记录（开启抽取同步时，打开抽取页面可能启动后台重建，首次会把已有判定导出到 data/ontos/sync/）；只有明确的按钮会执行操作 — 检查修复（npm audit fix、重建索引、rebuild-ontos）、知识图谱抽取（消耗 LLM token）、代码地图的登记/分析/删除。点击条目以只读方式打开源文件（返回键回到仪表盘）。",
   },
@@ -789,13 +776,6 @@ function applyControls() {
 $("pauseBtn").onclick = () => { paused = !paused; lsSet("vx_paused", paused ? "1" : "0"); applyControls(); if (!paused) poll(); };
 $("interval").onchange = (e) => { intervalMs = Number(e.target.value); lsSet("vx_interval", String(intervalMs)); applyControls(); };
 $("refreshBtn").onclick = () => poll();
-$("theme").onchange = (e) => {
-  const ucf = e.target.value === "ucf";
-  if (ucf) document.documentElement.setAttribute("data-vx-theme", "ucf"); else document.documentElement.removeAttribute("data-vx-theme");
-  lsSet("vx_theme", ucf ? "ucf" : "classic");
-  const u = new URL(location.href);
-  if (u.searchParams.has("theme")) { u.searchParams.delete("theme"); history.replaceState(history.state, "", u); }
-};
 $("lang").onchange = (e) => { LANG = e.target.value; LOCALE = LOCALES[LANG] || "en-US"; lsSet("vx_lang", LANG); applyStaticI18n(); renderUsage(); if (online && lastStatus) renderStatus(lastStatus); else if (!online) showDisconnected(); if (lastHealth) renderHealth(lastHealth); };
 
 // ── Needs Attention ──────────────────────────────────────────────────────
@@ -1220,8 +1200,21 @@ document.querySelectorAll(".fixbtn").forEach((b) => {
     try {
       const r = await fetch("/api/fix?key=" + encodeURIComponent(key), { method: "POST", headers: { "X-Vortex-Dashboard": "1" } });
       const j = await r.json();
+      // npm audit fix: the server adds `result` + validated counts, because npm exits 1 whenever any
+      // vulnerability remains, even when there was nothing it could change.
+      const pill = (cls, k) => `<span class="pill ${cls}">${esc(t(k))}</span>`;
+      const a = j.audit;
+      let status = j.ok ? pill("ok", "health.fixOk") : pill("bad", "health.fixFail"), note = "";
+      if (j.result === "clean") note = t("health.auditClean");
+      else if (j.result === "unknown") note = t("health.auditUnknown");
+      else if (j.result === "remaining" && a) {
+        status = pill("warn", "health.fixWarn");
+        const pinned = Array.isArray(a.overridden) ? a.overridden : [];
+        note = t("health.auditRemain", a.total, a.high, a.critical) + (pinned.length ? " " + t("health.auditOverrides", pinned.join(", ")) : "");
+      }
       $("fixout").innerHTML =
-        `<b>${esc(j.label || key)}</b> ${j.ok ? `<span class="pill ok">${esc(t("health.fixOk"))}</span>` : `<span class="pill bad">${esc(t("health.fixFail"))}</span>`}` +
+        `<b>${esc(j.label || key)}</b> ${status}` +
+        (note ? `<div style="margin-top:6px">${esc(note)}</div>` : "") +
         `<pre style="white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px;margin-top:6px;max-height:220px;overflow:auto;font-size:12px">${esc(j.output || j.error || t("health.fixNoOut"))}</pre>`;
       poll();
       renderHealth(await (await fetch("/api/health?force=1")).json());
@@ -1235,7 +1228,6 @@ document.querySelectorAll(".fixbtn").forEach((b) => {
 
 // ── boot ───────────────────────────────────────────────────────────────────
 $("lang").value = LANG;
-$("theme").value = document.documentElement.getAttribute("data-vx-theme") === "ucf" ? "ucf" : "classic";
 applyStaticI18n();
 applyControls();
 poll();
