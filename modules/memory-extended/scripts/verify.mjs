@@ -2529,6 +2529,27 @@ console.log("\nrecall modes: keyword / semantic / hybrid (P3)");
     assert.deepEqual(left, ["multilingual-e5-small"], JSON.stringify(left));
   });
 
+  await checkAsync("model cache: localFilesOnly on an uncached model fails fast with no network request", async () => {
+    // transformers 4.x discovers files through the global cache and the network
+    // before honouring local_files_only, so the embedder must stop first.
+    const { createLocalEmbedder } = await import("../dist/vector/index.js");
+    const empty = join(mcTmp, "f-empty");
+    mkdirSync(empty, { recursive: true });
+    const realFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url) => {
+      calls.push(String(url));
+      throw new TypeError("network disabled in verify");
+    };
+    try {
+      const embed = createLocalEmbedder({ localFilesOnly: true, cacheDir: empty });
+      await assert.rejects(embed("hello", "passage"), /not in the local cache/);
+      assert.deepEqual(calls, []);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   rmSync(mcTmp, { recursive: true, force: true });
 }
 
