@@ -49,7 +49,11 @@
       "plugins/session-rituals/src/guard.ts",
       "plugins/session-rituals/src/guard-risky.ts",
       "plugins/session-rituals/src/prompt-router.ts",
-      "plugins/session-rituals/src/archive-sync.ts"
+      "plugins/session-rituals/src/archive-sync.ts",
+      "_publish/scripts/publish-verified.mjs",
+      "_publish/scripts/require-docs-pages-pr.mjs",
+      "_publish/scripts/dashboard-page-sources.json",
+      ".github/workflows/docs-pages.yml"
     ],
     "dashboard/pages/vortex-transcript-flow.html": [
       "modules/memory-extended/src/sessionArchive/",
@@ -71,6 +75,9 @@
     "dashboard/pages/vortex-ontos-extraction-tiers.html": [
       "modules/ontos/src/",
       "modules/ontos/scripts/"
+    ],
+    "dashboard/concepts.html": [
+      "modules/ontos/src/enrich/domain-range.ts"
     ]
   }
 }
