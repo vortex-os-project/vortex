@@ -300,11 +300,16 @@ try {
   sb.window = sb;
   vm.runInNewContext(nowJs, sb);
   sb.__vxNowTest.set(d); // the real response, hist and all
-  ok(errs.length === 0 && els.devices.innerHTML.includes("devcard") && els.now.innerHTML.includes("nowhead"), `the current client renders a real response that carries hist (errors: ${errs.length})`);
+  ok(errs.length === 0 && els.now.innerHTML.includes("devcard") && els.now.innerHTML.includes("nowhead"), `the current client renders a real response that carries hist (errors: ${errs.length})`);
+  sb.__vxNowTest.view("list");
+  ok(errs.length === 0 && els.devices.innerHTML.includes("devcard"), `list view: the device column renders it too (errors: ${errs.length})`);
+  sb.__vxNowTest.view("a");
   const odd = { ...d, resources: [{ id: "fast:g", label: "G Box", kind: "gpu", state: "ok", meters: [{ label: "Temp", value: 61, unit: "C", hist: { step: 5, end: 1, v: [1, null, 2] } }, { label: "Odd", value: 3, hist: [1, 2] }, { label: "Odd2", value: 4, hist: "x" }] }] };
   els.devices.innerHTML = ""; els.now.innerHTML = "";
   sb.__vxNowTest.set(odd);
-  ok(errs.length === 0 && els.devices.innerHTML.includes("G Box") && els.devices.innerHTML.includes("61C") && els.now.innerHTML.includes("nowhead"), "the current client ignores hist in any shape and still draws the meters");
+  ok(errs.length === 0 && els.now.innerHTML.includes("G Box") && els.now.innerHTML.includes("61C") && els.now.innerHTML.includes("nowhead"), "the current client ignores hist in any shape and still draws the meters");
+  sb.__vxNowTest.view("list");
+  ok(errs.length === 0 && els.devices.innerHTML.includes("G Box") && els.devices.innerHTML.includes("61C"), "list view: the device column ignores hist in any shape and still draws the meters");
 } finally {
   const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
   dash.kill();

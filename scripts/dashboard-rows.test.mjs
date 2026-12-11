@@ -32,21 +32,33 @@ const mem = { label: "Unified memory", total: 128, used: 94, unit: "GiB", safety
 const doc = (resources, sources, items = []) => ({ resources, items, sources, notices: [] });
 const res = (id, extra = {}) => ({ id, label: id, kind: "gpu", state: "ok", slots: 2, ...extra });
 
-// ---- row structure, #devices hidden only in the pixel-shop view
+// ---- row structure: views A, B and C share one row frame; #devices only in the list view
 {
   const { hook, els, wide } = sandbox("en");
-  const d = doc([res("a:gpu"), res("b:cpu", { slots: undefined, kind: "pc" })], [fresh("a"), fresh("b"), { id: "quiet", ok: false, stale: true }]);
+  const d = doc([res("a:gpu", { meters: [{ label: "CPU", value: 5, unit: "%" }] }), res("b:cpu", { slots: undefined, kind: "pc" })], [fresh("a"), fresh("b"), { id: "quiet", ok: false, stale: true }]);
   hook.set(d); hook.view("c");
   const h = els.now.innerHTML;
   check("pixel shop: one row per resource, each with its scene and its card", (h.match(/<section class="devrow/g) || []).length === 3 && (h.match(/<svg viewBox/g) || []).length === 2 && (h.match(/class="devside"/g) || []).length === 3, h.slice(0, 300));
-  check("pixel shop: the scene sits left of the card inside the same row", /<section class="devrow[^"]*" data-res="a:gpu"><div class="nowscene devscene" data-scroll="a|a:gpu"><svg[\s\S]*?<\/svg><\/div><div class="devside"><article class="devcard dev2/.test(h));
+  check("pixel shop: the scene sits left of the card inside the same row", /<section class="devrow[^"]*" data-res="a:gpu"><div class="nowscene devscene" data-scroll="shop\|a\|a:gpu"><svg[\s\S]*?<\/svg><\/div><div class="devside"><article class="devcard dev2/.test(h));
   check("pixel shop: the robot symbols are defined once (first row only)", (h.match(/id="rbw"/g) || []).length === 1);
   check("pixel shop: the scene has no frame of its own (no wall rect) and is drawn at 1x (max-width = its width)", !h.includes('class="wall"') && /<svg viewBox="0 0 1120 [0-9.]+" style="max-width:1120px"/.test(h));
   check("pixel shop: the scene no longer repeats the meter tiles (the card has them)", !h.includes('class="mtile'), "");
   check("pixel shop: a source with no resource gets a card-only row", h.includes('devempty">no report<'));
-  check("#devices is hidden only in the pixel-shop view (class on .wide)", wide.classes.has("rows"));
-  hook.view("a"); check("view A restores the devices column", !wide.classes.has("rows") && els.devices.innerHTML.includes("devcard") && !els.now.innerHTML.includes("devrow"));
-  for (const v of ["b", "list"]) { hook.view(v); check(`view ${v}: no rows, devices column kept`, !wide.classes.has("rows") && !els.now.innerHTML.includes("devrow") && els.devices.innerHTML.includes("devcard")); }
+  check("#devices is hidden in the pixel-shop view (class on .wide)", wide.classes.has("rows"));
+  // views A and B: the same frame as C, only the scene inside each row differs
+  const frame = (x) => [...x.matchAll(/<section class="devrow[^"]*" data-res="([^"]*)">/g)].map((m) => m[1]).join(",");
+  for (const [v, mark] of [["a", 'class="machine'], ["b", 'class="belt"']]) {
+    els.devices.innerHTML = "";
+    hook.view(v);
+    const hv = els.now.innerHTML;
+    check(`view ${v}: the same rows as the pixel shop (one per resource, same order, card-only row kept)`, frame(hv) === frame(h) && (hv.match(/class="devside"/g) || []).length === 3 && hv.includes('devempty">no report<'), frame(hv));
+    check(`view ${v}: each work row holds its own scene (one svg per resource) left of its card`, (hv.match(/<svg viewBox/g) || []).length === 2 && new RegExp(`<section class="devrow[^"]*" data-res="a:gpu"><div class="nowscene devscene" data-scroll="scene\\|${v}\\|a\\|a:gpu"><svg[^>]*aria-label="a:gpu"[\\s\\S]*?<\\/svg><\\/div><div class="devside"><article class="devcard dev2`).test(hv), hv.slice(0, 400));
+    check(`view ${v}: the view's own scene is drawn in the row`, hv.includes(mark));
+    check(`view ${v}: no zone frame, no meter tiles in the scene (the row panel and the card have them)`, !hv.includes('class="zone"') && !hv.includes('class="zacc"') && !hv.includes('class="mtile') && hv.includes(">a:gpu<"));
+    check(`view ${v}: the scene is drawn at 1x like the pixel shop`, /<svg viewBox="0 0 1120 [0-9.]+" style="max-width:1120px"/.test(hv));
+    check(`view ${v}: no devices column (class on .wide, #devices not drawn)`, wide.classes.has("rows") && els.devices.innerHTML === "");
+  }
+  hook.view("list"); check("list view: no rows, the devices column is back", !wide.classes.has("rows") && !els.now.innerHTML.includes("devrow") && els.devices.innerHTML.includes("devcard"));
 }
 {
   const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
@@ -217,8 +229,12 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   hook.set(doc([res("a:g", { memory: mem })], [fresh("a")])); hook.view("c");
   const key = hook.cardKey({ id: "a:g" }, { id: "a" });
   check("pixel shop: the card is open (memory)", hook.cards().get(key).open === true);
+  hook.view("list");
+  check("Esc in the list view (no card drawn) does nothing", hook.escCards() === false && hook.cards().get(key).open === true);
   hook.view("a");
-  check("Esc outside the pixel-shop view does nothing", hook.escCards() === false && hook.cards().get(key).open === true);
+  check("view A: the same card is drawn, still open", hook.cards().get(key).open === true && els.now.innerHTML.includes('data-open="true"'));
+  check("Esc in view A closes it", hook.escCards() === true && hook.cards().get(key).open === false);
+  hook.toggleCard(key);
   hook.view("c"); check("Esc in the pixel-shop view closes it", hook.escCards() === true && hook.cards().get(key).open === false);
 }
 
@@ -281,8 +297,11 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   check("an event the menu already handled (defaultPrevented) is left alone", esc({ defaultPrevented: true }) === "menu" && hook.tipVisible() && open());
   check("other keys do nothing", hook.onEscape({ key: "a" }) === "none");
   esc(); // clears the tooltip left by the menu check
+  hook.view("list");
+  check("list view (no card drawn, no tooltip): Esc closes no card", esc() === "none" && hook.cards().get(key).open === true);
   hook.view("b");
-  check("outside the pixel-shop view (no tooltip) Esc closes no card", esc() === "none" && hook.cards().get(key).open === true);
+  check("view B (the same row cards): Esc collapses the open card", esc() === "cards" && !open());
+  hook.toggleCard(key);
   hook.view("c");
   // a closed tooltip is not shown again by the next hover or focus event of the same item, until the pointer leaves it
   const ev = els.now.ev, over = (g) => ev.mouseover({ target: { closest: () => g } }), out = (g) => ev.mouseout({ target: { closest: () => g }, relatedTarget: null });
@@ -326,13 +345,13 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   els.now.querySelectorAll = () => (calls++ % 2 === 0 ? olds : news);
   hook.set(doc([res("a:g")], [fresh("a")]));
   check("scroll: restored per shop|source|resource key although the scene count and order changed", nA.scrollLeft === 120 && nB.scrollLeft === 30 && nC.scrollLeft === 0, [nA.scrollLeft, nB.scrollLeft, nC.scrollLeft].join(","));
-  const scene = mkEl("scene|b", 200), tbl = mkEl("list|table", 0), tblShop = mkEl("shop|local|local", 0);
+  const scene = mkEl("scene|b|a|a:g", 200), tbl = mkEl("list|table", 0), tblShop = mkEl("shop|a|a:g", 0);
   calls = 0; olds = [scene]; news = [tbl, tblShop];
   hook.set(doc([res("a:g")], [fresh("a")]));
-  check("scroll: the list table never inherits a scene's scroll, nor a shop row", tbl.scrollLeft === 0 && tblShop.scrollLeft === 0);
+  check("scroll: the list table never inherits a scene's scroll, nor does a shop row inherit a view B row's", tbl.scrollLeft === 0 && tblShop.scrollLeft === 0);
   const t = sandbox("en"); t.hook.set(doc([res("a:g")], [fresh("a")])); t.hook.view("c");
   check("scroll: pixel-shop scenes carry shop|source|resource", t.els.now.innerHTML.includes('data-scroll="shop|a|a:g"'));
-  t.hook.view("b"); check("scroll: view B/A scenes carry scene|view", t.els.now.innerHTML.includes('data-scroll="scene|b"'));
+  for (const v of ["a", "b"]) { t.hook.view(v); check(`scroll: view ${v} row scenes carry scene|${v}|source|resource`, t.els.now.innerHTML.includes(`data-scroll="scene|${v}|a|a:g"`)); }
   t.hook.view("list"); check("scroll: the list carries list|table", t.els.now.innerHTML.includes('data-scroll="list|table"') || !t.els.now.innerHTML.includes("nowtbl"));
 }
 
@@ -415,7 +434,8 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
     const sc = scenePart(h), stv = statusPart(h);
     check(`view ${v}: the scene draws gpu and bot only`, sc.includes("GB10") && sc.includes("Bot bench") && !sc.includes("A6 master") && !sc.includes("Flux") && !sc.includes("Cluster"), sc.slice(0, 300));
     check(`view ${v}: the status resources are cards in the Status area`, (stv.match(/<article class="devcard dev2/g) || []).length === 4 && stv.includes(">A6 master<") && stv.includes(">Flux<"));
-    check(`view ${v}: #devices keeps the work cards and leaves out the status cards (no card twice)`, els.devices.innerHTML.includes("GB10") && els.devices.innerHTML.includes("Bot bench") && !els.devices.innerHTML.includes("A6 master") && !els.devices.innerHTML.includes("Flux") && !wide.classes.has("rows"));
+    check(`view ${v}: the work cards sit in the same rows as the pixel shop (gpu, bot), no devices column`, JSON.stringify(rowsOf(h)) === JSON.stringify(["h:gb10", "h:bot"]) && (sc.match(/<article class="devcard dev2/g) || []).length === 2 && els.devices.innerHTML === "" && wide.classes.has("rows"), JSON.stringify(rowsOf(h)));
+    check(`view ${v}: no card twice (each resource's card is drawn once)`, ["GB10", "Bot bench", "A6 master", "Flux"].every((n) => h.split(`<b class="dn" title="${n}">${n}</b>`).length === 2), h.slice(0, 300));
     check(`view ${v}: the summary line names no status resource`, !(h.match(/<div class="nowsum">[\s\S]*?<\/div>/) || [""])[0].includes("A6 master"));
   }
   hook.view("list"); h = els.now.innerHTML;
@@ -432,7 +452,7 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   hook.set(doc([res("h:n1", { label: "worker1", kind: "node", slots: undefined })], [fresh("h")])); hook.view("a");
   const h = els.now.innerHTML;
   check("ko: the area title reads 상태; only status resources: no empty scene drawn", h.includes('<h3 class="stath">상태</h3>') && !h.includes("<svg viewBox") && !h.includes('class="nowscene"'), h.slice(0, 400));
-  check("only status resources: #devices is left empty, not 'no devices'", els.devices.innerHTML === "", els.devices.innerHTML);
+  check("only status resources, view A: no scene row and no devices column", !h.includes('<section class="devrow') && els.devices.innerHTML === "", els.devices.innerHTML);
   hook.view("c");
   check("pixel shop, only status resources: no row, the card in the Status area", !els.now.innerHTML.includes('<section class="devrow') && els.now.innerHTML.includes("nowstat"));
 }
@@ -443,7 +463,7 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
   hook.view("c");
   check("a node with an item keeps its scene row (no Status area)", els.now.innerHTML.includes('data-res="h:n2"') && !els.now.innerHTML.includes("nowstat"));
   hook.view("a");
-  check("view A: the same node is drawn in the scene", els.now.innerHTML.includes("drain") && !els.now.innerHTML.includes("nowstat"));
+  check("view A: the same node is drawn in its scene row", els.now.innerHTML.includes('data-res="h:n2"') && els.now.innerHTML.includes("drain") && !els.now.innerHTML.includes("nowstat"));
 }
 {
   const nowSrc = nowJs.match(/const STATUS_KINDS = (\[[^\]]*\]);/);

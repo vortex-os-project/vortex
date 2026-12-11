@@ -69,7 +69,7 @@
   /* One page width for every section: the board and the sections under it line up (owner feedback 2026-12-11). */
   :root { --page-max:1180px; }
   .rest { padding:18px 22px; max-width:var(--page-max); margin:0 auto; }
-  /* Active Workloads (left) and device cards (right): two columns on wide screens, stacked below 1700px */
+  /* List view: Active Workloads (left) and the device cards (right), two columns on wide screens, stacked below 1700px */
   .wide { padding:18px 22px 0; max-width:var(--page-max); margin:0 auto; }
   .wide > * { min-width:0; }
   #devices { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:10px; }
@@ -93,8 +93,8 @@
     .wide { display:grid; grid-template-columns:68fr 32fr; gap:20px; align-items:start; }
     #devices { grid-template-columns:1fr; }
   }
-  /* Pixel-shop view (now.js puts class "rows" on .wide): the separate devices column goes away, because every
-     resource is one row = its scene on the left and its device card on the right edge of the same row. */
+  /* Views A, B and C (now.js puts class "rows" on .wide): the separate devices column goes away, because every
+     resource is one row = that view's scene on the left and its device card on the right edge of the same row. */
   .wide.rows { display:block; }
   .wide.rows > #devwrap { display:none; }
   #now .devrows { display:grid; gap:14px; }

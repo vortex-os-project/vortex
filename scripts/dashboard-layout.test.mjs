@@ -187,12 +187,19 @@ try {
   vm.runInNewContext(nowJs, sb);
   const doc = { resources: [{ id: "gb10:gpu", label: "GPU box", kind: "gpu", state: "busy", meters: [{ label: "CPU", value: 12, unit: "%" }] }], items: [], sources: [{ id: "gb10", ok: true, generatedAt: new Date().toISOString() }], notices: [] };
   sb.__vxNowTest.set(doc);
-  check("render() draws the device cards into #devices", els.devices.innerHTML.includes("GPU box") && els.devices.innerHTML.includes("12%"), els.devices.innerHTML);
+  check("render() draws the device card into the resource's row (view A), not into #devices", /<section class="devrow[^"]*" data-res="gb10:gpu">[\s\S]*class="devside"[\s\S]*GPU box[\s\S]*12%/.test(els.now.innerHTML) && els.devices.innerHTML === "", els.now.innerHTML.slice(0, 600));
   check("render() also draws the workloads panel", els.now.innerHTML.includes("nowhead"));
-  // findings 20/21: existing work-status SVG tiles keep main's number formatting and level rule
+  sb.__vxNowTest.view("list");
+  check("list view: render() draws the device cards into #devices", els.devices.innerHTML.includes("GPU box") && els.devices.innerHTML.includes("12%"), els.devices.innerHTML);
+  sb.__vxNowTest.view("a");
+  // findings 20/21: the work-status SVG tiles keep main's number formatting and level rule (the scene rows leave the
+  // tiles out because the row's card has the meters; a scene drawn on its own still has them)
   sb.__vxNowTest.set({ ...doc, resources: [{ id: "gb10:gpu", label: "GPU box", kind: "gpu", state: "busy", meters: [{ label: "Temp", value: 89.6, unit: "℃", crit: 90 }, { label: "Bytes", value: 1000001, max: 1049999, unit: "B" }] }] });
-  check("an existing tile still judges the displayed number (89.6 with crit 90 shows 90 and high)", els.now.innerHTML.includes(">90℃<") && els.now.innerHTML.includes(">high<"), els.now.innerHTML.slice(0, 600));
-  check("an existing tile text is unchanged for 1000001/1049999 (no M/G/T/P shortening)", els.now.innerHTML.includes(">1000001/1049999B<") && !els.now.innerHTML.includes("1M/1M"), els.now.innerHTML.slice(0, 600));
+  const tilesSvg = sb.__vxNowTest.sceneC();
+  check("an existing tile still judges the displayed number (89.6 with crit 90 shows 90 and high)", tilesSvg.includes(">90℃<") && tilesSvg.includes(">high<"), tilesSvg.slice(0, 600));
+  check("an existing tile text is unchanged for 1000001/1049999 (no M/G/T/P shortening)", tilesSvg.includes(">1000001/1049999B<") && !tilesSvg.includes("1M/1M"), tilesSvg.slice(0, 600));
+  check("view A rows leave the meter tiles out (the card has them)", !els.now.innerHTML.includes('class="mtile'));
+  sb.__vxNowTest.view("list"); // the first read of sources below is the list view's device column (renderDevices)
   els.devices.innerHTML = ""; els.now.innerHTML = "";
   let n = 0;
   // the first read of sources (renderDevices runs first) throws outside any single card
