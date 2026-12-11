@@ -4279,10 +4279,12 @@ const server = http.createServer(async (req, res) => {
       if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
       // Only the user who owns the records may use these routes: the caller must present the nonce from the
       // owner-only lock file (another account on this PC can reach loopback but cannot read that file).
+      // A request without any key is refused before the store is opened, so it never creates records or the lock.
+      const key = req.headers["x-vortex-approval-key"];
+      if (typeof key !== "string" || !key) return send(res, 401, JSON.stringify({ error: "approval key required" }));
       const g0 = nowApprovalStore();
       if (!g0.store) return send(res, 503, JSON.stringify({ error: g0.error }));
-      const key = req.headers["x-vortex-approval-key"];
-      if (typeof key !== "string" || !g0.store.keyMatches(key)) return send(res, 401, JSON.stringify({ error: "approval key required" }));
+      if (!g0.store.keyMatches(key)) return send(res, 401, JSON.stringify({ error: "approval key required" }));
       let body;
       try { body = JSON.parse((await readRequestBody(req, 16 * 1024)) || "{}"); } catch { return send(res, 400, JSON.stringify({ error: "bad JSON body" })); }
       const id = typeof body?.id === "string" ? body.id : "";
