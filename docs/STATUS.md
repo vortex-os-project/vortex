@@ -22,7 +22,7 @@ present the JSON result.
 
 | Package | Version | npm | Notes |
 |---|---|---|---|
-| `@vortex-os/base` | **0.18.58** | published | The framework: tsup bundle, bin `vortex`, session hooks, slash commands, templates, dashboard. Per-version history in `CHANGELOG.md`. |
+| `@vortex-os/base` | **0.18.59** | published | The framework: tsup bundle, bin `vortex`, session hooks, slash commands, templates, dashboard. Per-version history in `CHANGELOG.md`. |
 | `@vortex-os/computer-use` | **0.11.5** | published | Read-only screen-perception + local speech MCP add-on (Windows first; macOS phase 1). Has a weekday/hour `voiceSchedule` with a self-expiring temporary `override` (`vortex-voice-override`). Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
 | `@vortex-os/memory-extended` | **0.7.8** | published | Keyword + semantic recall over memories and conversation archives (`/recall`, MCP `vortex-mcp-recall`). The embedding model is cached per user under `~/.vortex/memory-extended/models`. Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
 | `@vortex-os/ontos` | **0.4.6** | published | Lightweight knowledge graph from records (and, opt-in, conversation transcripts as proposals); `why` chains and recurring-failure guards; opt-in extraction sync across machines. Peer `@vortex-os/base >=0.3.0 <1.0.0`. |

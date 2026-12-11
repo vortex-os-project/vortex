@@ -18,6 +18,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.59] — 2026-12-11
+
+### Changed
+
+- Dashboard: the "machines and queues" and "conveyor" views of Active Workloads now use the same row frame as the pixel-shop view: one row per working resource with its scene on the left and its device card on the right edge, status-only resources in the status area below. The separate devices column (and the meter tiles that repeated it inside the scenes) is gone from these views; the list view keeps its devices column.
+
 ## [@vortex-os/base 0.18.58] — 2026-12-11
 
 ### Fixed

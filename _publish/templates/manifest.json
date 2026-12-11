@@ -1,6 +1,6 @@
 {
   "schema": "vortex-template-index/1",
-  "baseVersion": "0.18.58",
+  "baseVersion": "0.18.59",
   "files": [
     {
       "templateId": "commands/agenda.md",
