@@ -18,14 +18,20 @@
 // one (`vortex dashboard feeds approve <id> --lan`). `revoke <id>` revokes both.
 //
 // Errors are FIXED phrases: no header value, token, or server-provided text is ever put into an error.
+//
+// Windows: a credential variable this process does not have (the dashboard was started from a window opened before
+// the variable was set for the user) is read from the user's saved environment (HKCU\Environment, where "setx" and
+// the Environment Variables dialog write), see userEnvValue. Only for the real process environment, only for the
+// variable names the source's configuration names, and the value is never logged or put into an error.
 import https from "node:https";
 import http from "node:http";
 import tls from "node:tls";
+import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
-import { ID_RE, approvalsPaths, lockHolder, openApprovals } from "./now-approvals.mjs";
+import { ID_RE, approvalsPaths, lockHolder, openApprovals, sysEnv, system32 } from "./now-approvals.mjs";
 
 const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const HEADER_RE = /^[a-z0-9-]{1,64}$/;
@@ -124,7 +130,77 @@ export function tlsVerificationDisabled(env = process.env) {
 function envValue(env, name) {
   // own keys only: a name like "constructor" must not read an inherited property as a value
   const v = Object.hasOwn(env, name) ? env[name] : "";
-  return typeof v === "string" && v.trim() ? v : ""; // blank or whitespace-only = unset
+  if (typeof v === "string" && v.trim()) return v;
+  // blank or whitespace-only = unset; the user's saved environment only stands in for the real process environment
+  return env === process.env ? userEnvValue(name) : "";
+}
+
+// ── Windows: the user's saved environment ─────────────────────────────────
+// A window (and everything started from it) keeps the environment it was opened with, so a dashboard started from
+// an older window does not see a variable set for the user later. For such a variable the dashboard asks Windows
+// itself: `reg.exe query HKCU\Environment /v <NAME>` (by absolute path, no shell, minimal environment, a time limit).
+// An answer, found or not, is kept for USER_ENV_TTL_MS, so a variable set later is picked up within that time and
+// reg.exe runs at most once per variable per TTL. Other systems: nothing changes (no reader).
+const USER_ENV_TTL_MS = 60_000;
+const USER_ENV_TIMEOUT_MS = 3_000;
+const USER_ENV_CACHE_MAX = 64;
+let userEnvReader = process.platform === "win32" ? readWindowsUserEnv : null;
+const userEnvCache = new Map(); // name (upper-case) -> { at, value }
+
+/** Tests: replace the reader (name → value string, "" when unset; null = none). Clears the cache; returns the old one. */
+export function setUserEnvReader(fn) {
+  const prev = userEnvReader;
+  userEnvReader = typeof fn === "function" ? fn : null;
+  userEnvCache.clear();
+  return prev;
+}
+
+function userEnvValue(name) {
+  if (!userEnvReader || !ENV_RE.test(name)) return "";
+  // test runs that start a real dashboard switch the lookup off, so they never read this machine's settings
+  if (Object.hasOwn(process.env, "VORTEX_DASHBOARD_TEST_NO_USER_ENV")) return "";
+  const key = name.toUpperCase(); // Windows variable names are case-insensitive
+  const now = Date.now();
+  const hit = userEnvCache.get(key);
+  if (hit && now >= hit.at && now - hit.at < USER_ENV_TTL_MS) return hit.value;
+  let v = "";
+  try { v = userEnvReader(name); } catch { v = ""; }
+  v = typeof v === "string" && v.trim() ? v : "";
+  if (userEnvCache.size >= USER_ENV_CACHE_MAX) userEnvCache.clear();
+  userEnvCache.set(key, { at: now, value: v });
+  return v;
+}
+
+/**
+ * The value of `name` in `reg.exe query HKCU\Environment /v <name>` output ("" when absent). REG_EXPAND_SZ references
+ * (%OTHER%) are expanded from this process's environment, as Windows does; an unknown one stays as written. A value
+ * with anything but printable ASCII or tab is refused (reg.exe prints in the console code page, so such text may
+ * not be what was saved).
+ */
+export function parseRegQueryValue(out, name) {
+  if (typeof out !== "string" || typeof name !== "string" || !ENV_RE.test(name)) return "";
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^ +([A-Za-z_][A-Za-z0-9_]*) +(REG_SZ|REG_EXPAND_SZ)(?: {4}(.*))?$/.exec(line);
+    if (!m || m[1].toUpperCase() !== name.toUpperCase()) continue;
+    let v = m[3] ?? "";
+    if (m[2] === "REG_EXPAND_SZ") {
+      v = v.replace(/%([A-Za-z_][A-Za-z0-9_]{0,63})%/g, (all, n) => (Object.hasOwn(process.env, n) && typeof process.env[n] === "string" ? process.env[n] : all));
+    }
+    return /^[\t\x20-\x7e]*$/.test(v) ? v : "";
+  }
+  return "";
+}
+
+function readWindowsUserEnv(name) {
+  if (!ENV_RE.test(name)) return "";
+  let out;
+  try {
+    out = execFileSync(system32("reg.exe"), ["query", "HKCU\\Environment", "/v", name], {
+      encoding: "latin1", timeout: USER_ENV_TIMEOUT_MS, windowsHide: true, maxBuffer: 256 * 1024,
+      stdio: ["ignore", "pipe", "ignore"], env: sysEnv(),
+    });
+  } catch { return ""; } // not set (reg.exe exits 1), no reg.exe, or too slow: unset
+  return parseRegQueryValue(out, name);
 }
 
 function caCertificates(bytes) {

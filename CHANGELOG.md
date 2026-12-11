@@ -22,6 +22,9 @@ Entries are in reverse-chronological order (newest first).
 
 ### Added
 
+- Dashboard: the knowledge-graph extraction batch started from the extraction page now shows on Active Workloads under This PC, as one item of kind `extract` ("Knowledge graph extraction (worklog)" or "(conversations)", in the page's language) with its progress (items done of the batch), engine and model. The batch runs in its own process, so no session hook recorded it before. When it ends it stays 15 minutes as finished: "done" when the runner removed its run marker, "stopped" with the last progress seen when the marker was left behind but is no longer live. Needs the ontos add-on.
+- Dashboard: Active Workloads translates the item kind `request` (a job handed to a machine, for example a review queued on a GPU box: "요청" in Korean) and draws it as an envelope; before, the raw word and the default figure were shown.
+- Dashboard (Windows): a credential variable named by an authenticated "now" source (`tokenEnv`, a `headers` value) that the dashboard process does not have is read from the user's saved environment (`HKCU\Environment`, via `reg.exe`, reused for a minute), so a dashboard started from a window opened before the variable was set no longer shows `missing env <NAME>`. Plain-ASCII values only; system-wide variables are not read; the value is never logged and still has to match the source's approval. Other systems are unchanged.
 - Pull requests to `main` run a `docs-pages` check: a change to a file mapped in `_publish/scripts/dashboard-page-sources.json` must also change the dashboard page that explains it (or update the page's `<!-- reviewed: ... -->` comment with a reason). The release gate reads the same mapping, which now also covers `concepts.html` and the release wrapper. (Repository tooling; not part of the published packages.)
 
 ## [@vortex-os/base 0.18.60] — 2026-12-11

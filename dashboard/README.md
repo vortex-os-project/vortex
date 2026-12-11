@@ -99,6 +99,20 @@ hours, is dropped. Turn recording off with
 `.agent/vortex.json` → `dashboard.nowBoard: false` (the hooks stay wired and do
 nothing).
 
+The knowledge-graph extraction batch started from the dashboard's extraction
+page runs in its own process, not in a session, so no hook records it. The
+dashboard reads its run marker (`data/_indexes/ontos-extract-run.json`, the same
+read the extraction page uses; requires the ontos add-on) and shows it under
+This PC as one item of kind `extract` ("Knowledge graph extraction (worklog)"
+or "(conversations)", in the page's language) with its progress (items done of
+the batch), engine and model. When the batch ends it stays for 15 minutes as
+finished: "done" when the runner removed its marker, "stopped" (with the last
+progress seen) when the marker was left behind but is no longer live (the runner
+died, or its heartbeat is older than 10 minutes). The end time shown is the last
+time the dashboard saw the batch running, so a batch that ended while nobody
+had the board open is not shown later as just finished. A
+dashboard restarted during a batch shows it again on its next look.
+
 **Other sources.** Any service that publishes the same JSON shape can be added
 to the slot — for example a status service for a home server:
 
@@ -131,6 +145,19 @@ refused. A source like this sends no credential and needs no approval.
   dashboard sets itself (`Host`, `Authorization`, `Accept`, `Cookie`, hop-by-hop
   headers such as `Connection` or `Keep-Alive`), is ignored. If a named variable
   is not set (or only blank), the source is not fetched and shows `missing env <NAME>`.
+- On Windows, a program keeps the environment of the window it was started from, so a
+  dashboard started from a window opened before a variable was set for the user
+  (`setx`, or the Environment Variables dialog) would not see it. For a variable named
+  by a source (`tokenEnv`, a `headers` value, the same in `lan`) that the dashboard
+  process does not have, the dashboard reads the user's saved value with
+  `reg.exe query HKCU\Environment /v <NAME>` (by full path, no shell, a 3-second
+  limit). An answer, found or not, is reused for a minute, so a variable set later is
+  picked up within a minute without a restart. `REG_EXPAND_SZ` references (`%NAME%`)
+  are expanded from the dashboard's own environment. A value with anything but plain
+  ASCII text is not taken from there (`reg.exe` prints in the console code page).
+  System-wide variables (`HKLM`) are not read. The value is never logged and the
+  approval rules below apply unchanged (the value read this way is part of the
+  approved request). Other systems are unchanged.
 - `ca` (optional) is a PEM file, relative to the instance folder or absolute: the
   server certificate must chain to it and match the URL's host name or IP
   address. Without `ca`, Node's built-in root certificates are used, together with the
@@ -279,9 +306,9 @@ The shape (`vortex-now/1`):
 Item `state` is one of `running`, `queued`, `held`, `waiting`, `done`,
 `failed`, `stopped`, `unknown`; resource `state` is `ok`, `busy`, `maint`,
 `down` or `unknown`; `parent` nests an item under another. `kind` is free text
-(`session`, `subagent`, `shell`, `review` and `schedule` get translated
-labels; background commands, cross-checks and scheduled prompts are drawn as a
-screen, a magnifier and a bell). Optional item fields `model` and `effort` (short strings, at most 60 characters of letters, digits and `. _ : / - space`) name the model and reasoning effort a worker runs with; the item's tooltip shows them as one "model, effort" row (effort alone is labelled "Effort", never "Model"), and nothing is shown when they are absent. Optional resource fields: `lanes` (up to 6
+(`session`, `subagent`, `shell`, `review`, `schedule`, `extract` and `request` get translated
+labels; background commands, cross-checks, scheduled prompts and requests are drawn as a
+screen, a magnifier, a bell and an envelope). Optional item fields `model` and `effort` (short strings, at most 60 characters of letters, digits and `. _ : / - space`) name the model and reasoning effort a worker runs with; the item's tooltip shows them as one "model, effort" row (effort alone is labelled "Effort", never "Model"), and nothing is shown when they are absent. Optional resource fields: `lanes` (up to 6
 priority lines in front of the resource, first served first — a queued item
 names its line with `lane`; an item naming no known line joins the last one),
 `reserved` (slots kept free for something, by 1-based slot number) and `counts`

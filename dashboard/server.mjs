@@ -25,6 +25,7 @@ import { createCollector, resolveCommands } from "./collector.mjs";
 import { createAiDetector, createConfigReader } from "./ai-detect.mjs";
 import { createRuntimeWatcher, localMemory } from "./runtime-api.mjs";
 import { createNowHistory } from "./now-hist.mjs";
+import { createExtractTracker } from "./now-extract.mjs";
 import { normalizeNowDoc, expireNowBody, pruneSeen, earliestExpiry, parsePublishEpoch, nowStr, nowIso, nowTag, NOW_ITEM_STATES } from "./now-normalize.mjs";
 import { openApprovals, ID_RE } from "./now-approvals.mjs";
 import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, probeTls, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, recordKey, routeEntry, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
@@ -1896,15 +1897,34 @@ function commitNowDoc(doc) {
   return doc;
 }
 
+// The knowledge-graph extraction batch started from the /extraction page runs in its own process and is not a
+// Claude session, so no hook records it: it is read from its run marker (the same read the /extraction page uses)
+// and shown as a "This PC" item (now-extract.mjs). Without the ontos add-on there is nothing to show.
+const nowExtract = createExtractTracker();
+async function localExtraction(nowMs) {
+  let run = null, markerPresent = false;
+  const om = DATA_DIR ? await getOntosModule() : null;
+  const en = om && om.enrich;
+  if (en && typeof en.readExtractionRun === "function") {
+    try { run = en.readExtractionRun(DATA_DIR) || null; } catch { run = null; }
+    if (!run) {
+      // still on disk but not live: the runner did not end cleanly (it removes the marker when the batch ends)
+      try { markerPresent = existsSync(typeof en.extractionRunPath === "function" ? en.extractionRunPath(DATA_DIR) : join(DATA_DIR, "_indexes", "ontos-extract-run.json")); } catch { markerPresent = false; }
+    }
+  }
+  return nowExtract.items(run, nowMs, { markerPresent });
+}
+
 async function buildNow() {
   const nowMs = Date.now();
   const local = localNow(nowMs);
+  const extraction = await localExtraction(nowMs);
   const doc = {
     schema: NOW_SCHEMA,
     generatedAt: new Date(nowMs).toISOString(),
     sources: [{ id: "local", label: "", kind: "local", ok: true, fetchedAt: new Date(nowMs).toISOString(), quietSessions: local.quiet }],
     resources: [...local.resources],
-    items: [...local.items],
+    items: [...local.items, ...extraction],
     notices: [],
   };
   const cfg = nowConfig();

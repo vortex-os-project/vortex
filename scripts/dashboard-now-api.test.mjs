@@ -101,6 +101,21 @@ if (process.platform !== "win32") {
   } catch { /* no mkfifo: covered by the directory case */ }
 }
 
+// a stand-in ontos add-on whose extraction run marker the test controls: { live: true } = a live run,
+// { live: false } = the marker is still on disk but no longer live (the runner did not end cleanly)
+const fakeOntos = join(root, "node_modules", "@vortex-os", "ontos");
+mkdirSync(join(fakeOntos, "dist"), { recursive: true });
+writeFileSync(join(fakeOntos, "package.json"), JSON.stringify({ name: "@vortex-os/ontos", type: "module" }));
+writeFileSync(join(fakeOntos, "dist", "index.js"), [
+  'import { readFileSync } from "node:fs";',
+  'import { join } from "node:path";',
+  'const runPath = (d) => join(d, "_indexes", "ontos-extract-run.json");',
+  'export const enrich = { extractionRunPath: runPath, readExtractionRun(d) { try { const r = JSON.parse(readFileSync(runPath(d), "utf8")); return r.live ? r : null; } catch { return null; } } };',
+].join("\n"));
+const runMarker = join(root, "data", "_indexes", "ontos-extract-run.json");
+const writeRun = (extra) => writeFileSync(runMarker, JSON.stringify({ live: true, kind: "worklog", pid: process.pid, total: 72, done: 10, backend: "codex", model: "gpt-6-luna", startedAt: iso(Date.now() - 60_000), updatedAt: iso(Date.now()), note: "dashboard batch", ...extra }));
+writeRun();
+
 let hugeBytesSent = 0, hdrSeen = null;
 const src = srcServer.on("request", (req, res) => {
   if (req.url === "/objid") {
@@ -143,7 +158,7 @@ const src = srcServer.on("request", (req, res) => {
 });
 
 // HOME / USERPROFILE: a temporary home, so no approval record of this machine is read or written
-const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home"), NOW_TEST_CFID: "cfid-123" } });
+const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home"), NOW_TEST_CFID: "cfid-123", VORTEX_DASHBOARD_TEST_NO_USER_ENV: "1" } });
 children.push(dash);
 try {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -220,6 +235,19 @@ ok(JSON.stringify(rich?.reserved) === JSON.stringify([{ slot: 2, label: "Tier 1"
 ok(rich?.counts?.length === 2 && rich.counts[1].level === "info" && rich.counts[0].level === "warn", `counts need a label and a number; unknown levels become info (${JSON.stringify(rich?.counts)})`);
 ok(rich?.meters?.[0]?.warn === 85 && rich.meters[0].crit === undefined, `meter thresholds kept only as numbers (${JSON.stringify(rich?.meters?.[0])})`);
 ok(doc.items.find((i) => i.id === "rich:q")?.lane === "1" && doc.items.find((i) => i.id === "rich:q2")?.lane === undefined, "item lane kept as text, object lane dropped");
+// the dashboard's own extraction batch (its run marker) is a "This PC" item
+const ext = () => doc.items.find((i) => i.id === "local:extract");
+ok(ext()?.state === "running" && ext().kind === "extract" && ext().resource === "local" && ext().progress?.done === 10 && ext().progress?.total === 72 && ext().model === "gpt-6-luna" && ext().detail === "codex",
+  `a live extraction run shows as a running local item with progress (${JSON.stringify(ext())})`);
+writeRun({ live: false, done: 11 });
+doc = await nowUntil((d) => d.items.find((i) => i.id === "local:extract")?.state !== "running");
+ok(ext()?.state === "stopped" && ext().progress?.done === 10 && typeof ext().endedAt === "string", `a marker left behind but no longer live: stopped, last progress seen (${ext()?.state})`);
+writeRun({ done: 71, startedAt: iso(Date.now()) });
+doc = await nowUntil((d) => d.items.find((i) => i.id === "local:extract")?.state === "running");
+ok(ext()?.progress?.done === 71, "a new run replaces the stopped one");
+rmSync(runMarker, { force: true });
+doc = await nowUntil((d) => d.items.find((i) => i.id === "local:extract")?.state !== "running");
+ok(ext()?.state === "done" && ext().progress === undefined && typeof ext().endedAt === "string", `the runner removed its marker: kept as done (${ext()?.state})`);
 // change the address of an existing source to one that fails: the old address's data must not stay
 const cfg = JSON.parse(readFileSync(join(root, ".agent", "vortex.json"), "utf8"));
 cfg.dashboard.now.sources.find((x) => x.id === "moved").url = `http://127.0.0.1:${PORT_SRC}/missing`;
