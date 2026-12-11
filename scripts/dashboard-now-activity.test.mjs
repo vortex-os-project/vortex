@@ -203,3 +203,10 @@ const el = (id) => ({ getAttribute: (a) => (a === "data-id" ? id : null), getBou
   ko.hook.showTip(el("lab:j0123456789ab"));
   ok(!/최근 활동/.test(ko.popEl.innerHTML) && /<dt>진행<\/dt>/.test(ko.popEl.innerHTML) && ko.popEl.style.maxWidth === "320px", "pinned item without activity: the detail is exactly as before");
 }
+
+// PR #52 round 1: a long pinned detail must stay inside the window (height cap and its own scroll)
+{
+  const html = readFileSync(fileURLToPath(new URL("../dashboard/index.html", import.meta.url)), "utf8");
+  const rule = (html.match(/#nowpop \{[^}]*\}/) || [""])[0];
+  ok(/max-height:\s*calc\(100vh - 16px\)/.test(rule) && /overflow-y:\s*auto/.test(rule), "the detail layer is capped to the window height and scrolls inside");
+}

@@ -412,7 +412,8 @@ and the dashboard writes every line itself from the codes:
   `ok` finished normally, `err` came back as a tool error.
 - `dashboard/now-normalize.mjs` rebuilds the block from these fields only. A field that is
   not a whole number in range is dropped on its own (counts up to 999,999, `seq` up to 10⁹,
-  seconds up to 7 days); an event with an unknown code or a bad time is dropped; an unknown
+  seconds up to 7 days; a tool category with a bad `ok` or `err` is dropped as a whole, like
+  the collector does); an event with an unknown code or a bad time is dropped; an unknown
   `v` drops the whole block. Events are kept in time order, with at most one `run_start` and
   one `run_end:*` (the earliest), `run_end:*` only on an ended item, and the newest 40; a
   list of more than 200 events is not read at all. Seconds may not run past the item's own
