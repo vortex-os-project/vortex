@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.60 -->
+<!-- docs-version: 0.18.61 -->
 
 ```
  __   __       _   _____  __
@@ -179,11 +179,15 @@ Its first section, **Active Workloads** (formerly "running now"), shows what is 
 progress check is a glance instead of a question to the agent: each Claude Code
 session on this machine with its sub-agents, background commands, `codex exec`
 cross-checks and scheduled prompts (recorded by an asynchronous hook into
-machine-local files; turn it off with `dashboard.nowBoard: false`), plus any status
+machine-local files; turn it off with `dashboard.nowBoard: false`), the
+knowledge-graph extraction batch started from the dashboard's extraction page
+(read from its run marker; needs the ontos add-on), plus any status
 services you list in `dashboard.now.sources` that publish the same JSON shape —
 the only network calls it makes. A source that needs a credential is listed under
 `dashboard.now.feeds`: https only, header values come from environment variables
-(so the config file holds no credential), and nothing is sent to it until you approve
+(so the config file holds no credential; on Windows, a variable saved for the user after
+the dashboard's window was opened is read from `HKCU\Environment`), and nothing is sent
+to it until you approve
 that exact request on this machine (`npx vortex dashboard feeds approve <id>`; `revoke`
 stops it). Four views of the same data (machines and queues, a
 conveyor, a pixel shop, a list) switch from the top-right buttons.
