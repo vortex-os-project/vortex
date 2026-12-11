@@ -16,7 +16,7 @@ import https from "node:https";
 import http from "node:http";
 import tls from "node:tls";
 import { createHash, X509Certificate } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { ID_RE, approvalsPaths, lockHolder, openApprovals } from "./now-approvals.mjs";
@@ -24,9 +24,10 @@ import { ID_RE, approvalsPaths, lockHolder, openApprovals } from "./now-approval
 const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const HEADER_RE = /^[a-z0-9-]{1,64}$/;
 // headers the dashboard sets itself or that are hop-by-hop: never taken from the config
-export const NOW_HEADER_DENY = new Set(["host", "authorization", "accept", "content-length", "connection", "transfer-encoding", "cookie", "te", "upgrade", "proxy-authorization", "keep-alive", "trailer", "proxy-connection"]);
+export const NOW_HEADER_DENY = new Set(["host", "authorization", "accept", "content-length", "connection", "transfer-encoding", "cookie", "te", "upgrade", "proxy-authorization", "keep-alive", "trailer", "proxy-connection", "accept-encoding"]);
 const MAX_SOURCES_PER_LIST = 8;
 const CA_MAX_BYTES = 256 * 1024;
+const URL_DECODE_MAX = 8; // rounds of percent-decoding a URL may need before it is refused
 export const FEED_TIMEOUT_MS = 5_000;
 export const FEED_MAX_BYTES = 512 * 1024;
 const SNAPSHOT_TAG = "vortex-now-approval/1";
@@ -93,11 +94,62 @@ function caCertificates(bytes) {
   return certs;
 }
 
+// "%XX" → its byte, each escape on its own (anything else, a malformed escape included, stays as written).
+function decodeEscapes(s) {
+  if (!s.includes("%")) return s;
+  const bytes = [];
+  for (let i = 0; i < s.length;) {
+    if (s[i] === "%" && /^[0-9a-f]{2}$/i.test(s.slice(i + 1, i + 3))) { bytes.push(parseInt(s.slice(i + 1, i + 3), 16)); i += 3; continue; }
+    const cp = s.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
+    i += ch.length;
+  }
+  return Buffer.from(bytes).toString("utf8").toLowerCase();
+}
+
+// The CA file: opened without blocking (a FIFO or a device must not hang or flood the dashboard), and read only
+// when it is a regular file of at most CA_MAX_BYTES (never more than that is read). → { bytes } | { error }
+function readCaFile(path) {
+  let fd;
+  try { fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK || 0)); } catch { return { error: "CA file unreadable" }; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { error: "CA file is not a regular file" };
+    if (st.size > CA_MAX_BYTES) return { error: "CA file too large" };
+    const buf = Buffer.alloc(CA_MAX_BYTES + 1);
+    let n = 0;
+    for (;;) {
+      const r = readSync(fd, buf, n, buf.length - n, null);
+      if (r <= 0) break;
+      n += r;
+      if (n > CA_MAX_BYTES) return { error: "CA file too large" };
+    }
+    return { bytes: buf.subarray(0, n) };
+  } catch { return { error: "CA file unreadable" }; } finally { try { closeSync(fd); } catch { /* closed */ } }
+}
+
+// Without a CA file: Node's bundled roots plus the operating system's trust store when this Node can read it
+// (tls.getCACertificates("system")); otherwise the bundled roots alone. Read once per process.
+let trustRoots;
+export function defaultTrustRoots() {
+  if (trustRoots !== undefined) return trustRoots;
+  trustRoots = null; // null = Node's default (bundled roots)
+  try {
+    if (typeof tls.getCACertificates === "function") {
+      const sys = tls.getCACertificates("system");
+      if (Array.isArray(sys) && sys.length) trustRoots = [...new Set([...tls.getCACertificates("default"), ...sys])];
+    }
+  } catch { /* this Node cannot read the system store */ }
+  return trustRoots;
+}
+
 /**
  * The exact request an authenticated source would send, built ONCE per send (and per approval step) from the
  * config entry, the environment and the CA file. → snapshot, or { error } (fixed phrase, nothing sent).
+ * `skipCa`: check the CA path but do not open the file (no fingerprint; used before an approval is known).
  */
-export function buildSnapshot(entry, { instanceRoot, env = process.env } = {}) {
+export function buildSnapshot(entry, { instanceRoot, env = process.env, skipCa = false } = {}) {
   if (entry.token !== undefined) return { error: "token in config is never sent" };
   if (typeof entry.url !== "string") return { error: "invalid url" };
   let u;
@@ -126,19 +178,20 @@ export function buildSnapshot(entry, { instanceRoot, env = process.env } = {}) {
       headers.push([key, String(name), envName, v, v]);
     }
   }
-  // eslint-disable-next-line no-control-regex
-  if (headers.some((x) => /[\u0000-\u0008\u000a-\u001f\u007f]/.test(x[3]))) return { error: "invalid header value" };
+  // only what Node can send as a header value (Latin-1, no control character but tab): refused here, not at send
+  if (headers.some((x) => /[^\t\x20-\x7e\x80-\xff]/.test(x[3]))) return { error: "invalid header value" };
   // No credential value may appear in the URL in any spelling: the raw config text, the normalized URL that is
-  // actually requested, and their percent-decoded forms (decoded repeatedly). Every value counts, however short
-  // (a short value that happens to occur in the address refuses the source: fail closed).
+  // actually requested, and their percent-decoded forms. Each "%XX" is decoded on its own (a malformed escape
+  // elsewhere stays as written and stops nothing); a URL still changing after URL_DECODE_MAX rounds is refused.
+  // Every value counts, however short (a short value that happens to occur in the address refuses the source).
   const forms = new Set();
   for (const s of [entry.url, u.href]) {
     let cur = s.toLowerCase();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; ; i++) {
       forms.add(cur);
-      let next;
-      try { next = decodeURIComponent(cur); } catch { break; }
+      const next = decodeEscapes(cur);
       if (next === cur) break;
+      if (i >= URL_DECODE_MAX) return { error: "url encoded too deeply" };
       cur = next;
     }
   }
@@ -149,13 +202,18 @@ export function buildSnapshot(entry, { instanceRoot, env = process.env } = {}) {
   let caBytes = null, caSha256 = "", caPath = null;
   if (entry.ca !== undefined) {
     if (typeof entry.ca !== "string" || !entry.ca.trim()) return { error: "invalid ca" };
+    // a network share or device path would make the OS reach out (or block) just to open it: local files only
+    if (/^[\\/]{2}/.test(entry.ca)) return { error: "invalid ca" };
     caPath = isAbsolute(entry.ca) ? entry.ca : resolve(instanceRoot || ".", entry.ca);
-    try {
-      if (statSync(caPath).size > CA_MAX_BYTES) return { error: "CA file too large" };
-      caBytes = readFileSync(caPath);
-    } catch { return { error: "CA file unreadable" }; }
-    try { if (caCertificates(caBytes).length === 0) return { error: "invalid CA file" }; } catch { return { error: "invalid CA file" }; }
-    caSha256 = createHash("sha256").update(caBytes).digest("hex");
+    if (/^[\\/]{2}/.test(caPath)) return { error: "invalid ca" };
+    // `skipCa`: the path is checked, the file is not opened (a source without an approval reads no file)
+    if (!skipCa) {
+      const got = readCaFile(caPath);
+      if (got.error) return { error: got.error };
+      caBytes = got.bytes;
+      try { if (caCertificates(caBytes).length === 0) return { error: "invalid CA file" }; } catch { return { error: "invalid CA file" }; }
+      caSha256 = createHash("sha256").update(caBytes).digest("hex");
+    }
   }
   const host = u.hostname.replace(/^\[|\]$/g, "");
   return {
@@ -184,7 +242,7 @@ export function describeSnapshot(snap) {
   if (snap.caBytes) {
     let subjects = [];
     try { subjects = caCertificates(snap.caBytes).map((c) => clean(c.subject.replace(/\n/g, ", "))); } catch { /* checked when built */ }
-    ca = { path: snap.caPath, sha256: snap.caSha256, subjects };
+    ca = { path: clean(snap.caPath), sha256: snap.caSha256, subjects }; // a path may hold control characters
   }
   return { destination: snap.url, headers: snap.headers.map(([, name, envName]) => ({ name, env: envName })), ca };
 }
@@ -225,7 +283,7 @@ export function probeTls(snap, timeoutMs = FEED_TIMEOUT_MS) {
     };
     const timer = setTimeout(() => finish({ ok: false, error: "timeout" }), timeoutMs);
     try {
-      sock = tls.connect({ host: snap.host, port: snap.port, servername: snap.servername, ca: snap.caBytes || undefined, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] }, () => {
+      sock = tls.connect({ host: snap.host, port: snap.port, servername: snap.servername, ca: snap.caBytes || defaultTrustRoots() || undefined, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] }, () => {
         const c = sock.getPeerCertificate();
         finish({ ok: true, cert: {
           subject: clean(c?.subject?.CN || ""), issuer: clean(c?.issuer?.CN || ""), san: clean(c?.subjectaltname || ""),
@@ -257,14 +315,17 @@ export function sendSnapshot(snap, { timeoutMs = FEED_TIMEOUT_MS, maxBytes = FEE
     };
     const timer = setTimeout(() => fail(new FeedError("timeout")), timeoutMs);
     abort = () => fail(new FeedError("aborted"));
-    const headers = { accept: "application/json" };
+    // the body is read as plain bytes: ask for no compression, and refuse any other encoding (fixed phrase)
+    const headers = { accept: "application/json", "accept-encoding": "identity" };
     for (const [k, , , v] of snap.headers) headers[k] = v;
     try {
       req = https.request({
         host: snap.host, port: snap.port, path: snap.path, method: "GET", headers,
-        ca: snap.caBytes || undefined, servername: snap.servername, rejectUnauthorized: true, agent: false,
+        ca: snap.caBytes || defaultTrustRoots() || undefined, servername: snap.servername, rejectUnauthorized: true, agent: false,
       }, (res) => {
         if (!(res.statusCode >= 200 && res.statusCode < 300)) { res.resume(); return fail(new FeedError("HTTP " + res.statusCode)); }
+        const enc = String(res.headers["content-encoding"] || "identity").trim().toLowerCase();
+        if (enc !== "identity") { res.resume(); return fail(new FeedError("compressed answer")); }
         if (Number(res.headers["content-length"] || 0) > maxBytes) return fail(new FeedError("too large"));
         const chunks = [];
         let got = 0;
@@ -361,22 +422,26 @@ function httpJson(port, method, path, body, timeoutMs, extraHeaders = {}) {
     req.end();
   });
 }
-/** The running dashboard of THIS instance (the lock owner's port first, then the configured port), or null. */
-async function findOwnServer(instanceRoot, port) {
+/**
+ * The running dashboard of THIS instance, found ONLY through the records' lock: the live server that holds it, at
+ * the port it wrote there, answering with this instance's data folder and the same pid. Nothing else is asked
+ * (no configured-port guess: another local service must never receive the approval key or be believed). → null
+ * when no server holds the records (the command then takes the lock itself).
+ */
+async function findOwnServer(instanceRoot) {
   const want = canonDir(join(instanceRoot, "data"));
   const holder = lockHolder(approvalsPaths(instanceRoot));
-  const ports = [...new Set([holder?.kind === "server" ? holder.port : undefined, port].filter((p) => Number.isInteger(p)))];
-  for (const p of ports) {
-    const r = await httpJson(p, "GET", "/api/server", undefined, 2500);
-    const s = r?.body?.server;
-    if (s && typeof s.dataDir === "string" && canonDir(s.dataDir) === want) return { port: p, pid: s.pid };
-  }
-  return null;
+  if (!holder || holder.kind !== "server" || !Number.isInteger(holder.port)) return null;
+  const r = await httpJson(holder.port, "GET", "/api/server", undefined, 2500);
+  const s = r?.body?.server;
+  if (s && typeof s.dataDir === "string" && canonDir(s.dataDir) === want && s.pid === holder.pid) return { port: holder.port, pid: holder.pid };
+  return { port: holder.port, pid: holder.pid, silent: true };
 }
-// The approval routes answer only a caller that can read the owner-only lock file: its nonce is the key.
+// The approval routes answer only a caller that can read the owner-only lock file: its nonce is the key. It is
+// handed only to the server that holds that lock, at the port written in it.
 function serverKey(instanceRoot, server) {
   const h = lockHolder(approvalsPaths(instanceRoot));
-  return h && h.kind === "server" && h.pid === server.pid ? h.key : undefined;
+  return h && h.kind === "server" && h.pid === server.pid && h.port === server.port ? h.key : undefined;
 }
 
 function printResult(sub, id, res, out, err) {
@@ -429,14 +494,23 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
     err("--confirm <code> belongs to approve and needs the code the preview printed\n");
     return 1;
   }
-  const server = await findOwnServer(instanceRoot, port);
+  const server = await findOwnServer(instanceRoot);
+  if (server && server.silent) {
+    err(`dashboard feeds ${sub} ${id}: the dashboard (pid ${server.pid}) holds the approval records but did not answer on port ${server.port} (if no dashboard runs, that process is not one: delete ${approvalsPaths(instanceRoot).lock}) — try again
+`);
+    return 1;
+  }
   if (server) {
     const body = { id, ...(confirm ? { confirm } : {}) };
     // approve's preview waits for the TLS check (5 s) — leave room for it
     const call = (key) => httpJson(server.port, "POST", `/api/now/feeds/${sub}`, body, 15_000, key ? { "x-vortex-approval-key": key } : {});
-    let res = await call(serverKey(instanceRoot, server));
-    // a server that had not opened its records yet opens them on the first call: read its key and ask once more
-    if (res && res.status === 401) res = await call(serverKey(instanceRoot, server));
+    const key = serverKey(instanceRoot, server);
+    if (!key) {
+      err(`dashboard feeds ${sub} ${id}: the dashboard changed while asking — nothing was sent; run it again
+`);
+      return 1;
+    }
+    const res = await call(key);
     if (!res) {
       err(`dashboard feeds ${sub} ${id}: the dashboard on port ${server.port} did not answer — nothing changed was confirmed; run it again\n`);
       return 1;

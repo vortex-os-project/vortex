@@ -119,7 +119,12 @@ refused. A source like this sends no credential and needs no approval.
   is not set (or only blank), the source is not fetched and shows `missing env <NAME>`.
 - `ca` (optional) is a PEM file, relative to the instance folder or absolute: the
   server certificate must chain to it and match the URL's host name or IP
-  address. Without `ca`, the system trust store is used.
+  address. Without `ca`, Node's built-in root certificates are used, together with the
+  operating system's trust store when the running Node can read it
+  (`tls.getCACertificates("system")`). The file must be a local regular file of at most
+  256 KB (a network share, a pipe or a device is refused), and it is opened only for a
+  source that is approved (or while approving it). A header value must be plain
+  Latin-1 text (what Node can send); anything else shows `invalid header value`.
 - The URL must be `https`, with no user name or password, no query (`?`) and no
   fragment (`#`), and no header value may appear inside it (see below). A literal `token` in
   the config is never sent (the source shows `token in config is never sent`).
@@ -144,7 +149,9 @@ refused. A source like this sends no credential and needs no approval.
   does not match the preview (something changed after it), nothing is recorded
   (`changed since preview`).
 - No credential value may appear in the URL, however short and in any spelling
-  (as written, normalized, percent-decoded); such a source shows `credential in url`.
+  (as written, normalized, percent-decoded, each `%XX` on its own); such a source shows
+  `credential in url`, and a URL that still changes after 8 rounds of decoding is refused.
+  Answers are requested uncompressed; a compressed answer shows `compressed answer`.
 - A `sources` entry that carries `tokenEnv`, `token`, `headers` or `ca` is treated
   the same way (https only, approval needed). `sources` and `feeds` share one id
   namespace: an id used more than once across both lists rejects every entry with
@@ -181,13 +188,16 @@ one with a new id, so every earlier approval (and any data under it) is void. Th
 running dashboard is the only writer: it holds the records' lock file
 (`….lock`, owner-only, naming its pid and port) while it runs; with no dashboard
 running, the command takes the lock for the one change. A lock is taken over only
-when its owner process is gone, never because the owner is slow, and the server
+when its owner process is gone, never because the owner is slow, and only by the one
+process that wins an exclusive claim for that exact stale lock (a live owner's lock
+file never leaves its place), and the server
 re-checks that the lock is still its own before every send, result and answer (a
 lost lock stops authenticated sources and drops their data until it holds the
 records again). If a crashed dashboard's process id was reused by another
 program, the command reports the lock as held; delete the `.lock` file named in
 the message. The approval routes answer only a caller that presents the random
-key kept in that owner-only lock file (`vortex dashboard feeds` reads it), so
+key kept in that owner-only lock file (`vortex dashboard feeds` reads it and sends
+it only to the server named in that lock, at the port written there), so
 another account on the same PC cannot approve or revoke through the loopback server.
 At most 8 sources and 8 feeds; each is fetched by the dashboard server in the background,
 with a 10-second pause after each fetch ends, with a 5-second timeout and a 512 KB limit. Each source has its

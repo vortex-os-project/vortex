@@ -1260,9 +1260,13 @@ function nowApprovalStore() {
 }
 // The current approval mark of a source ("<epoch>:<counter>"), or null. Data is valid only while its mark EQUALS this.
 function nowCurrentMark(id) {
-  const g = nowApprovalStore();
-  if (!g.store || nowRevokedUnsaved.has(id)) return null;
-  return g.store.mark(id);
+  return nowMarkIn(nowApprovalStore().store, id);
+}
+// The mark of a source in ONE store object already obtained: a decision that needs the mark, the record and the
+// fingerprint takes them all from the same store (a lost lock between two lookups cannot mix two stores).
+function nowMarkIn(store, id) {
+  if (!store || nowRevokedUnsaved.has(id)) return null;
+  return store.mark(id);
 }
 // Forget everything of a source that was fetched under an approval: abort its request, drop cache and history.
 function nowForgetApproved(id) {
@@ -1715,13 +1719,16 @@ async function fetchAuthedSource(src, hit) {
   const cur = cfg.sources.find((s) => s.id === src.id);
   if (!cur || !cur.authed || cur.url !== src.url) return refuse("not configured");
   if (tlsVerificationDisabled()) return refuse("TLS verification disabled");
-  const snap = buildSnapshot(cur, { instanceRoot: INSTANCE_ROOT });
-  if (snap.error) return refuse(snap.error);
+  // one store object for the whole decision (mark, record, fingerprint), taken once
   const g = nowApprovalStore();
   if (!g.store) return refuse(g.error);
-  const mark = nowCurrentMark(src.id);
-  if (!mark) return refuse(g.store.record(src.id)?.state === "revoked" ? "revoked" : "not approved");
-  if (g.store.record(src.id).fp !== g.store.fingerprint(canonicalSnapshot(snap))) return refuse("changed since approval");
+  const store = g.store;
+  const mark = nowMarkIn(store, src.id);
+  // a source without an approval opens no file: its CA path is checked, the file is read only once approved
+  const snap = buildSnapshot(cur, { instanceRoot: INSTANCE_ROOT, skipCa: !mark });
+  if (snap.error) return refuse(snap.error);
+  if (!mark) return refuse(store.record(src.id)?.state === "revoked" ? "revoked" : "not approved");
+  if (store.record(src.id).fp !== store.fingerprint(canonicalSnapshot(snap))) return refuse("changed since approval");
   meta.approval = mark;
   const call = sendSnapshot(snap, { timeoutMs: NOW_REMOTE_TIMEOUT_MS, maxBytes: NOW_REMOTE_MAX_BYTES });
   const flight = { abort: call.abort, mark };
@@ -1840,7 +1847,7 @@ function readAuthedSource(src, nowMs, suspended) {
   if (e && e.url === src.url && e.mark === null && !APPROVAL_REASONS.test(e.result.meta.error || "")) return { ...e.result, meta: { ...e.result.meta, approval: null } };
   const g = nowApprovalStore();
   if (!g.store) return empty(g.error);
-  const mark = nowCurrentMark(src.id);
+  const mark = nowMarkIn(g.store, src.id);
   if (!mark) {
     const revoked = g.store.record(src.id)?.state === "revoked" || nowRevokedUnsaved.has(src.id);
     return empty(revoked ? "revoked" : "not approved", revoked ? { revoked: true } : {});
@@ -1856,9 +1863,10 @@ function readAuthedSource(src, nowMs, suspended) {
 // Check 3, right before an /api/now response is committed: any authenticated source whose approval mark changed
 // since the document was built loses all its data in this response.
 function commitNowDoc(doc) {
+  const store = nowApprovalStore().store; // once for the whole answer (no store: nothing authenticated is shown)
   for (const meta of doc.sources) {
     if (!meta.auth || !meta.approval) continue;
-    if (nowCurrentMark(meta.id) === meta.approval) continue;
+    if (nowMarkIn(store, meta.id) === meta.approval) continue;
     const pre = meta.id + ":";
     doc.resources = doc.resources.filter((r) => !String(r.id).startsWith(pre));
     doc.items = doc.items.filter((it) => !String(it.id).startsWith(pre));

@@ -5,7 +5,9 @@
 import http from "node:http";
 import https from "node:https";
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -111,7 +113,61 @@ const SECRETS = [TOKEN, CID, LITERAL, "SECRETVALUE-DDDD4444", "OTHER-EEEE5555-to
   utimesSync(up.lock, old, old);
   const busy = apprMod.openApprovals(uinst, { holder: "cli", home: uhome });
   ok(!busy.store && busy.busy?.pid === process.pid, "a lock whose owner is alive is never taken over, however old");
+  const liveText = readFileSync(up.lock, "utf8");
+  ok(readdirSync(up.dir).filter((f) => f.includes(".lock-claim")).length === 0 && liveText.includes("f".repeat(32)), "a live owner's lock stays in place, byte for byte, and no claim is left behind");
   rmSync(up.lock, { force: true });
+  // a dead owner's lock, and a claim on it left by a claimant that died too: succeeded, both cleared, lock taken
+  const deadPid = 2 ** 22 + 12345;
+  const deadLock = JSON.stringify({ pid: deadPid, nonce: "d".repeat(32), kind: "server" });
+  writeFileSync(up.lock, deadLock);
+  writeFileSync(`${up.takeover}-${createHash("sha256").update(deadLock).digest("hex").slice(0, 16)}`, JSON.stringify({ pid: deadPid + 1, nonce: "c".repeat(32) }));
+  const took = apprMod.openApprovals(uinst, { holder: "cli", home: uhome });
+  ok(!!took.store && JSON.parse(readFileSync(up.lock, "utf8")).pid === process.pid && readdirSync(up.dir).filter((f) => f.includes(".lock-claim")).length === 0, "a dead owner's lock is taken over through a dead claimant's claim, and every claim file is cleared");
+  // a key of the right length in characters but not in bytes is refused, not an error
+  ok(took.store.keyMatches("é".repeat(32)) === false && took.store.keyMatches("0".repeat(32)) === false, "an approval key is compared as bytes (no error on a multi-byte key)");
+  // a revocation that only drops a preview: a failed save is reported, and memory keeps the preview
+  const codeP = took.store.preview("pv", "e".repeat(64));
+  rmSync(took.store.paths.file, { force: true });
+  mkdirSync(took.store.paths.file);
+  const rp = took.store.revoke("pv");
+  rmSync(took.store.paths.file, { recursive: true, force: true });
+  ok(rp.persisted === false && took.store.pendingFp("pv", codeP) === "e".repeat(64) && feedsMod.revokeStep({ store: { revoke: () => rp } , id: "pv" }).status === 500, `a revocation whose save failed is never answered as success (${JSON.stringify(rp)})`);
+  took.store.close();
+}
+// ── request rules that need no server ──────────────────────────────────────
+{
+  const env = { V: "s3cr3t-val", K: "한글", D: "deep-val-1234" };
+  const sb = (e) => buildSnapshot({ id: "x", ...e }, { instanceRoot: inst, env });
+  ok(sb({ url: "https://example.com/%73%33cr3t-val%zz", headers: { "X-V": "V" } }).error === "credential in url", "a malformed escape elsewhere does not stop the credential check");
+  // every character as %XX, then the "%" itself encoded again and again: 11 rounds to decode
+  let deep = [..."deep-val-1234"].map((c) => "%" + c.charCodeAt(0).toString(16)).join("");
+  for (let i = 0; i < 10; i++) deep = deep.replace(/%/g, "%25");
+  ok(sb({ url: "https://example.com/" + deep, headers: { "X-D": "D" } }).error === "url encoded too deeply", `a URL encoded deeper than the limit is refused (${sb({ url: "https://example.com/" + deep, headers: { "X-D": "D" } }).error})`);
+  ok(sb({ url: "https://example.com/p", headers: { "X-K": "K" } }).error === "invalid header value", "a header value Node cannot send (not Latin-1) is refused before any approval");
+  for (const ca of ["\\\\host\\share\\ca.pem", "//host/share/ca.pem", "\\\\?\\C:\\ca.pem"]) ok(sb({ url: "https://example.com/p", ca }).error === "invalid ca", `a CA on a share or device path is refused without opening it (${ca})`);
+  mkdirSync(join(inst, ".agent", "certs", "adir"), { recursive: true });
+  writeFileSync(join(inst, ".agent", "certs", "big.pem"), "x".repeat(300 * 1024));
+  ok(["CA file is not a regular file", "CA file unreadable"].includes(sb({ url: "https://example.com/p", ca: ".agent/certs/adir" }).error), "a CA path that is a folder is refused");
+  ok(sb({ url: "https://example.com/p", ca: ".agent/certs/big.pem" }).error === "CA file too large", "a CA file over 256 KB is refused");
+  ok(sb({ url: "https://example.com/p", ca: ".agent/certs/nope.pem" }).error === "CA file unreadable" && buildSnapshot({ id: "x", url: "https://example.com/p", ca: ".agent/certs/nope.pem" }, { instanceRoot: inst, env, skipCa: true }).error === undefined, "skipCa checks the CA path without opening the file");
+  const d = feedsMod.describeSnapshot({ url: "https://h/", headers: [], caBytes: Buffer.from(""), caSha256: "0", caPath: "a\nFAKE LINE\u001b[2J" });
+  ok(!/[\n\u001b]/.test(d.ca.path), "the CA path shown in the approval preview carries no control character");
+  const roots = feedsMod.defaultTrustRoots();
+  ok(roots === null || (Array.isArray(roots) && roots.length > 0), `without a CA file: built-in roots plus the system store when available (${roots === null ? "built-in only" : roots.length + " roots"})`);
+  // answers are asked for uncompressed; a compressed one is refused with a fixed phrase
+  let askedEnc = null;
+  const gz = https.createServer({ cert: good.cert, key: good.key }, (req, res) => {
+    askedEnc = req.headers["accept-encoding"];
+    res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" });
+    res.end(gzipSync(JSON.stringify({ schema: "vortex-now/1" })));
+  });
+  await new Promise((r) => gz.listen(0, "127.0.0.1", r));
+  const gsnap = buildSnapshot({ id: "g", url: `https://127.0.0.1:${gz.address().port}/x`, ca: ".agent/certs/test-ca.pem" }, { instanceRoot: inst, env: {} });
+  let gerr = null;
+  try { await feedsMod.sendSnapshot(gsnap).promise; } catch (e) { gerr = feedsMod.feedErrorText(e); }
+  ok(askedEnc === "identity" && gerr === "compressed answer", `uncompressed asked for, a compressed answer refused (${askedEnc}, ${gerr})`);
+  gz.closeAllConnections?.();
+  await new Promise((r) => gz.close(r));
 }
 
 // ── servers ─────────────────────────────────────────────────────────────────
@@ -455,6 +511,19 @@ try {
 
   // ── phase 4: no server — the CLI changes the records under the lock ──
   ok(existsSync(paths.lock), "a killed server leaves its lock behind (taken over below)");
+  // something else answers on the dashboard's configured port, claiming this instance's data folder: the command
+  // never believes it and never hands it a key (no lock holder = it changes the records itself)
+  let impostorPosts = 0, impostorKey = false;
+  const impostor = http.createServer((req, res) => {
+    if (req.method === "POST") { impostorPosts++; if (req.headers["x-vortex-approval-key"]) impostorKey = true; }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(req.method === "POST" ? { revoked: true, id: "srcauth" } : { server: { dataDir: join(inst, "data"), pid: 1 } }));
+  });
+  await new Promise((r, j) => { impostor.once("error", j); impostor.listen(PORT_DASH, "127.0.0.1", r); });
+  const imp = await cli(["revoke", "srcauth"]);
+  impostor.closeAllConnections?.();
+  await new Promise((r) => impostor.close(r));
+  ok(impostorPosts === 0 && !impostorKey && imp.code === 0, `another service on the configured port is never asked or given the key (${impostorPosts} posts, ${imp.out.trim() || imp.err.trim()})`);
   const d1 = await approve("beta");
   ok(d1.preview.code === 0 && d1.done?.code === 0, `approve without a server (stale lock taken over) (${d1.done?.out.trim() || d1.preview.err.trim()})`);
   ok(!existsSync(paths.lock), "the CLI releases the lock when done");

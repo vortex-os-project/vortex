@@ -24,15 +24,15 @@
 // created exclusively (O_EXCL) holding the owner's pid and a random nonce (the nonce doubles as the key the CLI
 // must present to the server's approval routes; the file is owner-only). A lock is taken over only when its
 // owner PROCESS IS GONE — never because it is slow — so a paused owner cannot wake up and overwrite a newer
-// owner's records. Takeover runs under a second exclusive file that follows the same rule, and a stale file is
-// removed only if it still holds exactly what was judged stale. Every owner re-checks that the lock still holds
+// owner's records. A stale lock is removed only by the single holder of an exclusive claim named after its exact
+// content, after reading it again (nothing is ever moved aside). Every owner re-checks that the lock still holds
 // its nonce right before it writes, and the server before every send and answer (a lost lock fails closed).
 //
 // Permissions: the directory is created owner-only (POSIX 0700, files 0600; Windows: inheritance removed and a
 // single full-control entry for the current user's SID, applied with the System32 icacls). If that cannot be
 // applied the store is unavailable (fail closed): authenticated sources are not fetched.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -52,7 +52,7 @@ export function approvalsPaths(instanceRoot, home = homedir()) {
   const key = createHash("sha256").update(canon).digest("hex").slice(0, 16);
   const dir = join(home, ".vortex", "dashboard");
   const base = join(dir, `now-approvals-${key}`);
-  return { dir, file: base + ".json", lock: base + ".lock", takeover: base + ".lock-takeover" };
+  return { dir, file: base + ".json", lock: base + ".lock", takeover: base + ".lock-claim" };
 }
 
 // ── owner-only directory ────────────────────────────────────────────────────
@@ -115,19 +115,7 @@ function readSmall(path) {
     throw e;
   }
 }
-// Remove `path` only if it still holds exactly `text`: move it aside first, then compare. Something else found
-// there is put back without overwriting (link fails when the name was taken meanwhile; its owner then sees its
-// lock gone and stops: fail closed). → true when removed.
-function removeIfSame(path, text) {
-  const aside = `${path}.gone-${process.pid}-${randomBytes(4).toString("hex")}`;
-  try { renameSync(path, aside); } catch { return false; }
-  let got = null;
-  try { got = readFileSync(aside, "utf8"); } catch { /* vanished */ }
-  if (got === text) { try { unlinkSync(aside); } catch { /* gone */ } return true; }
-  try { linkSync(aside, path); } catch { /* the name was taken meanwhile */ }
-  try { unlinkSync(aside); } catch { /* gone */ }
-  return false;
-}
+function unlinkQuiet(path) { try { unlinkSync(path); } catch { /* already gone */ } }
 function fsyncDir(dir) {
   if (process.platform === "win32") return; // directories cannot be opened for fsync there
   let fd;
@@ -160,7 +148,26 @@ export function lockHolder(paths) {
     return j ? { pid: j.pid, kind: j.kind, port: Number.isInteger(j.port) ? j.port : undefined, key: j.nonce } : null;
   } catch { return null; }
 }
-/** Try once to take the lock. → { nonce } or { busy: holder|null }. Throws on file-system errors. */
+// The exclusive right to act on a file while it holds exactly `text`: a claim file NAMED AFTER that content and
+// created exclusively, so for one content there is only ever one holder. A claim is never removed by anyone but
+// its holder, except a claim whose holder died: that one is succeeded the same way (a claim on the claim, a few
+// levels at most) and cleared by its single successor. → { files } (to clear when done, own claim first) | null.
+function claimFor(base, text, depth = 0) {
+  if (depth > 3) return null;
+  const name = `${base}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+  if (createExclusive(name, JSON.stringify({ pid: process.pid, nonce: randomBytes(16).toString("hex") }))) return { files: [name] };
+  const held = readSmall(name);
+  if (!held || !isStale(held)) return null; // someone alive acts on this content (or it just finished)
+  const up = claimFor(name, held.text, depth + 1);
+  return up ? { files: [...up.files, name] } : null;
+}
+/**
+ * Try once to take the lock. → { nonce } or { busy: holder|null }. Throws on file-system errors.
+ * Guarantees: at most one process holds the lock, and a live owner's lock file never leaves its path (nothing is
+ * moved aside, ever). A stale lock (owner process gone) is removed only by the single holder of the claim for its
+ * exact content, after reading it again under that claim: with the claim held, only its dead owner could have
+ * changed it, so what is removed is exactly what was judged stale.
+ */
 function tryLock(paths, meta) {
   const nonce = randomBytes(16).toString("hex");
   const body = () => JSON.stringify({ pid: process.pid, nonce, ...meta, at: new Date().toISOString() });
@@ -168,18 +175,17 @@ function tryLock(paths, meta) {
   const seen = readSmall(paths.lock);
   if (!seen) return createExclusive(paths.lock, body()) ? { nonce } : { busy: null };
   if (!isStale(seen)) return { busy: parseLock(seen.text) };
-  // stale: take it over under the takeover file (same staleness rule: only a dead holder's file is cleared)
-  const tkText = JSON.stringify({ pid: process.pid, nonce: randomBytes(16).toString("hex") });
-  if (!createExclusive(paths.takeover, tkText)) {
-    const tk = readSmall(paths.takeover);
-    if (tk && isStale(tk)) removeIfSame(paths.takeover, tk.text);
-    return { busy: null };
-  }
+  const claim = claimFor(paths.takeover, seen.text);
+  if (!claim) return { busy: null };
   try {
-    if (!removeIfSame(paths.lock, seen.text)) return { busy: null }; // it changed: someone else's now
+    const now = readSmall(paths.lock);
+    if (now) {
+      if (now.text !== seen.text || !isStale(now)) return { busy: null }; // replaced meanwhile: someone else's now
+      unlinkQuiet(paths.lock);
+    }
     return createExclusive(paths.lock, body()) ? { nonce } : { busy: null };
   } finally {
-    removeIfSame(paths.takeover, tkText);
+    for (const f of claim.files) unlinkQuiet(f);
   }
 }
 function ownsLock(paths, nonce) {
@@ -191,7 +197,8 @@ function ownsLock(paths, nonce) {
 function releaseLock(paths, nonce) {
   try {
     const lk = readSmall(paths.lock);
-    if (lk && parseLock(lk.text)?.nonce === nonce) removeIfSame(paths.lock, lk.text);
+    // only this live owner (or the single claimant of a dead owner's lock) ever removes this file: no move aside
+    if (lk && parseLock(lk.text)?.nonce === nonce) unlinkQuiet(paths.lock);
   } catch { /* gone */ }
 }
 
@@ -288,7 +295,9 @@ export function openApprovals(instanceRoot, { holder = "cli", port, waitMs = 0, 
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 function sameHex(a, b) {
-  return typeof a === "string" && typeof b === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const x = Buffer.from(a), y = Buffer.from(b); // compared as bytes: same characters can be different byte counts
+  return x.byteLength === y.byteLength && timingSafeEqual(x, y);
 }
 
 function makeStore(paths, nonce, state, recreated, holder) {
@@ -358,25 +367,25 @@ function makeStore(paths, nonce, state, recreated, holder) {
      * for it in this process); `persisted: false` tells the caller the file still holds the approval. A later
      * revoke of the same source retries the save, so it never reports success while the file disagrees.
      */
-    revoke(id) {
-      const e = st.entries.get(id);
-      if (!e || e.state !== "approved") {
-        if (!unsaved.has(id) && !st.pending.has(id)) return { changed: false, persisted: true };
-        // an earlier revocation that could not be saved (or an open preview): save the current state now
-        const retry = unsaved.has(id);
-        const next = { ...st, pending: new Map(st.pending) };
-        next.pending.delete(id);
-        st = next;
-        try { save(next); } catch { return { changed: retry, persisted: !retry }; }
-        return { changed: retry, persisted: true };
-      }
-      const next = bump(st);
-      next.entries.set(id, { state: "revoked", counter: next.counter });
-      next.pending.delete(id);
+    revoke(id) { return store.revokeMany([id]); },
+    /**
+     * Revoke several records (the addresses of one source) in ONE file write: on disk either all of them are
+     * revoked or none is. A save that fails: approvals are still revoked in memory (fail closed) and reported
+     * `persisted: false`; anything else (a preview to drop, an earlier unsaved revocation) changes memory only
+     * after it was saved. A failed save is never reported as success.
+     */
+    revokeMany(ids) {
+      const approved = ids.filter((id) => st.entries.get(id)?.state === "approved");
+      const retry = ids.some((id) => unsaved.has(id));
+      if (!approved.length && !retry && !ids.some((id) => st.pending.has(id))) return { changed: false, persisted: true };
+      const next = approved.length ? bump(st) : { ...st, entries: new Map(st.entries), pending: new Map(st.pending) };
+      for (const id of approved) next.entries.set(id, { state: "revoked", counter: next.counter });
+      for (const id of ids) next.pending.delete(id);
       let persisted = true;
-      try { save(next); } catch { persisted = false; unsaved.add(id); }
-      st = next;
-      return { changed: true, persisted };
+      try { save(next); } catch { persisted = false; }
+      if (persisted || approved.length) st = next;
+      if (!persisted) for (const id of approved) unsaved.add(id);
+      return { changed: approved.length > 0 || retry, persisted };
     },
     /** Rewrite the lock with extra owner info (the server's port once it listens). */
     announce(meta) {
