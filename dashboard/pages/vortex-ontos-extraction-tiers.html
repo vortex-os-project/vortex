@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- reviewed: 0.18.56 2026-12-11 -->
+<!-- reviewed: 0.18.61 2026-12-12 (content audit vs source) -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -278,7 +278,7 @@
     </div>
     <div class="find ok">
       <div class="ct">대시보드 (base 내장)</div>
-      추출 카드 3분리(대화/워크로그/큐레이션 + 추출중 배지) · 상세 페이지 <code>/extraction</code>(탭·항목별 추출 버튼·체크박스 다건·단일 프로세스 가드·폴링) · 러너 <code>@vortex-os/ontos</code> 동봉 <code>scripts/ontos-extract-runner.ps1</code>(저비용 모델 워커, 항목당 순차, 마커 하트비트). 워크로그 탭에서는 추출 엔진(Codex 또는 Claude 절약형, 기본은 자동)을 고를 수 있고 선택은 브라우저에 기억됨(대화는 원래 대화가 만들어진 쪽 엔진을 따름). 지금 쓰고 있는 워크로그는 "작성 중"으로 표시되어 전체 선택에서 빠지며(<code>dashboard.worklogWritingWindowMinutes</code>, 기본 60분), 러너는 PowerShell(pwsh 또는 Windows PowerShell)이 있어야 하고 한 번에 최대 500건까지 처리함.
+      추출 카드 3분리(대화/워크로그/큐레이션 + 추출중 배지) · 상세 페이지 <code>/extraction</code>(탭·항목별 추출 버튼·체크박스 다건·단일 프로세스 가드·폴링) · 러너 <code>@vortex-os/ontos</code> 동봉 <code>scripts/ontos-extract-runner.ps1</code>(저비용 모델 워커, 항목당 순차, 마커 하트비트). 워크로그 탭에서는 추출 엔진(Codex 또는 Claude 절약형, 기본은 자동)을 고를 수 있고 선택은 브라우저에 기억됨(대화는 원래 대화가 만들어진 쪽 엔진을 따름). 지금 쓰고 있는 워크로그는 "작성 중"으로 표시되어 전체 선택에서 빠지며(<code>dashboard.worklogWritingWindowMinutes</code>, 기본 60분), 러너는 PowerShell(pwsh 또는 Windows PowerShell)이 있어야 하고 한 번에 최대 500건까지 처리함. 추출 페이지에서 시작한 추출 묶음은 대시보드 맨 위 "작업 현황" 칸의 "이 PC"에도 "지식 그래프 추출 (작업일지)" 또는 "지식 그래프 추출 (대화)" 항목 하나로 나타나며, 진행(끝난 건수/전체 건수), 엔진, 모델을 함께 보여 줌. 묶음이 끝나면 그 항목이 15분 동안 남음: 러너가 실행 표식을 지우고 끝났으면 "완료", 표식은 남았지만 살아 있지 않으면(러너가 죽었거나 심박이 10분 넘게 끊김) 마지막 진행 숫자와 함께 "멈춤". 끝난 시각은 대시보드가 마지막으로 실행 중임을 본 시각임.
     </div>
     <div class="find ok">
       <div class="ct">머신 간 추출 동기화 (옵트인)</div>

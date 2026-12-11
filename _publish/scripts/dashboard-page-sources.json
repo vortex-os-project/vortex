@@ -26,7 +26,10 @@
       "plugins/session-rituals/src/reconcile.ts",
       "plugins/session-rituals/src/statusline.ts",
       "plugins/session-rituals/src/vectorize.ts",
-      "plugins/session-rituals/src/session-end-detach.ts"
+      "plugins/session-rituals/src/session-end-detach.ts",
+      "dashboard/now-feeds.mjs",
+      "dashboard/ai-detect.mjs",
+      "dashboard/ai-tools.json"
     ],
     "dashboard/pages/vortex-overall-flow.html": [
       "plugins/session-rituals/templates/routers/AI-RULES.md",
@@ -53,7 +56,10 @@
       "_publish/scripts/publish-verified.mjs",
       "_publish/scripts/require-docs-pages-pr.mjs",
       "_publish/scripts/dashboard-page-sources.json",
-      ".github/workflows/docs-pages.yml"
+      ".github/workflows/docs-pages.yml",
+      "dashboard/now.js",
+      "dashboard/now-normalize.mjs",
+      "dashboard/now-extract.mjs"
     ],
     "dashboard/pages/vortex-transcript-flow.html": [
       "modules/memory-extended/src/sessionArchive/",
@@ -74,7 +80,8 @@
     ],
     "dashboard/pages/vortex-ontos-extraction-tiers.html": [
       "modules/ontos/src/",
-      "modules/ontos/scripts/"
+      "modules/ontos/scripts/",
+      "dashboard/now-extract.mjs"
     ],
     "dashboard/concepts.html": [
       "modules/ontos/src/enrich/domain-range.ts"
