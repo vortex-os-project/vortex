@@ -14,7 +14,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run verify",
     "verify": "npm run verify --workspaces --if-present",
-    "test:tooling": "node --test scripts/pii-guard.test.mjs && node scripts/dashboard-now-notices.test.mjs && node scripts/dashboard-now-api.test.mjs && node scripts/dashboard-now-model.test.mjs && node scripts/dashboard-theme.test.mjs && node scripts/dashboard-usage.test.mjs && node scripts/dashboard-layout.test.mjs && node scripts/dashboard-collector.test.mjs && node scripts/dashboard-now-hist.test.mjs && node scripts/dashboard-now-memory.test.mjs && node scripts/dashboard-rows.test.mjs && node scripts/dashboard-ai-detect.test.mjs && node scripts/dashboard-runtime-api.test.mjs",
+    "test:tooling": "node --test scripts/pii-guard.test.mjs && node scripts/dashboard-now-notices.test.mjs && node scripts/dashboard-now-api.test.mjs && node scripts/dashboard-now-model.test.mjs && node scripts/dashboard-theme.test.mjs && node scripts/dashboard-usage.test.mjs && node scripts/dashboard-layout.test.mjs && node scripts/dashboard-collector.test.mjs && node scripts/dashboard-now-hist.test.mjs && node scripts/dashboard-now-memory.test.mjs && node scripts/dashboard-rows.test.mjs && node scripts/dashboard-ai-detect.test.mjs && node scripts/dashboard-runtime-api.test.mjs && node scripts/dashboard-now-feeds.test.mjs",
     "clean": "npm exec --workspaces --if-present -- rimraf dist *.tsbuildinfo"
   },
   "devDependencies": {

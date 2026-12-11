@@ -23,6 +23,9 @@ dashboard's own header + a same-host origin):
   registers a repository (writes the per-machine
   `data/_indexes/code-map.targets.json`, not the synced `.agent/vortex.json`), analyzes it, or removes
   a project's analysis rows and unregisters it.
+- **Source approvals** (`/api/now/feeds/approve` · `/revoke`, used by
+  `vortex dashboard feeds`, no button) — record or revoke the local approval of an
+  authenticated remote source in `~/.vortex/dashboard/` (outside the instance).
 
 One background effect: when extraction sync is on (`ontos.sync.enabled`),
 opening the extraction view can start a background `rebuild-ontos` (at most
@@ -42,7 +45,8 @@ button runs `vortex doctor`, which includes `npm audit` (unless
 "npm audit fix" button does too, and after any fix button (reindex,
 rebuild-ontos, ...) the health check re-runs automatically, so its `npm audit`
 contacts the registry then as well. The "Active Workloads" slot contacts only the
-sources you list in `dashboard.now.sources` (none by default).
+sources you list in `dashboard.now.sources` and `dashboard.now.feeds` (none by default;
+an authenticated one only after you approved it).
 
 ## "Active Workloads" slot (formerly "Running now")
 
@@ -86,31 +90,116 @@ to the slot — for example a status service for a home server:
 
 ```json
 { "dashboard": { "now": { "sources": [
-  { "id": "lab", "label": "Home server", "url": "http://homeserver.local:8090/now.json", "tokenEnv": "LAB_NOW_TOKEN" }
+  { "id": "lab", "label": "Home server", "url": "http://homeserver.local:8090/now.json" }
 ] } } }
 ```
 
-`id` is 1–32 letters, digits, `-` or `_`; `url` must be `http(s)`; the token
-(from the environment variable named by `tokenEnv`, or a literal `token`) is
-sent as `Authorization: Bearer …` to that URL only, and redirects are refused.
-A source behind an access proxy that wants more request headers lists them in
-`headers`, each mapped to the NAME of an environment variable that holds the
-value, so the config file (which may be synced through git) never holds a
-credential:
+`id` is 1–32 letters, digits, `-` or `_`; `url` must be `http(s)`; redirects are
+refused. A source like this sends no credential and needs no approval.
+
+**Authenticated sources.** A source that needs a credential goes under
+`dashboard.now.feeds`:
 
 ```json
-{ "id": "lab", "url": "https://now.example.com/now", "tokenEnv": "LAB_NOW_TOKEN",
-  "headers": { "CF-Access-Client-Id": "LAB_CF_ID", "CF-Access-Client-Secret": "LAB_CF_SEC" } }
+{ "dashboard": { "now": { "feeds": [
+  { "id": "lab", "label": "Home server", "url": "https://now.example.com/now",
+    "tokenEnv": "LAB_NOW_TOKEN",
+    "headers": { "CF-Access-Client-Id": "LAB_CF_ID", "CF-Access-Client-Secret": "LAB_CF_SEC" },
+    "ca": ".agent/certs/lab-ca.pem" }
+] } } }
 ```
 
-Up to 8 headers; a name that is not plain letters, digits and `-`, or one the
-dashboard sets itself (`Host`, `Authorization`, `Accept`, `Cookie`, hop-by-hop
-headers such as `Connection` or `Keep-Alive`), is ignored. If a named variable
-is not set, the source is not fetched and shows `missing env <NAME>`. The
-dashboard server reads these variables (and `tokenEnv`) from its own
-environment, so after setting them restart it from a shell that has them
-(`vortex dashboard stop`, then `vortex dashboard`).
-At most 8 sources; each is fetched by the dashboard server in the background,
+- The token (from the environment variable named by `tokenEnv`) is sent as
+  `Authorization: Bearer …`. More request headers are listed in `headers`, each
+  mapped to the NAME of an environment variable that holds the value, so the
+  config file (which may be synced through git) never holds a credential. Up to
+  8 headers; a name that is not plain letters, digits and `-`, or one the
+  dashboard sets itself (`Host`, `Authorization`, `Accept`, `Cookie`, hop-by-hop
+  headers such as `Connection` or `Keep-Alive`), is ignored. If a named variable
+  is not set (or only blank), the source is not fetched and shows `missing env <NAME>`.
+- `ca` (optional) is a PEM file, relative to the instance folder or absolute: the
+  server certificate must chain to it and match the URL's host name or IP
+  address. Without `ca`, Node's built-in root certificates are used, together with the
+  operating system's trust store when the running Node can read it
+  (`tls.getCACertificates("system")`). The file must be a local regular file of at most
+  256 KB (a network share, a pipe or a device is refused), and it is opened only for a
+  source that is approved (or while approving it). A header value must be plain
+  Latin-1 text (what Node can send); anything else shows `invalid header value`.
+- The URL must be `https`, with no user name or password, no query (`?`) and no
+  fragment (`#`), and no header value may appear inside it (see below). A literal `token` in
+  the config is never sent (the source shows `token in config is never sent`).
+- Nothing is sent until the source is **approved on this machine**:
+
+  ```bash
+  vortex dashboard feeds approve lab                  # shows destination, header and variable names,
+                                                       # the CA file's SHA-256 and the server certificate
+                                                       # (TLS connection only, no credential sent)
+  vortex dashboard feeds approve lab --confirm <code>  # records exactly what the first step showed
+  vortex dashboard feeds revoke lab                    # stop; returns once the dashboard applied it
+  ```
+
+  An approval covers one exact request: the normalized URL, the header names, the
+  variable names and their values, and the bytes of the CA file. Before every
+  fetch the dashboard builds that request once and sends it only when it matches
+  the approval; a change to any part (an edited URL, a renamed header or variable,
+  a new value, a replaced CA file) stops the source with `changed since approval`
+  until it is approved again. The confirmation code is random, belongs to that
+  one source and that one preview, works once and expires after 10 minutes
+  (approving or revoking the source uses it up). If what is there at confirmation
+  does not match the preview (something changed after it), nothing is recorded
+  (`changed since preview`).
+- No credential value may appear in the URL, however short and in any spelling
+  (as written, normalized, percent-decoded, each `%XX` on its own); such a source shows
+  `credential in url`, and a URL that still changes after 8 rounds of decoding is refused.
+  Answers are requested uncompressed; a compressed answer shows `compressed answer`.
+- A `sources` entry that carries `tokenEnv`, `token`, `headers` or `ca` is treated
+  the same way (https only, approval needed). `sources` and `feeds` share one id
+  namespace: an id used more than once across both lists rejects every entry with
+  that id (`duplicate id`), and it cannot be approved.
+- While the configuration file cannot be read, authenticated sources send
+  nothing and show `config unreadable` with no data; credential-free sources keep
+  the last applied list. When it reads again, each source's approval is checked
+  again before the next fetch.
+- While TLS verification is switched off for the whole process
+  (`NODE_TLS_REJECT_UNAUTHORIZED=0`), authenticated sources send nothing and
+  nothing can be approved.
+
+The dashboard server reads the variables from its own environment, so after
+setting them restart it from a shell that has them (`vortex dashboard stop`,
+then `vortex dashboard`), and approve while it runs: the approval binds the
+values the server itself will send. (Approving while no dashboard runs uses the
+command's own environment; if the server later starts with different values,
+the source shows `changed since approval`.)
+
+Approval records live in `~/.vortex/dashboard/now-approvals-<instance key>.json`
+(outside the instance, never synced; owner-only: POSIX `0600` in a `0700`
+folder, on Windows the folder's inherited access is removed and only the current
+user is granted access). They hold, per source, a keyed fingerprint (HMAC with a
+random per-file key) of the approved request, never a value or the URL. Each
+approval gets a mark, a random id of the file's lifetime plus a counter, shown in
+`/api/now` as the source's `approval`; a revoked source shows `revoked: true`.
+Requests, cached results and `/api/now` answers carry the mark they were made
+under and count only while it is equal to the current one: checked right before
+a request is sent, before a result is stored, and before an `/api/now` answer is
+sent. Revoking cuts a request in flight and drops the source's cache and meter
+history before the command returns; an answer that arrives later is discarded,
+also after a re-approval. A record file that cannot be read is replaced by a new
+one with a new id, so every earlier approval (and any data under it) is void. The
+running dashboard is the only writer: it holds the records' lock file
+(`….lock`, owner-only, naming its pid and port) while it runs; with no dashboard
+running, the command takes the lock for the one change. A lock is taken over only
+when its owner process is gone, never because the owner is slow, and only by the one
+process that wins an exclusive claim for that exact stale lock (a live owner's lock
+file never leaves its place), and the server
+re-checks that the lock is still its own before every send, result and answer (a
+lost lock stops authenticated sources and drops their data until it holds the
+records again). If a crashed dashboard's process id was reused by another
+program, the command reports the lock as held; delete the `.lock` file named in
+the message. The approval routes answer only a caller that presents the random
+key kept in that owner-only lock file (`vortex dashboard feeds` reads it and sends
+it only to the server named in that lock, at the port written there), so
+another account on the same PC cannot approve or revoke through the loopback server.
+At most 8 sources and 8 feeds; each is fetched by the dashboard server in the background,
 with a 10-second pause after each fetch ends, with a 5-second timeout and a 512 KB limit. Each source has its
 own refresher (one fetch at a time), started when the server starts, so a slow or
 hung source delays neither `/api/now` nor the other sources: a request only reads
@@ -119,8 +208,9 @@ that fails keeps its last good picture marked stale; a source whose `generatedAt
 is missing or more than 2 minutes old, or whose last good fetch is more than 2
 minutes old, is shown as stale too, and every source shows when it was last
 updated, so a dead feed never looks healthy. If the configuration file cannot be read
-(half-written, or briefly missing after it was once applied), the last applied source list, its
-order, caches and histories are kept as they are. A change to the source list or a
+(half-written, or briefly missing after it was once applied), the last applied list of
+credential-free sources, its order, caches and histories are kept as they are (authenticated
+sources stop, see above). A change to the source list or a
 source's `url` takes effect on the next request (the changed source shows `no
 report yet` until its first fetch).
 
@@ -357,12 +447,13 @@ vortex dashboard stop       # stop THIS instance's server (never another's)
 vortex dashboard enable     # auto-launch at session start (.agent/vortex.json)
 vortex dashboard disable    # never auto-launch, never re-offer
 vortex dashboard runtimes   # opt-in per-model GPU memory from a local runtime (enable|disable <kind>)
+vortex dashboard feeds approve|revoke <id>   # local approval of an authenticated source
 ```
 
 Config (`.agent/vortex.json` → `dashboard`): `autoLaunch` (managed by
 enable/disable), `port` (default 7777), `pagesDir` (optional instance folder of
 extra docs/diagram pages — see `pages.mjs`; must live inside the instance),
-`nowBoard` and `now.sources` (see "Active Workloads" slot above).
+`nowBoard`, `now.sources` and `now.feeds` (see "Active Workloads" slot above).
 
 ## Layout
 
@@ -376,13 +467,16 @@ extra docs/diagram pages — see `pages.mjs`; must live inside the instance),
   launcher's page-script self-check).
 - `menu.js` — shared hamburger menu, injected into every served HTML page.
 - `now.js` — the "Active Workloads" slot on the dashboard page (reads `/api/now`).
+- `now-feeds.mjs` / `now-approvals.mjs` — authenticated remote sources: request
+  snapshot, TLS-only check, HTTPS send, `vortex dashboard feeds`; approval records and their lock.
 - `index.html` / `concepts.html` / `code-map.html` / `code-map-viz.html` — pages.
 - Routes: `/` (dashboard) · `/graph` (knowledge-graph viewer) · `/ontology`
   (the same viewer in ontology mode, with the domain/range rule table) ·
   `/extraction` (per-item extraction status and run buttons) · `/concepts` ·
   `/code-map` · `/code-map/viz` · `/view?path=…` (read-only viewer for `.md` /
   `.jsonl` files inside `data/`) · `/pages/<slug>` (docs pages from `pages.mjs`) ·
-  `/api/now` (the "Active Workloads" data, `vortex-now/1`).
+  `/api/now` (the "Active Workloads" data, `vortex-now/1`) · `/api/now/feeds/approve` ·
+  `/api/now/feeds/revoke` (POST, see "Authenticated sources").
 
 ## Notes
 

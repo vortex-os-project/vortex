@@ -18,15 +18,12 @@ cleanupOnExit({ children, dirs: [root] });
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify({ dashboard: { now: { sources: [
   { id: "huge", label: "huge", url: `http://127.0.0.1:${PORT_SRC}/huge` },
   { id: "slots", label: "slots", url: `http://127.0.0.1:${PORT_SRC}/slots` },
-  // a token with a line break makes the request header invalid; the error must not quote it
+  // a source with credentials over plain http is refused before anything is sent (dashboard-now-feeds.test.mjs
+  // covers the authenticated path); the refusal must not quote the token
   { id: "badtok", label: "badtok", url: `http://127.0.0.1:${PORT_SRC}/slots`, token: "abc" + String.fromCharCode(10) + "SECRETVALUE" },
   { id: "moved", label: "moved", url: `http://127.0.0.1:${PORT_SRC}/slots` },
   { id: "objid", label: "objid", url: `http://127.0.0.1:${PORT_SRC}/objid` },
-  // extra headers come from environment variables named in the config; a header the dashboard
-  // owns (Host) or a malformed name is ignored
-  { id: "hdr", label: "hdr", url: `http://127.0.0.1:${PORT_SRC}/hdr`,
-    headers: { "CF-Access-Client-Id": "NOW_TEST_CFID", "CF-Access-Client-Secret": "NOW_T_SEC", Host: "NOW_TEST_CFID", "bad name": "NOW_T_SEC", "X-Lit": "not a var name!", "Keep-Alive": "NOW_TEST_UNSET_VAR" } },
-  { id: "hdrmiss", label: "hdrmiss", url: `http://127.0.0.1:${PORT_SRC}/hdr`, headers: { "X-Need": "NOW_TEST_UNSET_VAR" } },
+  { id: "hdr", label: "hdr", url: `http://127.0.0.1:${PORT_SRC}/hdr`, headers: { "CF-Access-Client-Id": "NOW_TEST_CFID" } },
   { id: "rich", label: "rich", url: `http://127.0.0.1:${PORT_SRC}/rich` },
 ] } } }));
 const t0 = Date.now() - 60_000;
@@ -145,7 +142,8 @@ const src = srcServer.on("request", (req, res) => {
   pump();
 });
 
-const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, NOW_TEST_CFID: "cfid-123", NOW_T_SEC: "sec-456", NOW_TEST_UNSET_VAR: "", NOW_TEST_BLANK: " 	 " } });
+// HOME / USERPROFILE: a temporary home, so no approval record of this machine is read or written
+const dash = spawn(process.execPath, [fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "--port", String(PORT_DASH), "--data-dir", join(root, "data")], { stdio: "ignore", env: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home"), NOW_TEST_CFID: "cfid-123" } });
 children.push(dash);
 try {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -212,13 +210,10 @@ ok(st("late1") === "stopped", `notice after 2 MB appended, followed by 2 MB more
 ok(st("real1") === "done", "earlier notice still remembered after incremental reads");
 const raw = JSON.stringify(doc);
 ok(srcMeta("objid")?.ok === true && doc.resources.some((r) => r.id === "objid:ok1") && !doc.items.some((i) => i.id.startsWith("objid:")), "object-valued ids are dropped without breaking the source");
-ok(srcMeta("badtok")?.error === "invalid token header" && !raw.includes("SECRETVALUE"), `token never echoed in a source error (error=${srcMeta("badtok")?.error})`);
+ok(srcMeta("badtok")?.error === "token in config is never sent" && srcMeta("badtok")?.auth === true && !raw.includes("SECRETVALUE"), `a literal token is never sent nor echoed (error=${srcMeta("badtok")?.error})`);
 ok(doc.resources.some((r) => r.id === "moved:r"), "moved source shows its data before the address changes");
-ok(hdrSeen?.id === "cfid-123" && hdrSeen?.sec === "sec-456", `headers are filled from the named environment variables (${JSON.stringify(hdrSeen)})`);
-ok(srcMeta("hdr")?.ok === true, `a hop-by-hop header (Keep-Alive) is ignored, not required (error=${srcMeta("hdr")?.error})`);
-ok(hdrSeen?.host === `127.0.0.1:${PORT_SRC}` && hdrSeen?.lit === undefined, "Host is never overridden; a value that is not a variable name is not sent");
-ok(srcMeta("hdrmiss")?.ok === false && srcMeta("hdrmiss")?.error === "missing env NOW_TEST_UNSET_VAR" && hdrSeen?.need === undefined, `an unset variable fails the source without sending (error=${srcMeta("hdrmiss")?.error})`);
-ok(!raw.includes("cfid-123") && !raw.includes("sec-456"), "header values never appear in /api/now");
+ok(srcMeta("hdr")?.error === "https required" && hdrSeen === null, `credential headers over plain http: refused, nothing sent (error=${srcMeta("hdr")?.error})`);
+ok(!raw.includes("cfid-123"), "header values never appear in /api/now");
 const rich = doc.resources.find((r) => r.id === "rich:g");
 ok(rich?.lanes?.length === 6 && rich.lanes[0].label === "Tier 1" && rich.lanes.every((l) => typeof l.id === "string" && l.id), `lanes clamped to 6, object ids dropped (${rich?.lanes?.length})`);
 ok(JSON.stringify(rich?.reserved) === JSON.stringify([{ slot: 2, label: "Tier 1" }]), `only whole slot numbers 1..32 are reserved (${JSON.stringify(rich?.reserved)})`);
@@ -231,19 +226,7 @@ cfg.dashboard.now.sources.find((x) => x.id === "moved").url = `http://127.0.0.1:
 writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
 doc = await nowUntil((d) => d.sources.find((x) => x.id === "moved")?.error === "HTTP 404");
 ok(!doc.resources.some((r) => r.id === "moved:r") && srcMeta("moved")?.ok === false, `after an address change that fails, old data is gone (error=${srcMeta("moved")?.error})`);
-// inherited property names must read as unset, not as a function turned into text
-// (new url so the 10-second cache does not answer; at most 8 sources, so reuse one)
-cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.1:${PORT_SRC}/hdr?proto`;
-cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "constructor" };
-cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").tokenEnv = "toString";
-writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
-doc = await nowUntil((d) => d.sources.find((x) => x.id === "hdrmiss")?.error === "missing env constructor");
-ok(srcMeta("hdrmiss")?.error === "missing env constructor", `an inherited name such as constructor counts as unset (error=${srcMeta("hdrmiss")?.error})`);
-cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").url = `http://127.0.0.1:${PORT_SRC}/hdr?blank`;
-cfg.dashboard.now.sources.find((x) => x.id === "hdrmiss").headers = { "X-Client": "NOW_TEST_BLANK" };
-writeFileSync(join(root, ".agent", "vortex.json"), JSON.stringify(cfg));
-doc = await nowUntil((d) => d.sources.find((x) => x.id === "hdrmiss")?.error === "missing env NOW_TEST_BLANK");
-ok(srcMeta("hdrmiss")?.error === "missing env NOW_TEST_BLANK", `a whitespace-only value counts as unset (error=${srcMeta("hdrmiss")?.error})`);
+// (variable-name rules for credential headers: dashboard-now-feeds.test.mjs)
 } finally {
   const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
   dash.kill();

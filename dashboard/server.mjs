@@ -26,6 +26,8 @@ import { createAiDetector, createConfigReader } from "./ai-detect.mjs";
 import { createRuntimeWatcher, localMemory } from "./runtime-api.mjs";
 import { createNowHistory } from "./now-hist.mjs";
 import { normalizeMemory } from "./now-memory.mjs";
+import { openApprovals, ID_RE } from "./now-approvals.mjs";
+import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
 import { createUsage } from "./usage.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
@@ -1158,20 +1160,26 @@ function activity() {
 //  - local: this machine's AI sessions, from the per-session board files the
 //    `vortex now-record` hook keeps under data/_indexes/now/sessions/;
 //  - remote: JSON endpoints listed in `.agent/vortex.json → dashboard.now.sources`
-//    ([{ id, label, url, tokenEnv?, token? }]) that already speak vortex-now/1
-//    (e.g. a home-lab status service). The dashboard knows nothing about what is
-//    behind them; each source carries its own fetched-at time and error so a
-//    dead feed never looks healthy.
-// Read-only: nothing here writes.
+//    ([{ id, label, url }]) and `dashboard.now.feeds` ([{ id, label, url, tokenEnv?, headers?, ca? }])
+//    that already speak vortex-now/1 (e.g. a home-lab status service). The dashboard knows nothing
+//    about what is behind them; each source carries its own fetched-at time and error so a dead feed
+//    never looks healthy. A source that sends credentials (every `feeds` entry, and a `sources` entry
+//    with tokenEnv / token / headers / ca) is AUTHENTICATED: https only, and fetched only under a local
+//    approval of the exact request (now-feeds.mjs, now-approvals.mjs).
+// Read-only apart from the approval records, which only the approve / revoke routes change.
 const NOW_SCHEMA = "vortex-now/1";
 const NOW_ITEM_STATES = new Set(["running", "queued", "held", "waiting", "done", "failed", "stopped", "unknown"]);
 const NOW_RES_STATES = new Set(["ok", "busy", "maint", "down", "unknown"]);
-const NOW_REMOTE_TTL_MS = 10_000;
+// Test hook: VORTEX_DASHBOARD_TEST_NOW_TTL_MS shortens the pause between fetches (200 ms at least).
+const NOW_REMOTE_TTL_MS = (() => {
+  const t = Number(process.env.VORTEX_DASHBOARD_TEST_NOW_TTL_MS);
+  return Number.isInteger(t) && t >= 200 && t <= 10_000 ? t : 10_000;
+})();
 // 5 s (was 3 s, 2026-12-07): the abort timer is wall-clock, so any synchronous work elsewhere in this
 // process while a fetch is in flight eats into it. The main stall (blocking PowerShell in /api/status)
 // is gone, but a margin keeps a short remaining stall from flipping healthy sources to "unreachable".
-const NOW_REMOTE_TIMEOUT_MS = 5_000;
-const NOW_REMOTE_MAX_BYTES = 512 * 1024;
+const NOW_REMOTE_TIMEOUT_MS = FEED_TIMEOUT_MS;
+const NOW_REMOTE_MAX_BYTES = FEED_MAX_BYTES;
 const NOW_FEED_STALE_MS = 2 * 60_000;
 const NOW_SESSION_QUIET_MS = 30 * 60_000;   // idle session with nothing running → hidden after this
 const NOW_SESSION_LOST_MS = 60 * 60_000;    // "working" but no sign of life → unknown
@@ -1184,6 +1192,7 @@ const nowRefreshers = new Map();
 const nowHist = createNowHistory();
 // the last APPLIED source list, in config order (null = none applied yet); reused when the config cannot be read
 let nowAppliedSources = null;
+let nowAppliedRejected = [];
 
 function nowStr(v, max = 160) {
   if (typeof v !== "string") return "";
@@ -1199,23 +1208,73 @@ function nowIso(v) {
 function nowIdText(v) { return typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : ""; }
 function nowNum(v) { return typeof v === "number" && Number.isFinite(v) ? v : undefined; }
 
+// `sources` and `feeds` (one id namespace: an id used twice rejects every entry with it, see now-feeds.mjs).
 function nowConfig() {
   try {
-    const cfg = JSON.parse(readFileSync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8"));
-    const srcs = Array.isArray(cfg?.dashboard?.now?.sources) ? cfg.dashboard.now.sources : [];
-    return {
-      sources: srcs
-        // string ids only (an array like ["local"] must not slip past the reserved-id check); "local" is reserved for this PC
-        .filter((s) => s && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && typeof s.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(s.id) && s.id !== "local")
-        // a repeated id keeps only its FIRST source, so freshness cannot be overwritten by a later duplicate
-        .filter((s, i, a) => a.findIndex((o) => o.id === s.id) === i)
-        .slice(0, 8),
-    };
+    const raw = readFileSync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8");
+    return parseNowSources(JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw));
   } catch (e) {
     // no config file = no sources; any other failure (half-written file, busy) must not look like "no sources"
     // (a config that was applied once and then goes missing is a failure too: a briefly missing file must not wipe state)
-    return e && e.code === "ENOENT" && nowAppliedSources === null ? { sources: [] } : { sources: [], failed: true };
+    return e && e.code === "ENOENT" && nowAppliedSources === null ? { sources: [], rejected: [] } : { sources: [], rejected: [], failed: true };
   }
+}
+
+// ── approval records of authenticated sources (now-approvals.mjs) ──
+// The server is the only writer while it runs: it takes the records' lock the first time it needs them and keeps
+// it. If the lock is busy or the store unusable, authenticated sources are not fetched (retried every 5 s).
+let nowApprovals = null;
+let nowApprovalsError = null;
+let nowApprovalsRetryAt = 0;
+let nowListenPort = null;
+// revoked in memory although the file could not be saved: stays revoked for this process even after a reload
+const nowRevokedUnsaved = new Set();
+// id -> Set of { abort, mark }: authenticated requests in flight per source (normally one)
+const nowInflight = new Map();
+// Every use re-checks on disk that the lock still holds this server's nonce (before a send, before a result is
+// stored, before an answer is committed): a server that lost the lock while paused must not act on its memory.
+// A lost lock drops everything fetched under approvals (requests, caches, histories) before the records are
+// opened again from the file.
+function nowApprovalStore() {
+  if (nowApprovals && !nowApprovals.closed && nowApprovals.verify()) return { store: nowApprovals };
+  if (nowApprovals) {
+    nowApprovals.close();
+    nowApprovals = null;
+    const ids = new Set([...nowInflight.keys()]);
+    for (const [id, r] of nowRefreshers) if (r.src.authed) ids.add(id);
+    for (const [id, e] of nowRemoteCache) if (e && "mark" in e) ids.add(id);
+    for (const id of ids) nowForgetApproved(id);
+  }
+  if (!INSTANCE_ROOT) return { error: "approval store unavailable" };
+  if (Date.now() < nowApprovalsRetryAt) return { error: nowApprovalsError };
+  const o = openApprovals(INSTANCE_ROOT, { holder: "server", port: nowListenPort || undefined });
+  if (o.store) {
+    nowApprovals = o.store;
+    nowApprovalsError = null;
+    if (o.store.recreated) console.log("[dashboard] the approval records could not be read and were started over: approve authenticated sources again (vortex dashboard feeds approve <id>)");
+    return { store: o.store };
+  }
+  nowApprovalsError = o.error || "approval store busy";
+  nowApprovalsRetryAt = Date.now() + 5_000;
+  return { error: nowApprovalsError };
+}
+// The current approval mark of a source ("<epoch>:<counter>"), or null. Data is valid only while its mark EQUALS this.
+function nowCurrentMark(id) {
+  return nowMarkIn(nowApprovalStore().store, id);
+}
+// The mark of a source in ONE store object already obtained: a decision that needs the mark, the record and the
+// fingerprint takes them all from the same store (a lost lock between two lookups cannot mix two stores).
+function nowMarkIn(store, id) {
+  if (!store || nowRevokedUnsaved.has(id)) return null;
+  return store.mark(id);
+}
+// Forget everything of a source that was fetched under an approval: abort its request, drop cache and history.
+function nowForgetApproved(id) {
+  const flights = nowInflight.get(id);
+  // Test hook: VORTEX_DASHBOARD_TEST_KEEP_INFLIGHT=1 leaves requests running so the cache-store check is exercised.
+  if (flights && process.env.VORTEX_DASHBOARD_TEST_KEEP_INFLIGHT !== "1") { for (const f of flights) f.abort(); nowInflight.delete(id); }
+  nowRemoteCache.delete(id);
+  nowHist.drop(id);
 }
 
 // Background-task completions announced INSIDE a long turn reach the transcript as
@@ -1586,40 +1645,15 @@ function nowSourceErrorText(e) {
   return "unreachable";
 }
 
-// Extra request headers for a source (e.g. an access proxy's client id / secret). The config
-// names an ENVIRONMENT VARIABLE per header, never the value itself, so a config file that is
-// synced through git carries no credential. A header that is not a plain name, or one the
-// dashboard sets itself, is ignored; a named variable that is not set fails the source with a
-// fixed phrase (no request is sent half-authenticated).
-const NOW_HEADER_DENY = new Set(["host", "authorization", "accept", "content-length", "connection", "transfer-encoding", "cookie", "te", "upgrade", "proxy-authorization", "keep-alive", "trailer", "proxy-connection"]);
-function nowSourceHeaders(src) {
-  const out = {};
-  const h = src && typeof src.headers === "object" && !Array.isArray(src.headers) ? src.headers : null;
-  if (!h) return out;
-  for (const [name, envName] of Object.entries(h).slice(0, 8)) {
-    const key = String(name).toLowerCase();
-    if (!/^[a-z0-9-]{1,64}$/.test(key) || NOW_HEADER_DENY.has(key)) continue;
-    if (typeof envName !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(envName)) continue;
-    // own keys only: a name like "constructor" must not read an inherited property as a value
-    const v = Object.hasOwn(process.env, envName) ? process.env[envName] : "";
-    if (typeof v !== "string" || !v.trim()) throw new NowSourceError("missing env " + envName); // blank or whitespace-only = unset
-    out[key] = v;
-  }
-  return out;
-}
-
-// One fetch of a remote source, run by that source's background refresher (never by a request).
-// `hit` is the previous cache entry, used only for the last good picture.
+// One fetch of a source WITHOUT credentials, run by that source's background refresher (never by a
+// request). Credentialed sources go through fetchAuthedSource below. `hit` is the previous cache entry,
+// used only for the last good picture.
 async function fetchNowSource(src, hit) {
   const nowMs = Date.now();
   const meta = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString() };
   let result;
   try {
     const headers = { accept: "application/json" };
-    const token = typeof src.tokenEnv === "string" && Object.hasOwn(process.env, src.tokenEnv) && String(process.env[src.tokenEnv]).trim() ? process.env[src.tokenEnv]
-      : typeof src.token === "string" ? src.token : "";
-    if (token) headers.authorization = "Bearer " + token;
-    Object.assign(headers, nowSourceHeaders(src));
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), NOW_REMOTE_TIMEOUT_MS);
     let res, text;
@@ -1666,6 +1700,72 @@ async function fetchNowSource(src, hit) {
   return { url: src.url, at: nowMs, okAt: result.meta.ok ? nowMs : hit && hit.url === src.url ? hit.okAt : undefined, result, lastGood };
 }
 
+// One fetch of an AUTHENTICATED source. Before anything is sent: the configuration is re-read (unreadable →
+// nothing is sent), the entry still exists, the approval store is ours, TLS verification is not switched off,
+// and ONE request snapshot is built and its fingerprint compared with the approval; that same snapshot object
+// is what goes out (check 1 of 3: the mark is taken here, in the same synchronous step as the send). A refused
+// fetch carries `mark: null` and no data, so nothing fetched earlier stays on screen under a refusal.
+// The returned entry carries the mark it was fetched under; the refresher stores it only while that mark is
+// still the current one (check 2), and /api/now shows it only while it still is (check 3).
+async function fetchAuthedSource(src, hit) {
+  const nowMs = Date.now();
+  const meta = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", auth: true, ok: false, fetchedAt: new Date(nowMs).toISOString() };
+  const refuse = (error) => {
+    const rec = nowApprovals && !nowApprovals.closed ? nowApprovals.record(src.id) : null;
+    return { url: src.url, at: nowMs, mark: null, result: { meta: { ...meta, error, approval: null, ...(rec?.state === "revoked" ? { revoked: true } : {}) }, resources: [], items: [], notices: [] } };
+  };
+  const cfg = nowConfig();
+  if (cfg.failed) return refuse("config unreadable");
+  const cur = cfg.sources.find((s) => s.id === src.id);
+  if (!cur || !cur.authed || cur.url !== src.url) return refuse("not configured");
+  if (tlsVerificationDisabled()) return refuse("TLS verification disabled");
+  // one store object for the whole decision (mark, record, fingerprint), taken once
+  const g = nowApprovalStore();
+  if (!g.store) return refuse(g.error);
+  const store = g.store;
+  const mark = nowMarkIn(store, src.id);
+  // a source without an approval opens no file: its CA path is checked, the file is read only once approved
+  const snap = buildSnapshot(cur, { instanceRoot: INSTANCE_ROOT, skipCa: !mark });
+  if (snap.error) return refuse(snap.error);
+  if (!mark) return refuse(store.record(src.id)?.state === "revoked" ? "revoked" : "not approved");
+  if (store.record(src.id).fp !== store.fingerprint(canonicalSnapshot(snap))) return refuse("changed since approval");
+  meta.approval = mark;
+  const call = sendSnapshot(snap, { timeoutMs: NOW_REMOTE_TIMEOUT_MS, maxBytes: NOW_REMOTE_MAX_BYTES });
+  const flight = { abort: call.abort, mark };
+  if (!nowInflight.has(src.id)) nowInflight.set(src.id, new Set());
+  nowInflight.get(src.id).add(flight);
+  let result;
+  try {
+    const doc = JSON.parse(await call.promise);
+    if (doc?.schema !== NOW_SCHEMA) throw new NowSourceError("not " + NOW_SCHEMA);
+    const gen = nowIso(doc.generatedAt);
+    let body;
+    try { body = normalizeNowDoc(doc, src); } catch { throw new NowSourceError("invalid document"); }
+    meta.ok = true;
+    meta.generatedAt = gen;
+    meta.stale = !gen || nowMs - Date.parse(gen) > NOW_FEED_STALE_MS;
+    result = { meta, ...body };
+  } catch (e) {
+    meta.error = e instanceof SyntaxError ? "invalid JSON" : e instanceof NowSourceError ? e.message : feedErrorText(e);
+    // the last good picture is kept (marked stale) only when it was fetched from this url under THIS approval
+    const same = hit && hit.url === src.url && hit.mark === mark;
+    const prev = !same ? null : hit.result?.meta?.ok ? hit.result : (hit.lastGood || null);
+    result = prev
+      ? { ...prev, meta: { ...prev.meta, ok: false, stale: true, error: meta.error, fetchedAt: meta.fetchedAt, approval: mark } }
+      : { meta, resources: [], items: [], notices: [] };
+  } finally {
+    const set = nowInflight.get(src.id);
+    if (set) { set.delete(flight); if (!set.size) nowInflight.delete(src.id); }
+  }
+  const sameApproval = hit && hit.url === src.url && hit.mark === mark;
+  return {
+    url: src.url, mark, at: nowMs,
+    okAt: result.meta.ok ? nowMs : sameApproval ? hit.okAt : undefined,
+    result,
+    lastGood: result.meta.ok ? result : sameApproval ? hit.lastGood : undefined,
+  };
+}
+
 // Background refresh: each configured source gets its own loop (fetch, record, wait, repeat), so a
 // slow or hung source delays nobody and /api/now never waits for a fetch.
 function nowRefreshLoop(id) {
@@ -1673,16 +1773,32 @@ function nowRefreshLoop(id) {
   if (!r || r.running) return;
   r.running = true;
   const src = r.src;
-  fetchNowSource(src, nowRemoteCache.get(id)).then((entry) => {
-    if (nowRefreshers.get(id) !== r || r.src.url !== src.url) return; // removed or re-pointed meanwhile
+  (src.authed ? fetchAuthedSource : fetchNowSource)(src, nowRemoteCache.get(id)).then((entry) => {
+    if (nowRefreshers.get(id) !== r || r.src.url !== src.url || !!r.src.authed !== !!src.authed) return; // removed or re-pointed meanwhile
+    if (src.authed) {
+      // check 2: a result fetched under an approval mark that is no longer the current one is dropped
+      if (entry.mark !== null && entry.mark !== nowCurrentMark(id)) return;
+      if (entry.mark === null) { nowRemoteCache.set(id, entry); nowHist.drop(id); return; } // refused: nothing to show or record
+    }
     nowRemoteCache.set(id, entry);
     nowHist.observeRemote(id, Date.now(), entry.result.meta, entry.result.resources);
-  }).catch(() => { /* fetchNowSource handles its own errors */ }).finally(() => {
+  }).catch(() => { /* the fetchers handle their own errors */ }).finally(() => {
     r.running = false;
     if (nowRefreshers.get(id) !== r) return;
-    r.timer = setTimeout(() => nowRefreshLoop(id), NOW_REMOTE_TTL_MS);
+    // an approval made while this fetch ran asks for the next one right away
+    const wait = r.kick ? 0 : NOW_REMOTE_TTL_MS;
+    r.kick = false;
+    r.timer = setTimeout(() => nowRefreshLoop(id), wait);
     if (r.timer.unref) r.timer.unref();
   });
+}
+// Fetch a source now (after an approval) instead of waiting for its next turn.
+function nowKickRefresher(id) {
+  const r = nowRefreshers.get(id);
+  if (!r) return;
+  if (r.running) { r.kick = true; return; }
+  clearTimeout(r.timer);
+  nowRefreshLoop(id);
 }
 // Make the running refreshers match the configuration: start new ones, restart a re-pointed one,
 // stop and forget removed ones (their cache and history go with them).
@@ -1691,7 +1807,7 @@ function syncNowRefreshers(sources) {
   const ids = new Set(sources.map((s) => s.id));
   for (const [id, r] of [...nowRefreshers]) {
     const s = sources.find((x) => x.id === id);
-    if (s && s.url === r.src.url) { r.src = s; continue; } // other fields (token, headers, label) apply from the next fetch
+    if (s && s.url === r.src.url && !!s.authed === !!r.src.authed) { r.src = s; continue; } // other fields (headers, label) apply from the next fetch
     clearTimeout(r.timer);
     nowRefreshers.delete(id);
     nowRemoteCache.delete(id);
@@ -1718,6 +1834,51 @@ function readNowSource(src, nowMs) {
   const stale = !m.generatedAt || nowMs - Date.parse(m.generatedAt) > NOW_FEED_STALE_MS || nowMs - e.okAt > NOW_FEED_STALE_MS;
   return stale === m.stale ? e.result : { ...e.result, meta: { ...m, stale } };
 }
+// An authenticated source as a request sees it: the approval decides first; cached data is shown only when it
+// was fetched under the CURRENT approval mark (equality, never order).
+function readAuthedSource(src, nowMs, suspended) {
+  const base = { id: src.id, label: nowStr(src.label, 40) || src.id, kind: "remote", auth: true, ok: false, fetchedAt: new Date(nowMs).toISOString() };
+  const empty = (error, extra = {}) => ({ meta: { ...base, error, approval: null, ...extra }, resources: [], items: [], notices: [] });
+  if (suspended) return empty(suspended);
+  const e = nowRemoteCache.get(src.id);
+  // a refusal found while fetching that does not depend on the approval (bad url, missing variable, TLS switched
+  // off) explains more than "not approved" and needs no approval store
+  const APPROVAL_REASONS = /^(not approved|revoked|changed since approval|approval store (busy|unavailable))$/;
+  if (e && e.url === src.url && e.mark === null && !APPROVAL_REASONS.test(e.result.meta.error || "")) return { ...e.result, meta: { ...e.result.meta, approval: null } };
+  const g = nowApprovalStore();
+  if (!g.store) return empty(g.error);
+  const mark = nowMarkIn(g.store, src.id);
+  if (!mark) {
+    const revoked = g.store.record(src.id)?.state === "revoked" || nowRevokedUnsaved.has(src.id);
+    return empty(revoked ? "revoked" : "not approved", revoked ? { revoked: true } : {});
+  }
+  if (!e || e.url !== src.url) return empty("no report yet", { approval: mark });
+  if (e.mark === null) return { ...e.result, meta: { ...e.result.meta, approval: mark } }; // refused by the last fetch, no data
+  if (e.mark !== mark) return empty("no report yet", { approval: mark });
+  const m = e.result.meta;
+  if (!m.ok) return e.result;
+  const stale = !m.generatedAt || nowMs - Date.parse(m.generatedAt) > NOW_FEED_STALE_MS || nowMs - e.okAt > NOW_FEED_STALE_MS;
+  return stale === m.stale ? e.result : { ...e.result, meta: { ...m, stale } };
+}
+// Check 3, right before an /api/now response is committed: any authenticated source whose approval mark changed
+// since the document was built loses all its data in this response.
+function commitNowDoc(doc) {
+  // the store is taken only when an approved authenticated source needs it (a dashboard without one opens no
+  // approval file), and then once for the whole answer (no store: nothing authenticated is shown)
+  let store;
+  for (const meta of doc.sources) {
+    if (!meta.auth || !meta.approval) continue;
+    if (store === undefined) store = nowApprovalStore().store || null;
+    if (nowMarkIn(store, meta.id) === meta.approval) continue;
+    const pre = meta.id + ":";
+    doc.resources = doc.resources.filter((r) => !String(r.id).startsWith(pre));
+    doc.items = doc.items.filter((it) => !String(it.id).startsWith(pre));
+    doc.notices = doc.notices.filter((n) => n.source !== meta.id);
+    for (const k of ["generatedAt", "stale"]) delete meta[k];
+    Object.assign(meta, { ok: false, error: "revoked", approval: null, revoked: true });
+  }
+  return doc;
+}
 
 async function buildNow() {
   const nowMs = Date.now();
@@ -1731,15 +1892,18 @@ async function buildNow() {
     notices: [],
   };
   const cfg = nowConfig();
-  // a config that could not be read keeps everything as it is (it is not "no sources")
+  // A config that could not be read is not "no sources": sources WITHOUT credentials keep the last applied list,
+  // order, caches and histories; authenticated sources send nothing new and show nothing until it reads again.
   const cfgSources = cfg.failed ? (nowAppliedSources || []).map((s) => nowRefreshers.get(s.id)?.src || s) : cfg.sources;
-  if (!cfg.failed) syncNowRefreshers(cfgSources);
-  const remote = cfgSources.map((s) => readNowSource(s, nowMs));
+  if (!cfg.failed) { syncNowRefreshers(cfgSources); nowAppliedRejected = cfg.rejected; }
+  const remote = cfgSources.map((s) => (s.authed ? readAuthedSource(s, nowMs, cfg.failed ? "config unreadable" : null) : readNowSource(s, nowMs)));
   for (const r of remote) {
     doc.sources.push(r.meta);
     doc.items.push(...r.items);
     doc.notices.push(...r.notices);
   }
+  // ids used twice across `sources` and `feeds`: every entry with that id is refused (shown once, no data)
+  for (const r of nowAppliedRejected) doc.sources.push({ id: r.id, label: r.id, kind: "remote", ok: false, fetchedAt: new Date(nowMs).toISOString(), error: r.error });
   // meter history (`hist`): this PC first, then sources in config order; copies, the cache is not touched
   const groups = nowHist.decorate([{ id: "local", resources: local.resources }, ...remote.map((r, i) => ({ id: cfgSources[i].id, resources: r.resources }))]);
   doc.resources = groups.flatMap((g) => g.resources);
@@ -4101,7 +4265,57 @@ const server = http.createServer(async (req, res) => {
     }
     if (url === "/api/status") return send(res, 200, JSON.stringify(await buildStatus()));
     if (url === "/api/usage") return send(res, 200, JSON.stringify(await getUsage()));
-    if (url === "/api/now") return send(res, 200, JSON.stringify(await buildNow()));
+    if (url === "/api/now") {
+      const doc = await buildNow();
+      return send(res, 200, JSON.stringify(commitNowDoc(doc))); // check 3: no await between this and the send
+    }
+    if (url === "/api/now/feeds/approve" || url === "/api/now/feeds/revoke") {
+      // Approval records of authenticated sources (now-feeds.mjs). Same protections as the other changing
+      // routes (POST + the dashboard's own header + a same-host or absent Origin), JSON body { id, confirm? }.
+      if (req.method !== "POST") return send(res, 405, JSON.stringify({ error: "POST only" }));
+      if (req.headers["x-vortex-dashboard"] !== "1") return send(res, 403, JSON.stringify({ error: "missing dashboard header" }));
+      const origF = req.headers.origin;
+      if (origF && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(origF)) return send(res, 403, JSON.stringify({ error: "foreign origin" }));
+      if (!INSTANCE_ROOT) return send(res, 500, JSON.stringify({ error: "instance root not found" }));
+      // Only the user who owns the records may use these routes: the caller must present the nonce from the
+      // owner-only lock file (another account on this PC can reach loopback but cannot read that file).
+      // A request without any key is refused before the store is opened, so it never creates records or the lock.
+      const key = req.headers["x-vortex-approval-key"];
+      if (typeof key !== "string" || !key) return send(res, 401, JSON.stringify({ error: "approval key required" }));
+      const g0 = nowApprovalStore();
+      if (!g0.store) return send(res, 503, JSON.stringify({ error: g0.error }));
+      if (!g0.store.keyMatches(key)) return send(res, 401, JSON.stringify({ error: "approval key required" }));
+      let body;
+      try { body = JSON.parse((await readRequestBody(req, 16 * 1024)) || "{}"); } catch { return send(res, 400, JSON.stringify({ error: "bad JSON body" })); }
+      const id = typeof body?.id === "string" ? body.id : "";
+      if (!ID_RE.test(id)) return send(res, 400, JSON.stringify({ error: "invalid id" }));
+      const g = nowApprovalStore();
+      if (!g.store || g.store !== g0.store) return send(res, 503, JSON.stringify({ error: g.error || "approval store changed" }));
+      if (url.endsWith("/revoke")) {
+        // Synchronous from here to the answer: the file is written first, then this process forgets every request,
+        // cache entry and history of the source, and only then does the caller hear "revoked".
+        const r = revokeStep({ store: g.store, id });
+        if (r.body.revoked) {
+          if (r.body.persisted === false) nowRevokedUnsaved.add(id);
+          nowForgetApproved(id);
+        }
+        return send(res, r.status, JSON.stringify(r.body));
+      }
+      const cfg = nowConfig();
+      if (cfg.failed) return send(res, 409, JSON.stringify({ error: "config unreadable" }));
+      const lk = lookupEntry(cfg, id);
+      if (!lk.entry) return send(res, lk.status, JSON.stringify({ error: lk.error }));
+      const confirm = typeof body.confirm === "string" ? body.confirm : undefined;
+      const r = await approveStep({ store: g.store, entry: lk.entry, confirm, instanceRoot: INSTANCE_ROOT });
+      if (r.body.approved) {
+        nowRevokedUnsaved.delete(id);
+        nowForgetApproved(id); // anything fetched under an earlier approval is void
+        syncNowRefreshers(cfg.sources);
+        nowAppliedRejected = cfg.rejected;
+        nowKickRefresher(id);
+      }
+      return send(res, r.status, JSON.stringify(r.body));
+    }
     // Cheap launcher probe — identity only, none of buildStatus's file-system sweep.
     if (url === "/api/server") return send(res, 200, JSON.stringify({ server: serverIdentity() }));
     if (url === "/api/health") return send(res, 200, JSON.stringify(await getHealth((req.url || "").includes("force=1"))));
@@ -4223,6 +4437,9 @@ function listen(port, triesLeft = 10) {
     }
   });
   server.listen(port, "127.0.0.1", () => {
+    // the approval records' lock names this port, so `vortex dashboard feeds` finds the owner
+    nowListenPort = port;
+    if (nowApprovals && !nowApprovals.closed) nowApprovals.announce({ port });
     const u = `http://127.0.0.1:${port}/`;
     console.log(`[dashboard] VortEX status dashboard on ${u}${PKG_VERSION ? ` (base ${PKG_VERSION})` : ""}`);
     console.log(`[dashboard] data dir: ${DATA_DIR || "(NOT FOUND — pass --data-dir)"}`);
@@ -4282,5 +4499,7 @@ function sampleLocalHist() { nowHist.observeLocal(Date.now(), [{ id: "local", me
 sampleLocalHist();
 { const t = setInterval(sampleLocalHist, 1000); if (t.unref) t.unref(); }
 // Remote sources refresh in the background from the start, so the first /api/now already has their reports.
-{ const c = nowConfig(); if (!c.failed) syncNowRefreshers(c.sources); }
+{ const c = nowConfig(); if (!c.failed) { syncNowRefreshers(c.sources); nowAppliedRejected = c.rejected; } }
+// the approval records' lock is released on a normal exit; a killed server leaves it to be taken over (owner gone)
+process.on("exit", () => { try { nowApprovals?.close(); } catch { /* best effort */ } });
 listen(WANT_PORT);
