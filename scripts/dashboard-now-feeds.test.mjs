@@ -303,6 +303,8 @@ try {
     await sleep(QUIET_MS);
     await getNow();
     ok(meta(d0, "open")?.ok === true && !existsSync(join(plainHome, ".vortex")), "a dashboard without authenticated sources creates no approval files or lock in the home folder");
+    const nk = await post("/api/now/feeds/approve", { id: "open" }, { "x-vortex-dashboard": "1", "content-type": "application/json" });
+    ok(nk.status === 401 && !existsSync(join(plainHome, ".vortex")), `an approval request without a key is refused before any file is made (${nk.status})`);
     await stopDash();
     writeCfg();
   }
