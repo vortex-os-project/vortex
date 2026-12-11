@@ -66,9 +66,11 @@
     padding:5px 10px; cursor:pointer; font-size:12px; font-family:var(--mono);
   }
   button:hover, select:hover { border-color:var(--accent); }
-  .rest { padding:18px 22px; max-width:1180px; margin:0 auto; }
+  /* One page width for every section: the board and the sections under it line up (owner feedback 2026-12-11). */
+  :root { --page-max:1180px; }
+  .rest { padding:18px 22px; max-width:var(--page-max); margin:0 auto; }
   /* Active Workloads (left) and device cards (right): two columns on wide screens, stacked below 1700px */
-  .wide { padding:18px 22px 0; max-width:1180px; margin:0 auto; }
+  .wide { padding:18px 22px 0; max-width:var(--page-max); margin:0 auto; }
   .wide > * { min-width:0; }
   #devices { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:10px; }
   .devcard { background:var(--panel); border:1px solid var(--line); border-radius:var(--rad); padding:10px 12px; min-width:0; overflow:hidden; }
@@ -87,12 +89,13 @@
   .devcard .dws { margin-top:6px; display:grid; gap:2px; }
   .devcard .dw { font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
   @media (min-width:1700px) {
-    .wide { display:grid; grid-template-columns:68fr 32fr; gap:20px; align-items:start; max-width:2200px; }
+    :root { --page-max:1760px; }
+    .wide { display:grid; grid-template-columns:68fr 32fr; gap:20px; align-items:start; }
     #devices { grid-template-columns:1fr; }
   }
   /* Pixel-shop view (now.js puts class "rows" on .wide): the separate devices column goes away, because every
      resource is one row = its scene on the left and its device card on the right edge of the same row. */
-  .wide.rows { display:block; max-width:2000px; }
+  .wide.rows { display:block; }
   .wide.rows > #devwrap { display:none; }
   #now .devrows { display:grid; gap:14px; }
   #now .devrow { background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:10px 12px; display:grid; grid-template-columns:minmax(0,1fr) clamp(340px,19vw,380px); gap:16px; align-items:center; min-width:0; }

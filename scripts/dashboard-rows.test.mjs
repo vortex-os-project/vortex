@@ -50,7 +50,7 @@ const res = (id, extra = {}) => ({ id, label: id, kind: "gpu", state: "ok", slot
 }
 {
   const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
-  check("css: .wide.rows hides #devwrap, caps the width at 2000px and drops the grid", /\.wide\.rows \{[^}]*display:block[^}]*max-width:2000px/.test(css) && /\.wide\.rows > #devwrap \{ display:none; \}/.test(css) && page.includes('<div id="devwrap">'));
+  check("css: .wide.rows hides #devwrap, keeps the page width and drops the grid", /\.wide\.rows \{ display:block; \}/.test(css) && /\.wide\.rows > #devwrap \{ display:none; \}/.test(css) && page.includes('<div id="devwrap">'));
   check("css: row = scene + card of clamp(340px,19vw,380px), card centred on the row, stacked below 1280px", /#now \.devrow \{[^}]*clamp\(340px,19vw,380px\)[^}]*align-items:center/.test(css) && /@media \(max-width:1279px\)[^@]*#now \.devrow \{ grid-template-columns:minmax\(0,1fr\)/.test(css));
   check("css: one frame per row (the row panel); the scene draws none and is not capped", /#now .devrow {[^}]*border:1px solid/.test(css) && !/.devscene svg { max-width/.test(css));
 }
