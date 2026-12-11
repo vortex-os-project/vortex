@@ -151,6 +151,8 @@ refused. A source like this sends no credential and needs no approval.
 - No credential value may appear in the URL, however short and in any spelling
   (as written, normalized, percent-decoded, each `%XX` on its own); such a source shows
   `credential in url`, and a URL that still changes after 8 rounds of decoding is refused.
+  For a feed with a LAN address, the credentials of BOTH addresses are checked against
+  both URLs, so a key of one address can never leave in the other address's URL.
   Answers are requested uncompressed; a compressed answer shows `compressed answer`.
 - A `sources` entry that carries `tokenEnv`, `token`, `headers` or `ca` is treated
   the same way (https only, approval needed). `sources` and `feeds` share one id
@@ -163,6 +165,28 @@ refused. A source like this sends no credential and needs no approval.
 - While TLS verification is switched off for the whole process
   (`NODE_TLS_REJECT_UNAUTHORIZED=0`), authenticated sources send nothing and
   nothing can be approved.
+- **A LAN address and an outside address.** A `feeds` entry may add `lan`, the
+  address of the same service on the local network, with its own credentials and
+  a CA file (required):
+
+  ```json
+  { "id": "lab", "url": "https://now.example.com/now", "tokenEnv": "LAB_OUT_TOKEN",
+    "lan": { "url": "https://lab.home.arpa:8443/now.json", "tokenEnv": "LAB_LAN_TOKEN", "ca": ".agent/certs/lab-ca.pem" } }
+  ```
+
+  Every fetch tries the LAN address first: a TLS connection without any request
+  or credential must show, within about 1 second, a server certificate that
+  chains to that CA and matches the address. Only then is the LAN request (with
+  the LAN credentials) sent. Otherwise (away from home, another certificate, no
+  answer) the outside `url` is used with its own credentials. The address is
+  chosen by the server's proven identity, never by the network the PC is on.
+  Each address is approved on its own (`vortex dashboard feeds approve lab --lan`
+  for the LAN address); `revoke lab` revokes both. `/api/now` names the address
+  the data came from as the source's `route` (`lan` or `outside`), together with
+  that address's `approval`, the current marks of both addresses as `approvals`
+  (the page compares these, so moving between the two is not an approval change),
+  and, when the LAN address was not used, why (`lanError`, a fixed phrase such as
+  `certificate not trusted` or `timeout`). A change of either url starts the source over.
 
 The dashboard server reads the variables from its own environment, so after
 setting them restart it from a shell that has them (`vortex dashboard stop`,
@@ -204,10 +228,9 @@ with a 10-second pause after each fetch ends, with a 5-second timeout and a 512 
 own refresher (one fetch at a time), started when the server starts, so a slow or
 hung source delays neither `/api/now` nor the other sources: a request only reads
 the cache. Until a source has reported once it shows `no report yet`. A source
-that fails keeps its last good picture marked stale; a source whose `generatedAt`
-is missing or more than 2 minutes old, or whose last good fetch is more than 2
-minutes old, is shown as stale too, and every source shows when it was last
-updated, so a dead feed never looks healthy. If the configuration file cannot be read
+that fails keeps its last good picture, but every value in it still disappears at
+its own deadline (see "Origins, deadlines and publishing" below), and every source
+shows when it was last updated, so a dead feed never looks healthy. If the configuration file cannot be read
 (half-written, or briefly missing after it was once applied), the last applied list of
 credential-free sources, its order, caches and histories are kept as they are (authenticated
 sources stop, see above). A change to the source list or a
@@ -248,11 +271,70 @@ screen, a magnifier and a bell). Optional item fields `model` and `effort` (shor
 priority lines in front of the resource, first served first — a queued item
 names its line with `lane`; an item naming no known line joins the last one),
 `reserved` (slots kept free for something, by 1-based slot number) and `counts`
-(up to 6 summary numbers, `level` `info` / `ok` / `warn` / `bad`). Meters are drawn as small tiles (one number each; a percentage or a temperature shows no "/100"); a meter's optional `warn` / `crit` thresholds turn its tile orange or red with the word "warn" or "high" - without thresholds a full meter is not treated as a warning. Finished items
+(up to 8 summary numbers, `level` `info` / `ok` / `warn` / `bad`). Meters are drawn as small tiles (one number each; a percentage or a temperature shows no "/100"); a meter's optional `warn` / `crit` thresholds turn its tile orange or red with the word "warn" or "high" - without thresholds a full meter is not treated as a warning. Finished items
 that differ only in a number (round 1, round 2) are folded into one entry
 `×n`. Strings are shortened and control characters removed; everything is
 drawn as text, never as HTML. Titles are shown to anyone who can open the
 dashboard, so a source should publish short, non-sensitive names.
+
+### Origins, deadlines and publishing (optional fields)
+
+A source that gathers values from several places says where each value comes from
+(`dashboard/now-normalize.mjs` applies these rules; the browser applies the same
+deadlines with its own clock):
+
+```json
+{ "schema": "vortex-now/1", "generatedAt": "…", "publishEpoch": "<32 hex digits>:<counter>",
+  "origins": [{ "id": "gpu", "label": "GPU", "state": "ok", "observedAt": "2026-12-06T07:59:58Z" },
+              { "id": "gate", "state": "ok", "observedAt": "…" }],
+  "resources": [{ "id": "box", "label": "GPU box", "kind": "gpu", "origin": "gpu",
+                  "stateOrigin": "gate", "noteOrigin": "gate",
+                  "meters": [{ "label": "GPU", "value": 40, "unit": "%" }],
+                  "counts": [{ "label": "queue 1", "value": 2, "origin": "gate" }],
+                  "memory": { "total": 128, "used": 60, "origin": "gpu" } }],
+  "items": [{ "id": "j1", "origin": "gate", "resource": "box", "title": "…" }],
+  "notices": [{ "origin": "gate", "text": "…" }] }
+```
+
+- `origins[].state` is `ok`, `stale`, `down` or `unpublished`. Every resource, item
+  and notice names its `origin`; inside a resource, `stateOrigin`, `noteOrigin` and each
+  meter's, count's and the memory bar's `origin` may name another one (default: the
+  resource's own). Slots, lanes and reserved slots belong to the resource's own origin.
+- An element whose origin is missing, not listed, or listed twice is dropped, notices
+  included (nothing is attributed to the source as a guess); a field with such an origin
+  is dropped on its own. An id used twice drops every element with that id. An item stays
+  on a resource only when it comes from one of the origins that resource's fields come
+  from, and under a parent only when the parent exists and has the same origin.
+- **Deadline.** Each origin's effective observation time is the earlier of its
+  `observedAt` and the moment this dashboard first received that `observedAt` value, so
+  receiving the same value again, or a time in the future, never makes values last longer.
+  The first receipt of each (origin, `observedAt`) is remembered from the moment it arrives,
+  also when it is too far ahead to show, when the origin is missing from a later document,
+  or after a revocation, and is forgotten only once that sample is past its deadline anyway.
+  Values are shown until that time + 120 seconds. After it, and while the origin's own
+  `state` is not `ok`, a resource keeps only its name and kind, with "stale, last observed
+  HH:MM" (or "unreachable", "not deployed"); its state, note, meters, counts, memory bar,
+  work items and that origin's notices are gone. An `observedAt` that is missing or
+  unreadable counts as `down`; one more than 5 minutes ahead shows nothing ("clock skew").
+- A document without `origins` is one origin observed at its `generatedAt`, under the
+  same rules (a missing `generatedAt` shows no values). A document whose `origins` is
+  present but not a list is refused (`invalid document`).
+- Freshness is judged per value: a card is dimmed (and its warnings held back) only when
+  its own state's origin lapsed or the page cannot reach the dashboard server; another
+  origin of the same source running out is shown on the sources line, not on this card.
+- **Publishing.** `publishEpoch` is a random id the publisher draws at every start plus a
+  counter it raises whenever publishing opens or closes. When the id changes, everything
+  kept from the previous id is dropped; an answer with the same id and a smaller counter
+  than one already taken is ignored. `withdrawn: true` means publishing stopped: the
+  source's data and meter history are dropped at once and it shows "publishing stopped".
+- `/api/now` passes each remote source's `origins` (with `expiresAt` per live origin),
+  the source's earliest `expiresAt`, `publishEpoch` and `withdrawn`.
+- **The page** keeps ONE `/api/now` request in flight per tab: the 5-second tick, coming
+  back to the tab and opening a detail all wait for it; a request still unanswered after
+  10 seconds is cut and its answer, if it comes, is never shown. When an answer brings a
+  new approval mark, a new publishing id, `withdrawn` or `revoked` for a source, the tab
+  drops what it kept of that source (open cards, an open detail) and asks again at once.
+  A separate 1-second timer removes values at their deadline even when no answer comes.
 
 ### Memory budget (`memory`, optional)
 
@@ -428,8 +510,10 @@ empty):
   the 5-second slots in between repeat the previous value (normal 10-second reports make an unbroken
   line); after a longer silence, or while the source is stale or failing, the slots are `null`.
 - A `hist` sent by a remote source is ignored.
-- Key: source, resource, meter position, label and unit. If a meter's label or unit changes, its
-  history starts over. Within one resource, a second meter with the same label and unit gets none.
+- Key: source, resource and the meter's identity: its origin (remote), label and unit, never its
+  position (a meter of another origin dropping out does not move a live meter onto a foreign line).
+  If a meter's label or unit changes, its history starts over. Within one resource, a second meter
+  with the same origin, label and unit gets none.
   Only finite numbers are recorded.
 - Limits: 4 meters per resource, 32 resources in all, applied when the response is built in display
   order (this PC first, then sources in configuration order), whatever order reports arrived in. History of a source removed from the configuration, or of a resource missing from a source's
@@ -447,7 +531,7 @@ vortex dashboard stop       # stop THIS instance's server (never another's)
 vortex dashboard enable     # auto-launch at session start (.agent/vortex.json)
 vortex dashboard disable    # never auto-launch, never re-offer
 vortex dashboard runtimes   # opt-in per-model GPU memory from a local runtime (enable|disable <kind>)
-vortex dashboard feeds approve|revoke <id>   # local approval of an authenticated source
+vortex dashboard feeds approve|revoke <id>   # local approval of an authenticated source (approve <id> --lan: its LAN address)
 ```
 
 Config (`.agent/vortex.json` → `dashboard`): `autoLaunch` (managed by
@@ -468,7 +552,10 @@ extra docs/diagram pages — see `pages.mjs`; must live inside the instance),
 - `menu.js` — shared hamburger menu, injected into every served HTML page.
 - `now.js` — the "Active Workloads" slot on the dashboard page (reads `/api/now`).
 - `now-feeds.mjs` / `now-approvals.mjs` — authenticated remote sources: request
-  snapshot, TLS-only check, HTTPS send, `vortex dashboard feeds`; approval records and their lock.
+  snapshot, TLS-only check, HTTPS send (LAN address first, then the outside one),
+  `vortex dashboard feeds`; approval records and their lock.
+- `now-normalize.mjs` — remote `vortex-now/1` documents: clipping, origins, ids,
+  observation deadlines, publishing marks (pure functions).
 - `index.html` / `concepts.html` / `code-map.html` / `code-map-viz.html` — pages.
 - Routes: `/` (dashboard) · `/graph` (knowledge-graph viewer) · `/ontology`
   (the same viewer in ontology mode, with the domain/range rule table) ·

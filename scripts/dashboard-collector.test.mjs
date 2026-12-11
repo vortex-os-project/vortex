@@ -408,7 +408,8 @@ try {
   const sandbox = {
     document: { getElementById: (id) => (id === "now" || /now/i.test(id) ? el : null), createElement: () => { throw new Error("no canvas"); }, readyState: "complete", addEventListener() {}, hidden: false, body: el },
     location: { hash: "" }, navigator: { language: "en" }, localStorage: { getItem: () => null, setItem() {} },
-    window: {}, addEventListener() {}, Date, AbortController, setInterval: (f) => { tick = f; return 1; }, clearInterval() {},
+    window: {}, addEventListener() {}, Date, AbortController, // the 5 s poll tick (the 1 s deadline timer of the page is a different interval)
+    setInterval: (f, ms) => { if (ms === 5000) tick = f; return 1; }, clearInterval() {},
     // the 10 s request deadline is shortened so the test does not wait for it
     setTimeout: (f, ms) => setTimeout(f, ms >= 10000 ? 80 : ms), clearTimeout,
     fetch: (url, o) => { fetches++;

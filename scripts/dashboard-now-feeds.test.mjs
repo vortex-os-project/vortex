@@ -131,7 +131,7 @@ const SECRETS = [TOKEN, CID, LITERAL, "SECRETVALUE-DDDD4444", "OTHER-EEEE5555-to
   mkdirSync(took.store.paths.file);
   const rp = took.store.revoke("pv");
   rmSync(took.store.paths.file, { recursive: true, force: true });
-  ok(rp.persisted === false && took.store.pendingFp("pv", codeP) === "e".repeat(64) && feedsMod.revokeStep({ store: { revoke: () => rp } , id: "pv" }).status === 500, `a revocation whose save failed is never answered as success (${JSON.stringify(rp)})`);
+  ok(rp.persisted === false && took.store.pendingFp("pv", codeP) === "e".repeat(64) && feedsMod.revokeStep({ store: { revoke: () => rp, revokeMany: () => rp }, id: "pv" }).status === 500, `a revocation whose save failed is never answered as success (${JSON.stringify(rp)})`);
   took.store.close();
 }
 // ── request rules that need no server ──────────────────────────────────────

@@ -23,7 +23,7 @@ export function createNowHistory(opts = {}) {
   const maxResources = opts.maxResources ?? MAX_RESOURCES;
   const maxBytes = opts.maxBytes ?? MAX_BYTES;
 
-  // sourceId -> { lastGen, res: Map(resId -> Map(meterIndex -> series)) }
+  // sourceId -> { lastGen, res: Map(resId -> Map(meter key -> series)) } (meter key: meterKey below)
   const stores = new Map();
   const r1 = (n) => Math.round(n * 10) / 10;
   const slot = (t) => Math.floor(t / step);
@@ -56,21 +56,24 @@ export function createNowHistory(opts = {}) {
     return { label, unit, endIdx: slot(t), endT: t, v: [value], lastReal: value, lastRealT: t };
   }
 
-  // The meters of one resource that may carry history: finite numbers, the first of each
-  // label+unit, at most maxMeters. Returns [[meterIndex, meter], ...].
+  // A meter's stable identity: origin + label + unit (never its position in the list: values of another origin
+  // dropping out must not shift a live meter onto a foreign line or restart its line).
+  function meterKey(m) { return (typeof m.origin === "string" ? m.origin : "") + "\u0000" + m.label + "\u0000" + (typeof m.unit === "string" ? m.unit : ""); }
+  // The meters of one resource that may carry history: finite numbers, the first of each identity, at most
+  // maxMeters. Returns [[meter key, meter, unit, value], ...].
   function picks(meters) {
     const out = [];
     const seen = new Set();
-    (Array.isArray(meters) ? meters : []).forEach((m, i) => {
+    (Array.isArray(meters) ? meters : []).forEach((m) => {
       if (!m || typeof m !== "object" || typeof m.label !== "string") return;
       const unit = typeof m.unit === "string" ? m.unit : "";
-      const key = m.label + "\u0000" + unit;
-      if (seen.has(key)) return; // a second meter with the same label+unit is not recorded
+      const key = meterKey(m);
+      if (seen.has(key)) return; // a second meter with the same identity is not recorded
       seen.add(key);
       if (typeof m.value !== "number" || !Number.isFinite(m.value)) return;
       const val = r1(m.value);
       if (!Number.isFinite(val)) return; // 1e308 overflows when rounded: skip, like any non-finite value
-      if (out.length < maxMeters) out.push([i, m, unit, val]);
+      if (out.length < maxMeters) out.push([key, m, unit, val]);
     });
     return out;
   }
@@ -146,8 +149,8 @@ export function createNowHistory(opts = {}) {
     for (const id of [...stores.keys()]) if (id !== "local" && !keep.has(id)) stores.delete(id);
   }
 
-  function histOf(sourceId, resId, i, m) {
-    const ser = m && typeof m === "object" ? stores.get(sourceId)?.res.get(resId)?.get(i) : undefined;
+  function histOf(sourceId, resId, m) {
+    const ser = m && typeof m === "object" && typeof m.label === "string" ? stores.get(sourceId)?.res.get(resId)?.get(meterKey(m)) : undefined;
     if (!ser || ser.label !== m.label || ser.unit !== (typeof m.unit === "string" ? m.unit : "")) return undefined;
     // always `size` entries: the front is padded with null (no data yet), a gap is null too
     const v = ser.v.slice(-size);
@@ -167,7 +170,15 @@ export function createNowHistory(opts = {}) {
         if (!Array.isArray(r.meters) || !r.meters.length) return r;
         // a `hist` already on a meter (e.g. sent by a remote source) is never passed through
         const plain = r.meters.map((m) => { if (!m || typeof m !== "object" || !("hist" in m)) return m; const { hist, ...rest } = m; return rest; });
-        let hs = full || withHist >= maxResources ? [] : r.meters.map((m, i) => histOf(g.id, r.id, i, m));
+        // one line per meter identity: a second meter with the same identity shows none
+        const shown = new Set();
+        let hs = full || withHist >= maxResources ? [] : r.meters.map((m) => {
+          if (!m || typeof m !== "object" || typeof m.label !== "string") return undefined;
+          const k = meterKey(m);
+          if (shown.has(k)) return undefined;
+          shown.add(k);
+          return histOf(g.id, r.id, m);
+        });
         let n = 0;
         hs = hs.map((h) => (h && n++ < maxMeters ? h : undefined)); // at most maxMeters per resource
         const bytes = hs.reduce((n, h) => n + (h ? JSON.stringify(h).length : 0), 0);

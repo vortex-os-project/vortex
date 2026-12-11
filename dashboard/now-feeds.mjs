@@ -11,6 +11,12 @@
 //   - is not fetched at all while TLS verification is turned off process-wide (NODE_TLS_REJECT_UNAUTHORIZED=0).
 // Sources without credentials keep working as before (http allowed, no approval).
 //
+// A `feeds` entry may also carry a LAN address: `lan: { url, tokenEnv?, headers?, ca }` (its own credentials, a CA
+// file required). The dashboard tries it first and uses it only when a TLS-only connection proves the server's
+// identity against that CA; otherwise it uses the entry's own (outside) `url` and credentials. The two addresses
+// are separate requests with separate approvals: record "<id>" for the outside address, "<id>:lan" for the LAN
+// one (`vortex dashboard feeds approve <id> --lan`). `revoke <id>` revokes both.
+//
 // Errors are FIXED phrases: no header value, token, or server-provided text is ever put into an error.
 import https from "node:https";
 import http from "node:http";
@@ -47,6 +53,15 @@ export function isCredentialed(s) {
  * so an id always names exactly one entry (CLI, cache, approval mark, /api/now). Each kept entry gets
  * `list` ("sources" | "feeds") and `authed`. At most 8 entries per list; "local" is reserved for this PC.
  */
+// Only the documented fields of a config entry are taken; everything else the dashboard derives itself (a field
+// the code uses internally can never be set from a config file, which may be synced from elsewhere).
+const SOURCE_KEYS = ["id", "label", "url", "tokenEnv", "token", "headers", "ca"];
+const FEED_KEYS = [...SOURCE_KEYS, "lan"];
+function configFields(s, keys) {
+  const o = {};
+  for (const k of keys) if (Object.hasOwn(s, k)) o[k] = s[k];
+  return o;
+}
 export function parseNowSources(cfg) {
   const now = cfg && typeof cfg === "object" ? cfg.dashboard?.now : undefined;
   const srcs = Array.isArray(now?.sources) ? now.sources : [];
@@ -59,21 +74,46 @@ export function parseNowSources(cfg) {
     // string ids only (an array like ["local"] must not slip past the reserved-id check)
     .filter((s) => okId(s) && typeof s.url === "string" && /^https?:\/\//i.test(s.url))
     .slice(0, MAX_SOURCES_PER_LIST)
-    .map((s) => ({ ...s, list: "sources", authed: isCredentialed(s) }));
+    .map((s) => ({ ...configFields(s, SOURCE_KEYS), list: "sources", authed: isCredentialed(s) }));
   const fl = feeds
     .filter((s) => okId(s) && typeof s.url === "string")
     .slice(0, MAX_SOURCES_PER_LIST)
-    .map((s) => ({ ...s, list: "feeds", authed: true }));
+    .map((s) => ({ ...configFields(s, FEED_KEYS), list: "feeds", authed: true }));
   const rejected = [...dup].filter((id) => ID_RE.test(id) && id !== "local").map((id) => ({ id, error: "duplicate id" }));
   return { sources: [...sources, ...fl], rejected };
 }
 
-/** The entry an approval command may act on. → { entry } | { status, error } */
-export function lookupEntry(parsed, id) {
+/** The approval record of one address of a source: "<id>" (outside, the entry's own url) or "<id>:lan". */
+export function recordKey(id, route) { return route === "lan" ? id + ":lan" : id; }
+
+// LAN entry made by routeEntry → the feed entry it belongs to. Kept outside the entry objects: what an entry is
+// (an outside or a LAN address) is decided by how the code built it, never by a field that could come from config.
+const LAN_PARENT = new WeakMap();
+const isLanEntry = (entry) => LAN_PARENT.has(entry);
+
+/**
+ * The LAN address of a `feeds` entry as an entry of its own (record key "<id>:lan"), or null when it has none.
+ * Only its own url, credentials and CA are taken (nothing of the outside address carries over).
+ */
+export function routeEntry(entry, route) {
+  if (route !== "lan") return entry;
+  const l = entry && entry.list === "feeds" && !isLanEntry(entry) ? entry.lan : undefined;
+  if (!l || typeof l !== "object" || Array.isArray(l)) return null;
+  const lanEntry = { ...configFields(l, ["url", "tokenEnv", "token", "headers", "ca"]), id: recordKey(entry.id, "lan"), label: entry.label, list: entry.list, authed: true };
+  LAN_PARENT.set(lanEntry, entry);
+  return lanEntry;
+}
+
+/** The entry an approval command may act on (`route` "lan": its LAN address). → { entry } | { status, error } */
+export function lookupEntry(parsed, id, route = "outside") {
   if (parsed.rejected.some((r) => r.id === id)) return { status: 409, error: "duplicate id" };
   const entry = parsed.sources.find((s) => s.id === id);
   if (!entry) return { status: 404, error: "unknown source" };
   if (!entry.authed) return { status: 400, error: "source needs no approval" };
+  if (route === "lan") {
+    const lan = routeEntry(entry, "lan");
+    return lan ? { entry: lan } : { status: 404, error: "no LAN address" };
+  }
   return { entry };
 }
 
@@ -92,6 +132,18 @@ function caCertificates(bytes) {
   const certs = [];
   for (const b of blocks) certs.push(new X509Certificate(b)); // throws on a broken block
   return certs;
+}
+
+// The credential values of the source's other address (blank or unset ones are skipped), from the feed's own
+// structure: for a LAN entry (routeEntry) the outside entry's credentials, for a feed entry its `lan` block.
+function peerSecrets(entry, env) {
+  const peer = isLanEntry(entry) ? LAN_PARENT.get(entry) : entry.list === "feeds" ? entry.lan : null;
+  if (!peer || typeof peer !== "object" || Array.isArray(peer)) return [];
+  const names = [];
+  if (typeof peer.tokenEnv === "string" && ENV_RE.test(peer.tokenEnv)) names.push(peer.tokenEnv);
+  const h = peer.headers && typeof peer.headers === "object" && !Array.isArray(peer.headers) ? peer.headers : null;
+  if (h) for (const v of Object.values(h).slice(0, 8)) if (typeof v === "string" && ENV_RE.test(v)) names.push(v);
+  return names.map((n) => envValue(env, n)).filter(Boolean);
 }
 
 // "%XX" → its byte, each escape on its own (anything else, a malformed escape included, stays as written).
@@ -195,11 +247,15 @@ export function buildSnapshot(entry, { instanceRoot, env = process.env, skipCa =
       cur = next;
     }
   }
-  for (const x of headers) {
-    const secret = x[4].trim().toLowerCase();
-    if (secret && [...forms].some((f) => f.includes(secret))) return { error: "credential in url" };
+  // ... and that includes the credentials of the source's OTHER address (outside ↔ LAN): a key of one address
+  // must never leave in the other address's URL (nor show in its approval preview)
+  for (const secret of [...headers.map((x) => x[4]), ...peerSecrets(entry, env)]) {
+    const s = secret.trim().toLowerCase();
+    if (s && [...forms].some((f) => f.includes(s))) return { error: "credential in url" };
   }
   let caBytes = null, caSha256 = "", caPath = null;
+  // a LAN address is trusted only through its own CA (a private address proves nothing by itself)
+  if (isLanEntry(entry) && entry.ca === undefined) return { error: "LAN address needs a CA file" };
   if (entry.ca !== undefined) {
     if (typeof entry.ca !== "string" || !entry.ca.trim()) return { error: "invalid ca" };
     // a network share or device path would make the OS reach out (or block) just to open it: local files only
@@ -383,8 +439,10 @@ export async function approveStep({ store, entry, confirm, instanceRoot, env = p
   return { status: 200, body: { approved: true, id: entry.id, approval: mark } };
 }
 
+// Revokes both addresses of the source (outside "<id>" and LAN "<id>:lan") together.
 export function revokeStep({ store, id }) {
-  const r = store.revoke(id);
+  // one file write for both: a crash can never leave one address approved after the other was revoked
+  const r = store.revokeMany([id, recordKey(id, "lan")]);
   if (!r.changed && !r.persisted) return { status: 500, body: { revoked: false, id, error: "could not save" } };
   if (!r.changed) return { status: 200, body: { revoked: false, id, note: "not approved" } };
   if (!r.persisted) return { status: 500, body: { revoked: true, id, persisted: false, error: "revoked until the dashboard stops, but could not save" } };
@@ -444,11 +502,12 @@ function serverKey(instanceRoot, server) {
   return h && h.kind === "server" && h.pid === server.pid && h.port === server.port ? h.key : undefined;
 }
 
-function printResult(sub, id, res, out, err) {
+function printResult(sub, id, res, out, err, lan = false) {
   const b = res.body || {};
+  const lanArg = lan ? " --lan" : "";
   if (sub === "approve" && res.status === 200 && b.confirm) {
     const p = b.preview || {};
-    out(`Approve authenticated source "${id}"${b.list ? ` (dashboard.now.${b.list})` : ""}?\n`);
+    out(`Approve authenticated source "${id}"${lan ? ", its LAN address" : ""}${b.list ? ` (dashboard.now.${b.list})` : ""}?\n`);
     out(`  destination  ${p.destination}\n`);
     out(`  sends        ${p.headers?.length ? p.headers.map((h) => `${h.name} (value from $${h.env})`).join(", ") : "no credential headers"}\n`);
     out(p.ca ? `  CA file      ${p.ca.path} (sha256 ${p.ca.sha256}${p.ca.subjects?.length ? `; ${p.ca.subjects.join(" | ")}` : ""})\n` : "  CA           system trust store\n");
@@ -456,24 +515,25 @@ function printResult(sub, id, res, out, err) {
     out(`  server       certificate for ${t.subject || "(no CN)"}${t.san ? ` [${t.san}]` : ""}, issued by ${t.issuer || "(unknown)"}, valid until ${t.validTo || "?"}\n`);
     out(`               SHA-256 ${t.sha256 || "?"}\n`);
     out("Nothing was sent with credentials (TLS connection only). To approve exactly this, run:\n");
-    out(`  vortex dashboard feeds approve ${id} --confirm ${b.confirm}\n`);
+    out(`  vortex dashboard feeds approve ${id}${lanArg} --confirm ${b.confirm}\n`);
     return 0;
   }
   if (sub === "approve" && res.status === 200 && b.approved) {
-    out(`approved "${id}" (approval ${b.approval}) — the dashboard sends to it from its next refresh\n`);
+    out(`approved "${id}"${lan ? " (LAN address)" : ""} (approval ${b.approval}) — the dashboard sends to it from its next refresh\n`);
     return 0;
   }
   if (sub === "revoke" && res.status === 200) {
-    out(b.revoked ? `revoked "${id}" — nothing more is sent to it, and its data is gone from the dashboard\n` : `"${id}" was not approved (nothing to revoke)\n`);
+    out(b.revoked ? `revoked "${id}" (every address) — nothing more is sent to it, and its data is gone from the dashboard\n` : `"${id}" was not approved (nothing to revoke)\n`);
     return 0;
   }
-  err(`dashboard feeds ${sub} ${id}: ${typeof b.error === "string" ? b.error : `failed (HTTP ${res.status})`}\n`);
+  err(`dashboard feeds ${sub} ${id}${lanArg}: ${typeof b.error === "string" ? b.error : `failed (HTTP ${res.status})`}\n`);
   if (b.preview?.destination) err(`  destination ${b.preview.destination}\n`);
   return 1;
 }
 
 /**
- * `vortex dashboard feeds approve <id> [--confirm <code>]` and `vortex dashboard feeds revoke <id>`.
+ * `vortex dashboard feeds approve <id> [--lan] [--confirm <code>]` and `vortex dashboard feeds revoke <id>`
+ * (`--lan`: the entry's LAN address, approved on its own; revoke covers every address of the source).
  * With this instance's dashboard running, the server does the change (it owns the records); otherwise the
  * command takes the records' lock and changes the file itself. `port` = the dashboard port to look for.
  */
@@ -481,7 +541,7 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
   const sub = argv[0];
   const id = argv[1];
   if (sub !== "approve" && sub !== "revoke") {
-    err("usage: vortex dashboard feeds approve <id> [--confirm <code>] | vortex dashboard feeds revoke <id>\n");
+    err("usage: vortex dashboard feeds approve <id> [--lan] [--confirm <code>] | vortex dashboard feeds revoke <id>\n");
     return 1;
   }
   if (!id || !ID_RE.test(id)) {
@@ -490,6 +550,12 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
   }
   const ci = argv.indexOf("--confirm", 2); // after the id: an id may itself look like an option
   const confirm = ci >= 0 ? argv[ci + 1] : undefined;
+  const lan = argv.indexOf("--lan", 2) >= 0;
+  if (lan && sub !== "approve") {
+    err("--lan belongs to approve (revoke covers every address of the source)\n");
+    return 1;
+  }
+  const route = lan ? "lan" : "outside";
   if (ci >= 0 && (sub !== "approve" || !confirm)) {
     err("--confirm <code> belongs to approve and needs the code the preview printed\n");
     return 1;
@@ -501,7 +567,7 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
     return 1;
   }
   if (server) {
-    const body = { id, ...(confirm ? { confirm } : {}) };
+    const body = { id, ...(lan ? { route: "lan" } : {}), ...(confirm ? { confirm } : {}) };
     // approve's preview waits for the TLS check (5 s) — leave room for it
     const call = (key) => httpJson(server.port, "POST", `/api/now/feeds/${sub}`, body, 15_000, key ? { "x-vortex-approval-key": key } : {});
     const key = serverKey(instanceRoot, server);
@@ -515,7 +581,7 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
       err(`dashboard feeds ${sub} ${id}: the dashboard on port ${server.port} did not answer — nothing changed was confirmed; run it again\n`);
       return 1;
     }
-    return printResult(sub, id, res, out, err);
+    return printResult(sub, id, res, out, err, lan);
   }
   // no dashboard of this instance runs: change the file under the lock (the config is read only once it is held)
   const opened = openApprovals(instanceRoot, { holder: "cli", waitMs: 5_000 });
@@ -532,12 +598,12 @@ export async function runFeedsCli(argv, { instanceRoot, port, out, err, env = pr
     if (sub === "approve") {
       let parsed;
       try { parsed = parseNowSources(readConfigObject(instanceRoot)); } catch { parsed = null; }
-      const lk = parsed ? lookupEntry(parsed, id) : { error: "config unreadable" };
+      const lk = parsed ? lookupEntry(parsed, id, route) : { error: "config unreadable" };
       res = lk.entry ? await approveStep({ store: opened.store, entry: lk.entry, confirm, instanceRoot, env }) : { status: 409, body: { error: lk.error } };
     } else {
       res = revokeStep({ store: opened.store, id });
     }
-    return printResult(sub, id, res, out, err);
+    return printResult(sub, id, res, out, err, lan);
   } finally {
     opened.store.close();
   }

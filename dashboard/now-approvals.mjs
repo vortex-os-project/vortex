@@ -4,7 +4,7 @@
 //
 //   ~/.vortex/dashboard/now-approvals-<instance key>.json
 //   { schema, epoch, counter, salt,
-//     entries: { <id>: { state: "approved", fp, counter } | { state: "revoked", counter } },
+//     entries: { <id or id:lan>: { state: "approved", fp, counter } | { state: "revoked", counter } },
 //     pending: { <id>: { fp, code: sha256(confirmation code), exp } } }
 //
 // - `epoch` is a random 128-bit id drawn when the file is created and whenever it has to be re-created
@@ -39,6 +39,8 @@ import { isAbsolute, join, resolve } from "node:path";
 
 export const APPROVALS_SCHEMA = "vortex-now-approvals/1";
 export const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+// a record names one address of a source: "<id>" (its url) or "<id>:lan" (its LAN address, now-feeds.mjs)
+export const RECORD_KEY_RE = /^[A-Za-z0-9_-]{1,32}(?::lan)?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const LOCK_UNWRITTEN_MS = 10_000; // a lock file still empty (owner between create and write) this long is stale
@@ -216,7 +218,7 @@ export function parseState(text) {
   if (!j.entries || typeof j.entries !== "object" || Array.isArray(j.entries)) return null;
   const entries = new Map();
   for (const [id, e] of Object.entries(j.entries)) {
-    if (!ID_RE.test(id) || !e || typeof e !== "object") return null;
+    if (!RECORD_KEY_RE.test(id) || !e || typeof e !== "object") return null;
     if (!Number.isSafeInteger(e.counter) || e.counter < 1 || e.counter > j.counter) return null;
     if (e.state === "approved" && typeof e.fp === "string" && HEX64.test(e.fp)) entries.set(id, { state: "approved", fp: e.fp, counter: e.counter });
     else if (e.state === "revoked") entries.set(id, { state: "revoked", counter: e.counter });
@@ -226,7 +228,7 @@ export function parseState(text) {
   if (j.pending !== undefined) {
     if (!j.pending || typeof j.pending !== "object" || Array.isArray(j.pending)) return null;
     for (const [id, p] of Object.entries(j.pending)) {
-      if (!ID_RE.test(id) || !p || typeof p.fp !== "string" || !HEX64.test(p.fp) || typeof p.code !== "string" || !HEX64.test(p.code) || !Number.isSafeInteger(p.exp)) return null;
+      if (!RECORD_KEY_RE.test(id) || !p || typeof p.fp !== "string" || !HEX64.test(p.fp) || typeof p.code !== "string" || !HEX64.test(p.code) || !Number.isSafeInteger(p.exp)) return null;
       pending.set(id, { fp: p.fp, code: p.code, exp: p.exp });
     }
   }

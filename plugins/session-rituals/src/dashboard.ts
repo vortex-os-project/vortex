@@ -25,8 +25,9 @@
  *   vortex dashboard feeds approve <id>                  show exactly what would be sent
  *                                                        (TLS check only, no credential)
  *   vortex dashboard feeds approve <id> --confirm <code> record that approval
- *   vortex dashboard feeds revoke <id>                   revoke; returns once the running
- *                                                        dashboard has applied it
+ *   vortex dashboard feeds approve <id> --lan [...]      the same for the entry's LAN address
+ *   vortex dashboard feeds revoke <id>                   revoke (every address); returns once
+ *                                                        the running dashboard has applied it
  */
 
 import http from "node:http";

@@ -25,6 +25,7 @@
       cdDetails: "자세히", cdLess: "접기", cdWarnChip: (s) => `주의: ${s}`, cdMem: "메모리", cdFree: "여유", cdOther: "기타 사용", cdSafety: (n) => `여유선 ${n}GiB`,
       cdUsed: (u, t, p) => `사용 ${u} / ${t}GiB, ${p}%`, cd_model: "모델", cd_system: "시스템", cd_other: "기타",
       "ml:CPU": "CPU", "ml:Memory": "메모리", "ml:GPU": "GPU", "ml:GPU temp": "GPU 온도", "ml:VRAM": "VRAM",
+      lapseStale: (t) => (t ? `오래됨, 마지막 관측 ${t}` : "오래됨"), lapseDown: "끊김", lapseUnpublished: "미배포", lapseSkew: "시계 어긋남", srcWithdrawn: "게시 중단",
     },
     en: {
       title: "Active Workloads", viewA: "Runners & queues", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
@@ -42,6 +43,7 @@
       cdDetails: "Details", cdLess: "Less", cdWarnChip: (s) => `Warning: ${s}`, cdMem: "Memory", cdFree: "free", cdOther: "Other used", cdSafety: (n) => `headroom line ${n}GiB`,
       cdUsed: (u, t, p) => `used ${u} / ${t}GiB, ${p}%`, cd_model: "model", cd_system: "system", cd_other: "other",
       "ml:CPU": "CPU", "ml:Memory": "Memory", "ml:GPU": "GPU", "ml:GPU temp": "GPU temp", "ml:VRAM": "VRAM",
+      lapseStale: (t) => (t ? `stale, last observed ${t}` : "stale"), lapseDown: "unreachable", lapseUnpublished: "not deployed", lapseSkew: "clock skew", srcWithdrawn: "publishing stopped",
     },
   };
   L.zh = L.en; L.ja = L.en;
@@ -76,6 +78,60 @@
     const h = Math.floor(m / 60);
     if (h < 48) return h + tr("hr") + (m % 60 ? " " + (m % 60) + tr("min") : "");
     return Math.floor(h / 24) + tr("day");
+  }
+  const hhmm = (iso) => { const t = Date.parse(iso); if (!Number.isFinite(t)) return ""; const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  // why a resource's state is not shown (its origin is past its deadline, down, not deployed, or its clock is off)
+  function lapseText(l) {
+    if (!l || typeof l !== "object") return "";
+    if (l.state === "down") return tr("lapseDown");
+    if (l.state === "unpublished") return tr("lapseUnpublished");
+    if (l.state === "skew") return tr("lapseSkew");
+    return tr("lapseStale", hhmm(l.at));
+  }
+
+  // ── observation deadlines (server.mjs / now-normalize.mjs give every remote value an origin) ──
+  // A remote source lists its origins with `expiresAt` (effective observation + 120 s). Past it, every value of
+  // that origin goes: the resource keeps only its identity and a "stale, last observed HH:MM" marker; its work
+  // items and notices go too. Checked by a 1 s timer of its own (independent of polling), on return to the tab
+  // before the first paint, before a response is shown, and right before a detail is opened again.
+  // → true when something newly expired (the caller re-renders).
+  function expireDoc(nowMs) {
+    if (!DOC || !Array.isArray(DOC.sources)) return false;
+    const dead = new Map();
+    let fresh = false;
+    for (const s of DOC.sources) {
+      if (!s || typeof s !== "object" || !Array.isArray(s.origins)) continue;
+      s.origins = s.origins.map((o) => {
+        if (!o || typeof o !== "object" || typeof o.key !== "string") return o;
+        if (o.lapse) { dead.set(o.key, { state: o.lapse, at: o.observedAt }); return o; }
+        if (Date.parse(o.expiresAt) > nowMs) return o;
+        fresh = true;
+        s.stale = true;
+        dead.set(o.key, { state: "stale", at: o.observedAt });
+        const x = { ...o, state: "stale", lapse: "stale" };
+        delete x.expiresAt;
+        return x;
+      });
+    }
+    if (!dead.size) return false;
+    const live = (k) => typeof k === "string" && !dead.has(k);
+    const owned = (x) => x && typeof x === "object" && typeof x.origin === "string"; // local data has no origin: never expires
+    DOC.resources = (Array.isArray(DOC.resources) ? DOC.resources : []).map((r) => {
+      if (!owned(r)) return r;
+      const x = { ...r };
+      if (!live(r.stateOrigin)) { x.state = "unknown"; if (dead.has(r.stateOrigin)) x.lapse = dead.get(r.stateOrigin); delete x.stateOrigin; }
+      if (!live(r.noteOrigin)) { x.note = ""; delete x.noteOrigin; }
+      if (!live(r.origin)) { delete x.slots; x.lanes = []; x.reserved = []; }
+      x.meters = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && live(m.origin));
+      x.counts = (Array.isArray(r.counts) ? r.counts : []).filter((c) => c && live(c.origin));
+      if (r.memory && !live(r.memory.origin)) delete x.memory;
+      return x;
+    });
+    const items = (Array.isArray(DOC.items) ? DOC.items : []).filter((it) => !owned(it) || live(it.origin));
+    const ids = new Set(items.map((it) => it && it.id));
+    DOC.items = items.map((it) => (owned(it) && it.parent !== undefined && !ids.has(it.parent) ? { ...it, parent: undefined } : it));
+    DOC.notices = (Array.isArray(DOC.notices) ? DOC.notices : []).filter((n) => !owned(n) || live(n.origin));
+    return fresh;
   }
   function elapsed(it) {
     const end = it.endedAt ? Date.parse(it.endedAt) : Date.now();
@@ -780,9 +836,15 @@
   // ── sources line ──
   function sourcesLine() {
     const parts = (DOC.sources || []).map((s) => {
-      const label = s.kind === "local" ? tr("thisPc") : s.label || s.id;
+      // why a LAN address was not used (a fixed phrase from the server) rides with the name
+      const label = (s.kind === "local" ? tr("thisPc") : s.label || s.id) + (typeof s.lanError === "string" && s.lanError ? ` (LAN: ${s.lanError})` : "");
       if (s.kind === "local") return `<span class="ms"><span class="led on"></span>${esc(label)}${s.quietSessions ? ` <span class="muted">· ${esc(tr("quiet", s.quietSessions))}</span>` : ""}</span>`;
       const when = s.generatedAt ? tr("ago", dur(Date.now() - Date.parse(s.generatedAt))) : "";
+      if (s.withdrawn) return `<span class="ms stale"><span class="led warn"></span>${esc(label)} · ${esc(tr("srcWithdrawn"))}${s.error ? ` (${esc(s.error)})` : ""}</span>`;
+      // origins that show nothing right now (down, clock off, past their deadline): one short note each
+      const lapsed = (Array.isArray(s.origins) ? s.origins : []).filter((o) => o && o.lapse && o.lapse !== "unpublished").slice(0, 8)
+        .map((o) => `<span class="ms stale">${esc(label)}/${esc(o.label || o.id)} · ${esc(lapseText({ state: o.lapse, at: o.observedAt }))}</span>`).join("");
+      if (lapsed && s.ok) return `<span class="ms"><span class="led on"></span>${esc(label)} · ${esc(tr("srcOk"))} ${esc(when)}</span>${lapsed}`;
       if (!s.ok && !s.generatedAt) return `<span class="ms bad"><span class="led"></span>${esc(label)} · ${esc(tr("srcErr"))}${s.error ? ` (${esc(s.error)})` : ""}</span>`;
       const warn = s.stale || !s.ok;
       return `<span class="ms${warn ? " stale" : ""}"><span class="led ${warn ? "warn" : "on"}"></span>${esc(label)} · ${esc(warn ? tr(s.ok ? "srcStale" : "srcErr") : tr("srcOk"))} ${esc(when)}${s.error ? ` (${esc(s.error)})` : ""}</span>`;
@@ -823,12 +885,18 @@
     // "never delivered" = a placeholder card: the client has no resource for this source, whether its first fetch
     // failed (ok:false) or it reported an empty report (stale:true). That reads "no report"; "stale" is kept for
     // real devices that reported before, and "unreachable" (offline) wins when the browser cannot reach the server.
-    const stale = offline || (!placeholder && !!src && (src.stale === true || src.ok === false));
+    // a resource whose state's origin is past its deadline (or down, not deployed, clock off) says why instead
+    const lapse = !placeholder && r && r.lapse && typeof r.lapse === "object" ? r.lapse : null;
+    const withdrawn = !!src && src.withdrawn === true;
+    // a source that names origins is judged per value: only this resource's own lapse (or no connection to the
+    // server) dims it; another origin of the same source running out does not touch it (warnings stay on)
+    const perOrigin = !!src && Array.isArray(src.origins);
+    const stale = offline || !!lapse || (!placeholder && !!src && !perOrigin && (src.stale === true || src.ok === false));
     let st = r.state === "maintenance" ? "maint" : r.state;
     if (!DEV_STATES.includes(st)) st = "unknown";
-    if (!src || placeholder) st = "unknown"; // freshness unknown or nothing reported: never claim "ok"
+    if (!src || placeholder || lapse) st = "unknown"; // freshness unknown or nothing reported: never claim "ok"
     const dim = stale || !src || placeholder;
-    const stateText = offline ? tr("srcErr") : stale ? tr("srcStale") : placeholder ? tr("devNoReport") : tr("rs_" + st);
+    const stateText = offline ? tr("srcErr") : lapse ? lapseText(lapse) : withdrawn ? tr("srcWithdrawn") : stale ? tr("srcStale") : placeholder ? tr("devNoReport") : tr("rs_" + st);
     // first valid time wins: generatedAt, else fetchedAt
     const ts = src ? [src.generatedAt, src.fetchedAt].map((v) => Date.parse(v)).find((v) => Number.isFinite(v)) : undefined;
     const seen = ts !== undefined ? tr("ago", dur(now - ts)) : "";
@@ -1117,6 +1185,10 @@
     if (pinned) {
       const el = root.querySelector(`[data-id="${CSS.escape(pinned)}"]`);
       if (el && byId.has(pinned)) showPop(el); else hidePop(true);
+    } else if (pop && !pop.hidden && (curTip === null || !byId.has(curTip))) {
+      // a detail opened by hover or focus whose item is gone (expired, withdrawn, revoked) closes with it
+      pop.hidden = true;
+      curTip = null;
     }
   }
 
@@ -1142,6 +1214,9 @@
     ].filter(([, v]) => v);
   }
   function showPop(el) {
+    // deadlines first: a detail never shows a value that expired since the last paint (the re-render shows the
+    // pinned detail again only when its item is still there)
+    if (expireDoc(Date.now())) { render(); return; }
     const it = byId.get(el.getAttribute("data-id"));
     if (!it) return;
     const r = (DOC.resources || []).find((x) => x.id === it.resource);
@@ -1172,7 +1247,10 @@
   }
   function togglePin(g) {
     const id = g.getAttribute("data-id");
-    if (pinned === id) hidePop(true); else { pinned = id; showPop(g); }
+    if (pinned === id) { hidePop(true); return; }
+    pinned = id;
+    showPop(g);
+    poll(); // opening a detail asks for fresh data on the same single line (skipped while a request runs)
   }
   // Esc: ONE press closes ONE layer, by precedence, decided here and nowhere else.
   //   1. a menu is open: only the menu closes (menu.js does it and marks the event as handled)
@@ -1242,21 +1320,79 @@
     window.addEventListener("scroll", () => { if (!pinned) hidePop(false); }, { passive: true });
   }
 
+  // ── polling: ONE /api/now request per tab at a time ──
+  // The 5 s tick, the return to the tab and a re-opened detail all use the same line: while a request runs they
+  // do nothing, so the next request starts at the first tick after it ended or was cut at the 10 s deadline.
+  // Answers are therefore shown in request order, which is the order the server committed them. A cut request
+  // (deadline, or a restart) is never shown: its signal is checked right before the answer is taken, with
+  // nothing in between. When an answer shows a change the tab must act on for a source (a new approval mark, a
+  // new publishing id, publishing stopped, revoked), everything kept of that source is dropped and a new
+  // request starts at once.
   const POLL_DEADLINE_MS = 10000;
-  let polling = false; // a poll never starts while the previous /api/now request is still unfinished
-  async function poll() {
-    if (polling) return;
-    polling = true;
-    const ac = new AbortController();
-    const deadline = setTimeout(() => ac.abort(), POLL_DEADLINE_MS); // covers the fetch AND reading the body
-    try {
-      const r = await fetch("/api/now", { cache: "no-store", signal: ac.signal });
-      if (!r.ok) { ac.abort(); throw new Error("HTTP " + r.status); } // do not leave an error body open
-      DOC = await r.json();
-      ERR = null;
-    } catch (e) { ERR = e; }
-    finally { clearTimeout(deadline); ac.abort(); polling = false; } // abort is a no-op once the body is read
-    render();
+  let flight = null; // the request in progress: { ac } (null = none)
+  const lastSig = new Map(); // source id -> what the last shown answer said about its approval and publishing
+  const pubId = (v) => (typeof v === "string" ? v.split(":")[0] : "");
+  // Take an answer (synchronous). → true when a source's approval or publishing changed.
+  function applyDoc(doc) {
+    const changed = [];
+    const seen = new Set();
+    for (const s of Array.isArray(doc && doc.sources) ? doc.sources : []) {
+      if (!s || typeof s !== "object" || s.kind === "local") continue;
+      const id = String(s.id);
+      seen.add(id);
+      // `approvals` = the current marks of every address (a move between LAN and outside is no approval change)
+      const sig = [typeof s.approvals === "string" ? s.approvals : s.approval || "", pubId(s.publishEpoch), s.withdrawn ? "w" : "", s.revoked ? "r" : ""].join("|");
+      if (lastSig.has(id) && lastSig.get(id) !== sig) changed.push(id);
+      lastSig.set(id, sig);
+    }
+    for (const id of [...lastSig.keys()]) if (!seen.has(id)) lastSig.delete(id);
+    for (const id of changed) forgetSource(id);
+    DOC = doc;
+    ERR = null;
+    expireDoc(Date.now()); // the browser's own clock: nothing already past its deadline is painted
+    return changed.length > 0;
+  }
+  // Drop what the tab keeps of a source beyond the document: its cards' open/closed state and an open detail.
+  function forgetSource(id) {
+    for (const k of [...CARDS.keys()]) if (k.startsWith(id + "|")) CARDS.delete(k);
+    if (pinned && pinned.startsWith(id + ":")) hidePop(true);
+    if (curTip !== null && String(curTip).startsWith(id + ":") && pop && !pop.hidden) { pop.hidden = true; curTip = null; }
+  }
+  // restart: cut the request in progress (its answer is dropped) and send a new one
+  function poll(restart) {
+    if (flight) {
+      if (!restart) return;
+      flight.ac.abort();
+      flight = null;
+    }
+    const f = { ac: new AbortController() };
+    flight = f;
+    const ac = f.ac;
+    // covers the fetch AND reading the body; the line is free again at once, whatever the cut request does later
+    const deadline = setTimeout(() => {
+      ac.abort();
+      if (flight !== f) return;
+      flight = null;
+      ERR = new Error("timeout");
+      render();
+    }, POLL_DEADLINE_MS);
+    (async () => {
+      let doc = null, err = null;
+      try {
+        const r = await fetch("/api/now", { cache: "no-store", signal: ac.signal });
+        if (!r.ok) { ac.abort(); throw new Error("HTTP " + r.status); } // do not leave an error body open
+        doc = await r.json();
+      } catch (e) { err = e; }
+      clearTimeout(deadline);
+      if (flight !== f) return; // cut by a restart: the newer request owns the line
+      flight = null;
+      let again = false;
+      if (!ac.signal.aborted && doc && typeof doc === "object") again = applyDoc(doc); // checked and taken in one step
+      else ERR = err || new Error("aborted");
+      ac.abort(); // a no-op once the body is read
+      render();
+      if (again) poll(true);
+    })();
   }
   function schedule() {
     clearInterval(timer);
@@ -1265,7 +1401,11 @@
       try { paused = typeof window.__vxPaused === "function" ? window.__vxPaused() : false; } catch { /* none */ }
       if (!document.hidden && !paused) poll();
     }, POLL_MS);
+    // deadlines are enforced by their own timer: values go on time even when polling stops or lags
+    clearInterval(expiryTimer);
+    expiryTimer = setInterval(() => { if (expireDoc(Date.now())) render(); }, 1000);
   }
+  let expiryTimer = null;
 
   function start() {
     if (!document.getElementById(ROOT_ID)) return;
@@ -1273,13 +1413,14 @@
     render();
     poll();
     schedule();
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+    // back on the tab: deadlines are checked before the first paint, then the same single line asks for news
+    document.addEventListener("visibilitychange", () => { if (document.hidden) return; expireDoc(Date.now()); render(); poll(); });
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
     // the pixel-shop scene is drawn to the room the row has, so a resize redraws it (once the resizing pauses)
     let rt = null;
     window.addEventListener("resize", () => { if (VIEW !== "c") return; clearTimeout(rt); rt = setTimeout(render, 150); });
   }
-  window.__vxNowTest = { onEscape, showTip: (el) => showPop(el), tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); } };
+  window.__vxNowTest = { onEscape, showTip: (el) => showPop(el), tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
