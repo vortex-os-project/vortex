@@ -190,8 +190,8 @@ export async function migrateLegacyModelCache(
   }
 }
 /**
- * The library's own default cache folder (the in-package `.cache`), captured on
- * the first load before {@link createLocalEmbedder} repoints the global
+ * The library's cache setting as found on the first load (normally its
+ * in-package `.cache` default), captured before {@link createLocalEmbedder} repoints the global
  * `env.cacheDir`, so it stays the legacy carry-over source for every embedder.
  */
 let libraryDefaultCacheDir: string | null | undefined;
