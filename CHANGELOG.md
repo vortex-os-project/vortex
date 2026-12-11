@@ -18,6 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.58] — 2026-12-11
+
+### Fixed
+
+- Dashboard: on wide screens the Active Workloads board and the sections below it now share one page width (one `--page-max`, 1760px from 1700px up) instead of 2000-2200px above and 1180px below.
+- Dashboard: resources that only report status (`kind` `node`, `cluster`, `gitops`, `checks`) are shown as compact status cards grouped under the board, not as empty work scenes with idle robots. A status resource that does carry work items keeps its scene.
+
 ## [@vortex-os/base 0.18.57] — 2026-12-11
 
 ### Fixed
