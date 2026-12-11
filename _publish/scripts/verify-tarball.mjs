@@ -61,6 +61,14 @@ for (const f of readdirSync(publishRoot)) {
 let tempRoot = null;
 let succeeded = false;
 try {
+  // The bundle inlines every workspace through its built `dist/` (tsup resolves
+  // the workspace packages' entry points). A stale workspace dist ships stale
+  // code even when the source is current: 0.18.56 went out without the
+  // `dashboard feeds` / `runtimes` CLI because plugins/session-rituals/dist was
+  // a day older than its src. So rebuild every workspace first.
+  console.log("[verify-tarball] building all workspaces …");
+  const wsBuild = runNpmShared(["run", "build", "--workspaces", "--if-present"], { cwd: join(publishRoot, ".."), stdio: ["ignore", "inherit", "inherit"], encoding: undefined });
+  if (!ok(wsBuild)) fail(`workspace build exited ${wsBuild.status}`);
   console.log(`[verify-tarball] building ${pkg.name}@${version} …`);
   const build = runNpm(["run", "build"], { stdio: ["ignore", "inherit", "inherit"], encoding: undefined });
   if (!ok(build)) fail(`\`npm run build\` exited ${build.status}`);
@@ -141,6 +149,15 @@ try {
     fail(`\`vortex --list\` (${list.status}) does not mention source-map — CLI or bundle broken\n${merged(list)}`);
   }
   checks.push("CLI boots: `vortex --list` includes source-map");
+
+  // The bundled CLI must be built from the current workspace source: the
+  // dashboard subcommand list names `feeds` (added in 0.18.56; a stale
+  // session-rituals dist shipped without it).
+  const dashSub = runNode(cliJs, ["dashboard", "no-such-subcommand"], { cwd: fixture, env: smokeEnv });
+  if (!/\bfeeds\b/.test(merged(dashSub))) {
+    fail(`\`vortex dashboard\` does not know the \`feeds\` subcommand — bundled CLI is stale\n${merged(dashSub)}`);
+  }
+  checks.push("bundled CLI is current: `vortex dashboard` lists the `feeds` subcommand");
 
   const index = runNode(cliJs, ["source-map", "index"], { cwd: fixture, env: smokeEnv });
   const idxOut = merged(index);

@@ -18,6 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.57] — 2026-12-11
+
+### Fixed
+
+- 0.18.56 shipped a bundled CLI built from a stale `session-rituals` build, so the new `vortex dashboard feeds approve|revoke` and `vortex dashboard runtimes enable|disable` commands were missing (the dashboard server files themselves were current). 0.18.57 is rebuilt from the current source; everything listed under 0.18.56 applies.
+- Release tooling (not shipped): the tarball check now rebuilds every workspace before bundling and fails if the bundled `vortex dashboard` does not know `feeds`.
+
 ## [@vortex-os/base 0.18.56] — 2026-12-11
 
 The dashboard release: a renamed "VortEX Command Center", a usage strip, a wide-screen layout with equipment cards, a rebuilt "pixel shop" view, local resource gauges (CPU, memory, GPU), and authenticated remote feeds that are sent only after a local approval.
