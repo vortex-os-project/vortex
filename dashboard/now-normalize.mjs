@@ -55,6 +55,80 @@ export function nowTag(v) {
   return s || undefined;
 }
 
+// ── item activity (optional) ──────────────────────────────────────────────────
+// A work item may carry `activity`: what the job has been doing, as FIXED CODES AND WHOLE NUMBERS ONLY (no names,
+// paths, commands or other text). The dashboard turns each code into its own label (now.js); nothing from the
+// document is shown as written. Shape, codes and caps are the same as the publisher's (a bot that reports its jobs
+// and the collector that republishes them), and normalization is at least as strict:
+//   { v: 1, seq, elapsed, last, tools: { <category>: { ok, err } }, events: [{ k: <code>, t: <seconds> }] }
+// `t`, `elapsed` and `last` are whole seconds since the item's `startedAt`. Only these fields survive; a field that
+// is not a whole number in range is dropped on its own, an event with an unknown code or a bad time is dropped,
+// and an unknown `v` drops the whole block. Events are kept in time order, one `run_start` and one `run_end:*`
+// at most (the earliest), `run_end:*` only on an ended item, the newest ACT_MAX_EVENTS. A list longer than
+// ACT_EVENTS_IN_MAX is not read at all. Seconds may not run past the item's own time frame: start → the origin's
+// observation (running) or → `endedAt` (ended), plus one second.
+export const ACT_VERSION = 1;
+export const ACT_CATS = Object.freeze(["read", "search", "run", "edit", "web", "other"]);
+export const ACT_REVIEWERS = Object.freeze(["codex", "gb10", "claude"]);
+export const ACT_END_CODES = Object.freeze(["ok", "error", "timeout", "cancel"]);
+export const ACT_EVENTS = Object.freeze(["run_start", ...ACT_REVIEWERS.map((r) => "reviewer_start:" + r), "reviewer_answer_ok", "reviewer_answer_missing",
+  "post_ok", "post_retry", ...ACT_END_CODES.map((c) => "run_end:" + c)]);
+const ACT_EVENT_SET = new Set(ACT_EVENTS);
+export const ACT_MAX_EVENTS = 40;       // events kept per item (the newest)
+export const ACT_EVENTS_IN_MAX = 200;   // a longer event list is not read
+export const ACT_MAX_COUNT = 999_999;   // tool count cap
+export const ACT_MAX_SEQ = 1e9;         // seq cap
+export const ACT_MAX_SEC = 7 * 86400;   // seconds cap (t, elapsed, last)
+const ENDED_STATES = new Set(["done", "failed", "stopped"]);
+const whole = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
+const plain = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined);
+
+/**
+ * One item's `activity` → the allowed fields only, or undefined (nothing usable). `limitSec`: the largest number of
+ * seconds since the start this item can carry; `ended`: the item has ended (only then may a `run_end:*` event stay).
+ */
+export function normalizeActivity(a, { limitSec = ACT_MAX_SEC, ended = false } = {}) {
+  if (!plain(a) || own(a, "v") !== ACT_VERSION) return undefined;
+  let top = Math.min(Number.isFinite(limitSec) ? Math.max(0, Math.floor(limitSec)) : 0, ACT_MAX_SEC);
+  const out = { v: ACT_VERSION };
+  const seq = whole(own(a, "seq"), 0, ACT_MAX_SEQ);
+  if (seq !== undefined) out.seq = seq;
+  const el = whole(own(a, "elapsed"), 0, top);
+  if (el !== undefined) { out.elapsed = el; top = el; } // event times and `last` never pass `elapsed`
+  const last = whole(own(a, "last"), 0, top);
+  if (last !== undefined) out.last = last;
+  const tools = own(a, "tools");
+  if (plain(tools)) {
+    const tt = {};
+    for (const c of ACT_CATS) {
+      const x = own(tools, c);
+      const ok = plain(x) ? whole(own(x, "ok"), 0, ACT_MAX_COUNT) : undefined, err = plain(x) ? whole(own(x, "err"), 0, ACT_MAX_COUNT) : undefined;
+      if (ok !== undefined && err !== undefined) tt[c] = { ok, err };
+    }
+    if (Object.keys(tt).length) out.tools = tt;
+  }
+  const evs = own(a, "events");
+  if (Array.isArray(evs) && evs.length <= ACT_EVENTS_IN_MAX) {
+    const got = [];
+    for (const e of evs) {
+      if (!plain(e)) continue;
+      const k = own(e, "k"), t = whole(own(e, "t"), 0, top);
+      if (typeof k !== "string" || !ACT_EVENT_SET.has(k) || t === undefined || (k.startsWith("run_end:") && !ended)) continue;
+      got.push({ k, t });
+    }
+    got.sort((x, y) => x.t - y.t); // stable: equal times keep their order
+    const once = new Set(), kept = [];
+    for (const e of got) {
+      const key = e.k === "run_start" ? "run_start" : e.k.startsWith("run_end:") ? "run_end" : null;
+      if (key) { if (once.has(key)) continue; once.add(key); }
+      kept.push(e);
+    }
+    out.events = kept.slice(-ACT_MAX_EVENTS);
+  }
+  return Object.keys(out).length > 1 ? out : undefined;
+}
+
 /** "<32 hex>:<counter>" → { id, counter } or null. */
 export function parsePublishEpoch(v) {
   const m = typeof v === "string" ? PUBLISH_EPOCH_RE.exec(v) : null;
@@ -119,6 +193,7 @@ export function normalizeNowDoc(doc, srcId, { receivedMs = Date.now(), seen = ne
   pruneSeen(seen, receivedMs);
   const listed = Array.isArray(doc?.origins);
   const origins = new Map();
+  const rawObs = new Map(); // origin id → observation time as the publisher wrote it (item activity time frame)
   if (listed) {
     const raw = doc.origins.slice(0, MAX_ORIGINS);
     const n = new Map();
@@ -127,9 +202,11 @@ export function normalizeNowDoc(doc, srcId, { receivedMs = Date.now(), seen = ne
       const id = typeof o?.id === "string" ? o.id : "";
       if (!ORIGIN_RE.test(id) || n.get(id) !== 1) continue; // an origin listed twice names nothing
       origins.set(id, timeOrigin(srcId, id, nowStr(o.label, 40), o.state, o.observedAt, receivedMs, seen));
+      rawObs.set(id, typeof o.observedAt === "string" ? Date.parse(o.observedAt) : NaN);
     }
   } else {
     origins.set(LEGACY, timeOrigin(srcId, LEGACY, "", "ok", doc?.generatedAt, receivedMs, seen));
+    rawObs.set(LEGACY, typeof doc?.generatedAt === "string" ? Date.parse(doc.generatedAt) : NaN);
   }
   const keyOf = (oid) => origins.get(oid).key;
   // origin of an element (or a field, with `fallback` = its resource's origin id) → origin id, or null
@@ -225,6 +302,16 @@ export function normalizeNowDoc(doc, srcId, { receivedMs = Date.now(), seen = ne
       progress: p && typeof p === "object" && nowNum(p.done) !== undefined && nowNum(p.total)
         ? { done: p.done, total: p.total, label: nowStr(p.label, 30) } : undefined,
     };
+    // optional activity (see normalizeActivity): only on a running or ended item with a start inside its time frame;
+    // the key is added only when something usable is left, so a document without it normalizes exactly as before
+    if (it?.activity !== undefined && (x.state === "running" || ENDED_STATES.has(x.state))) {
+      const start = Date.parse(x.startedAt), ended = x.state !== "running";
+      const ref = ended ? Date.parse(x.endedAt) : rawObs.get(io);
+      if (Number.isFinite(start) && Number.isFinite(ref) && start <= ref) {
+        const act = normalizeActivity(it.activity, { limitSec: Math.floor((ref - start) / 1000) + 1, ended });
+        if (act) x.activity = act;
+      }
+    }
     if (x.id !== pre && x.title) items.push(x);
   }
   items = items.filter((it) => itemCount.get(it.id) === 1);

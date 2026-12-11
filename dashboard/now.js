@@ -27,6 +27,11 @@
       cdUsed: (u, t, p) => `사용 ${u} / ${t}GiB, ${p}%`, cd_model: "모델", cd_system: "시스템", cd_other: "기타",
       "ml:CPU": "CPU", "ml:Memory": "메모리", "ml:GPU": "GPU", "ml:GPU temp": "GPU 온도", "ml:VRAM": "VRAM",
       lapseStale: (t) => (t ? `오래됨, 마지막 관측 ${t}` : "오래됨"), lapseDown: "끊김", lapseUnpublished: "미배포", lapseSkew: "시계 어긋남", srcWithdrawn: "게시 중단",
+      kAct: "최근 활동", actRound: (d, t) => `회차 ${d}/${t}`, actProg: (d, t) => `진행 ${d}/${t}`, actTools: (s) => `도구: ${s}`, actErr: (n) => `오류 ${n}`,
+      actLast: (s) => `마지막 활동 ${s} 전`, tc_read: "읽기", tc_search: "찾기", tc_run: "명령", tc_edit: "고침", tc_web: "웹", tc_other: "기타",
+      ev_run_start: "시작", "ev_reviewer_start:codex": "Codex 검토 시작", "ev_reviewer_start:gb10": "GB10 검토 시작", "ev_reviewer_start:claude": "Claude 초안 검토 시작",
+      ev_reviewer_answer_ok: "검토 답 받음", ev_reviewer_answer_missing: "검토 답 없음", ev_post_ok: "결과 올림", ev_post_retry: "올리기 다시 시도",
+      "ev_run_end:ok": "끝남(성공)", "ev_run_end:error": "끝남(오류)", "ev_run_end:timeout": "끝남(시간 초과)", "ev_run_end:cancel": "끝남(취소)",
     },
     en: {
       title: "Active Workloads", viewA: "Runners & queues", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
@@ -46,6 +51,11 @@
       cdUsed: (u, t, p) => `used ${u} / ${t}GiB, ${p}%`, cd_model: "model", cd_system: "system", cd_other: "other",
       "ml:CPU": "CPU", "ml:Memory": "Memory", "ml:GPU": "GPU", "ml:GPU temp": "GPU temp", "ml:VRAM": "VRAM",
       lapseStale: (t) => (t ? `stale, last observed ${t}` : "stale"), lapseDown: "unreachable", lapseUnpublished: "not deployed", lapseSkew: "clock skew", srcWithdrawn: "publishing stopped",
+      kAct: "Recent activity", actRound: (d, t) => `round ${d}/${t}`, actProg: (d, t) => `progress ${d}/${t}`, actTools: (s) => `Tools: ${s}`, actErr: (n) => `${n} failed`,
+      actLast: (s) => `last activity ${s} ago`, tc_read: "read", tc_search: "search", tc_run: "run", tc_edit: "edit", tc_web: "web", tc_other: "other",
+      ev_run_start: "started", "ev_reviewer_start:codex": "Codex review started", "ev_reviewer_start:gb10": "GB10 review started", "ev_reviewer_start:claude": "Claude draft review started",
+      ev_reviewer_answer_ok: "review answer received", ev_reviewer_answer_missing: "no review answer", ev_post_ok: "result posted", ev_post_retry: "posting retried",
+      "ev_run_end:ok": "ended (ok)", "ev_run_end:error": "ended (error)", "ev_run_end:timeout": "ended (timed out)", "ev_run_end:cancel": "ended (cancelled)",
     },
   };
   L.zh = L.en; L.ja = L.en;
@@ -1255,6 +1265,51 @@
       [tr("kDetail"), it.detail || ""],
     ].filter(([, v]) => v);
   }
+  // "Recent activity" of a PINNED detail (README, item activity): built only from the item's `activity` codes and
+  // whole numbers (now-normalize.mjs keeps nothing else), each code through the fixed label table above; a code
+  // without a label is skipped, never shown as written. → null when the item carries no activity.
+  const ACT_SHOWN = 20; // event lines drawn (newest first); the rest is "+n more"
+  const ACT_CATS = ["read", "search", "run", "edit", "web", "other"];
+  const ACT_BAD = new Set(["reviewer_answer_missing", "run_end:error", "run_end:timeout"]);
+  const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+  function activityView(it, nowMs) {
+    const a = it && it.activity;
+    if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+    const start = Date.parse(it.startedAt);
+    // how long ago "start + sec" was ("" without a usable start or number)
+    const since = (sec) => (Number.isFinite(start) && intIn(sec, 0, 7 * 86400) ? dur(nowMs - (start + sec * 1000)) : "");
+    const head = [];
+    const ended = it.state === "done" || it.state === "failed" || it.state === "stopped";
+    if (ended) head.push({ text: [`${STATE_GLYPH[it.state]} ${tr(it.state)}`, endedAgo(it)].filter(Boolean).join(", "), bad: it.state === "failed" });
+    // progress joins the section only as numbers (a progress with its own label stays in the Progress row)
+    const p = it.progress;
+    const prog = !!p && !p.label && intIn(p.done, 0, 1e6) && intIn(p.total, 1, 1e6) && p.done <= p.total;
+    if (prog) head.push({ text: tr(it.kind === "review" ? "actRound" : "actProg", p.done, p.total) });
+    const tools = a.tools && typeof a.tools === "object" ? a.tools : {};
+    const parts = [];
+    for (const c of ACT_CATS) {
+      const x = Object.hasOwn(tools, c) ? tools[c] : null;
+      if (!x || !intIn(x.ok, 0, 1e9) || !intIn(x.err, 0, 1e9) || x.ok + x.err === 0) continue;
+      parts.push(`${tr("tc_" + c)} ${x.ok + x.err}` + (x.err ? ` (${tr("actErr", x.err)})` : ""));
+    }
+    if (parts.length) head.push({ text: tr("actTools", parts.join(", ")) });
+    const last = since(a.last);
+    if (!ended && last) head.push({ text: tr("actLast", last) });
+    const events = (Array.isArray(a.events) ? a.events : [])
+      .filter((e) => e && typeof e.k === "string" && Object.hasOwn(L.en, "ev_" + e.k) && intIn(e.t, 0, 7 * 86400))
+      .map((e) => { const s = since(e.t); return { label: tr("ev_" + e.k), ago: s ? tr("ago", s) : "", bad: ACT_BAD.has(e.k), t: e.t }; })
+      .reverse() // newest first (the normalizer keeps them in time order)
+      .sort((x, y) => y.t - x.t);
+    if (!head.length && !events.length) return null;
+    return { head, events: events.slice(0, ACT_SHOWN), more: Math.max(0, events.length - ACT_SHOWN), prog };
+  }
+  function activityHtml(v) {
+    if (!v) return "";
+    const head = v.head.map((h) => `<div${h.bad ? ' class="err"' : ""}>${esc(h.text)}</div>`).join("");
+    const lines = v.events.map((e) => `<li${e.bad ? ' class="err"' : ""}>${esc(e.label)}${e.ago ? ` <span class="muted">${esc(e.ago)}</span>` : ""}</li>`).join("") +
+      (v.more ? `<li class="muted">${esc(tr("more", v.more))}</li>` : "");
+    return `<div class="pk">${esc(tr("kAct"))}</div>${head}${lines ? `<ul>${lines}</ul>` : ""}`;
+  }
   function showPop(el) {
     // deadlines first: a detail never shows a value that expired since the last paint (the re-render shows the
     // pinned detail again only when its item is still there)
@@ -1262,15 +1317,17 @@
     const it = byId.get(el.getAttribute("data-id"));
     if (!it) return;
     const r = (DOC.resources || []).find((x) => x.id === it.resource);
-    const rows = popRows(it, r);
+    // the activity section is drawn in a pinned detail only (a hover stays light); it then carries the progress line itself
+    const act = pinned !== null && pinned === it.id ? activityView(it, Date.now()) : null;
+    const rows = popRows(it, r).filter(([k]) => !(act && act.prog && k === tr("kProgress")));
     const kids = (it._kids || []).slice(0, 8).map((k) => `<li>${esc(STATE_GLYPH[k.state] || "")} ${esc(kindLabel(k.kind))}: ${esc(k.title)} <span class="muted">${esc(elapsed(k))}</span></li>`).join("");
     curTip = it.id;
     const p = popEl();
     p.innerHTML = `<div class="ph">${esc(it.title)}</div><dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
-      (kids ? `<div class="pk">${esc(tr("kSub"))}</div><ul>${kids}</ul>` : "") + `<div class="hint">${esc(tr("pinHint"))}</div>`;
+      (kids ? `<div class="pk">${esc(tr("kSub"))}</div><ul>${kids}</ul>` : "") + activityHtml(act) + `<div class="hint">${esc(tr("pinHint"))}</div>`;
     p.hidden = false;
     const b = el.getBoundingClientRect();
-    const pw = Math.min(320, window.innerWidth - 24);
+    const pw = Math.min(act ? 420 : 320, window.innerWidth - 24);
     p.style.maxWidth = pw + "px";
     const ph = p.offsetHeight;
     let left = Math.min(Math.max(12, b.left + b.width / 2 - pw / 2), window.innerWidth - pw - 12);
@@ -1463,6 +1520,6 @@
     let rt = null;
     window.addEventListener("resize", () => { if (VIEW === "list") return; clearTimeout(rt); rt = setTimeout(render, 150); });
   }
-  window.__vxNowTest = { figure: (it) => figure(it, 100, 100), onEscape, showTip: (el) => showPop(el), tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
+  window.__vxNowTest = { figure: (it) => figure(it, 100, 100), onEscape, showTip: (el) => showPop(el), activityView, activityHtml, tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

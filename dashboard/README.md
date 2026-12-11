@@ -388,6 +388,48 @@ deadlines with its own clock):
   drops what it kept of that source (open cards, an open detail) and asks again at once.
   A separate 1-second timer removes values at their deadline even when no answer comes.
 
+### Work-item activity (`activity`, optional)
+
+A running or recently ended item may say what the job has been doing, as fixed codes and
+whole numbers only. The block carries no names, paths, commands, arguments or other text,
+and the dashboard writes every line itself from the codes:
+
+```json
+{ "id": "j0123456789ab", "state": "running", "kind": "review", "title": "…",
+  "startedAt": "2026-12-12T01:00:00.000Z", "progress": { "done": 2, "total": 7 },
+  "activity": { "v": 1, "seq": 17, "elapsed": 80, "last": 75,
+    "tools": { "read": { "ok": 12, "err": 0 }, "run": { "ok": 7, "err": 1 } },
+    "events": [{ "k": "run_start", "t": 0 }, { "k": "reviewer_start:codex", "t": 30 },
+               { "k": "reviewer_answer_ok", "t": 70 }, { "k": "post_ok", "t": 75 }] } }
+```
+
+- `t`, `elapsed` (time since the start) and `last` (the last change) are whole seconds
+  since the item's `startedAt`. `seq` counts changes; it is kept but not shown.
+- `events[].k` is one of `run_start`, `reviewer_start:codex`, `reviewer_start:gb10`,
+  `reviewer_start:claude`, `reviewer_answer_ok`, `reviewer_answer_missing`, `post_ok`,
+  `post_retry`, `run_end:ok`, `run_end:error`, `run_end:timeout`, `run_end:cancel`.
+- `tools` counts tool calls by category (`read`, `search`, `run`, `edit`, `web`, `other`):
+  `ok` finished normally, `err` came back as a tool error.
+- `dashboard/now-normalize.mjs` rebuilds the block from these fields only. A field that is
+  not a whole number in range is dropped on its own (counts up to 999,999, `seq` up to 10⁹,
+  seconds up to 7 days; a tool category with a bad `ok` or `err` is dropped as a whole, like
+  the collector does); an event with an unknown code or a bad time is dropped; an unknown
+  `v` drops the whole block. Events are kept in time order, with at most one `run_start` and
+  one `run_end:*` (the earliest), `run_end:*` only on an ended item, and the newest 40; a
+  list of more than 200 events is not read at all. Seconds may not run past the item's own
+  time frame: from `startedAt` to its origin's `observedAt` (running) or to `endedAt` (done,
+  failed, stopped), plus one second. Without a usable `startedAt`, or on an item in any other
+  state, the block is dropped. A document without `activity` is normalized exactly as before.
+- The block belongs to its item, so it disappears with the item at the origin's deadline.
+- **Shown** only in a pinned detail (click an item; a hover stays as before), under
+  "Recent activity": for an ended item its final state and when it ended; the progress as
+  numbers ("round 2/7" for a `review`, "progress 2/7" otherwise; a progress with its own
+  `label` stays in the Progress row); the tool counts with errors ("Tools: read 12, run 8
+  (1 failed)"); "last activity 15s ago" while running; then the events, newest first, one
+  line each with how long ago it was ("Codex review started 50s ago"), up to 20 lines and
+  "+n more". Missing answers, errors and timeouts are marked. The pinned detail is up to
+  420 px wide then (320 px otherwise). Nothing is added when the item has no `activity`.
+
 ### Memory budget (`memory`, optional)
 
 A resource may carry one memory budget bar for a single pool (one GPU's VRAM, or one unified

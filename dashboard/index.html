@@ -327,7 +327,7 @@
   #now .bob { animation:nowbob 1.8s ease-in-out infinite; transform-box:fill-box; }
   #now .press-anim { animation:nowpress 1.3s ease-in-out infinite; transform-box:fill-box; }
   @media (prefers-reduced-motion: reduce) { #now * { animation:none !important; } }
-  #nowpop { position:fixed; z-index:50; max-width:320px; background:var(--panel2); border:1px solid var(--line); border-top:2px solid var(--accent);
+  #nowpop { position:fixed; z-index:50; max-width:320px; max-height:calc(100vh - 16px); overflow-y:auto; background:var(--panel2); border:1px solid var(--line); border-top:2px solid var(--accent);
     border-radius:var(--rad); padding:9px 11px; box-shadow:0 4px 14px var(--shadow); font-size:12px; color:var(--txt); }
   #nowpop[hidden] { display:none; }
   #nowpop .ph { font-weight:700; font-size:13px; margin-bottom:5px; overflow-wrap:anywhere; }
