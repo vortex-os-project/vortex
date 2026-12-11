@@ -26,7 +26,7 @@ Entries are in reverse-chronological order (newest first).
 
 ### Fixed
 
-- Dashboard: the "npm audit fix" button no longer shows a red "failed" when npm simply had nothing it could change. npm exits 1 whenever any vulnerability remains, so the dashboard now runs `npm audit` right after and shows "done, 0 vulnerabilities left", a "warning" saying how many remain (high, critical) and that they need package updates (naming the vulnerable packages that `overrides` in `package.json` pins to older versions), or "failed" only when the fix errored and no audit result could be read. `/api/fix?key=audit` adds `result` and `audit`; `ok` keeps its meaning.
+- Dashboard: the "npm audit fix" button no longer shows a red "failed" when npm simply had nothing it could change. npm exits 1 whenever any vulnerability remains, so the dashboard now runs `npm audit` right after and shows "done, 0 vulnerabilities left", a "warning" saying how many remain (high, critical) and that they need package updates (naming the vulnerable packages whose version `overrides` in `package.json` sets, which can block the fixed version), or "failed" only when the fix errored and no audit result could be read. `/api/fix?key=audit` adds `result` and `audit`; `ok` keeps its meaning.
 
 ## [@vortex-os/base 0.18.61] — 2026-12-12
 

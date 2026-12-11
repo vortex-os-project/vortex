@@ -22,8 +22,8 @@ dashboard's own header + a same-host origin):
   (read-only) and the response adds `result` and `audit`. `result` is `clean`
   (0 left: "done"), `remaining` (a "warning" with the count, how many are high
   and critical, and that package updates are needed; `audit.overridden` names
-  vulnerable packages that `overrides` in the instance `package.json` pins,
-  which can block the fixed version), `unknown` (the fix succeeded but the
+  vulnerable packages whose version `overrides` in the instance `package.json`
+  sets, which can block the fixed version), `unknown` (the fix succeeded but the
   audit could not be read) or `failed` (the fix errored and no audit could be
   read). `ok` is true for `clean` and `unknown`. The raw npm output is still
   shown below.
