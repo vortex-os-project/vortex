@@ -286,6 +286,18 @@ that differ only in a number (round 1, round 2) are folded into one entry
 drawn as text, never as HTML. Titles are shown to anyone who can open the
 dashboard, so a source should publish short, non-sensitive names.
 
+Resource `kind` is free text too. Four kinds are status-only: `node` (a
+machine of a cluster), `cluster`, `gitops` (a GitOps controller such as Flux)
+and `checks` (a set of health checks). They report a state, meters and counts
+but take no work, so the board draws no work scene (desks, idle robots, a
+queue) for them: in the machines, conveyor and pixel-shop views they are
+shown as status cards (name, state, meters, counts) together in one "Status"
+area under the scenes, and the separate device column leaves them out so no
+card shows twice. The list view and the device column beside it are
+unchanged there. A resource of one of these kinds that does have items keeps
+its scene, so work is never hidden. Every other kind (`gpu`, `bot`, `pc`, …)
+keeps its scene. The list is `STATUS_KINDS` in `now.js`.
+
 ### Origins, deadlines and publishing (optional fields)
 
 A source that gathers values from several places says where each value comes from
