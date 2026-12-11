@@ -196,6 +196,9 @@ export async function migrateLegacyModelCache(
  */
 let libraryDefaultCacheDir: string | null | undefined;
 
+/** Tail of the module-wide load queue (see getPipe in createLocalEmbedder). */
+let loadQueue: Promise<void> = Promise.resolve();
+
 /** The two files transformers 4.x's discovery step reads before any load (see getPipe). */
 async function hasDiscoveryFiles(cacheDir: string, model: string): Promise<boolean> {
   const parts = model.split("/");
@@ -260,7 +263,9 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
 
   async function getPipe() {
     if (pipePromise) return pipePromise;
-    pipePromise = (async () => {
+    // Loads run one at a time across embedders: each sets the library's global
+    // cache folder (below) and needs it to stay put until its load is done.
+    pipePromise = loadQueue.then(async () => {
       // Runtime-resolved specifier: keeps tsc from requiring the module's
       // types at build time. The package is a runtime dependency.
       const specifier = "@huggingface/transformers";
@@ -281,7 +286,8 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
       const pipeline = mod.pipeline;
       // Move the cache out of node_modules (see defaultModelCacheDir), carrying
       // over a model the old in-package cache already holds. The legacy source
-      // is the library's OWN default, captured before we first change it below.
+      // is the library's cache setting as found on the first load (normally its
+      // in-package default), captured before we first change it below.
       if (libraryDefaultCacheDir === undefined) libraryDefaultCacheDir = mod.env?.cacheDir ?? null;
       if (cacheDir) await migrateLegacyModelCache(libraryDefaultCacheDir, cacheDir, model);
       // The new dir is passed per pipeline as `cache_dir`, but 4.x (through at
@@ -297,7 +303,7 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
       // library — the background no-network guarantee, kept on any version.
       if (localFilesOnly) {
         const dir = cacheDir ?? mod.env?.cacheDir ?? null;
-        if (dir && !(await hasDiscoveryFiles(dir, model))) {
+        if (!dir || !(await hasDiscoveryFiles(dir, model))) {
           throw new Error(
             `createLocalEmbedder: model "${model}" is not in the local cache (${dir}) ` +
               `and localFilesOnly is set, so it is not downloaded.`,
@@ -330,7 +336,12 @@ export function createLocalEmbedder(options?: LocalEmbedderOptions): EmbedFn {
         },
       )) as (text: string, opts: unknown) => Promise<{ data: ArrayLike<number> }>;
       return extractor;
-    })();
+    });
+    // The next load waits for this one to settle, success or failure.
+    loadQueue = pipePromise.then(
+      () => undefined,
+      () => undefined,
+    );
     return pipePromise;
   }
 
