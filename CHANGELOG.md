@@ -18,6 +18,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Entries are in reverse-chronological order (newest first).
 
+## [@vortex-os/base 0.18.56] — 2026-12-11
+
+The dashboard release: a renamed "VortEX Command Center", a usage strip, a wide-screen layout with equipment cards, a rebuilt "pixel shop" view, local resource gauges (CPU, memory, GPU), and authenticated remote feeds that are sent only after a local approval.
+
+### Added
+- **Theme switch in the header (`classic` / `ucf`).** `classic` is the existing look and the default; `ucf` is a dark palette (light when the OS prefers light). The choice is remembered in the browser (`vx_theme`); `?theme=ucf` or `?theme=classic` in the address opens with that choice. No external fonts are fetched.
+- **Usage strip.** The header shows, per provider (Claude, Codex), today's tokens on this PC (input + output + cache writes; cache reads only in the tooltip), the remaining weekly allowance and its reset time. No money figures. Refreshed every minute from local session logs without blocking `/api/status` (`GET /api/usage`). Claude's remaining allowance needs `dashboard.usage.claudeLimitsFile` in `.agent/vortex.json` (the file the status line leaves); otherwise it shows "unavailable".
+- **Wide-screen layout and equipment cards.** From 1700px the page splits 68/32 (up to 2200px wide). Each configured machine gets a card with status, up to two running jobs and its gauges; late reports show "stale", machines with nothing reported show "no report", a browser that cannot reach the server shows "not connected", and one broken card never blanks the others. A remote machine may not be named `local` (reserved for this PC).
+- **Model and reasoning effort in the workload view.** Hovering a person or slot shows e.g. "model: claude-sonnet-5-5, medium", read from the session's or sub-agent's own log (never guessed); remote feeds may send optional `model` / `effort`. In the pixel shop a sub-agent stands beside the session that spawned it, joined by a line.
+- **This PC's gauges.** A shared asynchronous collector gathers CPU, memory, GPU, GPU temperature and VRAM every 5 seconds in the background; `/api/now` and `/api/status` only read the stored values (no more blocking `nvidia-smi` per request). Only measured values appear; a failed read keeps the last good value for at most 15 seconds.
+- **Gauge history (`hist`) and background refresh of remote feeds.** Each remote feed is fetched in the background, so `/api/now` no longer waits for a slow or stuck feed; every gauge carries the last 5 minutes (60 points) for small graphs.
+- **Optional `memory` on `vortex-now/1` resources** (what a GPU or unified memory is used for): `{ total, used, unit: "GiB", parts?, safety?, note? }`, validated and normalized by the server (wrong unit, impossible totals and over-full parts are dropped; at most 8 parts, the remainder shown as "other").
+- **GPU memory bar from the AI tools running on this PC.** While a known AI tool (Ollama, ComfyUI and others listed in `dashboard/ai-tools.json`) is using the GPU, the PC card shows a GPU memory bar named after the tools. Detection reads the process list only, makes no network request, and never records or sends command lines; the bar disappears 30 seconds after the tool stops.
+- **Per-model split of that bar (off by default).** With a local runtime enabled in `dashboard.localRuntimes` (currently Ollama, `127.0.0.1` only), the dashboard asks it every 5 seconds in the background and splits the bar into the models resident in GPU memory. With no setting, no request is sent.
+- **Authenticated remote feeds (`dashboard.now.feeds`) with local approval.** Credentials are sent only for the exact request approved on this PC: `vortex dashboard feeds approve <id>` previews the destination and server certificate (no HTTP request) and returns a code, `approve <id> --confirm <code>` records it, and `revoke <id>` withdraws it and returns only after the running server has dropped that feed's data. Any change to the address, header names, environment variable or CA file stops the feed ("changed since approval") until it is approved again. HTTPS only, per-send certificate and name check, no redirects, 512KB body cap; credentials written directly in the config are never sent. `sources` entries that carry credentials follow the same rule, and an id that appears twice across `sources` and `feeds` is rejected everywhere. The approval record lives outside the instance (`~/.vortex/dashboard/`), owner-only, and holds only fingerprints. Existing `sources` with a token or access-proxy headers stay stopped ("not approved") until approved once.
+- **Freshness and provenance for remote values.** A remote value disappears 120 seconds after it was observed (the resource name stays, marked "stale, last seen HH:MM"); a repeated or future timestamp cannot extend the deadline; a clock more than 5 minutes ahead shows "clock skew". Resources, jobs and notices that do not name a listed origin are dropped. A new `publishEpoch` discards the older data, and `withdrawn` removes a feed's data at once. The browser keeps one `/api/now` request in flight per tab and ignores late answers.
+- **Home-network address for a feed (`lan`).** A feed may list a LAN address with its own key and CA; it is used only after a 1-second TLS-only check proves the server is the expected one, otherwise the outer address and key are used. The two addresses are approved separately (`approve <id> --lan`); `revoke` withdraws both. A resource's `counts` limit rose from 6 to 8.
+
+### Changed
+- **Renamed to "VortEX Command Center"; the first block is "Active Workloads"** (Korean: 작업 현황), with matching status wording in all four languages (running / queued / idle / done; "Runners & queues").
+- **The "pixel shop" view is redrawn.** Robots sit at desks (working: lit monitor; idle: dozing; waiting: holding a ticket), slot machines get one desk per slot plus a queue zone, and this PC shows a session tree with its sub-agents. Each machine is one row, its picture on the left and its card on the right; the card has a folded and an expanded form (it expands by itself when a valid `memory` exists or a fresh reading needs attention; clicking or Esc folds it).
+- **Machine status precedence** is now: not connected, stale, no report / unverified, stopped / maintenance, attention, normal; stale data is never shown as "attention".
+
+### Fixed
+- A job whose parent chain loops back on itself is no longer dropped silently from the workload view.
+- The personal-term guard in repository tooling (not shipped) now also rejects hidden characters (bidirectional controls, zero-width and tag characters) and finds the personal-term list from a linked git worktree.
+
+## [@vortex-os/ontos 0.4.6] — 2026-12-11
+
+### Fixed
+- Byte-order-mark handling in the frontmatter, conversation-record and write-back code now spells the BOM as an escape (`U+FEFF` written as a backslash-u escape) instead of an invisible literal character; behavior is unchanged. Test-only: the cross-machine sync check reads its reference scripts from a bundled fixture (not published) and cleans up links portably.
+
+## [@vortex-os/computer-use 0.11.5] — 2026-12-11
+
+### Fixed
+- **The spoken-reply hook now works on macOS.** Before, anything but Windows returned at the first line without a trace. On macOS it plays through the same player as the `speak` tool (neural voice, falling back to `say`), under the same speaking lock and voice schedule; `say` honors `replyVoice.lockWaitMs` and the session's macOS voice. A stuck player is cut off after a watchdog (playback + wait + 60s render) and is not retried; if sound already started and the player fails, the reply is not read again from the start.
+- **Key- and token-shaped strings are masked in spoken replies (Windows too).** Runs of 20+ characters that contain digits or mixed case are read as "masked", applied to the original text before it is trimmed to the spoken length so the front of a cut key is not read. Ordinary long names are still read.
+- **Process start time on macOS.** `ps` there prints an empty column for the unknown `etimes` instead of failing, so the portable `etime` fallback never ran and PID-reuse detection was off on macOS.
+- The macOS player and the voice server watchdog follow `VORTEX_CU_SPEAK_LOCK_WAIT_MS` (60s when unset); the published `modelDir` is absolute; importing the hook no longer runs it.
+- Invisible literal characters in the sources were replaced by escapes of the same value (behavior unchanged).
+
 ## [@vortex-os/computer-use 0.11.4] — 2026-12-08
 
 ### Fixed

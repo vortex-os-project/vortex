@@ -48,6 +48,15 @@ contacts the registry then as well. The "Active Workloads" slot contacts only th
 sources you list in `dashboard.now.sources` and `dashboard.now.feeds` (none by default;
 an authenticated one only after you approved it).
 
+## Page name, usage strip and themes
+
+The page is titled "VortEX Command Center". The header carries a usage strip: per
+provider (Claude, Codex) the tokens used today on this PC and the weekly allowance
+left, read from local logs only (Claude's allowance needs `dashboard.usage.claudeLimitsFile`;
+otherwise it shows "unavailable"). A theme selector switches between `classic` (default)
+and `ucf`; the choice is remembered in the browser, and `?theme=classic` or `?theme=ucf`
+in the address wins over the remembered choice.
+
 ## "Active Workloads" slot (formerly "Running now")
 
 The first section of the dashboard shows what is running right now, so you can
@@ -537,7 +546,13 @@ vortex dashboard feeds approve|revoke <id>   # local approval of an authenticate
 Config (`.agent/vortex.json` → `dashboard`): `autoLaunch` (managed by
 enable/disable), `port` (default 7777), `pagesDir` (optional instance folder of
 extra docs/diagram pages — see `pages.mjs`; must live inside the instance),
-`nowBoard`, `now.sources` and `now.feeds` (see "Active Workloads" slot above).
+`nowBoard`, `now.sources` and `now.feeds` (see "Active Workloads" slot above),
+`aiDetect` and `aiTools` (local AI tool detection, see "Local AI tool detection"),
+`localRuntimes` (opt-in per-model GPU memory, see "Per-model GPU memory"),
+`usage` (`claudeLimitsFile`: path of the file that holds Claude's remaining weekly
+allowance, relative to the instance; network and device paths are refused), and
+`worklogWritingWindowMinutes` (default 60: a worklog changed within this window is
+shown as "writing" and left out of select-all on the extraction page).
 
 ## Layout
 

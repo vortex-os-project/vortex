@@ -2591,7 +2591,7 @@ function extractionPageHtml() {
   function render(){
     var list = rows();
     var busy = running();
-    // ontos 애드온 없음 / 색인 없음 — 오류가 아니라 "애드온 종속 기능" 안내로 보여준다 (2026-08-13).
+    // ontos 애드온 없음 / 색인 없음 — 오류가 아니라 "애드온 종속 기능" 안내로 보여준다.
     var gate = document.getElementById("gate");
     var noAddon = !!(data && !data.available);
     if (noAddon) {
@@ -2695,7 +2695,7 @@ function extractionPageHtml() {
     // conversation mining is the token-heavy path — make the cost explicit at the click.
     // NB: this whole page is a server-side TEMPLATE LITERAL — any backslash escape meant
     // for the BROWSER needs a doubled backslash here (and even comments pass through this
-    // string), or the served script dies with a SyntaxError (2026-07-13, shipped twice).
+    // string), or the served script dies with a SyntaxError.
     if (kind === "conversation" && !confirm(
       "대화 마이닝 " + rels.length + "건을 시작합니다.\\n\\n" +
       "대화 원문을 약 6,000자 조각으로 나눠 조각마다 LLM을 1회씩 호출하는 고비용 작업입니다 — 긴 대화 1건이 수십 회 호출이 될 수 있습니다.\\n\\n진행할까요?")) return;
