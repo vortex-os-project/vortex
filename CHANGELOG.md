@@ -20,9 +20,11 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.18.60] — 2026-12-11
+
 ### Added
 
-- **Always-on rules can be limited to a role.** A `scope: always` memory may carry `roles: [main]` (a list of role names: lowercase letters, digits, `-`). Where the agent runs with `VORTEX_ROLE=<role>` set (for example a bot's container with `VORTEX_ROLE=bot`), the always-on bundle is laid out exactly as usual and then only the bodies of the rules not meant for that role are taken out; one line at the top of the bundle names them, so the agent can still read one when a request needs it. Nothing else in the bundle moves, so it is never larger than the usual one. Without `VORTEX_ROLE` (or with `main`) the bundle is byte-for-byte what it was before, whatever `roles:` says. A malformed `VORTEX_ROLE` or `roles:` value is warned about and loads more, never less. The session-start report and `vortex reindex` say how many rules the role left out.
+- **Always-on rules can be limited to a role.** A `scope: always` memory may carry `roles: [main]` (a list of role names: lowercase letters, digits, `-`). Where the agent runs with `VORTEX_ROLE=<role>` set (for example a bot's container with `VORTEX_ROLE=bot`), the always-on bundle is laid out exactly as usual and then only the bodies of the rules not meant for that role are taken out; one line at the top of the bundle usually names them (it is skipped when longer than what was removed; at most 20 names), so the agent can still read one when a request needs it. Nothing else in the bundle moves, so it is never larger than the usual one. Without `VORTEX_ROLE` (or with `main`) the bundle is byte-for-byte what it was before, whatever `roles:` says. A malformed `VORTEX_ROLE` or `roles:` value is warned about and loads more, never less. The session-start report and `vortex reindex` say how many rules the role left out.
 
 ## [@vortex-os/base 0.18.59] — 2026-12-11
 

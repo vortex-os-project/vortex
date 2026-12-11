@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.59 -->
+<!-- docs-version: 0.18.60 -->
 
 ```
  __   __       _   _____  __
