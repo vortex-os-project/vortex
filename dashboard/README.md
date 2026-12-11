@@ -58,14 +58,14 @@ contacts the registry then as well. The "Active Workloads" slot contacts only th
 sources you list in `dashboard.now.sources` and `dashboard.now.feeds` (none by default;
 an authenticated one only after you approved it).
 
-## Page name, usage strip and themes
+## Page name, usage strip and look
 
 The page is titled "VortEX Command Center". The header carries a usage strip: per
 provider (Claude, Codex) the tokens used today on this PC and the weekly allowance
 left, read from local logs only (Claude's allowance needs `dashboard.usage.claudeLimitsFile`;
-otherwise it shows "unavailable"). A theme selector switches between `classic` (default)
-and `ucf`; the choice is remembered in the browser, and `?theme=classic` or `?theme=ucf`
-in the address wins over the remembered choice.
+otherwise it shows "unavailable"). The page has one look (the `ucf` design, set on `<html data-vx-theme="ucf">`, layered over
+the base CSS); light or dark follows the system setting. There is no theme selector; a
+`vx_theme` value an older version left in the browser is ignored.
 
 ## "Active Workloads" slot (formerly "Running now")
 

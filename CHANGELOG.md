@@ -22,6 +22,7 @@ Entries are in reverse-chronological order (newest first).
 
 ### Changed
 
+- Dashboard: one look only. The `ucf` design (light and dark, following the system) is now always on and the theme selector is gone; the old "classic" CSS stays as its base. A remembered `classic` choice or `?theme=` in the address no longer changes the look.
 - Dashboard: the `vortex doctor` section is titled in plain words ("Installation check (takes tens of seconds, runs on click)"; Korean "설치 상태 점검 …") instead of "System health (doctor · heavy → button)", in all four languages.
 
 ### Fixed
