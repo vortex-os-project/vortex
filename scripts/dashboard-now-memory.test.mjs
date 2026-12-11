@@ -161,7 +161,9 @@ try {
   sb.window = sb;
   vm.runInNewContext(nowJs, sb);
   sb.__vxNowTest.set(d);
-  ok(errs.length === 0 && els.devices.innerHTML.includes("devcard") && els.now.innerHTML.includes("nowhead") && !els.devices.innerHTML.includes("<img src=x"), `the current client renders a response that carries memory (errors: ${errs.length})`);
+  ok(errs.length === 0 && els.now.innerHTML.includes("devcard") && els.now.innerHTML.includes("nowhead") && !els.now.innerHTML.includes("<img src=x"), `the current client renders a response that carries memory (errors: ${errs.length})`);
+  sb.__vxNowTest.view("list");
+  ok(errs.length === 0 && els.devices.innerHTML.includes("devcard") && !els.devices.innerHTML.includes("<img src=x"), `list view: the device column renders it too (errors: ${errs.length})`);
 } finally {
   const dashGone = (dash.exitCode !== null || dash.signalCode !== null) ? Promise.resolve() : new Promise((r) => { dash.once("exit", r); setTimeout(r, 3000); });
   dash.kill();

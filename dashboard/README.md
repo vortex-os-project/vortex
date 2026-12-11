@@ -65,6 +65,11 @@ seconds while the page is visible and offers four views of the same data
 (buttons at the top right, remembered per browser; `#now-a` / `#now-b` /
 `#now-c` / `#now-list` in the address picks one): machines with their slots
 and a queue in front (default), a conveyor, a pixel shop, and a plain list.
+The machines, conveyor and pixel-shop views share one frame: one row per
+resource, with that view's scene on the left and the resource's device card
+(state, meters, memory, its running work) on the right edge of the same row.
+The meters are on the card, so the scenes do not repeat them as tiles. The
+list view keeps the separate device column beside it.
 Hover, focus or click an item for a detail layer (click pins it; Esc closes).
 
 **This PC.** Claude Code hooks wired by `vortex init` / `vortex update` call
@@ -292,8 +297,7 @@ and `checks` (a set of health checks). They report a state, meters and counts
 but take no work, so the board draws no work scene (desks, idle robots, a
 queue) for them: in the machines, conveyor and pixel-shop views they are
 shown as status cards (name, state, meters, counts) together in one "Status"
-area under the scenes, and the separate device column leaves them out so no
-card shows twice. The list view and the device column beside it are
+area under the scene rows. The list view and the device column beside it are
 unchanged there. A resource of one of these kinds that does have items keeps
 its scene, so work is never hidden. Every other kind (`gpu`, `bot`, `pc`, …)
 keeps its scene. The list is `STATUS_KINDS` in `now.js`.
@@ -492,7 +496,7 @@ memory, and splits the GPU memory bar into one part per model (model name and VR
 ### Local meters and the collector
 
 The local resource ("This PC") carries meters measured on the machine running the dashboard, so they
-also show in every view that draws meters (device card, machines and queues, conveyor tiles, summary).
+also show in every view that draws meters (the device card in each scene row and in the list view's device column, the summary).
 Labels are plain English words (`CPU`, `Memory`, `GPU`, `GPU temp`, `VRAM`), shown as written, like the
 labels a remote source sends. Meters: CPU % (from the difference between two samples), system memory
 in GiB (used of total), GPU % and temperature, VRAM in GiB (used of total). Only values actually

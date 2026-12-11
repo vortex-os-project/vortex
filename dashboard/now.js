@@ -389,9 +389,10 @@
     return res.s + (res.more ? T(res.x + 2, y, tr("more", res.more), "sm") : "");
   }
   // a resource's frame: title on the left, its note on the right, summary numbers between them
-  function zoneR(r, x, y, w, h) {
+  // wall === false: the title and note only, no frame (the row panel around the scene is the frame)
+  function zoneR(r, x, y, w, h, wall = true) {
     const title = resLabel(r) + resState(r), note = r.note ? clip(r.note, 60) : "";
-    return zone(x, y, w, h, title, note) + countChips(r, x + 24 + textW(title, 13, 700), y + 20, x + w - 24 - (note ? textW(note, 11.5) : 0));
+    return (wall ? zone(x, y, w, h, title, note) : T(x + 12, y + 20, title, "zt") + (note ? T(x + w - 12, y + 20, note, "sm", "end") : "")) + countChips(r, x + 24 + textW(title, 13, 700), y + 20, x + w - 24 - (note ? textW(note, 11.5) : 0));
   }
   // a figure per kind of work: people for sessions and agents, objects for machine-like work
   function figure(it, cx, cy) {
@@ -403,8 +404,11 @@
   }
 
   // ── view A: machines and queues ──
-  function sceneA(res) {
-    const W = 1120; let y = 12, s = "";
+  // opt as for sceneC: tiles === false (no meter tiles, the row's card shows the meters), wall === false (no zone
+  // frame, the row panel is the frame), W (scene width in units, default 1120)
+  const NO_TILES = { pos: [], h: 0, w: 0 };
+  function sceneA(res, opt = {}) {
+    const W = opt.W || 1120; let y = 12, s = "";
     for (const r of res) {
       FLAT = r.flat;
       // hard cap: the server already clamps, but never draw an unbounded number of boxes
@@ -414,12 +418,12 @@
         ? Math.max(150, Math.min(250, Math.floor((W - 120) / Math.min(slots, 4)) - 8))
         : Math.max(130, Math.min(200, Math.floor(560 / Math.min(slots, 4))));
       const rows = Math.ceil(slots / 4);
-      const tl = tilesLayout(r, W - 96);
+      const tl = opt.tiles === false ? NO_TILES : tilesLayout(r, W - 96);
       const meterH = tl.h ? tl.h + 6 : 0;
       const lanes = laneRows(r);
       const lanesH = lanes ? lanes.length * 36 + 8 : 0;
       const h = 80 + Math.max(rows * 128, lanesH) + meterH + (r.idle.length || r.finished.length ? 44 : 0);
-      s += zoneR(r, 16, y, W - 32, h);
+      s += zoneR(r, 16, y, W - 32, h, opt.wall !== false);
       // machine body on the right, queue walks in from the left
       const mx = leftAligned ? 36 : W - 32 - Math.min(slots, 4) * (winW + 8) - 24, my = y + 34;
       const mw = Math.min(slots, 4) * (winW + 8) + 16, mh = rows * 128 + 8;
@@ -473,9 +477,9 @@
     return { svg: s, w: W, h: y };
   }
 
-  // ── view B: conveyor ──
-  function sceneB(res) {
-    const W = 1120; let y = 12, s = "";
+  // ── view B: conveyor ── (opt as for sceneA)
+  function sceneB(res, opt = {}) {
+    const W = opt.W || 1120; let y = 12, s = "";
     for (const r of res) {
       FLAT = r.flat;
       const slotted = !!r.slots;
@@ -488,11 +492,11 @@
       const lanes0 = laneRows(r);
       const lanes = lanes0 && r.idle.length ? [...lanes0, { lane: { id: "_held", label: tr("held") }, i: 5, items: r.idle }] : lanes0;
       const lanesH = lanes ? lanes.length * 36 : 0;
-      const tl = tilesLayout(r, W - 72);
+      const tl = opt.tiles === false ? NO_TILES : tilesLayout(r, W - 72);
       const meterH = tl.h ? tl.h + 4 : 0;
       const bodyH = Math.max(stationH, lanesH, 120);
       const h = 44 + bodyH + 26 + meterH + 10;
-      s += zoneR(r, 16, y, W - 32, h);
+      s += zoneR(r, 16, y, W - 32, h, opt.wall !== false);
       const top = y + 36, by = top + bodyH + 4;
       // the belt runs under everything: waiting → station → finished
       s += `<rect class="belt" x="36" y="${by}" width="${W - 72}" height="16" rx="8"/><line class="beltline" x1="44" y1="${by + 8}" x2="${W - 44}" y2="${by + 8}"/>`;
@@ -706,7 +710,7 @@
     for (const g of groups) g.ks.sort(by);
     return groups.sort((x, y) => by(x.p, y.p));
   }
-  // opt.tiles === false: no meter tiles (the pixel-shop rows show the meters on the device card);
+  // opt.tiles === false: no meter tiles (the scene rows show the meters on the device card);
   // opt.defs === false: the robot symbols are already in the page (drawn by the first row);
   // opt.wall === false: no frame of its own (the row panel is the frame); opt.W: scene width in units (default 1120)
   function sceneC(res, opt = {}) {
@@ -927,14 +931,13 @@
     try { if (r && typeof r.label === "string" && r.label) name = r.label; else if (r && typeof r.id === "string") name = r.id; } catch { /* keep "?" */ }
     return `<div class="devcard stale" data-state="unknown"><div class="dh"><span class="dd d-unknown"></span><b class="dn">${esc(name)}</b><span class="ds">${esc(tr("devUnavail"))}</span></div></div>`;
   }
-  // skip: ids of resources whose card is already on the board (the Status area), so they are not drawn twice
-  function deviceCardsHtml(resources, sources, now, items, offline, skip) {
+  // the separate #devices column (list view only)
+  function deviceCardsHtml(resources, sources, now, items, offline) {
     const list = (Array.isArray(resources) ? resources : []).filter((r) => r && typeof r === "object");
     const srcList = (Array.isArray(sources) ? sources : []).filter((s) => s && typeof s === "object");
     const byIdSrc = new Map(srcList.map((s) => [String(s.id), s]));
-    const skipped = skip instanceof Set ? list.filter((r) => skip.has(r.id)).length : 0;
     // every card is drawn on its own: one bad entry becomes a small placeholder, the others still show
-    const cards = (skipped ? list.filter((r) => !skip.has(r.id)) : list).map((r) => {
+    const cards = list.map((r) => {
       try { return oneDeviceCard(r, sourceOf(r.id, byIdSrc), items, !!offline, now, false); } catch { return brokenDeviceCard(r); }
     });
     // a configured source that reported no resource (failed first fetch, or an empty report) still gets a card
@@ -946,15 +949,15 @@
         cards.push(oneDeviceCard({ id: sid, label, state: "unknown" }, s, null, !!offline, now, true));
       } catch { cards.push(brokenDeviceCard({ id: String(s.id) })); }
     }
-    return cards.length || skipped ? cards.join("") : `<div class="muted">${esc(tr("devNone"))}</div>`;
+    return cards.length ? cards.join("") : `<div class="muted">${esc(tr("devNone"))}</div>`;
   }
   // A failure while drawing the cards must never stop the Active Workloads render: logged once, then ignored.
   let devErrLogged = false;
-  function renderDevices(skip) {
+  function renderDevices() {
     const el = document.getElementById("devices");
     if (!el) return;
     try {
-      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now(), DOC.items, !!ERR, skip) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now(), DOC.items, !!ERR) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
     } catch (e) {
       if (!devErrLogged) { devErrLogged = true; try { console.error("[now] device cards failed:", e); } catch { /* no console */ } }
     }
@@ -989,7 +992,7 @@
   // Esc: closes the given card (or every open one) and drops its user pin; an auto-opened card stays closed
   // until its reason changes (see sig above)
   function escCards(key) {
-    // cards are on screen in the pixel-shop rows and in the Status area (views A, B and C); DRAWN holds them
+    // cards are on screen in the scene rows and in the Status area (views A, B and C); DRAWN holds them
     if (!DRAWN.size) return false;
     let changed = false;
     // only cards that are on screen right now (a state kept for a card that is not drawn is left alone)
@@ -1067,7 +1070,7 @@
     return `<svg class="spk" viewBox="0 0 ${SP_W} ${SP_H}" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="${d}"/></svg>`;
   }
   const CS_DOT = { ok: "d-ok", busy: "d-busy", maint: "d-maint", down: "d-down", warn: "d-warn", unk: "d-unknown", stale: "d-stale", disc: "d-stale" };
-  // The card of the pixel-shop view. Priority of its state: disconnected > stale > maintenance / down > warning > ok.
+  // The card of a scene row (views A, B and C) and of the Status area. Priority of its state: disconnected > stale > maintenance / down > warning > ok.
   // A warning is judged on the DISPLAYED values (meterLevel) and only for fresh data: stale data shows "stale".
   // opt.counts: also show the resource's summary numbers (`counts`) as chips; a status card has no scene whose sign
   // would show them
@@ -1132,18 +1135,20 @@
     const left = rw - 24 - (vw < 1280 ? 0 : Math.min(380, Math.max(340, vw * 0.19)) + 16);
     return Math.max(1120, Math.min(2000, Math.floor(left)));
   }
-  function rowsHtml(res, W) {
+  // view "a", "b" or "c" picks the scene drawn in each row; the row frame and the card are the same in all three
+  function rowsHtml(res, W, view) {
     const now = Date.now(), offline = !!ERR;
     const srcList = (Array.isArray(DOC.sources) ? DOC.sources : []).filter((x) => x && typeof x === "object");
     const byIdSrc = new Map(srcList.map((x) => [String(x.id), x]));
     const card = (fn) => { try { return fn(); } catch { return ""; } };
     let h = "", first = true;
     for (const r of res) {
-      const sc = sceneC([r], { tiles: false, defs: first, wall: false, W });
+      const sc = view === "a" ? sceneA([r], { tiles: false, wall: false, W }) : view === "b" ? sceneB([r], { tiles: false, wall: false, W })
+        : sceneC([r], { tiles: false, defs: first, wall: false, W });
       first = false;
       const real = (DOC.resources || []).includes(r) || (DOC.resources || []).some((x) => x && x.id === r.id);
       const cd = real ? card(() => rowCardHtml(r, sourceOf(r.id, byIdSrc), DOC.items, offline, now, false)) || brokenDeviceCard(r) : "";
-      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene" data-scroll="shop|${esc(cardKey(r, sourceOf(r.id, byIdSrc)))}"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
+      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene" data-scroll="${view === "c" ? "shop" : "scene|" + view}|${esc(cardKey(r, sourceOf(r.id, byIdSrc)))}"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
         (cd ? `<div class="devside">${cd}</div>` : "") + `</section>`;
     }
     for (const x of srcList) {
@@ -1171,16 +1176,17 @@
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
     hoverId = null; // the DOM is replaced below: what is under the pointer is unknown until it moves
-    // the separate #devices column is only hidden (by CSS, on this class) while the pixel-shop view is shown
+    // Views A, B and C share one frame: one row per resource (its scene on the left, its device card on the right).
+    // The separate #devices column is hidden (by CSS, on this class) in them and is shown only by the list view.
+    const rows = VIEW !== "list";
     const wide = typeof root.closest === "function" ? root.closest(".wide") : null;
-    if (wide && wide.classList) wide.classList.toggle("rows", VIEW === "c");
-    DRAWN.clear(); // the device cards drawn by this render (pixel-shop rows and the Status area)
+    if (wide && wide.classList) wide.classList.toggle("rows", rows);
+    DRAWN.clear(); // the device cards drawn by this render (scene rows and the Status area)
     // Status-only resources (STATUS_KINDS) get no work scene in views A, B and C: they are drawn as cards in the
-    // Status area under the scenes, and the separate #devices column (views A and B) leaves them out so no card
-    // shows twice. The list view has no Status area, so there #devices keeps every card.
+    // Status area under the rows. The list view has no rows and no Status area, so there #devices keeps every card.
     const res = DOC ? model() : [];
-    const stat = VIEW === "list" ? [] : res.filter(isStatusRes), work = stat.length ? res.filter((r) => !stat.includes(r)) : res;
-    if (VIEW !== "c") renderDevices(stat.length ? new Set(stat.map((r) => r.id)) : null);
+    const stat = rows ? res.filter(isStatusRes) : [], work = stat.length ? res.filter((r) => !stat.includes(r)) : res;
+    if (!rows) renderDevices();
     const tabs = [["a", "viewA"], ["b", "viewB"], ["c", "viewC"], ["list", "viewList"]]
       .map(([v, k]) => `<button role="tab" data-view="${v}" aria-selected="${VIEW === v}" tabindex="${VIEW === v ? 0 : -1}">${esc(tr(k))}</button>`).join("");
     let body;
@@ -1189,15 +1195,12 @@
       const any = (DOC.items || []).length > 0;
       if (VIEW === "list") body = any ? listView(res) : `<div class="muted">${esc(tr("empty"))}</div>`;
       else {
-        if (VIEW === "c") body = rowsHtml(work, sceneWidth(root));
-        else if (!work.length) body = "";
-        else { const sc = (VIEW === "b" ? sceneB : sceneA)(work); body = `<div class="nowscene" data-scroll="scene|${VIEW}"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>`; }
-        body += statusHtml(stat) + (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(work);
+        body = rowsHtml(work, sceneWidth(root), VIEW) + statusHtml(stat) + (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(work);
       }
       body += sourcesLine();
       if (ERR) body += `<div class="muted" style="margin-top:4px">⚠ ${esc(tr("noConn"))}</div>`;
-      // card states are pruned only by a render that drew a set of cards (a view without cards keeps them all)
-      if (VIEW === "c" || stat.length) pruneCards(DRAWN);
+      // card states are pruned only by a render that drew a set of cards (the list view draws none: it keeps them all)
+      if (rows) pruneCards(DRAWN);
     }
     // focus comes back to the same scene item, tab or card toggle after the rebuild
     const ae = document.activeElement;
@@ -1287,7 +1290,7 @@
   //   1. a menu is open: only the menu closes (menu.js does it and marks the event as handled)
   //   2. any tooltip is visible, pinned or shown by hover / focus: only the tooltip closes, and it is not shown
   //      again until the pointer leaves its item (or the focus moves to another item)
-  //   3. pixel-shop view only: the card that has the focus collapses (every open drawn card when none has it);
+  //   3. views A, B and C (the list view draws no card): the card that has the focus collapses (every open drawn card when none has it);
   //      the focus stays on the card's toggle
   // Returns the layer that was closed: "menu" | "tip" | "cards" | "none".
   function onEscape(e) {
@@ -1448,9 +1451,9 @@
     document.addEventListener("visibilitychange", () => { if (document.hidden) return; expireDoc(Date.now()); render(); poll(); });
     // the page's language switch re-renders labels on the next paint
     document.getElementById("lang")?.addEventListener("change", () => setTimeout(render, 0));
-    // the pixel-shop scene is drawn to the room the row has, so a resize redraws it (once the resizing pauses)
+    // a row's scene (views A, B and C) is drawn to the room the row has, so a resize redraws it (once the resizing pauses)
     let rt = null;
-    window.addEventListener("resize", () => { if (VIEW !== "c") return; clearTimeout(rt); rt = setTimeout(render, 150); });
+    window.addEventListener("resize", () => { if (VIEW === "list") return; clearTimeout(rt); rt = setTimeout(render, 150); });
   }
   window.__vxNowTest = { onEscape, showTip: (el) => showPop(el), tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
