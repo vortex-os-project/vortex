@@ -193,6 +193,7 @@ import { planTargets, changelogDigest, runUpgrade, cleanNpmEnv } from "../dist/u
 import { isTransientReconcileFailure, syncReconcileRetryDue, parseStartSource } from "../dist/cli-dispatch.js";
 import { isFreshStartSource, assessSecretsTracking } from "../dist/session-start-report.js";
 import * as reportModule from "../dist/session-start-report.js";
+import { buildAlwaysOnBundle, roleNoteLine } from "../dist/always-on-bundle.js";
 const ontosConflictNoticeEmitted = reportModule.ontosConflictNoticeEmitted;
 // Temp-dir cleanup options: detached background workers that a session-start run
 // launches can hold a temp instance as their working directory for a moment
@@ -210,6 +211,8 @@ const fail = (...a) => {
 // Run inside a Claude Code hook or a shell that exported it, CLAUDE_PROJECT_DIR
 // would point the code under test at a real instance — never let it leak in.
 delete process.env.CLAUDE_PROJECT_DIR;
+// A role set by the environment (a bot's container) would change every bundle built below.
+delete process.env.VORTEX_ROLE;
 
 const tmp = await mkdtemp(join(tmpdir(), "vortex-session-rituals-"));
 log("temp repo root:", tmp);
@@ -1135,6 +1138,248 @@ try {
       }
     } finally {
       await rm(fRoot, RM_TMP);
+    }
+  }
+
+  // always-on bundle — roles (`roles:` frontmatter + `VORTEX_ROLE`). `main` (the
+  // default) never reads `roles:`, so its bundle is the one built before roles
+  // existed. Another role gets the `main` layout with only the loaded body
+  // blocks of the rules not meant for it deleted, and one `Role:` line naming them.
+  {
+    const rRoot = await mkdtemp(join(tmpdir(), "vortex-bundle-roles-"));
+    try {
+      let n = 0;
+      const fresh = async (files, config) => {
+        const root = join(rRoot, `i${n++}`);
+        await mkdir(join(root, ".agent", "guides", "coding", "default"), { recursive: true });
+        await writeFile(join(root, ".agent", "guides", "coding", "default", "bugfix.md"), "# bugfix\n", "utf8");
+        if (config) await writeFile(join(root, ".agent", "vortex.json"), JSON.stringify(config), "utf8");
+        await mkdir(join(root, "data", "_memory"), { recursive: true });
+        for (const [rel, text] of Object.entries(files)) {
+          const p = join(root, "data", ...rel.split("/"));
+          await mkdir(dirname(p), { recursive: true });
+          await writeFile(p, text, "utf8");
+        }
+        return makeContext(root);
+      };
+      const rule = (priority, roles, body, extra = "") =>
+        `---\nscope: always\npriority: ${priority}\n${roles === undefined ? "" : `roles: ${roles}\n`}${extra}---\n\n${body}\n`;
+      const build = (ctx, role) => buildAlwaysOnBundle(ctx, role === undefined ? {} : { VORTEX_ROLE: role });
+      const withoutRev = (text) => text.slice(text.indexOf("\n") + 1);
+      const roleLines = (text) => text.split("\n").filter((l) => l.startsWith("Role: "));
+      const words = (tag, count) => Array.from({ length: count }, (_, i) => `${tag}-${i}`).join(" ");
+
+      // (1) No VORTEX_ROLE, or `main`: byte-identical whatever `roles:` says —
+      // the same input with every `roles:` line removed is the reference.
+      const tagged = {
+        "_memory/r-review.md": rule(1, "[review]", "review body"),
+        "_memory/r-empty.md": rule(2, "[]", "empty-roles body"),
+        "_memory/r-bad.md": rule(3, '"Bad Role"', "bad body"),
+        "_memory/r-map.md": rule(4, "{ a: 1 }", "map body"),
+        "_memory/r-main.md": rule(5, "[main]", "main-only body"),
+        "_memory/r-plain.md": rule(6, undefined, "plain body"),
+        "_memory/r-long.md": rule(7, "[main, bot]", words("long", 900)),
+        "_memory/fb-hint.md": "---\ntype: feedback\ndescription: a hint row\nroles: [main]\n---\n\nhint\n",
+        "_guides/writing/style.md": "# Style guide\n",
+      };
+      const stripped = Object.fromEntries(Object.entries(tagged).map(([k, v]) => [k, v.replace(/^roles: .*\n/m, "")]));
+      const same1 = [];
+      for (const config of [undefined, { memory: { alwaysOnBudgetChars: 2000 } }]) {
+        const ref = await build(await fresh(stripped, config));
+        const tCtx = await fresh(tagged, config);
+        for (const role of [undefined, "", "main"]) {
+          const b = await build(tCtx, role);
+          same1.push(b.content === ref.content && b.role === "main" && b.roleOmitted === 0 && !b.warnings.some((w) => w.includes("roles")));
+        }
+      }
+      if (same1.some((ok) => !ok)) {
+        fail(`roles test 1 (main byte-identical): main / no VORTEX_ROLE must ignore roles: entirely, got ${JSON.stringify(same1)}`);
+      } else {
+        log("roles test 1 (main byte-identical) OK (unset, empty and main equal the roles-free input, default and tight budget, no roles warnings)");
+      }
+
+      // (2) VORTEX_ROLE=bot: only the loaded [main] blocks go; everything else
+      // (other bodies, demoted list, situation table, coding paths) is the main text.
+      const mainBody = words("mainonly", 120);
+      const twoCtx = await fresh({
+        "_memory/u-first.md": rule(1, undefined, words("first", 60)),
+        "_memory/m-only.md": rule(2, "[main]", mainBody),
+        "_memory/mb-both.md": rule(3, "[main, bot]", words("both", 40)),
+        "_memory/u-last.md": rule(4, undefined, words("last", 40)),
+        "_memory/fb-hint.md": "---\ntype: feedback\ndescription: a hint row\nroles: [main]\n---\n\nhint\n",
+        "_guides/writing/style.md": "# Style guide\n",
+      });
+      const main2 = await build(twoCtx);
+      const bot2 = await build(twoCtx, "bot");
+      const note2 = "Role: bot — left out for this role: m-only (read data/_memory/<name>.md if a request needs it).";
+      const expected2 = withoutRev(main2.content).replace(`### m-only\n${mainBody}\n\n`, "");
+      const got2 = withoutRev(bot2.content).replace(`\n${note2}\n`, "");
+      if (bot2.content.includes("mainonly-") || !bot2.content.includes("### mb-both") || !bot2.content.includes("### u-last")) {
+        fail("roles test 2 (bot drops main-only): the [main] body must go, [main, bot] and untagged bodies must stay");
+      } else if (JSON.stringify(roleLines(bot2.content)) !== JSON.stringify([note2]) || bot2.content.split("\n")[2] !== note2) {
+        fail(`roles test 2 (bot drops main-only): one Role line right under the rev line, got ${JSON.stringify(roleLines(bot2.content))}`);
+      } else if (expected2 === withoutRev(main2.content) || got2 !== expected2) {
+        fail("roles test 2 (bot drops main-only): apart from the deleted block and the Role line, the bot bundle must be the main bundle character for character");
+      } else if (!/^> always-on rev [0-9a-f]{8} /.test(bot2.content) || bot2.rev === main2.rev || createHash("sha256").update(withoutRev(bot2.content)).digest("hex").slice(0, 8) !== bot2.rev) {
+        fail("roles test 2 (bot drops main-only): the bot bundle keeps the rev line format, with the hash of its own text");
+      } else if (main2.bodies !== 4 || bot2.bodies !== 3 || bot2.roleOmitted !== 1 || bot2.demoted !== 0 || bot2.role !== "bot") {
+        fail(`roles test 2 (bot drops main-only): counters, got main ${main2.bodies}, bot ${bot2.bodies}/${bot2.roleOmitted}/${bot2.demoted}`);
+      } else {
+        log(`roles test 2 (bot drops main-only) OK (main ${main2.content.length} chars, bot ${bot2.content.length}; the rest identical, one Role line)`);
+      }
+      // Deleted blocks shorter than the line it would take: deleted, no line.
+      const tinyCtx = await fresh({ "_memory/m.md": rule(1, "[main]", "x"), "_memory/u.md": rule(2, undefined, "kept body") });
+      const tinyBot = await build(tinyCtx, "bot");
+      const tinyMain = await build(tinyCtx);
+      if (tinyBot.content.includes("### m\n") || roleLines(tinyBot.content).length !== 0 || tinyBot.roleOmitted !== 1 || tinyBot.content.length >= tinyMain.content.length) {
+        fail("roles test 2b (short block, no line): a block shorter than the Role line is deleted without the line");
+      } else {
+        log("roles test 2b (short block, no line) OK");
+      }
+      // Every body left out: the empty wrapper goes too.
+      const noneBot = await build(await fresh({ "_memory/m.md": rule(1, "[main]", words("only", 80)) }), "bot");
+      if (noneBot.content.includes("always_on_rules>") || noneBot.bodies !== 0 || roleLines(noneBot.content).length !== 1) {
+        fail("roles test 2c (nothing left): with no body left, the wrapper goes and the Role line stays");
+      } else {
+        log("roles test 2c (nothing left) OK (empty wrapper removed, Role line kept)");
+      }
+
+      // (3) A [main] rule that main already listed by name (tight budget) stays
+      // that name line in bot, and is not named on the Role line.
+      const tightCtx = await fresh(
+        {
+          "_memory/a-main.md": rule(1, "[main]", words("amain", 50)),
+          "_memory/b-plain.md": rule(2, undefined, words("bplain", 10)),
+          "_memory/z-main-late.md": rule(9, "[main]", words("late", 400), "description: the late main-only rule\n"),
+        },
+        { memory: { alwaysOnBudgetChars: 2000 } },
+      );
+      const main3 = await build(tightCtx);
+      const bot3 = await build(tightCtx, "bot");
+      const nameLine3 = "- z-main-late — the late main-only rule";
+      const roles3 = roleLines(bot3.content);
+      if (main3.demoted !== 1 || !main3.content.includes(nameLine3)) {
+        fail(`roles test 3 (demoted stays): fixture must demote z-main-late in main, got demoted=${main3.demoted}`);
+      } else if (!bot3.content.includes(nameLine3) || bot3.demoted !== 1 || bot3.roleOmitted !== 1 || roles3.length !== 1 || roles3[0].includes("z-main-late") || !roles3[0].includes("a-main")) {
+        fail(`roles test 3 (demoted stays): a demoted [main] rule must stay a name line and not be on the Role line, got ${JSON.stringify(roles3)}`);
+      } else {
+        log("roles test 3 (demoted stays) OK (name line kept, Role line names only the deleted body)");
+      }
+
+      // (4) Switching roles, writing the same file: overwritten every time
+      // (each one is a pristine generated bundle), and the cost measure reads it.
+      const seq4 = [];
+      for (const role of ["main", "bot", "main", "bot"]) {
+        const r = await generateAlwaysOnBundle(twoCtx, { VORTEX_ROLE: role });
+        const onDisk = await readFile(r.path, "utf8");
+        seq4.push({ role, changed: r.changed, blocked: r.notRefreshed, ok: onDisk === (await build(twoCtx, role)).content, cost: measureRuleCost(twoCtx).bundle === onDisk.length });
+      }
+      if (seq4.some((s) => !s.changed || s.blocked !== null || !s.ok || !s.cost)) {
+        fail(`roles test 4 (role switch overwrites): main → bot → main → bot must rewrite the file each time, got ${JSON.stringify(seq4)}`);
+      } else {
+        log("roles test 4 (role switch overwrites) OK (4 writes, each changed, none refused, measured as generated)");
+      }
+
+      // (5) Over random inputs: the bot bundle is never larger than main, and
+      // apart from its rev and Role lines it is main with lines taken out.
+      let seed = 20261211;
+      const rnd = (k) => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed % k;
+      };
+      const roleChoices = [undefined, "[main]", "[bot]", "[main, bot]", "[]", '"Bad"', "[review]"];
+      let worst5 = null;
+      let omitted5 = 0;
+      for (let t = 0; t < 25; t++) {
+        const files = {};
+        const count = 2 + rnd(10);
+        for (let i = 0; i < count; i++) {
+          files[`_memory/r${t}-${i}.md`] = rule(rnd(5), roleChoices[rnd(roleChoices.length)], words(`b${i}`, 2 + rnd(700)));
+        }
+        if (rnd(2)) files["_guides/ops/run.md"] = "# Run guide\n";
+        const ctx = await fresh(files, { memory: { alwaysOnBudgetChars: [2000, 4000, 16000][rnd(3)] } });
+        const m = await build(ctx);
+        for (const role of ["bot", "review"]) {
+          const b = await build(ctx, role);
+          omitted5 += b.roleOmitted;
+          const mLines = withoutRev(m.content).split("\n");
+          let j = 0;
+          const subset = withoutRev(b.content)
+            .split("\n")
+            .filter((l, i, all) => !(l.startsWith("Role: ") || (l === "" && all[i + 1]?.startsWith("Role: "))))
+            .every((l) => {
+              while (j < mLines.length && mLines[j] !== l) j++;
+              return j++ < mLines.length;
+            });
+          if (b.content.length > m.content.length || !subset) worst5 ??= { t, role, bot: b.content.length, main: m.content.length, subset };
+        }
+      }
+      if (worst5) {
+        fail(`roles test 5 (never larger): ${JSON.stringify(worst5)}`);
+      } else if (omitted5 === 0) {
+        fail("roles test 5 (never larger): the random inputs never left a body out — the test exercised nothing");
+      } else {
+        log(`roles test 5 (never larger) OK (25 random inputs x 2 roles, ${omitted5} bodies left out in all, bot <= main and a subset of it every time)`);
+      }
+
+      // (6) A malformed VORTEX_ROLE or roles: warns and loads more, never less.
+      const badRole = await build(twoCtx, "Bot!");
+      const badCtx = await fresh({
+        "_memory/bad-str.md": rule(1, '"Bad Role"', "bad-str body"),
+        "_memory/bad-empty.md": rule(2, "[]", "bad-empty body"),
+        "_memory/bad-item.md": rule(3, '[bot, "No Way"]', "bad-item body"),
+        "_memory/bad-late.md": rule(9, "main", words("badlate", 900)),
+      }, { memory: { alwaysOnBudgetChars: 2000 } });
+      const badBot = await build(badCtx, "bot");
+      const warned = (slug) => badBot.warnings.some((w) => w.startsWith(`memory ${slug}: roles `) && w.endsWith("loaded for every role"));
+      if (badRole.role !== "main" || badRole.content !== main2.content || !badRole.warnings.some((w) => w.includes('VORTEX_ROLE "Bot!" is not a role name') && w.includes('using "main"'))) {
+        fail(`roles test 6 (malformed): a malformed VORTEX_ROLE must warn and fall back to main, got ${badRole.role} ${JSON.stringify(badRole.warnings)}`);
+      } else if (!["bad-str", "bad-empty", "bad-item", "bad-late"].every(warned) || badBot.roleOmitted !== 0 || !["bad-str body", "bad-empty body", "bad-item body"].every((s) => badBot.content.includes(s))) {
+        fail(`roles test 6 (malformed): a malformed roles: must warn (demoted rules too) and load the rule for every role, got ${JSON.stringify(badBot.warnings)}`);
+      } else {
+        log("roles test 6 (malformed) OK (bad VORTEX_ROLE → main + warning; string, empty list, bad item → warning + loaded)");
+      }
+
+      // (9) Counters after deletion, and the report line.
+      const cntCtx = await fresh({
+        "_memory/t-main.md": rule(1, "[main]", words("cut", 900)),
+        "_memory/f-plain.md": rule(2, undefined, "full plain body"),
+      });
+      const main9 = await build(cntCtx);
+      const bot9 = await build(cntCtx, "bot");
+      const rep9r = await collectSessionStartReport(cntCtx, { environment: null });
+      const line = (b) => renderSessionStartReport(rep9r, { alwaysOn: { ...b, path: "x", relPath: "data/_indexes/always-on.md", charsUsed: b.content.length, changed: false, readNow: [] } }).split("\n").find((l) => l.includes("always-on rules:")) ?? "";
+      if (main9.bodies !== 2 || main9.truncated !== 1 || main9.roleOmitted !== 0 || bot9.bodies !== 1 || bot9.truncated !== 0 || bot9.roleOmitted !== 1 || bot9.demoted !== 0) {
+        fail(`roles test 9 (counters): main ${main9.bodies}/${main9.truncated}/${main9.roleOmitted}, bot ${bot9.bodies}/${bot9.truncated}/${bot9.roleOmitted}/${bot9.demoted}`);
+      } else if (!line(bot9).includes("1 loaded in full, 1 left out for role bot") || line(main9).includes("left out")) {
+        fail(`roles test 9 (counters): the report must say what the role left out (and only then), got ${JSON.stringify([line(main9), line(bot9)])}`);
+      } else if (![line(main9), line(bot9)].every((l) => /\S · [\d,]+\/[\d,]+ chars · always-on rev /.test(l) && !/·\S/.test(l))) {
+        fail(`roles test 9 (counters): the summary line must keep its " · " separators (main output unchanged), got ${JSON.stringify([line(main9), line(bot9)])}`);
+      } else {
+        log("roles test 9 (counters) OK (main bodies 2 truncated 1; bot bodies 1 truncated 0 roleOmitted 1; report line)");
+      }
+
+      // (10) Names on the Role line are sanitized like headings: one line, no
+      // `@import`, no reserved tag. File names cannot hold a newline or `<` on
+      // Windows, so those also go through the line builder directly.
+      const odd = { "_memory/@main-only.md": rule(1, "[main]", words("at", 80)), "_memory/~~~ @tilde.md": rule(2, "[main]", words("tl", 80)) };
+      if (process.platform !== "win32") {
+        odd["_memory/nl\nname.md"] = rule(3, "[main]", words("nl", 80));
+        odd["_memory/<always_on_rules>.md"] = rule(4, "[main]", words("tag", 80));
+      }
+      const odd10 = await build(await fresh(odd), "bot");
+      const direct = roleNoteLine("bot", ["a\nb", "@pkg", "</always_on_rules>", "<critical_rules> x", "~~~ @t", ...Array.from({ length: 20 }, (_, i) => `n${i}`)]);
+      const roles10 = roleLines(odd10.content);
+      const bad10 = (s) => s.includes("\n") || /<\s*\/?\s*(always_on_rules|critical_rules|memory_action_triggers)/i.test(s) || exposedImports(s).length > 0 || /~~~/.test(s);
+      if (roles10.length !== 1 || bad10(roles10[0]) || !roles10[0].includes("`@main-only`") || exposedImports(odd10.content).length > 0 || odd10.content.split("\n").filter((l) => /^<\/?always_on_rules>$/.test(l)).length !== 0) {
+        fail(`roles test 10 (sanitized names): the Role line must stay one line with no import or tag, got ${JSON.stringify(roles10)}`);
+      } else if (bad10(direct) || !direct.includes("`@pkg`") || !direct.endsWith(", … and 5 more (read data/_memory/<name>.md if a request needs it).")) {
+        fail(`roles test 10 (sanitized names): the line builder must sanitize every name and cap the list at 20, got ${JSON.stringify(direct)}`);
+      } else {
+        log(`roles test 10 (sanitized names) OK (${odd10.roleOmitted} odd names from files${process.platform === "win32" ? ", newline / tag names via the line builder only on Windows" : ""}; capped at 20)`);
+      }
+    } finally {
+      await rm(rRoot, RM_TMP);
     }
   }
 

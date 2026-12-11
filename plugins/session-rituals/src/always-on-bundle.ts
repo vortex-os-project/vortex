@@ -54,6 +54,13 @@ const MAX_ROW_DESC_CHARS = 120;
 const DEFAULT_PRIORITY = 100;
 /** Length of the content hash shown as the bundle's revision. */
 const REV_CHARS = 8;
+/** The role a bundle is built for when `VORTEX_ROLE` names none — it never looks at `roles:`. */
+export const MAIN_ROLE = "main";
+/** A role name (`VORTEX_ROLE`, an entry of a memory's `roles:` list). */
+const ROLE_NAME_RE = /^[a-z0-9-]{1,30}$/;
+const ROLE_NAME_RULE = 'lowercase letters, digits and "-", 1-30 characters';
+/** Names listed on the role line before it says "… and N more". */
+const MAX_ROLE_NOTE_NAMES = 20;
 
 /** The kinds of coding work the coding path table resolves a file for. */
 export const CODING_KINDS = ["principles", "bugfix", "feature", "refactor", "investigate", "ui"] as const;
@@ -92,6 +99,10 @@ export interface AlwaysOnBundleResult {
   readonly truncated: number;
   /** Always-on rules that did not fit and are listed by name only. */
   readonly demoted: number;
+  /** The role the bundle was built for (`VORTEX_ROLE`, else `main`). */
+  readonly role: string;
+  /** Always-on rules whose body was left out because their `roles:` does not include {@link role} (always 0 for `main`). */
+  readonly roleOmitted: number;
   /** Size of the bundle, in characters. */
   readonly charsUsed: number;
   /** The budget it was built against. */
@@ -496,6 +507,8 @@ interface AlwaysRule {
   readonly priority: number;
   readonly body: string;
   readonly description: string;
+  /** The raw `roles:` frontmatter value — read only for a role other than `main`. */
+  readonly roles: unknown;
 }
 
 interface TableRow {
@@ -560,7 +573,7 @@ async function scanMemories(
             `memory ${safeName(slug, MAX_ROW_NAME_CHARS)}: priority ${describeValue(p)} is not an integer — treated as ${DEFAULT_PRIORITY}`,
           );
         }
-        rules.push({ slug, file: name, priority, body: parsed.body.replace(/\r\n?/g, "\n").trim(), description });
+        rules.push({ slug, file: name, priority, body: parsed.body.replace(/\r\n?/g, "\n").trim(), description, roles: fm["roles"] });
         continue;
       }
       // On-demand: a rule with a `when:` line, or one classified as an action
@@ -682,15 +695,63 @@ function isPristineBundle(text: string): boolean {
 }
 
 /**
+ * The role this bundle is built for: `VORTEX_ROLE` when it is a role name,
+ * else `main`. The role belongs to the place the agent runs in (a container,
+ * a machine), so every writer of the bundle there sees the same one.
+ */
+function resolveRole(env: NodeJS.ProcessEnv, warnings: string[]): string {
+  const raw = (env["VORTEX_ROLE"] ?? "").trim();
+  if (!raw) return MAIN_ROLE;
+  if (ROLE_NAME_RE.test(raw)) return raw;
+  warnings.push(`VORTEX_ROLE ${describeValue(raw)} is not a role name (${ROLE_NAME_RULE}) — using "${MAIN_ROLE}"`);
+  return MAIN_ROLE;
+}
+
+/**
+ * Whether an always-on rule is for `role`. No `roles:` means every role; a
+ * value that is not a non-empty list of role names is warned about and read
+ * the same way — a mistake loads more, never less.
+ */
+function ruleIsForRole(rule: AlwaysRule, role: string, warnings: string[]): boolean {
+  const v = rule.roles;
+  if (v === undefined || v === null) return true;
+  if (Array.isArray(v) && v.length > 0 && v.every((r) => typeof r === "string" && ROLE_NAME_RE.test(r))) {
+    return (v as string[]).includes(role);
+  }
+  const what = Array.isArray(v) && v.length === 0 ? "is an empty list" : `${describeValue(v)} is not a list of role names (${ROLE_NAME_RULE})`;
+  warnings.push(`memory ${safeName(rule.slug, MAX_ROW_NAME_CHARS)}: roles ${what} — loaded for every role`);
+  return true;
+}
+
+/**
+ * The one line that says which always-on bodies a role left out. It is a note
+ * for the model only — no program reads it back. Names go through the same
+ * sanitizing as the headings.
+ */
+export function roleNoteLine(role: string, names: readonly string[]): string {
+  const shown = names.slice(0, MAX_ROLE_NOTE_NAMES).map((n) => safeText(n, MAX_ROW_NAME_CHARS));
+  const more = names.length - shown.length;
+  const list = shown.join(", ") + (more > 0 ? `, … and ${more} more` : "");
+  return `Role: ${safeText(role, 30)} — left out for this role: ${list} (read data/_memory/<name>.md if a request needs it).`;
+}
+
+/**
  * Build the bundle text for an instance. Reads `data/_memory`, `data/_guides`
  * and `.agent/vortex.json`; writes nothing.
+ *
+ * For a role other than `main` (`VORTEX_ROLE`), the bundle is first laid out
+ * exactly as for `main`, then the loaded body blocks of the always-on rules
+ * whose `roles:` leaves that role out are deleted — nothing else moves, so the
+ * result is always a subset of the `main` bundle. `main` never reads `roles:`.
  */
-export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
+export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.ProcessEnv = process.env): Promise<{
   content: string;
   rev: string;
   bodies: number;
   truncated: number;
   demoted: number;
+  role: string;
+  roleOmitted: number;
   budget: number;
   warnings: string[];
   codingFallbacks: string[];
@@ -698,6 +759,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
 }> {
   const cfg = readBundleConfig(ctx);
   const warnings = cfg.warnings;
+  const role = resolveRole(env, warnings);
   const { paths: codingPaths, fallbacks: codingFallbacks, partial: codingPartial } = resolveCodingPaths(ctx, cfg.coding);
   const { rules, rows: memoryRows } = await scanMemories(ctx, warnings);
   const rows = [...(await scanUserGuides(ctx)), ...memoryRows].sort(
@@ -729,7 +791,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
   const wrapOpen = ["", "<always_on_rules>"];
   const wrapClose = ["", "</always_on_rules>"];
   const wrapCost = cost(wrapOpen) + cost(wrapClose);
-  const loaded: string[] = [];
+  const loaded: { rule: AlwaysRule; lines: string[]; truncated: boolean }[] = [];
   const demoted: AlwaysRule[] = [];
   let bodies = 0;
   let truncated = 0;
@@ -737,7 +799,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
     const block = ruleBlock(rule);
     const need = cost(block.lines) + (bodies === 0 ? wrapCost : 0);
     if (used + need <= bodyLimit) {
-      loaded.push(...block.lines);
+      loaded.push({ rule, ...block });
       used += need;
       bodies++;
       if (block.truncated) truncated++;
@@ -745,7 +807,8 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
       demoted.push(rule);
     }
   }
-  if (bodies > 0) lines.push(...wrapOpen, ...loaded, ...wrapClose);
+  const bodiesAt = lines.length;
+  if (bodies > 0) lines.push(...wrapOpen, ...loaded.flatMap((b) => b.lines), ...wrapClose);
 
   // (2) + (3) Rows. Each is one line; a row brings its headings with it the
   // first time its group appears. When they do not all fit, list what fits and
@@ -814,6 +877,30 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
   }
   lines.push(...placedRows.out);
 
+  // A role other than `main`: delete the loaded body blocks that are not for
+  // it — nothing is re-placed, a rule listed by name stays as it is — and say
+  // so in one line when that line is no longer than what was deleted. Done
+  // before the rev is taken, so the rev, the pristine check and the cost
+  // measure see the final text.
+  let roleOmitted = 0;
+  if (role !== MAIN_ROLE) {
+    // Every always-on rule is checked (a bad `roles:` is warned about even when its body did not fit).
+    const forRole = new Set(rules.filter((r) => ruleIsForRole(r, role, warnings)));
+    const kept = loaded.filter((b) => forRole.has(b.rule));
+    const omitted = loaded.filter((b) => !forRole.has(b.rule));
+    if (omitted.length > 0) {
+      // A wrapper with nothing left in it goes too.
+      const segment = kept.length > 0 ? [...wrapOpen, ...kept.flatMap((b) => b.lines), ...wrapClose] : [];
+      const span = wrapOpen.length + loaded.reduce((n, b) => n + b.lines.length, 0) + wrapClose.length;
+      lines.splice(bodiesAt, span, ...segment);
+      const note = ["", roleNoteLine(role, omitted.map((b) => b.rule.slug))];
+      if (cost(note) <= omitted.reduce((n, b) => n + cost(b.lines), 0)) lines.unshift(...note);
+      bodies = kept.length;
+      truncated = kept.filter((b) => b.truncated).length;
+      roleOmitted = omitted.length;
+    }
+  }
+
   const rest = lines.join("\n") + "\n";
   const rev = revOf(rest);
   return {
@@ -822,6 +909,8 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext): Promise<{
     bodies,
     truncated,
     demoted: demoted.length,
+    role,
+    roleOmitted,
     budget,
     warnings,
     codingFallbacks,
@@ -896,10 +985,13 @@ async function keepBundleOutOfGit(bundlePath: string): Promise<string[]> {
  * memories, no user guides, no config): a command run in the wrong folder, or a
  * hook resolving to a folder that is gone, must not leave a `data/` tree behind.
  */
-export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<AlwaysOnBundleResult | null> {
+export async function generateAlwaysOnBundle(
+  ctx: ModuleContext,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<AlwaysOnBundleResult | null> {
   const sources = [join(ctx.dataDir, "_memory"), join(ctx.dataDir, "_guides"), vortexConfigPath(ctx)];
   if (!sources.some((p) => existsSync(p))) return null;
-  const built = await buildAlwaysOnBundle(ctx);
+  const built = await buildAlwaysOnBundle(ctx, env);
   const path = alwaysOnBundlePath(ctx);
   // The one write rule: replace only a missing file or a bundle exactly as
   // generated. Anything else at that path is not ours to touch — it is left as
@@ -915,6 +1007,8 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
       bodies: built.bodies,
       truncated: built.truncated,
       demoted: built.demoted,
+      role: built.role,
+      roleOmitted: built.roleOmitted,
       charsUsed: 0,
       budget: built.budget,
       changed: false,
@@ -938,6 +1032,8 @@ export async function generateAlwaysOnBundle(ctx: ModuleContext): Promise<Always
     bodies: built.bodies,
     truncated: built.truncated,
     demoted: built.demoted,
+    role: built.role,
+    roleOmitted: built.roleOmitted,
     charsUsed: built.content.length,
     budget: built.budget,
     changed,
