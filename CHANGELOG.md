@@ -20,6 +20,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Added
+
+- Pull requests to `main` run a `docs-pages` check: a change to a file mapped in `_publish/scripts/dashboard-page-sources.json` must also change the dashboard page that explains it (or update the page's `<!-- reviewed: ... -->` comment with a reason). The release gate reads the same mapping, which now also covers `concepts.html` and the release wrapper. (Repository tooling; not part of the published packages.)
+
 ## [@vortex-os/base 0.18.60] — 2026-12-11
 
 ### Added
