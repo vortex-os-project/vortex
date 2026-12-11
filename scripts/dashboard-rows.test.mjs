@@ -386,5 +386,73 @@ const one = (hook, els, r, srcs, items) => { hook.set(doc([r], srcs, items)); ho
     check("(b) the user focusing another item shows that item's tooltip (and clears the mark)", hook.tipVisible());
   }
 }
+
+// ---- status-only resources (node, cluster, gitops, checks): a card in one Status area, never a work scene
+{
+  const homelab = () => doc([
+    res("h:gb10", { label: "GB10", kind: "gpu", slots: 2 }),
+    res("h:bot", { label: "Bot bench", kind: "bot", slots: 1 }),
+    res("h:master", { label: "A6 master", kind: "node", slots: undefined, meters: [{ label: "CPU", value: 7, unit: "%" }] }),
+    res("h:cluster", { label: "Cluster", kind: "cluster", slots: undefined }),
+    res("h:flux", { label: "Flux", kind: "gitops", slots: undefined }),
+    res("h:chk", { label: "Checks <x>", kind: "checks", slots: undefined, counts: [{ label: "passing", value: 12, level: "ok" }, { label: "fail<b>", value: 1, level: "bad" }, { label: "odd", value: 2, level: "<x>" }] }),
+  ], [fresh("h")]);
+  const statusPart = (h) => { const i = h.indexOf('<section class="nowstat"'); return i < 0 ? "" : h.slice(i, h.indexOf("</section>", h.lastIndexOf("statgrid")) + 10); };
+  const scenePart = (h) => { const i = h.indexOf('<section class="nowstat"'); return i < 0 ? h : h.slice(0, i); };
+  const { hook, els, wide } = sandbox("en");
+  hook.set(homelab()); hook.view("c");
+  let h = els.now.innerHTML;
+  const rowsOf = (x) => [...x.matchAll(/<section class="devrow[^"]*" data-res="([^"]+)"/g)].map((m) => m[1]);
+  check("pixel shop: only the work-taking resources (gpu, bot) get a row with a scene", JSON.stringify(rowsOf(h)) === JSON.stringify(["h:gb10", "h:bot"]) && (h.match(/<svg viewBox/g) || []).length === 2, JSON.stringify(rowsOf(h)));
+  const st = statusPart(h);
+  check("pixel shop: the four status resources are cards in ONE Status area (titled), after the rows", (h.match(/class="nowstat"/g) || []).length === 1 && st.includes('<h3 class="stath">Status</h3>') && (st.match(/<article class="devcard dev2/g) || []).length === 4 && h.indexOf("nowstat") > h.lastIndexOf("devrow"), st.slice(0, 300));
+  check("pixel shop: a status card is not inside a scene row (no empty scene column)", !/<section class="devrow[^"]*" data-res="h:(master|cluster|flux|chk)"/.test(h) && !st.includes("devscene") && !st.includes("<svg viewBox"));
+  check("status card: label, state word, meter summary", st.includes(">A6 master<") && st.includes(">ok<") && plain(st).includes("CPU 7%"));
+  check("status card: counts as chips, level kept only when known, text escaped", st.includes('class="dcnt c-ok">passing <b>12</b>') && st.includes('class="dcnt c-bad">fail&lt;b&gt; <b>1</b>') && st.includes('class="dcnt c-info">odd') && st.includes("Checks &lt;x&gt;") && !st.includes("<x>"), st);
+  check("a work card (gpu) does not get the counts chips (its scene sign has them)", !scenePart(h).includes('class="dcnts"'));
+  for (const v of ["a", "b"]) {
+    hook.view(v); h = els.now.innerHTML;
+    const sc = scenePart(h), stv = statusPart(h);
+    check(`view ${v}: the scene draws gpu and bot only`, sc.includes("GB10") && sc.includes("Bot bench") && !sc.includes("A6 master") && !sc.includes("Flux") && !sc.includes("Cluster"), sc.slice(0, 300));
+    check(`view ${v}: the status resources are cards in the Status area`, (stv.match(/<article class="devcard dev2/g) || []).length === 4 && stv.includes(">A6 master<") && stv.includes(">Flux<"));
+    check(`view ${v}: #devices keeps the work cards and leaves out the status cards (no card twice)`, els.devices.innerHTML.includes("GB10") && els.devices.innerHTML.includes("Bot bench") && !els.devices.innerHTML.includes("A6 master") && !els.devices.innerHTML.includes("Flux") && !wide.classes.has("rows"));
+    check(`view ${v}: the summary line names no status resource`, !(h.match(/<div class="nowsum">[\s\S]*?<\/div>/) || [""])[0].includes("A6 master"));
+  }
+  hook.view("list"); h = els.now.innerHTML;
+  check("list view: no Status area; #devices shows every card there", !h.includes("nowstat") && els.devices.innerHTML.includes("A6 master") && els.devices.innerHTML.includes("GB10"));
+  // Esc closes an open status card in view A too (cards are on screen there now)
+  hook.view("a");
+  const key = hook.cardKey({ id: "h:master" }, { id: "h" });
+  hook.toggleCard(key);
+  check("view A: a status card opens with its toggle", hook.cards().get(key)?.open === true && els.now.innerHTML.includes('data-open="true"'));
+  check("view A: Esc closes the open status card", hook.onEscape({ key: "Escape", preventDefault() {} }) === "cards" && hook.cards().get(key)?.open === false);
+}
+{
+  const { hook, els } = sandbox("ko");
+  hook.set(doc([res("h:n1", { label: "worker1", kind: "node", slots: undefined })], [fresh("h")])); hook.view("a");
+  const h = els.now.innerHTML;
+  check("ko: the area title reads 상태; only status resources: no empty scene drawn", h.includes('<h3 class="stath">상태</h3>') && !h.includes("<svg viewBox") && !h.includes('class="nowscene"'), h.slice(0, 400));
+  check("only status resources: #devices is left empty, not 'no devices'", els.devices.innerHTML === "", els.devices.innerHTML);
+  hook.view("c");
+  check("pixel shop, only status resources: no row, the card in the Status area", !els.now.innerHTML.includes('<section class="devrow') && els.now.innerHTML.includes("nowstat"));
+}
+{
+  // a status kind that still has work keeps its scene, so the work is never hidden
+  const { hook, els } = sandbox("en");
+  hook.set(doc([res("h:n2", { label: "worker2", kind: "node", slots: undefined })], [fresh("h")], [{ id: "j1", resource: "h:n2", state: "running", kind: "shell", title: "drain", startedAt: iso(30) }]));
+  hook.view("c");
+  check("a node with an item keeps its scene row (no Status area)", els.now.innerHTML.includes('data-res="h:n2"') && !els.now.innerHTML.includes("nowstat"));
+  hook.view("a");
+  check("view A: the same node is drawn in the scene", els.now.innerHTML.includes("drain") && !els.now.innerHTML.includes("nowstat"));
+}
+{
+  const nowSrc = nowJs.match(/const STATUS_KINDS = (\[[^\]]*\]);/);
+  const kinds = nowSrc ? JSON.parse(nowSrc[1]) : [];
+  const readme = readFileSync(fileURLToPath(new URL("../dashboard/README.md", import.meta.url)), "utf8");
+  check("STATUS_KINDS is node, cluster, gitops, checks", JSON.stringify(kinds) === JSON.stringify(["node", "cluster", "gitops", "checks"]), String(nowSrc && nowSrc[1]));
+  check("README documents every status-only kind", kinds.length > 0 && kinds.every((k) => readme.includes("`" + k + "`")) && /status cards?/i.test(readme));
+  const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
+  check("css: the Status area is one responsive grid of cards", /#now \.statgrid \{[^}]*repeat\(auto-fill,minmax\(min\(320px,100%\),1fr\)\)/.test(css));
+}
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
 process.exitCode = fails ? 1 : 0;

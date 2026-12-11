@@ -102,6 +102,15 @@
   #now .devrow > * { min-width:0; }
   #now .devempty { color:var(--dim); font-size:13px; padding:8px 4px; }
   #now .devrow.nocard { grid-template-columns:minmax(0,1fr); }
+  /* Status area (views A, B and C): status-only resources (STATUS_KINDS in now.js) take no work, so they get no
+     scene; their cards share one grid under the scenes instead of one empty row each. */
+  #now .nowstat { margin-top:14px; }
+  #now .stath { font-size:12px; font-weight:600; color:var(--dim); margin:0 0 8px; text-transform:uppercase; letter-spacing:.06em; }
+  #now .statgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr)); gap:10px; align-items:start; }
+  .dev2 .dcnts { margin-top:6px; display:flex; flex-wrap:wrap; gap:4px; font-size:11px; }
+  .dev2 .dcnt { border:1px solid var(--line); border-radius:99px; padding:0 7px; color:var(--dim); white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .dev2 .dcnt b { color:var(--txt); font-weight:600; font-variant-numeric:tabular-nums; }
+  .dev2 .dcnt.c-ok { border-color:var(--ok); } .dev2 .dcnt.c-warn { border-color:var(--warn); } .dev2 .dcnt.c-bad { border-color:var(--bad); }
   .dev2 { padding:10px 12px; } .dev2 .dn { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .dev2 .dd.d-warn { background:var(--warn); } .dev2 .dd.d-unknown, .dev2 .dd.d-stale { background:var(--dim); }
   .dev2.cs-warn, .dev2.cs-down { border-color:var(--bad); }

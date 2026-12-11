@@ -17,7 +17,7 @@
       kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델", kEffort: "추론 강도",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
-      inLine: (n) => `대기 ${n}건`, queueZone: "대기열", slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
+      inLine: (n) => `대기 ${n}건`, queueZone: "대기열", statusArea: "상태", slot: (n) => `슬롯 ${n}`, freeSlot: "유휴", more: (n) => `외 ${n}건`, pinHint: "누르면 고정, 다시 누르거나 Esc로 닫음",
       rs_ok: "정상", rs_unknown: "확인 안 됨", devNone: "표시할 장비가 없습니다.", devNoReport: "보고 없음", devUnavail: "표시 불가", rs_busy: "바쁨", rs_maint: "정비 중", rs_down: "꺼짐", tblWhat: "일", tblWhere: "자리", tblState: "상태", tblTime: "경과",
       lvWarn: "주의", lvBad: "높음", laneEmpty: "비어 있음", reservedFor: (s) => `예약${s ? ": " + s : ""}`, doneList: "최근 종료", endedAgo: (s) => `${s} 전 종료`,
       sumRun: "실행 중", sumLine: "대기", sumDone: "최근 종료", sumSlots: (a, b) => `슬롯 ${a}/${b}`,
@@ -35,7 +35,7 @@
       kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model", kEffort: "Effort",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
-      inLine: (n) => `${n} in line`, queueZone: "Queue", slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
+      inLine: (n) => `${n} in line`, queueZone: "Queue", statusArea: "Status", slot: (n) => `slot ${n}`, freeSlot: "idle", more: (n) => `+${n} more`, pinHint: "Click to pin; click again or Esc to close",
       rs_ok: "ok", rs_unknown: "unknown", devNone: "No devices to show.", devNoReport: "no report", devUnavail: "unavailable", rs_busy: "busy", rs_maint: "maintenance", rs_down: "down", tblWhat: "Task", tblWhere: "Where", tblState: "State", tblTime: "Elapsed",
       lvWarn: "warn", lvBad: "high", laneEmpty: "empty", reservedFor: (s) => `reserved${s ? ": " + s : ""}`, doneList: "Finished", endedAgo: (s) => `ended ${s} ago`,
       sumRun: "running", sumLine: "in line", sumDone: "recently finished", sumSlots: (a, b) => `slots ${a}/${b}`,
@@ -146,6 +146,12 @@
   const STATE_CLS = { running: "run", queued: "wait", held: "held", waiting: "idle", done: "done", failed: "bad", stopped: "done", unknown: "unk" };
   const STATE_GLYPH = { running: "●", queued: "◔", held: "⏸", waiting: "○", done: "✓", failed: "✕", stopped: "■", unknown: "?" };
   function resLabel(r) { return r.label || (r.kind === "pc" ? tr("thisPc") : r.id.replace(/^[^:]+:/, "")); }
+  // Resource kinds that only report a state (a cluster node, the cluster itself, a GitOps controller, a set of
+  // health checks): they take no work, so the board draws no work scene (desks, idle robots, queue) for them.
+  // In views A, B and C they are drawn as status cards in one "Status" area under the scenes (README, resource kind).
+  // A resource of such a kind that still has items keeps its scene, so no work is ever hidden.
+  const STATUS_KINDS = ["node", "cluster", "gitops", "checks"];
+  const isStatusRes = (r) => !!r && STATUS_KINDS.includes(r.kind) && !(Array.isArray(r.top) && r.top.length);
   function model() {
     const res = (DOC.resources || []).map((r) => ({ ...r, top: [] }));
     const resMap = new Map(res.map((r) => [r.id, r]));
@@ -921,12 +927,14 @@
     try { if (r && typeof r.label === "string" && r.label) name = r.label; else if (r && typeof r.id === "string") name = r.id; } catch { /* keep "?" */ }
     return `<div class="devcard stale" data-state="unknown"><div class="dh"><span class="dd d-unknown"></span><b class="dn">${esc(name)}</b><span class="ds">${esc(tr("devUnavail"))}</span></div></div>`;
   }
-  function deviceCardsHtml(resources, sources, now, items, offline) {
+  // skip: ids of resources whose card is already on the board (the Status area), so they are not drawn twice
+  function deviceCardsHtml(resources, sources, now, items, offline, skip) {
     const list = (Array.isArray(resources) ? resources : []).filter((r) => r && typeof r === "object");
     const srcList = (Array.isArray(sources) ? sources : []).filter((s) => s && typeof s === "object");
     const byIdSrc = new Map(srcList.map((s) => [String(s.id), s]));
+    const skipped = skip instanceof Set ? list.filter((r) => skip.has(r.id)).length : 0;
     // every card is drawn on its own: one bad entry becomes a small placeholder, the others still show
-    const cards = list.map((r) => {
+    const cards = (skipped ? list.filter((r) => !skip.has(r.id)) : list).map((r) => {
       try { return oneDeviceCard(r, sourceOf(r.id, byIdSrc), items, !!offline, now, false); } catch { return brokenDeviceCard(r); }
     });
     // a configured source that reported no resource (failed first fetch, or an empty report) still gets a card
@@ -938,15 +946,15 @@
         cards.push(oneDeviceCard({ id: sid, label, state: "unknown" }, s, null, !!offline, now, true));
       } catch { cards.push(brokenDeviceCard({ id: String(s.id) })); }
     }
-    return cards.length ? cards.join("") : `<div class="muted">${esc(tr("devNone"))}</div>`;
+    return cards.length || skipped ? cards.join("") : `<div class="muted">${esc(tr("devNone"))}</div>`;
   }
   // A failure while drawing the cards must never stop the Active Workloads render: logged once, then ignored.
   let devErrLogged = false;
-  function renderDevices() {
+  function renderDevices(skip) {
     const el = document.getElementById("devices");
     if (!el) return;
     try {
-      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now(), DOC.items, !!ERR) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now(), DOC.items, !!ERR, skip) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
     } catch (e) {
       if (!devErrLogged) { devErrLogged = true; try { console.error("[now] device cards failed:", e); } catch { /* no console */ } }
     }
@@ -981,7 +989,8 @@
   // Esc: closes the given card (or every open one) and drops its user pin; an auto-opened card stays closed
   // until its reason changes (see sig above)
   function escCards(key) {
-    if (VIEW !== "c") return false; // the cards are only on screen in the pixel-shop view
+    // cards are on screen in the pixel-shop rows and in the Status area (views A, B and C); DRAWN holds them
+    if (!DRAWN.size) return false;
     let changed = false;
     // only cards that are on screen right now (a state kept for a card that is not drawn is left alone)
     for (const [k, s] of CARDS) if (DRAWN.has(k) && (key === undefined || key === k) && cardOpen(s)) { cardClose(s); changed = true; }
@@ -1060,7 +1069,14 @@
   const CS_DOT = { ok: "d-ok", busy: "d-busy", maint: "d-maint", down: "d-down", warn: "d-warn", unk: "d-unknown", stale: "d-stale", disc: "d-stale" };
   // The card of the pixel-shop view. Priority of its state: disconnected > stale > maintenance / down > warning > ok.
   // A warning is judged on the DISPLAYED values (meterLevel) and only for fresh data: stale data shows "stale".
-  function rowCardHtml(r, src, items, offline, now, placeholder) {
+  // opt.counts: also show the resource's summary numbers (`counts`) as chips; a status card has no scene whose sign
+  // would show them
+  const CNT_LEVELS = ["info", "ok", "warn", "bad"];
+  function countsHtml(r) {
+    const list = (Array.isArray(r.counts) ? r.counts : []).filter((c) => c && typeof c === "object" && (typeof c.label === "string" || typeof c.label === "number")).slice(0, 8);
+    return list.length ? `<div class="dcnts">${list.map((c) => `<span class="dcnt c-${CNT_LEVELS.includes(c.level) ? c.level : "info"}">${esc(String(c.label))} <b>${esc(String(c.value ?? ""))}</b></span>`).join("")}</div>` : "";
+  }
+  function rowCardHtml(r, src, items, offline, now, placeholder, opt = {}) {
     const c = cardState(r, src, offline, now, placeholder);
     const ms = (Array.isArray(r.meters) ? r.meters : []).filter((m) => m && typeof m === "object" && Number.isFinite(m.value)).slice(0, METERS_MAX);
     let worst = null;
@@ -1105,7 +1121,7 @@
     return `<article class="devcard dev2 cs-${cs}${c.dim ? " stale" : ""}${open ? " open" : ""}" data-cs="${cs}" data-state="${esc(c.stale ? "stale" : c.st)}" data-open="${open}" data-cardbox="${esc(key)}">` +
       `<div class="dh"><span class="dd ${CS_DOT[cs]}"></span><b class="dn" title="${esc(name)}">${esc(name)}</b><span class="ds">${esc(stateText)}</span></div>` +
       `<div class="dsub"><span class="dt">${esc(c.seen)}</span><button type="button" class="dtog" data-card="${esc(key)}" aria-expanded="${open}">${esc(tr(open ? "cdLess" : "cdDetails"))}</button></div>` +
-      chip + body + `</article>`;
+      chip + (opt.counts && !placeholder ? countsHtml(r) : "") + body + `</article>`;
   }
   // one row per resource; a source that reported no resource at all still gets its (card-only) row
   // The scene is drawn at 1x: its width follows the room the row leaves (row panel padding 12px each side, card
@@ -1122,7 +1138,6 @@
     const byIdSrc = new Map(srcList.map((x) => [String(x.id), x]));
     const card = (fn) => { try { return fn(); } catch { return ""; } };
     let h = "", first = true;
-    DRAWN.clear();
     for (const r of res) {
       const sc = sceneC([r], { tiles: false, defs: first, wall: false, W });
       first = false;
@@ -1139,8 +1154,16 @@
       });
       if (solo) h += `<section class="devrow"><div class="devscene devempty">${esc(tr("devNoReport"))}</div><div class="devside">${solo}</div></section>`;
     }
-    pruneCards(DRAWN);
     return `<div class="devrows">${h}</div>`;
+  }
+  // The Status area: status-only resources (STATUS_KINDS) as device cards in one responsive grid under the scenes
+  function statusHtml(stat) {
+    if (!stat.length) return "";
+    const now = Date.now(), offline = !!ERR;
+    const srcList = (Array.isArray(DOC.sources) ? DOC.sources : []).filter((x) => x && typeof x === "object");
+    const byIdSrc = new Map(srcList.map((x) => [String(x.id), x]));
+    const cards = stat.map((r) => { try { return rowCardHtml(r, sourceOf(r.id, byIdSrc), DOC.items, offline, now, false, { counts: true }); } catch { return brokenDeviceCard(r); } }).join("");
+    return `<section class="nowstat" aria-label="${esc(tr("statusArea"))}"><h3 class="stath">${esc(tr("statusArea"))}</h3><div class="statgrid">${cards}</div></section>`;
   }
 
   // ── render ──
@@ -1151,22 +1174,30 @@
     // the separate #devices column is only hidden (by CSS, on this class) while the pixel-shop view is shown
     const wide = typeof root.closest === "function" ? root.closest(".wide") : null;
     if (wide && wide.classList) wide.classList.toggle("rows", VIEW === "c");
-    if (VIEW !== "c") renderDevices();
+    DRAWN.clear(); // the device cards drawn by this render (pixel-shop rows and the Status area)
+    // Status-only resources (STATUS_KINDS) get no work scene in views A, B and C: they are drawn as cards in the
+    // Status area under the scenes, and the separate #devices column (views A and B) leaves them out so no card
+    // shows twice. The list view has no Status area, so there #devices keeps every card.
+    const res = DOC ? model() : [];
+    const stat = VIEW === "list" ? [] : res.filter(isStatusRes), work = stat.length ? res.filter((r) => !stat.includes(r)) : res;
+    if (VIEW !== "c") renderDevices(stat.length ? new Set(stat.map((r) => r.id)) : null);
     const tabs = [["a", "viewA"], ["b", "viewB"], ["c", "viewC"], ["list", "viewList"]]
       .map(([v, k]) => `<button role="tab" data-view="${v}" aria-selected="${VIEW === v}" tabindex="${VIEW === v ? 0 : -1}">${esc(tr(k))}</button>`).join("");
     let body;
     if (!DOC) body = `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
     else {
-      const res = model();
       const any = (DOC.items || []).length > 0;
       if (VIEW === "list") body = any ? listView(res) : `<div class="muted">${esc(tr("empty"))}</div>`;
       else {
-        if (VIEW === "c") body = rowsHtml(res, sceneWidth(root));
-        else { const sc = (VIEW === "b" ? sceneB : sceneA)(res); body = `<div class="nowscene" data-scroll="scene|${VIEW}"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>`; }
-        body += (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(res);
+        if (VIEW === "c") body = rowsHtml(work, sceneWidth(root));
+        else if (!work.length) body = "";
+        else { const sc = (VIEW === "b" ? sceneB : sceneA)(work); body = `<div class="nowscene" data-scroll="scene|${VIEW}"><svg viewBox="0 0 ${sc.w} ${sc.h}" role="group" aria-label="${esc(tr("title"))}">${sc.svg}</svg></div>`; }
+        body += statusHtml(stat) + (any ? "" : `<div class="muted" style="margin-top:6px">${esc(tr("empty"))}</div>`) + summaryLine(work);
       }
       body += sourcesLine();
       if (ERR) body += `<div class="muted" style="margin-top:4px">⚠ ${esc(tr("noConn"))}</div>`;
+      // card states are pruned only by a render that drew a set of cards (a view without cards keeps them all)
+      if (VIEW === "c" || stat.length) pruneCards(DRAWN);
     }
     // focus comes back to the same scene item, tab or card toggle after the rebuild
     const ae = document.activeElement;
@@ -1271,7 +1302,7 @@
       if (e.preventDefault) e.preventDefault();
       return "tip";
     }
-    if (VIEW !== "c") return "none";
+    if (!DRAWN.size) return "none"; // no device card on the board (list view, or no card drawn)
     const ae = document.activeElement;
     const box = ae && ae.closest ? ae.closest("[data-cardbox]") : null;
     if (!escCards(box ? box.getAttribute("data-cardbox") : undefined)) return "none";
