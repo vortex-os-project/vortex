@@ -28,6 +28,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PAGE_SOURCES as IMPORTED_PAGE_SOURCES } from "./require-docs-pages-pr.mjs";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const pkgPath = fileURLToPath(new URL("../package.json", import.meta.url));
@@ -108,45 +109,9 @@ if (!existsSync(vocabPath)) {
 // Ancestry (`rev-list page..HEAD -- sources`), not timestamps, so rebases and clock
 // skew cannot fake freshness. Uncommitted edits count: a dirty source is "changed
 // now"; a dirty page is "being reviewed now" and passes.
-const PAGE_SOURCES = {
-  "dashboard/pages/vortex-session-lifecycle.html": [
-    "core/src/config.ts",
-    "modules/computer-use/scripts/voice-schedule.mjs",
-    ...[
-      "cli-dispatch", "session-start-report", "always-on-bundle", "ensure-hooks", "guard", "guard-risky",
-      "prompt-router", "update-check", "update-status", "upgrade", "dashboard",
-      "archive-sync", "catch-up", "reconcile", "statusline", "vectorize", "session-end-detach",
-    ].map((f) => "plugins/session-rituals/src/" + f + ".ts"),
-  ],
-  "dashboard/pages/vortex-overall-flow.html": [
-    "plugins/session-rituals/templates/routers/AI-RULES.md",
-    "plugins/session-rituals/templates/guides/", // the rules structure: the core points into these
-    "plugins/session-rituals/src/always-on-bundle.ts",
-    "_publish/scripts/verify-tarball.mjs",
-    ...["require-changelog", "require-docs-current", "require-dashboard-docs-current",
-      "require-release-verification", "require-tarball-verification", "scan-leaks", "stamp-release"]
-      .map((f) => "_publish/scripts/" + f + ".mjs"),
-    ...[
-      "cli-dispatch", "session-start-report", "update", "upgrade", "update-check",
-      "reconcile", "guard", "guard-risky", "prompt-router", "archive-sync",
-    ].map((f) => "plugins/session-rituals/src/" + f + ".ts"),
-  ],
-  "dashboard/pages/vortex-transcript-flow.html": [
-    "modules/memory-extended/src/sessionArchive/",
-    "modules/memory-extended/src/vector/",
-    "plugins/session-rituals/src/catch-up.ts",
-    "plugins/session-rituals/src/archive-sync.ts",
-    "plugins/session-rituals/src/vectorize.ts",
-    "modules/ontos/scripts/enrich-conversation.mjs", // the conversation-mining chunking the page describes
-  ],
-  "dashboard/pages/vortex-coach-flow.html": [
-    "plugins/session-rituals/templates/guides/onboarding.md",
-    "plugins/session-rituals/templates/guides/roles/",
-    "plugins/session-rituals/src/session-start-report.ts", // the coach decisions (goal check, deferral cap)
-  ],
-  "dashboard/pages/vortex-ontos-extraction-flow.html": ["modules/ontos/src/", "modules/ontos/scripts/"],
-  "dashboard/pages/vortex-ontos-extraction-tiers.html": ["modules/ontos/src/", "modules/ontos/scripts/"],
-};
+// The mapping lives in dashboard-page-sources.json (plain data, shared with the pull-request
+// gate require-docs-pages-pr.mjs, which reads it from git without running any code).
+const PAGE_SOURCES = IMPORTED_PAGE_SOURCES;
 
 // Pin the git settings that change what these commands print: a user's
 // log.showSignature=true mixes signature text into `log --format=%H` (the hash would no

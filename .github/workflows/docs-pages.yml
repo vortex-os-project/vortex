@@ -1,0 +1,49 @@
+# Pull-request check: a change to code that a shipped dashboard page explains must
+# change that page too (see _publish/scripts/require-docs-pages-pr.mjs and
+# _publish/scripts/dashboard-page-sources.json).
+#
+# It compares the merge commit GitHub builds for the pull request (HEAD) with its
+# first parent (the target branch), and runs the checker from the TARGET branch's
+# copy, so a pull request cannot pass by editing the checker. Only when the target
+# branch has no checker yet (the pull request that introduces it) does the pull
+# request's own copy run. The job always runs; with nothing to check it passes.
+name: docs-pages
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  docs-pages:
+    name: docs-pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check dashboard pages against the code they explain
+        shell: bash
+        run: |
+          set -euo pipefail
+          # HEAD is the merge commit; refuse to guess if it is not one.
+          git rev-parse --verify --quiet 'HEAD^2^{commit}' >/dev/null || { echo "::error::HEAD is not a merge commit"; exit 1; }
+          base="$(git rev-parse 'HEAD^1')"
+          head="$(git rev-parse HEAD)"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          checker="$RUNNER_TEMP/base/_publish/scripts/require-docs-pages-pr.mjs"
+          if [ ! -f "$checker" ]; then
+            echo "The target branch has no checker yet; running this pull request's copy (bootstrap)."
+            checker="$GITHUB_WORKSPACE/_publish/scripts/require-docs-pages-pr.mjs"
+          fi
+          node "$checker" --repo "$GITHUB_WORKSPACE" --base "$base" --head "$head"

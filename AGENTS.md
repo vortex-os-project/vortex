@@ -18,6 +18,10 @@ The shared contributor rules — loading chain, repo layout, default behaviors, 
 
 > Codex CLI has no auto-import directive, so this instruction *is* the load mechanism — do not skip it. Any other `AGENTS.md`-aware tool that reads this file must do the same: treat `AI-RULES.md` as the shared source of truth.
 
+## Dashboard pages change with their code
+
+A pull request that changes a file mapped in `_publish/scripts/dashboard-page-sources.json` must update the mapped dashboard page in the same pull request. If the page is still accurate, update its `<!-- reviewed: ... -->` comment with a one-line reason (what you compared). The `docs-pages` check enforces that the page changed; reviewers compare the reason with the code diff. The reason is a review claim, not a proof that the page is correct.
+
 ## Codex-specific config
 
 - Dedicated dir: `.codex/`

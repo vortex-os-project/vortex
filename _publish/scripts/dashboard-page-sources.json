@@ -1,0 +1,83 @@
+{
+  "_comment": [
+    "Which source files each shipped dashboard page explains. Plain data, so the PR check can read the",
+    "base and head versions with git without running either side's code.",
+    "Read by require-docs-pages-pr.mjs (pull requests: a change to a mapped source must also change the page)",
+    "and require-dashboard-docs-current.mjs (release: the page must be newer than its sources).",
+    "Paths are repository-relative with \"/\". An entry ending in \"/\" is a folder and covers everything under it."
+  ],
+  "pages": {
+    "dashboard/pages/vortex-session-lifecycle.html": [
+      "core/src/config.ts",
+      "modules/computer-use/scripts/voice-schedule.mjs",
+      "plugins/session-rituals/src/cli-dispatch.ts",
+      "plugins/session-rituals/src/session-start-report.ts",
+      "plugins/session-rituals/src/always-on-bundle.ts",
+      "plugins/session-rituals/src/ensure-hooks.ts",
+      "plugins/session-rituals/src/guard.ts",
+      "plugins/session-rituals/src/guard-risky.ts",
+      "plugins/session-rituals/src/prompt-router.ts",
+      "plugins/session-rituals/src/update-check.ts",
+      "plugins/session-rituals/src/update-status.ts",
+      "plugins/session-rituals/src/upgrade.ts",
+      "plugins/session-rituals/src/dashboard.ts",
+      "plugins/session-rituals/src/archive-sync.ts",
+      "plugins/session-rituals/src/catch-up.ts",
+      "plugins/session-rituals/src/reconcile.ts",
+      "plugins/session-rituals/src/statusline.ts",
+      "plugins/session-rituals/src/vectorize.ts",
+      "plugins/session-rituals/src/session-end-detach.ts"
+    ],
+    "dashboard/pages/vortex-overall-flow.html": [
+      "plugins/session-rituals/templates/routers/AI-RULES.md",
+      "plugins/session-rituals/templates/guides/",
+      "plugins/session-rituals/src/always-on-bundle.ts",
+      "_publish/scripts/verify-tarball.mjs",
+      "_publish/scripts/require-changelog.mjs",
+      "_publish/scripts/require-docs-current.mjs",
+      "_publish/scripts/require-dashboard-docs-current.mjs",
+      "_publish/scripts/require-release-verification.mjs",
+      "_publish/scripts/require-tarball-verification.mjs",
+      "_publish/scripts/scan-leaks.mjs",
+      "_publish/scripts/stamp-release.mjs",
+      "plugins/session-rituals/src/cli-dispatch.ts",
+      "plugins/session-rituals/src/session-start-report.ts",
+      "plugins/session-rituals/src/update.ts",
+      "plugins/session-rituals/src/upgrade.ts",
+      "plugins/session-rituals/src/update-check.ts",
+      "plugins/session-rituals/src/reconcile.ts",
+      "plugins/session-rituals/src/guard.ts",
+      "plugins/session-rituals/src/guard-risky.ts",
+      "plugins/session-rituals/src/prompt-router.ts",
+      "plugins/session-rituals/src/archive-sync.ts",
+      "_publish/scripts/publish-verified.mjs",
+      "_publish/scripts/require-docs-pages-pr.mjs",
+      "_publish/scripts/dashboard-page-sources.json",
+      ".github/workflows/docs-pages.yml"
+    ],
+    "dashboard/pages/vortex-transcript-flow.html": [
+      "modules/memory-extended/src/sessionArchive/",
+      "modules/memory-extended/src/vector/",
+      "plugins/session-rituals/src/catch-up.ts",
+      "plugins/session-rituals/src/archive-sync.ts",
+      "plugins/session-rituals/src/vectorize.ts",
+      "modules/ontos/scripts/enrich-conversation.mjs"
+    ],
+    "dashboard/pages/vortex-coach-flow.html": [
+      "plugins/session-rituals/templates/guides/onboarding.md",
+      "plugins/session-rituals/templates/guides/roles/",
+      "plugins/session-rituals/src/session-start-report.ts"
+    ],
+    "dashboard/pages/vortex-ontos-extraction-flow.html": [
+      "modules/ontos/src/",
+      "modules/ontos/scripts/"
+    ],
+    "dashboard/pages/vortex-ontos-extraction-tiers.html": [
+      "modules/ontos/src/",
+      "modules/ontos/scripts/"
+    ],
+    "dashboard/concepts.html": [
+      "modules/ontos/src/enrich/domain-range.ts"
+    ]
+  }
+}
