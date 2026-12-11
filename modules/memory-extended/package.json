@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/memory-extended",
-  "version": "0.7.8",
+  "version": "0.8.0",
   "description": "Add-on cluster — extended memory namespaces (sqlite, vector, sessionArchive, recall, consolidate) layered on @vortex-os/base.",
   "license": "MIT",
   "author": "vortex-os-project",
@@ -83,7 +83,7 @@
     }
   },
   "optionalDependencies": {
-    "@huggingface/transformers": "^3.0.0",
+    "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/sdk": "^1.21.0"
   },
   "devDependencies": {

@@ -24,6 +24,12 @@ Entries are in reverse-chronological order (newest first).
 
 - Dashboard: the `vortex doctor` section is titled in plain words ("Installation check (takes tens of seconds, runs on click)"; Korean "설치 상태 점검 …") instead of "System health (doctor · heavy → button)", in all four languages.
 
+## [@vortex-os/memory-extended 0.8.0] — 2026-12-12
+
+- **The local embedder moves to `@huggingface/transformers` 4.x (`^4.3.2`), and a fresh install now has no `npm audit` findings.** 3.x (latest 3.8.1) pins `onnxruntime-node` 1.21.0, which pulls `tar` ^7 (high-severity advisories, e.g. GHSA-mpg7-vg3p-wc3m, GHSA-3wwj-8j6r-q339) and `sharp` 0.34 (high-severity libvips/libheif advisories); no 3.x release moves off them. 4.3.2 brings `onnxruntime-node` 1.30.0 (no `tar` dependency at all) and `sharp` 0.35. Measured on a clean install of the packed tarball, `npm audit --omit=dev`: 0.7.8 → 4 high (`tar`, `sharp`, and the two packages that carry them); 0.8.0 → 0 at every severity.
+- **Existing vector indexes stay valid — no rebuild needed.** No code change was required: the pipeline options used (`device`, `dtype`, `cache_dir`, `local_files_only`, mean pooling, normalization) are unchanged in 4.x, and the default model's precision was already pinned to fp32 in 0.7.8. Measured with the shipped embedder on ten fixed passages and queries (English, Korean, Japanese, code, an over-length input): 384 dimensions on both, cosine similarity 1.000000000 between 3.8.1 and 4.3.2 for every input (largest element difference 1.9e-7), and identical query→passage rankings. An index built by 0.7.8 returns the same hits and scores (to about 1e-7) when queried by 0.8.0.
+- **One-time model download if you skip 0.7.8.** 0.7.8 moved the model cache out of `node_modules` to `~/.vortex/memory-extended/models`; anyone already on 0.7.8 keeps the model. Upgrading straight from 0.7.7 or older replaces the library folder that held the old cache before the carry-over can run, so the ~470 MB model downloads once more on the next explicit `/recall` use (background paths still never download; they skip until then).
+
 ## [@vortex-os/base 0.18.61] — 2026-12-12
 
 ### Added
