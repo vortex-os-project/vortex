@@ -99,6 +99,18 @@ ok(row(ko, { ...base, effort: "high" }) === undefined && erow(ko, { ...base, eff
 ok(erow(ko, { ...base, model: "m", effort: "high" }) === undefined, "tooltip: with both, only the Model row is shown");
 ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) === undefined, "tooltip: no row when unknown");
 
+// 7b. this PC's extraction batch (now-extract.mjs): kind label and fixed title follow the page's language;
+// the same id from anywhere else (an origin) keeps its own title
+{
+  const ex = { id: "local:extract", kind: "extract", resource: "pc", state: "running", target: "worklog", title: "Knowledge graph extraction (worklog)", progress: { done: 10, total: 72 } };
+  const shown = (h, it) => { h.set({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok" }], items: [{ ...it }], sources: [] }); return h.model().flatMap((r) => r.top)[0]; };
+  ok(shown(ko, ex).title === "지식 그래프 추출 (작업일지)" && shown(en, ex).title === "Knowledge graph extraction (worklog)", "extraction item: title in the page's language");
+  ok(shown(ko, { ...ex, target: "constructor" }).title === "지식 그래프 추출" && shown(ko, { ...ex, origin: "x/*", title: "own" }).title === "own", "extraction item: an unknown target adds nothing; an item with an origin keeps its title");
+  const kindRow = (h, it) => h.popRows(it, null).find(([k]) => k === "종류" || k === "Kind")?.[1];
+  const progRow = (h, it) => h.popRows(it, null).find(([k]) => k === "진행" || k === "Progress")?.[1];
+  ok(kindRow(ko, ex) === "추출" && kindRow(en, ex) === "extraction" && progRow(ko, ex) === "10/72", "extraction item: translated kind and done/total in the detail layer");
+}
+
 // 8. pixel shop (robots at desks). Rewritten for the redraw: working robots are one reusable symbol at a desk;
 // a parent desk is full size, its children are 65% desks joined by a tree (one trunk, one branch per child).
 {

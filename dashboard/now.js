@@ -13,7 +13,8 @@
       title: "작업 현황", viewA: "실행기와 대기열", viewB: "컨베이어", viewC: "픽셀 가게", viewList: "목록",
       thisPc: "이 PC", empty: "실행 중인 작업이 없습니다.", loading: "불러오는 중…", noConn: "자료를 못 받았습니다",
       running: "실행 중", queued: "대기 중", held: "보류", waiting: "유휴", done: "완료", failed: "실패", stopped: "멈춤", unknown: "확인 안 됨",
-      session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업",
+      session: "세션", subagent: "서브에이전트", shell: "백그라운드 명령", review: "교차 검토", schedule: "예약", other: "작업", extract: "추출",
+      extractTitle: (t) => "지식 그래프 추출" + (t === "worklog" ? " (작업일지)" : t === "conversation" ? " (대화)" : t === "records" ? " (기록)" : ""),
       kState: "상태", kKind: "종류", kWhere: "자리", kOwner: "주인", kTime: "경과", kDetail: "내용", kProgress: "진행", kSub: "딸린 일", kModel: "모델", kEffort: "추론 강도",
       ago: (s) => `${s} 전`, sec: "초", min: "분", hr: "시간", day: "일",
       srcOk: "갱신", srcStale: "오래됨", srcErr: "연결 안 됨", quiet: (n) => `유휴 세션 ${n}개는 숨김`,
@@ -31,7 +32,8 @@
       title: "Active Workloads", viewA: "Runners & queues", viewB: "Conveyor", viewC: "Pixel shop", viewList: "List",
       thisPc: "This PC", empty: "No active workloads.", loading: "Loading…", noConn: "No data received",
       running: "running", queued: "queued", held: "held", waiting: "idle", done: "done", failed: "failed", stopped: "stopped", unknown: "unconfirmed",
-      session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task",
+      session: "session", subagent: "sub-agent", shell: "background command", review: "cross-check", schedule: "scheduled", other: "task", extract: "extraction",
+      extractTitle: (t) => "Knowledge graph extraction" + (t === "worklog" ? " (worklog)" : t === "conversation" ? " (conversations)" : t === "records" ? " (records)" : ""),
       kState: "State", kKind: "Kind", kWhere: "Where", kOwner: "Owner", kTime: "Elapsed", kDetail: "Detail", kProgress: "Progress", kSub: "Sub-tasks", kModel: "Model", kEffort: "Effort",
       ago: (s) => `${s} ago`, sec: "s", min: "m", hr: "h", day: "d",
       srcOk: "updated", srcStale: "stale", srcErr: "unreachable", quiet: (n) => `${n} idle session(s) hidden`,
@@ -141,7 +143,7 @@
 
   // ── model ──
   // free-text kinds from a source are shown as written; only these get a translated label
-  const KNOWN_KINDS = ["session", "subagent", "shell", "review", "schedule", "other"];
+  const KNOWN_KINDS = ["session", "subagent", "shell", "review", "schedule", "other", "extract"];
   const kindLabel = (k) => (KNOWN_KINDS.includes(k) ? tr(k) : String(k ?? ""));
   const STATE_CLS = { running: "run", queued: "wait", held: "held", waiting: "idle", done: "done", failed: "bad", stopped: "done", unknown: "unk" };
   const STATE_GLYPH = { running: "●", queued: "◔", held: "⏸", waiting: "○", done: "✓", failed: "✕", stopped: "■", unknown: "?" };
@@ -156,7 +158,11 @@
     const res = (DOC.resources || []).map((r) => ({ ...r, top: [] }));
     const resMap = new Map(res.map((r) => [r.id, r]));
     byId = new Map();
-    for (const it of DOC.items || []) byId.set(it.id, it);
+    for (const it of DOC.items || []) {
+      // this PC's own extraction batch (now-extract.mjs) carries a fixed title: shown in the page's language
+      if (it && it.id === "local:extract" && it.kind === "extract" && it.origin === undefined) it.title = tr("extractTitle", it.target);
+      byId.set(it.id, it);
+    }
     // children are kept per parent OBJECT (the one the parent id resolves to), so every item has exactly one parent
     // object and, when ids collide, no child list is shared between two items
     const kids = new Map();

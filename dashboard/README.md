@@ -99,6 +99,20 @@ hours, is dropped. Turn recording off with
 `.agent/vortex.json` → `dashboard.nowBoard: false` (the hooks stay wired and do
 nothing).
 
+The knowledge-graph extraction batch started from the dashboard's extraction
+page runs in its own process, not in a session, so no hook records it. The
+dashboard reads its run marker (`data/_indexes/ontos-extract-run.json`, the same
+read the extraction page uses; requires the ontos add-on) and shows it under
+This PC as one item of kind `extract` ("Knowledge graph extraction (worklog)"
+or "(conversations)", in the page's language) with its progress (items done of
+the batch), engine and model. When the batch ends it stays for 15 minutes as
+finished: "done" when the runner removed its marker, "stopped" (with the last
+progress seen) when the marker was left behind but is no longer live (the runner
+died, or its heartbeat is older than 10 minutes). The end time shown is the last
+time the dashboard saw the batch running, so a batch that ended while nobody
+had the board open is not shown later as just finished. A
+dashboard restarted during a batch shows it again on its next look.
+
 **Other sources.** Any service that publishes the same JSON shape can be added
 to the slot — for example a status service for a home server:
 
@@ -279,7 +293,7 @@ The shape (`vortex-now/1`):
 Item `state` is one of `running`, `queued`, `held`, `waiting`, `done`,
 `failed`, `stopped`, `unknown`; resource `state` is `ok`, `busy`, `maint`,
 `down` or `unknown`; `parent` nests an item under another. `kind` is free text
-(`session`, `subagent`, `shell`, `review` and `schedule` get translated
+(`session`, `subagent`, `shell`, `review`, `schedule` and `extract` get translated
 labels; background commands, cross-checks and scheduled prompts are drawn as a
 screen, a magnifier and a bell). Optional item fields `model` and `effort` (short strings, at most 60 characters of letters, digits and `. _ : / - space`) name the model and reasoning effort a worker runs with; the item's tooltip shows them as one "model, effort" row (effort alone is labelled "Effort", never "Model"), and nothing is shown when they are absent. Optional resource fields: `lanes` (up to 6
 priority lines in front of the resource, first served first — a queued item
