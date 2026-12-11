@@ -68,7 +68,10 @@ async function startDash() {
   dash.stdout.on("data", (c) => { dashOut += c; });
   dash.stderr.on("data", (c) => { dashOut += c; });
   let own = false;
-  for (let i = 0; i < 60 && !own; i++) { await sleep(250); own = (await ownStatus(PORT, dash)) === "own"; }
+  // Up to 30 s: under a full test:tooling run the server has started slower than the old 15 s (seen 2026-12-12).
+  let st = "unknown";
+  for (let i = 0; i < 120 && !own; i++) { await sleep(250); st = await ownStatus(PORT, dash); own = st === "own"; if (st === "exited") break; }
+  if (!own) console.log(`dashboard did not come up: last status ${st}, exit ${dash.exitCode ?? "-"} / ${dash.signalCode ?? "-"}; output tail:\n${dashOut.slice(-1500)}`);
   failUnlessOwn(own, PORT, dash);
 }
 async function stopDash() {
@@ -175,8 +178,12 @@ try {
   const held = [];
   const silent = net.createServer((s) => { held.push(s); });
   await new Promise((r, j) => { silent.once("error", j); silent.listen(LAN, "127.0.0.1", r); });
+  // Only a fetch that STARTED after the switch counts (fetchedAt is the start time). A fetch already running
+  // when the switch happened can legitimately finish with HTTP 500 and the previous reason (certificate not
+  // trusted): its LAN check ran before the silent server took the port. Under load that window was hit.
+  const switched = Date.now();
   fail.out = true;
-  d = await until((x) => meta(x)?.error === "HTTP 500");
+  d = await until((x) => meta(x)?.error === "HTTP 500" && Date.parse(meta(x)?.fetchedAt) >= switched);
   ok(meta(d)?.error === "HTTP 500" && meta(d)?.lanError === "timeout", `a failed fetch carries its own LAN reason (${meta(d)?.lanError})`);
   // ... and once the outside address answers again, it is used within the 1 s LAN check (not the 5 s request limit)
   const outB = count("out");
