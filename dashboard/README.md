@@ -434,7 +434,7 @@ uses its GPU (see "Local AI tool detection" below) or an enabled local runtime r
 
 ### Local AI tool detection
 
-The server looks for running local AI tools (Ollama, llama.cpp, ComfyUI, Stable Diffusion UIs, vLLM, ...;
+The server looks for running local AI tools (Ollama, LM Studio, llama.cpp, ComfyUI, Stable Diffusion UIs, vLLM, ...;
 the list is `dashboard/ai-tools.json`, every entry with its sources). While at least one of them uses
 this PC's GPU, the local resource gets a `memory` bar: the GPU's used and total VRAM (from `nvidia-smi`),
 one part named after the tools (for example `Ollama, ComfyUI`) and a short note such as
@@ -453,7 +453,10 @@ one part named after the tools (for example `Ollama, ComfyUI`) and a short note 
   API; only the matched tool's id, name and category leave the scanner.
 - Matching: executable names (case-insensitive) and distinctive command line rules. A generic script name
   such as `main.py` or `launch.py` matches only together with the tool's folder name, so a plain
-  `python main.py` is never reported. A `llama-server` under an Ollama folder is reported as Ollama.
+  `python main.py` is never reported. A `llama-server` under an Ollama folder is reported as Ollama, and one under
+  `.lmstudio` (LM Studio's engine folder) as LM Studio. LM Studio counts only while a model is loaded: its own
+  window also uses the GPU, but only for drawing, so the app alone is not reported. LM Studio can unload an idle
+  model on its own; the bar then goes away with it.
 - Your own tools, in `.agent/vortex.json` (up to 50; an entry with a built-in `id` replaces that entry):
 
   ```json

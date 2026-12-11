@@ -31,7 +31,8 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok(new Set(BUILTIN_REGISTRY.map((e) => e.id)).size === BUILTIN_REGISTRY.length, "ids are unique");
   ok(BUILTIN_REGISTRY.every((e) => ["llm", "image", "audio"].includes(e.category)), "categories are llm, image or audio");
   ok(reg.length === BUILTIN_REGISTRY.length, "buildRegistry() with no user entries keeps all built-ins");
-  ok(!reg.some((e) => ["lmstudio", "jan", "gpt4all"].includes(e.id)), "unverified tools (LM Studio, Jan, GPT4All) are not in the registry");
+  // LM Studio was added once its engine process was observed on a real install (llama-server under ~/.lmstudio, 2026-12-12)
+  ok(!reg.some((e) => ["jan", "gpt4all"].includes(e.id)), "unverified tools (Jan, GPT4All) are not in the registry");
   ok(validateEntry({ id: "x", name: "X", category: "llm", match: {} }) === null, "an entry without any rule is invalid");
   ok(validateEntry({ id: "Bad Id", name: "X", category: "llm", match: { exe: ["abc"] } }) === null, "a bad id is invalid");
   ok(validateEntry({ id: "ok1", name: "X", category: "video", match: { exe: ["abc"] } }) === null, "an unknown category is invalid");
@@ -48,6 +49,12 @@ const ids = (procs, gpu = null) => detectTools(procs, reg, gpu).map((d) => d.id)
   ok(ids([{ pid: 1, name: "ollama.exe", path: win("C:", "Users", "u", "AppData", "Local", "Programs", "Ollama", "ollama.exe") }]) === "ollama", "Windows: ollama.exe from the compute-apps path");
   ok(ids([{ pid: 1, name: "OLLAMA.EXE", path: "x" }]) === "ollama", "exe match is case-insensitive");
   ok(ids([{ pid: 2, name: "llama-server.exe", path: win("C:", "Users", "u", "AppData", "Local", "Programs", "Ollama", "lib", "ollama", "llama-server.exe") }]) === "ollama", "llama-server under an Ollama folder belongs to Ollama");
+  // LM Studio runs its engine as llama-server.exe under ~/.lmstudio/extensions/backends/<engine>/ (seen 2026-12-12, LM Studio 0.4.31);
+  // the app's own Electron gpu-process draws the UI and is not an AI tool use
+  ok(ids([{ pid: 3, name: "llama-server.exe", path: win("C:", "Users", "u", ".lmstudio", "extensions", "backends", "llama.cpp-win-x86_64-nvidia-cuda12-avx2-2.86.1", "llama-server.exe") }]) === "lmstudio", "llama-server under .lmstudio belongs to LM Studio (not llama.cpp)");
+  ok(ids([{ pid: 4, name: "llama-server", path: "/home/u/.lmstudio/extensions/backends/llama.cpp-linux-x86_64-nvidia-cuda12/llama-server" }]) === "lmstudio", "LM Studio on Linux");
+  ok(ids([{ pid: 5, name: "LM Studio.exe", path: win("C:", "Users", "u", "AppData", "Local", "Programs", "LM Studio", "LM Studio.exe") }]) === "", "the LM Studio app process alone is not reported");
+  ok(ids([{ pid: 6, name: "llama-server.exe", path: win("C:", "tools", "llama.cpp", "llama-server.exe") }]) === "llamacpp", "a plain llama-server stays llama.cpp");
   ok(ids([{ pid: 2, name: "llama-server.exe", path: win("C:", "tools", "llama.cpp", "llama-server.exe") }]) === "llamacpp", "llama-server elsewhere is llama.cpp");
   ok(ids([{ pid: 3, name: "llama-server", path: "/usr/local/bin/llama-server" }]) === "llamacpp", "Linux llama-server is llama.cpp");
   ok(ids([py(win("C:", "ComfyUI_windows_portable", "python_embeded", "python.exe") + " -s " + win("ComfyUI", "main.py") + " --windows-standalone-build")]) === "comfyui", "ComfyUI portable command line");
