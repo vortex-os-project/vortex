@@ -555,6 +555,10 @@ export interface AlwaysOnSummary {
   /** Of `bodies`, the ones cut at the per-rule cap. */
   readonly truncated?: number;
   readonly demoted: number;
+  /** The role the bundle was built for (`VORTEX_ROLE`, else `main`). */
+  readonly role?: string;
+  /** Rules whose body that role leaves out (their `roles:` does not name it). */
+  readonly roleOmitted?: number;
   readonly charsUsed: number;
   readonly budget: number;
   readonly warnings: readonly string[];
@@ -582,6 +586,7 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
     const cut = ao.truncated ?? 0;
     const truncated = cut > 0 ? `, ${cut} truncated (cut at the per-rule cap — the bundle points at each file)` : "";
     const demoted = ao.demoted > 0 ? `, ${ao.demoted} listed by name only (over budget)` : "";
+    const omitted = (ao.roleOmitted ?? 0) > 0 ? `, ${ao.roleOmitted} left out for role ${capLine(ao.role ?? "", 30)}` : "";
     if (ao.notRefreshed) {
       // The file was left as it is, so it is NOT the current rules: no rev, no
       // "read the bundle" — the rules are read from their sources this session.
@@ -593,7 +598,7 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
       );
     } else {
       lines.push(
-        `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted} · ${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
+        `- 📚 always-on rules: ${ao.bodies - cut} loaded in full${truncated}${demoted}${omitted} ·${num(ao.charsUsed)}/${num(ao.budget)} chars · always-on rev ${capLine(ao.rev, 16)} · \`${capLine(ao.relPath, 200)}\``,
       );
     }
     const why = ao.notRefreshed ? [] : (ao.readNow ?? []).map((r) => capLine(r, lim(200)));

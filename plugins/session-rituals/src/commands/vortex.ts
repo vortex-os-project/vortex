@@ -700,7 +700,7 @@ async function refreshAlwaysOnBundle(ctx: CommandInput["context"]): Promise<stri
     return [
       b.notRefreshed
         ? `⚠️ Always-on bundle NOT refreshed: ${b.relPath} — ${b.notRefreshed}. Nothing was changed, and the file does not hold the current rules. To fix it: ${b.notRefreshedFix}.`
-        : `Always-on bundle ${b.changed ? "written" : "already current"}: ${b.relPath} (rev ${b.rev} — ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only). Host files load it; it is generated, never edit it.`,
+        : `Always-on bundle ${b.changed ? "written" : "already current"}: ${b.relPath} (rev ${b.rev} — ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only${b.roleOmitted > 0 ? `, ${b.roleOmitted} left out for role ${b.role}` : ""}). Host files load it; it is generated, never edit it.`,
       ...[...b.warnings, ...b.codingFallbacks].map((w) => `⚠️ ${w}`),
       ...b.codingPartial.map((w) => `ℹ️ ${w}`),
     ];

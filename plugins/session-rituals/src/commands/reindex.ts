@@ -294,7 +294,7 @@ export const reindexCommand: Command<readonly ReindexResult[]> = {
             notes: [
               b.notRefreshed
                 ? `NOT refreshed — ${b.notRefreshed}. Nothing was changed, and the file does not hold the current rules. To fix it: ${b.notRefreshedFix}.`
-                : `always-on rev ${b.rev}: ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only, ${b.charsUsed}/${b.budget} chars`,
+                : `always-on rev ${b.rev}: ${b.bodies - b.truncated} rule(s) in full, ${b.truncated} truncated, ${b.demoted} by name only${b.roleOmitted > 0 ? `, ${b.roleOmitted} left out for role ${b.role}` : ""}, ${b.charsUsed}/${b.budget} chars`,
               ...b.warnings,
               ...b.codingFallbacks,
               ...b.codingPartial,
