@@ -1603,3 +1603,36 @@ test("hidden characters: text paths are always text (NUL, bad bytes, no UTF-16 g
     g("reset", "-q", "--hard", start);
   }
 });
+
+test("a linked worktree uses the main checkout's gitignored denylist", async () => {
+  const main = mkdtempSync(join(tmpdir(), "pii-guard-test-main-"));
+  const wt = join(mkdtempSync(join(tmpdir(), "pii-guard-test-wt-")), "linked");
+  try {
+    const g = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { stdio: "pipe", env: cleanEnv() }).toString();
+    g(main, "init", "-q", "-b", "main");
+    g(main, "config", "user.name", "Test Example");
+    g(main, "config", "user.email", "test@example.com");
+    g(main, "config", "commit.gpgsign", "false");
+    writeFileSync(join(main, "README.md"), "base\n");
+    g(main, "add", ".");
+    g(main, "commit", "-q", "-m", "base");
+    // The denylist exists ONLY in the main checkout (it is gitignored in real life).
+    mkdirSync(join(main, "_publish", "scripts"), { recursive: true });
+    writeFileSync(join(main, "_publish", "scripts", "leak-denylist.json"), JSON.stringify({ literals: ["zorblax-fake-term"], patterns: [] }));
+    g(main, "worktree", "add", "-q", "-b", "linked", wt);
+    mkdirSync(join(wt, "scripts"));
+    copyFileSync(join(here, "pii-guard.mjs"), join(wt, "scripts", "pii-guard.mjs"));
+    copyFileSync(join(here, "pii-semantic.mjs"), join(wt, "scripts", "pii-semantic.mjs"));
+    writeFileSync(join(wt, "note.txt"), "this mentions zorblax-fake-term here\n");
+    g(wt, "add", "note.txt");
+    const r = await new Promise((resolve) => {
+      execFile(process.execPath, [join(wt, "scripts", "pii-guard.mjs"), "--staged"], {
+        cwd: wt, env: cleanEnv({ VORTEX_PII_SEMANTIC: "", VORTEX_PII_LLM_CONFIG: "", VORTEX_PII_LLM_PROVIDERS: "" }),
+      }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr }));
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.doesNotMatch(r.out, /personal-term checks are OFF/);
+  } finally {
+    for (const d of [main, dirname(wt)]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+  }
+});

@@ -235,8 +235,22 @@ function isDummySecret(value) {
 }
 const SKIP_FILES = new Set(["_publish/scripts/leak-denylist.json", "_publish/scripts/leak-denylist.example.json"]);
 
+// The denylist is gitignored, so a linked `git worktree` does not have it. Fall back to the
+// main worktree (the parent of the shared git dir) when it is missing at this root.
+function findDenylist() {
+  const local = join(repoRoot, "_publish", "scripts", "leak-denylist.json");
+  if (existsSync(local)) return local;
+  try {
+    const common = execFileSync("git", ["-C", repoRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { env: GIT_ENV, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    const main = join(common, "..", "_publish", "scripts", "leak-denylist.json");
+    if (common && existsSync(main)) return main;
+  } catch { /* not a git repo or old git: keep the local path */ }
+  return local;
+}
+
 function loadDenylist() {
-  const p = join(repoRoot, "_publish", "scripts", "leak-denylist.json");
+  const p = findDenylist();
   if (!existsSync(p)) {
     console.error("[pii-guard] warning: no _publish/scripts/leak-denylist.json — personal-term checks are OFF (secret patterns still run).");
     return { literals: [], patterns: [] };
