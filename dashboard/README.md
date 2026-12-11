@@ -17,6 +17,16 @@ dashboard's own header + a same-host origin):
   `rebuild-ontos` (regenerates the derived knowledge-graph index; with
   extraction sync on, its first run on a machine also exports existing
   verdicts to `data/ontos/sync/`).
+  `npm audit fix` exits 1 whenever any vulnerability remains, even when it had
+  nothing it could change, so after it the dashboard runs `npm audit --json`
+  (read-only) and the response adds `result` and `audit`. `result` is `clean`
+  (0 left: "done"), `remaining` (a "warning" with the count, how many are high
+  and critical, and that package updates are needed; `audit.overridden` names
+  vulnerable packages that `overrides` in the instance `package.json` pins,
+  which can block the fixed version), `unknown` (the fix succeeded but the
+  audit could not be read) or `failed` (the fix errored and no audit could be
+  read). `ok` is true for `clean` and `unknown`. The raw npm output is still
+  shown below.
 - **Knowledge-graph extraction** (`/api/extraction/run`) — runs a mining batch
   that spends LLM tokens and records new candidates.
 - **Code map** (`/api/code-map/add-target` · `/index` · `/remove-target`) —
