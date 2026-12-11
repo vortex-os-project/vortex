@@ -2532,6 +2532,12 @@ console.log("\nrecall modes: keyword / semantic / hybrid (P3)");
   await checkAsync("model cache: localFilesOnly on an uncached model fails fast with no network request", async () => {
     // transformers 4.x discovers files through the global cache and the network
     // before honouring local_files_only, so the embedder must stop first.
+    // Optional dependency: like the MCP SDK check above, skip when it is not installed
+    // (npm install --omit=optional) — verify never hard-requires an optional package (PR #57 round 1).
+    try { await import("@huggingface/transformers"); } catch {
+      console.log("        (skipped — @huggingface/transformers not installed)");
+      return;
+    }
     const { createLocalEmbedder } = await import("../dist/vector/index.js");
     const empty = join(mcTmp, "f-empty");
     mkdirSync(empty, { recursive: true });
