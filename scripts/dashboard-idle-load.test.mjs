@@ -61,6 +61,9 @@ try {
     check("manual: no timer and no status request on return", live().length === 0 && ctx.polls === 2);
     check("the usage strip's timers skip a hidden tab", /setInterval\(\(\) => \{ if \(!document\.hidden\) pollUsage\(\); \}, 60_000\)/.test(page) && /setInterval\(\(\) => \{ if \(!document\.hidden\) renderUsage\(\); \}, 60_000\)/.test(page));
     check("poll() keeps one request at a time and runs an asked-for refresh right after", /if \(statusFlight\) \{ statusAgain = true; return; \}/.test(page) && /if \(statusAgain\) \{ statusAgain = false; poll\(\); \}/.test(page));
+    // PR #61 round 1: a stalled /api/status answer must not hold the one slot forever (bounded by a timeout)
+    check("poll()'s request is bounded by a timeout, so a stalled answer frees the slot",
+      /fetch\("\/api\/status", \{ signal: AbortSignal\.timeout\(STATUS_TIMEOUT_MS\) \}\)/.test(page) && /const STATUS_TIMEOUT_MS = \d+;/.test(page));
   }
 
   // ---- 2. a section is rewritten only when its markup changed
@@ -119,7 +122,7 @@ try {
     check("an area replaced from elsewhere is drawn again", root.writes === w1 + 1 && root.innerHTML.includes("nowhead"));
     const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
     check("css: idle figures and a still scene do not animate; a hidden page pauses; reduced motion still stops all",
-      /#now \.rc-i \*, #now\.now-still \* \{ animation:none !important; \}/.test(css) && /html\.vx-hidden \* \{ animation-play-state:paused !important; \}/.test(css)
+      /#now \.rc-i, #now \.rc-i \*, #now\.now-still \* \{ animation:none !important; \}/.test(css) && /html\.vx-hidden \* \{ animation-play-state:paused !important; \}/.test(css)
       && /@media \(prefers-reduced-motion: reduce\) \{ #now \* \{ animation:none !important; \} \}/.test(css));
   }
 

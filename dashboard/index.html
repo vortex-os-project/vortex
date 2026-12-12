@@ -321,7 +321,7 @@
      without moving: their endless motion alone made the browser re-lay out the scene on every frame. Nothing running:
      the whole scene stands still, so the browser stops drawing frames and the GPU can go back to its idle clock.
      Hidden tab: every animation pauses. (now.js sets now-still, index.html sets vx-hidden.) */
-  #now .rc-i *, #now.now-still * { animation:none !important; }
+  #now .rc-i, #now .rc-i *, #now.now-still * { animation:none !important; }
   html.vx-hidden * { animation-play-state:paused !important; }
   #nowpop { position:fixed; z-index:50; max-width:320px; max-height:calc(100vh - 16px); overflow-y:auto; background:var(--panel2); border:1px solid var(--line); border-top:2px solid var(--accent);
     border-radius:var(--rad); padding:9px 11px; box-shadow:0 4px 14px var(--shadow); font-size:12px; color:var(--txt); }
@@ -1197,12 +1197,15 @@ setInterval(() => { if (!document.hidden) renderUsage(); }, 60_000); // re-check
 // One /api/status request at a time: a timer tick that comes while the last one is still running is skipped
 // (startTimer), so a slow answer (a large instance) never piles requests up on the server.
 // A refresh asked for while one runs (the button, a fix) runs right after it instead.
+// The request (headers AND body) is bounded by a timeout, so a stalled answer cannot hold the one slot forever
+// and block every later tick, refresh and tab return (PR #61 round 1).
+const STATUS_TIMEOUT_MS = 20000;
 let statusFlight = false, statusAgain = false;
 async function poll() {
   if (statusFlight) { statusAgain = true; return; }
   statusFlight = true;
   try {
-    const r = await fetch("/api/status");
+    const r = await fetch("/api/status", { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });
     online = true;
     renderStatus(await r.json());
   } catch {
