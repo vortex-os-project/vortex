@@ -20,6 +20,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Fixed
+
+- Dashboard: "Active Workloads" no longer shows a Claude Code session, and a sub-agent it started, as running for hours after the session was continued under a new session id. That leaves no SessionEnd for the old id, so its board file stayed "working"; the dashboard now hides a session whose transcript ends with a `continued-in` record (new conversation after it in the transcript shows the session again).
+
 ## [@vortex-os/base 0.18.62] — 2026-12-12
 
 ### Changed

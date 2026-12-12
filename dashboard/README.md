@@ -105,7 +105,11 @@ then only what was appended). Finished items
 stay visible for 15 minutes; an idle session with nothing running is hidden
 after 30 minutes; a session that says "working" but shows no activity for an
 hour is shown as unconfirmed; a session that ended, or has been silent for 12
-hours, is dropped. Turn recording off with
+hours, is dropped. A session that Claude Code continued under a new session id
+(its transcript ends with a `continued-in` record, with no conversation after
+it) counts as ended too: no SessionEnd comes for the old id, so its file would
+otherwise keep showing it, and any sub-agent it started, as running.
+Turn recording off with
 `.agent/vortex.json` → `dashboard.nowBoard: false` (the hooks stay wired and do
 nothing).
 

@@ -87,6 +87,37 @@ const workingBoard = (sessionId, transcriptPath, at) => JSON.stringify({
 const boards = join(root, "data", "_indexes", "now", "sessions");
 writeFileSync(join(boards, "t1.json"), workingBoard("turnendA", turnT, { state: nowMs0 - 40_000 }));
 writeFileSync(join(boards, "t2.json"), workingBoard("turnendB", turnT, { state: nowMs0 - 20_000 }));
+// a session the host continued under a NEW session id: its transcript ends with a "continued-in"
+// record and no SessionEnd ever comes for the old id, so its board file stays behind ("working",
+// a sub-agent still "running"). The session is over: hidden, with its tasks, as long as no conversation
+// follows the record in the transcript (a late hook that touches the board file does not bring it back).
+const contRec = { type: "continued-in", timestamp: iso(nowMs0 - 10_000), sessionId: "contold1", continuedInSessionId: "contnew1" };
+const contHead = [
+  { type: "user", timestamp: iso(nowMs0 - 70_000), message: { role: "user", content: "q" } },
+  { type: "assistant", timestamp: iso(nowMs0 - 65_000), message: { content: "a" } },
+  { type: "attachment", timestamp: iso(nowMs0 - 11_000) },
+  { type: "cost-state", sessionId: "contold1" },
+];
+const jsonl = (recs) => recs.map((l) => JSON.stringify(l)).join("\n") + "\n";
+const contT = join(root, "cont.jsonl");
+writeFileSync(contT, jsonl([...contHead, contRec, { type: "data-flow-records", v: 1, records: [] }]));
+// resumed under the same id afterwards: new conversation after the record → shown
+const contResumedT = join(root, "cont-resumed.jsonl");
+writeFileSync(contResumedT, jsonl([...contHead, contRec, { type: "user", timestamp: iso(nowMs0 - 5_000), message: { role: "user", content: "q2" } }]));
+// a torn last line that merely looks like the record → not trusted, shown as before
+const contTornT = join(root, "cont-torn.jsonl");
+writeFileSync(contTornT, jsonl(contHead) + '{"type":"continued-in","timestamp":"' + iso(nowMs0 - 10_000));
+const contBoard = (sessionId, transcriptPath, state, updatedMs) => JSON.stringify({
+  v: 1, host: "claude-code", sessionId, project: "p", cwd: "p", transcriptPath,
+  state, since: iso(nowMs0 - 120_000), updatedAt: iso(updatedMs), ended: {}, at: { state: nowMs0 - 120_000 },
+  tasks: { ["sub-" + sessionId]: { id: "sub-" + sessionId, type: "subagent", title: "t", status: "running", startedAt: iso(nowMs0 - 100_000), updatedAt: iso(updatedMs) } },
+});
+writeFileSync(join(boards, "c1.json"), contBoard("contwork", contT, "working", nowMs0 - 60_000));
+writeFileSync(join(boards, "c2.json"), contBoard("contidle", contT, "idle", nowMs0 - 60_000));
+writeFileSync(join(boards, "c3.json"), contBoard("contresu", contResumedT, "working", nowMs0 - 60_000));
+writeFileSync(join(boards, "c4.json"), contBoard("contlate", contT, "working", nowMs0));     // a late hook updated the board after the record
+writeFileSync(join(boards, "c5.json"), contBoard("conttorn", contTornT, "working", nowMs0 - 60_000));
+writeFileSync(join(boards, "c6.json"), contBoard("contgone", join(root, "missing.jsonl"), "working", nowMs0 - 60_000));
 // a transcript path that is not a regular file (a FIFO on POSIX would block the open) is never opened
 writeFileSync(join(boards, "t3.json"), workingBoard("dirpath1", root, { state: nowMs0 - 40_000 }));
 // a malformed timestamp in the board file does not break the whole response
@@ -210,7 +241,13 @@ ok(sst("turnendB") === "running", `a turn end older than the board's working mar
 ok(sst("dirpath1") === "running", `a non-file transcript path is not opened and does not break the board (state=${sst("dirpath1")})`);
 if (fifoMade) ok(sst("fifopath") === "running", `a FIFO transcript path does not hang the board (state=${sst("fifopath")})`);
 else console.log("SKIP FIFO case (no mkfifo on this platform)");
-ok(sst("badat001") === "waiting", `a malformed timestamp falls back to "since" instead of failing (state=${sst("badat001")})`);
+for (const sid of ["contwork", "contidle", "contlate"]) {
+  ok(!doc.items.some((i) => i.id === "local:s:" + sid || i.id === "local:t:sub-" + sid), `a session continued under a new id is hidden with its running sub-agent (${sid})`);
+}
+ok(sst("contresu") === "running" && st("sub-contresu") === "running", `new conversation after the continued-in record: shown as before (state=${sst("contresu")})`);
+ok(sst("conttorn") === "running", `a torn line that only looks like the record does not hide the session (state=${sst("conttorn")})`);
+ok(sst("contgone") === "running", `a missing transcript leaves the session as before (state=${sst("contgone")})`);
+ok(sst("badat001") === "waiting",`a malformed timestamp falls back to "since" instead of failing (state=${sst("badat001")})`);
 ok(st("failedThenDone") === "failed", `failure notice outranks a later snapshot "done" (state=${st("failedThenDone")})`);
 ok(st("onlyDone") === "failed", `notices are read even when every task of a session is already closed (state=${st("onlyDone")})`);
 ok(st("resumedDone") === "done", `an older failure notice does not touch a task that ran again after it (state=${st("resumedDone")})`);
