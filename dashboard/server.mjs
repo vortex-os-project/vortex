@@ -1383,12 +1383,16 @@ function nowTaskNotices(path) {
 }
 const NOW_NOTICE_STATUS = { completed: "done", failed: "failed", killed: "stopped", stopped: "stopped", cancelled: "stopped" };
 
-// When the transcript's LAST conversation record is an end-of-turn record, its time (ms);
-// otherwise 0. The end-of-turn record ("system" / "turn_duration") is written once per turn,
-// after any Stop hook that blocked and made the turn continue; a new turn starts with a
-// "user" record. Bookkeeping records (snapshots, queue operations, attachments) are skipped.
+// What the end of a session's transcript says:
+//  - turnEndedAt (ms, 0 = not so): the LAST conversation record is an end-of-turn record. That
+//    record ("system" / "turn_duration") is written once per turn, after any Stop hook that
+//    blocked and made the turn continue; a new turn starts with a "user" record.
+//  - continued: a "continued-in" record comes after the last conversation record: the host
+//    carried the session on under a NEW session id, and no SessionEnd ever comes for this one.
+// Bookkeeping records (snapshots, queue operations, attachments, cost state) are skipped.
 const NOW_TAIL_BYTES = 64 * 1024;
-function nowTurnEndedAt(path) {
+function nowTranscriptEnd(path) {
+  const out = { turnEndedAt: 0, continued: false };
   let fd;
   try {
     // the path comes from a board file: only a regular file is read (see nowOpenRegular)
@@ -1403,13 +1407,14 @@ function nowTurnEndedAt(path) {
       if (!l || l[0] !== "{") continue;
       let e;
       try { e = JSON.parse(l); } catch { continue; }   // the cut first line of the tail, or a torn write
+      if (e && e.type === "continued-in") { out.continued = true; continue; }
       if (!e || (e.type !== "user" && e.type !== "assistant" && e.type !== "system")) continue;
-      if (e.type === "system" && e.subtype === "turn_duration") return Date.parse(e.timestamp) || 0;
+      if (e.type === "system" && e.subtype === "turn_duration") { out.turnEndedAt = Date.parse(e.timestamp) || 0; return out; }
       if (e.type === "system") continue;   // stop-hook summaries and the like
-      return 0;
+      return out;
     }
-    return 0;
-  } catch { return 0; }
+    return out;
+  } catch { return out; }
   finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
 }
 
@@ -1489,6 +1494,12 @@ function localNow(nowMs) {
     }
     const age = nowMs - live;
     if (age > NOW_SESSION_DROP_MS || s.state === "ended") continue;
+    const tail = typeof s.transcriptPath === "string" ? nowTranscriptEnd(s.transcriptPath) : null;
+    // continued under a new session id: this session is over (its board file stays behind,
+    // possibly "working" with a sub-agent "running" whose stop is reported to the new session)
+    // -> hidden like an ended one. Only the transcript decides: new conversation after the record
+    // (resumed under the same id) shows it again; a late hook touching the board file does not.
+    if (tail && tail.continued) continue;
     const tasks = Object.values(s.tasks || {}).filter((t) => t && typeof t.id === "string");
     // read notices whenever a background task is running OR was closed as done (a snapshot may
     // have closed one whose failure notice is the real outcome)
@@ -1521,8 +1532,8 @@ function localNow(nowMs) {
     // after the board last went working: the turn is over (e.g. a queued prompt the host
     // merged into the previous turn, so its own Stop never comes) -> show idle
     let boardWorking = s.state === "working";
-    if (boardWorking && typeof s.transcriptPath === "string") {
-      const ended = nowTurnEndedAt(s.transcriptPath);
+    if (boardWorking && tail) {
+      const ended = tail.turnEndedAt;
       const atState = s.at && typeof s.at.state === "number" ? s.at.state : 0;
       const since = atState || (typeof s.since === "string" ? Date.parse(s.since) : 0) || 0;
       if (ended && ended > since) boardWorking = false;
