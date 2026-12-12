@@ -316,6 +316,13 @@
   #now .bob { animation:nowbob 1.8s ease-in-out infinite; transform-box:fill-box; }
   #now .press-anim { animation:nowpress 1.3s ease-in-out infinite; transform-box:fill-box; }
   @media (prefers-reduced-motion: reduce) { #now * { animation:none !important; } }
+  /* Motion costs a redraw of the scene on every frame (SVG animations run on the page's main thread), so only work
+     moves. Idle figures (free desks, dozing sessions, held ones in the queue: .rc-i) stand still and show their Z's
+     without moving: their endless motion alone made the browser re-lay out the scene on every frame. Nothing running:
+     the whole scene stands still, so the browser stops drawing frames and the GPU can go back to its idle clock.
+     Hidden tab: every animation pauses. (now.js sets now-still, index.html sets vx-hidden.) */
+  #now .rc-i, #now .rc-i *, #now.now-still * { animation:none !important; }
+  html.vx-hidden * { animation-play-state:paused !important; }
   #nowpop { position:fixed; z-index:50; max-width:320px; max-height:calc(100vh - 16px); overflow-y:auto; background:var(--panel2); border:1px solid var(--line); border-top:2px solid var(--accent);
     border-radius:var(--rad); padding:9px 11px; box-shadow:0 4px 14px var(--shadow); font-size:12px; color:var(--txt); }
   #nowpop[hidden] { display:none; }
@@ -697,6 +704,25 @@ function applyStaticI18n() {
 }
 
 const $ = (id) => document.getElementById(id);
+// <set-html> (the test runs this block on its own)
+// A section is rewritten only when its markup changed: rebuilding an unchanged one still makes the browser parse it,
+// restyle it and lay it out again on every poll, which kept an idle page busy. "Unchanged" also requires the section
+// to still hold what was written last (its first node is the same object), so a write from elsewhere is never hidden.
+const shownHtml = new Map(); // element id -> { html, node }
+function setHtml(id, html) {
+  const el = $(id);
+  if (!el) return false;
+  const prev = shownHtml.get(id);
+  if (prev && prev.node && prev.node === el.firstChild && prev.html === html) return false;
+  el.innerHTML = html;
+  shownHtml.set(id, { html, node: el.firstChild });
+  return true;
+}
+function setClass(id, cls) {
+  const el = $(id);
+  if (el && el.className !== cls) el.className = cls;
+}
+// </set-html>
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;" }[c]));
 const viewHref = (p) => p ? `/view?path=${encodeURIComponent(p)}` : null;
 // open source files in the SAME tab so the browser Back button (and the viewer's "← 뒤로") return to the dashboard
@@ -770,9 +796,24 @@ let timer = null;
 function applyControls() {
   $("pauseBtn").textContent = paused ? t("hdr.resume") : t("hdr.pause");
   $("interval").value = String(intervalMs);
-  if (timer) { clearInterval(timer); timer = null; }
-  if (!paused && intervalMs > 0) timer = setInterval(poll, intervalMs);
+  startTimer();
 }
+// <poll-timer> (the test runs this block on its own)
+// The timed poll asks only while the tab is shown, and skips a tick while the last request still runs. Back on the
+// tab it asks once at once and the interval starts over from there (now.js does the same for its own poll).
+// "Manual" (0) and paused never ask by themselves. <html class="vx-hidden"> pauses the page's animations meanwhile.
+function startTimer() {
+  if (timer) { clearInterval(timer); timer = null; }
+  if (!paused && intervalMs > 0) timer = setInterval(() => { if (!document.hidden && !statusFlight) poll(); }, intervalMs);
+}
+function onVisibility() {
+  document.documentElement.classList.toggle("vx-hidden", document.hidden);
+  if (document.hidden) return;
+  pollUsage();
+  if (!paused && intervalMs > 0) { startTimer(); poll(); }
+}
+document.addEventListener("visibilitychange", onVisibility);
+// </poll-timer>
 $("pauseBtn").onclick = () => { paused = !paused; lsSet("vx_paused", paused ? "1" : "0"); applyControls(); if (!paused) poll(); };
 $("interval").onchange = (e) => { intervalMs = Number(e.target.value); lsSet("vx_interval", String(intervalMs)); applyControls(); };
 $("refreshBtn").onclick = () => poll();
@@ -787,17 +828,14 @@ function renderAttn(s) {
   for (const h of ho) items.push(`<li><span class="pill warn">${esc(t("attn.remain", h.openSteps))}</span> ${esc(t("attn.handoff"))} ${fileLink(h.path, h.title)} <span class="meta">${esc(h.date||"")}</span></li>`);
   const fr = s.freshness || {};
   if (fr.ontosIndex) items.push(`<li><span class="pill info">${esc(t("attn.index"))}</span> ${esc(t("attn.ontosFresh", ago(fr.ontosIndex)))} <span class="meta">${esc(t("attn.ontosHint"))}</span></li>`);
-  if (items.length) {
-    $("attn").className = "attn";
-    $("attn").innerHTML = `<h3>${esc(t("attn.title", items.length))}</h3><ul>${items.join("")}</ul>`;
-  } else {
-    $("attn").className = "attn clear";
-    $("attn").innerHTML = `<h3>${esc(t("attn.clear"))}</h3><span class="muted">${esc(t("attn.clearSub"))}</span>`;
-  }
+  setClass("attn", items.length ? "attn" : "attn clear");
+  setHtml("attn", items.length
+    ? `<h3>${esc(t("attn.title", items.length))}</h3><ul>${items.join("")}</ul>`
+    : `<h3>${esc(t("attn.clear"))}</h3><span class="muted">${esc(t("attn.clearSub"))}</span>`);
 }
 
 function renderActivity(a) {
-  if (!a || !a.available) { $("activity").innerHTML = `<span class="muted">${esc(t("act.noTranscript"))}</span>`; return; }
+  if (!a || !a.available) { setHtml("activity", `<span class="muted">${esc(t("act.noTranscript"))}</span>`); return; }
   const secs = Math.round(a.ageMs / 1000);
   const ageTxt = secs < 90 ? t("ago.sec", secs) : secs < 5400 ? t("ago.min", Math.round(secs / 60)) : t("ago.hour", Math.round(secs / 3600));
   const fresh = a.ageMs < 60000 ? `<span class="pill ok">${esc(t("act.working"))}</span>` : a.ageMs < 600000 ? `<span class="pill warn">${esc(t("act.recent"))}</span>` : `<span class="pill info">${esc(t("act.idle"))}</span>`;
@@ -805,12 +843,12 @@ function renderActivity(a) {
   const actionTxt = a.lastAction ? tlabel(a.lastAction) : "";
   const hostTxt = a.host === "codex" ? t("host.codex") : a.host === "claude-code" ? t("host.claude") : (a.host || "");
   const hostPill = hostTxt ? `<span class="pill info">${esc(hostTxt)}</span> ` : "";
-  $("activity").innerHTML =
+  setHtml("activity",
     `<div style="margin-bottom:6px">${fresh} ${hostPill}<span class="muted">${esc(t("act.sessionInfo", a.session, ageTxt))}</span></div>` +
     (actionTxt ? `<div><b>${esc(t("act.now"))}</b> ${esc(actionTxt)}</div>` : "") +
     (a.topic ? `<div style="margin-top:4px"><b>${esc(t("act.topic"))}</b> <span class="muted">${esc(oneLine(a.topic, 240))}</span></div>` : "") +
     (a.recentTools && a.recentTools.length ? `<div style="margin-top:5px">${a.recentTools.map((k) => `<span class="pill info" style="margin-right:4px">${esc(tlabel(k))}</span>`).join("")}</div>` : "") +
-    (a.lastText ? `<div class="meta" style="margin-top:6px">${esc(a.lastText)}</div>` : "");
+    (a.lastText ? `<div class="meta" style="margin-top:6px">${esc(a.lastText)}</div>` : ""));
 }
 // the topic is the first part of a prompt: fold line breaks and runs of spaces, then cut
 function oneLine(s, max) { const v = String(s || "").replace(/\s+/g, " ").trim(); return v.length > max ? v.slice(0, max - 1) + "…" : v; }
@@ -879,7 +917,7 @@ function extractionStateLine(x) {
 // Status LED: on = 실행/최근 진행(초록 글로우+펄스), warn = 정체/락(앰버), idle = 유휴(흐릿).
 function led(s) { return `<span class="led ${s}" title="${s === 'on' ? '실행 중' : s === 'warn' ? '주의' : '유휴'}"></span>`; }
 function renderWorkers(w) {
-  if (!w) { $("workers").innerHTML = `<span class="muted">${esc(t("wk.none"))}</span>`; return; }
+  if (!w) { setHtml("workers", `<span class="muted">${esc(t("wk.none"))}</span>`); return; }
   const v = w.vectorize || {}, idx = w.index || {}, x = w.extraction || {}, a = w.autopilot || {};
   // Autopilot = the standing pwsh loop that drains the extraction backlog. Shown first so "what is
   // actually running right now" leads the workers panel. Only rendered when configured (pid file or live).
@@ -973,10 +1011,10 @@ function renderWorkers(w) {
   const group = aBlock
     ? aBlock + `<div style="margin:8px 0 0 13px;padding-left:14px;border-left:2px solid var(--line)">${xBlock}</div>`
     : xBlock;
-  $("workers").innerHTML =
+  setHtml("workers",
     vBlock +
     `<div style="height:12px;border-bottom:1px solid var(--line);margin:12px 0"></div>` +
-    group;
+    group);
 }
 // ── Instance vitals: 4 live cards (token budget · companion · versions · sessions/kanban) ──
 function renderVitals(s) {
@@ -1044,12 +1082,12 @@ function renderVitals(s) {
   const byHost = kb.activeByHost || {};
   const hostLine = `${esc(t("host.claude"))} ${numv(byHost["claude-code"] || 0)} · ${esc(t("host.codex"))} ${numv(byHost.codex || 0)}`;
   out.push(`<div class="card attn2"><div class="n">${numv(kb.activeSessions || 0)}</div><div class="l">${esc(t("vit.sessions"))} <span class="muted" style="font-size:11px">${esc(t("vit.sessionsSub"))}</span></div><div class="meta" style="margin-top:6px">${hostLine}</div><div class="meta" style="margin-top:3px">${esc(t("vit.kanban", kb.todo || 0, kb.done || 0))}</div>${bar}</div>`);
-  $("vitals").innerHTML = out.join("");
+  setHtml("vitals", out.join(""));
 }
 
 function renderStatus(s) {
   lastStatus = s;
-  $("dot").className = "dot";
+  setClass("dot", "dot");
   $("updated").textContent = t("hdr.updated", new Date(s.generatedAt).toLocaleTimeString(LOCALE)) + (paused ? t("hdr.paused") : "");
   renderActivity(s.activity);
   renderWorkers(s.workers);
@@ -1065,43 +1103,43 @@ function renderStatus(s) {
     ["card.ontosProposals", o.proposals, "kb", null, ""],
     ["card.sessions", c.sessions, "act", null, spark],
   ];
-  $("cards").innerHTML = hero.map(([l, n, cls, anchor, extra]) =>
-    `<div class="card ${cls}${anchor ? " click" : ""}"${anchor ? ` onclick="document.getElementById('${anchor}').scrollIntoView({behavior:'smooth'})"` : ""}><div class="n">${numv(n)}</div><div class="l">${esc(t(l))}</div>${extra || ""}</div>`).join("");
+  setHtml("cards", hero.map(([l, n, cls, anchor, extra]) =>
+    `<div class="card ${cls}${anchor ? " click" : ""}"${anchor ? ` onclick="document.getElementById('${anchor}').scrollIntoView({behavior:'smooth'})"` : ""}><div class="n">${numv(n)}</div><div class="l">${esc(t(l))}</div>${extra || ""}</div>`).join(""));
 
   const mini = [
     ["card.worklog", c.worklog], ["card.memory", c.memory], ["card.decisions", c.decisions],
     ["card.runbooks", c.runbooks], ["card.inbox", c.inbox], ["card.ontosObjects", o.objects], ["card.ontosRelations", o.relations],
   ];
-  $("ministats").innerHTML = mini.map(([l, n]) => `<span class="ms"><b>${numv(n)}</b>${esc(t(l))}</span>`).join("");
+  setHtml("ministats", mini.map(([l, n]) => `<span class="ms"><b>${numv(n)}</b>${esc(t(l))}</span>`).join(""));
 
   renderVitals(s);
 
-  $("ontos").innerHTML = o.available
+  setHtml("ontos", o.available
     ? `<div class="muted" style="margin-bottom:6px">${esc(t("ontos.summary", o.objects, o.relations, o.proposals))}</div>
        <b>${esc(t("ontos.objTypes"))}</b>${bars(o.objectsByType)}<div style="height:8px"></div><b>${esc(t("ontos.relTypes"))}</b>${bars(o.relationsByType)}`
-    : `<span class="muted">${esc(t("ontos.none"))}</span>`;
+    : `<span class="muted">${esc(t("ontos.none"))}</span>`);
 
   const fr = s.freshness || {};
-  $("sessions").innerHTML = `<div class="muted" style="margin-bottom:6px">${esc(t("sess.summary", s.sessions.total, ago(fr.latestSession)))}</div>${bars(s.sessions.byMonth)}`;
+  setHtml("sessions", `<div class="muted" style="margin-bottom:6px">${esc(t("sess.summary", s.sessions.total, ago(fr.latestSession)))}</div>${bars(s.sessions.byMonth)}`);
 
-  $("failures").innerHTML = (s.failures.topKeys && s.failures.topKeys.length)
+  setHtml("failures", (s.failures.topKeys && s.failures.topKeys.length)
     ? `<div class="muted" style="margin-bottom:6px">${esc(t("fail.openCount", s.failures.open))}</div><ul class="list">` +
       s.failures.topKeys.map((k) => {
         const pill = k.stage === "promote" ? "bad" : k.stage === "gate" ? "warn" : "info";
         const what = k.what && k.what !== k.key ? `<div class="meta">${esc(k.what)}</div>` : "";
         return `<li title="${esc(k.what||k.key)}"><span class="pill ${pill}">×${numv(k.count)} · ${esc(tEnum("stage", k.stage))}</span> ${fileLink(k.path, k.key)} <span class="meta">${esc(k.last||"")}</span>${what}</li>`;
       }).join("") + "</ul>"
-    : `<span class="muted">${esc(t("fail.none"))}</span>`;
+    : `<span class="muted">${esc(t("fail.none"))}</span>`);
 
-  $("handoffs").innerHTML = (s.recent.handoffs && s.recent.handoffs.length)
+  setHtml("handoffs", (s.recent.handoffs && s.recent.handoffs.length)
     ? '<ul class="list">' + s.recent.handoffs.map((h) =>
         `<li>${h.openSteps > 0 ? `<span class="pill warn">${esc(t("ho.remain", h.openSteps))}</span> ` : `<span class="pill ok">${esc(t("ho.done"))}</span> `}${fileLink(h.path, h.title)} <span class="meta">${esc(h.date||"")}</span>` +
         (h.steps && h.steps.length ? h.steps.map((t2) => `<div class="step">• ${esc(t2)}</div>`).join("") : "") + "</li>").join("") + "</ul>"
-    : `<span class="muted">${esc(t("ho.none"))}</span>`;
+    : `<span class="muted">${esc(t("ho.none"))}</span>`);
 
-  $("recent").innerHTML = (s.recent.worklogs && s.recent.worklogs.length)
+  setHtml("recent", (s.recent.worklogs && s.recent.worklogs.length)
     ? '<ul class="list">' + s.recent.worklogs.map((w) => `<li>${fileLink(w.path, w.title)}<div class="meta">${esc(w.name)}${worklogTimingText(w.timing) ? ` · ${esc(worklogTimingText(w.timing))}` : ""}</div></li>`).join("") + "</ul>"
-    : `<span class="muted">${esc(t("recent.none"))}</span>`;
+    : `<span class="muted">${esc(t("recent.none"))}</span>`);
 }
 
 let lastStatus = null, lastHealth = null, online = true;
@@ -1135,13 +1173,13 @@ function renderUsage() {
   const unk = esc(t("usage.unknown"));
   const fmtTime = (ms) => new Date(ms).toLocaleString(LOCALE, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const ps = stale ? [{ id: "claude" }, { id: "codex" }] : (usageData.providers || []);
-  $("usage").innerHTML = ps.map((p) => {
+  setHtml("usage", ps.map((p) => {
     const tk = usageTokensHtml(p, stale, unk);
     const q = usageQuotaOf(p, stale, Date.now());
     const wk = q ? `<span class="n">${esc(Math.max(0, Math.min(100, Math.round(100 - q.weekUsedPct))))}%</span>` : unk;
     const rs = q ? ` ${esc(t("usage.resets"))} <span class="n">${esc(fmtTime(q.weekResetAt))}</span>` : "";
     return `<span class="u"><b>${esc(names[p.id] || p.id)}</b><span>${esc(t("usage.today"))} ${tk}</span><span>${esc(t("usage.weekLeft"))} ${wk}${rs}</span></span>`;
-  }).join("");
+  }).join(""));
 }
 async function pollUsage() {
   const seq = ++usageSeq;
@@ -1153,16 +1191,29 @@ async function pollUsage() {
   } catch { /* keep the previous values; renderUsage marks them stale after 10 minutes */ }
   renderUsage();
 }
-setInterval(pollUsage, 60_000);
-setInterval(renderUsage, 60_000); // re-check stale / day / reset time even when no new response arrives
+// a hidden tab asks nothing: the return to the tab asks once (onVisibility)
+setInterval(() => { if (!document.hidden) pollUsage(); }, 60_000);
+setInterval(() => { if (!document.hidden) renderUsage(); }, 60_000); // re-check stale / day / reset time even when no new response arrives
+// One /api/status request at a time: a timer tick that comes while the last one is still running is skipped
+// (startTimer), so a slow answer (a large instance) never piles requests up on the server.
+// A refresh asked for while one runs (the button, a fix) runs right after it instead.
+// The request (headers AND body) is bounded by a timeout, so a stalled answer cannot hold the one slot forever
+// and block every later tick, refresh and tab return (PR #61 round 1).
+const STATUS_TIMEOUT_MS = 20000;
+let statusFlight = false, statusAgain = false;
 async function poll() {
+  if (statusFlight) { statusAgain = true; return; }
+  statusFlight = true;
   try {
-    const r = await fetch("/api/status");
+    const r = await fetch("/api/status", { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });
     online = true;
     renderStatus(await r.json());
   } catch {
     online = false;
     showDisconnected();
+  } finally {
+    statusFlight = false;
+    if (statusAgain) { statusAgain = false; poll(); }
   }
 }
 
