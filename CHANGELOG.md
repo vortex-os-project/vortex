@@ -20,6 +20,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard: idle robots move again while the tab is visible (dozing nod and Z's, queue sway, an all-idle scene). Measured on a user's PC, the fan swings came from PowerShell spawned on every status poll, not from this motion; a hidden tab still pauses every animation.
+
 ### Fixed
 
 - Dashboard: an open tab costs far less. A hidden tab stops polling, unchanged sections are not redrawn, idle robots and an all-idle scene no longer animate (the GPU can return to idle clocks), and `/api/status` no longer re-parses the whole session transcript or walks the session archive and Codex sessions on every poll (about 110-230 ms down to about 30 ms per poll on a 1,200-session instance).

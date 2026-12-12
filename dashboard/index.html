@@ -316,12 +316,10 @@
   #now .bob { animation:nowbob 1.8s ease-in-out infinite; transform-box:fill-box; }
   #now .press-anim { animation:nowpress 1.3s ease-in-out infinite; transform-box:fill-box; }
   @media (prefers-reduced-motion: reduce) { #now * { animation:none !important; } }
-  /* Motion costs a redraw of the scene on every frame (SVG animations run on the page's main thread), so only work
-     moves. Idle figures (free desks, dozing sessions, held ones in the queue: .rc-i) stand still and show their Z's
-     without moving: their endless motion alone made the browser re-lay out the scene on every frame. Nothing running:
-     the whole scene stands still, so the browser stops drawing frames and the GPU can go back to its idle clock.
-     Hidden tab: every animation pauses. (now.js sets now-still, index.html sets vx-hidden.) */
-  #now .rc-i, #now .rc-i *, #now.now-still * { animation:none !important; }
+  /* Hidden tab: every animation pauses (index.html sets vx-hidden), since nobody sees it. While visible, idle figures
+     keep their motion (dozing nod and Z's, queue sway): measured 2026-12-12 on the user's PC, the fan swings came from
+     the server spawning PowerShell on every status poll, not from this motion, which costs a few watts of GPU idle
+     clock and ~0.15% of total CPU, so the user chose to keep it. now.js still marks an all-idle scene with now-still. */
   html.vx-hidden * { animation-play-state:paused !important; }
   #nowpop { position:fixed; z-index:50; max-width:320px; max-height:calc(100vh - 16px); overflow-y:auto; background:var(--panel2); border:1px solid var(--line); border-top:2px solid var(--accent);
     border-radius:var(--rad); padding:9px 11px; box-shadow:0 4px 14px var(--shadow); font-size:12px; color:var(--txt); }
