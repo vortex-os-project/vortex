@@ -2039,15 +2039,16 @@ function liveExtractionProcesses() {
 //   null                                        — inconclusive (caller falls back to pidAlive)
 // Anchoring on the instance's own script path is what stops a *different* instance's autopilot (which would
 // also be pwsh+ontos-autopilot) from misbinding when it happens to reuse this pid.
-// Read from the shared process snapshot (procs.mjs), which lists every pwsh.exe and powershell.exe: a live pid that
-// is missing from a snapshot taken AFTER the pid file was written belongs to some other kind of process (not ours);
-// with no snapshot yet, or one older than the pid file, the answer is null.
+// Read from the shared process snapshot (procs.mjs), which lists every pwsh.exe and powershell.exe. Only a snapshot
+// taken AFTER the pid file was written says anything about this pid (an older one may show the pid's previous
+// owner): there a live pid that is missing belongs to some other kind of process (not ours). With no snapshot yet,
+// one older than the pid file, or an unknown file time, the answer is null.
 function autopilotProcByPid(pid, pidFileMtimeMs) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   const snap = process.platform === "win32" ? procSnapshot.get() : null;
-  if (!snap) return null;
+  if (!snap || !(snap.takenAt > pidFileMtimeMs)) return null;
   const row = snap.rows.find((r) => r.pid === pid);
-  if (!row) return snap.takenAt > pidFileMtimeMs ? { ours: false } : null;
+  if (!row) return { ours: false };
   const cmd = row.cmd;
   const scriptPath = join(INSTANCE_ROOT, ".codex", "ontos-autopilot.ps1").toLowerCase();
   const ours = /^(pwsh|powershell)\.exe$/i.test(row.name) && /ontos-autopilot/i.test(cmd) && cmd.toLowerCase().includes(scriptPath);

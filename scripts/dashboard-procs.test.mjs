@@ -93,9 +93,11 @@ for (const [label, all] of [["no codex", base], ["native codex", [...base, ...co
 
 // ---- the query and its parsing
 check("the query asks only for the process names the counts use, with the fields they need", PROC_NAMES.every((n) => PROC_SCRIPT.includes(`Name='${n}'`)) && /Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine/.test(PROC_SCRIPT) && /ConvertTo-Json -Compress -InputObject @\(/.test(PROC_SCRIPT) && /OutputEncoding=\[Text\.Encoding\]::UTF8/.test(PROC_SCRIPT));
-check("parse: one process (an object, not a list), none, and garbage",
-  parseProcRows('{"ProcessId":5,"ParentProcessId":1,"Name":"claude.exe","ExecutablePath":null,"CommandLine":null}')?.[0]?.cmd === "" && same(parseProcRows(""), []) && same(parseProcRows("[]"), []) && parseProcRows("oops") === null && parseProcRows('"x"') === null);
-check("parse: rows without a numeric ProcessId are dropped", same(parseProcRows('[{"ProcessId":"7"},{"ProcessId":8,"Name":"node.exe"}]').map((r) => r.pid), [8]));
+check("the query fails (non-zero exit) on a WMI error instead of printing an empty list", /\$ErrorActionPreference='Stop'/.test(PROC_SCRIPT) && /Get-CimInstance Win32_Process -ErrorAction Stop/.test(PROC_SCRIPT));
+check("parse: one process (an object, not a list), an empty list, and garbage",
+  parseProcRows('{"ProcessId":5,"ParentProcessId":1,"Name":"claude.exe","ExecutablePath":null,"CommandLine":null}')?.[0]?.cmd === "" && same(parseProcRows("[]"), []) && parseProcRows("oops") === null && parseProcRows('"x"') === null);
+check("parse: blank output or a row without a numeric ProcessId is a failed probe, not an empty list",
+  parseProcRows("") === null && parseProcRows("  \r\n") === null && parseProcRows("{}") === null && parseProcRows('[{"ProcessId":"7"},{"ProcessId":8,"Name":"node.exe"}]') === null);
 
 // ---- the runner: at most one PowerShell per 15 s, one at a time, never waited for
 {
@@ -143,8 +145,16 @@ check("parse: rows without a numeric ProcessId are dropped", same(parseProcRows(
   check("fresh(): a failed probe is null (unknown), never an old list taken for the present", (await p4) === null);
   const off = createProcessSnapshot({ run: () => { throw new Error("must not run"); }, platform: "linux" });
   check("not Windows: no probe, null", off.get() === null && (await off.fresh()) === null);
-  const throwing = createProcessSnapshot({ run: () => { throw new Error("spawn failed"); }, platform: "win32", now: () => clock });
+  let throws = 0;
+  const throwing = createProcessSnapshot({ run: () => { throws++; throw new Error("spawn failed"); }, platform: "win32", now: () => clock });
   check("a probe that cannot start is a failure, not a crash", throwing.get() === null && (await throwing.fresh()) === null);
+  clock += PROC_SNAPSHOT_MS;
+  throwing.get();
+  check("... and does not block later probes", throws === 3, String(throws));
+  let sync = 0;
+  const instant = createProcessSnapshot({ run: (c, a, o, cb) => { sync++; cb(null, "[]"); }, platform: "win32", now: () => clock });
+  instant.get(); clock += PROC_SNAPSHOT_MS; instant.get();
+  check("an answer that arrives at once does not block later probes", sync === 2, String(sync));
 }
 
 // ---- the server uses the snapshot everywhere
@@ -162,7 +172,7 @@ check("parse: rows without a numeric ProcessId are dropped", same(parseProcRows(
   check("autopilot: our pwsh with its interval, host and model", same(fn(900, 1000), { ours: true, intervalMinutes: 30, host: "gb10", model: "m1" }));
   check("autopilot: another instance's autopilot or another program is not ours", same(fn(901, 1000), { ours: false }) && same(fn(902, 1000), { ours: false }));
   check("autopilot: a pid missing from a snapshot taken after the pid file is not ours", same(fn(999, 1000), { ours: false }));
-  check("autopilot: a pid missing from a snapshot older than the pid file (or of unknown age) is inconclusive", fn(999, 3000) === null && fn(999, Infinity) === null);
+  check("autopilot: a snapshot older than the pid file (or a file of unknown age) says nothing, found or not", fn(999, 3000) === null && fn(999, Infinity) === null && fn(902, 3000) === null && fn(900, 3000) === null);
 }
 
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");

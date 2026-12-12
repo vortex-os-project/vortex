@@ -14,22 +14,26 @@ export const PROC_SNAPSHOT_MS = 15_000;
 export const PROC_RETAIN_MS = 60_000;
 export const PROC_TIMEOUT_MS = 10_000;
 export const PROC_MAX_BYTES = 8 * 1024 * 1024;
-// UTF-8 output so a command line with non-ASCII paths matches as written; -InputObject keeps a one-row answer an array
+// UTF-8 output so a command line with non-ASCII paths matches as written; -InputObject keeps a one-row answer an
+// array; -ErrorAction Stop makes a failed WMI query exit non-zero instead of printing an empty list (which would
+// read as "no sessions" and could let auto-exit stop the dashboard)
 export const PROC_SCRIPT =
-  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " +
-  "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Filter \"" +
+  "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " +
+  "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -ErrorAction Stop -Filter \"" +
   PROC_NAMES.map((n) => `Name='${n}'`).join(" OR ") +
   "\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine)";
 
-// PowerShell's JSON → [{ pid, ppid, name, path, cmd }], or null when it is not a list of processes
+// PowerShell's JSON → [{ pid, ppid, name, path, cmd }], or null when it is not a list of processes (blank output,
+// not JSON, or any row without a numeric ProcessId: a malformed answer is a failed probe, never an empty list)
 export function parseProcRows(text) {
   let v;
-  try { v = JSON.parse(String(text || "").trim() || "[]"); } catch { return null; }
+  const s = String(text || "").trim();
+  if (!s) return null;
+  try { v = JSON.parse(s); } catch { return null; }
   if (v && !Array.isArray(v) && typeof v === "object") v = [v];
-  if (!Array.isArray(v)) return null;
+  if (!Array.isArray(v) || !v.every((r) => r && typeof r === "object" && Number.isInteger(r.ProcessId))) return null;
   const str = (x) => (typeof x === "string" ? x : "");
-  return v.filter((r) => r && typeof r === "object" && Number.isInteger(r.ProcessId))
-    .map((r) => ({ pid: r.ProcessId, ppid: Number.isInteger(r.ParentProcessId) ? r.ParentProcessId : null, name: str(r.Name), path: str(r.ExecutablePath), cmd: str(r.CommandLine) }));
+  return v.map((r) => ({ pid: r.ProcessId, ppid: Number.isInteger(r.ParentProcessId) ? r.ParentProcessId : null, name: str(r.Name), path: str(r.ExecutablePath), cmd: str(r.CommandLine) }));
 }
 
 // run = child_process.execFile (or a test double); now = clock
@@ -39,20 +43,21 @@ export function createProcessSnapshot({ run, platform = process.platform, now = 
     if (flight) return flight;
     const started = now();
     triedAt = started;
-    flight = new Promise((resolve) => {
-      // the next probe is due PROC_SNAPSHOT_MS after this one ENDS, so a slow probe never runs back to back
-      const done = (ok) => { flight = null; triedAt = now(); resolve(ok ? { rows, at, takenAt } : null); };
-      try {
-        run(command, ["-NoProfile", "-NonInteractive", "-Command", PROC_SCRIPT],
-          { timeout: PROC_TIMEOUT_MS, maxBuffer: PROC_MAX_BYTES, encoding: "utf8", windowsHide: true },
-          (err, stdout) => {
-            const parsed = err ? null : parseProcRows(stdout);
-            if (parsed) { rows = parsed; at = now(); takenAt = started; }
-            done(!!parsed);
-          });
-      } catch { done(false); }
-    });
-    return flight;
+    let resolve;
+    const mine = new Promise((r) => { resolve = r; });
+    flight = mine; // set before the probe starts, so an answer that arrives at once (or a throw) still clears it
+    // the next probe is due PROC_SNAPSHOT_MS after this one ENDS, so a slow probe never runs back to back
+    const done = (ok) => { if (flight === mine) flight = null; triedAt = now(); resolve(ok ? { rows, at, takenAt } : null); };
+    try {
+      run(command, ["-NoProfile", "-NonInteractive", "-Command", PROC_SCRIPT],
+        { timeout: PROC_TIMEOUT_MS, maxBuffer: PROC_MAX_BYTES, encoding: "utf8", windowsHide: true },
+        (err, stdout) => {
+          const parsed = err ? null : parseProcRows(stdout);
+          if (parsed) { rows = parsed; at = now(); takenAt = started; }
+          done(!!parsed);
+        });
+    } catch { done(false); }
+    return mine;
   }
   return {
     // the snapshot to use now ({ rows, at, takenAt }) or null; starts a background refresh when one is due
