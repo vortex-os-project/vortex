@@ -121,8 +121,9 @@ try {
     hook.set(doc("running"));
     check("an area replaced from elsewhere is drawn again", root.writes === w1 + 1 && root.innerHTML.includes("nowhead"));
     const css = page.slice(page.indexOf("<style>"), page.indexOf("</style>"));
-    check("css: idle figures and a still scene do not animate; a hidden page pauses; reduced motion still stops all",
-      /#now \.rc-i, #now \.rc-i \*, #now\.now-still \* \{ animation:none !important; \}/.test(css) && /html\.vx-hidden \* \{ animation-play-state:paused !important; \}/.test(css)
+    // 2026-12-12 user decision: idle figures keep moving while the tab is visible; only a hidden page pauses
+    check("css: idle figures keep their motion; a hidden page pauses; reduced motion still stops all",
+      !/#now \.rc-i[^{]*\{ animation:none/.test(css) && !/#now\.now-still \*[^{]*\{ animation:none/.test(css) && /html\.vx-hidden \* \{ animation-play-state:paused !important; \}/.test(css)
       && /@media \(prefers-reduced-motion: reduce\) \{ #now \* \{ animation:none !important; \} \}/.test(css));
   }
 

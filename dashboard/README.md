@@ -687,7 +687,7 @@ shown as "writing" and left out of select-all on the extraction page).
 - Data reads are best-effort/fail-open: instances without ontos/code-map/etc.
   just show those cards empty.
 - Idle cost: a hidden tab sends no requests (one refresh on return), a section is redrawn only when its content
-  changed, only running work moves in the scenes (nothing running = no animation, so the GPU can idle), and
+  changed, a hidden tab pauses every animation, and
   `/api/status` reads only what the session transcript gained and reuses the archive and Codex session walks for 15-30 s.
 - Multi-instance machines: the server identity (`/api/server`) carries its
   `dataDir`; the launcher and `stop` only ever touch a server whose dataDir
