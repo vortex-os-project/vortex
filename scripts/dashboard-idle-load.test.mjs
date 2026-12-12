@@ -148,7 +148,8 @@ try {
     bytesRead = 0;
     let t = at(p);
     const v2 = live(t);
-    check("an appended transcript: only the new bytes are read", bytesRead < 1000, `${bytesRead} bytes`);
+    // the new bytes plus two 256-byte marks (the first bytes and those before the last stopping point), not the file
+    check("an appended transcript: only the new bytes (and two short marks) are read", bytesRead < 2048 && statSync(p).size > 100 * 2048, `${bytesRead} of ${statSync(p).size} bytes`);
     check("... and the result equals a full read (a half-written last line waits)", same(v2, fresh(t)) && v2.input === 2001016 && v2.model === "m3", JSON.stringify(v2));
     appendFileSync(p, row(11).slice(20));
     t = at(p);
@@ -160,6 +161,15 @@ try {
     writeFileSync(p, row(5) + row(6) + row(7) + row(8));
     t = at(p);
     check("a transcript replaced by a longer one with other first bytes is read again from the start", same(live(t), fresh(t)) && live(t).input === 26);
+    writeFileSync(p, row(5) + row(6) + row(7) + row(9)); // same length, same first bytes, a record already read changed
+    t = at(p);
+    check("a same-size rewrite that keeps the first bytes but changes what was read is read again from the start", same(live(t), fresh(t)) && live(t).input === 27, JSON.stringify(live(t)));
+    appendFileSync(p, row(4).slice(0, -1)); // a whole record whose line break has not arrived yet
+    t = at(p);
+    check("a whole last record without its line break counts now (as a full read does)", same(live(t), fresh(t)) && live(t).input === 31, JSON.stringify(live(t)));
+    appendFileSync(p, "\n");
+    t = at(p);
+    check("... and is counted once when its line break arrives", same(live(t), fresh(t)) && live(t).input === 31);
     // Codex: the last token_count wins
     const cx = join(dir, "rollout.jsonl");
     const tc = (n) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: n, output_tokens: 1, cached_input_tokens: 2, total_tokens: n + 3 }, last_token_usage: { input_tokens: n }, model_context_window: 1000 } } }) + "\n";
@@ -173,6 +183,12 @@ try {
     appendFileSync(cx, JSON.stringify({ type: "event_msg", payload: { type: "other" } }) + "\n");
     u = ct(cx);
     check("codex: lines without a token count keep the last one", live(u)?.input === 40 && same(live(u), fresh(u)));
+    appendFileSync(cx, tc(50).slice(0, -1));
+    u = ct(cx);
+    check("codex: a whole last token count without its line break is taken (as a full read does)", live(u)?.input === 50 && same(live(u), fresh(u)));
+    appendFileSync(cx, "\n" + JSON.stringify({ type: "event_msg", payload: { type: "other" } }) + "\n");
+    u = ct(cx);
+    check("codex: ... and kept once its line break arrives", live(u)?.input === 50 && same(live(u), fresh(u)));
     check("an unreadable transcript gives nothing", live({ host: "claude-code", path: join(dir, "gone.jsonl"), mtime: 1 }) === null);
   }
 

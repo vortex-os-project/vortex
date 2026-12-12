@@ -2873,31 +2873,35 @@ function readCompanion() {
 //   re-read an unchanged multi-MB transcript.
 // A transcript only grows (one JSON line per record), so a changed one is read from where the last read stopped
 // and the sums carry over (2026-12-12: the whole file was parsed again on every status build while a session was
-// active — about 0.1 s per 30 MB, every few seconds, growing with the session). Only complete lines are taken; a
-// line still being written is read on the next build. A file that got shorter or whose first bytes changed (it was
-// replaced, not appended to) is read again from the start.
+// active — about 0.1 s per 30 MB, every few seconds, growing with the session). Only complete lines are carried
+// over; the text after the last line break is counted for this answer only when it is already a whole record (a
+// line still being written is not), and is carried over once its line break arrives. A file that got shorter, or
+// whose first bytes or bytes just before the last stopping point changed (it was replaced, not appended to), is
+// read again from the start.
 const _tokCache = new Map();
-const TOK_HEAD_BYTES = 256;
-// The complete lines added to `path` since `prev` ({ offset, head } from the last call, or null).
-// → { lines, fresh, next } (fresh = read from the start), or null when the file cannot be read.
+const TOK_MARK_BYTES = 256;
+// The complete lines added to `path` since `prev` ({ offset, head, seam } from the last call, or null), and the
+// text after the last line break (`rest`). → { lines, rest, fresh, next } (fresh = read from the start), or null
+// when the file cannot be read.
 function readAppendedLines(path, prev) {
   let fd;
+  const bytesAt = (pos, len) => {
+    const b = Buffer.alloc(len);
+    let got = 0;
+    while (got < len) { const n = readSync(fd, b, got, len - got, pos + got); if (n <= 0) break; got += n; }
+    return b.subarray(0, got);
+  };
+  const seamAt = (offset) => bytesAt(offset - Math.min(TOK_MARK_BYTES, offset), Math.min(TOK_MARK_BYTES, offset)).toString("latin1");
   try {
     fd = openSync(path, "r");
     const size = fstatSync(fd).size;
-    const headBuf = Buffer.alloc(Math.min(TOK_HEAD_BYTES, size));
-    readSync(fd, headBuf, 0, headBuf.length, 0);
-    const head = headBuf.toString("latin1");
-    const from = prev && size >= prev.offset && head.startsWith(prev.head) ? prev.offset : 0;
-    const buf = Buffer.alloc(size - from);
-    for (let got = 0; got < buf.length;) {
-      const n = readSync(fd, buf, got, buf.length - got, from + got);
-      if (n <= 0) break;
-      got += n;
-    }
-    const end = buf.lastIndexOf(10); // "\n": everything after it is a line still being written
+    const head = bytesAt(0, Math.min(TOK_MARK_BYTES, size)).toString("latin1");
+    const from = prev && size >= prev.offset && head.startsWith(prev.head) && seamAt(prev.offset) === prev.seam ? prev.offset : 0;
+    const buf = bytesAt(from, size - from);
+    const end = buf.lastIndexOf(10); // "\n"
     const lines = end < 0 ? [] : buf.subarray(0, end).toString("utf8").split("\n");
-    return { lines, fresh: from === 0, next: { offset: from + end + 1, head } };
+    const offset = from + end + 1;
+    return { lines, rest: buf.subarray(end + 1).toString("utf8"), fresh: from === 0, next: { offset, head, seam: seamAt(offset) } };
   } catch {
     return null;
   } finally {
@@ -2917,13 +2921,15 @@ function readTokenTranscript(t) {
   const read = readAppendedLines(t.path, cached && cached.pos);
   if (!read) return null;
   if (t.host === "codex") {
-    let last = read.fresh ? null : cached.sums.last;
-    for (const l of read.lines) {
-      if (!l) continue;
-      let o; try { o = JSON.parse(l); } catch { continue; }
-      if (o?.type === "event_msg" && o?.payload?.type === "token_count") last = o.payload.info || null;
-    }
-    const keep = (val) => { _tokCache.set(key, { mtime: t.mtime, pos: read.next, sums: { last }, val }); return val; };
+    const lastOf = (prev, l) => {
+      if (!l) return prev;
+      let o; try { o = JSON.parse(l); } catch { return prev; }
+      return o?.type === "event_msg" && o?.payload?.type === "token_count" ? o.payload.info || null : prev;
+    };
+    let carried = read.fresh ? null : cached.sums.last;
+    for (const l of read.lines) carried = lastOf(carried, l);
+    const last = lastOf(carried, read.rest);
+    const keep = (val) => { _tokCache.set(key, { mtime: t.mtime, pos: read.next, sums: { last: carried }, val }); return val; };
     if (!last) return keep(null);
     const total = last.total_token_usage || {};
     const lu = last.last_token_usage || {};
@@ -2938,20 +2944,23 @@ function readTokenTranscript(t) {
       ctxUsed, ctxWindow, ctxPct, model: "codex", host: "codex", transcriptMtime: t.mtime, transcriptAt: t.mtime };
     return keep(val);
   }
-  const sums = read.fresh ? { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, ctxUsed: 0, maxCtx: 0, model: "" } : { ...cached.sums };
-  for (const l of read.lines) {
-    if (!l) continue;
-    let o; try { o = JSON.parse(l); } catch { continue; }
+  const add = (s, l) => {
+    if (!l) return;
+    let o; try { o = JSON.parse(l); } catch { return; }
     const u = o && o.message && o.message.usage;
-    if (!u) continue;
-    sums.input += u.input_tokens || 0; sums.output += u.output_tokens || 0;
-    sums.cacheRead += u.cache_read_input_tokens || 0; sums.cacheCreate += u.cache_creation_input_tokens || 0;
+    if (!u) return;
+    s.input += u.input_tokens || 0; s.output += u.output_tokens || 0;
+    s.cacheRead += u.cache_read_input_tokens || 0; s.cacheCreate += u.cache_creation_input_tokens || 0;
     // current context fill = this request's in-context tokens (input + both caches; output is generated, not in-context).
     // Keep the LAST one seen → the most recent request's occupancy; track the MAX to infer the window tier.
     const cu = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-    if (cu > 0) { sums.ctxUsed = cu; if (cu > sums.maxCtx) sums.maxCtx = cu; if (o.message.model) sums.model = o.message.model; }
-  }
-  const { input, output, cacheRead, cacheCreate, ctxUsed, maxCtx, model } = sums;
+    if (cu > 0) { s.ctxUsed = cu; if (cu > s.maxCtx) s.maxCtx = cu; if (o.message.model) s.model = o.message.model; }
+  };
+  const sums = read.fresh ? { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, ctxUsed: 0, maxCtx: 0, model: "" } : { ...cached.sums };
+  for (const l of read.lines) add(sums, l);
+  const shown = { ...sums };
+  add(shown, read.rest); // a whole record without its line break yet counts now, and is carried over once the break arrives
+  const { input, output, cacheRead, cacheCreate, ctxUsed, maxCtx, model } = shown;
   // Window size isn't recorded in the transcript (the model logs as e.g. "claude-opus-4-8", the [1m] tier
   // marker is dropped). So: honor an explicit override (VORTEX_DASHBOARD_CTX_WINDOW, set by launch.mjs to
   // match the model this instance runs), else infer the tier — once occupancy has ever exceeded 200K the
