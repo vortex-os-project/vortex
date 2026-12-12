@@ -2876,14 +2876,17 @@ function readCompanion() {
 // active — about 0.1 s per 30 MB, every few seconds, growing with the session). Only complete lines are carried
 // over; the text after the last line break is counted for this answer only when it is already a whole record (a
 // line still being written is not), and is carried over once its line break arrives. A file that got shorter, or
-// whose first bytes or bytes just before the last stopping point changed (it was replaced, not appended to), is
-// read again from the start.
+// whose bytes just before the last stopping point changed (it was replaced or cut, not appended to), is read again
+// from the start. So is any file whose last full read is TOK_FULL_READ_MS old: a rewrite inside the part already
+// read (no writer does this; an edit by hand could) is then wrong for at most that long, at the cost of one full
+// read per 10 minutes instead of one per poll.
 const _tokCache = new Map();
 const TOK_MARK_BYTES = 256;
-// The complete lines added to `path` since `prev` ({ offset, head, seam } from the last call, or null), and the
+const TOK_FULL_READ_MS = 10 * 60_000;
+// The complete lines added to `path` since `prev` ({ offset, seam, fullAt } from the last call, or null), and the
 // text after the last line break (`rest`). → { lines, rest, fresh, next } (fresh = read from the start), or null
 // when the file cannot be read.
-function readAppendedLines(path, prev) {
+function readAppendedLines(path, prev, nowMs = Date.now()) {
   let fd;
   const bytesAt = (pos, len) => {
     const b = Buffer.alloc(len);
@@ -2895,13 +2898,13 @@ function readAppendedLines(path, prev) {
   try {
     fd = openSync(path, "r");
     const size = fstatSync(fd).size;
-    const head = bytesAt(0, Math.min(TOK_MARK_BYTES, size)).toString("latin1");
-    const from = prev && size >= prev.offset && head.startsWith(prev.head) && seamAt(prev.offset) === prev.seam ? prev.offset : 0;
+    const from = prev && nowMs - prev.fullAt < TOK_FULL_READ_MS && size >= prev.offset && seamAt(prev.offset) === prev.seam ? prev.offset : 0;
     const buf = bytesAt(from, size - from);
     const end = buf.lastIndexOf(10); // "\n"
     const lines = end < 0 ? [] : buf.subarray(0, end).toString("utf8").split("\n");
     const offset = from + end + 1;
-    return { lines, rest: buf.subarray(end + 1).toString("utf8"), fresh: from === 0, next: { offset, head, seam: seamAt(offset) } };
+    return { lines, rest: buf.subarray(end + 1).toString("utf8"), fresh: from === 0,
+      next: { offset, seam: seamAt(offset), fullAt: from === 0 ? nowMs : prev.fullAt } };
   } catch {
     return null;
   } finally {
@@ -2917,8 +2920,9 @@ function readTokenTranscript(t) {
   if (!t) return null;
   const key = `${t.host}\0${t.path}`;
   const cached = _tokCache.get(key);
-  if (cached && cached.mtime === t.mtime && cached.val) return cached.val;
-  const read = readAppendedLines(t.path, cached && cached.pos);
+  const nowMs = Date.now();
+  if (cached && cached.mtime === t.mtime && cached.val && nowMs - cached.pos.fullAt < TOK_FULL_READ_MS) return cached.val;
+  const read = readAppendedLines(t.path, cached && cached.pos, nowMs);
   if (!read) return null;
   if (t.host === "codex") {
     const lastOf = (prev, l) => {

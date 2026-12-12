@@ -130,8 +130,10 @@ try {
     if ([a, b, c, d].some((x) => x < 0)) throw new Error("token reader not found in server.mjs");
     let bytesRead = 0;
     const countingRead = (fd, buf, off, len, pos) => { const n = readSync(fd, buf, off, len, pos); bytesRead += n; return n; };
-    const load = () => new Function("openSync", "fstatSync", "readSync", "closeSync", "Buffer", "process",
-      serverSrc.slice(a, b) + serverSrc.slice(c, d) + "\nreturn readTokenTranscript;")(openSync, fstatSync, countingRead, closeSync, Buffer, { env: {} });
+    let clock = Date.now();
+    const FakeDate = { now: () => clock };
+    const load = () => new Function("openSync", "fstatSync", "readSync", "closeSync", "Buffer", "process", "Date",
+      serverSrc.slice(a, b) + serverSrc.slice(c, d) + "\nreturn readTokenTranscript;")(openSync, fstatSync, countingRead, closeSync, Buffer, { env: {} }, FakeDate);
     const live = load();
     const fresh = (t) => load()(t); // a new server: no cache, reads the whole file
     const dir = join(base, "tok");
@@ -148,7 +150,7 @@ try {
     bytesRead = 0;
     let t = at(p);
     const v2 = live(t);
-    // the new bytes plus two 256-byte marks (the first bytes and those before the last stopping point), not the file
+    // the new bytes plus two 256-byte marks (before the old and the new stopping point), not the file
     check("an appended transcript: only the new bytes (and two short marks) are read", bytesRead < 2048 && statSync(p).size > 100 * 2048, `${bytesRead} of ${statSync(p).size} bytes`);
     check("... and the result equals a full read (a half-written last line waits)", same(v2, fresh(t)) && v2.input === 2001016 && v2.model === "m3", JSON.stringify(v2));
     appendFileSync(p, row(11).slice(20));
@@ -163,13 +165,19 @@ try {
     check("a transcript replaced by a longer one with other first bytes is read again from the start", same(live(t), fresh(t)) && live(t).input === 26);
     writeFileSync(p, row(5) + row(6) + row(7) + row(9)); // same length, same first bytes, a record already read changed
     t = at(p);
-    check("a same-size rewrite that keeps the first bytes but changes what was read is read again from the start", same(live(t), fresh(t)) && live(t).input === 27, JSON.stringify(live(t)));
+    check("a same-size rewrite that changes the bytes before the stopping point is read again from the start", same(live(t), fresh(t)) && live(t).input === 27, JSON.stringify(live(t)));
     appendFileSync(p, row(4).slice(0, -1)); // a whole record whose line break has not arrived yet
     t = at(p);
     check("a whole last record without its line break counts now (as a full read does)", same(live(t), fresh(t)) && live(t).input === 31, JSON.stringify(live(t)));
     appendFileSync(p, "\n");
     t = at(p);
     check("... and is counted once when its line break arrives", same(live(t), fresh(t)) && live(t).input === 31);
+    // an edit inside the part already read, same size, same bytes before the stopping point (no writer does this)
+    writeFileSync(p, readFileSync(p, "utf8").replace('"input_tokens":5,', '"input_tokens":8,'));
+    t = at(p);
+    const staleNow = live(t).input;
+    clock += 10 * 60_000;
+    check("an edit inside the part already read is caught by the full read every 10 minutes", staleNow === 31 && live(t).input === 34 && same(live(t), fresh(t)), `${staleNow} -> ${live(t).input}`);
     // Codex: the last token_count wins
     const cx = join(dir, "rollout.jsonl");
     const tc = (n) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: n, output_tokens: 1, cached_input_tokens: 2, total_tokens: n + 3 }, last_token_usage: { input_tokens: n }, model_context_window: 1000 } } }) + "\n";
