@@ -3,7 +3,7 @@
 // 15 s however often the page asks, and the auto-exit rule (a failed or old probe is never "no session").
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROC_NAMES, PROC_SCRIPT, PROC_SNAPSHOT_MS, PROC_RETAIN_MS, PROC_MAX_BYTES, PROC_TIMEOUT_MS, parseProcRows, createProcessSnapshot, agentCounts, agentSessionTotal, codexCount, extractionWorkerPids, extractionRuns } from "../dashboard/procs.mjs";
 
@@ -165,7 +165,8 @@ check("parse: blank output or a row without a numeric ProcessId is a failed prob
   const a = serverSrc.indexOf("function autopilotProcByPid("), b = serverSrc.indexOf("function readAutopilot(");
   let snapNow = null;
   const fn = new Function("procSnapshot", "join", "INSTANCE_ROOT", "process", serverSrc.slice(a, b) + "\nreturn autopilotProcByPid;")(
-    { get: () => snapNow }, join, "C:\\inst", { platform: "win32" });
+    // win32.join: the faked win32 platform must not take the host's separator (PR #63 round 1: failed on Linux)
+    { get: () => snapNow }, win32.join, "C:\\inst", { platform: "win32" });
   const rows = parseProcRows(JSON.stringify([P(900, 1, "pwsh.exe", "pwsh -NoProfile -File C:\\inst\\.codex\\ontos-autopilot.ps1 -IntervalMinutes 30 -HostName gb10 -Model m1"), P(901, 1, "pwsh.exe", "pwsh -File D:\\other\\.codex\\ontos-autopilot.ps1"), P(902, 1, "node.exe", "node x")]));
   check("autopilot: no snapshot yet is inconclusive", fn(900, 1000) === null);
   snapNow = { rows, at: 2000, takenAt: 2000 };
