@@ -463,7 +463,7 @@ console.log(JSON.stringify({ ab: process.memoryUsage().arrayBuffers }));`);
       && staleCtx.usageIsStale({ dayStart: midnightMs(nowD) - 86400000 }, nowX - 1000, nowX) === true
       && staleCtx.usageIsStale({ dayStart: midnightMs(nowD) }, nowX - 11 * 60000, nowX) === true && staleCtx.usageIsStale(null, 0, nowX) === true);
     // PR review 5 and 6: the strip re-renders on its own timer, and a quota past its reset time is unknown
-    check("the strip re-renders on its own 60 s timer", /setInterval\(renderUsage,\s*60_000\)/.test(html));
+    check("the strip re-renders on its own 60 s timer (while the tab is shown)", /setInterval\(\(\) => \{ if \(!document\.hidden\) renderUsage\(\); \},\s*60_000\)/.test(html));
     const nowQ = Date.now();
     check("a quota whose reset time has passed is not shown (unknown), one in the future is",
       staleCtx.usageQuotaOf({ quota: { weekUsedPct: 10, weekResetAt: nowQ - 1000 } }, false, nowQ) === null

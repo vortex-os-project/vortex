@@ -975,7 +975,8 @@
     const el = document.getElementById("devices");
     if (!el) return;
     try {
-      el.innerHTML = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now(), DOC.items, !!ERR) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+      const html = DOC ? deviceCardsHtml(DOC.resources, DOC.sources, Date.now(), DOC.items, !!ERR) : `<div class="muted">${esc(ERR ? tr("noConn") : tr("loading"))}</div>`;
+      if (!sameAsShown(shownDevices, el, html)) { el.innerHTML = html; shownDevices = shownOf(el, html); } // unchanged: left alone (see render)
     } catch (e) {
       if (!devErrLogged) { devErrLogged = true; try { console.error("[now] device cards failed:", e); } catch { /* no console */ } }
     }
@@ -1190,10 +1191,19 @@
   }
 
   // ── render ──
+  // An answer that changes nothing on screen leaves the DOM alone: rebuilding the scenes every 5 s re-parsed and
+  // re-laid out every SVG even when the picture was the same. The animation phase (--phNN, from the clock) is left
+  // out of the comparison: it only makes a REBUILT scene continue its motion, and an untouched scene keeps moving.
+  // The element must also still hold what was written (its first node is the same object).
+  const phaseless = (html) => html.replace(/--ph\d+:-?[\d.]+s;?/g, "");
+  const shownOf = (el, html) => ({ key: phaseless(html), node: el.firstChild });
+  const sameAsShown = (shown, el, html) => !!(shown && shown.node && shown.node === el.firstChild && shown.key === phaseless(html));
+  let shownNow = null, shownDevices = null;
   function render() {
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
-    hoverId = null; // the DOM is replaced below: what is under the pointer is unknown until it moves
+    // the animations run only while something runs (CSS: #now.now-still stops them all)
+    if (root.classList) root.classList.toggle("now-still", !(DOC && (DOC.items || []).some((it) => it && it.state === "running")));
     // Views A, B and C share one frame: one row per resource (its scene on the left, its device card on the right).
     // The separate #devices column is hidden (by CSS, on this class) in them and is shown only by the list view.
     const rows = VIEW !== "list";
@@ -1220,19 +1230,24 @@
       // card states are pruned only by a render that drew a set of cards (the list view draws none: it keeps them all)
       if (rows) pruneCards(DRAWN);
     }
-    // focus comes back to the same scene item, tab or card toggle after the rebuild
-    const ae = document.activeElement;
-    let keepFocus = null;
-    if (ae && root.contains(ae)) for (const a of ["data-id", "data-view", "data-card"]) { const v = ae.getAttribute(a); if (v) { keepFocus = [a, v]; break; } }
-    // horizontal scroll positions are kept per scene (key = source|resource), not by position in the page
-    const scrollKey = (el, i) => (el.getAttribute && el.getAttribute("data-scroll")) || "#" + i;
-    const keepScroll = new Map([...root.querySelectorAll(".nowscene, .nowtbl")].map((el, i) => [scrollKey(el, i), el.scrollLeft]));
-    root.innerHTML = `<div class="nowhead"><div class="nowtabs" role="tablist" aria-label="${esc(tr("title"))}">${tabs}</div></div>${body}`;
-    const scrolled = root.querySelectorAll(".nowscene, .nowtbl");
-    [...scrolled].forEach((el, i) => { const left = keepScroll.get(scrollKey(el, i)); if (left) el.scrollLeft = left; });
-    if (keepFocus) {
-      const el = root.querySelector(`[${keepFocus[0]}="${CSS.escape(keepFocus[1])}"]`);
-      if (el) { restoring = true; try { el.focus({ preventScroll: true }); } finally { restoring = false; } } // programmatic: no tooltip logic
+    const html = `<div class="nowhead"><div class="nowtabs" role="tablist" aria-label="${esc(tr("title"))}">${tabs}</div></div>${body}`;
+    if (!sameAsShown(shownNow, root, html)) {
+      hoverId = null; // the DOM is replaced below: what is under the pointer is unknown until it moves
+      // focus comes back to the same scene item, tab or card toggle after the rebuild
+      const ae = document.activeElement;
+      let keepFocus = null;
+      if (ae && root.contains(ae)) for (const a of ["data-id", "data-view", "data-card"]) { const v = ae.getAttribute(a); if (v) { keepFocus = [a, v]; break; } }
+      // horizontal scroll positions are kept per scene (key = source|resource), not by position in the page
+      const scrollKey = (el, i) => (el.getAttribute && el.getAttribute("data-scroll")) || "#" + i;
+      const keepScroll = new Map([...root.querySelectorAll(".nowscene, .nowtbl")].map((el, i) => [scrollKey(el, i), el.scrollLeft]));
+      root.innerHTML = html;
+      shownNow = shownOf(root, html);
+      const scrolled = root.querySelectorAll(".nowscene, .nowtbl");
+      [...scrolled].forEach((el, i) => { const left = keepScroll.get(scrollKey(el, i)); if (left) el.scrollLeft = left; });
+      if (keepFocus) {
+        const el = root.querySelector(`[${keepFocus[0]}="${CSS.escape(keepFocus[1])}"]`);
+        if (el) { restoring = true; try { el.focus({ preventScroll: true }); } finally { restoring = false; } } // programmatic: no tooltip logic
+      }
     }
     if (pinned) {
       const el = root.querySelector(`[data-id="${CSS.escape(pinned)}"]`);

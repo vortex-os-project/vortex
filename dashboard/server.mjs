@@ -6,7 +6,8 @@
 // changes the user's records; only a few explicit POST buttons act (health fixes, extraction
 // runs, code-map register/analyze/remove) — see README "What it can change".
 // The page polls /api/status every few seconds and re-reads the data fresh each time, so
-// counts update without a manual regenerate. Heavy checks (vortex doctor / npm audit) are
+// counts update without a manual regenerate (two directory walks that rarely change are reused for
+// 15-30 s: the session archive and the Codex session list). Heavy checks (vortex doctor / npm audit) are
 // NOT on the cheap poll — they run on demand via /api/health and are cached.
 //
 // Run:  node server.mjs [--port 7777] [--data-dir <path>] [--pages-dir <path>] [--open]
@@ -424,11 +425,28 @@ function readFailures() {
 }
 
 // ── conversation sessions (normalized archive) ──────────────────────────────
+// The archive changes only when a session is archived (session start and end, the archive tick), but walking it
+// opens and stats every transcript: about 50 ms, mostly in the kernel, on an instance with 1,200 sessions — and it
+// was walked twice per status build (counts here, newest time in freshness()). One walk now gives both and is
+// reused for ARCHIVE_SCAN_TTL_MS, so a newly archived session shows up to that much later. Read-only: callers
+// must not change the returned objects.
+const ARCHIVE_SCAN_TTL_MS = 30_000;
+let archiveScan = { at: 0, value: null };
+function scanArchive() {
+  const now = Date.now();
+  if (archiveScan.value && now - archiveScan.at < ARCHIVE_SCAN_TTL_MS) return archiveScan.value;
+  archiveScan = { at: now, value: scanArchiveUncached() };
+  return archiveScan.value;
+}
 function readSessions() {
+  return scanArchive().sessions;
+}
+function scanArchiveUncached() {
   // byHost + idToHost let the workers panel attribute extraction per host (claude-code vs codex),
   // since each host extracts only its OWN transcripts. transcript_id == the .jsonl basename (a uuid).
   const res = { total: 0, byMonth: {}, byHost: {}, idToHost: {} };
-  if (!DATA_DIR) return res;
+  let newest = 0; // newest jsonl mtime, for freshness()
+  if (!DATA_DIR) return { sessions: res, newest };
   const root = join(DATA_DIR, "_session-archive", "normalized");
   const walk = (d, month, host) => {
     let ents;
@@ -441,7 +459,16 @@ function readSessions() {
       if (e.isDirectory()) {
         const h = e.name === "claude-code" || e.name === "codex" ? e.name : host;
         walk(join(d, e.name), month ? `${month}-${e.name}` : e.name, h);
-      } else if (e.isFile() && e.name.endsWith(".jsonl")) {
+        continue;
+      }
+      if (!e.name.endsWith(".jsonl")) continue;
+      try {
+        const m = statSync(join(d, e.name)).mtimeMs;
+        if (m > newest) newest = m;
+      } catch {
+        /* ignore */
+      }
+      if (e.isFile()) {
         res.total++;
         const mk = month || "?";
         res.byMonth[mk] = (res.byMonth[mk] || 0) + 1;
@@ -452,7 +479,7 @@ function readSessions() {
     }
   };
   walk(root, "", null);
-  return res;
+  return { sessions: res, newest };
 }
 
 // ── worklog timing (started / finished / spans) ─────────────────────────────
@@ -724,29 +751,8 @@ function freshness() {
   } catch {
     /* no index */
   }
-  // newest jsonl mtime under the normalized session archive
-  let newest = 0;
-  const walk = (d) => {
-    let ents;
-    try {
-      ents = readdirSync(d, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of ents) {
-      const full = join(d, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.name.endsWith(".jsonl")) {
-        try {
-          const m = statSync(full).mtimeMs;
-          if (m > newest) newest = m;
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  };
-  walk(join(DATA_DIR, "_session-archive", "normalized"));
+  // newest jsonl mtime under the normalized session archive (from the shared, cached archive walk)
+  const newest = scanArchive().newest;
   if (newest) f.latestSession = new Date(newest).toISOString();
   return f;
 }
@@ -843,7 +849,19 @@ function codexSessionForThisProjectUncached(path) {
     return null;
   }
 }
+// The walk below stats every Codex session file on this PC (hundreds; ~25 ms per status build), so WHICH file is the
+// newest is reused for CODEX_NEWEST_TTL_MS; its mtime is read fresh on every call, so a running session still
+// competes with the Claude transcript on its current time. A newly started Codex session is picked up that much later.
+const CODEX_NEWEST_TTL_MS = 15_000;
+let codexNewestCache = { at: 0, value: null };
 function newestCodexTranscript() {
+  const now = Date.now();
+  if (now - codexNewestCache.at >= CODEX_NEWEST_TTL_MS) codexNewestCache = { at: now, value: scanNewestCodexTranscript() };
+  const v = codexNewestCache.value;
+  if (!v) return null;
+  try { return { ...v, mtime: statSync(v.path).mtimeMs }; } catch { codexNewestCache = { at: 0, value: null }; return null; }
+}
+function scanNewestCodexTranscript() {
   const root = codexSessionsDir();
   if (!existsSync(root)) return null;
   let best = null, bestM = 0;
@@ -2853,7 +2871,39 @@ function readCompanion() {
 //   fill, bounded by the window) — distinct from total, mirrors what the statusline shows. Window size
 //   is inferred from the model id ([1m] → 1M, else 200K). Cached on (path,mtime) so a 5s poll doesn't
 //   re-read an unchanged multi-MB transcript.
+// A transcript only grows (one JSON line per record), so a changed one is read from where the last read stopped
+// and the sums carry over (2026-12-12: the whole file was parsed again on every status build while a session was
+// active — about 0.1 s per 30 MB, every few seconds, growing with the session). Only complete lines are taken; a
+// line still being written is read on the next build. A file that got shorter or whose first bytes changed (it was
+// replaced, not appended to) is read again from the start.
 const _tokCache = new Map();
+const TOK_HEAD_BYTES = 256;
+// The complete lines added to `path` since `prev` ({ offset, head } from the last call, or null).
+// → { lines, fresh, next } (fresh = read from the start), or null when the file cannot be read.
+function readAppendedLines(path, prev) {
+  let fd;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size;
+    const headBuf = Buffer.alloc(Math.min(TOK_HEAD_BYTES, size));
+    readSync(fd, headBuf, 0, headBuf.length, 0);
+    const head = headBuf.toString("latin1");
+    const from = prev && size >= prev.offset && head.startsWith(prev.head) ? prev.offset : 0;
+    const buf = Buffer.alloc(size - from);
+    for (let got = 0; got < buf.length;) {
+      const n = readSync(fd, buf, got, buf.length - got, from + got);
+      if (n <= 0) break;
+      got += n;
+    }
+    const end = buf.lastIndexOf(10); // "\n": everything after it is a line still being written
+    const lines = end < 0 ? [] : buf.subarray(0, end).toString("utf8").split("\n");
+    return { lines, fresh: from === 0, next: { offset: from + end + 1, head } };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* already closed */ }
+  }
+}
 function cleanTokenVal(v) {
   if (!v) return null;
   const { transcriptMtime, ...rest } = v;
@@ -2864,16 +2914,17 @@ function readTokenTranscript(t) {
   const key = `${t.host}\0${t.path}`;
   const cached = _tokCache.get(key);
   if (cached && cached.mtime === t.mtime && cached.val) return cached.val;
+  const read = readAppendedLines(t.path, cached && cached.pos);
+  if (!read) return null;
   if (t.host === "codex") {
-    let last = null;
-    try {
-      for (const l of readFileSync(t.path, "utf8").split("\n")) {
-        if (!l) continue;
-        let o; try { o = JSON.parse(l); } catch { continue; }
-        if (o?.type === "event_msg" && o?.payload?.type === "token_count") last = o.payload.info || null;
-      }
-    } catch { return null; }
-    if (!last) return null;
+    let last = read.fresh ? null : cached.sums.last;
+    for (const l of read.lines) {
+      if (!l) continue;
+      let o; try { o = JSON.parse(l); } catch { continue; }
+      if (o?.type === "event_msg" && o?.payload?.type === "token_count") last = o.payload.info || null;
+    }
+    const keep = (val) => { _tokCache.set(key, { mtime: t.mtime, pos: read.next, sums: { last }, val }); return val; };
+    if (!last) return keep(null);
     const total = last.total_token_usage || {};
     const lu = last.last_token_usage || {};
     const input = total.input_tokens || 0;
@@ -2885,24 +2936,22 @@ function readTokenTranscript(t) {
     const ctxPct = ctxWindow > 0 ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100)) : 0;
     const val = { input, output, cacheRead, cacheCreate, total: total.total_tokens || (input + output + cacheRead),
       ctxUsed, ctxWindow, ctxPct, model: "codex", host: "codex", transcriptMtime: t.mtime, transcriptAt: t.mtime };
-    _tokCache.set(key, { mtime: t.mtime, val });
-    return val;
+    return keep(val);
   }
-  let input = 0, output = 0, cacheRead = 0, cacheCreate = 0, ctxUsed = 0, maxCtx = 0, model = "";
-  try {
-    for (const l of readFileSync(t.path, "utf8").split("\n")) {
-      if (!l) continue;
-      let o; try { o = JSON.parse(l); } catch { continue; }
-      const u = o && o.message && o.message.usage;
-      if (!u) continue;
-      input += u.input_tokens || 0; output += u.output_tokens || 0;
-      cacheRead += u.cache_read_input_tokens || 0; cacheCreate += u.cache_creation_input_tokens || 0;
-      // current context fill = this request's in-context tokens (input + both caches; output is generated, not in-context).
-      // Keep the LAST one seen → the most recent request's occupancy; track the MAX to infer the window tier.
-      const cu = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-      if (cu > 0) { ctxUsed = cu; if (cu > maxCtx) maxCtx = cu; if (o.message.model) model = o.message.model; }
-    }
-  } catch { return null; }
+  const sums = read.fresh ? { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, ctxUsed: 0, maxCtx: 0, model: "" } : { ...cached.sums };
+  for (const l of read.lines) {
+    if (!l) continue;
+    let o; try { o = JSON.parse(l); } catch { continue; }
+    const u = o && o.message && o.message.usage;
+    if (!u) continue;
+    sums.input += u.input_tokens || 0; sums.output += u.output_tokens || 0;
+    sums.cacheRead += u.cache_read_input_tokens || 0; sums.cacheCreate += u.cache_creation_input_tokens || 0;
+    // current context fill = this request's in-context tokens (input + both caches; output is generated, not in-context).
+    // Keep the LAST one seen → the most recent request's occupancy; track the MAX to infer the window tier.
+    const cu = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    if (cu > 0) { sums.ctxUsed = cu; if (cu > sums.maxCtx) sums.maxCtx = cu; if (o.message.model) sums.model = o.message.model; }
+  }
+  const { input, output, cacheRead, cacheCreate, ctxUsed, maxCtx, model } = sums;
   // Window size isn't recorded in the transcript (the model logs as e.g. "claude-opus-4-8", the [1m] tier
   // marker is dropped). So: honor an explicit override (VORTEX_DASHBOARD_CTX_WINDOW, set by launch.mjs to
   // match the model this instance runs), else infer the tier — once occupancy has ever exceeded 200K the
@@ -2912,7 +2961,7 @@ function readTokenTranscript(t) {
   const ctxPct = ctxWindow > 0 ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100)) : 0;
   const val = { input, output, cacheRead, cacheCreate, total: input + output + cacheRead + cacheCreate,
     ctxUsed, ctxWindow, ctxPct, model, host: "claude-code", transcriptMtime: t.mtime, transcriptAt: t.mtime };
-  _tokCache.set(key, { mtime: t.mtime, val });
+  _tokCache.set(key, { mtime: t.mtime, pos: read.next, sums, val });
   return val;
 }
 // A token card claims to describe the CURRENT session — so a host whose newest
