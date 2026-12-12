@@ -689,6 +689,10 @@ shown as "writing" and left out of select-all on the extraction page).
 - Idle cost: a hidden tab sends no requests (one refresh on return), a section is redrawn only when its content
   changed, a hidden tab pauses every animation, and
   `/api/status` reads only what the session transcript gained and reuses the archive and Codex session walks for 15-30 s.
+- Process counts (Windows): the session, Codex, extraction-run and worker counts and the autopilot check all read one
+  shared process list (`procs.mjs`: one PowerShell query filtered to claude, node, npm, codex, pwsh and powershell,
+  at most every 15 s, never waited for; auto-exit waits for a list under 15 s old and treats a failed one as unknown).
+  Command lines are matched in memory only, never logged or returned.
 - Multi-instance machines: the server identity (`/api/server`) carries its
   `dataDir`; the launcher and `stop` only ever touch a server whose dataDir
   matches the current instance.

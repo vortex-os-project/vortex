@@ -32,6 +32,7 @@ import { openApprovals, ID_RE } from "./now-approvals.mjs";
 import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, probeTls, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, recordKey, routeEntry, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
 import { createUsage } from "./usage.mjs";
 import { auditFixOutcome } from "./audit-result.mjs";
+import { createProcessSnapshot, agentCounts, agentSessionTotal, codexCount, extractionWorkerPids, extractionRuns } from "./procs.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -2019,39 +2020,12 @@ function readVectorizeWorker() {
   }
   return out;
 }
-const EXTRACTION_PROCESS_CACHE_MS = 2000;
-let extractionProcessCache = { at: 0, value: null };
+// node / npm extraction runs, from the shared process snapshot (procs.mjs)
 function liveExtractionProcesses() {
-  const now = Date.now();
-  if (extractionProcessCache.value && now - extractionProcessCache.at < EXTRACTION_PROCESS_CACHE_MS) {
-    return { ...extractionProcessCache.value, pids: [...(extractionProcessCache.value.pids || [])], kinds: [...(extractionProcessCache.value.kinds || [])], agentHosts: [...(extractionProcessCache.value.agentHosts || [])] };
-  }
   const counts = liveAgentProcessCounts();
   const agentHosts = Object.keys(counts).filter((h) => (counts[h] || 0) > 0);
-  const value = { running: false, pids: [], kinds: [], agentHosts };
-  if (process.platform === "win32") {
-    const out = psOutput(
-      "$p=Get-CimInstance Win32_Process | Where-Object { " +
-        "($_.Name -ieq 'node.exe' -or $_.Name -ieq 'npm.exe') -and " +
-        "($_.CommandLine -match 'enrich-conversation|enrich-ontos|vortex catch-up') " +
-      "}; " +
-      "$p | ForEach-Object { " +
-        "$kind = if($_.CommandLine -match 'enrich-conversation'){ 'enrich-conversation' } " +
-                "elseif($_.CommandLine -match 'vortex catch-up'){ 'vortex catch-up' } " +
-                "else { 'enrich-ontos' }; " +
-        "Write-Output ($_.ProcessId.ToString() + '|' + $kind) }"
-    );
-    for (const line of String(out || "").split(/\r?\n/).filter(Boolean)) {
-      const [pidStr, kind] = line.split("|");
-      const pid = parseInt(pidStr, 10);
-      if (Number.isFinite(pid)) value.pids.push(pid);
-      if (kind) value.kinds.push(kind);
-    }
-    value.running = value.pids.length > 0;
-    value.kinds = [...new Set(value.kinds)];
-  }
-  extractionProcessCache = { at: now, value };
-  return { ...value, pids: [...value.pids], kinds: [...value.kinds], agentHosts: [...value.agentHosts] };
+  const runs = extractionRuns(procRows() || []);
+  return { running: runs.length > 0, pids: runs.map((r) => r.pid), kinds: [...new Set(runs.map((r) => r.kind))], agentHosts };
 }
 // Ontos autopilot = a standing pwsh supervisor loop (.codex/ontos-autopilot.ps1) that drains the
 // extraction backlog every N minutes. It is NOT node/npm, so liveExtractionProcesses() never sees it.
@@ -2059,59 +2033,44 @@ function liveExtractionProcesses() {
 // that exact PID (never a "first pwsh that mentions ontos-autopilot" — that could bind to another
 // instance or a reused PID) and, on Windows, confirm the live process really IS our pwsh autopilot
 // (right name + ontos-autopilot in its CommandLine) before trusting it / reading its -Interval/-Host/-Model.
-const AUTOPILOT_PROCESS_CACHE_MS = 2000;
-let autopilotProcessCache = { at: 0, pid: null, value: undefined };
-// Probe ONE pid on Windows and classify it relative to THIS instance's autopilot. Returns:
+// Classify ONE pid on Windows relative to THIS instance's autopilot. Returns:
 //   { ours:true, intervalMinutes, host, model } — confirmed: pwsh + ontos-autopilot under THIS instance root
 //   { ours:false }                              — a process is there but it is NOT our autopilot (PID reused)
-//   null                                        — no/empty output (process gone, or the probe itself failed)
+//   null                                        — inconclusive (caller falls back to pidAlive)
 // Anchoring on the instance's own script path is what stops a *different* instance's autopilot (which would
-// also be pwsh+ontos-autopilot) from misbinding when it happens to reuse this pid. Targeted -Filter, not a walk.
-function autopilotProcByPid(pid) {
+// also be pwsh+ontos-autopilot) from misbinding when it happens to reuse this pid.
+// Read from the shared process snapshot (procs.mjs), which lists every pwsh.exe and powershell.exe. Only a snapshot
+// taken AFTER the pid file was written says anything about this pid (an older one may show the pid's previous
+// owner): there a live pid that is missing belongs to some other kind of process (not ours). With no snapshot yet,
+// one older than the pid file, or an unknown file time, the answer is null.
+function autopilotProcByPid(pid, pidFileMtimeMs) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  const now = Date.now();
-  if (autopilotProcessCache.value !== undefined && autopilotProcessCache.pid === pid && now - autopilotProcessCache.at < AUTOPILOT_PROCESS_CACHE_MS) {
-    return autopilotProcessCache.value;
-  }
-  let value = null;
-  if (process.platform === "win32") {
-    const out = psOutput(
-      `$p=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
-      "if($p){ Write-Output ($p.Name + '|' + $p.CommandLine) }"
-    );
-    const line = String(out || "").split(/\r?\n/).filter(Boolean)[0];
-    if (line) {
-      const bar = line.indexOf("|");
-      const name = line.slice(0, bar).trim();
-      const cmd = line.slice(bar + 1);
-      const scriptPath = join(INSTANCE_ROOT, ".codex", "ontos-autopilot.ps1").toLowerCase();
-      const ours = /^(pwsh|powershell)\.exe$/i.test(name) && /ontos-autopilot/i.test(cmd) && cmd.toLowerCase().includes(scriptPath);
-      if (ours) {
-        const interval = (cmd.match(/-IntervalMinutes\s+(\d+)/i) || [])[1];
-        value = {
-          ours: true,
-          intervalMinutes: interval ? Number(interval) : null,
-          host: (cmd.match(/-HostName\s+(\S+)/i) || [])[1] || null,
-          model: (cmd.match(/-Model\s+(\S+)/i) || [])[1] || null,
-        };
-      } else {
-        value = { ours: false }; // some process holds this pid, but it isn't our autopilot
-      }
-    }
-    // no line → value stays null (process gone, or probe failed — caller falls back to pidAlive)
-  }
-  autopilotProcessCache = { at: now, pid, value };
-  return value;
+  const snap = process.platform === "win32" ? procSnapshot.get() : null;
+  if (!snap || !(snap.takenAt > pidFileMtimeMs)) return null;
+  const row = snap.rows.find((r) => r.pid === pid);
+  if (!row) return { ours: false };
+  const cmd = row.cmd;
+  const scriptPath = join(INSTANCE_ROOT, ".codex", "ontos-autopilot.ps1").toLowerCase();
+  const ours = /^(pwsh|powershell)\.exe$/i.test(row.name) && /ontos-autopilot/i.test(cmd) && cmd.toLowerCase().includes(scriptPath);
+  if (!ours) return { ours: false }; // some process holds this pid, but it isn't our autopilot
+  const interval = (cmd.match(/-IntervalMinutes\s+(\d+)/i) || [])[1];
+  return {
+    ours: true,
+    intervalMinutes: interval ? Number(interval) : null,
+    host: (cmd.match(/-HostName\s+(\S+)/i) || [])[1] || null,
+    model: (cmd.match(/-Model\s+(\S+)/i) || [])[1] || null,
+  };
 }
 function readAutopilot() {
   const out = { present: false, running: false, pid: null, ageMs: null, intervalMinutes: null, host: null, model: null, pidFileStale: false };
   if (!INSTANCE_ROOT) return out;
   const pidPath = join(INSTANCE_ROOT, ".codex", "ontos-autopilot.pid");
   if (!existsSync(pidPath)) return out; // not configured → caller renders nothing
-  let filePid = null;
+  let filePid = null, fileMtime = Infinity; // unknown time: a missing pid in the process snapshot proves nothing
   try {
     filePid = parseInt(readFileSync(pidPath, "utf8").trim().split(/\s+/)[0], 10);
-    out.ageMs = Date.now() - statSync(pidPath).mtimeMs;
+    fileMtime = statSync(pidPath).mtimeMs;
+    out.ageMs = Date.now() - fileMtime;
   } catch {
     /* best-effort */
   }
@@ -2126,7 +2085,7 @@ function readAutopilot() {
   }
   out.running = true;
   if (process.platform === "win32") {
-    const proc = autopilotProcByPid(filePid);
+    const proc = autopilotProcByPid(filePid, fileMtime);
     if (proc && proc.ours === false) {
       // pid is alive but a DIFFERENT process now holds it (reused) — not our autopilot
       out.running = false;
@@ -3008,136 +2967,33 @@ function readTokens() {
 // is a rough liveness signal, but it is better for this dashboard than showing Claude-only zero while
 // Codex is actively writing. Kanban = hand-off checkbox items (`- [ ]` → todo, `- [x]` → done).
 //
-// psOutput is stale-while-revalidate and NEVER blocks the event loop (2026-12-07). It used to run
-// PowerShell with execFileSync; /api/status calls it ~4 times, so one status build froze the whole
-// server for 1-3 s (measured with --cpu-prof: spawnSync was the top self-time). Any remote /api/now
-// fetch in flight during that freeze hit its 3 s abort timer even though the response had already
-// arrived in ~0.2 s, so every remote source flipped to "unreachable (timeout)" together.
-// Now: return the last output for this exact script immediately, and if it is older than
-// PS_REFRESH_MS start ONE async refresh in the background (per script). The very first call returns
-// null (callers already treat null as "unknown → 0"), and a failed refresh stores null like before.
-const PS_REFRESH_MS = 2000;
-const PS_TIMEOUT_MS = 3000;
-const psCache = new Map(); // script -> { at, out, busy }
-function psOutput(script) {
-  if (process.platform !== "win32") return null;
-  let c = psCache.get(script);
-  if (!c) { c = { at: 0, out: null, busy: false }; psCache.set(script, c); }
-  if (!c.busy && Date.now() - c.at >= PS_REFRESH_MS) {
-    c.busy = true;
-    try {
-      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
-        { timeout: PS_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
-        (err, stdout) => { c.busy = false; c.at = Date.now(); c.out = err ? null : String(stdout).trim(); });
-    } catch {
-      c.busy = false; c.at = Date.now(); c.out = null;
-    }
-  }
-  return c.out;
+// Every process count below is read from ONE shared snapshot (procs.mjs): a single filtered PowerShell query,
+// refreshed at most every 15 s in the background, never waited for. Until 2026-12-12 each count ran its own
+// PowerShell + WMI query every 2 s, so one /api/status started several powershell.exe at once and the CPU jumped
+// every few seconds. Before the first snapshot (or after failed refreshes for a minute) the counts read 0, as an
+// unknown probe always did here. (Even earlier, 2026-12-07, these probes were synchronous and froze the server.)
+const procSnapshot = createProcessSnapshot({ run: execFile });
+function procRows() {
+  const s = procSnapshot.get();
+  return s ? s.rows : null;
 }
-function psCount(script) {
-  const out = psOutput(script);
-  if (out == null) return null;
-  try {
-    const n = parseInt(out, 10);
-    return Number.isFinite(n) ? n : null;
-  } catch {
-    return null;
-  }
-}
-function liveClaudeProcessCount() {
-  const n = psCount(
-    "@(Get-CimInstance Win32_Process | Where-Object { " +
-      "($_.Name -ieq 'claude.exe' -and $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=') -or " +
-      "($_.Name -ieq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](?:@anthropic-ai[\\\\/])?claude') " +
-    "}).Count"
-  );
-  return n == null ? 0 : n;
-}
-function liveCodexProcessCount() {
-  const n = psCount(
-    "$p=Get-CimInstance Win32_Process; " +
-    "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' }).Count; " +
-    "if($native -gt 0){$native}else{@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' }).Count}"
-  );
-  return n == null ? 0 : n;
-}
-// Interactive (human TUI) codex processes only — excludes `codex exec` by command
-// line. A null CommandLine (access denied) is kept: errs toward showing the card,
-// the same fail-open direction as the rest of the panel. Cached like the others.
-const INTERACTIVE_CODEX_CACHE_MS = 2000;
-let interactiveCodexCache = { at: 0, value: null };
+// Interactive (human TUI) codex processes only — excludes `codex exec` by command line. A missing command line
+// (access denied) is kept: errs toward showing the card, the same fail-open direction as the rest of the panel.
 function liveInteractiveCodexCount() {
-  const now = Date.now();
-  if (interactiveCodexCache.value != null && now - interactiveCodexCache.at < INTERACTIVE_CODEX_CACHE_MS) {
-    return interactiveCodexCache.value;
-  }
-  const n = psCount(
-    "$p=Get-CimInstance Win32_Process; " +
-    "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' -and $_.CommandLine -notmatch '\\sexec(\\s|$)' }).Count; " +
-    "if($native -gt 0){$native}else{@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' -and $_.CommandLine -notmatch '\\sexec(\\s|$)' }).Count}"
-  );
-  const v = n == null ? 0 : n;
-  interactiveCodexCache = { at: now, value: v };
-  return v;
+  const rows = procRows();
+  return rows ? codexCount(rows, { interactive: true }) : 0;
 }
-const AGENT_PROCESS_CACHE_MS = 2000;
-let agentProcessCountsCache = { at: 0, value: null };
+// Human sessions per host (extraction workers and Claude Code's own background processes excluded: procs.mjs)
 function liveAgentProcessCounts() {
-  const now = Date.now();
-  if (agentProcessCountsCache.value && now - agentProcessCountsCache.at < AGENT_PROCESS_CACHE_MS) {
-    return { ...agentProcessCountsCache.value };
-  }
-  const out = psOutput(
-    "$p=Get-CimInstance Win32_Process; " +
-    // Human sessions only (user decision 2026-07-07): extraction workers carry the
-    // VORTEX_ONTOS_WORKER marker in their command line — exclude them from the count
-    // (the extraction card's worker chip still shows them separately).
-    // Also exclude Claude Code's own infrastructure (2026-07-08 fix — the count read 5
-    // with ONE real session open): the background daemon (`claude.exe daemon run`), its
-    // pty host (`--bg-pty-host`), and any claude.exe whose PARENT is another claude.exe
-    // (daemon-spawned helpers/session runners). A human session is launched from a
-    // terminal, so its parent is never claude.exe.
-    "$cl=@($p|Where-Object { " +
-      "($_.Name -ieq 'claude.exe' -and $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=') -or " +
-      "($_.Name -ieq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](?:@anthropic-ai[\\\\/])?claude') " +
-    "}); " +
-    "$ids=@($cl|ForEach-Object ProcessId); " +
-    "$claude=@($cl|Where-Object { " +
-      "$ids -notcontains $_.ParentProcessId -and " +
-      "$_.CommandLine -notmatch 'VORTEX_ONTOS_WORKER' -and " +
-      "$_.CommandLine -notmatch '\\sdaemon\\s+run|--bg-pty-host' " +
-    "}).Count; " +
-    "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' }).Count; " +
-    "if($native -gt 0){$codex=$native}else{$codex=@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' }).Count}; " +
-    "Write-Output \"$claude,$codex\""
-  );
-  const [claude, codex] = String(out || "").split(",").map((v) => parseInt(v, 10));
-  const value = {
-    "claude-code": Number.isFinite(claude) ? claude : 0,
-    codex: Number.isFinite(codex) ? codex : 0
-  };
-  agentProcessCountsCache = { at: now, value };
-  return { ...value };
+  const rows = procRows();
+  return rows ? agentCounts(rows) : { "claude-code": 0, codex: 0 };
 }
-let extractionWorkerCache = { at: 0, value: [] };
-const EXTRACTION_WORKER_CACHE_MS = 2000;
-// Live extraction worker PIDs — the claude.exe processes the autopilot spawned to read chunks. Each
-// worker's extraction prompt carries the VORTEX_ONTOS_WORKER marker (passed as a CLI arg), so the
-// worker's claude.exe command line contains it; the interactive Claude Code session never does. The
-// cmd.exe / pwsh wrappers also carry the marker, so we match claude.exe ONLY → one PID per live worker.
-// Returned as a PID list so the dashboard can show 워커1:pid · 워커2:pid …; the count is its length.
+// Live extraction worker PIDs — the claude.exe processes the autopilot spawned to read chunks (their command line
+// carries the VORTEX_ONTOS_WORKER marker; the cmd.exe / pwsh wrappers do too, so only claude.exe counts → one PID
+// per live worker). Returned as a PID list so the dashboard can show 워커1:pid · 워커2:pid …; the count is its length.
 function liveExtractionWorkerPids() {
-  const now = Date.now();
-  if (now - extractionWorkerCache.at < EXTRACTION_WORKER_CACHE_MS) return [...extractionWorkerCache.value];
-  const out = psOutput(
-    "@(Get-CimInstance Win32_Process | Where-Object { " +
-      "$_.Name -ieq 'claude.exe' -and $_.CommandLine -match 'VORTEX_ONTOS_WORKER' } | " +
-      "ForEach-Object { $_.ProcessId }) -join ','"
-  );
-  const pids = String(out || "").split(",").map((s) => parseInt(s.trim(), 10)).filter((n) => Number.isFinite(n) && n > 0);
-  extractionWorkerCache = { at: now, value: pids };
-  return [...pids];
+  const rows = procRows();
+  return rows ? extractionWorkerPids(rows) : [];
 }
 function readKanban() {
   const out = { activeSessions: 0, activeByHost: { "claude-code": 0, codex: 0 }, todo: 0, done: 0, items: [] };
@@ -4505,21 +4361,9 @@ const server = http.createServer(async (req, res) => {
 function countAgentSessions() {
   return new Promise((resolve) => {
     if (process.platform === "win32") {
-      const script =
-        "$p=Get-CimInstance Win32_Process; " +
-        "$claude=@($p|Where-Object { " +
-          "($_.Name -ieq 'claude.exe' -and $_.ExecutablePath -notmatch 'AnthropicClaude' -and $_.CommandLine -notmatch '--type=') -or " +
-          "($_.Name -ieq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](?:@anthropic-ai[\\\\/])?claude') " +
-        "}).Count; " +
-        "$native=@($p|Where-Object { $_.Name -ieq 'codex.exe' }).Count; " +
-        "if($native -gt 0){$codex=$native}else{$codex=@($p|Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -match '@openai[\\\\/]codex[\\\\/]bin[\\\\/]codex\\.js' }).Count}; " +
-        "Write-Output ($claude + $codex)";
-      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
-        { timeout: 4000, windowsHide: true }, (err, stdout) => {
-          if (err) return resolve(null); // probe failed → unknown (never treat as 0)
-          const n = Number.parseInt(String(stdout).trim(), 10);
-          resolve(Number.isFinite(n) ? n : null);
-        });
+      // The shared process snapshot (procs.mjs): the one the page already keeps when it is at most 15 s old, else a
+      // new probe (joined if one is in flight). A failed probe gives null: unknown, never zero.
+      procSnapshot.fresh().then((s) => resolve(s ? agentSessionTotal(s.rows) : null), () => resolve(null));
     } else {
       // Linux/mac: claude + codex by process name; pgrep exit 1 = no match = 0, any other error = unknown.
       execFile("pgrep", ["-x", "claude"], { timeout: 4000, windowsHide: true }, (e1, o1) => {
