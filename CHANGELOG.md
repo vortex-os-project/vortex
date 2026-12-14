@@ -22,6 +22,8 @@ Entries are in reverse-chronological order (newest first).
 
 ### Changed
 
+- Dashboard: Active Workloads now includes local Codex sessions and their sub-agents alongside Claude Code. No additional hooks are needed.
+
 - Dashboard: idle robots move again while the tab is visible (dozing nod and Z's, queue sway, an all-idle scene). Measured on a user's PC, the fan swings came from PowerShell spawned on every status poll, not from this motion; a hidden tab still pauses every animation.
 
 ### Fixed

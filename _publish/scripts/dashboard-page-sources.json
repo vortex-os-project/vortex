@@ -58,6 +58,7 @@
       "_publish/scripts/dashboard-page-sources.json",
       ".github/workflows/docs-pages.yml",
       "dashboard/now.js",
+      "dashboard/now-codex.mjs",
       "dashboard/now-normalize.mjs",
       "dashboard/now-extract.mjs"
     ],

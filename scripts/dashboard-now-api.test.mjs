@@ -2,7 +2,8 @@
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
 import { spawn, execFileSync } from "node:child_process";
-import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { createCodexBoard } from "../dashboard/now-codex.mjs";
+import { openSync, utimesSync, readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +100,28 @@ const contHead = [
   { type: "cost-state", sessionId: "contold1" },
 ];
 const jsonl = (recs) => recs.map((l) => JSON.stringify(l)).join("\n") + "\n";
+// Codex threads created close together can share the first eight UUID digits.
+const codexStamp = iso(t0).slice(0, 19).replaceAll(":", "-");
+const codexDir = join(root, "home", ".codex", "sessions", ...codexStamp.slice(0, 10).split("-"));
+mkdirSync(codexDir, { recursive: true });
+const mainId = "019abcde-1000-7000-8000-000000000001";
+function startCodex(id, cwd, source = "vscode") {
+  const path = join(codexDir, `rollout-${codexStamp}-${id}.jsonl`);
+  writeFileSync(path, jsonl([
+    { timestamp: iso(t0), type: "session_meta", payload: { id, cwd, originator: "codex-tui", source } },
+    { timestamp: iso(t0 + 1000), type: "event_msg", payload: { type: "task_started" } },
+    { timestamp: iso(t0 + 2000), type: "event_msg", payload: { type: "user_message", message: "private-codex-prompt" } },
+    { timestamp: iso(t0 + 3000), type: "response_item", payload: { type: "function_call", name: "exec_command", arguments: '{"cmd":"private-codex-argument"}' } },
+  ]));
+  return path;
+}
+startCodex("019abcde-4000-7000-8000-000000000005", root, "exec");
+const mainPath = startCodex(mainId, root);
+const childId = "019abcde-2000-7000-8000-000000000002";
+const childPath = startCodex(childId, root,
+  { subagent: { thread_spawn: { parent_thread_id: mainId, agent_nickname: "Scout" } } });
+startCodex("019abcde-3000-7000-8000-000000000003", root);
+startCodex("019abcdf-4000-7000-8000-000000000004", root + "-other");
 const contT = join(root, "cont.jsonl");
 writeFileSync(contT, jsonl([...contHead, contRec, { type: "data-flow-records", v: 1, records: [] }]));
 // resumed under the same id afterwards: new conversation after the record → shown
@@ -251,6 +274,49 @@ ok(sst("badat001") === "waiting",`a malformed timestamp falls back to "since" in
 ok(st("failedThenDone") === "failed", `failure notice outranks a later snapshot "done" (state=${st("failedThenDone")})`);
 ok(st("onlyDone") === "failed", `notices are read even when every task of a session is already closed (state=${st("onlyDone")})`);
 ok(st("resumedDone") === "done", `an older failure notice does not touch a task that ran again after it (state=${st("resumedDone")})`);
+const mains = doc.items.filter((i) => i.kind === "session" && i.owner?.startsWith("Codex "));
+const child = doc.items.find((i) => i.kind === "subagent" && mains.some((m) => m.id === i.parent));
+ok(mains.length === 2 && mains.every((m) => m.resource === "local" && m.state === "running") && sst("sess-liv") === "running",
+  "only this project's two Codex sessions run alongside Claude");
+ok(child?.state === "running" && new Set([...mains, child].map((i) => i.id)).size === 3,
+  "Codex sub-agent linked to a session, with distinct IDs despite the common UUID prefix");
+ok(!JSON.stringify(doc).includes("private-codex-"), "Codex prompts and tool arguments stay private");
+for (const path of [childPath, mainPath]) {
+  appendFileSync(path, jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "task_complete", last_agent_message: "private-codex-answer" } }]));
+}
+doc = await nowUntil((d) => d.items.some((i) => i.id === child?.id && i.state === "done") &&
+  d.items.some((i) => i.id === child?.parent && i.state === "waiting"));
+ok(itm(child?.id)?.state === "done" && itm(child?.parent)?.state === "waiting" &&
+  mains.some((m) => m.id !== child?.parent && itm(m.id)?.state === "running"),
+  "Codex completion finishes the child and leaves only its parent waiting");
+ok(!JSON.stringify(doc).includes("private-codex-"), "Codex completion text stays private");
+const oldMain = new Date(Date.now() - 31 * 60000);
+utimesSync(mainPath, oldMain, oldMain);
+doc = await getNow();
+ok(!itm(child.parent) && itm(child.id)?.state === "done" && !itm(child.id)?.parent,
+  "a recent completion stays visible without keeping an idle main or a dangling parent");
+const start = jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "task_started" } }]);
+appendFileSync(childPath, start.slice(0, -4));
+doc = await getNow();
+ok(itm(child.id)?.state === "done", "partial line does not reopen a completed agent");
+appendFileSync(childPath, start.slice(-4) + ('{"type":"other","text":"' + "x".repeat(1024) + '"}\n').repeat(9000));
+doc = await nowUntil((d) => d.items.some((i) => i.id === child.id && i.state === "running"));
+ok(itm(child.parent)?.state === "waiting" && itm(child.id)?.parent === child.parent, "a resumed child restores its idle parent");
+ok(itm(child.id)?.state === "running", "a resumed agent remains visible with over 8 MiB of output after its start");
+appendFileSync(childPath, jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "turn_aborted" } }]));
+doc = await getNow();
+ok(itm(child.id)?.state === "stopped", "an interrupted agent is stopped");
+// Advance a separate reader past the child's retention window while its child is still working.
+{
+  const nested = startCodex("019abcde-6000-7000-8000-000000000006", root,
+    { subagent: { thread_spawn: { parent_thread_id: childId } } });
+  const out = { items: [], quiet: 0 };
+  createCodexBoard(path => openSync(path, "r"))(out, [mainPath, childPath, nested].map(path => ({ path })),
+    root, Date.now() + 16 * 60000, { keep: 15 * 60000, quiet: 30 * 60000, lost: 3600000, drop: 43200000 }, () => ({}));
+  ok(out.items.length === 2 && out.items.some(i => i.id === child.parent && i.state === "waiting") &&
+    out.items.some(i => i.state === "running" && !i.parent), "a live descendant keeps its main visible after the intermediate agent expires");
+  rmSync(nested);
+}
 // 2 MB of other records (incl. a multi-byte filler) then the notice — beyond any small tail window
 const NL = String.fromCharCode(10);
 const filler = JSON.stringify({ type: "assistant", timestamp: iso(Date.now()), message: { content: "가나다".repeat(300) } }) + NL;

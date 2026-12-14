@@ -25,6 +25,7 @@ import { EXTRA_PAGES } from "./pages.mjs";
 import { createCollector, resolveCommands } from "./collector.mjs";
 import { createAiDetector, createConfigReader } from "./ai-detect.mjs";
 import { createRuntimeWatcher, localMemory } from "./runtime-api.mjs";
+import { createCodexBoard } from "./now-codex.mjs";
 import { createNowHistory } from "./now-hist.mjs";
 import { createExtractTracker } from "./now-extract.mjs";
 import { normalizeNowDoc, expireNowBody, pruneSeen, earliestExpiry, parsePublishEpoch, nowStr, nowIso, nowTag, NOW_ITEM_STATES } from "./now-normalize.mjs";
@@ -961,7 +962,7 @@ function scanNewestInteractiveCodexTranscript() {
   walk(root);
   return best ? { path: best, mtime: bestM, host: "codex" } : null;
 }
-function codexTranscriptsForThisProject() {
+function codexTranscriptsForThisProject(since = 0) {
   const root = codexSessionsDir();
   if (!existsSync(root)) return [];
   const out = [];
@@ -977,7 +978,8 @@ function codexTranscriptsForThisProject() {
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && e.name.endsWith(".jsonl")) {
         try {
-          if (codexSessionForThisProject(p)) out.push({ path: p, mtime: statSync(p).mtimeMs, host: "codex" });
+          const mtime = statSync(p).mtimeMs;
+          if (mtime >= since && codexSessionForThisProject(p)) out.push({ path: p, mtime, host: "codex" });
         } catch { /* skip */ }
       }
     }
@@ -1199,6 +1201,9 @@ const NOW_REMOTE_TTL_MS = (() => {
 // is gone, but a margin keeps a short remaining stall from flipping healthy sources to "unreachable".
 const NOW_REMOTE_TIMEOUT_MS = FEED_TIMEOUT_MS;
 const NOW_REMOTE_MAX_BYTES = FEED_MAX_BYTES;
+const appendCodex = createCodexBoard(nowOpenRegular);
+let recentCodex = { at: 0, files: [] };
+
 const NOW_SESSION_QUIET_MS = 30 * 60_000;   // idle session with nothing running → hidden after this
 const NOW_SESSION_LOST_MS = 60 * 60_000;    // "working" but no sign of life → unknown
 const NOW_SESSION_DROP_MS = 12 * 60 * 60_000;
@@ -1213,10 +1218,13 @@ let nowAppliedSources = null;
 let nowAppliedRejected = [];
 
 // `sources` and `feeds` (one id namespace: an id used twice rejects every entry with it, see now-feeds.mjs).
+let codexBoardEnabled = true;
 function nowConfig() {
   try {
     const raw = readFileSync(join(INSTANCE_ROOT, ".agent", "vortex.json"), "utf8");
-    return parseNowSources(JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw));
+    const config = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+    codexBoardEnabled = config?.dashboard?.nowBoard !== false;
+    return parseNowSources(config);
   } catch (e) {
     // no config file = no sources; any other failure (half-written file, busy) must not look like "no sources"
     // (a config that was applied once and then goes missing is a failure too: a briefly missing file must not wipe state)
@@ -1490,7 +1498,7 @@ function nowSubagentModel(sessionTranscript, taskId) {
   return nowModelEffort(sessionTranscript.slice(0, -6) + sep + "subagents" + sep + "agent-" + taskId + ".jsonl", "claude");
 }
 
-function localNow(nowMs) {
+function localNow(nowMs, board) {
   const res = { id: "local", label: "", kind: "pc", state: "ok" };
   const meters = collector.meters(); // measured values only; none yet -> no meters key at all
   if (meters.length) res.meters = meters;
@@ -1500,6 +1508,16 @@ function localNow(nowMs) {
   if (aiMem) res.memory = aiMem;
   const out = { resources: [res], items: [], quiet: 0 };
   if (!INSTANCE_ROOT) return out;
+  if (board) {
+    // Resumed threads keep their original dated directory. Reuse discovery between
+    // polls, but check known files for progress and completion on every request.
+    if (nowMs - recentCodex.at >= CODEX_NEWEST_TTL_MS) {
+      recentCodex = { at: nowMs, files: codexTranscriptsForThisProject(nowMs - NOW_SESSION_DROP_MS) };
+    }
+    appendCodex(out, recentCodex.files, INSTANCE_ROOT, nowMs, {
+      quiet: NOW_SESSION_QUIET_MS, lost: NOW_SESSION_LOST_MS, drop: NOW_SESSION_DROP_MS, keep: NOW_KEEP_FINISHED_MS,
+    }, nowModelEffort);
+  }
   const dir = join(INSTANCE_ROOT, "data", "_indexes", "now", "sessions");
   let files = [];
   try { files = readdirSync(dir).filter((f) => f.endsWith(".json")); } catch { return out; }
@@ -1948,7 +1966,8 @@ async function localExtraction(nowMs) {
 
 async function buildNow() {
   const nowMs = Date.now();
-  const local = localNow(nowMs);
+  const cfg = nowConfig();
+  const local = localNow(nowMs, codexBoardEnabled);
   const extraction = await localExtraction(nowMs);
   const doc = {
     schema: NOW_SCHEMA,
@@ -1958,7 +1977,6 @@ async function buildNow() {
     items: [...local.items, ...extraction],
     notices: [],
   };
-  const cfg = nowConfig();
   // A config that could not be read is not "no sources": sources WITHOUT credentials keep the last applied list,
   // order, caches and histories; authenticated sources send nothing new and show nothing until it reads again.
   const cfgSources = cfg.failed ? (nowAppliedSources || []).map((s) => nowRefreshers.get(s.id)?.src || s) : cfg.sources;
