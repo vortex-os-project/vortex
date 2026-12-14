@@ -1201,6 +1201,9 @@ const NOW_REMOTE_TTL_MS = (() => {
 // is gone, but a margin keeps a short remaining stall from flipping healthy sources to "unreachable".
 const NOW_REMOTE_TIMEOUT_MS = FEED_TIMEOUT_MS;
 const NOW_REMOTE_MAX_BYTES = FEED_MAX_BYTES;
+const appendCodex = createCodexBoard(nowOpenRegular);
+let recentCodex = { at: 0, files: [] };
+
 const NOW_SESSION_QUIET_MS = 30 * 60_000;   // idle session with nothing running → hidden after this
 const NOW_SESSION_LOST_MS = 60 * 60_000;    // "working" but no sign of life → unknown
 const NOW_SESSION_DROP_MS = 12 * 60 * 60_000;
@@ -1494,9 +1497,6 @@ function nowSubagentModel(sessionTranscript, taskId) {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(taskId)) return undefined;
   return nowModelEffort(sessionTranscript.slice(0, -6) + sep + "subagents" + sep + "agent-" + taskId + ".jsonl", "claude");
 }
-
-const appendCodex = createCodexBoard(nowOpenRegular);
-let recentCodex = { at: 0, files: [] };
 
 function localNow(nowMs, board) {
   const res = { id: "local", label: "", kind: "pc", state: "ok" };
