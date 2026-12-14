@@ -245,6 +245,28 @@ The `speak` tool only voices what the agent decides to say. To have the **closin
 }
 ```
 
+For **Codex CLI** (tested against 0.177.4 session records), merge the following into
+the trusted instance's `.codex/hooks.json` once. Launch from the instance root.
+For other working directories, replace the script path with its quoted absolute path.
+Review the command with `/hooks` before enabling it. See the [Codex hook reference](https://learn.chatgpt.com/docs/hooks).
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "async": true,
+        "command": "node \"node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" --codex" } ] }
+    ]
+  }
+}
+```
+
+Both hosts use the same schedule, voice selection, redaction and reading budget.
+The Codex adapter matches the Stop answer and turn ID to the completed final message.
+It skips a turn already covered by a completed `speak` call. Mark progress calls
+with `coversReply: false`. Missing or unfamiliar transcript records leave the
+backstop silent. Direct speech still works. Do not register the same hook twice.
+
 Turn it off without editing settings with `VORTEX_CU_REPLY_VOICE=off`; tune it with the `replyVoice` section of `computer-use.config.json`.
 
 ## Privacy & redaction
