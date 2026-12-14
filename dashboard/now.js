@@ -839,8 +839,12 @@
       `<td style="padding-left:${8 + depth * 18}px">${depth ? "└ " : ""}<span class="kind">${esc(kindLabel(it.kind))}</span> ${esc(it.title)}</td>` +
       `<td>${esc(resLabel(r))}</td><td><span class="pill ${pillCls(it.state)}">${esc(STATE_GLYPH[it.state] + " " + tr(it.state))}</span></td><td class="t">${esc(elapsed(it))}</td></tr>`;
     for (const r of res) for (const it of r.roots) {
-      h += row(it, r, 0);
-      for (const k of it._kids) h += row(k, r, 1);
+      const stack = [[it, 0]];
+      while (stack.length) {
+        const [node, depth] = stack.pop();
+        h += row(node, r, depth);
+        for (let i = node._kids.length - 1; i >= 0; i--) stack.push([node._kids[i], depth + 1]);
+      }
     }
     return h + "</tbody></table></div>";
   }
@@ -1535,6 +1539,6 @@
     let rt = null;
     window.addEventListener("resize", () => { if (VIEW === "list") return; clearTimeout(rt); rt = setTimeout(render, 150); });
   }
-  window.__vxNowTest = { figure: (it) => figure(it, 100, 100), onEscape, showTip: (el) => showPop(el), activityView, activityHtml, tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
+  window.__vxNowTest = { figure: (it) => figure(it, 100, 100), onEscape, showTip: (el) => showPop(el), activityView, activityHtml, tipVisible: () => !!(pop && !pop.hidden), rowCard: rowCardHtml, sparkline, memBar: (m) => { const p = memParse(m); return p ? memBarHtml(p, false) : ""; }, meterLabel, toggleCard, escCards, cardKey, cards: () => new Map([...CARDS].map(([k, v]) => [k, { ...v, open: cardOpen(v) }])), popRows, devices: deviceCardsHtml, model: () => model(), list: () => listView(model()), sceneC: () => sceneC(model()).svg, groups: () => model().filter((r) => r.flat).map((r) => deskGroups(r)), set: (d) => { DOC = d; render(); }, view: (v) => { VIEW = v; render(); }, poll: (restart) => poll(restart), inflight: () => !!flight, expire: (t) => expireDoc(t), doc: () => DOC, err: () => ERR, pin: (id) => { pinned = id; }, pinned: () => pinned, schedule: () => schedule() };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

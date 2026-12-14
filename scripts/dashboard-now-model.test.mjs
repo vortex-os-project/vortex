@@ -259,6 +259,10 @@ ok(row(ko, base) === undefined && row(ko, { ...base, model: "", effort: 5 }) ===
   const it = (id, extra = {}) => ({ id, state: "running", kind: "session", title: id, resource: "pc", startedAt: "2026-01-01T00:00:00Z", ...extra });
   const doc = (items, res = {}) => ({ resources: [{ id: "pc", kind: "pc", label: "PC", state: "ok", ...res }], items, sources: [] });
   const count = (s, re) => (s.match(re) || []).length;
+  en.set(doc([it("main"), it("child", { parent: "main" }), it("nested", { parent: "child" }), it("sibling", { parent: "main" })]));
+  const list = en.list();
+  ok([...list.matchAll(/data-id="([^"]+)"/g)].map(m => m[1]).join() === "main,child,nested,sibling" &&
+    list.includes("padding-left:44px"), "list: nested agents appear once under their parent before siblings");
   const idsUnder = (x, depth = 0) => (depth > 12 ? ["LOOP"] : [x.id, ...x._kids.flatMap((k) => idsUnder(k, depth + 1))]);
 
   // 1. only an item ON a cycle is promoted; whatever hangs off the cycle stays a child

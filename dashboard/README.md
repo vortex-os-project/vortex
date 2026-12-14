@@ -116,7 +116,9 @@ files every 15 seconds while polled and follows known files on each refresh.
 It groups spawned agents by parent thread, using the agent nickname or a
 short thread suffix. Prompts, replies and command arguments stay off the board.
 A completed or interrupted main turn returns to waiting. Its agents report
-done or stopped individually. The same time limits apply. Background
+done or stopped individually. The list shows every level of nested agents.
+A finished agent stays visible for 15 minutes on its own if the main session
+has been idle for over 30 minutes and no descendants are active. Background
 `codex exec` reviews remain on their launching Claude session.
 The reader needs session metadata in the first 64 KiB. If a turn spans more
 than 8 MiB, it can take several refreshes to confirm its state.

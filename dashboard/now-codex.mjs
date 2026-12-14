@@ -107,9 +107,23 @@ export function createCodexBoard(openRegular) {
       } });
     }
     for (const path of cache.keys()) if (!seen.has(path)) cache.delete(path);
-    const parents = new Set([...rows.values()].map(({ item }) => item.parent));
-    for (const { item, age, path } of rows.values()) {
-      if (item.state === "waiting" && age > limits.quiet && !parents.has(item.id)) { out.quiet++; continue; }
+    // Keep the whole path to live work, even through a completed intermediate agent.
+    const parents = new Set();
+    for (const { item } of rows.values()) {
+      if (item.state !== "running" && item.state !== "unknown") continue;
+      let id = item.parent;
+      while (id && !parents.has(id)) {
+        parents.add(id);
+        id = rows.get(id)?.item.parent;
+      }
+    }
+    for (const [id, { item, age }] of rows) {
+      if (item.state === "waiting" && age > limits.quiet && !parents.has(id)) {
+        rows.delete(id);
+        out.quiet++;
+      }
+    }
+    for (const { item, path } of rows.values()) {
       if (!rows.has(item.parent)) delete item.parent;
       out.items.push({ ...item, ...modelFor(path, "codex") });
     }

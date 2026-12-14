@@ -2,7 +2,7 @@
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
 import { spawn, execFileSync } from "node:child_process";
-import { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { utimesSync, readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -288,12 +288,18 @@ ok(itm(child?.id)?.state === "done" && itm(child?.parent)?.state === "waiting" &
   mains.some((m) => m.id !== child?.parent && itm(m.id)?.state === "running"),
   "Codex completion finishes the child and leaves only its parent waiting");
 ok(!JSON.stringify(doc).includes("private-codex-"), "Codex completion text stays private");
+const oldMain = new Date(Date.now() - 31 * 60000);
+utimesSync(mainPath, oldMain, oldMain);
+doc = await getNow();
+ok(!itm(child.parent) && itm(child.id)?.state === "done" && !itm(child.id)?.parent,
+  "a recent completion stays visible without keeping an idle main or a dangling parent");
 const start = jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "task_started" } }]);
 appendFileSync(childPath, start.slice(0, -4));
 doc = await getNow();
 ok(itm(child.id)?.state === "done", "partial line does not reopen a completed agent");
 appendFileSync(childPath, start.slice(-4) + ('{"type":"other","text":"' + "x".repeat(1024) + '"}\n').repeat(9000));
 doc = await nowUntil((d) => d.items.some((i) => i.id === child.id && i.state === "running"));
+ok(itm(child.parent)?.state === "waiting" && itm(child.id)?.parent === child.parent, "a resumed child restores its idle parent");
 ok(itm(child.id)?.state === "running", "a resumed agent remains visible with over 8 MiB of output after its start");
 appendFileSync(childPath, jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "turn_aborted" } }]));
 doc = await getNow();
