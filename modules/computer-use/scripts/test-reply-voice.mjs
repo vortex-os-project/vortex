@@ -1,10 +1,29 @@
 #!/usr/bin/env node
 // Unit tests for reply-voice.mjs (pure logic: spoken composition + transcript-turn parsing).
 // Run: npm run test:reply  (or: node scripts/test-reply-voice.mjs). No desktop / TTS needed.
-import { composeSpokenReply, parseTurn, budgetChars, parseBlocks, CHARS_PER_SEC, applyLexicon, mergeLexicon, DEFAULT_LEXICON, scrubInline, speakableCode } from './reply-voice.mjs';
+import { composeSpokenReply, parseTurn, parseCodexTurn, budgetChars, parseBlocks, CHARS_PER_SEC, applyLexicon, mergeLexicon, DEFAULT_LEXICON, scrubInline, speakableCode } from './reply-voice.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); ok ? pass++ : fail++; };
+
+{
+  const event = (type, item, turn_id = 'current') => JSON.stringify({ type: 'event_msg', payload: { type, turn_id, item } });
+  const start = event('task_started');
+  const completed = (item, turn) => event('item_completed', item, turn);
+  const call = { type: 'McpToolCall', server: 'vortex-computer-use', tool: 'speak', status: 'completed', arguments: {} };
+  const reply = completed({ type: 'AgentMessage', phase: 'final_answer', content: [{ type: 'Text', text: 'Done' }] });
+  const parse = (...lines) => parseCodexTurn(lines, { turn_id: 'current', last_assistant_message: 'Done' });
+  check('Codex reads only the matching final answer', parse(start, reply).text === 'Done');
+  check('Codex ignores commentary', !parse(start, completed({ type: 'AgentMessage', phase: 'commentary' })).closing);
+  check('Codex suppresses covering speech', parse(start, completed(call), reply).spoke);
+  check('Codex ignores progress speech', !parse(start, completed({ ...call, arguments: { coversReply: false } }), reply).spoke);
+  check('Codex ignores failed calls', !parse(start, completed({ ...call, status: 'failed' }), reply).spoke);
+  check('Codex ignores other tools and servers', !parse(start, completed({ ...call, server: 'other' }), reply).spoke);
+  check('Codex isolates turns', !parse(start, completed(call, 'old'), reply).spoke);
+  check('Codex waits for the complete turn window', !parse(reply).closing);
+  check('Codex tolerates partial writes', !parse(start, '{').closing);
+  check('Codex ignores stale final text', !parseCodexTurn([start, reply], { turn_id: 'current', last_assistant_message: 'Other' }).closing);
+}
 
 // ── transcript line builders (Claude Code JSONL shape) ──
 const asst = (...blocks) => JSON.stringify({ message: { role: 'assistant', content: blocks } });

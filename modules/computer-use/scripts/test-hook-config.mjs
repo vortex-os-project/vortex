@@ -49,6 +49,35 @@ ok(r.status === 0, `hook exits cleanly (status ${r.status})`);
 const diag = lastDiag();
 ok(diag && diag.skip === 'voice-schedule', `session moved elsewhere → the instance's muted schedule is honoured (diag: ${JSON.stringify(diag)})`);
 
+// An empty private state directory prevents audio even if an assertion fails.
+delete env.CLAUDE_PROJECT_DIR;
+const codex = (answer = 'Done') => {
+  const input = { cwd: instance, transcript_path: transcript, turn_id: 'A', last_assistant_message: answer };
+  const child = spawnSync(process.execPath, [HOOK, '--codex'], {
+    input: JSON.stringify(input), env, cwd: instance, encoding: 'utf8', timeout: 10000,
+  });
+  ok(child.status === 0 && child.stdout.trim() === '{}', 'Codex receives a non-blocking JSON response');
+};
+const reset = () => fs.rmSync(path.join(state, 'reply-voice-diag.jsonl'), { force: true });
+reset();
+codex();
+ok(lastDiag()?.skip === 'voice-schedule', 'Codex shares the schedule gate');
+reset();
+codex(null);
+ok(!lastDiag(), 'No answer needs no transcript polling');
+fs.writeFileSync(path.join(instance, 'computer-use.config.json'), '{}');
+const writeTurn = coversReply => fs.writeFileSync(transcript, [
+  { type: 'task_started' },
+  { type: 'item_completed', item: { type: 'McpToolCall', server: 'vortex-computer-use', tool: 'speak',
+    arguments: { coversReply }, status: 'completed' } },
+  { type: 'item_completed', item: { type: 'AgentMessage', phase: 'final_answer', content: [{ type: 'Text', text: 'Done' }] } },
+].map(p => JSON.stringify({ type: 'event_msg', payload: { ...p, turn_id: 'A' } })).join('\n'));
+writeTurn(true);
+codex();
+ok(lastDiag()?.skip === 'agent-spoke', 'Codex suppresses a duplicate reading');
+writeTurn(false);
+codex();
+ok(lastDiag()?.skip === 'no-published-voice', 'Codex progress leaves the shared voice selection active');
 fs.rmSync(tmp, { recursive: true, force: true });
 if (failed) { console.log(`[test-hook-config] ${failed} failed`); process.exit(1); }
 console.log('[test-hook-config] all passed');

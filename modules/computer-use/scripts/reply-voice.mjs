@@ -570,3 +570,36 @@ export function parseTurn(lines) {
   }
   return { spoke, text, closing, sawBoundary };
 }
+
+// Codex Stop supplies the answer. Use structured events to confirm the turn and
+// detect speech, including MCP calls wrapped in code mode. Never inspect code,
+// reasoning, or tool output for text to read aloud. Unknown formats stay silent.
+export function parseCodexTurn(lines, { turn_id: id, last_assistant_message: answer }) {
+  const turn = { spoke: false, text: '', closing: false, sawBoundary: false };
+  if (typeof id !== 'string' || !id || typeof answer !== 'string' || !answer.trim()) return turn;
+  let final = '';
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let row;
+    try { row = JSON.parse(lines[i]); } catch { continue; }
+    if (row?.type !== 'event_msg' || row.payload?.turn_id !== id) continue;
+    const { type, item } = row.payload;
+    if (type === 'task_started') {
+      turn.sawBoundary = true;
+      if (final && final === answer.trim()) {
+        turn.text = answer;
+        turn.closing = true;
+      }
+      break;
+    }
+    if (type === 'turn_aborted') break;
+    if (type !== 'item_completed' || !item) continue;
+    if (item.type === 'McpToolCall' && ['vortex-computer-use', 'computer-use'].includes(item.server)
+        && item.tool === 'speak' && item.status === 'completed' && item.arguments?.coversReply !== false) {
+      turn.spoke = true;
+    }
+    if (!final && item.type === 'AgentMessage' && item.phase === 'final_answer' && Array.isArray(item.content)) {
+      final = item.content.map(part => part?.text).join('').trim();
+    }
+  }
+  return turn;
+}

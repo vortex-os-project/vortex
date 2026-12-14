@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// computer-use -- "speak my reply" Stop hook (Windows and macOS). Fire-and-forget BACKSTOP for voice replies.
+// computer-use -- Claude Code and Codex (--codex) Stop hook for Windows and macOS.
 //
 // WHY: when an instance turns reply-voice on, the agent is supposed to speak each reply via the `speak` tool, but
 // it reliably forgets during heavy tool work (failure ledger: standing-directive-dropped-under-task-focus). This
@@ -47,7 +47,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { composeSpokenReply, budgetChars, parseTurn, applyLexicon, mergeLexicon } from './reply-voice.mjs';
+import { composeSpokenReply, budgetChars, parseTurn, parseCodexTurn, applyLexicon, mergeLexicon } from './reply-voice.mjs';
 import { transliterateLatin } from './g2p-hangul.mjs';
 import { spokenNumerals } from './num-hangul.mjs';
 import { procTable, chainFromTable, sameInstance, nearestCommonDepth } from './proc-ancestry.mjs';
@@ -237,7 +237,7 @@ function readTurnLines(tp) {
 // sizes one interval apart). A covering speak call returns immediately (the answer is already voiced). On timeout
 // WITHOUT that stability, settled stays FALSE — the caller keeps silent rather than risk reading a still-growing
 // reply (silence beats a wrong line; Codex r1 fix 1).
-function settleTurn(tp, settleTimeoutMs) {
+function settleTurn(tp, settleTimeoutMs, parse = parseTurn) {
   const t0 = Date.now();
   let prevSize = -1;
   let turn = { spoke: false, text: '', closing: false };
@@ -245,8 +245,8 @@ function settleTurn(tp, settleTimeoutMs) {
   let polls = 0;
   for (;;) {
     let r = readTurnLines(tp);
-    turn = parseTurn(r.lines);
-    if (r.truncated && !turn.sawBoundary) { try { turn = parseTurn(fs.readFileSync(tp, 'utf8').split(/\r?\n/).filter(Boolean)); } catch {} }
+    turn = parse(r.lines);
+    if (r.truncated && !turn.sawBoundary) { try { turn = parse(fs.readFileSync(tp, 'utf8').split(/\r?\n/).filter(Boolean)); } catch {} }
     size = r.size;
     polls++;
     if (turn.spoke) return { turn, settled: true, waitedMs: Date.now() - t0, size, polls };
@@ -391,6 +391,9 @@ async function main() {
   let input = {};
   try { input = JSON.parse(readStdin() || '{}'); } catch {}
   if (input.stop_hook_active) return;                 // never loop
+  const codex = process.argv.includes('--codex');
+  // Stop input is immutable. Waiting for a transcript cannot fill missing fields.
+  if (codex && [input.turn_id, input.last_assistant_message].some(v => typeof v !== 'string' || !v.trim())) return;
   const tp = input.transcript_path;
   if (!tp || !fs.existsSync(tp)) return;
   // 음성 시간표(voiceSchedule): 시간 밖이면 transcript 를 기다리기 전에 조용히 끝낸다(이유는 진단 파일에만).
@@ -399,7 +402,8 @@ async function main() {
   if (!gate.allow) return diag({ ts: new Date().toISOString(), key: cwdKey(input.cwd), skip: 'voice-schedule', schedule: gate.code, local: gate.local, reason: gate.reason, ...(gate.warnings.length ? { scheduleWarnings: gate.warnings } : {}) });
   const scheduleWarn = gate.warnings && gate.warnings.length ? { scheduleWarnings: gate.warnings } : {};
   const cfg = replyVoiceConfig(input.cwd);
-  const res = settleTurn(tp, cfg.settleTimeoutMs);
+  const parse = codex ? lines => parseCodexTurn(lines, input) : parseTurn;
+  const res = settleTurn(tp, cfg.settleTimeoutMs, parse);
   const base = { ts: new Date().toISOString(), key: cwdKey(input.cwd), size: res.size, waitedMs: res.waitedMs, polls: res.polls, settled: res.settled, ...scheduleWarn };
   if (res.turn.spoke) return diag({ ...base, skip: 'agent-spoke' });          // covered by the agent's own speak
   if (!res.turn.text || !res.settled) return diag({ ...base, skip: 'no-closing-text' }); // silence beats a mid-turn note
@@ -443,4 +447,6 @@ const invokedDirectly = (() => {
     return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;   // Windows paths are case-insensitive
   } catch { return false; }
 })();
-if (invokedDirectly) main().catch(() => {});
+if (invokedDirectly) main().catch(() => {}).finally(() => {
+  if (process.argv.includes('--codex')) process.stdout.write('{}\n');
+});
