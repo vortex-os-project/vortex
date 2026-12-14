@@ -94,7 +94,6 @@ export function createCodexBoard(openRegular) {
       const { meta, turn, mtimeMs } = rec;
       const age = now - mtimeMs;
       const ended = turn?.state === "done" || turn?.state === "stopped";
-      if (meta.parent && ended && now - Date.parse(turn.at) > limits.keep) continue;
       const state = ended && !meta.parent ? "waiting" : age > limits.lost && !ended ? "unknown" : turn?.state || "unknown";
       const label = "Codex " + (meta.name || meta.id.slice(-8));
       const id = boardId(meta.id);
@@ -118,7 +117,9 @@ export function createCodexBoard(openRegular) {
       }
     }
     for (const [id, { item, age }] of rows) {
-      if (item.state === "waiting" && age > limits.quiet && !parents.has(id)) {
+      if (item.endedAt && now - Date.parse(item.endedAt) > limits.keep) {
+        rows.delete(id);
+      } else if (item.state === "waiting" && age > limits.quiet && !parents.has(id)) {
         rows.delete(id);
         out.quiet++;
       }

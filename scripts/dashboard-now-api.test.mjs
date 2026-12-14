@@ -2,7 +2,8 @@
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
 import http from "node:http";
 import { spawn, execFileSync } from "node:child_process";
-import { utimesSync, readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { createCodexBoard } from "../dashboard/now-codex.mjs";
+import { openSync, utimesSync, readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,7 +117,8 @@ function startCodex(id, cwd, source = "vscode") {
 }
 startCodex("019abcde-4000-7000-8000-000000000005", root, "exec");
 const mainPath = startCodex(mainId, root);
-const childPath = startCodex("019abcde-2000-7000-8000-000000000002", root,
+const childId = "019abcde-2000-7000-8000-000000000002";
+const childPath = startCodex(childId, root,
   { subagent: { thread_spawn: { parent_thread_id: mainId, agent_nickname: "Scout" } } });
 startCodex("019abcde-3000-7000-8000-000000000003", root);
 startCodex("019abcdf-4000-7000-8000-000000000004", root + "-other");
@@ -304,6 +306,17 @@ ok(itm(child.id)?.state === "running", "a resumed agent remains visible with ove
 appendFileSync(childPath, jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "turn_aborted" } }]));
 doc = await getNow();
 ok(itm(child.id)?.state === "stopped", "an interrupted agent is stopped");
+// Advance a separate reader past the child's retention window while its child is still working.
+{
+  const nested = startCodex("019abcde-6000-7000-8000-000000000006", root,
+    { subagent: { thread_spawn: { parent_thread_id: childId } } });
+  const out = { items: [], quiet: 0 };
+  createCodexBoard(path => openSync(path, "r"))(out, [mainPath, childPath, nested].map(path => ({ path })),
+    root, Date.now() + 16 * 60000, { keep: 15 * 60000, quiet: 30 * 60000, lost: 3600000, drop: 43200000 }, () => ({}));
+  ok(out.items.length === 2 && out.items.some(i => i.id === child.parent && i.state === "waiting") &&
+    out.items.some(i => i.state === "running" && !i.parent), "a live descendant keeps its main visible after the intermediate agent expires");
+  rmSync(nested);
+}
 // 2 MB of other records (incl. a multi-byte filler) then the notice — beyond any small tail window
 const NL = String.fromCharCode(10);
 const filler = JSON.stringify({ type: "assistant", timestamp: iso(Date.now()), message: { content: "가나다".repeat(300) } }) + NL;
