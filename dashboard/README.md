@@ -109,7 +109,19 @@ hours, is dropped. A session that Claude Code continued under a new session id
 (its transcript ends with a `continued-in` record, with no conversation after
 it) counts as ended too: no SessionEnd comes for the old id, so its file would
 otherwise keep showing it, and any sub-agent it started, as running.
-Turn recording off with
+
+For Codex, the board reads local JSONL files in `~/.codex/sessions` that
+started in this instance directory. No hook is required. It checks for new
+files every 15 seconds while polled and follows known files on each refresh.
+It groups spawned agents by parent thread, using the agent nickname or a
+short thread suffix. Prompts, replies and command arguments stay off the board.
+A completed or interrupted main turn returns to waiting. Its agents report
+done or stopped individually. The same time limits apply. Background
+`codex exec` reviews remain on their launching Claude session.
+The reader needs session metadata in the first 64 KiB. If a turn spans more
+than 8 MiB, it can take several refreshes to confirm its state.
+
+Turn Claude recording and Codex board discovery off with
 `.agent/vortex.json` → `dashboard.nowBoard: false` (the hooks stay wired and do
 nothing).
 
