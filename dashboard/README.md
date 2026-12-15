@@ -113,6 +113,9 @@ otherwise keep showing it, and any sub-agent it started, as running.
 For Codex, the board reads local JSONL files in `~/.codex/sessions` that
 started in this instance directory. No hook is required. It checks for new
 files every 15 seconds while polled and follows known files on each refresh.
+On Windows, an open log can keep its original modification time as it grows.
+The board also checks the file change time during discovery and uses recent
+Codex record timestamps for activity. Polling alone does not refresh a session.
 It groups spawned agents by parent thread, using the agent nickname or a
 short thread suffix. Prompts, replies and command arguments stay off the board.
 A completed or interrupted main turn returns to waiting. Its agents report
@@ -121,7 +124,8 @@ A finished agent stays visible for 15 minutes on its own if the main session
 has been idle for over 30 minutes and no descendants are active. Background
 `codex exec` reviews remain on their launching Claude session.
 The reader needs session metadata in the first 64 KiB. If a turn spans more
-than 8 MiB, it can take several refreshes to confirm its state.
+than 8 MiB, it can take several refreshes to confirm its state. A single
+record larger than that window may be skipped until a smaller event arrives.
 
 Turn Claude recording and Codex board discovery off with
 `.agent/vortex.json` → `dashboard.nowBoard: false` (the hooks stay wired and do
