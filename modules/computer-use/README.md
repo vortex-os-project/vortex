@@ -272,8 +272,14 @@ with `coversReply: false`. Missing or unfamiliar transcript records leave the
 backstop silent. Direct speech still works. Do not register the same hook twice.
 
 To check the hook, ask for a short plain-text reply during an allowed speech
-window. Check `~/.vortex/computer-use/reply-voice-diag.jsonl` for the matching
-timestamp. A `spoken: true` entry means the hook prepared text for playback.
+window. Look for the matching timestamp in `reply-voice-diag.jsonl`. The hook
+uses the first applicable directory in this order.
+
+1. The directory set by `VORTEX_CU_STATE_DIR`, if nonempty.
+2. `%LOCALAPPDATA%\vortex-computer-use` when `LOCALAPPDATA` is set, normally on Windows.
+3. `~/.vortex/computer-use` otherwise.
+
+A `spoken: true` entry means the hook prepared text for playback.
 Confirm that you hear the reply once. Common skip reasons include
 `voice-schedule` (muted), `agent-spoke` (already covered), `no-closing-text`
 (no matching, stable final answer) and `no-published-voice` (no session voice

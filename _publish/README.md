@@ -167,8 +167,10 @@ and an important claim still closes by reading the pointed-at file.
 
 ## Status dashboard (`vortex dashboard`)
 
-Set `dashboard.nowBoard: false` to disable Claude board recording and Codex
-session discovery. On Windows, the board uses activity timestamps inside the
+Set `dashboard.nowBoard: false` to disable Claude recording and Codex session
+discovery for Active Workloads. Other dashboard features, including indexing
+status and usage reporting, can still read local session logs.
+On Windows, the board uses activity timestamps inside the
 Codex log even when the file modification time lags. Large logs may take
 several refreshes to show the current turn.
 

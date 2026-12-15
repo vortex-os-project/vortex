@@ -25,7 +25,7 @@ Entries are in reverse-chronological order (newest first).
 ### Changed
 
 - Active Workloads shows local Codex sessions and their sub-agents without extra hooks. On Windows, the board uses activity in the log even when the file modification time lags.
-- Hidden dashboard tabs pause polling and animation. Visible tabs keep the idle robot animations and skip redraws for unchanged sections. Status polls avoid repeatedly reading entire session logs and walking archive directories.
+- When hidden, the main dashboard pauses periodic status, usage and workload polling and animation. The separate extraction page continues polling. Visible tabs keep the idle robot animations and skip redraws for unchanged sections. Status polls avoid repeatedly reading entire session logs and walking archive directories.
 - Windows process counts share a single PowerShell query at most once every 15 seconds, reducing CPU spikes while the dashboard stays open.
 
 ### Fixed
