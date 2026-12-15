@@ -28,23 +28,33 @@ function identity(fd, size, root) {
 // newest lifecycle record. Keep only state and timestamps between polls, never text.
 function lastTurn(fd, size, prior, now) {
   // A cold read may land in the middle of a large turn. Continue backwards on
-  // subsequent polls, checking any new events first. Overlap one block across polls.
+  // subsequent polls, checking any new events first. Resume at a record boundary.
   const delta = prior?.size === size ? {} : scan(fd, size, prior?.offset || 0, now);
   const result = delta.turn || delta.cursor ? delta
     : prior?.cursor ? scan(fd, prior.cursor, 0, now)
     : { turn: prior?.turn };
   result.activity = Math.max(delta.activity || 0, prior?.activity || 0, result.activity || 0);
+  // Re-read the unfinished suffix on append, without restarting the entire
+  // backwards scan whenever more bytes arrive on the same partial line.
+  result.offset = delta.offset ?? prior?.offset ?? 0;
   return result;
 }
 
 function scan(fd, size, from, now) {
   const floor = Math.max(from, size - 8 * 1024 * 1024);
   let carry = "";
-  let activity;
+  let activity, cursor, offset;
   for (let pos = size; pos > floor;) {
     const buf = Buffer.alloc(Math.min(pos - floor, 256 * 1024));
     pos -= buf.length;
     if (readSync(fd, buf, 0, buf.length, pos) !== buf.length) throw new Error("short read");
+    // The oldest line in this window can start before the read limit. End
+    // the next window just after its newline so it can be parsed in full.
+    const newline = buf.indexOf(10);
+    if (newline >= 0) {
+      cursor = pos + newline + 1;
+      offset ??= pos + buf.lastIndexOf(10) + 1;
+    }
     const lines = (buf.toString("utf8") + carry).split("\n");
     if (pos + buf.length === size) lines.pop(); // incomplete final record or empty suffix
     carry = pos > from ? lines.shift() ?? "" : "";
@@ -66,13 +76,15 @@ function scan(fd, size, from, now) {
       }
       if (e.type !== "event_msg") continue;
       switch (e.payload?.type) {
-        case "task_started": return { activity, turn: { state: "running", at } };
-        case "task_complete": return { activity, turn: { state: "done", at } };
-        case "turn_aborted": return { activity, turn: { state: "stopped", at } };
+        case "task_started": return { activity, offset, turn: { state: "running", at } };
+        case "task_complete": return { activity, offset, turn: { state: "done", at } };
+        case "turn_aborted": return { activity, offset, turn: { state: "stopped", at } };
       }
     }
   }
-  return { activity, cursor: floor > from ? floor + 256 * 1024 : undefined };
+  // No earlier newline within the budget means a single oversized line.
+  // Always advance, even when the only newline is the final byte.
+  return { activity, offset, cursor: floor > from ? (cursor < size ? cursor : floor) : undefined };
 }
 
 export function createCodexBoard(openRegular) {
@@ -88,11 +100,7 @@ export function createCodexBoard(openRegular) {
       const meta = prior?.meta || identity(fd, size, root);
       if (!meta) return;
       const result = lastTurn(fd, size, prior, now);
-      // A partially written line must be read again once the writer finishes it.
-      const last = Buffer.alloc(1);
-      readSync(fd, last, 0, 1, size - 1);
-      const offset = last[0] === 10 ? size : prior?.offset || 0;
-      const entry = { meta, ...result, size, mtimeMs, ino, offset };
+      const entry = { meta, ...result, size, mtimeMs, ino };
       cache.set(path, entry);
       return entry;
     } finally { closeSync(fd); }

@@ -124,7 +124,9 @@ A finished agent stays visible for 15 minutes on its own if the main session
 has been idle for over 30 minutes and no descendants are active. Background
 `codex exec` reviews remain on their launching Claude session.
 The reader needs session metadata in the first 64 KiB. If a turn spans more
-than 8 MiB, it can take several refreshes to confirm its state. A single
+than 8 MiB, it can take several refreshes to confirm its state. Each pass
+resumes at a line boundary when possible, so a complete record that crosses
+the read limit can be checked on the next refresh. A single
 record larger than that window may be skipped until a smaller event arrives.
 
 Turn Claude recording and Codex board discovery off with

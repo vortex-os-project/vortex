@@ -289,9 +289,9 @@ ok(mains.some(m => m.id.endsWith(mainId) && m.updatedAt === iso(t0 + 3000)) &&
   child?.updatedAt === iso(t0 + 3000), "recent Codex activity survives frozen mtimes past both expiry thresholds");
 {
   const board = createCodexBoard(path => openSync(path, "r"));
-  const observe = (now) => {
+  const observe = (now, path = mainPath) => {
     const out = { items: [], quiet: 0 };
-    board(out, [{ path: mainPath }], root, now,
+    board(out, [{ path }], root, now,
       { keep: 15 * 60000, quiet: 30 * 60000, lost: 3600000, drop: 43200000 }, () => ({}));
     return out.items[0];
   };
@@ -312,6 +312,27 @@ ok(mains.some(m => m.id.endsWith(mainId) && m.updatedAt === iso(t0 + 3000)) &&
   utimesSync(mainPath, frozen, frozen);
   ok(observe(later + 3600001)?.state === "unknown" && !observe(later + 43200001),
     "future timestamps and repeated reads do not keep the turn alive");
+
+  // A complete result straddles the 8 MiB window while the next line is still
+  // being written. A fixed overlap can miss the result on both reads.
+  const boundary = join(root, "boundary.jsonl");
+  const result = { timestamp: iso(later), type: "response_item", payload: { output: "x".repeat(1024 * 1024) } };
+  writeFileSync(boundary, jsonl([
+    { timestamp: iso(t0), type: "session_meta", payload: { id: mainId, cwd: root, source: "cli" } },
+    { timestamp: iso(t0), type: "event_msg", payload: { type: "task_started" } },
+    result,
+  ]) + '{"type":"response_item","text":"' + "y".repeat(7.5 * 1024 * 1024));
+  utimesSync(boundary, frozen, frozen);
+  observe(later, boundary);
+  appendFileSync(boundary, "more");
+  utimesSync(boundary, frozen, frozen);
+  const across = observe(later, boundary);
+  ok(across?.state === "running" && across.updatedAt === iso(later),
+    "a complete Codex result across the scan boundary keeps its timestamp on the next poll");
+  appendFileSync(boundary, '"}\n');
+  utimesSync(boundary, frozen, frozen);
+  ok(observe(later + 1000, boundary)?.state === "running",
+    "finishing the large line retains the recovered turn");
 }
 for (const path of [childPath, mainPath]) {
   appendFileSync(path, jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "task_complete", last_agent_message: "private-codex-answer" } }]));
