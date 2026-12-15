@@ -117,9 +117,13 @@ function startCodex(id, cwd, source = "vscode") {
 }
 startCodex("019abcde-4000-7000-8000-000000000005", root, "exec");
 const mainPath = startCodex(mainId, root);
+// On Windows an open log can grow while its modification time stays at creation.
+const frozen = new Date(t0 - 13 * 3600000);
+utimesSync(mainPath, frozen, frozen);
 const childId = "019abcde-2000-7000-8000-000000000002";
 const childPath = startCodex(childId, root,
   { subagent: { thread_spawn: { parent_thread_id: mainId, agent_nickname: "Scout" } } });
+utimesSync(childPath, new Date(t0 - 2 * 3600000), new Date(t0 - 2 * 3600000));
 startCodex("019abcde-3000-7000-8000-000000000003", root);
 startCodex("019abcdf-4000-7000-8000-000000000004", root + "-other");
 const contT = join(root, "cont.jsonl");
@@ -281,6 +285,55 @@ ok(mains.length === 2 && mains.every((m) => m.resource === "local" && m.state ==
 ok(child?.state === "running" && new Set([...mains, child].map((i) => i.id)).size === 3,
   "Codex sub-agent linked to a session, with distinct IDs despite the common UUID prefix");
 ok(!JSON.stringify(doc).includes("private-codex-"), "Codex prompts and tool arguments stay private");
+ok(mains.some(m => m.id.endsWith(mainId) && m.updatedAt === iso(t0 + 3000)) &&
+  child?.updatedAt === iso(t0 + 3000), "recent Codex activity survives frozen mtimes past both expiry thresholds");
+{
+  const board = createCodexBoard(path => openSync(path, "r"));
+  const observe = (now, path = mainPath) => {
+    const out = { items: [], quiet: 0 };
+    board(out, [{ path }], root, now,
+      { keep: 15 * 60000, quiet: 30 * 60000, lost: 3600000, drop: 43200000 }, () => ({}));
+    return out.items[0];
+  };
+  const later = t0 + 2 * 3600000;
+  ok(observe(later)?.state === "unknown", "an old unfinished turn remains unconfirmed on first read");
+  utimesSync(mainPath, new Date(later), new Date(later));
+  ok(observe(later)?.state === "unknown", "touching an old Codex log does not resume its turn");
+  const event = jsonl([{ timestamp: iso(later), type: "event_msg", payload: { type: "token_count" } }]);
+  appendFileSync(mainPath, event);
+  utimesSync(mainPath, frozen, frozen);
+  // A record can arrive between capturing the poll time and reading the file.
+  observe(later - 5);
+  const resumed = observe(later + 1000);
+  ok(resumed?.state === "running" && resumed.startedAt === iso(t0 + 1000) &&
+    Date.parse(resumed.updatedAt) >= later - 5 && Date.parse(resumed.updatedAt) <= later,
+    "new activity on a long turn refreshes its age without changing its start");
+  appendFileSync(mainPath, jsonl([{ timestamp: iso(later + 86400000), type: "event_msg", payload: { type: "token_count" } }]));
+  utimesSync(mainPath, frozen, frozen);
+  ok(observe(later + 3600001)?.state === "unknown" && !observe(later + 43200001),
+    "future timestamps and repeated reads do not keep the turn alive");
+
+  // A complete result straddles the 8 MiB window while the next line is still
+  // being written. A fixed overlap can miss the result on both reads.
+  const boundary = join(root, "boundary.jsonl");
+  const result = { timestamp: iso(later), type: "response_item", payload: { output: "x".repeat(1024 * 1024) } };
+  writeFileSync(boundary, jsonl([
+    { timestamp: iso(t0), type: "session_meta", payload: { id: mainId, cwd: root, source: "cli" } },
+    { timestamp: iso(t0), type: "event_msg", payload: { type: "task_started" } },
+    result,
+  ]) + '{"type":"response_item","text":"' + "y".repeat(7.5 * 1024 * 1024));
+  utimesSync(boundary, frozen, frozen);
+  observe(later, boundary);
+  appendFileSync(boundary, "more");
+  utimesSync(boundary, frozen, frozen);
+  const across = observe(later, boundary);
+  ok(across?.state === "running" && across.updatedAt === iso(later),
+    "a complete Codex result across the scan boundary keeps its timestamp on the next poll");
+  appendFileSync(boundary, '"}\n');
+  utimesSync(boundary, frozen, frozen);
+  ok(observe(later + 1000, boundary)?.state === "running",
+    "finishing the large line retains the recovered turn");
+}
 for (const path of [childPath, mainPath]) {
   appendFileSync(path, jsonl([{ timestamp: iso(Date.now()), type: "event_msg", payload: { type: "task_complete", last_agent_message: "private-codex-answer" } }]));
 }
@@ -291,6 +344,11 @@ ok(itm(child?.id)?.state === "done" && itm(child?.parent)?.state === "waiting" &
   "Codex completion finishes the child and leaves only its parent waiting");
 ok(!JSON.stringify(doc).includes("private-codex-"), "Codex completion text stays private");
 const oldMain = new Date(Date.now() - 31 * 60000);
+// Both the file and the last event must be old for this fixture to be idle.
+writeFileSync(mainPath, jsonl([
+  { timestamp: oldMain.toISOString(), type: "session_meta", payload: { id: mainId, cwd: root, source: "cli" } },
+  { timestamp: oldMain.toISOString(), type: "event_msg", payload: { type: "task_complete" } },
+]));
 utimesSync(mainPath, oldMain, oldMain);
 doc = await getNow();
 ok(!itm(child.parent) && itm(child.id)?.state === "done" && !itm(child.id)?.parent,

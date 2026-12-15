@@ -978,8 +978,10 @@ function codexTranscriptsForThisProject(since = 0) {
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && e.name.endsWith(".jsonl")) {
         try {
-          const mtime = statSync(p).mtimeMs;
-          if (mtime >= since && codexSessionForThisProject(p)) out.push({ path: p, mtime, host: "codex" });
+          // Windows can defer mtime until the writer closes the log. A recent
+          // change time admits a candidate, but alone never makes it active.
+          const { mtimeMs: mtime, ctimeMs } = statSync(p);
+          if (Math.max(mtime, ctimeMs) >= since && codexSessionForThisProject(p)) out.push({ path: p, mtime, host: "codex" });
         } catch { /* skip */ }
       }
     }
