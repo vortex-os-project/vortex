@@ -2593,7 +2593,7 @@ function extractionPageHtml() {
 </nav>
 <main><div class="panel">
   <div class="gate" id="gate"></div>
-  <div class="warnbar" id="costwarn">⚠️ 대화 마이닝은 <b>토큰을 많이 씁니다</b> — 대화 원문을 약 6,000자 조각으로 나눠 조각마다 LLM을 1회씩 호출합니다. 긴 대화 1건이 수십 회 호출이 될 수 있고, 세션이 이어져 내용이 바뀐 대화는 처음부터 다시 추출됩니다. 꼭 필요한 대화만 골라 돌리는 것을 권장합니다.</div>
+  <div class="warnbar" id="costwarn">⚠️ 대화 마이닝은 <b>토큰을 많이 씁니다</b> — 대화 원문을 약 6,000자 조각으로 나눠 조각마다 LLM을 1회씩 호출합니다. 긴 대화 한 건에 수십 회 호출될 수 있습니다. 목록은 대화 ID별 완료 기록을 보여 주므로, 대화가 이어져 원문이 바뀌어도 다음 스캔 전까지 추출된 것으로 보일 수 있습니다. 꼭 필요한 대화만 골라 돌리는 것을 권장합니다.</div>
   <div class="bar">
     <div class="provider" id="provider"><span>추출 엔진</span><span class="seg"><button id="useCodex" type="button">Codex 경제형 자동</button><button id="useClaude" type="button">Claude 경제형 자동</button></span></div>
     <button id="runSel" disabled>선택 항목 추출</button>
@@ -2626,7 +2626,7 @@ function extractionPageHtml() {
     if (noAddon) {
       gate.innerHTML = '<b>이 기능은 지식그래프(ontos) 애드온이 설치되어 있어야 동작합니다.</b><br>'
         + '워크로그·대화 마이닝과 지식 그래프는 <code>@vortex-os/ontos</code> 애드온 기능입니다. '
-        + '인스턴스 폴더에서 <code>npm i @vortex-os/ontos</code>를 실행해 설치한 뒤 이 페이지를 새로고침해 주세요.';
+        + '인스턴스 폴더에서 <code>npm i @vortex-os/ontos</code>를 실행해 설치한 뒤 대시보드를 재시작하고 이 페이지를 다시 열어 주세요.';
       gate.style.display = "block";
     } else if (data && data.indexMissing) {
       gate.innerHTML = '<b>ontos 색인이 아직 없습니다.</b><br>'
@@ -3688,7 +3688,7 @@ const server = http.createServer(async (req, res) => {
         return addonNoticeHtml("지식 그래프", om
           ? "설치된 ontos 애드온에 그래프 생성기가 없습니다 — <code>@vortex-os/ontos</code>를 최신 버전으로 업데이트해 주세요."
           : "지식 그래프는 <code>@vortex-os/ontos</code> 애드온이 설치되어 있어야 볼 수 있습니다.<br>" +
-            "인스턴스 폴더에서 <code>npm i @vortex-os/ontos</code>를 실행해 설치한 뒤 이 페이지를 새로고침해 주세요.");
+            "인스턴스 폴더에서 <code>npm i @vortex-os/ontos</code>를 실행해 설치한 뒤 대시보드를 재시작하고 이 페이지를 다시 열어 주세요.");
       };
       // add-on present but no index yet: the generators would throw opening the missing
       // sqlite and the page fell back to a raw 500 — show the softer notice instead (Codex R2 #1).

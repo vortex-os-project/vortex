@@ -220,7 +220,7 @@
     <!-- raw destroy (unzoned) -->
     <g>
       <rect x="300" y="716" width="140" height="48" rx="8" fill="#fdecef" stroke="#c62828" stroke-width="1.5"/>
-      <text class="nodeT" x="370" y="736" text-anchor="middle" fill="#c62828">30일 후 파기</text>
+      <text class="nodeT" x="370" y="736" text-anchor="middle" fill="#c62828">기본 30일 후 파기</text>
       <text class="nodeS" x="370" y="752" text-anchor="middle">raw 보존기간</text>
     </g>
 
@@ -315,7 +315,7 @@
       <p>한 메시지가 지나치게 길면(수십만 자) 임베딩 토크나이저가 글자 수의 <b>제곱(O(n²))</b>으로 느려져 색인이 멈추거나 스택 초과로 죽을 수 있습니다. 그래서 <b>임베더 한 곳</b>(<code>vector/embedder.js</code>, <code>MAX_EMBED_CHARS=8000</code>)에서 입력을 8000자로 자릅니다 — 모델이 어차피 앞쪽 ~512토큰만 쓰므로 품질 손실이 없고, 세션 청크·메모리·검색어 모든 경로가 보호됩니다. 임베더는 <code>device:"cpu"</code> 고정(GPU 경합·멈춤 방지).</p>
     </div>
     <div class="find ok">
-      <div class="ct">색인 락은 길어야 30분 <span class="gr o">적용됨</span></div>
+      <div class="ct">색인 작업의 갱신 신호가 30분 끊기면 잠금 회수 <span class="gr o">적용됨</span></div>
       <p>색인 워커는 락으로 한 번에 하나만 돕니다. 크래시는 PID 생존 확인으로 즉시 회수되고, 락을 쥔 워커는 빌드 중 <b>2분마다 락 시각을 갱신(heartbeat)</b>하므로 TTL을 <b>30분</b>으로 짧게 둬도 정상적으로 오래 걸리는 빌드는 빼앗기지 않습니다 — PID 재사용·멈춘(hang) 워커만 30분 뒤 회수됩니다.</p>
     </div>
     <div class="find ok">
@@ -357,7 +357,7 @@
           <tr style="border-bottom:1px solid #e3e9f0;background:#fdf6ee">
             <td style="padding:7px 10px">📁 <code>_session-archive/raw/</code></td>
             <td style="padding:7px 10px">호스트 로그 <b>바이트 그대로 복사</b> (디버그용)</td>
-            <td style="padding:7px 10px"><b style="color:#c0670a">30일 후 자동 파기</b> (raw만, <code>sweepRawArchive</code>)</td>
+            <td style="padding:7px 10px"><b style="color:#c0670a">기본 30일 후 자동 파기</b> (raw만, <code>sweepRawArchive</code>)</td>
             <td style="padding:7px 10px">gitignore</td>
           </tr>
           <tr style="border-bottom:1px solid #e3e9f0;background:#e9f7ec">
@@ -375,7 +375,7 @@
           <tr>
             <td style="padding:7px 10px">🛢 <code>memory.sqlite</code> (<code>_indexes/</code>)</td>
             <td style="padding:7px 10px">벡터 색인 (의미검색)</td>
-            <td style="padding:7px 10px">파생물 — metadata에서 재생성. 임베딩 모델 자체는 인스턴스 밖 <code>~/.vortex/memory-extended/models</code>에 저장(업데이트해도 다시 받지 않음). 모델이 그 폴더에 있으면 불러올 때 네트워크를 전혀 쓰지 않아 오프라인에서도 색인되고, 세션 시작의 자동 색인은 모델이 없으면 내려받지 않고 건너뜀</td>
+            <td style="padding:7px 10px">파생물 — metadata에서 재생성. 임베딩 모델 자체는 인스턴스 밖 <code>~/.vortex/memory-extended/models</code>에 저장(업데이트해도 다시 받지 않음). 모델이 그 폴더에 있으면 불러올 때 네트워크를 전혀 쓰지 않아 오프라인에서도 색인되고, 검색 애드온을 설치한 뒤 색인 DB가 없는 상태로 세션을 시작하면 기본 설정에서 모델을 자동으로 내려받음. 기존 색인을 갱신할 때는 모델이 없으면 건너뜀</td>
             <td style="padding:7px 10px">gitignore</td>
           </tr>
         </tbody>

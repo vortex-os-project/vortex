@@ -20,19 +20,23 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.18.63] — 2026-12-15
+
 ### Changed
 
-- Dashboard: Active Workloads now includes local Codex sessions and their sub-agents alongside Claude Code. No additional hooks are needed.
-
-- Dashboard: idle robots move again while the tab is visible (dozing nod and Z's, queue sway, an all-idle scene). Measured on a user's PC, the fan swings came from PowerShell spawned on every status poll, not from this motion; a hidden tab still pauses every animation.
+- Active Workloads shows local Codex sessions and their sub-agents without extra hooks. On Windows, the board uses activity in the log even when the file modification time lags.
+- When hidden, the main dashboard pauses periodic status, usage and workload polling and animation. The separate extraction page continues polling. Visible tabs keep the idle robot animations and skip redraws for unchanged sections. Status polls avoid repeatedly reading entire session logs and walking archive directories.
+- Windows process counts share a single PowerShell query at most once every 15 seconds, reducing CPU spikes while the dashboard stays open.
 
 ### Fixed
 
-- Dashboard: Active Workloads follows timestamps in local Codex logs even when Windows delays updating the file modification time. This keeps working sessions from appearing unconfirmed after an hour or disappearing after twelve hours.
+- When Claude Code continues a session under a new ID, the previous session and its sub-agents no longer stay on the board as running.
 
-- Dashboard (Windows): the CPU no longer jumps every few seconds while the page is open. The session, Codex and extraction-worker counts each ran their own PowerShell process query every 2 s (several `powershell.exe` per `/api/status`); one shared, filtered query now feeds them all, at most every 15 s, with the same counts (measured: 20 PowerShell starts in 30 s of 3-second polling down to 2).
-- Dashboard: an open tab costs far less. A hidden tab stops polling, unchanged sections are not redrawn, idle robots and an all-idle scene no longer animate (the GPU can return to idle clocks), and `/api/status` no longer re-parses the whole session transcript or walks the session archive and Codex sessions on every poll (about 110-230 ms down to about 30 ms per poll on a 1,200-session instance).
-- Dashboard: "Active Workloads" no longer shows a Claude Code session, and a sub-agent it started, as running for hours after the session was continued under a new session id. That leaves no SessionEnd for the old id, so its board file stayed "working"; the dashboard now hides a session whose transcript ends with a `continued-in` record (new conversation after it in the transcript shows the session again).
+## [@vortex-os/computer-use 0.11.6] — 2026-12-15
+
+### Added
+
+- An optional Codex CLI Stop hook reads the final answer aloud using the existing speech schedule, redaction and reading budget. It skips answers already spoken and stays silent if it cannot match the completed turn.
 
 ## [@vortex-os/base 0.18.62] — 2026-12-12
 

@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- reviewed: 0.18.61 2026-12-12 (content audit vs source) -->
+<!-- reviewed: 0.18.63 2026-12-15 대화록 완료 처리와 자동 재구축 조건을 enrich-conversation.mjs, cli-dispatch.ts와 대조함. -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -64,8 +64,8 @@
 <div class="wrap">
   <div class="head">
     <div class="dt">처리 구조 도식 · 추출 구조도의 후속 — 3단계 다이얼</div>
-    <h1>ontos 온톨로지 추출 — 3단계 강도 구조 (기본 큐레이션 + LLM 택일)</h1>
-    <div class="en">큐레이션 추출은 항상(무료) · LLM 마이닝은 원료 하나만 택일 · 기본은 큐레이션만, 워크로그 마이닝은 세션 보고 ⛏️ 1회 제안 · 머신 간 추출 동기화(옵트인)</div>
+    <h1>ontos 온톨로지 추출 — 3단계 강도 구조 (기본 큐레이션과 선택형 마이닝)</h1>
+    <div class="en">기본은 무료 큐레이션. 같은 내용을 두 번 처리하지 않도록 워크로그와 대화 중 하나를 골라 마이닝하는 것을 권장함.</div>
   </div>
   <div class="nav">
     <a href="vortex-ontos-extraction-flow.html">← 추출 구조도 (큐레이션 우선)</a>
@@ -149,11 +149,11 @@
     <rect x="395" y="332" width="8" height="106" rx="4" fill="#138a72"/>
     <text x="416" y="356" class="nodeT" fill="#0d6b58">3단계 · 큐레이션 추출</text>
     <text x="416" y="374" class="nodeS">LLM 없이 규칙만으로 — 토큰 0 · 항상 같은 결과</text>
-    <text x="416" y="389" class="nodeS">모든 모드에서 항상 돈다 (끌 이유가 없는 층)</text>
+    <text x="416" y="389" class="nodeS">세션 시작 시 설정과 추출 상태를 확인함</text>
     <text x="416" y="410" class="path">rebuild-ontos (결정론)</text>
     <rect x="620" y="340" width="75" height="18" rx="9" fill="#2e7d32"/>
-    <text x="657" y="353" class="badge" fill="#fff" text-anchor="middle">항상 ON</text>
-    <text x="416" y="428" class="nodeS" fill="#0d6b58">※ 기록 변경 시 자동 재구축(문서만 바뀌면 다음 재구축 때)</text>
+    <text x="657" y="353" class="badge" fill="#fff" text-anchor="middle">기본 ON</text>
+    <text x="416" y="428" class="nodeS" fill="#0d6b58">※ 재구축 조건과 실패 시 재시도는 아래 설명 참고</text>
 
     <!-- ── outputs ── -->
     <!-- proposals -->
@@ -194,18 +194,18 @@
     <!-- counters note -->
     <rect x="25" y="472" width="1070 " height="66" rx="9" fill="#f7f9fc" stroke="#c7d2de"/>
     <text x="41" y="494" class="nodeT" fill="#1b3a6b">대시보드 카운터와의 대응</text>
-    <text x="41" y="512" class="nodeS">· "지식그래프 추출 N/M" = 1단계 전용 장부(대화록마다 도장 — --scan만 찍음, conversation_extraction_state) — 모드 2에선 동결이 정상 · 2단계 장부는 enrichment_state(파일 단위 · 사실 0건은 reviewedEmpty 도장)</text>
+    <text x="41" y="512" class="nodeS">· 지식그래프 추출 N/M은 대화록 기준. --scan, --emit, --ingest에서 완료를 기록할 수 있음. 워크로그는 파일별로 별도 집계.</text>
     <text x="41" y="527" class="nodeS">· "벡터/recall 색인 N/M" = 추출과 무관한 검색 커버리지(자동·무료) — 이 도식 바깥의 별개 워커</text>
   </svg>
   </div>
 
-  <h2>모드 다이얼 — 무료 기본은 항상, LLM은 원료 하나만 택일</h2>
+  <h2>권장 조합 — 무료 큐레이션에 필요할 때만 마이닝 추가</h2>
   <div class="finds">
     <div class="dial">
       <div class="mode def">
         <span class="mname">기본 · 큐레이션만<span class="msub">평상시 상태</span></span>
         <span class="stack">
-          <span class="chip t3">큐레이션 추출 (항상)</span>
+          <span class="chip t3">큐레이션 추출 (기본)</span>
           <span class="chip ghost">LLM 마이닝 없음</span>
         </span>
         <span class="cost">토큰 0</span>
@@ -213,7 +213,7 @@
       <div class="mode">
         <span class="mname">워크로그 마이닝<span class="msub">제안식 — 세션 보고가 "최근 열흘치 캐볼까요?" 권유</span></span>
         <span class="stack">
-          <span class="chip t3">큐레이션 추출 (항상)</span>
+          <span class="chip t3">큐레이션 추출 (기본)</span>
           <span class="chip t2">+ 워크로그 마이닝</span>
         </span>
         <span class="cost">소량 (~1/20) · 사용자 승낙 시에만</span>
@@ -221,7 +221,7 @@
       <div class="mode">
         <span class="mname">풀 대화 마이닝<span class="msub">잠재패턴 발굴용 — 명시 옵트인/버튼 클릭</span></span>
         <span class="stack">
-          <span class="chip t3">큐레이션 추출 (항상)</span>
+          <span class="chip t3">큐레이션 추출 (기본)</span>
           <span class="chip t1">+ 풀 대화 마이닝</span>
         </span>
         <span class="cost">고비용 — 긴 세션당 수십 콜</span>
@@ -229,9 +229,7 @@
     </div>
     <div class="find rec" style="margin-top:12px">
       <div class="ct">구조 원리</div>
-      큐레이션 추출은 <b>모든 모드에서 항상</b> 돈다 — 토큰 0이고, 신뢰 그래프의 유일한 직행 공급원이라 끄면 잃기만 하는 층.
-      LLM 마이닝은 <b>원료를 하나만 택일</b>한다(워크로그 또는 대화) — "가장 비싼 모드에 겹침을 얹는" 초기 누적안은 토큰 절약이라는 설계 목적과 어긋나 기각했다.
-      대화 원문은 워크로그의 상위집합이므로 풀 대화 마이닝 시 워크로그 마이닝은 쉰다.
+      큐레이션 추출은 LLM을 호출하지 않고 기록에서 신뢰 그래프를 만든다. 같은 작업을 다룬 대화와 워크로그를 모두 마이닝하면 비용이 겹치므로 <b>둘 중 하나를 고르는 것을 권장</b>한다. 대화 마이닝을 켜도 워크로그 추출 버튼은 계속 사용할 수 있다.
     </div>
     <div class="find ok" style="margin-top:8px">
       <div class="ct">운영 방식 — 제안식 (기본값을 올리지 않고 권유로)</div>
@@ -245,7 +243,7 @@
       사용은 기본 ON + 헤지: conversationUse <b>high</b>(유래를 가볍게 표시하며 진술) / <b>medium</b>(가능성으로 제시) / <b>low</b>(답을 바꿀 때만, 명확히 잠정) — 대화 유래는 자체로 <b>MEDIUM 상한</b>.
       신호: <code>--acquiesce [--strong]</code>(묵인 — 다른 세션 2회부터 상승) / <code>--correct</code>(정정 — contested·묵인 리셋) / <code>--confirm</code> / <code>--reject</code>.
       가드 근거(guard_eligible)는 결정론·명시 기록 유래·비계쟁만 — 대화·묵인 유래는 대화용, 가드 금지.
-      교차 벤더 검증은 옵트인(<code>ontos.verify.crossVendorEgress</code>) + 5중 fail-closed 게이트(옵트인 · 결정론 필터 · 명시적 sensitive:false · 트리플+240자 인용만 · 의심 시 차단), 통과 시 cross-model 합의로 MEDIUM. 검증할 관계의 양 끝 객체 중 하나라도 비공개 등급(개인기록 문서의 기본값, 또는 문서에 <code>privacy: private</code> 표시)이거나 그래프에 없는 객체면, 다른 회사 모델이 검증했다고 해도 그 결과를 인정하지 않고 낮은 신뢰도로 남김. 이 등급 검사는 기록(워크로그 등)에서 뽑은 후보에 적용되고, 대화에서 뽑은 후보에는 아직 적용되지 않는다(그쪽은 아래 5중 게이트만).
+      <span id="cross-vendor">교차 벤더 검증</span>은 옵트인(<code>ontos.verify.crossVendorEgress</code>) + 5중 fail-closed 게이트(옵트인 · 결정론 필터 · 명시적 sensitive:false · 트리플+240자 인용만 · 의심 시 차단), 통과 시 cross-model 합의로 MEDIUM. 검증할 관계의 양 끝 객체 중 하나라도 비공개 등급(개인기록 문서의 기본값, 또는 문서에 <code>privacy: private</code> 표시)이거나 그래프에 없는 객체면, 다른 회사 모델이 검증했다고 해도 그 결과를 인정하지 않고 낮은 신뢰도로 남김. 이 등급 검사는 기록(워크로그 등)에서 뽑은 후보에 적용되고, 대화에서 뽑은 후보에는 아직 적용되지 않는다.
     </div>
   </div>
 
@@ -258,8 +256,8 @@
       <tr><td><b>토큰</b></td><td>대량 — 긴 세션당 수십 콜</td><td>소량 — 대화 마이닝의 ~1/20</td><td>0</td></tr>
       <tr><td><b>건지는 것</b></td><td>기록에 안 적힌 잠재 맥락까지</td><td>요약 산문 속 인과·결정 맥락</td><td>구조화된 사실 (키·참조·횟수)</td></tr>
       <tr><td><b>산출물 신뢰</b></td><td>제안 (사용자 확정 시 승격)</td><td>제안 (사용자 확정 시 승격)</td><td><b>신뢰 그래프 직행</b> — 가드 근거 가능</td></tr>
-      <tr><td><b>처리 장부</b></td><td>대화록 단위 도장 — <b>--scan만</b> 찍음<div class="sub">extracted_at은 --scan에서 · --ingest는 청크 상태만 기록 (conversation_extraction_state)</div></td><td>기록 파일 단위 도장<div class="sub">enrichment_state · 사실 0건도 --ingest의 reviewedEmpty 도장으로 완료 처리</div></td><td>도장 없음 — 매번 전체 재구성<div class="sub">객체·관계 수 + 마지막 갱신 시각으로 표시</div></td></tr>
-      <tr><td><b>현재 상태</b></td><td>기본 OFF (옵트인 · 1회성 --force)</td><td>세션 시작 ⛏️ 제안식</td><td>ON — 결정로그·실패장부·메모리·런북이 바뀌면 세션 시작이 자동 재구축(내 문서만 바뀌면 다음 재구축 때. 동기화를 켜면 매 시작 전체 재구성)</td></tr>
+      <tr><td><b>처리 장부</b></td><td>대화록별 완료 시각(<code>extracted_at</code>)<div class="sub">동기화를 끄면 <code>--scan</code>과 <code>--emit</code>에서 완료를 확인한다. <code>--ingest</code>도 진행 중인 기록의 분할 설정, 원문 해시, 청크 ID 목록이 일치하고 모든 청크가 처리되면 완료로 표시한다.</div></td><td>기록 파일 단위 도장<div class="sub">enrichment_state · 사실 0건도 --ingest의 reviewedEmpty 도장으로 완료 처리</div></td><td>도장 없음 — 매번 전체 재구성<div class="sub">객체·관계 수 + 마지막 갱신 시각으로 표시</div></td></tr>
+      <tr><td><b>현재 상태</b></td><td>기본 OFF (옵트인 · 1회성 --force)</td><td>세션 시작 ⛏️ 제안식</td><td>자동 재구축 기본 켜짐. 추출 중에는 건너뜀. 아래에 재시도 조건을 설명함.</td></tr>
     </table>
   </div>
 
@@ -267,18 +265,19 @@
   <div class="finds">
     <div class="find ok">
       <div class="ct">용어·구조</div>
-      용어: <b>풀 대화 마이닝 / 워크로그 마이닝 / 큐레이션 추출</b> ("심플 마이닝" 별칭 불채택). 구조: 큐레이션 항상 + LLM 택일. 기본 = 큐레이션만, 워크로그 마이닝은 제안식.
+      용어: <b>풀 대화 마이닝 / 워크로그 마이닝 / 큐레이션 추출</b> ("심플 마이닝" 별칭 불채택). 기본은 큐레이션만 사용하고 워크로그 마이닝은 세션 보고에서 제안함.
     </div>
     <div class="find ok">
       <div class="ct">프레임워크 (ontos · base)</div>
       ontos: 백로그 집계(<code>enrichmentStatus</code>·<code>conversationBacklog</code>) + 실행 표식 <code>_indexes/ontos-extract-run.json</code>(권고적 단일 실행 게이트, fail-open: 심박 10분 경과·죽은 pid·미래 날짜 = 미실행 취급) + <code>enrich-ontos --emit --category worklog|decision|memory · --days/--limit(최신순)/--record/--force</code> + <code>--ingest</code>의 <code>reviewedEmpty</code> 도장("사실 0건 기록이 영원히 대기" 갭 봉인).
       프로토콜은 2단 — <code>--emit</code>이 추출 요청을 내면 → 에이전트가 저비용 모델로 충족 → <code>--ingest</code>가 로컬 병합: <b>extract-then-merge</b>(요청에 객체 카탈로그를 싣지 않아 청크당 ~5,100토큰 절감; 병합 사다리 = 정확 id → 별칭 → 타입 슬러그 → 그래프 유일 슬러그 · 애매하면 비병합) + 증거 행 <b>message_at</b> 날짜 앵커.
       <code>recurringFailureGuard</code>가 재발 횟수와 <b>해결책</b>(covered-by 규칙·resolved-by 방어)을 신뢰 그래프에서 조인해 반환 + <code>OntosStore.openReadonly()</code>(읽기 전용).
-      base: 세션 보고 ⛏️ 줄(제안/백로그 후속/진행 표시) · 결정로그·실패장부·메모리·런북 변경 시 신뢰 그래프 자동 재구축(동기화 ON이면 매 시작 전체 재구성) · 🧠 줄에 스캔 상태(<code>extraction_scan_status</code>: curated-skip/mined) 표시.
+      base: 세션 보고 ⛏️ 줄(제안/백로그 후속/진행 표시) · 🧠 줄에 스캔 상태(<code>extraction_scan_status</code>: curated-skip/mined) 표시.
+      <p><b>자동 재구축.</b> 세션 시작 시 <code>autoRecord.ontosRebuild</code>가 켜져 있고(기본값) 추출 작업이 실행 중이지 않아야 자동 재구축을 시도한다. 동기화를 끄면 결정로그, 실패장부, 메모리, 런북이 바뀔 때 재구축하며 실패하면 이들 기록이 다시 바뀔 때까지 기다린다. 문서만 바뀐 경우 다음 재구축 때 반영된다. 동기화를 켜면 기록 변경 여부와 관계없이 전체 재구성을 시도한다. 동기화 모드에서 실패하면 입력이 바뀌었거나 일시적인 오류였을 때 다음 세션 시작에 재시도한다. 같은 입력에서 그 밖의 오류가 났다면 실패 후 한 시간이 지난 뒤 세션을 시작할 때 다시 시도한다.</p>
     </div>
     <div class="find ok">
       <div class="ct">대시보드 (base 내장)</div>
-      추출 카드 3분리(대화/워크로그/큐레이션 + 추출중 배지) · 상세 페이지 <code>/extraction</code>(탭·항목별 추출 버튼·체크박스 다건·단일 프로세스 가드·폴링) · 러너 <code>@vortex-os/ontos</code> 동봉 <code>scripts/ontos-extract-runner.ps1</code>(저비용 모델 워커, 항목당 순차, 마커 하트비트). 워크로그 탭에서는 추출 엔진(Codex 또는 Claude 절약형, 기본은 자동)을 고를 수 있고 선택은 브라우저에 기억됨(대화는 원래 대화가 만들어진 쪽 엔진을 따름). 지금 쓰고 있는 워크로그는 "작성 중"으로 표시되어 전체 선택에서 빠지며(<code>dashboard.worklogWritingWindowMinutes</code>, 기본 60분), 러너는 PowerShell(pwsh 또는 Windows PowerShell)이 있어야 하고 한 번에 최대 500건까지 처리함. 추출 페이지에서 시작한 추출 묶음은 대시보드 맨 위 "작업 현황" 칸의 "이 PC"에도 "지식 그래프 추출 (작업일지)" 또는 "지식 그래프 추출 (대화)" 항목 하나로 나타나며, 진행(끝난 건수/전체 건수), 엔진, 모델을 함께 보여 줌. 묶음이 끝나면 그 항목이 15분 동안 남음: 러너가 실행 표식을 지우고 끝났으면 "완료", 표식은 남았지만 살아 있지 않으면(러너가 죽었거나 심박이 10분 넘게 끊김) 마지막 진행 숫자와 함께 "멈춤". 끝난 시각은 대시보드가 마지막으로 실행 중임을 본 시각임.
+      추출 카드 3분리(대화/워크로그/큐레이션 + 추출중 배지) · 상세 페이지 <code>/extraction</code>(탭·항목별 추출 버튼·체크박스 다건·단일 프로세스 가드·폴링) · 러너 <code>@vortex-os/ontos</code> 동봉 <code>scripts/ontos-extract-runner.ps1</code>(저비용 모델 워커, 항목당 순차, 마커 하트비트). 워크로그 탭의 기본 엔진은 Codex이며 Claude를 선택하면 브라우저가 기억함. 대화는 대화록의 호스트 폴더가 <code>codex</code>인 경우에만 Codex로 처리하고 나머지는 Claude로 처리함. 지금 쓰고 있는 워크로그는 "작성 중"으로 표시되어 전체 선택에서 빠지며(<code>dashboard.worklogWritingWindowMinutes</code>, 기본 60분), 러너는 PowerShell(pwsh 또는 Windows PowerShell)이 있어야 하고 한 번에 최대 500건까지 처리함. 추출 페이지에서 시작한 추출 묶음은 대시보드 맨 위 "작업 현황" 칸의 "이 PC"에도 "지식 그래프 추출 (작업일지)" 또는 "지식 그래프 추출 (대화)" 항목 하나로 나타나며, 진행(끝난 건수/전체 건수), 엔진, 모델을 함께 보여 줌. 묶음이 끝나면 그 항목이 15분 동안 남음: 러너가 실행 표식을 지우고 끝났으면 "완료", 표식은 남았지만 살아 있지 않으면(러너가 죽었거나 심박이 10분 넘게 끊김) 마지막 진행 숫자와 함께 "멈춤". 끝난 시각은 대시보드가 마지막으로 실행 중임을 본 시각임.
     </div>
     <div class="find ok">
       <div class="ct">머신 간 추출 동기화 (옵트인)</div>

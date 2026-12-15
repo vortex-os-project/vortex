@@ -80,7 +80,7 @@
 
   <h2>1. 매 세션 시작 — 기계적 판정 (코드가 결정, 에이전트 재량 없음)</h2>
   <div class="node start">세션 시작 보고 생성 시 자동 판정
-    <small style="font-weight:400">🎯 줄은 코치 가이드(<code>.agent/guides/onboarding.md</code>)가 있는 인스턴스에서만 출력</small></div>
+    <small style="font-weight:400">첫 제안과 재제안에는 코치 안내서(<code>.agent/guides/onboarding.md</code>)가 필요합니다. 활성 목표는 안내서가 없어도 표시됩니다.</small></div>
   <div class="arrow"></div>
   <div class="node decision"><b>활성 목표 메모리가 있는가?</b>
     <small>data/_memory/ 중 머리말 <code>kind: goal</code> + <code>status: active</code>(또는 status 없음) — <code>type: project</code>만으로는 인정 안 함(오탐 방지)</small></div>
@@ -160,7 +160,7 @@
   <div class="branches" style="padding-top:0">
     <div class="branch" style="max-width:480px"><div class="tag b">data/.vortex/first-steps.json</div>
       <div class="node"><code>declined</code>: true(명시적 끔 — 가역) / "YYYY-MM-DD"(유예 만료일, +2/+5/+6 에스컬레이션) / false(활성)<br>
-      <code>events</code>: 제안·직군·목표·미션·유예(n)·완료 등 기계 코드 누적(기기 밖 전송 없음 — 코치 효과 측정용, 유예 간격도 이 횟수로 산정; <code>autoRecord.coachMetrics</code>로 끔)<br>
+      <code>events</code>에는 제안, 목표, 유예, 완료 등을 코드로 기록합니다. <code>autoRecord.coachMetrics</code>를 꺼도 다시 제안할 시점을 정하는 데 필요한 거절 상태와 유예 기록은 남습니다.<br>
       <code>logUntil</code>: 첫 이벤트+60일 — 기한 경과 또는 이벤트 200건 도달 시 window-closed 한 건을 끝으로 기록 동결(크기 유계; <code>declined</code>만 계속 갱신)<br>
       <small>커밋은 이 파일만 경로 한정으로(다른 변경 절대 쓸어가지 않음)</small></div></div>
     <div class="branch" style="max-width:480px"><div class="tag b">목표 메모리 (data/_memory/goal_*.md)</div>

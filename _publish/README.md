@@ -1,6 +1,6 @@
 # @vortex-os/base
 
-<!-- docs-version: 0.18.62 -->
+<!-- docs-version: 0.18.63 -->
 
 ```
  __   __       _   _____  __
@@ -167,6 +167,13 @@ and an important claim still closes by reading the pointed-at file.
 
 ## Status dashboard (`vortex dashboard`)
 
+Set `dashboard.nowBoard: false` to disable Claude recording and Codex session
+discovery for Active Workloads. Other dashboard features, including indexing
+status and usage reporting, can still read local session logs.
+On Windows, the board uses activity timestamps inside the
+Codex log even when the file modification time lags. Large logs may take
+several refreshes to show the current turn.
+
 A LOCAL web page over the instance's `data/` — record counts, active
 handoffs, recurring failures, the ontos knowledge graph, code-map visualization,
 health checks. Loopback only (127.0.0.1), no extra installs (Node built-ins).
@@ -179,7 +186,8 @@ Its first section, **Active Workloads** (formerly "running now"), shows what is 
 progress check is a glance instead of a question to the agent: each Claude Code
 session on this machine with its sub-agents, background commands, `codex exec`
 cross-checks and scheduled prompts (recorded by an asynchronous hook into
-machine-local files; turn it off with `dashboard.nowBoard: false`), the
+machine-local files), local Codex sessions and their sub-agents (read from
+the project's logs under `~/.codex/sessions` without extra hooks), the
 knowledge-graph extraction batch started from the dashboard's extraction page
 (read from its run marker; needs the ontos add-on), plus any status
 services you list in `dashboard.now.sources` that publish the same JSON shape —

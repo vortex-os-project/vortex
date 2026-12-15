@@ -18,7 +18,7 @@ agent host (Claude Code / Codex / Gemini / Cursor) in it. Commands are
 agent-mediated: a router/prompt tells the agent to run the thin `vortex` CLI and
 present the JSON result.
 
-## Publish state (verified 2026-12-04 via `npm view`)
+## Published versions (npm snapshot on 2026-12-15 before the release of base 0.18.63 and computer-use 0.11.6)
 
 | Package | Version | npm | Notes |
 |---|---|---|---|
@@ -26,7 +26,7 @@ present the JSON result.
 | `@vortex-os/computer-use` | **0.11.5** | published | Read-only screen-perception + local speech MCP add-on (Windows first; macOS phase 1). Has a weekday/hour `voiceSchedule` with a self-expiring temporary `override` (`vortex-voice-override`). Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
 | `@vortex-os/memory-extended` | **0.8.0** | published | Keyword + semantic recall over memories and conversation archives (`/recall`, MCP `vortex-mcp-recall`). The local embedder runs on `@huggingface/transformers` 4.x; the embedding model is cached per user under `~/.vortex/memory-extended/models`. Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
 | `@vortex-os/ontos` | **0.4.6** | published | Lightweight knowledge graph from records (and, opt-in, conversation transcripts as proposals); `why` chains and recurring-failure guards; opt-in extraction sync across machines. Peer `@vortex-os/base >=0.3.0 <1.0.0`. |
-| `@vortex-os/code-map` | **0.2.0** | published | Multi-language code graph (web-tree-sitter WASM, local SQLite) with honest resolution grades; find/callers/callees/refs/impact. Peer `@vortex-os/base >=0.18.0 <1.0.0`. |
+| `@vortex-os/code-map` | **0.2.1** | published | Multi-language code graph (web-tree-sitter WASM, local SQLite) with honest resolution grades; find/callers/callees/refs/impact. Peer `@vortex-os/base >=0.18.0 <1.0.0`. |
 | `@vortex-os/core` | 0.1.1 | **private (intentional)** | bundled into base; never needs publishing. |
 | `@vortex-os/proactive-curator` | 0.0.1 | not published | bundled into base; never needs publishing. |
 | all other modules + session-rituals | 0.1.0 | not published | bundled into base (note: `modules/computer-use` is published SEPARATELY, not bundled). |
