@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeContext } from "@vortex-os/core";
@@ -169,6 +169,30 @@ test("scope and priority must have the types the loader actually uses", async t 
   const accepted = await checkRules(ctx, draft(rule("Example", 'priority: " -5 "\n')));
   assert(!accepted.blocked);
   assert.equal(accepted.candidate.placement, "full");
+});
+
+test("preview a case-only edit as the filesystem would save it", async t => {
+  const { ctx, root, put } = await fixture(t);
+  await put("data/_memory/Draft.md", rule("First"));
+  const alias = await stat(join(root, "data/_memory/draft.md")).then(() => true, () => false);
+  const change = draft(rule("Second version"));
+  const preview = await checkRules(ctx, change);
+  assert.equal(preview.personal, alias ? 1 : 2);
+  await put(change.path, change.content);
+  const saved = await checkRules(ctx);
+  assert.deepEqual(preview.placement, saved.placement);
+  assert.equal(preview.characters, saved.characters);
+});
+
+test("reject invalid load policies before an action disappears from the table", async t => {
+  const { ctx } = await fixture(t);
+  const make = policy => draft("---\ntype: reference\ndescription: test\nload_policy: " + policy + "\n---\nCheck the guide.");
+  for (const bad of ["[action-trigger]", "false", "null", "action", ""]) {
+    const result = await checkRules(ctx, make(bad));
+    assert(result.blocked && result.findings.some(f => f.reason === "invalid-load-policy"));
+  }
+  assert.equal((await checkRules(ctx, make("action-trigger"))).candidate.placement, "listed");
+  assert.equal((await checkRules(ctx, make("topic"))).candidate.placement, "index-only");
 });
 
 test("a named override cannot hide the same wording in the core", async t => {

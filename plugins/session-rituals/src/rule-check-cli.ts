@@ -1,3 +1,5 @@
+import { lstat, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { type ModuleContext } from "@vortex-os/core";
 import { buildAlwaysOnBundle, CODING_KINDS, isPackName } from "./always-on-bundle.js";
 import { type Proposal } from "./rule-check.js";
@@ -36,8 +38,45 @@ function validPath(path: string) {
     !name.startsWith("_") && !parts[2]!.startsWith("_");
 }
 
+// Preserve the spelling returned by the filesystem when the typed name is
+// an alias. A case-sensitive filesystem can keep both names independently.
+async function existingSpelling(ctx: ModuleContext, path: string) {
+  if (!validPath(path)) throw new Error("invalid rule path");
+  const parts = path.split("/");
+  let parent = ctx.dataDir;
+  for (let i = 1; i < parts.length; i++) {
+    const part = parts[i]!;
+    const entries = await readdir(parent, { withFileTypes: true }).catch(e => {
+      if (e.code === "ENOENT") return [];
+      throw e;
+    });
+    let entry = entries.find(e => e.name === part);
+    if (!entry) {
+      const folded = part.normalize("NFC").toLowerCase();
+      const aliases = entries.filter(e => e.name.normalize("NFC").toLowerCase() === folded);
+      if (!aliases.length) break;
+      const id = await lstat(join(parent, part), { bigint: true }).catch(e => {
+        if (e.code === "ENOENT") return undefined;
+        throw e;
+      });
+      if (!id) break;
+      for (const alias of aliases) {
+        const found = await lstat(join(parent, alias.name), { bigint: true });
+        if (found.dev === id.dev && found.ino === id.ino) { entry = alias; break; }
+      }
+      if (!entry) throw new Error("ambiguous draft path");
+    }
+    if (i === parts.length - 1 ? !entry.isFile() : !entry.isDirectory()) throw new Error("invalid rule target");
+    parts[i] = entry.name;
+    parent = join(parent, entry.name);
+  }
+  const canonical = parts.join("/");
+  if (!validPath(canonical)) throw new Error("unlisted rule path");
+  return canonical;
+}
+
 export async function checkRules(ctx: ModuleContext, proposal?: Proposal, env: NodeJS.ProcessEnv = process.env) {
-  if (proposal && !validPath(proposal.path)) throw new Error("invalid rule path");
+  if (proposal) proposal = { ...proposal, path: await existingSpelling(ctx, proposal.path) };
   const baseline = await buildAlwaysOnBundle(ctx, env, undefined, true);
   const next = proposal ? await buildAlwaysOnBundle(ctx, env, proposal, true) : baseline;
   if (proposal && !next.audit.placement[proposal.path]) throw new Error("draft not checked");

@@ -124,6 +124,10 @@ export class RuleAudit {
           (typeof fm.scope !== "string" || !/^(always|on-demand)$/i.test(fm.scope.trim()))) {
         this.add("error", "invalid-scope", path);
       }
+      if (path.startsWith("data/_memory/") && fm.load_policy !== undefined &&
+          (typeof fm.load_policy !== "string" || !/^(action-trigger|topic)$/i.test(fm.load_policy.trim()))) {
+        this.add("error", "invalid-load-policy", path);
+      }
       if (fm.overrides !== undefined && (typeof fm.overrides !== "string" || !fm.overrides.trim())) {
         this.add("error", "invalid-override", path);
       }
