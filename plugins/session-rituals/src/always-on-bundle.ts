@@ -757,7 +757,7 @@ export function roleNoteLine(role: string, names: readonly string[]): string {
  * whose `roles:` leaves that role out are deleted — nothing else moves, so the
  * result is always a subset of the `main` bundle. `main` never reads `roles:`.
  */
-export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.ProcessEnv = process.env, proposal?: Proposal): Promise<{
+export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.ProcessEnv = process.env, proposal?: Proposal, requireDefaults = false): Promise<{
   audit: Awaited<ReturnType<RuleAudit["finish"]>>;
   content: string;
   rev: string;
@@ -775,7 +775,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
   const warnings = cfg.warnings;
   const role = resolveRole(env, warnings);
   const { paths: codingPaths, fallbacks: codingFallbacks, partial: codingPartial } = resolveCodingPaths(ctx, cfg.coding, proposal?.path);
-  const audit = new RuleAudit(proposal);
+  const audit = new RuleAudit(proposal, requireDefaults);
   for (const { path } of codingPaths) {
     if (!path.startsWith("data/_guides/coding/")) continue;
     try {
@@ -906,7 +906,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
     placedRows.out.push("", closing(tail.length - placedRows.placed));
   }
   lines.push(...placedRows.out);
-  for (const rule of demoted) audit.mark("data/_memory/" + rule.file, "demoted");
+  demoted.forEach((rule, i) => audit.mark("data/_memory/" + rule.file, i < placedRows.placed ? "demoted" : "omitted"));
   for (const b of loaded) audit.mark("data/_memory/" + b.rule.file, b.truncated ? "truncated" : "full");
   rows.forEach((row, i) => audit.mark(row.source, i + demoted.length < placedRows.placed ? "listed" : "omitted"));
 

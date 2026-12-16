@@ -38,15 +38,21 @@ function validPath(path: string) {
 
 export async function checkRules(ctx: ModuleContext, proposal?: Proposal, env: NodeJS.ProcessEnv = process.env) {
   if (proposal && !validPath(proposal.path)) throw new Error("invalid rule path");
-  const baseline = await buildAlwaysOnBundle(ctx, env);
-  const next = proposal ? await buildAlwaysOnBundle(ctx, env, proposal) : baseline;
+  const baseline = await buildAlwaysOnBundle(ctx, env, undefined, true);
+  const next = proposal ? await buildAlwaysOnBundle(ctx, env, proposal, true) : baseline;
   if (proposal && !next.audit.placement[proposal.path]) throw new Error("draft not checked");
   const { findings, placement } = next.audit;
   const displaced = Object.keys(baseline.audit.placement).filter(path => {
     const from = baseline.audit.placement[path], to = placement[path];
-    return path !== proposal?.path && ((from === "full" && to !== "full") || (from === "listed" && to === "omitted"));
+    if (path === proposal?.path) return false;
+    if (from === "coding") return to !== "coding";
+    if (from === "full") return to !== "full";
+    if (from === "truncated") return to !== "full" && to !== "truncated";
+    return (from === "listed" || from === "demoted") && to === "omitted";
   });
-  const blocked = findings.some(f => f.level === "error" && (!proposal || f.file === proposal.path));
+  const incomplete = [baseline, next].some(b => b.audit.findings.some(f =>
+    f.reason === "unreadable" || f.reason === "incomplete-defaults"));
+  const blocked = incomplete || findings.some(f => f.level === "error" && (!proposal || f.file === proposal.path));
   return {
     ...next.audit,
     role: next.role,
@@ -54,6 +60,7 @@ export async function checkRules(ctx: ModuleContext, proposal?: Proposal, env: N
     delta: next.content.length - baseline.content.length,
     budget: next.budget,
     displaced,
+    incomplete,
     blocked,
     ...(proposal && { candidate: { path: proposal.path, placement: placement[proposal.path] } }),
   };
@@ -70,7 +77,7 @@ export async function runRuleCheckCli(
     const proposal = args.length ? { path: args[1]!, content: await readDraft() } : undefined;
     const result = await checkRules(ctx, proposal);
     out(JSON.stringify(result, null, 2) + "\n");
-    return result.blocked ? 1 : 0;
+    return result.incomplete ? 2 : result.blocked ? 1 : 0;
   } catch {
     err("Rule check incomplete. Use a readable instance and a complete UTF-8 draft of at most 256 KiB.\n");
     return 2;

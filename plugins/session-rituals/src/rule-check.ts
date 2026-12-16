@@ -86,12 +86,13 @@ export class RuleAudit {
   private readonly findings: Finding[] = [];
   private readonly placement = new Map<string, Placement>();
 
-  constructor(readonly proposal?: Proposal) {}
+  constructor(readonly proposal?: Proposal, private readonly requireDefaults = false) {}
 
   // Overlay a new or edited rule in memory only. Never resolve the caller's
   // path on disk. Names from directory listings are the only read targets.
   names(names: string[], parent: string): string[] {
     if (!this.proposal?.path.startsWith(parent + "/")) return names;
+    if (this.proposal.path.startsWith("data/_guides/coding/") && this.proposal.path.split("/").length === 5) return names;
     const name = this.proposal.path.slice(parent.length + 1).split("/")[0]!;
     if (!names.includes(name)) names.push(name);
     return names.sort();
@@ -157,16 +158,16 @@ export class RuleAudit {
     ] as const) {
       try { await read(); }
       catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "ENOENT" || this.proposal) this.add("review", "incomplete-defaults", file);
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT" || this.requireDefaults) this.add("review", "incomplete-defaults", file);
       }
     }
   }
   async finish(ctx: ModuleContext) {
     const personal = [...this.docs.values()];
-    if (personal.length) await this.defaults(ctx);
-    const bodies = new Map<string, Document>();
+    if (personal.length || this.requireDefaults) await this.defaults(ctx);
+    const bodies = new Map<string, Document[]>();
     const keys = new Map<string, Document[]>();
-    const clauses = new Map<string, { doc: Document; text: string }>();
+    const clauses = new Map<string, Map<Document, Set<string>>>();
     const focus = this.proposal && this.docs.get(this.proposal.path);
     const all = [...this.docs.values()];
     // Compare the draft last, including when replacing a file early in sort order.
@@ -179,20 +180,26 @@ export class RuleAudit {
       const key = ruleKey(doc);
       const value = typeof fm.rule_value === "string" ? fm.rule_value.trim() : "";
       const digest = createHash("sha256").update(body.trim()).digest("hex");
-      const same = bodies.get(digest);
+      const copies = bodies.get(digest) ?? [];
+      const same = copies.find(other => !overridden(doc, other));
       const prior = keys.get(key) ?? [];
       const compared = new Set<string>();
       for (const line of body.split("\n")) {
         const start = clause(line);
         if (!start) continue;
-        const other = clauses.get(start);
-        if (doc.personal && other && other.doc !== doc && !same && !overridden(doc, other.doc) &&
-            !compared.has(other.doc.path) && normalized(line) !== normalized(other.text) &&
-            (body.length <= 240 || /\b(?:always|never|must|should|do not)\b/i.test(line))) {
-          this.add("review", "compare-clause", path, other.doc.path);
-          compared.add(other.doc.path);
+        const previous = clauses.get(start) ?? new Map<Document, Set<string>>();
+        const text = normalized(line);
+        if (doc.personal && (body.length <= 240 || /\b(?:always|never|must|should|do not)\b/i.test(line))) {
+          for (const [other, lines] of previous) {
+            if (other === doc || other === same || overridden(doc, other) || compared.has(other.path)) continue;
+            if (lines.size === 1 && lines.has(text)) continue;
+            this.add("review", "compare-clause", path, other.path);
+            compared.add(other.path);
+          }
         }
-        clauses.set(start, { doc, text: line });
+        const lines = previous.get(doc) ?? new Set<string>();
+        previous.set(doc, lines.add(text));
+        clauses.set(start, previous);
       }
       if (doc.personal) {
         if (same && body.trim() && !overridden(doc, same)) this.add("review", "same-body", path, same.path);
@@ -215,7 +222,7 @@ export class RuleAudit {
           }
         }
       }
-      if (body.trim()) bodies.set(digest, doc);
+      if (body.trim()) bodies.set(digest, [...copies, doc]);
       if (key && value) {
         prior.push(doc);
         keys.set(key, prior);

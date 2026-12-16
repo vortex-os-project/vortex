@@ -580,8 +580,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
     const repoRoot = resolveRepoRoot({ preferProjectDir: isHookInvocation(argv) });
     if (argv[0] === "check-rules") {
       const { runRuleCheckCli } = await import("./rule-check-cli.js");
-      const { resolveInstanceRoot } = await import("./guard.js");
-      return runRuleCheckCli(argv.slice(1), makeContext(resolveInstanceRoot(process.cwd()) ?? repoRoot), out, err);
+      return runRuleCheckCli(argv.slice(1), makeContext(repoRoot), out, err);
     }
 
     // `vortex failure record|list` — the failure ledger (`data/_failures/`),

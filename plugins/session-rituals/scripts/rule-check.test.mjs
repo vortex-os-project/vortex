@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,4 +116,51 @@ test("preview the actual role, including packs with no existing folder", async t
   await put(path, content);
   const result = await checkRules(ctx, draft(rule("Never use accessible controls.")));
   assert(result.findings.some(f => f.reason === "compare-clause" && f.other === path));
+});
+
+test("distinguish an absent name from a demoted rule and count both kinds of displacement", async t => {
+  const { ctx, put, root } = await fixture(t);
+  const large = "x".repeat(5000);
+  await put(".agent/vortex.json", JSON.stringify({ memory: { alwaysOnBudgetChars: 2000 } }));
+  for (let i = 0; i < 20; i++) await put("data/_memory/item" + i + ".md",
+    rule(large + i, "description: " + "h".repeat(120) + "\n"));
+  const small = await checkRules(ctx);
+  assert(Object.values(small.placement).includes("demoted"));
+  assert(Object.values(small.placement).includes("omitted"));
+  await put(".agent/vortex.json", JSON.stringify({ memory: { alwaysOnBudgetChars: 10000 }, guides: { coding: { pack: "mine" } } }));
+  const before = await checkRules(ctx);
+  const shifted = await checkRules(ctx, draft(rule(large, "priority: 1\n")));
+  assert(shifted.displaced.some(p => before.placement[p] === "truncated"));
+  await mkdir(join(root, "data/_guides/coding/default"), { recursive: true });
+  const fallback = "data/_guides/coding/default/ui.md";
+  await put(fallback, "Check contrast.");
+  const preview = await checkRules(ctx, { path: "data/_guides/coding/mine/ui.md", content: "Read labels." });
+  assert(preview.displaced.includes(fallback));
+  assert(!preview.findings.some(f => f.reason === "unreadable"));
+});
+
+test("a named override cannot hide the same wording in the core", async t => {
+  const { ctx, put } = await fixture(t);
+  await put(".agent/guides/share.md", "Always check the repository before editing files.");
+  const res = await checkRules(ctx, { path: "data/_guides/work/x.md", content:
+    "---\noverrides: share.md\n---\nNever check the repository before editing files." });
+  assert.deepEqual(res.findings.filter(f => f.reason === "compare-clause").map(f => f.other), ["AI-RULES.md"]);
+});
+
+test("the CLI respects the selected instance and reports incomplete reads separately", async t => {
+  const { root, put } = await fixture(t);
+  const other = await fixture(t);
+  await other.put(".agent/vortex.json", "{}");
+  await put("data/_memory/here.md", rule("Only here."));
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL("./vortex-cli.mjs", import.meta.url)), "check-rules", ...args], {
+    cwd: other.root, env: { ...process.env, VORTEX_REPO_ROOT: root, CLAUDE_PROJECT_DIR: other.root },
+    encoding: "utf8", input: rule("Another rule"), timeout: 10000,
+  });
+  assert.equal(JSON.parse(run().stdout).personal, 1);
+  await rm(join(root, "AI-RULES.md"));
+  for (const args of [[], ["--candidate", "data/_memory/draft.md"]]) {
+    const result = run(...args);
+    assert.equal(result.status, 2);
+    assert(JSON.parse(result.stdout).incomplete);
+  }
 });
