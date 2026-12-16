@@ -156,6 +156,21 @@ test("invalid roles fail in main and bot previews, and replacing a shipped recip
   }
 });
 
+test("scope and priority must have the types the loader actually uses", async t => {
+  const { ctx } = await fixture(t);
+  for (const value of ["[always]", "null", "alwys", "false"]) {
+    const res = await checkRules(ctx, draft(rule("Example").replace("scope: always", "scope: " + value)));
+    assert(res.blocked && res.findings.some(f => f.reason === "invalid-scope"));
+  }
+  for (const value of ["high", "[1]", "3.5", "true", "null", "9007199254740992"]) {
+    const result = await checkRules(ctx, draft(rule("Example", "priority: " + value + "\n")));
+    assert(result.blocked && result.findings.some(f => f.reason === "invalid-priority"));
+  }
+  const accepted = await checkRules(ctx, draft(rule("Example", 'priority: " -5 "\n')));
+  assert(!accepted.blocked);
+  assert.equal(accepted.candidate.placement, "full");
+});
+
 test("a named override cannot hide the same wording in the core", async t => {
   const { ctx, put } = await fixture(t);
   await put(".agent/guides/share.md", "Always check the repository before editing files.");

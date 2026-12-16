@@ -120,8 +120,9 @@ export class RuleAudit {
         }
       }
       if (fm.roles !== undefined && !validRoles(fm.roles)) this.add("error", "invalid-roles", path);
-      if (fm.scope !== undefined && !/^(always|on-demand)$/i.test(String(fm.scope))) {
-        this.add("review", "unknown-scope", path);
+      if (path.startsWith("data/_memory/") && fm.scope !== undefined &&
+          (typeof fm.scope !== "string" || !/^(always|on-demand)$/i.test(fm.scope.trim()))) {
+        this.add("error", "invalid-scope", path);
       }
       if (fm.overrides !== undefined && (typeof fm.overrides !== "string" || !fm.overrides.trim())) {
         this.add("error", "invalid-override", path);

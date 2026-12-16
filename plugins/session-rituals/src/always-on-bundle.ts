@@ -572,9 +572,10 @@ async function scanMemories(
       if (str(fm["scope"]).toLowerCase() === "always") {
         const p = fm["priority"];
         let priority = DEFAULT_PRIORITY;
-        if (typeof p === "number" && Number.isInteger(p)) priority = p;
-        else if (typeof p === "string" && /^-?\d+$/.test(p.trim())) priority = Number(p.trim());
-        else if (p !== undefined && p !== null) {
+        const numeric = typeof p === "string" && /^-?\d+$/.test(p.trim()) ? Number(p.trim()) : p;
+        if (typeof numeric === "number" && Number.isSafeInteger(numeric)) priority = numeric;
+        else if (p !== undefined) {
+          audit.add("error", "invalid-priority", source);
           warnings.push(
             `memory ${safeName(slug, MAX_ROW_NAME_CHARS)}: priority ${describeValue(p)} is not an integer — treated as ${DEFAULT_PRIORITY}`,
           );
@@ -1029,7 +1030,8 @@ export async function generateAlwaysOnBundle(
   const sources = [join(ctx.dataDir, "_memory"), join(ctx.dataDir, "_guides"), vortexConfigPath(ctx)];
   if (!sources.some((p) => existsSync(p))) return null;
   const built = await buildAlwaysOnBundle(ctx, env);
-  const issues = built.audit.findings;
+  // Priority failures already have a per-file warning with the fallback value.
+  const issues = built.audit.findings.filter(f => f.reason !== "invalid-priority");
   const missing = Object.values(built.audit.placement).filter(v => v === "omitted").length;
   if (issues.length || missing) {
     built.warnings.unshift(
