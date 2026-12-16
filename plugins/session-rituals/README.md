@@ -100,6 +100,8 @@ Returns structured `{ subcommand, status, ... }` shapes instead of throwing. See
 
 ## Verification
 
+The optional Codex CLI footer uses the same dispatcher. `vortex statusline install --codex` adds a provider to the user's Codex settings. Codex then runs `vortex statusline codex` over stdio using the local base package. The [setup and removal instructions](../../_publish/README.md#codex-cli-status-bar-opt-in) describe its scope and limitations. Run `node --test scripts/codex-statusline.test.mjs` after building to exercise it in isolation.
+
 ```
 npm run verify --workspace=@vortex-os/session-rituals
 ```

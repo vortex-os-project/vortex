@@ -24,7 +24,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "verify": "node scripts/verify.mjs && node --test scripts/now-board.test.mjs scripts/now-board-title.test.mjs scripts/hook-command.test.mjs"
+    "verify": "node scripts/verify.mjs && node --test"
   },
   "dependencies": {
     "@vortex-os/core": "*",
@@ -36,6 +36,7 @@
     "@vortex-os/data-lint": "*",
     "@vortex-os/memory-system": "*",
     "@vortex-os/proactive-curator": "*",
-    "@vortex-os/memory-extended": "*"
+    "@vortex-os/memory-extended": "*",
+    "confbox": "^0.1.8"
   }
 }

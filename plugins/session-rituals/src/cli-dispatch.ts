@@ -758,7 +758,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
           `  check-updates  —  check the npm registry for a newer @vortex-os/base (read-only; prints the exact update command)\n` +
           `  upgrade        —  install the newest @vortex-os/base and add-ons, then apply their templates (backs up first, restores on a failed install; \`--dry-run\` prints the plan)\n` +
           `  vectorize      —  build or refresh the conversation search index now (the session-start background worker normally does this)\n` +
-          `  statusline     —  render the Claude Code status bar from stdin JSON (\`lite\` for 1-line; \`install [--lite]\` wires .claude/settings.json)\n` +
+          `  statusline     —  Claude Code status bar from stdin JSON (\`lite\` for 1 line, \`install [--lite]\` to enable) or \`install --codex\` for a user-wide Codex CLI footer\n` +
           `  failure        —  failure ledger (\`record\` an occurrence by recurrence key / \`list\` open groups with their escalation stage)\n` +
           `  source-map     —  queryable map of your own source code (\`index\` rebuilds from .agent/vortex.json sourceMap.targets; \`find <term>\` answers "does my X do Y? where?"; \`stats\`)\n` +
           `  dashboard      —  local read-only status dashboard on 127.0.0.1 (\`status\`/\`stop\`; \`enable\`/\`disable\` = auto-launch at session start via .agent/vortex.json dashboard.autoLaunch; \`runtimes enable|disable <kind>\` = opt-in per-model GPU memory from a local AI runtime, dashboard.localRuntimes; \`feeds approve|revoke <id>\` = local approval of an authenticated remote source, dashboard.now.feeds)\n` +
