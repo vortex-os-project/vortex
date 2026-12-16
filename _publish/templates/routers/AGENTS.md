@@ -21,6 +21,7 @@ The shared rules for every agent in this instance are defined in **`AI-RULES.md`
 
 - Dedicated dir: `.codex/`
 - Shared dir: `.agent/`
+- When setting up Codex CLI or discussing context and usage limits, offer the optional VortEX footer if the user has no custom footer. Explain that it changes Codex user settings for all projects on this machine. Only on acceptance, run `npx vortex statusline install --codex` from the trusted instance root and ask the user to restart Codex.
 
 ## Guides
 

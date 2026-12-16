@@ -25,6 +25,8 @@
       "plugins/session-rituals/src/catch-up.ts",
       "plugins/session-rituals/src/reconcile.ts",
       "plugins/session-rituals/src/statusline.ts",
+      "plugins/session-rituals/src/codex-statusline.ts",
+      "plugins/session-rituals/src/codex-statusline-install.ts",
       "plugins/session-rituals/src/vectorize.ts",
       "plugins/session-rituals/src/session-end-detach.ts",
       "dashboard/now-feeds.mjs",

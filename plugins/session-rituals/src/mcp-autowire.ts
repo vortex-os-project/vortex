@@ -237,7 +237,7 @@ const TOML_CTRL_ESCAPES: Readonly<Record<number, string>> = { 0x08: "\\b", 0x09:
  * backslash, double-quote, the short-form controls, and any remaining U+0000–U+001F / U+007F (DEL)
  * as `\uXXXX`. (`sanitizeAddonEntry` already rejects control chars, so this is belt-and-suspenders.)
  */
-function tomlString(s: string): string {
+export function tomlString(s: string): string {
   let out = "";
   for (const ch of s) {
     const c = ch.codePointAt(0) ?? 0;
@@ -255,7 +255,7 @@ function tomlKeySegment(key: string): string {
 }
 
 /** Render one `[mcp_servers.<key>]` table block (trailing newline). Entry is already sanitized. */
-function renderCodexServerBlock(key: string, entry: DeclaredMcpServer): string {
+export function renderCodexServerBlock(key: string, entry: DeclaredMcpServer): string {
   const args = entry.args.map(tomlString).join(", ");
   return `[mcp_servers.${tomlKeySegment(key)}]\ncommand = ${tomlString(entry.command)}\nargs = [${args}]\n`;
 }

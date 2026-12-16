@@ -222,28 +222,25 @@ export function makeBar(pct: number, width: number): string {
   return "█".repeat(filled) + "░".repeat(width - filled);
 }
 
-/** Color for a USAGE percentage (high = bad): <50 green, <80 yellow, else red. */
-function usageColor(pct: number): string {
-  if (pct >= 80) return RED;
-  if (pct >= 50) return YELLOW;
-  return GREEN;
+/** Both hosts show context used (high is bad) and allowance left (low is bad). */
+export function usageTone(pct: number) {
+  return pct >= 80 ? "red" : pct >= 50 ? "yellow" : "green";
 }
 
-/** Color for a REMAINING percentage (low = bad): <=30 red, <=60 yellow, else green. */
-function healthColor(remaining: number): string {
-  if (remaining <= 30) return RED;
-  if (remaining <= 60) return YELLOW;
-  return GREEN;
+export function healthTone(remaining: number) {
+  return remaining <= 30 ? "red" : remaining <= 60 ? "yellow" : "green";
 }
 
-function formatDuration(ms: number): string {
+const ansiTone = { green: GREEN, yellow: YELLOW, red: RED };
+
+export function formatDuration(ms: number): string {
   const totalMin = Math.floor(ms / 60_000);
   if (totalMin >= 60) return `${Math.floor(totalMin / 60)}h${totalMin % 60}m`;
   return `${totalMin}m${Math.floor(ms / 1000) % 60}s`;
 }
 
 /** `(2h13m)` until an epoch-seconds reset, or "" when absent/past. */
-function untilReset(resetsAtSec: number, now: Date): string {
+export function untilReset(resetsAtSec: number, now: Date): string {
   if (resetsAtSec <= 0) return "";
   const diffSec = resetsAtSec - Math.floor(now.getTime() / 1000);
   if (diffSec <= 0) return "";
@@ -262,7 +259,7 @@ export function renderStatusline(
   mode: "full" | "lite" = "full",
 ): string {
   const usedPctDisplay = Math.round(d.usedPercentage);
-  const ctxColor = usageColor(usedPctDisplay);
+  const ctxColor = ansiTone[usageTone(usedPctDisplay)];
   const ctxUsedTokens = Math.round((d.usedPercentage * d.contextWindowSize) / 100);
   const ctxText = `${WHITE}${formatTokens(ctxUsedTokens)}/${formatWindow(d.contextWindowSize)}${RST}`;
   const clock = `🕐 ${WHITE}${pad2(p.now.getHours())}:${pad2(p.now.getMinutes())}${RST}`;
@@ -276,8 +273,8 @@ export function renderStatusline(
 
   const fiveRemain = Math.max(0, 100 - Math.round(d.fiveHourUsedPct));
   const sevenRemain = Math.max(0, 100 - Math.round(d.sevenDayUsedPct));
-  const fiveColor = healthColor(fiveRemain);
-  const sevenColor = healthColor(sevenRemain);
+  const fiveColor = ansiTone[healthTone(fiveRemain)];
+  const sevenColor = ansiTone[healthTone(sevenRemain)];
   const bgSessions = Math.max(0, Math.floor(p.bgSessionCount ?? 0));
   const sessionSeg =
     `${WHITE}⧉ ${Math.max(1, Math.floor(p.sessionCount))}${RST}` +
@@ -535,7 +532,7 @@ function countClaudeSessions(): { human: number; background: number } {
 }
 
 /** Newest worklog file name under `data/worklog` — by name, which sorts chronologically. */
-function newestWorklogName(repoRoot: string): string | null {
+export function newestWorklogName(repoRoot: string): string | null {
   try {
     const dir = join(repoRoot, "data", "worklog");
     const entries = readdirSync(dir, { recursive: true }) as string[];
@@ -566,7 +563,7 @@ function addonLabel(name: string): string {
  * …); the bundled internal modules ship inside `base` and are not present as separate scope entries.
  * `version` is read from each add-on's package.json (null if unreadable).
  */
-function detectAddons(dir: string): { label: string; version: string | null }[] | null {
+export function detectAddons(dir: string): { label: string; version: string | null }[] | null {
   try {
     const scope = join(dir, "node_modules", "@vortex-os");
     const names = (readdirSync(scope, { withFileTypes: true }) as import("node:fs").Dirent[])
@@ -1021,6 +1018,18 @@ export async function runStatuslineCli(
   out: (s: string) => void,
   err: (s: string) => void,
 ): Promise<number> {
+  if (argv[0] === "codex" || argv.includes("--codex")) {
+    if (argv.length === 1 && argv[0] === "codex") {
+      const { serveCodexStatusline } = await import("./codex-statusline.js");
+      return serveCodexStatusline(process.cwd(), out);
+    }
+    if (argv.length === 2 && argv[0] === "install" && argv[1] === "--codex") {
+      const { installCodexStatusline } = await import("./codex-statusline-install.js");
+      return installCodexStatusline(repoRoot, out, err);
+    }
+    err("Usage: vortex statusline install --codex\n");
+    return 1;
+  }
   if (argv[0] === "install") {
     const lite = argv.includes("--lite");
     const force = argv.includes("--force");

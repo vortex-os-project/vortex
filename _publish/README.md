@@ -65,6 +65,7 @@ npx vortex doctor           # health diagnosis
 npx vortex upgrade          # update base + every installed add-on in one step (backup, rollback on failure)
 npx vortex update           # refresh framework templates (never clobbers your edits)
 npx vortex statusline       # Claude Code status-bar renderer (see below)
+npx vortex statusline install --codex  # optional user-wide Codex CLI footer
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)
 npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
 npx vortex dashboard        # local status dashboard (viewing never changes your records) (see below)
@@ -260,6 +261,29 @@ npx vortex statusline install          # full bar (4 lines inside an instance, 3
 npx vortex statusline install --lite   # compact 1-line bar
 npx vortex statusline install --force  # replace a non-VortEX bar explicitly
 ```
+
+## Codex CLI status bar (opt-in)
+
+In a **trusted instance** with `@vortex-os/base` installed locally, run this once per machine and restart Codex CLI.
+
+```bash
+npx vortex statusline install --codex
+```
+
+This enables Codex's experimental status line extension for **all projects under the current Codex home**. It uses `$CODEX_HOME/config.toml` or `~/.codex/config.toml`. The installer adds the feature flag, selects the footer and registers a local MCP server. Codex launches the installed base CLI directly with Node. Its absolute paths stay in this machine's user settings. Base upgrades at the same path take effect on restart. If you move Node or the instance, remove the entries below and reinstall.
+
+The installer keeps existing providers, explicit opt-outs and conflicting server entries. It stops if it cannot safely extend the file. Your built-in `status_line` list stays in place. Neither `vortex init` nor `vortex update` enables this feature.
+
+The footer shows up to four rows, depending on the terminal and the fields Codex supplies.
+
+1. Model, reasoning level, context used, local time and cost when available.
+2. Remaining five-hour and weekly allowances, reset times and input cache percentage. A dash means no matching allowance was reported.
+3. Folder and thread age when available. In the chosen instance you also see its Git branch and short commit ID.
+4. Inside that instance, the base and add-on versions and the latest worklog filename.
+
+The footer uses the current Codex snapshot and caches local project details in memory for 15 seconds. It makes no network requests, reads no login files and saves no snapshots. Consider the visible names before sharing your screen. Tested with Codex CLI 0.177.4 on Windows. The shortcut hints can hide the last row, and `--no-alt-screen` may show only the first.
+
+To disable it, remove `status_line_provider` under `[tui]` and the `[mcp_servers.vortex-codex-footer]` table from your Codex user settings. Remove `tui_extensions_statusline` under `[features]` if this install added it and no other provider needs it. Restart Codex.
 
 ## Library usage
 
