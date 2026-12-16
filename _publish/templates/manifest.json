@@ -88,6 +88,11 @@
       "sha256": "c6a03249e62c5048d7c393fc60d9dd10f579cdcce5e05eb75c4ee8d28efef948"
     },
     {
+      "templateId": "guides/commit-attribution.md",
+      "path": "guides/commit-attribution.md",
+      "sha256": "587ce79fa119fe089577a8bdcc55555cba2d67034b701ce64dbedb59dcfdfc27"
+    },
+    {
       "templateId": "guides/cross-check.md",
       "path": "guides/cross-check.md",
       "sha256": "085e1b91bc4005bba683bcd79e3e1614afc0c0bc15d512a6a247ece5abf0fc5a"
@@ -165,7 +170,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "c5eba94b43c8c4ddb717414474f5d821e9167039544d54c8804debabc97b34be"
+      "sha256": "f19f30a2c6b1689b1b97da0aaa8b45957259b7eabdda9328f6959f9e6a843e30"
     },
     {
       "templateId": "routers/CLAUDE.md",

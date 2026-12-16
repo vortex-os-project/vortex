@@ -29,6 +29,7 @@ Read only what the current task needs. Do not preload everything.
 | Understand `data/` layout, meta `_`-prefix convention, or `_memory/` frontmatter standard | `docs/architecture.md` (Instance `data/` conventions + Memory conventions) |
 | Use `@vortex-os/core` utilities | `core/README.md` and `docs/development.md` |
 | Work inside an existing module | That module's own `README.md` first; this file only for cross-module context |
+| Credit contributors before development commits, PRs or squash merges, or verify merged credit | [Commit attribution](plugins/session-rituals/templates/guides/commit-attribution.md) |
 | Run builds, type checks, tests | This file, "Quick Start" section below |
 
 All modules and plugins are optional. The shipped set reflects one curator's workflow; trim it freely (delete the folder under `modules/`, remove its workspace entry from `package.json`, rebuild).
