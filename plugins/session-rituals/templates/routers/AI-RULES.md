@@ -5,7 +5,7 @@ status: active
 
 # VortEX Instance — Shared Agent Rules (AI-RULES)
 
-The rules shared by **every** agent in this instance. Each agent's entry file loads **this** file and adds only its own supplements. This is the **core**: what applies on every turn, the obligations that cannot wait, and a table saying which guide to read when a situation comes up. Procedures are in `.agent/guides/`.
+Every agent loads this core through its entry file, which adds only host-specific rules. The table below points to procedures in `.agent/guides/`.
 
 The framework code (`@vortex-os/base`) lives in `node_modules/@vortex-os/`; you do not edit it. You work in `data/` — the user's own content — with the `vortex` CLI and the `/`-commands it installs.
 
@@ -76,6 +76,7 @@ Read the guide **before you act** — once per session, and again after a compac
 | The session-start report carries a warning or a line to explain: pull failed, dirty tree, git lock, diverged, carried-over changes (↩️), stale index (ℹ️) | `session-start.md` |
 | A unit of work is done, winding down the day, filling a missed day, timing a handed-off task | `worklog.md` |
 | Work left mid-stream, "hand off" / "wrap up", context about to overflow, an old hand-off is done or duplicated | `handoff.md` |
+| Before development commits, PRs or squash merges, and when checking merged credit | `commit-attribution.md` |
 | Recording a decision or one of your failures | `records.md` |
 | A request to sync or push the instance; an archive line in the report to explain; before recommending `sync.autoPush` or the mid-session tick | `archive-sync.md` |
 | Creating, placing or moving a knowledge document; the `data/` layout; memory loading | `knowledge-base.md` |
