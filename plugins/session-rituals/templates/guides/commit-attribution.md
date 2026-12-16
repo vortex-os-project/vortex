@@ -10,7 +10,7 @@ Apply this to development work in any repository, subject to its contribution po
 
 ## After each commit, before pushing
 
-With the new commit at HEAD, inspect the author, committer and entire message with `git log -1 --format="Author: %an <%ae>%nCommitter: %cn <%ce>%n%B"`. Run `git log -1 --format="%(trailers:key=Co-authored-by)"` to check which credits Git actually parsed, including automatic additions. Report missing credits. Hold the push if any identity is misattributed or unsafe to disclose until the problem is resolved. Do not rewrite published history to add credit.
+With the new commit at HEAD, inspect the author, committer and entire message with `git log -1 --format="Author: %an <%ae>%nCommitter: %cn <%ce>%n%B"`. Run `git log -1 --format="%(trailers:key=Co-authored-by)"` to check which credits Git actually parsed, including automatic additions. If the key filter is unavailable, run `git log -1 --format="%(trailers)"` and check the `Co-authored-by` lines in the complete trailer block. Report missing credits. Hold the push if any identity is misattributed or unsafe to disclose until the problem is resolved. Do not rewrite published history to add credit.
 
 ## Pull requests and squashes
 
