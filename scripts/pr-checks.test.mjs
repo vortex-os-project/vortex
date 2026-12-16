@@ -29,6 +29,16 @@ test("select the changed areas once, including both status line platforms", () =
   assert.equal(summarize(pilot, all).ok, true);
 });
 
+test("index generator changes alone require the reindex test", () => {
+  for (const source of ["scan.ts", "render.ts", "nested.ts", "index.ts"]) {
+    const path = "modules/index-generator/src/" + source;
+    const plan = select([path]);
+    assert.deepEqual(plan, { selected: { rules: path }, manual: [] });
+    assert.equal(summarize(plan, none).ok, false);
+    assert.equal(summarize(plan, { ...none, rules: pass }).ok, true);
+  }
+});
+
 test("explain intentional skips and flag unclassified files without interpreting their names", () => {
   const plan = select(["README.md", "dashboard/pages/example.html", "other/\n`::error::x"]);
   const { ok, text } = summarize(plan, none);

@@ -92,11 +92,11 @@ when available. Changes to the pilot itself select every group.
 | Changed area | Tests | Runner |
 | --- | --- | --- |
 | Dashboard session tracking | Active sessions and completion in the dashboard API | Linux |
-| Rule checks | Conflicts, malformed rules and reindexing | Windows |
+| Rule checks and index generator sources | Conflicts, malformed rules and reindexing | Windows |
 | Codex status line | Rendering, paths and preservation of settings | Windows and macOS |
 
-The summary explains selections and skips. A failed job or missing test
-outcome fails the pilot. Unclassified paths are flagged for manual review.
+The summary explains selections and skips. A missing selection, empty report,
+failed job or missing test outcome fails the pilot. Unclassified paths are flagged for manual review.
 The pilot adds no branch protection rules or release steps.
 
 Run `node --test scripts/pr-checks.test.mjs` to check selection and reporting.

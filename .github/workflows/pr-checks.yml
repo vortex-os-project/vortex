@@ -44,8 +44,19 @@ jobs:
             version=HEAD
           fi
           git show "$version:$path" > "$RUNNER_TEMP/pr-checks.mjs"
+          test -s "$RUNNER_TEMP/pr-checks.mjs"
       - id: select
-        run: node "$RUNNER_TEMP/pr-checks.mjs" plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          node "$RUNNER_TEMP/pr-checks.mjs" plan
+          # A successful exit without explicit decisions must not skip every test.
+          for area in dashboard rules statusline; do
+            grep -Exq "$area=(true|false)" "$GITHUB_OUTPUT" || {
+              echo "::error::Missing or invalid decision for $area"
+              exit 1
+            }
+          done
 
   dashboard:
     needs: plan
@@ -111,7 +122,13 @@ jobs:
       - name: Compare required tests with recorded outcomes
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: node "$RUNNER_TEMP/pr-checks.mjs" summary
+          PLAN_RESULT: ${{ needs.plan.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node "$RUNNER_TEMP/pr-checks.mjs" summary
+          test -s "$GITHUB_STEP_SUMMARY"
+          test "$PLAN_RESULT" = success
       - name: Test the proposed selector and verdict logic
         if: always()
         run: node --test scripts/pr-checks.test.mjs

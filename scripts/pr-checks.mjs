@@ -32,7 +32,8 @@ export function select(files) {
   for (const file of files) {
     let matched = false;
     for (const [area, { paths }] of Object.entries(areas)) {
-      if (pilot.includes(file) || paths.includes(file)) {
+      const indexSource = area === "rules" && file.startsWith("modules/index-generator/src/");
+      if (pilot.includes(file) || paths.includes(file) || indexSource) {
         selected[area] ??= file;
         matched = true;
       }
