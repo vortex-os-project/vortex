@@ -278,7 +278,7 @@ The footer shows up to four rows, depending on the terminal and the fields Codex
 
 1. Model, reasoning level, context used, local time and cost when available.
 2. Remaining five-hour and weekly allowances, reset times and input cache percentage. A dash means no matching allowance was reported.
-3. Folder and thread age when available. In the chosen instance you also see its Git branch and short commit ID.
+3. Project folder and thread age when available. Inside the chosen instance, including its subfolders, the folder label stays on the instance root alongside its Git branch and short commit ID. Elsewhere it follows the current folder.
 4. Inside that instance, the base and add-on versions and the latest worklog filename.
 
 The footer uses the current Codex snapshot and caches local project details in memory for 15 seconds. It makes no network requests, reads no login files and saves no snapshots. Consider the visible names before sharing your screen. Tested with Codex CLI 0.177.4 on Windows. The shortcut hints can hide the last row, and `--no-alt-screen` may show only the first.

@@ -129,7 +129,7 @@
     <div class="branch" style="max-width:480px"><div class="tag">품질 의례 (무거운 작업일 때)</div>
       <div class="node quiet">탐색·대량 생성은 서브에이전트에 위임(컨텍스트 절약) · 중요한 설계/수정은 독립 검토로 확인 — 코드를 읽는 검토자(가능하면 다른 모델, 예: Codex)와 실제로 돌려 보는 검토자를 함께 쓰고, 재현되거나 코드로 짚을 수 있는 지적만 고친 뒤 다시 확인(최대 7회 — 1~3회차는 확인된 지적을 모두 고치고, 4~5회차는 확인된 BLOCKER나 SHOULD-FIX가 남았을 때만, 6~7회차는 확인된 BLOCKER가 열려 있을 때만) · 보안 면이 있으면 보안 렌즈 추가.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">상태줄 (옵션)</div>
-      <div class="node quiet"><b>Codex CLI</b>는 <code>vortex statusline install --codex</code>로 켭니다. 모델, 사용량, 현재 폴더를 표시하고 설치한 인스턴스 안에서는 버전과 최근 작업일지도 보여 줍니다.</div>
+      <div class="node quiet"><b>Codex CLI</b>는 <code>vortex statusline install --codex</code>로 켭니다. 모델과 사용량을 표시합니다. 설치한 인스턴스 안에서는 하위 폴더로 이동해도 인스턴스 이름과 버전, 최근 작업일지를 보여 줍니다. 그 밖에서는 현재 폴더 이름을 표시합니다.</div>
       <div class="node quiet"><b>Claude Code</b>의 ⧉ 동시 세션 수는 <b>사람 세션만</b> 셈 — 데몬·추출 워커 같은 배경 claude 프로세스는 흐린 <b>+N</b> 접미로 분리 표시. 더 새로운 base가 나와 있으면 굵은 <b>⬆ &lt;버전&gt; available</b> 배지(애드온만이면 <b>⬆ N add-on</b>), 업데이트 점검이 실패했으면 흐린 <b>? update check failed</b> — 세션 시작 점검이 남긴 <code>_indexes/update-status.json</code>만 읽고 네트워크에는 접속하지 않음.</div></div>
   </div>
   <div class="branches flat">

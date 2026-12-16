@@ -160,13 +160,15 @@ test("resource reads stay inside the installed root and never replay another thr
   writeFileSync(join(dir, "z_INDEX.md"), "");
   const respond = codexResponder(root);
   const uri = respond("resources/list", {}).resources[0].uri;
-  for (const [cwd, name, expected] of [[dir, "first", true], [root + "-other", "second", false]]) {
+  for (const [cwd, name, expected] of [[root, "home", true], [dir, "first", true], [root + "-other", "second", false]]) {
     const snapshot = { account: { email: "private-address" }, thread: {
       model: { display_name: name }, name: "private-title", workspace: { cwd },
     } };
     const result = respond("resources/read", { uri, _meta: { "com.openai/codex-statusline-state": snapshot } });
     const value = flatten(JSON.parse(result.contents[0].text));
     assert.equal(value.includes("VortEX v1.2.3 │ last: note.md"), expected);
+    const folder = value.split("\n").find(line => line.startsWith("📁 "));
+    assert.equal(folder.split(" │ ")[0], expected ? "📁 notes app" : "📁 notes app-other");
     assert.ok(value.includes(name));
     assert.ok(!value.includes(root));
     assert.doesNotMatch(value, /private-|_INDEX/);
