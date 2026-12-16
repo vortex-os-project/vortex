@@ -35,7 +35,7 @@
     {
       "templateId": "guides/adopt-rules.md",
       "path": "guides/adopt-rules.md",
-      "sha256": "fd4cb02463d982d45b898fb529444591a9908b2ae0c4d244eb56a266ca5d33aa"
+      "sha256": "5c5aa387e988c6dfc5a7b5c5720db0689c8635f48b8d6763a7ce1fdce8817994"
     },
     {
       "templateId": "guides/ambient.md",
@@ -170,7 +170,7 @@
     {
       "templateId": "routers/AI-RULES.md",
       "path": "routers/AI-RULES.md",
-      "sha256": "f19f30a2c6b1689b1b97da0aaa8b45957259b7eabdda9328f6959f9e6a843e30"
+      "sha256": "b62a906f04bfc38f1e32b1b2f496665360863b9ce9483e5ec512fe25c39df1b1"
     },
     {
       "templateId": "routers/CLAUDE.md",

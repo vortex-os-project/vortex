@@ -22,6 +22,8 @@ Entries are in reverse-chronological order (newest first).
 
 ### Added
 
+- **@vortex-os/base** — Preview a rule with `vortex check-rules --candidate` before saving it. Session start and reindex flag rule issues and hints omitted for space. Review possible overlaps locally, with file paths and placement details available through `vortex check-rules`.
+
 - **@vortex-os/base** — A shared guide tells agents how to credit people, AI agents and bots for work included in development commits, record reviews separately and keep author credits through squash merges. It adds no Git hooks.
 
 ## [@vortex-os/base 0.18.63] — 2026-12-15

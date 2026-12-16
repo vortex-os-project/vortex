@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { makeContext } from "@vortex-os/core";
+import { checkRules } from "../dist/rule-check-cli.js";
+import { generateAlwaysOnBundle } from "../dist/always-on-bundle.js";
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "vortex-rules-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ctx = makeContext(root);
+  for (const d of ["data/_memory", "data/_guides/work", ".agent/guides"]) {
+    await mkdir(join(root, d), { recursive: true });
+  }
+  const put = (path, str) => writeFile(join(root, path), str);
+  await put("AI-RULES.md", "Always check the repository before editing files.");
+  await put(".agent/guides/share.md", "Always check the sharing policy before publication.");
+  return { root, ctx, put };
+}
+const rule = (body, extra = "") => "---\ntype: feedback\nscope: always\n" + extra + "---\n" + body;
+const draft = (content) => ({ path: "data/_memory/draft.md", content });
+
+test("find opposite instructions and malformed files without changing the live bundle", async t => {
+  const { ctx, put } = await fixture(t);
+  await put("data/_memory/live.md", rule("Always merge settings changes immediately."));
+  const before = await generateAlwaysOnBundle(ctx);
+  const result = await checkRules(ctx, draft(rule("Never merge settings changes immediately.")));
+  assert.equal(result.framework, 2);
+  assert.equal(result.candidate.placement, "full");
+  assert(result.findings.some(f => f.reason === "compare-clause" && f.other.endsWith("live.md")));
+  assert.equal((await generateAlwaysOnBundle(ctx)).changed, false);
+  assert.equal((await checkRules(ctx)).personal, 1);
+  assert(!(await readFile(before.path, "utf8")).includes("Never merge"));
+  for (const content of ["---\nmetadata:\n  type: feedback\n---\nText", "---\ntype: feedback\ndescription: syntax: error\n---\ntext", ""]) {
+    assert.equal((await checkRules(ctx, draft(content))).blocked, true);
+  }
+  await put("data/_memory/bad.md", "legacy");
+  assert.equal((await checkRules(ctx)).blocked, true);
+  assert.equal((await checkRules(ctx, draft(rule("A different rule")))).blocked, false);
+  assert((await generateAlwaysOnBundle(ctx)).warnings.some(w => w.includes("Rule check")));
+  await assert.rejects(checkRules(ctx, { path: "data/_memory/../escape.md", content: "bad" }));
+});
+
+test("check the edited version against both tiers, honor only the named override", async t => {
+  const { ctx, put } = await fixture(t);
+  const policy = "rule_key: publish\nrule_value: manual\n";
+  const personal = "data/_guides/work/publish.md";
+  await put(".agent/guides/share.md", rule("Check sharing before publishing.", policy));
+  await put(personal, "# My guide");
+  await put("data/_memory/live.md", rule("Ask before publishing.", policy));
+  const content = "---\noverrides: share.md\nrule_key: publish\nrule_value: automatic\n---\nPublish immediately.";
+  const check = await checkRules(ctx, { path: personal, content });
+  assert.equal(check.personal, 2);
+  assert.equal(check.candidate.placement, "listed");
+  assert.deepEqual(check.findings.filter(f => f.file === personal && f.reason === "different-setting").map(f => f.other), ["data/_memory/live.md"]);
+  const result = await checkRules(ctx, draft(rule("Never check the repository before editing files.")));
+  assert(result.findings.some(f => f.other === "AI-RULES.md"));
+  assert(!result.blocked);
+  const duplicate = await checkRules(ctx, draft(rule("Ask before publishing.")));
+  assert(duplicate.findings.some(f => f.reason === "same-body"));
+});
+
+test("surface omitted overrides and displaced rules, excluding intentional topics", async t => {
+  const { ctx, put } = await fixture(t);
+  await put(".agent/vortex.json", JSON.stringify({ memory: { alwaysOnBudgetChars: 16000 } }));
+  await put("data/_memory/topic.md", "---\ntype: reference\nload_policy: topic\nwhen: none\n---\ntext");
+  for (let i = 0; i < 112; i++) {
+    await put("data/_memory/a" + i + ".md", "---\ntype: feedback\nwhen: " + "trigger ".repeat(16) + "\n---\nExample number " + i);
+  }
+  const result = await checkRules(ctx, { path: "data/_guides/zz/rule.md", content: "---\noverrides: share.md\n---\n# Policy" });
+  assert.equal(result.placement["data/_memory/topic.md"], "index-only");
+  assert.equal(result.candidate.placement, "omitted");
+  assert(result.findings.some(f => f.reason === "override-not-listed"));
+  const extra = await checkRules(ctx, draft(rule("x".repeat(6000))));
+  assert(extra.displaced.length > 0);
+  assert.equal(extra.candidate.placement, "truncated");
+  assert(extra.characters <= extra.budget);
+});
+
+test("rule paths only, no private text in the report", async t => {
+  const { ctx } = await fixture(t);
+  const result = await checkRules(ctx, draft(rule("PRIVATE_BODY [[_memory/missing]]")));
+  assert(result.findings.some(f => f.reason === "unresolved-rule-link"));
+  assert(!JSON.stringify(result).includes("PRIVATE_BODY"));
+});
+
+test("review a sync with a long document and multiple defaults for one setting", async t => {
+  const { ctx, put } = await fixture(t);
+  const key = "rule_key: publish\nrule_value: manual\n";
+  await put("AI-RULES.md", rule("# Core\nAlways check the repository before editing files.", key));
+  await put(".agent/guides/share.md", rule("Ask before sharing.", key));
+  await put("data/_guides/work/release.md", rule("# A title\n" + "Notes ".repeat(60) +
+    "\nNever check the repository before editing files.", "overrides: share.md\nrule_key: publish\nrule_value: auto\n"));
+  const result = await checkRules(ctx);
+  for (const reason of ["different-setting", "compare-clause"]) {
+    assert.deepEqual(result.findings.filter(f => f.reason === reason).map(f => f.other), ["AI-RULES.md"]);
+  }
+  const bad = await checkRules(ctx, { path: "data/_guides/work/draft.md", content: "---\noverrides: [\n---\nBody" });
+  assert(bad.blocked);
+});
+
+test("preview the actual role, including packs with no existing folder", async t => {
+  const { ctx, root, put } = await fixture(t);
+  const bot = await checkRules(ctx, draft(rule("Use the local copy.", "roles: [main]\n")), { VORTEX_ROLE: "bot" });
+  assert.equal(bot.role, "bot");
+  assert.equal(bot.candidate.placement, "role-excluded");
+  const path = "data/_guides/coding/default/ui.md";
+  const content = "Always use accessible controls.";
+  assert.equal((await checkRules(ctx, { path, content })).candidate.placement, "coding");
+  assert.equal((await checkRules(ctx, { path: path.replace("default", "custom"), content })).candidate.placement, "inactive-pack");
+  await mkdir(join(root, "data/_guides/coding/default"), { recursive: true });
+  await put(path, content);
+  const result = await checkRules(ctx, draft(rule("Never use accessible controls.")));
+  assert(result.findings.some(f => f.reason === "compare-clause" && f.other === path));
+});

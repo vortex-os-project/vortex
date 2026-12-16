@@ -1,0 +1,78 @@
+import { type ModuleContext } from "@vortex-os/core";
+import { buildAlwaysOnBundle, CODING_KINDS, isPackName } from "./always-on-bundle.js";
+import { type Proposal } from "./rule-check.js";
+
+const limit = 256 * 1024;
+
+// A partial draft cannot be validated. Reject a stalled pipe or oversized
+// draft instead of silently checking its prefix.
+async function readDraft(): Promise<string> {
+  if (process.stdin.isTTY) throw new Error("missing input");
+  const parts: Buffer[] = [];
+  let bytes = 0;
+  const timeout = setTimeout(() => process.stdin.destroy(new Error("input timeout")), 5000);
+  try {
+    for await (const chunk of process.stdin) {
+      bytes += chunk.length;
+      if (bytes > limit) throw new Error("too large");
+      parts.push(chunk);
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts));
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function validPath(path: string) {
+  const parts = path.split("/");
+  if (parts[0] !== "data" || parts.some(s => !s || /^\./.test(s) || /[\\:\x00-\x1f]/.test(s))) return false;
+  const name = parts.at(-1)!;
+  if (!name.endsWith(".md") || name === "_INDEX.md") return false;
+  if (parts[1] === "_memory") return parts.length === 3 && name !== "MEMORY.md";
+  if (parts[1] === "_guides" && parts[2] === "coding" && parts.length === 5) {
+    return isPackName(parts[3]!) && CODING_KINDS.some(kind => name === kind + ".md");
+  }
+  return parts[1] === "_guides" && parts.length === 4 && name !== "README.md" &&
+    !name.startsWith("_") && !parts[2]!.startsWith("_");
+}
+
+export async function checkRules(ctx: ModuleContext, proposal?: Proposal, env: NodeJS.ProcessEnv = process.env) {
+  if (proposal && !validPath(proposal.path)) throw new Error("invalid rule path");
+  const baseline = await buildAlwaysOnBundle(ctx, env);
+  const next = proposal ? await buildAlwaysOnBundle(ctx, env, proposal) : baseline;
+  if (proposal && !next.audit.placement[proposal.path]) throw new Error("draft not checked");
+  const { findings, placement } = next.audit;
+  const displaced = Object.keys(baseline.audit.placement).filter(path => {
+    const from = baseline.audit.placement[path], to = placement[path];
+    return path !== proposal?.path && ((from === "full" && to !== "full") || (from === "listed" && to === "omitted"));
+  });
+  const blocked = findings.some(f => f.level === "error" && (!proposal || f.file === proposal.path));
+  return {
+    ...next.audit,
+    role: next.role,
+    characters: next.content.length,
+    delta: next.content.length - baseline.content.length,
+    budget: next.budget,
+    displaced,
+    blocked,
+    ...(proposal && { candidate: { path: proposal.path, placement: placement[proposal.path] } }),
+  };
+}
+
+export async function runRuleCheckCli(
+  args: readonly string[], ctx: ModuleContext, out: (s: string) => void, err: (s: string) => void,
+): Promise<number> {
+  if (args.length && (args.length !== 2 || args[0] !== "--candidate" || !validPath(args[1]!))) {
+    err("Usage: vortex check-rules [--candidate data/_memory/name.md < draft.md]\n");
+    return 2;
+  }
+  try {
+    const proposal = args.length ? { path: args[1]!, content: await readDraft() } : undefined;
+    const result = await checkRules(ctx, proposal);
+    out(JSON.stringify(result, null, 2) + "\n");
+    return result.blocked ? 1 : 0;
+  } catch {
+    err("Rule check incomplete. Use a readable instance and a complete UTF-8 draft of at most 256 KiB.\n");
+    return 2;
+  }
+}

@@ -88,7 +88,7 @@ Read the guide **before you act** — once per session, and again after a compac
 | The report carries a 🧠 line, or "why did we decide X?" | `ontos.md` |
 | You need a command or the code index (`vortex source-map`) | `commands.md` |
 | Starting to change or investigate code | the **coding path table** in the always-on bundle: the file for that kind of work plus the principles file; no table in view → `coding/README.md` |
-| The user asks to adopt a rule or a methodology ("from now on…") | `adopt-rules.md` |
+| Adding or editing any personal rule or methodology | `adopt-rules.md` (check before saving and after loading) |
 
 ## `data/` at a glance
 

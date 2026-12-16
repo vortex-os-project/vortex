@@ -2,6 +2,14 @@
 
 Slash commands for the daily session loop. This is a **plugin**, not a module — it composes several `@vortex-os/*` modules (`slash-commands`, `worklog`, `decision-log`, `index-generator`, `memory-system`) into a small set of user-facing commands. Plugins are allowed to depend on multiple modules; modules themselves stay single-purpose.
 
+## Rule checks
+
+Run `vortex check-rules` locally for file-level findings and placement in the active role bundle (`VORTEX_ROLE`, default `main`). Preview a complete UTF-8 draft (up to 256 KiB) with `vortex check-rules --candidate data/_memory/example.md < draft.md` from the instance root. Direct guides under `data/_guides/<domain>/` and coding recipes under `data/_guides/coding/<pack>/<kind>.md` also work. No rule is saved. The preview compares the actual before and after budgets, including displaced rows.
+
+Exit 1 means format errors in the proposed file (any file for a full scan), 2 means invalid input or incomplete execution. Review findings require judgment. The checker compares rule bodies, optional string `rule_key` and `rule_value` pairs, short similar clauses and explicit rule links. A draft additionally retrieves up to eight related documents for the agent. The scan includes the shared core and shipped guides, direct memories, direct user guides and selected user coding recipes. Inactive coding packs and project notes need separate review. Run `vortex doctor` for vault-wide links. Diagnostics contain local paths. Keep them private.
+
+Session start, reindex and template refresh summarize findings during bundle generation. Edits made outside the agent workflow are checked at the next refresh. Any rule that fits the existing loader continues to load until the owner resolves a finding.
+
 ## Commands
 
 | Command | What it does |

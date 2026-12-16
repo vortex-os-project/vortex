@@ -36,10 +36,10 @@ import { appendFile, lstat, mkdir, readdir, readFile, realpath } from "node:fs/p
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   atomicWriteFile,
-  parseFrontmatter,
   vortexConfigPath,
   type ModuleContext,
 } from "@vortex-os/core";
+import { RuleAudit, type Proposal } from "./rule-check.js";
 
 /** Default total size of the bundle, in characters (`memory.alwaysOnBudgetChars`). */
 export const DEFAULT_ALWAYS_ON_BUDGET_CHARS = 16_000;
@@ -429,7 +429,7 @@ function readBundleConfig(ctx: ModuleContext): {
 }
 
 /** A pack is one folder name — never a path (it is joined under the guides folders). */
-function isPackName(name: string): boolean {
+export function isPackName(name: string): boolean {
   return /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,63}$/u.test(name);
 }
 
@@ -445,6 +445,7 @@ function isPackName(name: string): boolean {
 export function resolveCodingPaths(
   ctx: ModuleContext,
   coding: CodingConfig,
+  candidate?: string,
 ): { paths: { kind: string; path: string }[]; fallbacks: string[]; partial: string[] } {
   const userRoot = join(ctx.dataDir, "_guides", "coding");
   const shippedRoot = join(ctx.agentDir, "guides", "coding");
@@ -457,7 +458,7 @@ export function resolveCodingPaths(
   const lookup = (name: string, kind: string): string | null => {
     for (const dir of packDirs(name)) {
       const file = join(dir, `${kind}.md`);
-      if (existsSync(file)) return file;
+      if ((candidate && displayPath(ctx, file) === candidate) || existsSync(file)) return file;
     }
     return null;
   };
@@ -474,7 +475,7 @@ export function resolveCodingPaths(
         missingPacks.add(name);
         continue;
       }
-      if (!packDirs(name).some((d) => existsSync(d))) {
+      if (!candidate?.startsWith(`data/_guides/coding/${name}/`) && !packDirs(name).some((d) => existsSync(d))) {
         if (!missingPacks.has(name)) {
           fallbacks.push(`coding pack ${label} not found (looked in data/_guides/coding and .agent/guides/coding)`);
         }
@@ -512,6 +513,7 @@ interface AlwaysRule {
 }
 
 interface TableRow {
+  readonly source: string;
   readonly domain: string;
   readonly path: string;
   readonly text: string;
@@ -542,6 +544,7 @@ function byName(a: string, b: string): number {
 async function scanMemories(
   ctx: ModuleContext,
   warnings: string[],
+  audit: RuleAudit,
 ): Promise<{ rules: AlwaysRule[]; rows: TableRow[] }> {
   const memoryDir = join(ctx.dataDir, "_memory");
   const rules: AlwaysRule[] = [];
@@ -552,15 +555,17 @@ async function scanMemories(
       .filter((e) => e.isFile() && e.name.endsWith(".md") && e.name !== "_INDEX.md" && e.name !== "MEMORY.md")
       .map((e) => e.name)
       .sort(byName);
-  } catch {
-    return { rules, rows };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") audit.add("review", "unreadable", "data/_memory");
+    names = [];
   }
-  for (const name of names) {
+  for (const name of audit.names(names, "data/_memory")) {
     const slug = name.replace(/\.md$/, "");
     // One memory is one unit: whatever goes wrong with it (unreadable, odd
     // frontmatter) costs that memory only, never the rest of the bundle.
     try {
-      const parsed = parseFrontmatter<Record<string, unknown>>(await readFile(join(memoryDir, name), "utf8"));
+      const source = "data/_memory/" + name;
+      const parsed = await audit.load(source, join(memoryDir, name));
       const fm: Record<string, unknown> = parsed.frontmatter ?? {};
       const description = str(fm["description"]);
       if (str(fm["scope"]).toLowerCase() === "always") {
@@ -583,9 +588,12 @@ async function scanMemories(
       const listed = when ? loadPolicy(fm) !== "topic" : isActionTriggerMemory(fm);
       const text = rowText(when || description);
       if (listed && text) {
-        rows.push({ domain: domainOf(fm, "general"), path: `data/_memory/${safeName(name, 120)}`, text, overrides: "" });
+        rows.push({ source, domain: domainOf(fm, "general"), path: `data/_memory/${safeName(name, 120)}`, text, overrides: "" });
+      } else if (listed) {
+        audit.add("review", "missing-trigger-text", source);
       }
     } catch (e) {
+      audit.add("review", "unreadable", "data/_memory/" + name);
       warnings.push(`memory ${safeName(slug, MAX_ROW_NAME_CHARS)} skipped: ${safeName(String((e as Error)?.message ?? e), 120)}`);
     }
   }
@@ -599,7 +607,7 @@ async function scanMemories(
  * `data/_guides/coding/` are packs, reached only through the coding path table
  * (listing them would fire the unused packs' procedures on the same situation).
  */
-async function scanUserGuides(ctx: ModuleContext): Promise<TableRow[]> {
+async function scanUserGuides(ctx: ModuleContext, audit: RuleAudit): Promise<TableRow[]> {
   const root = join(ctx.dataDir, "_guides");
   const rows: TableRow[] = [];
   let domains: string[];
@@ -608,10 +616,11 @@ async function scanUserGuides(ctx: ModuleContext): Promise<TableRow[]> {
       .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !e.name.startsWith("_"))
       .map((e) => e.name)
       .sort(byName);
-  } catch {
-    return rows;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") audit.add("review", "unreadable", "data/_guides");
+    domains = [];
   }
-  for (const folder of domains) {
+  for (const folder of audit.names(domains, "data/_guides")) {
     let files: string[];
     try {
       files = (await readdir(join(root, folder), { withFileTypes: true }))
@@ -620,21 +629,25 @@ async function scanUserGuides(ctx: ModuleContext): Promise<TableRow[]> {
         )
         .map((e) => e.name)
         .sort(byName);
-    } catch {
-      continue;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") audit.add("review", "unreadable", "data/_guides/" + folder);
+      files = [];
     }
-    for (const name of files) {
+    for (const name of audit.names(files, "data/_guides/" + folder)) {
+      const source = "data/_guides/" + folder + "/" + name;
       let fm: Record<string, unknown> = {};
       let body = "";
       try {
-        const parsed = parseFrontmatter<Record<string, unknown>>(await readFile(join(root, folder, name), "utf8"));
+        const parsed = await audit.load(source, join(root, folder, name));
         fm = parsed.frontmatter ?? {};
         body = parsed.body;
       } catch {
+        audit.add("review", "unreadable", source);
         continue;
       }
       const heading = body.match(/^#\s+(.+)$/m)?.[1] ?? name.replace(/\.md$/, "");
       rows.push({
+        source,
         domain: domainOf(fm, safeName(folder, 30)),
         path: `data/_guides/${safeName(folder, 60)}/${safeName(name, 120)}`,
         text: rowText(str(fm["when"]) || str(fm["description"]) || heading),
@@ -744,7 +757,8 @@ export function roleNoteLine(role: string, names: readonly string[]): string {
  * whose `roles:` leaves that role out are deleted — nothing else moves, so the
  * result is always a subset of the `main` bundle. `main` never reads `roles:`.
  */
-export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.ProcessEnv = process.env): Promise<{
+export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.ProcessEnv = process.env, proposal?: Proposal): Promise<{
+  audit: Awaited<ReturnType<RuleAudit["finish"]>>;
   content: string;
   rev: string;
   bodies: number;
@@ -760,9 +774,25 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
   const cfg = readBundleConfig(ctx);
   const warnings = cfg.warnings;
   const role = resolveRole(env, warnings);
-  const { paths: codingPaths, fallbacks: codingFallbacks, partial: codingPartial } = resolveCodingPaths(ctx, cfg.coding);
-  const { rules, rows: memoryRows } = await scanMemories(ctx, warnings);
-  const rows = [...(await scanUserGuides(ctx)), ...memoryRows].sort(
+  const { paths: codingPaths, fallbacks: codingFallbacks, partial: codingPartial } = resolveCodingPaths(ctx, cfg.coding, proposal?.path);
+  const audit = new RuleAudit(proposal);
+  for (const { path } of codingPaths) {
+    if (!path.startsWith("data/_guides/coding/")) continue;
+    try {
+      await audit.load(path, join(ctx.repoRoot, path));
+      audit.mark(path, "coding");
+    } catch {
+      audit.add("review", "unreadable", path);
+    }
+  }
+  if (proposal?.path.startsWith("data/_guides/coding/") && proposal.path.split("/").length === 5 &&
+      !codingPaths.some(c => c.path === proposal.path)) {
+    await audit.load(proposal.path, "");
+    audit.mark(proposal.path, "inactive-pack");
+    audit.add("review", "inactive-pack", proposal.path);
+  }
+  const { rules, rows: memoryRows } = await scanMemories(ctx, warnings, audit);
+  const rows = [...(await scanUserGuides(ctx, audit)), ...memoryRows].sort(
     (a, b) => byName(a.domain, b.domain) || byName(a.path, b.path),
   );
   const budget = cfg.budget;
@@ -876,6 +906,9 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
     placedRows.out.push("", closing(tail.length - placedRows.placed));
   }
   lines.push(...placedRows.out);
+  for (const rule of demoted) audit.mark("data/_memory/" + rule.file, "demoted");
+  for (const b of loaded) audit.mark("data/_memory/" + b.rule.file, b.truncated ? "truncated" : "full");
+  rows.forEach((row, i) => audit.mark(row.source, i + demoted.length < placedRows.placed ? "listed" : "omitted"));
 
   // A role other than `main`: delete the loaded body blocks that are not for
   // it — nothing is re-placed, a rule listed by name stays as it is — and say
@@ -888,6 +921,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
     const forRole = new Set(rules.filter((r) => ruleIsForRole(r, role, warnings)));
     const kept = loaded.filter((b) => forRole.has(b.rule));
     const omitted = loaded.filter((b) => !forRole.has(b.rule));
+    for (const b of omitted) audit.mark("data/_memory/" + b.rule.file, "role-excluded");
     if (omitted.length > 0) {
       // A wrapper with nothing left in it goes too.
       const segment = kept.length > 0 ? [...wrapOpen, ...kept.flatMap((b) => b.lines), ...wrapClose] : [];
@@ -904,6 +938,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
   const rest = lines.join("\n") + "\n";
   const rev = revOf(rest);
   return {
+    audit: await audit.finish(ctx),
     content: REV_LINE(rev) + "\n" + rest,
     rev,
     bodies,
@@ -992,6 +1027,13 @@ export async function generateAlwaysOnBundle(
   const sources = [join(ctx.dataDir, "_memory"), join(ctx.dataDir, "_guides"), vortexConfigPath(ctx)];
   if (!sources.some((p) => existsSync(p))) return null;
   const built = await buildAlwaysOnBundle(ctx, env);
+  const issues = built.audit.findings;
+  const missing = Object.values(built.audit.placement).filter(v => v === "omitted").length;
+  if (issues.length || missing) {
+    built.warnings.unshift(
+      `Rule check: ${issues.filter(i => i.level === "error").length} errors, ${issues.filter(i => i.level === "review").length} for review, ${missing} hints omitted. Run vortex check-rules locally for paths. Check the full indexes for omitted hints.`,
+    );
+  }
   const path = alwaysOnBundlePath(ctx);
   // The one write rule: replace only a missing file or a bundle exactly as
   // generated. Anything else at that path is not ours to touch — it is left as

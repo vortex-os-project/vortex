@@ -578,6 +578,11 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
     }
 
     const repoRoot = resolveRepoRoot({ preferProjectDir: isHookInvocation(argv) });
+    if (argv[0] === "check-rules") {
+      const { runRuleCheckCli } = await import("./rule-check-cli.js");
+      const { resolveInstanceRoot } = await import("./guard.js");
+      return runRuleCheckCli(argv.slice(1), makeContext(resolveInstanceRoot(process.cwd()) ?? repoRoot), out, err);
+    }
 
     // `vortex failure record|list` — the failure ledger (`data/_failures/`),
     // the evidence store of the self-improvement loop (see failures.ts).
@@ -751,6 +756,7 @@ export async function runVortexCli(argv: readonly string[], io?: CliIo): Promise
         .join("\n");
       err(
         `vortex — headless ritual runner\n\nCommands:\n${names}\n` +
+          `  check-rules    —  compare personal rules and framework guides, or preview a draft (--candidate data/_memory/name.md < draft.md)\n` +
           `  session-start  —  emit the start-of-session boot report (git pull + data counts + archive sync; kept within the hook-output size budget — \`--full\` prints all of it)\n` +
           `  session-end    —  best-effort archive sync at wind-down, incl. the ending session itself when the host pipes its hook payload (crash-safe — session-start repeats it)\n` +
           `  session-tick   —  mid-session archive streaming (Stop hook; opt-in via autoRecord.archiveTickMinutes — throttled, archive-only push, never pulls)\n` +
