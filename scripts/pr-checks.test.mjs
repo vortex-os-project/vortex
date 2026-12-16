@@ -40,6 +40,9 @@ test("index generator changes alone require the reindex test", () => {
 });
 
 test("explain intentional skips and flag unclassified files without interpreting their names", () => {
+  const odd = select(["modules/index-generator/src/a|\n`::error::b.ts"]);
+  const row = summarize(odd, { ...none, rules: pass }).text.split("\n").find(line => line.startsWith("| rules |"));
+  assert.equal(row, "| rules | passed | Changed `modules/index-generator/src/a%7C%0A%60%3A%3Aerror%3A%3Ab.ts` |");
   const plan = select(["README.md", "dashboard/pages/example.html", "other/\n`::error::x"]);
   const { ok, text } = summarize(plan, none);
   assert.equal(ok, true);

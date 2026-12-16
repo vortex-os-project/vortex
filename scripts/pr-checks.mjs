@@ -43,6 +43,9 @@ export function select(files) {
   return { selected, manual };
 }
 
+// Render arbitrary Git paths as single Markdown cells and log lines.
+const displayPath = path => encodeURIComponent(path).replaceAll("%2F", "/");
+
 export function summarize({ selected, manual }, results) {
   let ok = results.plan?.result === "success";
   const lines = ["## PR check pilot", ""];
@@ -58,14 +61,13 @@ export function summarize({ selected, manual }, results) {
       else if (result === "success" && outputs?.test === "success") status = "passed";
       else status = "missing";
       if (status !== "passed" && status !== "skipped") ok = false;
-      const reason = selected[area] ? "Changed `" + selected[area] + "`" : "No matching " + area + " changes";
+      const reason = selected[area] ? "Changed `" + displayPath(selected[area]) + "`" : "No matching " + area + " changes";
       lines.push("| " + job + " | " + status + " | " + reason + " |");
     }
   }
   if (manual.length) {
     lines.push("", "Manual review needed for unclassified paths (up to 20 shown)", "");
-    // Keep arbitrary Git names out of workflow commands and Markdown syntax.
-    for (const path of manual.slice(0, 20)) lines.push("- `" + encodeURIComponent(path).replaceAll("%2F", "/") + "`");
+    for (const path of manual.slice(0, 20)) lines.push("- `" + displayPath(path) + "`");
   }
   lines.push("", "See the separate docs-pages check for dashboard documentation.", "");
   return { ok, text: lines.join("\n") };
