@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { makeContext } from "@vortex-os/core";
 import { checkRules } from "../dist/rule-check-cli.js";
 import { generateAlwaysOnBundle } from "../dist/always-on-bundle.js";
+import { reindexCommand } from "../dist/commands/reindex.js";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "vortex-rules-"));
@@ -23,6 +24,18 @@ async function fixture(t) {
 }
 const rule = (body, extra = "") => "---\ntype: feedback\nscope: always\n" + extra + "---\n" + body;
 const draft = (content) => ({ path: "data/_memory/draft.md", content });
+
+test("reindex refreshes both the memory index and the rules a session reads", async t => {
+  const { ctx, put, root } = await fixture(t);
+  const reindex = () => reindexCommand.handler({ context: ctx, args: { dir: "_memory" } });
+  await reindex();
+  await put("data/_memory/added.md", rule("Check the selected branch before editing."));
+  const [index, bundle] = await reindex();
+  assert.equal(index.status, "written");
+  assert.equal(bundle.status, "written");
+  assert.match(await readFile(join(root, "data/_memory/_INDEX.md"), "utf8"), /\[\[added\]\]/);
+  assert.match(await readFile(join(root, bundle.dir), "utf8"), /Check the selected branch/);
+});
 
 test("find opposite instructions and malformed files without changing the live bundle", async t => {
   const { ctx, put } = await fixture(t);
