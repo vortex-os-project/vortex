@@ -39,7 +39,7 @@ import {
   vortexConfigPath,
   type ModuleContext,
 } from "@vortex-os/core";
-import { RuleAudit, type Proposal } from "./rule-check.js";
+import { RuleAudit, ROLE_NAME_RE, validRoles, type Proposal } from "./rule-check.js";
 
 /** Default total size of the bundle, in characters (`memory.alwaysOnBudgetChars`). */
 export const DEFAULT_ALWAYS_ON_BUDGET_CHARS = 16_000;
@@ -57,7 +57,6 @@ const REV_CHARS = 8;
 /** The role a bundle is built for when `VORTEX_ROLE` names none — it never looks at `roles:`. */
 export const MAIN_ROLE = "main";
 /** A role name (`VORTEX_ROLE`, an entry of a memory's `roles:` list). */
-const ROLE_NAME_RE = /^[a-z0-9-]{1,30}$/;
 const ROLE_NAME_RULE = 'lowercase letters, digits and "-", 1-30 characters';
 /** Names listed on the role line before it says "… and N more". */
 const MAX_ROLE_NOTE_NAMES = 20;
@@ -97,8 +96,10 @@ export interface AlwaysOnBundleResult {
   readonly bodies: number;
   /** Of {@link bodies}, the ones cut at the per-rule cap (they point at their file). */
   readonly truncated: number;
-  /** Always-on rules that did not fit and are listed by name only. */
+  /** All rules whose bodies did not fit, including those missing a name row. */
   readonly demoted: number;
+  /** Of the demoted rules, those that actually got a name row. */
+  readonly nameOnly: number;
   /** The role the bundle was built for (`VORTEX_ROLE`, else `main`). */
   readonly role: string;
   /** Always-on rules whose body was left out because their `roles:` does not include {@link role} (always 0 for `main`). */
@@ -728,9 +729,7 @@ function resolveRole(env: NodeJS.ProcessEnv, warnings: string[]): string {
 function ruleIsForRole(rule: AlwaysRule, role: string, warnings: string[]): boolean {
   const v = rule.roles;
   if (v === undefined || v === null) return true;
-  if (Array.isArray(v) && v.length > 0 && v.every((r) => typeof r === "string" && ROLE_NAME_RE.test(r))) {
-    return (v as string[]).includes(role);
-  }
+  if (validRoles(v)) return v.includes(role);
   const what = Array.isArray(v) && v.length === 0 ? "is an empty list" : `${describeValue(v)} is not a list of role names (${ROLE_NAME_RULE})`;
   warnings.push(`memory ${safeName(rule.slug, MAX_ROW_NAME_CHARS)}: roles ${what} — loaded for every role`);
   return true;
@@ -764,6 +763,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
   bodies: number;
   truncated: number;
   demoted: number;
+  nameOnly: number;
   role: string;
   roleOmitted: number;
   budget: number;
@@ -777,6 +777,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
   const { paths: codingPaths, fallbacks: codingFallbacks, partial: codingPartial } = resolveCodingPaths(ctx, cfg.coding, proposal?.path);
   const audit = new RuleAudit(proposal, requireDefaults);
   for (const { path } of codingPaths) {
+    if (path.startsWith(".agent/guides/coding/")) audit.mark(path, "coding");
     if (!path.startsWith("data/_guides/coding/")) continue;
     try {
       await audit.load(path, join(ctx.repoRoot, path));
@@ -944,6 +945,7 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
     bodies,
     truncated,
     demoted: demoted.length,
+    nameOnly: Math.min(demoted.length, placedRows.placed),
     role,
     roleOmitted,
     budget,
@@ -1049,6 +1051,7 @@ export async function generateAlwaysOnBundle(
       bodies: built.bodies,
       truncated: built.truncated,
       demoted: built.demoted,
+      nameOnly: built.nameOnly,
       role: built.role,
       roleOmitted: built.roleOmitted,
       charsUsed: 0,
@@ -1074,6 +1077,7 @@ export async function generateAlwaysOnBundle(
     bodies: built.bodies,
     truncated: built.truncated,
     demoted: built.demoted,
+    nameOnly: built.nameOnly,
     role: built.role,
     roleOmitted: built.roleOmitted,
     charsUsed: built.content.length,

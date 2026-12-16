@@ -4,6 +4,11 @@ import { createHash } from "node:crypto";
 import { parseFrontmatter, type ModuleContext } from "@vortex-os/core";
 import { memoryFrontmatter, requireFrontmatter } from "@vortex-os/data-lint";
 
+export const ROLE_NAME_RE = /^[a-z0-9-]{1,30}$/;
+export function validRoles(v: unknown): v is string[] {
+  return Array.isArray(v) && v.length > 0 && v.every(r => typeof r === "string" && ROLE_NAME_RE.test(r));
+}
+
 export interface Proposal {
   path: string;
   content: string;
@@ -114,6 +119,7 @@ export class RuleAudit {
           this.add("error", "invalid-guide-header", path);
         }
       }
+      if (fm.roles !== undefined && !validRoles(fm.roles)) this.add("error", "invalid-roles", path);
       if (fm.scope !== undefined && !/^(always|on-demand)$/i.test(String(fm.scope))) {
         this.add("review", "unknown-scope", path);
       }

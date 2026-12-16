@@ -127,6 +127,8 @@ test("distinguish an absent name from a demoted rule and count both kinds of dis
   const small = await checkRules(ctx);
   assert(Object.values(small.placement).includes("demoted"));
   assert(Object.values(small.placement).includes("omitted"));
+  const built = await generateAlwaysOnBundle(ctx);
+  assert.equal(built.nameOnly, Object.values(small.placement).filter(v => v === "demoted").length);
   await put(".agent/vortex.json", JSON.stringify({ memory: { alwaysOnBudgetChars: 10000 }, guides: { coding: { pack: "mine" } } }));
   const before = await checkRules(ctx);
   const shifted = await checkRules(ctx, draft(rule(large, "priority: 1\n")));
@@ -137,6 +139,21 @@ test("distinguish an absent name from a demoted rule and count both kinds of dis
   const preview = await checkRules(ctx, { path: "data/_guides/coding/mine/ui.md", content: "Read labels." });
   assert(preview.displaced.includes(fallback));
   assert(!preview.findings.some(f => f.reason === "unreadable"));
+});
+
+test("invalid roles fail in main and bot previews, and replacing a shipped recipe is visible", async t => {
+  const { root, ctx, put } = await fixture(t);
+  const shipped = ".agent/guides/coding/default/ui.md";
+  await mkdir(join(root, ".agent/guides/coding/default"), { recursive: true });
+  await put(shipped, "Check the colors.");
+  const res = await checkRules(ctx, { path: "data/_guides/coding/default/ui.md", content: "Check the labels." });
+  assert(res.displaced.includes(shipped));
+  for (const role of ["main", "bot"]) {
+    for (const roles of ["main", "[]", "[main, OTHER]", "null"]) {
+      const bad = await checkRules(ctx, draft(rule("Write notes.", "roles: " + roles + "\n")), { VORTEX_ROLE: role });
+      assert(bad.blocked && bad.findings.some(f => f.reason === "invalid-roles"));
+    }
+  }
 });
 
 test("a named override cannot hide the same wording in the core", async t => {
