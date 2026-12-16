@@ -156,7 +156,11 @@ test("resource reads stay inside the installed root and never replay another thr
   writeFileSync(join(root, ".agent", "vortex.json"), "{}");
   const dir = join(root, "data", "worklog", "2026", "11");
   mkdirSync(dir, { recursive: true });
+  writeFileSync(join(root, "data", "worklog", "README.md"), "private-body");
   writeFileSync(join(dir, "note.md"), "private-body");
+  writeFileSync(join(dir, "2026-11-15-legacy.md"), "");
+  writeFileSync(join(dir, "2026-11-15_1045-log.md"), "");
+  mkdirSync(join(dir, "2026-11-16-directory.md"));
   writeFileSync(join(dir, "z_INDEX.md"), "");
   const respond = codexResponder(root);
   const uri = respond("resources/list", {}).resources[0].uri;
@@ -166,12 +170,12 @@ test("resource reads stay inside the installed root and never replay another thr
     } };
     const result = respond("resources/read", { uri, _meta: { "com.openai/codex-statusline-state": snapshot } });
     const value = flatten(JSON.parse(result.contents[0].text));
-    assert.equal(value.includes("VortEX v1.2.3 │ last: note.md"), expected);
+    assert.equal(value.includes("VortEX v1.2.3 │ last: 2026-11-15_1045-log.md"), expected);
     const folder = value.split("\n").find(line => line.startsWith("📁 "));
     assert.equal(folder.split(" │ ")[0], expected ? "📁 notes app" : "📁 notes app-other");
     assert.ok(value.includes(name));
     assert.ok(!value.includes(root));
     assert.doesNotMatch(value, /private-|_INDEX/);
-    if (!expected) assert.doesNotMatch(value, /first|note\.md/);
+    if (!expected) assert.doesNotMatch(value, /first|1045-log\.md/);
   }
 });

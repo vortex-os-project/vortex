@@ -535,14 +535,25 @@ function countClaudeSessions(): { human: number; background: number } {
 export function newestWorklogName(repoRoot: string): string | null {
   try {
     const dir = join(repoRoot, "data", "worklog");
-    const entries = readdirSync(dir, { recursive: true }) as string[];
-    let best: string | null = null;
-    for (const rel of entries) {
-      const s = String(rel);
-      if (!s.endsWith(".md") || s.endsWith("_INDEX.md")) continue;
-      if (best === null || s > best) best = s;
+    // Mirror WorklogStore's layout and ordering without opening any note.
+    const folders = (path: string, pattern: RegExp) => readdirSync(path, { withFileTypes: true })
+      .filter(e => e.isDirectory() && pattern.test(e.name)).map(e => join(path, e.name));
+    let best: { name: string; stamp: string; key: string } | null = null;
+    for (const year of folders(dir, /^\d{4}$/)) {
+      for (const month of folders(year, /^\d{2}$/)) {
+        for (const file of readdirSync(month, { withFileTypes: true })) {
+          if (!file.isFile() || file.name.endsWith("_INDEX.md")) continue;
+          const m = /^(\d{4}-\d{2}-\d{2})(?:_(\d{4}))?-(.+)\.md$/.exec(file.name);
+          if (!m) continue;
+          const stamp = m[1]! + (m[2] ?? "");
+          const key = m[3]!;
+          if (!best || stamp > best.stamp || (stamp === best.stamp && key.localeCompare(best.key) > 0)) {
+            best = { name: file.name, stamp, key };
+          }
+        }
+      }
     }
-    return best ? best.replace(/\\/g, "/").split("/").pop()! : null;
+    return best?.name ?? null;
   } catch {
     return null;
   }
