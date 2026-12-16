@@ -92,6 +92,41 @@ export function codexCount(rows, { interactive = false } = {}) {
   const native = rows.filter((r) => isName(r, "codex.exe") && keep(r)).length;
   return native > 0 ? native : rows.filter((r) => isName(r, "node.exe") && CODEX_JS.test(r.cmd) && keep(r)).length;
 }
+// Called before other hosts are added. Only a fresh, unambiguous process list
+// can shorten the board's idle timeout. Never infer identity from prompt text.
+export function visibleCodexItems(items, snapshot, now) {
+  // Allow the previous answer during a normal asynchronous refresh.
+  if (!snapshot || now - snapshot.at > PROC_SNAPSHOT_MS + PROC_TIMEOUT_MS) return items;
+  for (const { name, cmd } of snapshot.rows) {
+    if (!name || (/^node\.exe$/i.test(name) && !cmd)) return items;
+    // Even an explicit resume ID only identifies the initial thread. A user
+    // can switch threads inside the same process without changing its argv.
+    if (/^codex\.exe$/i.test(name) && !/^(?:"[^"]+"|\S+)\s+exec(?:\s|$)/.test(cmd)) return items;
+    if (/^node\.exe$/i.test(name) && CODEX_JS.test(cmd) &&
+        !/^(?:"[^"]+"|\S+)\s+(?:"[^"]*codex\.js"|\S*codex\.js)\s+exec(?:\s|$)/i.test(cmd)) return items;
+  }
+
+  const byId = new Map(items.map(i => [i.id, i]));
+  const parents = new Set();
+  for (const item of items) {
+    if (item.state !== "running" && item.state !== "unknown") continue;
+    let id = item.parent;
+    while (id && !parents.has(id)) {
+      parents.add(id);
+      id = byId.get(id)?.parent;
+    }
+  }
+  const removed = new Set();
+  const visible = items.filter(i => {
+    if (i.state !== "waiting" || parents.has(i.id) ||
+        !(Date.parse(i.updatedAt) < snapshot.takenAt)) return true;
+    removed.add(i.id);
+    return false;
+  });
+  for (const item of visible) if (removed.has(item.parent)) delete item.parent;
+  return visible;
+}
+
 // Human sessions per host: no extraction workers (VORTEX_ONTOS_WORKER), no Claude Code infrastructure (the
 // background daemon, its pty host, and any Claude process whose parent is a Claude process)
 export function agentCounts(rows) {

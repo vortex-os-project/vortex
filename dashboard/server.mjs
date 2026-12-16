@@ -33,7 +33,7 @@ import { openApprovals, ID_RE } from "./now-approvals.mjs";
 import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, probeTls, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, recordKey, routeEntry, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
 import { createUsage } from "./usage.mjs";
 import { auditFixOutcome } from "./audit-result.mjs";
-import { createProcessSnapshot, agentCounts, agentSessionTotal, codexCount, extractionWorkerPids, extractionRuns } from "./procs.mjs";
+import { visibleCodexItems, createProcessSnapshot, agentCounts, agentSessionTotal, codexCount, extractionWorkerPids, extractionRuns } from "./procs.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1519,6 +1519,7 @@ function localNow(nowMs, board) {
     appendCodex(out, recentCodex.files, INSTANCE_ROOT, nowMs, {
       quiet: NOW_SESSION_QUIET_MS, lost: NOW_SESSION_LOST_MS, drop: NOW_SESSION_DROP_MS, keep: NOW_KEEP_FINISHED_MS,
     }, nowModelEffort);
+    if (out.items.some(i => i.state === "waiting")) out.items = visibleCodexItems(out.items, procSnapshot.get(), nowMs);
   }
   const dir = join(INSTANCE_ROOT, "data", "_indexes", "now", "sessions");
   let files = [];

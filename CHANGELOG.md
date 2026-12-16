@@ -29,6 +29,10 @@ Entries are in reverse-chronological order (newest first).
 - **@vortex-os/base** — A shared guide tells agents how to credit people, AI agents and bots for work included in development commits, record reviews separately and keep author credits through squash merges. It adds no Git hooks.
 - **@vortex-os/base** — `vortex statusline install --codex` enables an optional user-wide Codex CLI footer with context, allowances, Git and local VortEX details. Existing providers stay in place.
 
+### Fixed
+
+- **@vortex-os/base** — On Windows, the dashboard hides idle Codex sessions when a fresh process list confirms they are closed. Open interactive processes and unavailable process data retain the 30-minute timeout.
+
 ## [@vortex-os/base 0.18.63] — 2026-12-15
 
 ### Changed
