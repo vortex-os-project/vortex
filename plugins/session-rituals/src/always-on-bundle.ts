@@ -450,7 +450,32 @@ export function resolveCodingPaths(
 ): { paths: { kind: string; path: string }[]; fallbacks: string[]; partial: string[] } {
   const userRoot = join(ctx.dataDir, "_guides", "coding");
   const shippedRoot = join(ctx.agentDir, "guides", "coding");
-  const packDirs = (name: string) => [join(userRoot, name), join(shippedRoot, name)];
+  // A configuration may spell an existing user pack differently from its
+  // directory entry. Match the directory identity, never just the folded name.
+  const userDirs = new Map<string, string>();
+  const packDirs = (name: string) => {
+    let dir = userDirs.get(name);
+    if (!dir) {
+      dir = join(userRoot, name);
+      try {
+        const id = statSync(dir, { bigint: true, throwIfNoEntry: false });
+        if (id?.isDirectory()) {
+          const names = readdirSync(userRoot);
+          if (!names.includes(name)) {
+            const folded = name.normalize("NFC").toLowerCase();
+            for (const actual of names) {
+              if (actual.normalize("NFC").toLowerCase() !== folded) continue;
+              const path = join(userRoot, actual);
+              const match = statSync(path, { bigint: true, throwIfNoEntry: false });
+              if (match && match.dev === id.dev && match.ino === id.ino) { dir = path; break; }
+            }
+          }
+        }
+      } catch { /* Keep the configured spelling if the folder is not listable. */ }
+      userDirs.set(name, dir);
+    }
+    return [dir, join(shippedRoot, name)];
+  };
   const paths: { kind: string; path: string }[] = [];
   const fallbacks: string[] = [];
   const partial: string[] = [];

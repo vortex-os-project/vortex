@@ -132,6 +132,9 @@ export class RuleAudit {
         this.add("error", "invalid-override", path);
       }
       if (!body.trim()) this.add("error", "empty-body", path);
+      if (fm.description !== undefined && (typeof fm.description !== "string" || !fm.description.trim())) {
+        this.add("error", "invalid-description", path);
+      }
       if (fm.when !== undefined && (typeof fm.when !== "string" || !fm.when.trim())) {
         this.add("error", "invalid-when", path);
       }

@@ -195,6 +195,35 @@ test("reject invalid load policies before an action disappears from the table", 
   assert.equal((await checkRules(ctx, make("topic"))).candidate.placement, "index-only");
 });
 
+test("an active pack alias previews the same recipe for creation and editing", async t => {
+  const { root, ctx, put } = await fixture(t);
+  await put(".agent/vortex.json", JSON.stringify({ guides: { coding: { pack: "mine" } } }));
+  await mkdir(join(root, "data/_guides/coding/Mine"), { recursive: true });
+  await mkdir(join(root, ".agent/guides/coding/default"), { recursive: true });
+  const shipped = ".agent/guides/coding/default/ui.md";
+  await put(shipped, "Stock UI recipe.");
+  const path = "data/_guides/coding/Mine/ui.md";
+  const active = await stat(join(root, "data/_guides/coding/mine")).then(() => true, () => false);
+  const created = await checkRules(ctx, { path, content: "Custom UI recipe." });
+  assert.equal(created.candidate.placement, active ? "coding" : "inactive-pack");
+  assert.equal(created.displaced.includes(shipped), active);
+  await put(path, "Custom UI recipe.");
+  const saved = await checkRules(ctx);
+  assert.deepEqual(created.placement, saved.placement);
+  const edit = await checkRules(ctx, { path, content: "Edited UI recipe." });
+  assert.equal(edit.candidate.placement, created.candidate.placement);
+  assert(!edit.displaced.includes(path));
+  assert.equal(edit.personal, 1);
+});
+
+test("descriptions cannot silently drop action hints", async t => {
+  const { ctx } = await fixture(t);
+  const doc = "---\ntype: reference\nload_policy: action-trigger\ndescription: [text]\n---\nBody";
+  const res = await checkRules(ctx, draft(doc));
+  assert(res.blocked && res.findings.some(f => f.reason === "invalid-description"));
+  assert.equal((await checkRules(ctx, draft(doc.replace("[text]", "text")))).candidate.placement, "listed");
+});
+
 test("a named override cannot hide the same wording in the core", async t => {
   const { ctx, put } = await fixture(t);
   await put(".agent/guides/share.md", "Always check the repository before editing files.");
