@@ -33,7 +33,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { appendFile, lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   atomicWriteFile,
   vortexConfigPath,
@@ -452,6 +452,22 @@ export function resolveCodingPaths(
   const shippedRoot = join(ctx.agentDir, "guides", "coding");
   // A configuration may spell an existing user pack differently from its
   // directory entry. Match the directory identity, never just the folded name.
+  const draftParts = candidate?.split("/");
+  const draftPack = draftParts?.length === 5 && draftParts[2] === "coding" ? draftParts[3] : undefined;
+  // A new folder has no identity yet. Compare existing sibling spellings
+  // on the instance volume without creating a probe or assuming a host OS.
+  const insensitive = () => {
+    for (const path of [userRoot, dirname(userRoot), ctx.dataDir]) {
+      const id = statSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!id) continue;
+      const leaf = basename(path);
+      const alternate = leaf.toUpperCase() === leaf ? leaf.toLowerCase() : leaf.toUpperCase();
+      if (alternate === leaf) continue;
+      const alias = statSync(join(dirname(path), alternate), { bigint: true, throwIfNoEntry: false });
+      return !!alias && alias.dev === id.dev && alias.ino === id.ino;
+    }
+    return false;
+  };
   const userDirs = new Map<string, string>();
   const packDirs = (name: string) => {
     let dir = userDirs.get(name);
@@ -459,6 +475,11 @@ export function resolveCodingPaths(
       dir = join(userRoot, name);
       try {
         const id = statSync(dir, { bigint: true, throwIfNoEntry: false });
+        if (!id && draftPack && isPackName(draftPack) && draftPack !== name &&
+            draftPack.normalize("NFC").toLowerCase() === name.normalize("NFC").toLowerCase() &&
+            !existsSync(join(userRoot, draftPack)) && insensitive()) {
+          dir = join(userRoot, draftPack);
+        }
         if (id?.isDirectory()) {
           const names = readdirSync(userRoot);
           if (!names.includes(name)) {
@@ -501,7 +522,8 @@ export function resolveCodingPaths(
         missingPacks.add(name);
         continue;
       }
-      if (!candidate?.startsWith(`data/_guides/coding/${name}/`) && !packDirs(name).some((d) => existsSync(d))) {
+      const dirs = packDirs(name);
+      if (!candidate?.startsWith(displayPath(ctx, dirs[0]!) + "/") && !dirs.some((d) => existsSync(d))) {
         if (!missingPacks.has(name)) {
           fallbacks.push(`coding pack ${label} not found (looked in data/_guides/coding and .agent/guides/coding)`);
         }

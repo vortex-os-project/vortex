@@ -195,21 +195,27 @@ test("reject invalid load policies before an action disappears from the table", 
   assert.equal((await checkRules(ctx, make("topic"))).candidate.placement, "index-only");
 });
 
-test("an active pack alias previews the same recipe for creation and editing", async t => {
+for (const existing of [true, false]) test(`preview an alias of a ${existing ? "present" : "new"} coding pack`, async t => {
   const { root, ctx, put } = await fixture(t);
   await put(".agent/vortex.json", JSON.stringify({ guides: { coding: { pack: "mine" } } }));
-  await mkdir(join(root, "data/_guides/coding/Mine"), { recursive: true });
+  if (existing) await mkdir(join(root, "data/_guides/coding/Mine"), { recursive: true });
   await mkdir(join(root, ".agent/guides/coding/default"), { recursive: true });
   const shipped = ".agent/guides/coding/default/ui.md";
   await put(shipped, "Stock UI recipe.");
   const path = "data/_guides/coding/Mine/ui.md";
-  const active = await stat(join(root, "data/_guides/coding/mine")).then(() => true, () => false);
+  const active = await stat(join(root, "data/_guides/WORK")).then(() => true, () => false);
   const created = await checkRules(ctx, { path, content: "Custom UI recipe." });
   assert.equal(created.candidate.placement, active ? "coding" : "inactive-pack");
   assert.equal(created.displaced.includes(shipped), active);
+  if (!existing) await mkdir(join(root, "data/_guides/coding/Mine"), { recursive: true });
   await put(path, "Custom UI recipe.");
   const saved = await checkRules(ctx);
-  assert.deepEqual(created.placement, saved.placement);
+  // Inactive recipes appear in a draft preview only. Compare the selected
+  // recipe paths in both cases, including the shipped fallback.
+  const selected = result => Object.keys(result.placement).filter(k => result.placement[k] === "coding");
+  assert.deepEqual(selected(created), selected(saved));
+  assert.deepEqual(selected(saved), [active ? path : shipped]);
+  assert.equal(created.characters, saved.characters);
   const edit = await checkRules(ctx, { path, content: "Edited UI recipe." });
   assert.equal(edit.candidate.placement, created.candidate.placement);
   assert(!edit.displaced.includes(path));
