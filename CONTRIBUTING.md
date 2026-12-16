@@ -81,3 +81,25 @@ A model can miss things and can be wrong, so this is a second net, not a replace
 - Add an entry to `CHANGELOG.md` under the next version.
 - If you change a file mapped in `_publish/scripts/dashboard-page-sources.json`, update the dashboard page it maps to in the same PR. If the page is still accurate, update its `<!-- reviewed: ... -->` comment with a one-line reason (what you compared). The `docs-pages` check fails the PR when a mapped file changed and its page did not; reviewers compare the reason with the code diff. That reason is a review claim, not a proof that the page is correct.
 - Make sure `npm test` and `npm run typecheck` pass.
+
+### PR check pilot
+
+Pull requests to `main` get an advisory test summary alongside the separate
+`docs-pages` check. The selector compares the proposed merge with its first
+parent. Both selection and final reporting use the target branch's script
+when available. Changes to the pilot itself select every group.
+
+| Changed area | Tests | Runner |
+| --- | --- | --- |
+| Dashboard session tracking | Active sessions and completion in the dashboard API | Linux |
+| Rule checks | Conflicts, malformed rules and reindexing | Linux |
+| Codex status line | Rendering, paths and preservation of settings | Windows and macOS |
+
+The summary explains selections and skips. A failed job or missing test
+outcome fails the pilot. Unclassified paths are flagged for manual review.
+The pilot adds no branch protection rules or release steps.
+
+Run `node --test scripts/pr-checks.test.mjs` to check selection and reporting.
+To replay a merged change, run `node scripts/pr-checks.mjs plan <base> <head>`
+from the repository root. For example, `node scripts/pr-checks.mjs plan 605e07f 34bb6c3`
+selects the status line tests for #70.
