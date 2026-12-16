@@ -135,9 +135,13 @@ test("distinguish an absent name from a demoted rule and count both kinds of dis
   assert(shifted.displaced.some(p => before.placement[p] === "truncated"));
   await mkdir(join(root, "data/_guides/coding/default"), { recursive: true });
   const fallback = "data/_guides/coding/default/ui.md";
-  await put(fallback, "Check contrast.");
-  const preview = await checkRules(ctx, { path: "data/_guides/coding/mine/ui.md", content: "Read labels." });
+  await put(fallback, "---\nrule_key: contrast\nrule_value: mandatory\n---\nCheck contrast.");
+  const preview = await checkRules(ctx, { path: "data/_guides/coding/mine/ui.md",
+    content: "---\nrule_key: contrast\nrule_value: optional\n---\nRead labels." });
   assert(preview.displaced.includes(fallback));
+  assert(preview.findings.some(f => f.reason === "different-setting" && f.other === fallback));
+  assert.equal(preview.placement[fallback], "inactive-pack");
+  assert.equal((await checkRules(ctx)).placement[fallback], "coding");
   assert(!preview.findings.some(f => f.reason === "unreadable"));
 });
 

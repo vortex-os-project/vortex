@@ -824,12 +824,18 @@ export async function buildAlwaysOnBundle(ctx: ModuleContext, env: NodeJS.Proces
   const role = resolveRole(env, warnings);
   const { paths: codingPaths, fallbacks: codingFallbacks, partial: codingPartial } = resolveCodingPaths(ctx, cfg.coding, proposal?.path);
   const audit = new RuleAudit(proposal, requireDefaults);
-  for (const { path } of codingPaths) {
+  // In a recipe preview, compare the candidate with the personal fallback
+  // it would replace. Only the selected recipes enter the actual bundle.
+  const replaced = proposal?.path.startsWith("data/_guides/coding/")
+    ? resolveCodingPaths(ctx, cfg.coding).paths.filter(old =>
+        old.path.startsWith("data/_guides/coding/") && !codingPaths.some(c => c.path === old.path))
+    : [];
+  for (const { path } of [...codingPaths, ...replaced]) {
     if (path.startsWith(".agent/guides/coding/")) audit.mark(path, "coding");
     if (!path.startsWith("data/_guides/coding/")) continue;
     try {
       await audit.load(path, join(ctx.repoRoot, path));
-      audit.mark(path, "coding");
+      audit.mark(path, replaced.some(r => r.path === path) ? "inactive-pack" : "coding");
     } catch {
       audit.add("review", "unreadable", path);
     }
