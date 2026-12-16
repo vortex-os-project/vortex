@@ -555,6 +555,7 @@ export interface AlwaysOnSummary {
   /** Of `bodies`, the ones cut at the per-rule cap. */
   readonly truncated?: number;
   readonly demoted: number;
+  readonly nameOnly?: number;
   /** The role the bundle was built for (`VORTEX_ROLE`, else `main`). */
   readonly role?: string;
   /** Rules whose body that role leaves out (their `roles:` does not name it). */
@@ -585,7 +586,8 @@ export function renderAlwaysOnLines(ao: AlwaysOnSummary | null | undefined, erro
   if (ao) {
     const cut = ao.truncated ?? 0;
     const truncated = cut > 0 ? `, ${cut} truncated (cut at the per-rule cap — the bundle points at each file)` : "";
-    const demoted = ao.demoted > 0 ? `, ${ao.demoted} listed by name only (over budget)` : "";
+    const names = ao.nameOnly ?? ao.demoted;
+    const demoted = names > 0 ? `, ${names} listed by name only (over budget)` : "";
     const omitted = (ao.roleOmitted ?? 0) > 0 ? `, ${ao.roleOmitted} left out for role ${capLine(ao.role ?? "", 30)}` : "";
     if (ao.notRefreshed) {
       // The file was left as it is, so it is NOT the current rules: no rev, no

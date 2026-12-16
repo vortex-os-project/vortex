@@ -13,6 +13,8 @@
       "plugins/session-rituals/src/cli-dispatch.ts",
       "plugins/session-rituals/src/session-start-report.ts",
       "plugins/session-rituals/src/always-on-bundle.ts",
+      "plugins/session-rituals/src/rule-check.ts",
+      "plugins/session-rituals/src/rule-check-cli.ts",
       "plugins/session-rituals/src/ensure-hooks.ts",
       "plugins/session-rituals/src/guard.ts",
       "plugins/session-rituals/src/guard-risky.ts",

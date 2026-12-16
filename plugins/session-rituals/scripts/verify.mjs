@@ -535,15 +535,15 @@ try {
       const md = join(oRoot, "data", "_memory");
       await mkdir(md, { recursive: true });
       const bt = "`";
-      await writeFile(join(md, "zz-first.md"), "---\nscope: always\npriority: 1\n---\n\nfirst body\n", "utf8");
-      await writeFile(join(md, "aa-default.md"), "---\nscope: always\n---\n\ndefault body\n", "utf8");
-      await writeFile(join(md, "mm-invalid.md"), "---\nscope: always\npriority: high\n---\n\ninvalid body\n", "utf8");
-      await writeFile(join(md, "bb-late.md"), "---\nscope: always\npriority: \"200\"\n---\n\nlate body\n", "utf8");
-      await writeFile(join(md, "cc-huge.md"), `---\nscope: always\npriority: 300\n---\n\n${"x".repeat(5000)}\n`, "utf8");
+      await writeFile(join(md, "zz-first.md"), "---\ntype: feedback\nscope: always\npriority: 1\n---\n\nfirst body\n", "utf8");
+      await writeFile(join(md, "aa-default.md"), "---\ntype: feedback\nscope: always\n---\n\ndefault body\n", "utf8");
+      await writeFile(join(md, "mm-invalid.md"), "---\ntype: feedback\nscope: always\npriority: high\n---\n\ninvalid body\n", "utf8");
+      await writeFile(join(md, "bb-late.md"), "---\ntype: feedback\nscope: always\npriority: \"200\"\n---\n\nlate body\n", "utf8");
+      await writeFile(join(md, "cc-huge.md"), `---\ntype: feedback\nscope: always\npriority: 300\n---\n\n${"x".repeat(5000)}\n`, "utf8");
       await writeFile(
         join(md, "dd-at.md"),
         [
-          "---", "scope: always", "priority: 400", "---", "",
+          "---", "type: feedback", "scope: always", "priority: 400", "---", "",
           "Use @vortex-os/ontos here, and (@scoped/pkg).",
           `Kept as is: ${bt}@in-span${bt} and mail someone@example.com.`,
           `A stray ${bt} tick and then @after-tick`,
@@ -696,7 +696,7 @@ try {
     const gRoot = await mkdtemp(join(tmpdir(), "vortex-bundle-git-"));
     try {
       await mkdir(join(gRoot, "data", "_memory"), { recursive: true });
-      await writeFile(join(gRoot, "data", "_memory", "r.md"), "---\nscope: always\n---\n\nbody\n", "utf8");
+      await writeFile(join(gRoot, "data", "_memory", "r.md"), "---\ntype: feedback\nscope: always\n---\n\nbody\n", "utf8");
       const gCtx = makeContext(gRoot);
       const g = (...args) => execFileSync("git", args, { cwd: gRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
       const excludeLines = async () => {
@@ -1685,7 +1685,7 @@ try {
       await mkdir(join(offRoot, ".agent"), { recursive: true });
       await writeFile(join(offRoot, ".agent", "vortex.json"), JSON.stringify({ updates: { check: "off" }, autoRecord: { sessionStart: false } }), "utf8");
       await mkdir(join(offRoot, "data", "_memory"), { recursive: true });
-      await writeFile(join(offRoot, "data", "_memory", "r.md"), "---\nscope: always\n---\n\nrule body\n", "utf8");
+      await writeFile(join(offRoot, "data", "_memory", "r.md"), "---\ntype: feedback\nscope: always\n---\n\nrule body\n", "utf8");
       const res = spawnSync(process.execPath, [join(repoRootForVerify(), "plugins", "session-rituals", "scripts", "vortex-cli.mjs"), "session-start"], {
         encoding: "utf8",
         cwd: offRoot,
@@ -1726,7 +1726,7 @@ try {
       }
       // finding 18 (round 3) — `--full` lists every bundle note on the minimal report too
       for (let i = 0; i < 8; i++) {
-        await writeFile(join(offRoot, "data", "_memory", `circ-${i}.md`), "---\nscope: always\npriority: &a [*a]\n---\n\ncirc body\n", "utf8");
+        await writeFile(join(offRoot, "data", "_memory", `circ-${i}.md`), `---\ntype: feedback\nscope: always\npriority: &a [*a]\n---\n\ncirc ${i} body\n`, "utf8");
       }
       const runOff = (args) =>
         spawnSync(process.execPath, [join(repoRootForVerify(), "plugins", "session-rituals", "scripts", "vortex-cli.mjs"), "session-start", ...args], {
