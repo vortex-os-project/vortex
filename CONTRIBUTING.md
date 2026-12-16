@@ -92,7 +92,7 @@ when available. Changes to the pilot itself select every group.
 | Changed area | Tests | Runner |
 | --- | --- | --- |
 | Dashboard session tracking | Active sessions and completion in the dashboard API | Linux |
-| Rule checks | Conflicts, malformed rules and reindexing | Linux |
+| Rule checks | Conflicts, malformed rules and reindexing | Windows |
 | Codex status line | Rendering, paths and preservation of settings | Windows and macOS |
 
 The summary explains selections and skips. A failed job or missing test

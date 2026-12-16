@@ -63,7 +63,8 @@ jobs:
   rules:
     needs: plan
     if: needs.plan.outputs.rules == 'true'
-    runs-on: ubuntu-latest
+    # Installing the workspace requires a supported computer-use platform.
+    runs-on: windows-latest
     timeout-minutes: 10
     outputs: *outcome
     steps:
