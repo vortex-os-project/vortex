@@ -30,9 +30,28 @@ test("context used, both allowances left, cache, cost and project details", () =
   const lines = flatten(value).split("\n");
   assert.equal(lines.length, 4);
   assert.match(lines[0], /Example │ ▄ medium │ ████░░░░░░ 42% · 42K\/100K .* \$1.00/);
-  assert.match(lines[1], /5h .*<1% \(1h1m\) │ 7d .*95% \(2d0h\) │ 📦 cache 81%/);
+  // With add-ons and both allowances, the five-hour allowance moves to row one.
+  assert.match(lines[0], /\$1\.00 │ 5h .*<1% \(1h1m\)$/);
+  assert.match(lines[1], /^7d .*95% \(2d0h\) │ 🌀 VortEX v1\.2\.3 │ 🧩 mx 2\.0\.0 │ 📦 cache 81%$/);
   assert.equal(lines[2], "📁 notes │ ⎇ main 12345678");
-  assert.equal(lines[3], "🌀 VortEX v1.2.3 │ 🧩 mx 2.0.0 │ last: today.md");
+  assert.equal(lines[3], "last: today.md");
+  assert.ok(value.children.every((row) => row.props.maxLines === 1));
+});
+
+test("keyboard hints may cover row four without hiding the package versions", () => {
+  const usage = { total: { cache_read_input_tokens: 99, total_input_tokens: 100 } };
+  for (const [primary, addons, last] of [[five, "", "log.md"], [undefined, "mx 2.0.0", null], [five, "mx 2.0.0", "log.md"]]) {
+    const value = render(state(usage, weekly, primary), { project: "notes", instance: { version: "1.2.3", addons, last } });
+    const lines = flatten(value).split("\n");
+    assert.match(lines[1], /🌀 VortEX v1\.2\.3/);
+    assert.equal(lines.join("\n").match(/cache 99%/g).length, 1);
+    assert.equal(lines.join("\n").match(/5h /g)?.length ?? 0, primary ? 1 : 0);
+    assert.equal(lines.length, last ? 4 : 3);
+    if (last) assert.equal(lines[3], "last: log.md");
+  }
+  // An instance with no allowance data shows its version instead of a dash.
+  assert.equal(flatten(render({}, { project: "notes", instance: { version: "1.2.3", addons: "", last: null } })).split("\n")[1],
+    "🌀 VortEX v1.2.3");
 });
 
 test("a weekly-only account has no invented five-hour limit, unknown usage or cost", () => {
@@ -170,7 +189,8 @@ test("resource reads stay inside the installed root and never replay another thr
     } };
     const result = respond("resources/read", { uri, _meta: { "com.openai/codex-statusline-state": snapshot } });
     const value = flatten(JSON.parse(result.contents[0].text));
-    assert.equal(value.includes("VortEX v1.2.3 │ last: 2026-11-15_1045-log.md"), expected);
+    const lines = value.split("\n");
+    assert.equal(lines[1] === "🌀 VortEX v1.2.3" && lines[3] === "last: 2026-11-15_1045-log.md", expected);
     const folder = value.split("\n").find(line => line.startsWith("📁 "));
     assert.equal(folder.split(" │ ")[0], expected ? "📁 notes app" : "📁 notes app-other");
     assert.ok(value.includes(name));

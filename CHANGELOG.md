@@ -31,6 +31,7 @@ Entries are in reverse-chronological order (newest first).
 
 ### Fixed
 
+- **@vortex-os/base** — The Codex CLI footer shows the base and add-on versions on its second row, because Codex shortcut hints can cover the fourth. The fourth row keeps only the latest worklog. With add-ons and both allowances, the five-hour allowance moves to the first row. Each row stays on one line.
 - **@vortex-os/base** — On Windows, the dashboard hides idle Codex sessions when a fresh process list confirms they are closed. Open interactive processes and unavailable process data retain the 30-minute timeout.
 
 ## [@vortex-os/base 0.18.63] — 2026-12-15

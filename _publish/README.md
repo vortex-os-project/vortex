@@ -277,11 +277,11 @@ The installer keeps existing providers, explicit opt-outs and conflicting server
 The footer shows up to four rows, depending on the terminal and the fields Codex supplies.
 
 1. Model, reasoning level, context used, local time and cost when available.
-2. Remaining five-hour and weekly allowances, reset times and input cache percentage. A dash means no matching allowance was reported.
+2. Remaining five-hour and weekly allowances, reset times and input cache percentage. Inside the chosen instance, this row also shows the base and add-on versions. When the add-ons need room, the five-hour allowance moves to the first row. A dash means no matching allowance was reported outside an instance.
 3. Project folder and thread age when available. Inside the chosen instance, including its subfolders, the folder label stays on the instance root alongside its Git branch and short commit ID. Elsewhere it follows the current folder.
-4. Inside that instance, the base and add-on versions and the latest worklog filename.
+4. Inside that instance, the latest worklog filename.
 
-The footer uses the current Codex snapshot and caches local project details in memory for 15 seconds. It makes no network requests, reads no login files and saves no snapshots. Consider the visible names before sharing your screen. Tested with Codex CLI 0.177.4 on Windows. The shortcut hints can hide the last row, and `--no-alt-screen` may show only the first.
+Each row stays on one line, so a narrow terminal cuts off the end of a long row. The footer uses the current Codex snapshot and caches local project details in memory for 15 seconds. It makes no network requests, reads no login files and saves no snapshots. Consider the visible names before sharing your screen. Tested with Codex CLI 0.177.4 on Windows. The shortcut hints can hide the last row, so the versions sit on the second row. `--no-alt-screen` may show only the first.
 
 To disable it, remove `status_line_provider` under `[tui]` and the `[mcp_servers.vortex-codex-footer]` table from your Codex user settings. Remove `tui_extensions_statusline` under `[features]` if this install added it and no other provider needs it. Restart Codex.
 
