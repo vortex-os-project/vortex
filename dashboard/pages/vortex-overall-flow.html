@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- reviewed: 0.18.63 2026-12-15 작업 현황의 세션 전환, 활동 시각과 조회 주기를 server.mjs, now-codex.mjs, procs.mjs와 대조함. -->
+<!-- reviewed: 0.18.64 2026-12-18 #73, #74 프로세스 기반 세션 정리를 procs.mjs, server.mjs, now-board.ts와 대조함. Codex 상태줄 배치와 규칙 점검 경고를 codex-statusline.ts, always-on-bundle.ts와 대조함. -->
 <!-- reviewed: 2026-12-17 Checked cli-dispatch.ts and the page source map. The explicit Codex footer command leaves session startup and upgrade steps unchanged. -->
 <html lang="ko">
 <head>
@@ -97,7 +97,7 @@
     <div class="step"><div class="stepnum v">3</div>
       <div class="node hook"><b>지난 대화 거둬들이기(catch-up)</b> — 끝났지만 아직 보관 안 된 대화들을 <code>_session-archive/</code>로 접어 넣고 그 경로만 자동 커밋. 검색 색인 반영은 배경 워커가 조용히 처리(시작을 막지 않음).</div></div>
     <div class="step"><div class="stepnum v">4</div>
-      <div class="node hook"><b>시작 보고 생성 → 에이전트 컨텍스트에 주입</b> — 시각·버전·최근 작업·핸드오프·실패 경고·업데이트 알림·<b>🧠 지식그래프 상태</b>·<b>⛏️ 워크로그 채굴 제안</b>·<b>🎯 코치 신호</b>·<b>⚠️ 시크릿 정책 경고</b>까지 이모지 섹션으로 묶어 한 보고로. 항상-켜짐 규칙 본문은 보고에 싣지 않고 세션 시작이 다시 만드는 상시 규칙 묶음 <code>data/_indexes/always-on.md</code>로 전달하며(<code>CLAUDE.md</code>·<code>GEMINI.md</code>가 import, <code>AGENTS.md</code>·<code>.cursorrules</code>는 읽으라고 지시), 보고에는 요약 한 줄만 남음(역할을 준 환경이면 역할 때문에 빠진 규칙 수도 표시). 보고는 어떤 경우에도 <b>9,000자 이하</b>(넘으면 덜 중요한 구역부터 한 줄로 접음, 줄이지 않은 전체는 <code>npx vortex session-start --full</code>)이고, 가이드 점검 줄(📖)은 접히지 않음. <small>화면에 안 보임 — 다음 단계가 필요한 이유.</small></div></div>
+      <div class="node hook"><b>시작 보고 생성 → 에이전트 컨텍스트에 주입</b> — 시각·버전·최근 작업·핸드오프·실패 경고·업데이트 알림·<b>🧠 지식그래프 상태</b>·<b>⛏️ 워크로그 채굴 제안</b>·<b>🎯 코치 신호</b>·<b>⚠️ 시크릿 정책 경고</b>까지 이모지 섹션으로 묶어 한 보고로. 항상-켜짐 규칙 본문은 보고에 싣지 않고 세션 시작이 다시 만드는 상시 규칙 묶음 <code>data/_indexes/always-on.md</code>로 전달하며(<code>CLAUDE.md</code>·<code>GEMINI.md</code>가 import, <code>AGENTS.md</code>·<code>.cursorrules</code>는 읽으라고 지시), 보고에는 요약 한 줄만 남음(역할을 준 환경이면 역할 때문에 빠진 규칙 수도 표시). 개인 규칙에 형식 오류나 검토할 조항, 생략된 안내가 있으면 개수만 담은 경고 한 줄이 붙고(<code>reindex</code>도 같음), 파일 위치는 <code>vortex check-rules</code>로 이 PC에서만 확인. 보고는 어떤 경우에도 <b>9,000자 이하</b>(넘으면 덜 중요한 구역부터 한 줄로 접음, 줄이지 않은 전체는 <code>npx vortex session-start --full</code>)이고, 가이드 점검 줄(📖)은 접히지 않음. <small>화면에 안 보임 — 다음 단계가 필요한 이유.</small></div></div>
     <div class="step"><div class="stepnum g">5</div>
       <div class="node auto"><b>에이전트가 첫 응답에서 사용자에게 전달</b> — "최근엔 이걸 했고, 다음 할 일은 이것" + 경고·제안. 🎯 신호가 있으면 발들이기 코치 가동(별도 순서도 참조). <small>새로 시작한 세션(처음 실행·<code>/clear</code>)에서만 전달 — 이어가기·분기·컨텍스트 압축으로 열린 세션엔 같은 보고가 배경 정보로만 들어가고 다시 낭독하지 않음.</small></div></div>
   </div>
@@ -111,8 +111,8 @@
     <div class="branch"><div class="tag">에이전트가 실수할 때</div>
       <div class="node auto"><b>실패 장부</b> — 같은 실수 2회=규칙 게이트 의무화, 3회=기계적 방지책 제안(사다리).</div></div>
     <div class="branch"><div class="tag">작업 현황</div>
-      <div class="node auto"><b>Codex</b> — 별도 훅 없이 이 인스턴스에서 시작한 세션의 로컬 기록을 읽음. 대시보드를 조회하는 동안 15초마다 새 세션을 찾고, 이미 찾은 세션은 화면을 갱신할 때마다 확인함. Windows에서 파일 수정 시각이 멈춰도 기록에 적힌 시각으로 최근 활동을 판단함. 긴 기록은 한 번에 최대 8MiB씩 읽어 처음에는 몇 차례 갱신한 뒤 상태가 확인될 수 있음. 하위 작업은 상위 세션 아래에 표시하고, 턴이 끝나면 상위 세션은 대기로, 하위 작업은 완료 또는 멈춤으로 표시함. 질문, 답변, 명령 인수는 표시하지 않음.</div>
-      <div class="node auto"><b>Claude Code</b> — <code>vortex now-record</code>. 요청, 턴 끝, 서브에이전트, 백그라운드 명령, <code>codex exec</code> 교차 검토, 예약 작업을 세션마다 작은 파일 하나에 비동기로 적고, 대시보드(제목 "VortEX Command Center") 맨 위 "작업 현황" 칸이 읽음. 새 세션 번호로 대화를 이어 가면 이전 기록 끝의 <code>continued-in</code> 표시를 확인해 이전 세션과 그 하위 작업을 목록에서 숨김.</div>
+      <div class="node auto"><b>Codex</b> — 별도 훅 없이 이 인스턴스에서 시작한 세션의 로컬 기록을 읽음. 대시보드를 조회하는 동안 15초마다 새 세션을 찾고, 이미 찾은 세션은 화면을 갱신할 때마다 확인함. Windows에서 파일 수정 시각이 멈춰도 기록에 적힌 시각으로 최근 활동을 판단함. 긴 기록은 한 번에 최대 8MiB씩 읽어 처음에는 몇 차례 갱신한 뒤 상태가 확인될 수 있음. 하위 작업은 상위 세션 아래에 표시하고, 턴이 끝나면 상위 세션은 대기로, 하위 작업은 완료 또는 멈춤으로 표시함. Windows에서 새로 읽은 프로세스 목록에 대화형 Codex가 하나도 없으면(<code>codex exec</code>만 있는 경우 포함), 마지막 활동이 그 목록보다 오래된 대기, 실행 중, 확인 안 됨 항목을 숨김. 목록을 얻지 못했거나 오래됐으면 숨기지 않음. 질문, 답변, 명령 인수는 표시하지 않음.</div>
+      <div class="node auto"><b>Claude Code</b> — <code>vortex now-record</code>. 요청, 턴 끝, 서브에이전트, 백그라운드 명령, <code>codex exec</code> 교차 검토, 예약 작업을 세션마다 작은 파일 하나에 비동기로 적고, 대시보드(제목 "VortEX Command Center") 맨 위 "작업 현황" 칸이 읽음. 새 세션 번호로 대화를 이어 가면 이전 기록 끝의 <code>continued-in</code> 표시를 확인해 이전 세션과 그 하위 작업을 목록에서 숨김. 기록에는 세션을 실행하는 Claude Code 프로세스도 남김. 작업 도중 창을 닫아 끝 기록이 오지 않아도, 그 프로세스가 사라졌거나 번호를 다른 프로세스가 쓰고 있으면 하위 작업과 함께 숨김(Windows는 15초마다 갱신하는 프로세스 목록, Linux는 <code>/proc</code>, macOS는 <code>ps</code>로 확인). 프로세스 정보가 없는 예전 기록이나 확인에 실패한 경우에는 시간 기준을 그대로 씀.</div>
       <div class="node auto"><b>작업 현황 보기</b> — 대시보드가 직접 띄운 지식 그래프 추출 묶음은 세션이 아니라서 어떤 훅도 적지 않으므로, 서버가 그 실행 표식을 읽어 "이 PC" 항목으로 보여 주고 끝난 뒤에는 15분 동안 "완료" 또는 "멈춤"으로 남김. 이 칸에는 네 가지 보기(실행기와 대기열, 컨베이어, 픽셀 가게, 목록)가 있음. 상태만 보고하는 자원(종류 <code>node</code>, <code>cluster</code>, <code>gitops</code>, <code>checks</code>)은 작업 장면 대신 아래 "상태" 구역에 작은 카드로 모임. 화면의 모든 구역은 같은 폭을 씀. 목록을 뺀 세 보기는 같은 줄 틀(왼쪽 장면, 오른쪽 장비 카드)을 쓰고 장면 그림만 다름. 이 PC의 CPU, 메모리, GPU는 서버가 5초마다 모아 두고, 알려진 AI 도구가 GPU를 쓰면 프로세스 목록만 보고 알아봐 GPU 메모리 막대(<code>memory</code>)를 붙임(네트워크 요청 없음). 계기마다 최근 5분 기록을 서버가 쌓고, 원격 값은 출처가 확인된 것만 받아 관측 뒤 120초가 지나면 사라짐. 인증이 필요한 원격 출처는 이 PC에서 <code>vortex dashboard feeds approve</code>로 승인하기 전에는 아무것도 보내지 않음. 원격 출처는 우선순위 줄(<code>lanes</code>), 예약 칸(<code>reserved</code>), 요약 숫자(<code>counts</code>), 계기(<code>warn</code>/<code>crit</code> 기준에 이르거나 넘을 때만 테두리, 막대 색과 함께 색이 든 "주의"/"높음" 꼬리표)를 보낼 수 있음. 작업 항목마다 최근 활동(<code>activity</code>: 정해진 코드와 정수만, 이름이나 경로는 없음)을 실을 수 있고, 항목을 눌러 상세를 고정했을 때만 "최근 활동" 구역에 회차(교차 검토가 아니면 진행), 도구 사용 횟수와 오류 횟수, 최근 사건(최신순, 최대 20줄)이 보임. 종류가 <code>request</code>인 항목(기계에 맡긴 요청)은 봉투 그림으로 그림. 목록을 제외한 세 보기에서는 숫자만 다른 끝난 일이 "×n"으로 묶여 보임. 컴퓨터 부담을 줄이려고 바뀐 것이 없으면 다시 그리지 않고, 탭이 보일 때는 쉬는 로봇도 움직임. 기본 화면의 탭이 가려지면 상태, 사용량, 작업 현황의 주기적 조회와 애니메이션을 멈춤. 별도 추출 화면은 계속 조회함. Windows에서는 세션 수와 작업자 수를 셀 때 같은 프로세스 목록을 쓰고, 이 목록을 조회하는 PowerShell은 15초에 한 번 이하로 실행함. <code>dashboard.nowBoard: false</code>로 작업 현황용 Claude 기록과 Codex 세션 탐색을 끌 수 있음. 색인 상태와 사용량 조회는 별도로 동작함.</div></div>
     <div class="branch"><div class="tag">과거를 언급할 때</div>
       <div class="node auto"><b>recall</b> — 키워드+의미 검색으로 지난 기록·대화를 한 문장으로 환기.</div></div>
@@ -129,7 +129,7 @@
     <div class="branch" style="max-width:480px"><div class="tag">품질 의례 (무거운 작업일 때)</div>
       <div class="node quiet">탐색·대량 생성은 서브에이전트에 위임(컨텍스트 절약) · 중요한 설계/수정은 독립 검토로 확인 — 코드를 읽는 검토자(가능하면 다른 모델, 예: Codex)와 실제로 돌려 보는 검토자를 함께 쓰고, 재현되거나 코드로 짚을 수 있는 지적만 고친 뒤 다시 확인(최대 7회 — 1~3회차는 확인된 지적을 모두 고치고, 4~5회차는 확인된 BLOCKER나 SHOULD-FIX가 남았을 때만, 6~7회차는 확인된 BLOCKER가 열려 있을 때만) · 보안 면이 있으면 보안 렌즈 추가.</div></div>
     <div class="branch" style="max-width:480px"><div class="tag">상태줄 (옵션)</div>
-      <div class="node quiet"><b>Codex CLI</b>는 <code>vortex statusline install --codex</code>로 켭니다. 모델과 사용량을 표시합니다. 설치한 인스턴스 안에서는 하위 폴더로 이동해도 인스턴스 이름과 버전, 최근 작업일지를 보여 줍니다. 그 밖에서는 현재 폴더 이름을 표시합니다.</div>
+      <div class="node quiet"><b>Codex CLI</b>는 <code>vortex statusline install --codex</code>로 켭니다. 최대 네 줄로 모델과 사용량, 남은 한도, 폴더와 브랜치, 최근 작업일지를 표시합니다. VortEX와 애드온 버전은 Codex의 단축키 안내에 가려지지 않도록 둘째 줄에 둡니다. 설치한 인스턴스 안에서는 하위 폴더로 이동해도 인스턴스 이름과 버전, 최근 작업일지를 보여 줍니다. 그 밖에서는 현재 폴더 이름을 표시합니다.</div>
       <div class="node quiet"><b>Claude Code</b>의 ⧉ 동시 세션 수는 <b>사람 세션만</b> 셈 — 데몬·추출 워커 같은 배경 claude 프로세스는 흐린 <b>+N</b> 접미로 분리 표시. 더 새로운 base가 나와 있으면 굵은 <b>⬆ &lt;버전&gt; available</b> 배지(애드온만이면 <b>⬆ N add-on</b>), 업데이트 점검이 실패했으면 흐린 <b>? update check failed</b> — 세션 시작 점검이 남긴 <code>_indexes/update-status.json</code>만 읽고 네트워크에는 접속하지 않음.</div></div>
   </div>
   <div class="branches flat">
@@ -145,9 +145,9 @@
     <tr><td><code>worklog</code> · <code>handoff</code> · <code>records</code></td><td>작업 단위를 끝냈거나 하루를 마칠 때, 일이 중간에 남았거나 지난 인수인계가 끝났거나 겹칠 때, 결정·실패를 기록할 때</td></tr>
     <tr><td><code>archive-sync</code> · <code>framework-updates</code></td><td>동기화나 올리기 요청, 보고의 보관 줄 설명, 자동 올리기(<code>sync.autoPush</code>)를 권하기 전 / 업데이트 알림이 있거나 설치 명령을 돌리기 전</td></tr>
     <tr><td><code>knowledge-base</code> · <code>ontos</code> · <code>ambient</code></td><td>지식 문서를 만들거나 옮길 때, 보고에 🧠 줄이 있거나 "왜 그렇게 정했지"를 물을 때, 지난 일을 말하거나 대기 작업 없이 일이 끝났을 때</td></tr>
-    <tr><td><code>commit-attribution</code></td><td>개발 커밋과 PR을 준비할 때 실제 작성자와 검토자를 구분하고, 여러 커밋을 하나로 합칠 때 공동 작성자 표시가 남는지 확인한다.</td></tr>
+    <tr><td><code>commit-attribution</code></td><td>개발 커밋과 PR을 준비할 때, 여러 커밋을 하나로 합치기 전, 병합된 커밋의 기여 표시를 확인할 때</td></tr>
     <tr><td><code>cross-check</code> · <code>delegation</code></td><td>독립 검토를 받을 때, 서브에이전트에 맡길 때</td></tr>
-    <tr><td><code>onboarding</code> · <code>commands</code> · <code>adopt-rules</code></td><td>보고에 🎯 첫걸음 줄이 있을 때, 명령이 필요할 때, 사용자가 규칙이나 방법론을 들여오라고 할 때</td></tr>
+    <tr><td><code>onboarding</code> · <code>commands</code> · <code>adopt-rules</code></td><td>보고에 🎯 첫걸음 줄이 있을 때, 명령이 필요할 때, 개인 규칙이나 방법론을 추가하거나 고칠 때(저장 전에 <code>check-rules</code>로 점검하고 반영 뒤 다시 확인)</td></tr>
     <tr><td><code>coding/README.md</code> · <code>coding/default/</code></td><td>코딩 작업(<code>principles</code>, <code>bugfix</code>, <code>feature</code>, <code>refactor</code>, <code>investigate</code>, <code>ui</code>)</td></tr>
   </table>
 

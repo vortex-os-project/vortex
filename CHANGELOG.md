@@ -20,19 +20,19 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.18.64] — 2026-12-18
+
 ### Added
 
-- **Repository tooling** — An advisory pull request check selects dashboard session, rule and Codex status line tests by changed path. The summary reports failed tests, missing results and intentional skips separately.
-
-- **@vortex-os/base** — Preview a rule with `vortex check-rules --candidate` before saving it. Session start and reindex flag rule issues and hints omitted for space. Review possible overlaps locally, with file paths and placement details available through `vortex check-rules`.
-
-- **@vortex-os/base** — A shared guide tells agents how to credit people, AI agents and bots for work included in development commits, record reviews separately and keep author credits through squash merges. It adds no Git hooks.
-- **@vortex-os/base** — `vortex statusline install --codex` enables an optional user-wide Codex CLI footer with context, allowances, Git and local VortEX details. Existing providers stay in place.
+- Preview a rule with `vortex check-rules --candidate` before saving it. Session start and reindex flag rule issues and hints omitted for space. Review possible overlaps locally, with file paths and placement details available through `vortex check-rules`.
+- A shared guide tells agents how to credit people, AI agents and bots for work included in development commits, record reviews separately and keep author credits through squash merges. It adds no Git hooks.
+- `vortex statusline install --codex` enables an optional user-wide Codex CLI footer with context, allowances, Git and local VortEX details. Existing providers stay in place. Inside an instance, the base and add-on versions sit on the second row, because Codex shortcut hints can cover the fourth. Each row stays on one line.
+- Repository tooling: an advisory pull request check selects dashboard session, rule and Codex status line tests by changed path. The summary reports failed tests, missing results and intentional skips separately. (Not part of the published packages.)
 
 ### Fixed
 
-- **@vortex-os/base** — The Codex CLI footer shows the base and add-on versions on its second row, because Codex shortcut hints can cover the fourth. The fourth row keeps only the latest worklog. With add-ons and both allowances, the five-hour allowance moves to the first row. Each row stays on one line.
-- **@vortex-os/base** — On Windows, the dashboard hides idle Codex sessions when a fresh process list confirms they are closed. Open interactive processes and unavailable process data retain the 30-minute timeout.
+- Active Workloads removes a Claude Code session closed in the middle of work within seconds. The activity hook now also runs on SessionStart and records the Claude Code process behind each session. The dashboard hides the session and its sub-agents once that process is gone or its ID belongs to a newer process. Older records and failed lookups keep the 60-minute and 12-hour timeouts.
+- On Windows, the dashboard hides idle Codex sessions when a fresh process list confirms they are closed. With no interactive Codex process left, it also hides running and unconfirmed Codex entries older than the process list. Open interactive processes and unavailable process data retain the 30-minute timeout.
 
 ## [@vortex-os/base 0.18.63] — 2026-12-15
 
