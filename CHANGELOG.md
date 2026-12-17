@@ -20,18 +20,23 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.18.64] — 2026-12-18
+
 ### Added
 
-- **Repository tooling** — An advisory pull request check selects dashboard session, rule and Codex status line tests by changed path. The summary reports failed tests, missing results and intentional skips separately.
+- Preview a rule with `vortex check-rules --candidate` before saving it. Session start and reindex flag rule issues and hints omitted for space. Review possible overlaps locally, with file paths and placement details available through `vortex check-rules`.
+- A shared guide tells agents how to credit people, AI agents and bots for work included in development commits, record reviews separately and keep author credits through squash merges. It adds no Git hooks.
+- `vortex statusline install --codex` enables an optional user-wide Codex CLI footer with context, allowances, Git and local VortEX details. Existing providers stay in place. Inside an instance, the base and add-on versions sit on the second row, because Codex shortcut hints can cover the fourth. Each row stays on one line. The Codex router tells agents to offer it when setting up Codex CLI or discussing usage limits, and to install it only after the user agrees.
+- Repository tooling: an advisory pull request check selects dashboard session, rule and Codex status line tests by changed path. The summary reports failed tests, missing results and intentional skips separately. (Not part of the published packages.)
 
-- **@vortex-os/base** — Preview a rule with `vortex check-rules --candidate` before saving it. Session start and reindex flag rule issues and hints omitted for space. Review possible overlaps locally, with file paths and placement details available through `vortex check-rules`.
+### Changed
 
-- **@vortex-os/base** — A shared guide tells agents how to credit people, AI agents and bots for work included in development commits, record reviews separately and keep author credits through squash merges. It adds no Git hooks.
-- **@vortex-os/base** — `vortex statusline install --codex` enables an optional user-wide Codex CLI footer with context, allowances, Git and local VortEX details. Existing providers stay in place.
+- The `last:` worklog on the Claude Code status line follows the worklog store's folder layout and ordering, so files outside the `YYYY/MM` folders or not named like a worklog are ignored.
 
 ### Fixed
 
-- **@vortex-os/base** — On Windows, the dashboard hides idle Codex sessions when a fresh process list confirms they are closed. Open interactive processes and unavailable process data retain the 30-minute timeout.
+- Active Workloads removes a Claude Code session closed in the middle of work within seconds. The activity hook now also runs on SessionStart and records the Claude Code process behind each session. The dashboard hides the session and its sub-agents once that process is gone or its ID belongs to a newer process. Records without process details and failed lookups keep the 60-minute and 12-hour timeouts.
+- On Windows, the dashboard hides idle Codex sessions when a fresh process list confirms they are closed. With no interactive Codex process left, it also hides running and unconfirmed Codex entries older than the process list. Otherwise, and when process data is unavailable, the existing time limits apply.
 
 ## [@vortex-os/base 0.18.63] — 2026-12-15
 

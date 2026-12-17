@@ -33,7 +33,10 @@
       "plugins/session-rituals/src/session-end-detach.ts",
       "dashboard/now-feeds.mjs",
       "dashboard/ai-detect.mjs",
-      "dashboard/ai-tools.json"
+      "dashboard/ai-tools.json",
+      "plugins/session-rituals/src/now-board.ts",
+      "plugins/session-rituals/src/host-process.ts",
+      "dashboard/procs.mjs"
     ],
     "dashboard/pages/vortex-overall-flow.html": [
       "plugins/session-rituals/templates/routers/AI-RULES.md",
@@ -64,7 +67,11 @@
       "dashboard/now.js",
       "dashboard/now-codex.mjs",
       "dashboard/now-normalize.mjs",
-      "dashboard/now-extract.mjs"
+      "dashboard/now-extract.mjs",
+      "plugins/session-rituals/src/now-board.ts",
+      "plugins/session-rituals/src/host-process.ts",
+      "dashboard/procs.mjs",
+      "plugins/session-rituals/src/codex-statusline.ts"
     ],
     "dashboard/pages/vortex-transcript-flow.html": [
       "modules/memory-extended/src/sessionArchive/",

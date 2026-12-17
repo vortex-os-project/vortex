@@ -37,7 +37,7 @@ function row(...fields: (Span | Span[] | null)[]) {
     if (children.length) children.push(text(" │ "));
     children.push(...(Array.isArray(field) ? field : [field]));
   }
-  return { type: "text", props: { preserveWhitespace: true }, children };
+  return { type: "text", props: { preserveWhitespace: true, maxLines: 1 }, children };
 }
 
 function allowance(window: Record<string, unknown> | undefined, label: string, now: Date) {
@@ -78,6 +78,21 @@ export function renderCodexStatusline(state: Record<string, unknown>, local: Loc
   const measured = valid(tokens) && valid(size) && size > 0;
   const raw = valid(context.used_percentage) ? context.used_percentage : measured ? tokens / size * 100 : null;
   const pct = valid(raw) ? Math.min(100, Math.round(raw)) : null;
+  const rates = obj(state.account).rate_limits;
+  const limits = Array.isArray(rates) ? rates.map(obj).find((r) => r.limit_id === "codex") : undefined;
+  const windows = [obj(limits?.primary_limit), obj(limits?.secondary_limit)];
+  const five = allowance(windows.find((w) => w.window_minutes === 300), "5h", now);
+  const week = allowance(windows.find((w) => w.window_minutes === 10080), "7d", now);
+  const input = total.total_input_tokens, cached = total.cache_read_input_tokens;
+  const cache = valid(input) && input > 0 && valid(cached) && cached <= input
+    ? text("📦 cache " + Math.round(cached / input * 100) + "%", "green") : null;
+  // Codex shares the fourth row with keyboard hints, so the package versions sit
+  // on row two. When the add-ons need room, the five-hour allowance moves up.
+  const versions = local.instance
+    ? [text("🌀 VortEX", "magenta", true), ...(local.instance.version ? [text(" v" + clean(local.instance.version, 20))] : [])]
+    : null;
+  const addons = local.instance?.addons ? text("🧩 " + clean(local.instance.addons, 48), "cyan") : null;
+  const splitQuotas = !!(addons && five && week);
   const head = row(
     text("🧠 " + name, "cyan", true),
     effort ? text((level ? level.meter + " " : "") + effort) : null,
@@ -87,30 +102,17 @@ export function renderCodexStatusline(state: Record<string, unknown>, local: Loc
     ] : null,
     text("🕐 " + now.toTimeString().slice(0, 5)),
     valid(cost) ? text("💰 $" + cost.toFixed(2), "yellow", true) : null,
+    splitQuotas ? five : addons ? cache : null,
   );
-  const rates = obj(state.account).rate_limits;
-  const limits = Array.isArray(rates) ? rates.map(obj).find((r) => r.limit_id === "codex") : undefined;
-  const windows = [obj(limits?.primary_limit), obj(limits?.secondary_limit)];
-  const five = allowance(windows.find((w) => w.window_minutes === 300), "5h", now);
-  const week = allowance(windows.find((w) => w.window_minutes === 10080), "7d", now);
-  const input = total.total_input_tokens, cached = total.cache_read_input_tokens;
-  const quota = row(five, week, !five && !week ? text("—") : null,
-    valid(input) && input > 0 && valid(cached) && cached <= input
-      ? text("📦 cache " + Math.round(cached / input * 100) + "%", "green") : null);
+  const quota = row(splitQuotas ? null : five, week, !five && !week && !versions ? text("—") : null,
+    addons ? null : cache, versions, addons, splitQuotas ? cache : null);
   const project = row(
     text("📁 " + (clean(local.project) || "Codex"), "blue"),
     local.branch ? [text("⎇ "), text(clean(local.branch, 24), "yellow"), ...(local.hash ? [text(" " + clean(local.hash, 16))] : [])] : null,
     threadAge(thread.id, now),
   );
   const children = [head, quota, project];
-  if (local.instance) {
-    const { version, addons, last } = local.instance;
-    children.push(row(
-      [text("🌀 VortEX", "magenta", true), ...(version ? [text(" v" + clean(version, 20))] : [])],
-      addons ? text("🧩 " + clean(addons, 48), "cyan") : null,
-      last ? [text("last: "), text(clean(last, 70))] : null,
-    ));
-  }
+  if (local.instance?.last) children.push(row([text("last: "), text(clean(local.instance.last, 70))]));
   return { type: "col", props: { gap: 0 }, children };
 }
 
