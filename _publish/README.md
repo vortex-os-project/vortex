@@ -77,10 +77,10 @@ npx vortex source-map       # queryable map of your own source code: index / fin
 npx vortex dashboard        # local status dashboard (viewing never changes your records) (see below)
 ```
 
-`session-end` runs as a hook when a session closes. Unless the conversation
-archive is turned off (`autoRecord.archive` / `autoRecord.archiveAtEnd`), it
+`session-end` runs as a hook when a session closes. With `@vortex-os/memory-extended`
+installed, and unless the conversation archive is turned off (`autoRecord.archive` / `autoRecord.archiveAtEnd`), it
 saves the ending conversation into the archive, commits it, and pushes only if
-you opted in (`sync.autoPush`). It never blocks shutdown; anything it misses is picked up at the
+you opted in (`sync.autoPush`; the push carries every unpushed commit on the branch, not only the archive). It never blocks shutdown; anything it misses is picked up at the
 next session start.
 
 **Using one instance on several machines (synced through git)?** Session start
@@ -386,7 +386,7 @@ Each add-on installs alongside the base and extends what the agent can do withou
 - **`vortex init` folder scan.** To suggest content you might want to import, `init` does a read-only scan for common notes-folder names (e.g. an Obsidian vault, a `notes/` directory) under your home directory. It only reads directory listings to count Markdown files and surface a hint — it never copies, modifies, or transmits anything. Import happens only when you explicitly run `vortex import --from <path>`.
 - **One optional update check.** By default base runs a single npm-registry version check once per session at session start (`npm view @vortex-os/base version`) to tell you whether a newer version is published — nothing is installed automatically. Offline → silent skip; disable entirely with `updates: { check: "off" }` in `.agent/vortex.json`. Base makes no other outbound network requests. With the optional `@vortex-os/memory-extended` add-on installed, base sets semantic recall up the first time by downloading an embedding model (~470 MB once, read-only `GET` from `huggingface.co`) — in the **background**, so it never blocks session start. This is on by default (installing the add-on is the opt-in); to keep that download manual on a metered line or in CI, set `autoRecord.vectorizeAutoDownload: false` in `.agent/vortex.json` (or env `VORTEX_VECTORIZE_AUTO_DOWNLOAD=0`) and set it up yourself with `vortex vectorize` / `/recall`. Once downloaded, the model is cached per user and works offline. The add-on also feeds transcript excerpts to whatever LLM adapter you wire into its consolidation step. See that package's README for details.
 
-- **Secrets are not tracked by default.** The instance `.gitignore` excludes `data/secrets/` (and any `secrets/` or `credentials/` folder). If your instance's git remote is a private, self-hosted server you control and you deliberately want secrets versioned with everything else, opt in with `"secrets": { "trackInGit": true }` in `.agent/vortex.json` and re-include `data/secrets/` in your own `.gitignore`. The session-start report warns when tracked secret files and that option disagree, and when tracked secrets sit behind a public git host (github.com, gitlab.com, bitbucket.org, codeberg.org).
+- **Secrets are not tracked by default.** The `.gitignore` that `vortex init` writes excludes `data/secrets/` (and any `secrets/` or `credentials/` folder); `init` writes it only when the folder has none, so with an existing `.gitignore` add those lines yourself and check with `git check-ignore -v data/secrets/<file>`. If your instance's git remote is a private, self-hosted server you control and you deliberately want secrets versioned with everything else, opt in with `"secrets": { "trackInGit": true }` in `.agent/vortex.json` and re-include `data/secrets/` in your own `.gitignore`. The session-start report warns when tracked secret files and that option disagree, and when tracked secrets sit behind a public git host (github.com, gitlab.com, bitbucket.org, codeberg.org).
 
 ## Packaging notes
 

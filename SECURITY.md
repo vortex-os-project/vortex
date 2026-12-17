@@ -29,5 +29,5 @@ You should get an acknowledgement within a few days. Fixes ship as a new patch r
 ## Things that are by design
 
 - **Your instance data stays on your machine** unless you configure a git remote and push it. VortEX never uploads `data/` on its own.
-- **Secrets are not tracked by default.** The template `.gitignore` excludes `data/secrets/`. Tracking secrets in git is an explicit opt-in for self-hosted private remotes — see "Secrets policy" in `README.md`.
+- **Secrets are not tracked by default.** The `.gitignore` that `vortex init` writes (only when the folder has none) excludes `data/secrets/`; with an existing `.gitignore`, add the exclusion yourself. Tracking secrets in git is an explicit opt-in for self-hosted private remotes — see "Secrets policy" in `README.md`.
 - **Cross-vendor verification** (ontos) is off unless you opt in, and even then only short, non-sensitive excerpts pass a fail-closed privacy gate.

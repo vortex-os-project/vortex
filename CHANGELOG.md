@@ -20,6 +20,11 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Changed
+
+- READMEs and `docs/` brought up to date with base 0.18.64 for first-time visitors. The npm package descriptions and keywords of base, memory-extended, ontos, computer-use and code-map are shorter and plainer; they reach npm with each package's next release.
+- Repository tooling: the `docs-pages` pull request check and the release gate now also cover the root `README.md` (shown only on GitHub), tied to the CLI entry point and the slash-command prompts. Package READMEs stay checked at release by their `docs-version` stamp. (Not part of the published packages.)
+
 ## [@vortex-os/base 0.18.64] — 2026-12-18
 
 ### Added

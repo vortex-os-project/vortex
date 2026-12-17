@@ -25,7 +25,7 @@ VortEX gives your coding agents (Claude Code, Codex CLI, Gemini CLI, Cursor) a s
 - **A small core, guides on demand, many agents.** `AI-RULES.md` is the single source of truth: a core of under 16,000 characters — what applies on every turn, plus a table that says which guide under `.agent/guides/` to read in which situation. Each agent auto-loads a thin entry file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`) that points back to it. Your own rules live beside it in `data/` (short ones as memories, longer procedures as user guides) and are never touched by an update.
 - **Session rituals.** A session-start report (recent work, open hand-offs, warnings, update notices), automatic worklog timing, session hand-offs, a decision log, and `/agenda` and `/resume` for picking the thread back up.
 - **Two-tier memory.** `scope: always` rules load every session; everything else stays a one-line index entry until it becomes relevant.
-- **Conversation archive.** Finished sessions are normalized into `data/_session-archive/` and can be searched later.
+- **Conversation archive.** With `@vortex-os/memory-extended` installed, finished sessions are normalized into `data/_session-archive/` and can be searched later.
 - **Failure ledger.** The agent records its own mistakes by root cause; recurring ones escalate from a note, to a mandatory check, to a proposed mechanical guard.
 - **Human-readable first.** Automation is a helper, never a gatekeeper; you can always edit the Markdown directly.
 - **Three-tier privacy.** `public` / `internal` / `personal` frontmatter controls what can leave your machine in reports and exports.
@@ -122,7 +122,7 @@ VortEX never uploads `data/` on its own. (Network use is limited to the once-per
 
 ## Secrets policy
 
-By default **secrets are not tracked by git**: the `.gitignore` excludes `data/secrets/` (and any `secrets/` or `credentials/` folder).
+By default **secrets are not tracked by git**: the `.gitignore` that `vortex init` writes excludes `data/secrets/` (and any `secrets/` or `credentials/` folder). `init` writes it only when the folder has no `.gitignore` yet; if you already had one, add these lines yourself and check with `git check-ignore -v data/secrets/<file>`.
 
 Some people deliberately keep operating secrets in their instance repository, because their remote is a **private, self-hosted server they control** (for example a home Gitea) and they want the agent to remember everything in one place. VortEX supports that as an explicit opt-in:
 

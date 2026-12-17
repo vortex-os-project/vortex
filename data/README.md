@@ -32,7 +32,7 @@ A typical day flows from short-lived capture into longer-lived records. Each cat
 | `hubs/` | "Where do I find everything about topic Z?" — a landing page linking related entries across categories. | plain files you write |
 | `inbox/` | "Where does an unfiled note land before I sort it?" | plain files |
 | `_templates/` | "What is the starting skeleton for a new entry?" (in this repository's skeleton; not created by `vortex init`) | plain files |
-| `secrets/` | "Where do tokens, keys and passwords live?" — never committed by default (see below). | plain files |
+| `secrets/` | "Where do tokens, keys and passwords live?" — kept out of git by the default `.gitignore` (see below). | plain files |
 
 `vortex init` creates `_memory/`, `worklog/`, `decision-log/`, `runbooks/`, `hubs/` and `inbox/`. Other folders appear as you use VortEX (`_handoff/`, `_failures/`, `_guides/`, generated `_indexes/`) or are yours to add (`projects/`, `reference/`, `reports/`, `personal-records/`, etc.).
 
@@ -51,11 +51,11 @@ Demotion is allowed too: if a memory turns out to be situational, retire it to a
 2. **Start from a skeleton** — copy `_templates/<category>.md` if you have one (do not edit `_templates/` in place). Each skeleton carries the expected frontmatter and explains its filename rule in an HTML comment. For decisions and worklog sections, the commands below create the file for you.
 3. **Name it by the category's convention** (the skeleton's comment and the module `README.md` give the rule).
 4. **Fill in** the frontmatter (especially `created` / `updated` / `tags`) and body.
-5. **Reindex** — `npx vortex reindex` rebuilds every `_INDEX.md`; `npx vortex reindex <category>` (for example `_memory` or `worklog`) does one. It is idempotent; session start also refreshes stale indexes.
+5. **Reindex** — `npx vortex reindex` rebuilds every `_INDEX.md`; `npx vortex reindex <category>` (for example `_memory` or `worklog`) does one. It is idempotent; session start also refreshes a stale memory index (`_memory/_INDEX.md`).
 
 ## Commands that act on `data/`
 
-All are subcommands of the `vortex` CLI that ships with `@vortex-os/base` (run `npx vortex help` for the full list):
+All are subcommands of the `vortex` CLI that ships with `@vortex-os/base` (run `npx vortex --list` for the full list):
 
 | Command | Acts on | What it does |
 |---|---|---|
@@ -68,7 +68,7 @@ Inside an agent session you can also use the five slash commands `vortex init` i
 
 ## Secrets
 
-`data/secrets/` is ignored by git by default. Tracking it is an explicit opt-in, meant only for a private repository on a server you control: set `"secrets": { "trackInGit": true }` in `.agent/vortex.json` and uncomment the `!data/secrets/` lines in your `.gitignore`.
+`data/secrets/` is kept out of git by the default `.gitignore`: `vortex init` writes a `.gitignore` that excludes it only when the folder has no `.gitignore` yet; an existing `.gitignore` is never changed, so check with `git check-ignore -v data/secrets/<file>`. Tracking it is an explicit opt-in, meant only for a private repository on a server you control: set `"secrets": { "trackInGit": true }` in `.agent/vortex.json` and uncomment the `!data/secrets/` lines in your `.gitignore`.
 
 ## What this skeleton contains
 
