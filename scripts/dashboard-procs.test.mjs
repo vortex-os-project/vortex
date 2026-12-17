@@ -187,7 +187,8 @@ check("parse: blank output or a row without a numeric ProcessId is a failed prob
   const rec = { hostPid: 30, hostStart: START };
   const snap = (rows, takenAt = startMs + 60_000) => ({ rows, at: takenAt, takenAt });
   const row = (pid, start) => ({ pid, ppid: 1, name: "claude.exe", path: "", cmd: "", start });
-  const st = (r, o) => sessionHostState(r, { now: startMs + 61_000, gone: () => false, ...o });
+  // the Windows path by default: the checks must not depend on the platform the test runs on (CI runs Linux)
+  const st = (r, o) => sessionHostState(r, { now: startMs + 61_000, gone: () => false, platform: "win32", ...o });
   check("host: the recorded process in a newer snapshot is alive", st(rec, { snapshot: snap([row(30, START)]) }) === "alive");
   check("host: a pid with no process at all is gone, with or without a snapshot", st(rec, { gone: () => true }) === "gone");
   check("host: a newer snapshot without the pid is gone", st(rec, { snapshot: snap([row(31, START)]) }) === "gone");
