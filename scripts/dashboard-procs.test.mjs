@@ -200,9 +200,22 @@ check("parse: blank output or a row without a numeric ProcessId is a failed prob
     st({}, { gone: () => true }) === "unknown" && st({ hostPid: 30 }, { gone: () => true }) === "unknown" && st({ hostPid: "30", hostStart: START }, { gone: () => true }) === "unknown");
   const tok = "Fri Dec 18 01:19:29 2026";
   check("host (macOS/Linux): ps lstart equal -> alive, different -> gone, unknown -> unknown",
-    st({ hostPid: 30, hostStart: tok }, { posixStart: () => tok }) === "alive" &&
-    st({ hostPid: 30, hostStart: tok }, { posixStart: () => "Fri Dec 18 01:19:30 2026" }) === "gone" &&
-    st({ hostPid: 30, hostStart: tok }, { posixStart: () => null }) === "unknown");
+    st({ hostPid: 30, hostStart: tok }, { platform: "darwin", posixStart: () => tok }) === "alive" &&
+    st({ hostPid: 30, hostStart: tok }, { platform: "darwin", posixStart: () => "Fri Dec 18 01:19:30 2026" }) === "gone" &&
+    st({ hostPid: 30, hostStart: tok }, { platform: "darwin", posixStart: () => null }) === "unknown");
+  // PR #74 bot round 1: a board written on another system (WSL vs Windows) names a pid of another process table
+  const dead = { gone: () => true, posixStart: () => "x", snapshot: snap([]) };
+  check("host: a start token of another platform's form is unknown, before the pid is looked at",
+    st({ hostPid: 26681, hostStart: "proc:123" }, { ...dead, platform: "win32" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: tok }, { ...dead, platform: "win32" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: START }, { ...dead, platform: "linux" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: tok }, { ...dead, platform: "linux" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: "proc:123" }, { ...dead, platform: "darwin" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: START }, { ...dead, platform: "darwin" }) === "unknown");
+  check("host: this platform's own form still reaches the pid check",
+    st({ hostPid: 30, hostStart: START }, { ...dead, platform: "win32" }) === "gone" &&
+    st({ hostPid: 30, hostStart: "proc:123" }, { ...dead, platform: "linux" }) === "gone" &&
+    st({ hostPid: 30, hostStart: tok }, { ...dead, platform: "darwin" }) === "gone");
 }
 
 {
@@ -215,10 +228,11 @@ check("parse: blank output or a row without a numeric ProcessId is a failed prob
   check("linux: an unreadable or malformed stat gives null (unknown)",
     linuxStartToken(1, () => { throw new Error("ENOENT"); }) === null && linuxStartToken(1, () => "1 (x) S") === null);
   const rec = { hostPid: 1, hostStart: "proc:26681" };
+  const L = { platform: "linux", gone: () => false };
   check("linux: same token alive, another token gone, unreadable unknown",
-    sessionHostState(rec, { gone: () => false, posixStart: (p) => linuxStartToken(p, () => stat) }) === "alive" &&
-    sessionHostState(rec, { gone: () => false, posixStart: (p) => linuxStartToken(p, () => odd) }) === "gone" &&
-    sessionHostState(rec, { gone: () => false, posixStart: () => null }) === "unknown");
+    sessionHostState(rec, { ...L, posixStart: (p) => linuxStartToken(p, () => stat) }) === "alive" &&
+    sessionHostState(rec, { ...L, posixStart: (p) => linuxStartToken(p, () => odd) }) === "gone" &&
+    sessionHostState(rec, { ...L, posixStart: () => null }) === "unknown");
 }
 
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");

@@ -121,10 +121,18 @@ export function filetimeMs(s) {
 //   the host started that lacks the pid, or holds it with another start time (the pid was reused), means gone.
 // - elsewhere: posixStart(pid) = the pid's current start token in the recorder's form, null when unknown
 //   (Linux: linuxStartToken below; macOS: `ps` lstart under LC_ALL=C, TZ=UTC).
-// A record without these fields (older recorder, lookup failed) is "unknown": the time-based rules apply.
-export function sessionHostState(rec, { snapshot = null, now = Date.now(), gone = () => null, posixStart = null } = {}) {
+// A record without these fields (older recorder, lookup failed) is "unknown": the time-based rules apply. So is a
+// record written on another system (a WSL board read by a Windows dashboard, or the reverse): its pid belongs to
+// another process table, so its start token must be in this platform's form before the pid is looked at.
+const START_FORMS = {
+  win32: /^\d{1,20}$/,
+  linux: /^proc:\d+$/,
+  other: /^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/, // ps lstart, LC_ALL=C (macOS)
+};
+export function sessionHostState(rec, { snapshot = null, now = Date.now(), gone = () => null, posixStart = null, platform = process.platform } = {}) {
   const pid = rec && rec.hostPid, start = rec && rec.hostStart;
   if (!Number.isInteger(pid) || pid <= 0 || typeof start !== "string" || !start) return "unknown";
+  if (!(START_FORMS[platform] ?? START_FORMS.other).test(start)) return "unknown";
   if (gone(pid) === true) return "gone";
   if (posixStart) {
     const cur = posixStart(pid);
