@@ -277,7 +277,7 @@ The installer keeps existing providers, explicit opt-outs and conflicting server
 The footer shows up to four rows, depending on the terminal and the fields Codex supplies.
 
 1. Model, reasoning level, context used, local time and cost when available.
-2. Remaining five-hour and weekly allowances, reset times and input cache percentage. Inside the chosen instance, this row also shows the base and add-on versions. When the add-ons need room, the five-hour allowance moves to the first row. A dash means no matching allowance was reported outside an instance.
+2. Remaining five-hour and weekly allowances, reset times and input cache percentage. Inside the chosen instance, this row also shows the base and add-on versions. With add-ons and both allowances, the five-hour allowance moves to the first row. With add-ons and fewer allowances, the cache percentage moves there instead. A dash means no matching allowance was reported outside an instance.
 3. Project folder and thread age when available. Inside the chosen instance, including its subfolders, the folder label stays on the instance root alongside its Git branch and short commit ID. Elsewhere it follows the current folder.
 4. Inside that instance, the latest worklog filename.
 

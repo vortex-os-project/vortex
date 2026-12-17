@@ -110,11 +110,12 @@ hours, is dropped. A session that Claude Code continued under a new session id
 it) counts as ended too: no SessionEnd comes for the old id, so its file would
 otherwise keep showing it, and any sub-agent it started, as running.
 The hook also records the Claude Code process behind each session (`hostPid`
-and `hostStart`, looked up on the record's first event, on SessionStart of a
-known session, and on a prompt after the recorded process is gone). A session
+and `hostStart`, looked up on the record's first event, on any SessionStart of
+a known session, and on a prompt when the record has no process details or the
+recorded process is gone). A session
 whose recorded process has exited, or whose process ID now belongs to a newer
 process, is dropped with its sub-agents even when the window closed mid-turn.
-Records without these fields keep the time rules. A resumed session is shown
+Until a record has these fields, the time rules apply. A resumed session is shown
 idle.
 
 For Codex, the board reads local JSONL files in `~/.codex/sessions` that
@@ -132,7 +133,7 @@ has been idle for over 30 minutes and no descendants are active. Background
 `codex exec` reviews remain on their launching Claude session.
 On Windows, when a fresh process list shows no interactive Codex process,
 waiting, running and unconfirmed Codex items older than that list are hidden.
-Without a usable list the 30-minute rule applies.
+Otherwise, or without a usable list, the existing time limits apply.
 The reader needs session metadata in the first 64 KiB. If a turn spans more
 than 8 MiB, it can take several refreshes to confirm its state. Each pass
 resumes at a line boundary when possible, so a complete record that crosses

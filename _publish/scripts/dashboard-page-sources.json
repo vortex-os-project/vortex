@@ -70,7 +70,8 @@
       "dashboard/now-extract.mjs",
       "plugins/session-rituals/src/now-board.ts",
       "plugins/session-rituals/src/host-process.ts",
-      "dashboard/procs.mjs"
+      "dashboard/procs.mjs",
+      "plugins/session-rituals/src/codex-statusline.ts"
     ],
     "dashboard/pages/vortex-transcript-flow.html": [
       "modules/memory-extended/src/sessionArchive/",
