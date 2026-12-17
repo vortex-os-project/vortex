@@ -33,7 +33,7 @@ import { openApprovals, ID_RE } from "./now-approvals.mjs";
 import { parseNowSources, lookupEntry, buildSnapshot, canonicalSnapshot, sendSnapshot, probeTls, feedErrorText, tlsVerificationDisabled, approveStep, revokeStep, recordKey, routeEntry, FEED_TIMEOUT_MS, FEED_MAX_BYTES } from "./now-feeds.mjs";
 import { createUsage } from "./usage.mjs";
 import { auditFixOutcome } from "./audit-result.mjs";
-import { visibleCodexItems, createProcessSnapshot, agentCounts, agentSessionTotal, codexCount, extractionWorkerPids, extractionRuns } from "./procs.mjs";
+import { visibleCodexItems, sessionHostState, linuxStartToken, PROC_SNAPSHOT_MS, PROC_RETAIN_MS, PROC_TIMEOUT_MS, createProcessSnapshot, agentCounts, agentSessionTotal, codexCount, extractionWorkerPids, extractionRuns } from "./procs.mjs";
 import { readFile as readFileAsync } from "node:fs/promises";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1500,6 +1500,46 @@ function nowSubagentModel(sessionTranscript, taskId) {
   return nowModelEffort(sessionTranscript.slice(0, -6) + sep + "subagents" + sep + "agent-" + taskId + ".jsonl", "claude");
 }
 
+// ── is a session's Claude Code process still running? (procs.mjs sessionHostState) ──
+// ESRCH only: any other answer (EPERM = a process we may not signal) proves nothing
+function nowPidGone(pid) {
+  try { process.kill(pid, 0); return false; } catch (e) { return e && e.code === "ESRCH" ? true : null; }
+}
+// macOS: the pid's `ps` lstart (LC_ALL=C, TZ=UTC, as the recorder wrote it), refreshed in the background at most every
+// PROC_SNAPSHOT_MS per pid; a caller never waits (null until the first answer, or after failures for PROC_RETAIN_MS)
+const nowPosixStarts = new Map(); // pid -> { at, token, flight }
+function nowPosixStart(pid) {
+  const now = Date.now();
+  let e = nowPosixStarts.get(pid);
+  if (!e) {
+    if (nowPosixStarts.size >= 200) nowPosixStarts.clear();
+    e = { at: 0, token: null, flight: false, triedAt: -Infinity };
+    nowPosixStarts.set(pid, e);
+  }
+  if (!e.flight && now - e.triedAt >= PROC_SNAPSHOT_MS) {
+    e.flight = true;
+    e.triedAt = now;
+    try {
+      execFile("ps", ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: PROC_TIMEOUT_MS, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
+        e.flight = false;
+        const t = String(stdout || "").trim().split(/\s+/).join(" ");
+        // a failed probe forgets the last answer: "unknown", never a stale "alive"
+        e.token = !err && t ? t : null;
+        e.at = Date.now();
+      });
+    } catch { e.flight = false; }
+  }
+  return e.token && now - e.at <= PROC_RETAIN_MS ? e.token : null;
+}
+function nowSessionHost(s) {
+  const win = process.platform === "win32";
+  return sessionHostState(s, {
+    snapshot: win ? procSnapshot.get() : null, now: Date.now(), gone: nowPidGone,
+    // Linux reads /proc directly (no process to start); macOS asks ps in the background
+    posixStart: win ? null : process.platform === "linux" ? linuxStartToken : nowPosixStart,
+  });
+}
+
 function localNow(nowMs, board) {
   const res = { id: "local", label: "", kind: "pc", state: "ok" };
   const meters = collector.meters(); // measured values only; none yet -> no meters key at all
@@ -1519,7 +1559,7 @@ function localNow(nowMs, board) {
     appendCodex(out, recentCodex.files, INSTANCE_ROOT, nowMs, {
       quiet: NOW_SESSION_QUIET_MS, lost: NOW_SESSION_LOST_MS, drop: NOW_SESSION_DROP_MS, keep: NOW_KEEP_FINISHED_MS,
     }, nowModelEffort);
-    if (out.items.some(i => i.state === "waiting")) out.items = visibleCodexItems(out.items, procSnapshot.get(), nowMs);
+    if (out.items.length) out.items = visibleCodexItems(out.items, procSnapshot.get(), nowMs);
   }
   const dir = join(INSTANCE_ROOT, "data", "_indexes", "now", "sessions");
   let files = [];
@@ -1534,6 +1574,8 @@ function localNow(nowMs, board) {
     }
     const age = nowMs - live;
     if (age > NOW_SESSION_DROP_MS || s.state === "ended") continue;
+    // the Claude Code process that ran it is gone (window closed mid-turn: no SessionEnd, no Stop) -> ended
+    if (nowSessionHost(s) === "gone") continue;
     const tail = typeof s.transcriptPath === "string" ? nowTranscriptEnd(s.transcriptPath) : null;
     // continued under a new session id: this session is over (its board file stays behind,
     // possibly "working" with a sub-agent "running" whose stop is reported to the new session)

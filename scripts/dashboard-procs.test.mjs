@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sessionHostState, filetimeMs, linuxStartToken } from "../dashboard/procs.mjs";
 import { PROC_NAMES, PROC_SCRIPT, PROC_SNAPSHOT_MS, PROC_RETAIN_MS, PROC_MAX_BYTES, PROC_TIMEOUT_MS, parseProcRows, createProcessSnapshot, agentCounts, agentSessionTotal, codexCount, extractionWorkerPids, extractionRuns } from "../dashboard/procs.mjs";
 
 const serverSrc = readFileSync(fileURLToPath(new URL("../dashboard/server.mjs", import.meta.url)), "utf8");
@@ -174,6 +175,65 @@ check("parse: blank output or a row without a numeric ProcessId is a failed prob
   check("autopilot: another instance's autopilot or another program is not ours", same(fn(901, 1000), { ours: false }) && same(fn(902, 1000), { ours: false }));
   check("autopilot: a pid missing from a snapshot taken after the pid file is not ours", same(fn(999, 1000), { ours: false }));
   check("autopilot: a snapshot older than the pid file (or a file of unknown age) says nothing, found or not", fn(999, 3000) === null && fn(999, Infinity) === null && fn(902, 3000) === null && fn(900, 3000) === null);
+}
+
+// ---- a session's recorded Claude Code process (hostPid + hostStart) against the snapshot ----
+{
+  check("snapshot carries each process's exact start time as a string", /CreationDate\.ToFileTimeUtc\(\)\.ToString\(\)/.test(PROC_SCRIPT) &&
+    parseProcRows(JSON.stringify([{ ProcessId: 7, Name: "claude.exe", Start: "134419979232364550" }]))[0].start === "134419979232364550" &&
+    parseProcRows(JSON.stringify([{ ProcessId: 7, Name: "claude.exe" }]))[0].start === "");
+  const START = "134419979232364550", startMs = filetimeMs(START);
+  check("FILETIME string -> epoch ms", startMs === Date.UTC(2026, 11, 17, 16, 18, 43, 236) && Number.isNaN(filetimeMs("x")) && Number.isNaN(filetimeMs(5)));
+  const rec = { hostPid: 30, hostStart: START };
+  const snap = (rows, takenAt = startMs + 60_000) => ({ rows, at: takenAt, takenAt });
+  const row = (pid, start) => ({ pid, ppid: 1, name: "claude.exe", path: "", cmd: "", start });
+  // the Windows path by default: the checks must not depend on the platform the test runs on (CI runs Linux)
+  const st = (r, o) => sessionHostState(r, { now: startMs + 61_000, gone: () => false, platform: "win32", ...o });
+  check("host: the recorded process in a newer snapshot is alive", st(rec, { snapshot: snap([row(30, START)]) }) === "alive");
+  check("host: a pid with no process at all is gone, with or without a snapshot", st(rec, { gone: () => true }) === "gone");
+  check("host: a newer snapshot without the pid is gone", st(rec, { snapshot: snap([row(31, START)]) }) === "gone");
+  check("host: the pid held by a process started at another time is gone (reuse)", st(rec, { snapshot: snap([row(30, "134419979232364551")]) }) === "gone");
+  check("host: no snapshot, an old one, one taken before the host started, or an unreadable start time is unknown",
+    st(rec, {}) === "unknown" && st(rec, { snapshot: snap([], startMs + 60_000 - PROC_SNAPSHOT_MS - PROC_TIMEOUT_MS - 2_000) }) === "unknown" &&
+    st(rec, { snapshot: snap([], startMs - 1) }) === "unknown" && st(rec, { snapshot: snap([row(30, "")]) }) === "unknown" &&
+    st(rec, { gone: () => null }) === "unknown");
+  check("host: a record without the fields (older recorder, failed lookup) is unknown",
+    st({}, { gone: () => true }) === "unknown" && st({ hostPid: 30 }, { gone: () => true }) === "unknown" && st({ hostPid: "30", hostStart: START }, { gone: () => true }) === "unknown");
+  const tok = "Fri Dec 18 01:19:29 2026";
+  check("host (macOS/Linux): ps lstart equal -> alive, different -> gone, unknown -> unknown",
+    st({ hostPid: 30, hostStart: tok }, { platform: "darwin", posixStart: () => tok }) === "alive" &&
+    st({ hostPid: 30, hostStart: tok }, { platform: "darwin", posixStart: () => "Fri Dec 18 01:19:30 2026" }) === "gone" &&
+    st({ hostPid: 30, hostStart: tok }, { platform: "darwin", posixStart: () => null }) === "unknown");
+  // PR #74 bot round 1: a board written on another system (WSL vs Windows) names a pid of another process table
+  const dead = { gone: () => true, posixStart: () => "x", snapshot: snap([]) };
+  check("host: a start token of another platform's form is unknown, before the pid is looked at",
+    st({ hostPid: 26681, hostStart: "proc:123" }, { ...dead, platform: "win32" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: tok }, { ...dead, platform: "win32" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: START }, { ...dead, platform: "linux" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: tok }, { ...dead, platform: "linux" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: "proc:123" }, { ...dead, platform: "darwin" }) === "unknown" &&
+    st({ hostPid: 30, hostStart: START }, { ...dead, platform: "darwin" }) === "unknown");
+  check("host: this platform's own form still reaches the pid check",
+    st({ hostPid: 30, hostStart: START }, { ...dead, platform: "win32" }) === "gone" &&
+    st({ hostPid: 30, hostStart: "proc:123" }, { ...dead, platform: "linux" }) === "gone" &&
+    st({ hostPid: 30, hostStart: tok }, { ...dead, platform: "darwin" }) === "gone");
+}
+
+{
+  // Linux start token from /proc/<pid>/stat (fixture: a real WSL line, 2026-12-18; starttime stayed 26681 while
+  // `ps` lstart of the same process took four values in 90 s)
+  const stat = "1 (systemd) S 0 1 1 0 -1 4194560 5315 59223 118 1263 10 17 49 43 20 0 1 0 26681 22417408 3068 18446744073709551615 1 1 0 0 0 0 671173123 4096 1260 0 0 0 17 2 0 0 0 0 0 0 0 0 0 0 0 0 0";
+  const odd = "777 (we ird) (x) S 1 777 777 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 99123 1 1 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 2 0 0 0 0 0";
+  check("linux: start token is /proc stat field 22, also with spaces and parentheses in the name",
+    linuxStartToken(1, () => stat) === "proc:26681" && linuxStartToken(777, () => odd) === "proc:99123");
+  check("linux: an unreadable or malformed stat gives null (unknown)",
+    linuxStartToken(1, () => { throw new Error("ENOENT"); }) === null && linuxStartToken(1, () => "1 (x) S") === null);
+  const rec = { hostPid: 1, hostStart: "proc:26681" };
+  const L = { platform: "linux", gone: () => false };
+  check("linux: same token alive, another token gone, unreadable unknown",
+    sessionHostState(rec, { ...L, posixStart: (p) => linuxStartToken(p, () => stat) }) === "alive" &&
+    sessionHostState(rec, { ...L, posixStart: (p) => linuxStartToken(p, () => odd) }) === "gone" &&
+    sessionHostState(rec, { ...L, posixStart: () => null }) === "unknown");
 }
 
 console.log(fails ? `\n${fails} FAIL` : "\nall PASS");
