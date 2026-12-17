@@ -1,5 +1,6 @@
 // Dashboard "running now": end-to-end checks of /api/now against a temporary instance and local fake sources.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
+import { visibleCodexItems } from "../dashboard/procs.mjs";
 import http from "node:http";
 import { spawn, execFileSync } from "node:child_process";
 import { createCodexBoard } from "../dashboard/now-codex.mjs";
@@ -343,6 +344,30 @@ ok(itm(child?.id)?.state === "done" && itm(child?.parent)?.state === "waiting" &
   mains.some((m) => m.id !== child?.parent && itm(m.id)?.state === "running"),
   "Codex completion finishes the child and leaves only its parent waiting");
 ok(!JSON.stringify(doc).includes("private-codex-"), "Codex completion text stays private");
+{
+  const at = Date.now() + 30000;
+  const native = cmd => ({ name: "codex.exe", cmd });
+  const waiting = doc.items.find(i => i.id === child.parent);
+  const visible = (rows, stamp = at, items = [waiting]) => {
+    const snap = rows && { rows, at: stamp, takenAt: stamp };
+    return visibleCodexItems(items, snap, at).includes(waiting);
+  };
+  const other = "019abcde-3000-7000-8000-000000000003";
+  ok(!visible([]), "no Codex process removes a waiting session before 30 minutes");
+  ok(visible([native("codex resume " + other)]), "the user may switch threads after resume");
+  ok(!visible([native("codex exec review")]) && !visible([], at - 15001),
+    "noninteractive reviews and a normal refresh do not bring closed sessions back");
+  const done = { ...itm(child.id) };
+  ok(visibleCodexItems([waiting, done], { rows: [], at, takenAt: at }, at).length === 1 &&
+    !done.parent, "a finished child remains without a dangling parent");
+  ok(visible([native("codex resume " + mainId)]) &&
+    visible([native("codex resume " + other), native("codex")]) &&
+    visible([{ name: "node.exe", cmd: "node @openai/codex/bin/codex.js" }]),
+    "matching resume and unidentified new launches keep the waiting session");
+  ok(visible(null) && visible([], at - 60000) && visibleCodexItems([waiting], { rows: [], at, takenAt: Date.parse(waiting.updatedAt) - 1 }, at).length === 1 &&
+    visible([native("")]), "missing, stale, pre-activity or incomplete evidence keeps the session");
+  ok(visible([], at, [waiting, child]), "a running child keeps its waiting parent");
+}
 const oldMain = new Date(Date.now() - 31 * 60000);
 // Both the file and the last event must be old for this fixture to be idle.
 writeFileSync(mainPath, jsonl([
