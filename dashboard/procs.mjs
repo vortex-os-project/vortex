@@ -9,6 +9,8 @@
 // - fresh() is the waiting form for the auto-exit check, which must never take an old or failed probe for "no session".
 // Command lines stay in this process's memory: they are matched here and never logged or sent anywhere.
 
+import { readFileSync } from "node:fs";
+
 export const PROC_NAMES = ["claude.exe", "node.exe", "npm.exe", "codex.exe", "pwsh.exe", "powershell.exe"];
 export const PROC_SNAPSHOT_MS = 15_000;
 export const PROC_RETAIN_MS = 60_000;
@@ -21,7 +23,10 @@ export const PROC_SCRIPT =
   "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " +
   "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -ErrorAction Stop -Filter \"" +
   PROC_NAMES.map((n) => `Name='${n}'`).join(" OR ") +
-  "\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine)";
+  "\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine," +
+  // start time as an exact FILETIME string (a number would lose digits in JSON); compared with the token a
+  // Claude Code session's board records for its own process (session-rituals host-process.ts)
+  "@{n='Start';e={if($_.CreationDate){$_.CreationDate.ToFileTimeUtc().ToString()}else{''}}})";
 
 // PowerShell's JSON → [{ pid, ppid, name, path, cmd }], or null when it is not a list of processes (blank output,
 // not JSON, or any row without a numeric ProcessId: a malformed answer is a failed probe, never an empty list)
@@ -33,7 +38,7 @@ export function parseProcRows(text) {
   if (v && !Array.isArray(v) && typeof v === "object") v = [v];
   if (!Array.isArray(v) || !v.every((r) => r && typeof r === "object" && Number.isInteger(r.ProcessId))) return null;
   const str = (x) => (typeof x === "string" ? x : "");
-  return v.map((r) => ({ pid: r.ProcessId, ppid: Number.isInteger(r.ParentProcessId) ? r.ParentProcessId : null, name: str(r.Name), path: str(r.ExecutablePath), cmd: str(r.CommandLine) }));
+  return v.map((r) => ({ pid: r.ProcessId, ppid: Number.isInteger(r.ParentProcessId) ? r.ParentProcessId : null, name: str(r.Name), path: str(r.ExecutablePath), cmd: str(r.CommandLine), start: str(r.Start) }));
 }
 
 // run = child_process.execFile (or a test double); now = clock
@@ -92,8 +97,52 @@ export function codexCount(rows, { interactive = false } = {}) {
   const native = rows.filter((r) => isName(r, "codex.exe") && keep(r)).length;
   return native > 0 ? native : rows.filter((r) => isName(r, "node.exe") && CODEX_JS.test(r.cmd) && keep(r)).length;
 }
+// Linux start token: "proc:" + field 22 (starttime, clock ticks since boot) of /proc/<pid>/stat, read after the
+// last ")" (the command name may hold spaces and parentheses). Unlike `ps` lstart it does not move when the wall
+// clock is adjusted. Same form as session-rituals host-process.ts linuxStartToken. null when unreadable.
+export function linuxStartToken(pid, read = (p) => readFileSync(p, "utf8")) {
+  try {
+    const s = read(`/proc/${pid}/stat`);
+    const v = s.slice(s.lastIndexOf(")") + 2).split(" ")[19];
+    return /^\d+$/.test(v ?? "") ? "proc:" + v : null;
+  } catch { return null; }
+}
+
+// FILETIME (100 ns since 1601, as a decimal string) -> epoch ms, or NaN
+export function filetimeMs(s) {
+  if (typeof s !== "string" || !/^\d{1,20}$/.test(s)) return NaN;
+  return Number(BigInt(s) / 10000n) - 11644473600000;
+}
+
+// Is the Claude Code process recorded on a session's board (hostPid + hostStart, written by the session's own
+// hooks) still the one running it? "alive" | "gone" | "unknown". Only "gone" changes what the board shows.
+// - gone(pid): true when no process has that pid at all (ESRCH), false when one does, null when unknown.
+// - Windows: the shared snapshot lists every claude.exe and node.exe with its start time. A snapshot taken after
+//   the host started that lacks the pid, or holds it with another start time (the pid was reused), means gone.
+// - elsewhere: posixStart(pid) = the pid's current start token in the recorder's form, null when unknown
+//   (Linux: linuxStartToken below; macOS: `ps` lstart under LC_ALL=C, TZ=UTC).
+// A record without these fields (older recorder, lookup failed) is "unknown": the time-based rules apply.
+export function sessionHostState(rec, { snapshot = null, now = Date.now(), gone = () => null, posixStart = null } = {}) {
+  const pid = rec && rec.hostPid, start = rec && rec.hostStart;
+  if (!Number.isInteger(pid) || pid <= 0 || typeof start !== "string" || !start) return "unknown";
+  if (gone(pid) === true) return "gone";
+  if (posixStart) {
+    const cur = posixStart(pid);
+    return typeof cur === "string" && cur ? (cur === start ? "alive" : "gone") : "unknown";
+  }
+  const startMs = filetimeMs(start);
+  if (!snapshot || now - snapshot.at > PROC_SNAPSHOT_MS + PROC_TIMEOUT_MS || !(snapshot.takenAt > startMs)) return "unknown";
+  const row = snapshot.rows.find((r) => r.pid === pid);
+  if (!row) return "gone";
+  if (!row.start) return "unknown";
+  return row.start === start ? "alive" : "gone";
+}
+
 // Called before other hosts are added. Only a fresh, unambiguous process list
-// can shorten the board's idle timeout. Never infer identity from prompt text.
+// can shorten the board's timeouts. Never infer identity from prompt text.
+// With no interactive Codex process at all, no Codex thread can be waiting or
+// working: such items whose last activity is older than the list are dropped
+// (a window closed mid-turn otherwise shows "running", then "unknown", for hours).
 export function visibleCodexItems(items, snapshot, now) {
   // Allow the previous answer during a normal asynchronous refresh.
   if (!snapshot || now - snapshot.at > PROC_SNAPSHOT_MS + PROC_TIMEOUT_MS) return items;
@@ -106,10 +155,11 @@ export function visibleCodexItems(items, snapshot, now) {
         !/^(?:"[^"]+"|\S+)\s+(?:"[^"]*codex\.js"|\S*codex\.js)\s+exec(?:\s|$)/i.test(cmd)) return items;
   }
 
+  const stale = (i) => Date.parse(i.updatedAt) < snapshot.takenAt;
   const byId = new Map(items.map(i => [i.id, i]));
   const parents = new Set();
   for (const item of items) {
-    if (item.state !== "running" && item.state !== "unknown") continue;
+    if ((item.state !== "running" && item.state !== "unknown") || stale(item)) continue;
     let id = item.parent;
     while (id && !parents.has(id)) {
       parents.add(id);
@@ -118,8 +168,7 @@ export function visibleCodexItems(items, snapshot, now) {
   }
   const removed = new Set();
   const visible = items.filter(i => {
-    if (i.state !== "waiting" || parents.has(i.id) ||
-        !(Date.parse(i.updatedAt) < snapshot.takenAt)) return true;
+    if (!["waiting", "running", "unknown"].includes(i.state) || parents.has(i.id) || !stale(i)) return true;
     removed.add(i.id);
     return false;
   });

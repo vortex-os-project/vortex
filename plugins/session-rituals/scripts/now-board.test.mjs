@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir, topicOf, PASTED_TOPIC } from "../dist/now-board.js";
@@ -440,4 +441,136 @@ test("round 1: a malformed supersededPrompts field in the board file does not br
   const s = applyNowEvent(broken, ev({ hook_event_name: "UserPromptSubmit", prompt: "B", prompt_id: "p-B" }), "/inst", T0 + 5_000);
   assert.equal(s.promptId, "p-B");
   assert.deepEqual(s.supersededPrompts.map((x) => x.id), ["p-A"]);
+});
+
+// ── which Claude Code process runs the session (host-process.ts) ──
+import { findHost, parseWindowsRows, parsePosixRows, isClaudeHost, lookupHostProcess, linuxStartToken } from "../dist/host-process.js";
+import { needsHostLookup } from "../dist/now-board.js";
+
+test("host: the nearest Claude Code ancestor of the hook, with its start token", () => {
+  // observed on Windows 2026-12-18: node.exe -> bash.exe x3 -> claude.exe -> pwsh.exe
+  const rows = parseWindowsRows(JSON.stringify([
+    { ProcessId: 50, ParentProcessId: 40, Name: "node.exe", CommandLine: "node vortex.mjs now-record", Start: "1" },
+    { ProcessId: 40, ParentProcessId: 30, Name: "bash.exe", CommandLine: "bash -c x", Start: "2" },
+    { ProcessId: 30, ParentProcessId: 20, Name: "claude.exe", CommandLine: "claude", Start: "134419979232364550" },
+    { ProcessId: 20, ParentProcessId: 10, Name: "claude.exe", CommandLine: "claude", Start: "9" },
+  ]));
+  assert.deepEqual(findHost(rows, 40), { pid: 30, start: "134419979232364550" });
+  // no Claude ancestor, a broken chain, or a cycle -> unknown
+  assert.equal(findHost(rows.filter((r) => r.pid !== 30 && r.pid !== 20), 40), null);
+  assert.equal(findHost(rows, 99), null);
+  assert.equal(findHost([{ pid: 1, ppid: 2, name: "a", cmd: "", start: "" }, { pid: 2, ppid: 1, name: "b", cmd: "", start: "" }], 1), null);
+  // a Claude process without a readable start time is unknown, not "found"
+  assert.equal(findHost([{ pid: 1, ppid: 0, name: "claude.exe", cmd: "", start: "" }], 1), null);
+  assert.equal(parseWindowsRows("not json"), null);
+  assert.equal(parseWindowsRows(JSON.stringify([{ Name: "x" }])), null);
+});
+
+test("host: Claude Code is the native binary or node running the npm package", () => {
+  const r = (name, cmd) => ({ pid: 1, ppid: 0, name, cmd, start: "s" });
+  assert.ok(isClaudeHost(r("claude.exe", "")));
+  assert.ok(isClaudeHost(r("claude", "claude --resume x")));
+  assert.ok(isClaudeHost(r("2.1.0", "/Users/u/.local/share/claude/versions/2.1.0")));
+  assert.ok(isClaudeHost(r("node.exe", "node C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js")));
+  assert.ok(isClaudeHost(r("node", "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js")));
+  assert.ok(!isClaudeHost(r("node.exe", "node vortex.mjs now-record")));
+  assert.ok(!isClaudeHost(r("bash", "bash -c claude")));
+});
+
+test("host: ps output (C locale) parses into rows with a whitespace-normalized lstart token", () => {
+  const rows = parsePosixRows([
+    "  501     1 Fri Dec  4 09:01:02 2026 /bin/zsh -l",
+    "  777   501 Fri Dec 18 01:19:29 2026 claude --resume abc",
+    "  900   777 Fri Dec 18 01:20:00 2026 node /x/vortex.mjs now-record",
+    "garbage",
+  ].join("\n"));
+  assert.deepEqual(findHost(rows, 900), { pid: 777, start: "Fri Dec 18 01:19:29 2026" });
+  assert.equal(rows[0].start, "Fri Dec 4 09:01:02 2026");
+  assert.equal(parsePosixRows(""), null);
+});
+
+test("host: a failing or slow listing gives null, never an exception", () => {
+  assert.equal(lookupHostProcess(() => { throw new Error("timeout"); }, "win32", 1), null);
+  assert.equal(lookupHostProcess(() => "", "linux", 1), null);
+  const out = JSON.stringify([{ ProcessId: 5, ParentProcessId: 4, Name: "claude.exe", CommandLine: "", Start: "77" }]);
+  assert.deepEqual(lookupHostProcess(() => out, "win32", 5), { pid: 5, start: "77" });
+});
+
+test("host: recorded on creation, replaced on a resume, cleared when a lookup finds nothing", () => {
+  const H = { pid: 30, start: "s1" };
+  let s = applyNowEvent(null, ev({ hook_event_name: "UserPromptSubmit", prompt: "go" }), "/inst", T0, H);
+  assert.equal(s.hostPid, 30);
+  assert.equal(s.hostStart, "s1");
+  // not looked up this time -> kept
+  s = applyNowEvent(s, ev({ hook_event_name: "Stop" }), "/inst", T0 + 1000);
+  assert.equal(s.hostPid, 30);
+  // the window closed mid-turn, then the session was resumed in a new process: new host, idle
+  s = applyNowEvent({ ...s, state: "working" }, ev({ hook_event_name: "SessionStart", source: "resume" }), "/inst", T0 + 2000, { pid: 31, start: "s2" });
+  assert.equal(s.hostPid, 31);
+  assert.equal(s.state, "idle");
+  // compaction (which can run inside a turn) keeps the state
+  s = applyNowEvent({ ...s, state: "working" }, ev({ hook_event_name: "SessionStart", source: "compact" }), "/inst", T0 + 3000, { pid: 31, start: "s2" });
+  assert.equal(s.state, "working");
+  // a lookup that found nothing must not leave a stale host behind
+  s = applyNowEvent(s, ev({ hook_event_name: "SessionStart", source: "resume" }), "/inst", T0 + 4000, null);
+  assert.equal(s.hostPid, undefined);
+  assert.equal(s.hostStart, undefined);
+  // an older lookup handled late does not overwrite a newer one
+  s = applyNowEvent(s, ev({ hook_event_name: "SessionStart", source: "resume" }), "/inst", T0 + 6000, { pid: 40, start: "n" });
+  s = applyNowEvent(s, ev({ hook_event_name: "UserPromptSubmit", prompt: "x" }), "/inst", T0 + 5000, { pid: 39, start: "o" });
+  assert.equal(s.hostPid, 40);
+  // SessionStart never creates a record
+  assert.equal(applyNowEvent(null, ev({ hook_event_name: "SessionStart", source: "startup" }), "/inst", T0, H), null);
+});
+
+test("host: looked up only on the record's first event, a resume, or a prompt whose host is missing or gone", () => {
+  const p = (e, o = {}) => ev({ hook_event_name: e, ...o });
+  const rec = { hostPid: process.pid, hostStart: "s" };
+  assert.equal(needsHostLookup(null, p("UserPromptSubmit")), true);
+  assert.equal(needsHostLookup(null, p("PostToolUse")), true);
+  assert.equal(needsHostLookup(null, p("SessionStart")), false);
+  assert.equal(needsHostLookup(null, p("SessionEnd")), false);
+  assert.equal(needsHostLookup(rec, p("SessionStart", { source: "resume" })), true);
+  assert.equal(needsHostLookup(rec, p("UserPromptSubmit")), false);
+  assert.equal(needsHostLookup(rec, p("Stop")), false);
+  assert.equal(needsHostLookup({}, p("UserPromptSubmit")), true);
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  assert.equal(needsHostLookup({ hostPid: dead, hostStart: "s" }, p("UserPromptSubmit")), true);
+});
+
+test("host: recordNowEvent writes the looked-up host and looks up only when needed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nowhost-"));
+  try {
+    let calls = 0;
+    const lookupHost = () => { calls++; return { pid: process.pid, start: "tok" }; };
+    assert.equal(recordNowEvent(root, JSON.stringify(ev({ hook_event_name: "UserPromptSubmit", prompt: "hi" })), T0, { lookupHost }), "written");
+    assert.equal(recordNowEvent(root, JSON.stringify(ev({ hook_event_name: "Stop" })), T0 + 1000, { lookupHost }), "written");
+    assert.equal(recordNowEvent(root, JSON.stringify(ev({ hook_event_name: "UserPromptSubmit", prompt: "again" })), T0 + 2000, { lookupHost }), "written");
+    assert.equal(calls, 1);
+    const s = JSON.parse(await readFile(join(nowBoardDir(root), SID + ".json"), "utf8"));
+    assert.equal(s.hostPid, process.pid);
+    assert.equal(s.hostStart, "tok");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("host (round 1): ps runs under the C locale and UTC, so a time zone change cannot alter the start token", () => {
+  let seen;
+  lookupHostProcess((cmd, args, opts) => { seen = { cmd, args, env: opts.env }; return ""; }, "darwin", 1);
+  assert.equal(seen.cmd, "ps");
+  assert.equal(seen.env.LC_ALL, "C");
+  assert.equal(seen.env.TZ, "UTC");
+});
+
+test("host (round 2): on Linux the start token comes from /proc (stable under clock adjustments), not ps lstart", () => {
+  const ps = "  777   501 Thu Dec 17 16:57:23 2026 claude\n  900   777 Thu Dec 17 16:57:30 2026 node hook\n";
+  assert.deepEqual(lookupHostProcess(() => ps, "linux", 900, (pid) => (pid === 777 ? "proc:26681" : null)), { pid: 777, start: "proc:26681" });
+  // an unreadable /proc entry: unknown rather than an lstart token that can drift
+  assert.equal(lookupHostProcess(() => ps, "linux", 900, () => null), null);
+  // macOS keeps the lstart text
+  assert.deepEqual(lookupHostProcess(() => ps, "darwin", 900, () => "proc:1"), { pid: 777, start: "Thu Dec 17 16:57:23 2026" });
+  const stat = "1 (sys temd) (x) S 0 1 1 0 -1 4194560 5315 59223 118 1263 10 17 49 43 20 0 1 0 26681 22417408 3068 18446744073709551615 1 1 0";
+  assert.equal(linuxStartToken(1, () => stat), "proc:26681");
+  assert.equal(linuxStartToken(1, () => { throw new Error("ENOENT"); }), null);
 });

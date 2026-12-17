@@ -17,7 +17,14 @@
  *  - PreToolUse/PostToolUse (Agent, Task, Bash) → a subagent or background
  *    command appears the moment it starts; a foreground `codex exec`
  *    cross-check shows while it runs. Other Bash calls return before any IO.
- *  - SessionEnd       → the session's file is removed.
+ *  - SessionEnd       → the session is marked ended.
+ *  - SessionStart     → only for a session already on the board (a resume):
+ *                       which process runs it now; a resumed session is idle.
+ *
+ * Which Claude Code process runs the session (`hostPid` + `hostStart`,
+ * host-process.ts) is looked up when the record is created, on SessionStart,
+ * and on a prompt when the recorded one is gone — so the dashboard can drop a
+ * session whose window closed mid-turn instead of showing it "working" for hours.
  *
  * Config: `.agent/vortex.json → dashboard.nowBoard: false` turns recording off
  * (the hook stays wired and no-ops).
@@ -26,12 +33,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { vortexHookCommand } from "./hook-command.js";
+import { lookupHostProcess, type HostProcess } from "./host-process.js";
 
 /** Hook command (instance-relative via CLAUDE_PROJECT_DIR so a session that `cd`s elsewhere still records here). */
 export const NOW_RECORD_COMMAND = vortexHookCommand("now-record");
 export const NOW_RECORD_TOOL_MATCHER = "Agent|Task|Bash|TaskStop";
 /** Events wired without a matcher. */
-export const NOW_RECORD_EVENTS = ["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd"] as const;
+export const NOW_RECORD_EVENTS = ["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd", "SessionStart"] as const;
 /** Events wired with NOW_RECORD_TOOL_MATCHER. */
 export const NOW_RECORD_TOOL_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"] as const;
 
@@ -68,6 +76,9 @@ export interface NowSession {
   /** earlier prompt ids replaced by a newer prompt, with when that happened — a Stop of
    *  theirs arriving afterwards must not idle the session */
   supersededPrompts?: { id: string; at: number }[];
+  /** the Claude Code process running the session and its start token (host-process.ts); absent = unknown */
+  hostPid?: number;
+  hostStart?: string;
 }
 
 const KEEP_FINISHED_MS = 15 * 60 * 1000;
@@ -333,7 +344,7 @@ function registerTask(s: NowSession, t: Omit<NowTask, "startedAt" | "updatedAt" 
 export function nowEventIrrelevant(p: Record<string, unknown>): boolean {
   if (typeof p.session_id !== "string" || !p.session_id) return true;
   const ev = String(p.hook_event_name ?? "");
-  if (!["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"].includes(ev)) return true;
+  if (!["UserPromptSubmit", "Stop", "StopFailure", "SubagentStop", "SessionEnd", "SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure"].includes(ev)) return true;
   if (ev !== "PreToolUse" && ev !== "PostToolUse" && ev !== "PostToolUseFailure") return false;
   const tool = String(p.tool_name ?? "");
   const input = (p.tool_input && typeof p.tool_input === "object" ? p.tool_input : {}) as Record<string, unknown>;
@@ -361,8 +372,11 @@ export function applyNowEvent(
   p: Record<string, unknown>,
   root: string,
   nowMs: number,
+  host?: HostProcess | null,
 ): NowSession | null {
   if (nowEventIrrelevant(p)) return null;
+  // SessionStart never creates a record: a new session appears with its first prompt
+  if (String(p.hook_event_name ?? "") === "SessionStart" && !prev) return null;
   const ev = String(p.hook_event_name ?? "");
   const now = new Date(nowMs).toISOString();
   const tool = String(p.tool_name ?? "");
@@ -376,6 +390,17 @@ export function applyNowEvent(
   if (s.state === "ended" && (s.at.state ?? 0) > nowMs) return null;
   if (typeof p.cwd === "string") s.cwd = basename(p.cwd);
   if (typeof p.transcript_path === "string") s.transcriptPath = p.transcript_path;
+  // host: a lookup result replaces the stored one (null = looked up, not found -> unknown);
+  // undefined = not looked up this time, keep what is stored
+  if (host !== undefined && newer(s, "host", nowMs)) {
+    if (host) {
+      s.hostPid = host.pid;
+      s.hostStart = host.start;
+    } else {
+      delete s.hostPid;
+      delete s.hostStart;
+    }
+  }
   const setState = (st: NowSession["state"]) => {
     if (!newer(s, "state", nowMs)) return;
     if (s.state !== st) s.since = now;
@@ -384,6 +409,11 @@ export function applyNowEvent(
 
   if (ev === "SessionEnd") {
     setState("ended");
+  } else if (ev === "SessionStart") {
+    // a resumed session waits for input (its record may still say "working" from a window
+    // that closed mid-turn); startup/clear/compact leave the state alone (compaction can
+    // run inside a turn)
+    if (p.source === "resume") setState("idle");
   } else if (ev === "UserPromptSubmit") {
     setState("working");
     const topic = topicOf(p.prompt);
@@ -560,7 +590,38 @@ function sweepBoard(dir: string, keep: string, nowMs: number): void {
  * START time (the CLI passes `performance.timeOrigin`), which orders events that
  * the async hooks hand over out of order. Never throws.
  */
-export function recordNowEvent(root: string, payload: string, nowMs = Date.now()): "skipped" | "written" | "error" {
+/** Whether a pid names no process at all (ESRCH). Alive, or not allowed to ask (EPERM), is false. */
+function pidGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "ESRCH";
+  }
+}
+
+/**
+ * Whether this event should (re)learn which process runs the session — a process
+ * listing costs about half a second on Windows, so only: the record's first event,
+ * a SessionStart of a known session (resume: a new process), and a prompt whose
+ * recorded host is missing or gone (a record written before this field existed,
+ * or a session continued in a new window without SessionStart reaching us).
+ */
+export function needsHostLookup(prev: NowSession | null, p: Record<string, unknown>): boolean {
+  const ev = String(p.hook_event_name ?? "");
+  if (ev === "SessionEnd") return false;
+  if (ev === "SessionStart") return !!prev;
+  if (!prev) return true;
+  if (ev !== "UserPromptSubmit") return false;
+  return !Number.isInteger(prev.hostPid) || !prev.hostStart || pidGone(prev.hostPid as number);
+}
+
+export interface RecordOptions {
+  /** the host lookup (tests inject one); default host-process.ts */
+  lookupHost?: () => HostProcess | null;
+}
+
+export function recordNowEvent(root: string, payload: string, nowMs = Date.now(), opts: RecordOptions = {}): "skipped" | "written" | "error" {
   try {
     const p = JSON.parse(payload) as Record<string, unknown>;
     const sid = safeId(String(p.session_id ?? ""));
@@ -570,6 +631,16 @@ export function recordNowEvent(root: string, payload: string, nowMs = Date.now()
     const dir = nowBoardDir(root);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, sid + ".json");
+    // the lookup runs OUTSIDE the lock (it can take a second); the record read here only decides
+    // whether to look, the locked read below is the one applied
+    let host: HostProcess | null | undefined;
+    let peek: NowSession | null = null;
+    try {
+      peek = JSON.parse(readFileSync(file, "utf8")) as NowSession;
+    } catch {
+      peek = null;
+    }
+    if (needsHostLookup(peek, p)) host = (opts.lookupHost ?? lookupHostProcess)();
     const res = withLock(file + ".lock", () => {
       let prev: NowSession | null = null;
       if (existsSync(file)) {
@@ -579,7 +650,7 @@ export function recordNowEvent(root: string, payload: string, nowMs = Date.now()
           prev = null;
         }
       }
-      const next = applyNowEvent(prev, p, root, nowMs);
+      const next = applyNowEvent(prev, p, root, nowMs, host);
       if (next === null) return "skipped" as const;
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(next), "utf8");

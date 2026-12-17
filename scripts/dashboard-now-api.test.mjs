@@ -1,8 +1,8 @@
 // Dashboard "running now": end-to-end checks of /api/now against a temporary instance and local fake sources.
 // Run: node scripts/<this file> (part of `npm run test:tooling`). Exit code 1 on any FAIL.
-import { visibleCodexItems } from "../dashboard/procs.mjs";
+import { visibleCodexItems, linuxStartToken } from "../dashboard/procs.mjs";
 import http from "node:http";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createCodexBoard } from "../dashboard/now-codex.mjs";
 import { openSync, utimesSync, readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,6 +89,18 @@ const workingBoard = (sessionId, transcriptPath, at) => JSON.stringify({
 const boards = join(root, "data", "_indexes", "now", "sessions");
 writeFileSync(join(boards, "t1.json"), workingBoard("turnendA", turnT, { state: nowMs0 - 40_000 }));
 writeFileSync(join(boards, "t2.json"), workingBoard("turnendB", turnT, { state: nowMs0 - 20_000 }));
+// the Claude Code process recorded on the board (hostPid + hostStart): a window closed mid-turn leaves the
+// board "working" with no SessionEnd. Gone pid -> hidden at once; the pid held by another process (another
+// start time) -> hidden; the recorded process itself -> shown; no fields -> the time rules as before (s1).
+const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+const ownStart = process.platform === "linux" ? linuxStartToken(process.pid) : process.platform === "win32"
+  ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}").CreationDate.ToFileTimeUtc().ToString()`], { encoding: "utf8" }).trim()
+  : execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).trim().split(/\s+/).join(" ");
+const hostBoard = (sessionId, hostPid, hostStart) => JSON.stringify({ ...JSON.parse(workingBoard(sessionId, turnT, { state: nowMs0 }) ), hostPid, hostStart,
+  tasks: { ["sub-" + sessionId]: { id: "sub-" + sessionId, type: "subagent", title: "s", status: "running", startedAt: iso(nowMs0), updatedAt: iso(nowMs0) } } });
+writeFileSync(join(boards, "h1.json"), hostBoard("hostdead", deadPid, "132000000000000000"));
+writeFileSync(join(boards, "h2.json"), hostBoard("hostreus", process.pid, process.platform === "win32" ? "132000000000000000" : "Thu Jan  1 00:00:00 1970"));
+writeFileSync(join(boards, "h3.json"), hostBoard("hostlive", process.pid, ownStart));
 // a session the host continued under a NEW session id: its transcript ends with a "continued-in"
 // record and no SessionEnd ever comes for the old id, so its board file stays behind ("working",
 // a sub-agent still "running"). The session is over: hidden, with its tasks, as long as no conversation
@@ -265,6 +277,13 @@ ok(itm("local:t:resumed1")?.model === "claude-sonnet-5-5" && itm("local:t:resume
 ok(itm("local:t:real1")?.model === undefined && itm("local:t:real1")?.effort === undefined, "a shell task has no model or effort");
 const sst = (sid) => doc.items.find((i) => i.id === "local:s:" + sid)?.state;
 ok(sst("turnendA") === "waiting", `a turn end written after the board went working shows idle (state=${sst("turnendA")})`);
+{
+  const d = await nowUntil((x) => !x.items.some((i) => i.id === "local:s:hostreus") && x.items.some((i) => i.id === "local:s:hostlive"));
+  const has = (id) => d.items.some((i) => i.id === id);
+  ok(!has("local:s:hostdead") && !has("local:t:sub-hostdead"), "a session whose recorded Claude Code process is gone is hidden with its running sub-agent");
+  ok(!has("local:s:hostreus") && !has("local:t:sub-hostreus"), "a recorded pid now held by another process (another start time) is hidden");
+  ok(d.items.find((i) => i.id === "local:s:hostlive")?.state === "running" && has("local:t:sub-hostlive"), "a session whose recorded process still runs is shown as before");
+}
 ok(sst("turnendB") === "running", `a turn end older than the board's working mark does not (state=${sst("turnendB")})`);
 ok(sst("dirpath1") === "running", `a non-file transcript path is not opened and does not break the board (state=${sst("dirpath1")})`);
 if (fifoMade) ok(sst("fifopath") === "running", `a FIFO transcript path does not hang the board (state=${sst("fifopath")})`);
@@ -366,7 +385,16 @@ ok(!JSON.stringify(doc).includes("private-codex-"), "Codex completion text stays
     "matching resume and unidentified new launches keep the waiting session");
   ok(visible(null) && visible([], at - 60000) && visibleCodexItems([waiting], { rows: [], at, takenAt: Date.parse(waiting.updatedAt) - 1 }, at).length === 1 &&
     visible([native("")]), "missing, stale, pre-activity or incomplete evidence keeps the session");
-  ok(visible([], at, [waiting, child]), "a running child keeps its waiting parent");
+  ok(!visible([], at, [waiting, child]) && visibleCodexItems([waiting, child], { rows: [], at, takenAt: at }, at).length === 0,
+    "with no Codex process a running child closed mid-turn goes with its parent");
+  const busy = { ...child, updatedAt: new Date(at + 1000).toISOString() };
+  ok(visible([], at, [waiting, busy]), "a running child active after the list keeps its waiting parent");
+  const lone = { ...waiting, state: "running" };
+  ok(visibleCodexItems([lone], { rows: [], at, takenAt: at }, at).length === 0 &&
+    visibleCodexItems([{ ...lone, state: "unknown" }], { rows: [], at, takenAt: at }, at).length === 0 &&
+    visibleCodexItems([lone], { rows: [native("codex")], at, takenAt: at }, at).length === 1 &&
+    visibleCodexItems([lone], { rows: [], at, takenAt: Date.parse(lone.updatedAt) - 1 }, at).length === 1,
+    "a working session closed mid-turn is dropped only when no interactive Codex runs and the list is newer");
 }
 const oldMain = new Date(Date.now() - 31 * 60000);
 // Both the file and the last event must be old for this fixture to be idle.
