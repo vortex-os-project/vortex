@@ -4,7 +4,8 @@
     "base and head versions with git without running either side's code.",
     "Read by require-docs-pages-pr.mjs (pull requests: a change to a mapped source must also change the page)",
     "and require-dashboard-docs-current.mjs (release: the page must be newer than its sources).",
-    "Paths are repository-relative with \"/\". An entry ending in \"/\" is a folder and covers everything under it."
+    "Paths are repository-relative with \"/\". An entry ending in \"/\" is a folder and covers everything under it.",
+    "README.md (the root README, shown only on GitHub) lists commands, so it is tied to the CLI entry point and the slash-command prompts. Package READMEs that ship to npm are not listed here: their release gate (a docs-version stamp per release, require-docs-current.mjs) already forces a read at publish time."
   ],
   "pages": {
     "dashboard/pages/vortex-session-lifecycle.html": [
@@ -97,6 +98,10 @@
     ],
     "dashboard/concepts.html": [
       "modules/ontos/src/enrich/domain-range.ts"
+    ],
+    "README.md": [
+      "plugins/session-rituals/src/cli-dispatch.ts",
+      "plugins/session-rituals/templates/commands/"
     ]
   }
 }

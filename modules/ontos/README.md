@@ -11,18 +11,30 @@ connects, and acts on recurring situations.
 > Sibling add-ons, one line: **remember** (`memory-extended`) · **perceive**
 > (`computer-use`) · **model** (`ontos`).
 
-## Status — Phase 2 stable
+## Install
 
-Phase 1 is **text-first**: the ontology is built only from existing markdown
-records (the failure ledger, decision-log, memories, runbooks, `[[wikilinks]]`),
-with **no screen perception and no background daemon** (deferred — Phase 1 had to prove
-its value first; Phase 2 became *conversation extraction*, see below). Storage is **sqlite** (better-sqlite3) with recursive-CTE
-traversal — no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
+Run this inside a VortEX instance (the folder where `@vortex-os/base` is installed):
+
+```sh
+npm install @vortex-os/ontos better-sqlite3
+```
+
+Peer dependencies: `@vortex-os/base` (`>=0.3.0 <1.0.0`) and `better-sqlite3` (`^12`). Build the
+graph once with `npx rebuild-ontos` (on a fresh install the session-start report also
+prompts your agent to do it); after that, session start rebuilds it when your records change.
+
+## Status — Phase 1 and Phase 2 shipped
+
+Phase 1 is **text-first**: the ontology is built from existing markdown records (the
+failure ledger, decision-log, memories, runbooks, documents, `[[wikilinks]]`). Phase 2
+adds *conversation extraction* with cross-model verification (see below). Session start
+shows a `🧠 ontos:` status line, and an optional prompt hook looks the graph up
+automatically (see *Automatic lookup*). There is **no screen perception and no
+background daemon**. Storage is **sqlite** (better-sqlite3) with recursive-CTE traversal
+— no graph DB (TypeDB/Neo4j) and no formal OWL/RDF reasoner.
 
 Phase 1 (text-first graph) is the foundation below; Phase 2 (conversation
-extraction + cross-model verification) is the section after it. Implemented and
-verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
-`literal-control-bytes` → 6 occurrences, guard fires):
+extraction + cross-model verification) is the section after it.
 
 - **`sqlite/OntosStore`** — schema; idempotent object/relation upsert
   (relId = `sha256(source⏎relation⏎target)`); alias-based identity resolution;
@@ -75,10 +87,9 @@ verified (typecheck/build/verify 146/146; confirmed on a real instance — e.g.
 - **CLI** — `vortex ontos check | why <target>` via `@vortex-os/base` (optional;
   base works without ontos installed).
 
-**Deferred** (later): identity embedding-candidates (optional reuse of
+**Not yet built:** identity embedding-candidates (optional reuse of
 `@vortex-os/memory-extended`'s embedder when present), broader object coverage
-(Component extraction beyond runbooks), session-start ambient surfacing, and
-Phase 2 (vision / daemon).
+(Component extraction beyond runbooks), and screen perception or a background daemon.
 
 Design: the extraction-sync design is in the framework repository
 ([`docs/ontos-extraction-sync-design.md`](https://github.com/vortex-os-project/vortex/blob/main/docs/ontos-extraction-sync-design.md)).
@@ -134,8 +145,8 @@ proposal**, kept separate from the trusted graph.
   `rebuild-ontos` bootstrap cue instead of sitting dormant.
 
 **Still a follow-up:** sensitive-transcript handling (local model / redaction) is not done
-— pilot on **non-sensitive** transcripts only. Verified by 119 tests + a real-conversation
-dogfood (cross-model verification + the privacy gate, end-to-end on real data).
+— pilot on **non-sensitive** transcripts only. Cross-model verification and the privacy gate
+have been tested end to end on real conversations.
 
 ## Extraction sync across machines (opt-in)
 
@@ -215,7 +226,7 @@ must never block a turn.
 ## Documents, and the privacy line that lets them in
 
 `doc` objects come from the instance's own document roots (projects, reference, reports, personal
-records). They exist because references the author had already written — `[[작성필요-문서-리스트]]`,
+records). They exist because references the author had already written — `[[docs-to-write]]`,
 "see the tax summary" — had nothing to point at. Collection is a sorted recursive walk that never
 follows symlinks, and an object's id is its path relative to the source root, so a file at a root's
 top level keeps the id it always had while nested files stop colliding on their basename.
@@ -241,7 +252,7 @@ those already connected in the trusted graph.
 `@vortex-os/base`'s status dashboard drives this add-on's mining and graph pages
 with assets that ship **in this package**: `scripts/ontos-extract-runner.ps1`
 (+ `ontos-model-resolver.psm1`) — the bounded per-item worklog/conversation
-extraction batch behind the dashboard's per-item 추출 buttons — and
+extraction batch behind the dashboard's per-item extract buttons — and
 `scripts/graph-viewer/` (a fully offline 2D canvas generator and a 3D WebGPU
 generator) behind the dashboard's `/graph` page. The dashboard resolves them
 from the installed package (an instance-local `data/Tools` copy, if present,

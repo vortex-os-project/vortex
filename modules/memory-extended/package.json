@@ -1,7 +1,19 @@
 {
   "name": "@vortex-os/memory-extended",
   "version": "0.8.0",
-  "description": "Add-on cluster — extended memory namespaces (sqlite, vector, sessionArchive, recall, consolidate) layered on @vortex-os/base.",
+  "description": "Search your past AI-agent conversations and notes by keyword and meaning (/recall) — an add-on for @vortex-os/base.",
+  "keywords": [
+    "vortex",
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "memory",
+    "recall",
+    "semantic-search",
+    "conversation-archive",
+    "mcp",
+    "sqlite"
+  ],
   "license": "MIT",
   "author": "vortex-os-project",
   "homepage": "https://github.com/vortex-os-project/vortex#readme",

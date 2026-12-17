@@ -1,5 +1,7 @@
 # Transcript Adapter Design (Phase 11b — `sessionArchive` namespace)
 
+> **Design record.** Written before implementation and not kept current. The shipped behavior is described in the package README and `CHANGELOG.md`.
+
 > Design reference for the `sessionArchive` namespace of `@vortex-os/memory-extended`. Captured before construction so Phase 11b has a stable target. Not a spec — choices may revise during construction.
 >
 > Loaded only when planning or starting Phase 11b. Sister doc: [memory-extended-design.md](./memory-extended-design.md).

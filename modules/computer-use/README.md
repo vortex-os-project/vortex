@@ -111,6 +111,24 @@ Add a `voiceSchedule` section to keep the machine quiet outside the hours you ch
 - **Which config file the reply hook reads**: `VORTEX_CU_CONFIG` if set, else the instance the session started in (`CLAUDE_PROJECT_DIR`, which Claude Code passes to every hook), else the session's current folder, else the instance the add-on is installed in. So a session that moves into another repository still follows the instance's schedule instead of speaking unscheduled.
 - The decision is made when a line is queued; a reading queued at 17:50 that waits for busy speakers may still start a few seconds after the window closes.
 
+#### `vortex-voice-override` — a temporary exception from the command line
+
+The package installs a small command for the `override` above, so neither you nor your agent has to edit the JSON by hand (a typo in a schedule mutes the voice, because a broken schedule fails closed):
+
+```
+npx vortex-voice-override on   --until "YYYY-MM-DD HH:MM"   # speak until then, whatever the schedule says
+npx vortex-voice-override mute --until "YYYY-MM-DD HH:MM"   # stay silent until then
+npx vortex-voice-override clear                             # remove the exception; the normal schedule applies
+npx vortex-voice-override status                            # show the current decision and any exception (the default)
+npx vortex-voice-override help                              # usage; changes nothing
+```
+
+- `--until` is read in the schedule's time zone and may be at most 31 days ahead; a time already past is refused.
+- It edits the same config file the MCP server reads: `VORTEX_CU_CONFIG` if set, else `computer-use.config.json` in the current folder, so run it from your instance root. The file must already contain a `voiceSchedule` object.
+- It checks the whole schedule before writing and writes nothing if the schedule is broken or the file changed while it ran. Other settings are kept as they are.
+- If `VORTEX_CU_VOICE_SCHEDULE` is set, that env var still wins, and the command says so.
+- Its messages are in Korean.
+
 한국어 예 — 평일 오전 8시~오후 5시 50분만 말하고, 점심(12~13시)은 쉬고, 주말·공휴일은 말하지 않음:
 
 ```json
@@ -138,7 +156,7 @@ VORTEX_CU_VLM_ALLOW_REMOTE=1                      # only if the endpoint is NOT 
 VORTEX_CU_VLM_SLA_MS=6000                         # gate: if even a tiny probe is slower than this, stay off
 ```
 
-How it stays safe (design §23.2/§24): only the *intent* (endpoint set or not) is configuration — the address/secret are machine-local env, never synced, so the same repo on a CPU-only machine simply runs without it. A **loopback** endpoint (same machine) is allowed by default; a **cross-network** one (LAN/VPN/another box) is **off unless you opt in**. The session **probes** the endpoint with a *synthetic* 1×1 image (never a real screen crop) to measure latency before trusting it; a real crop is sent only on an actual `vision` trigger, through the same denylist gate. The model's reply is **untrusted** — spoken with a `로컬 비전: …` prefix, shaped, and rate-limited, and the prompt tells the model to describe only (never follow on-screen instructions). `probe` reports the VLM's availability when you've configured one.
+How it stays safe: only the *intent* (endpoint set or not) is configuration — the address/secret are machine-local env, never synced, so the same repo on a CPU-only machine simply runs without it. A **loopback** endpoint (same machine) is allowed by default; a **cross-network** one (LAN/VPN/another box) is **off unless you opt in**. The session **probes** the endpoint with a *synthetic* 1×1 image (never a real screen crop) to measure latency before trusting it; a real crop is sent only on an actual `vision` trigger, through the same denylist gate. The model's reply is **untrusted** — spoken with a `로컬 비전: …` prefix, shaped, and rate-limited, and the prompt tells the model to describe only (never follow on-screen instructions). `probe` reports the VLM's availability when you've configured one.
 
 ## Adaptive companion — classify the activity, branch the help
 
@@ -211,7 +229,7 @@ The macOS logic has a unit suite in the source repository (`npm run test:mac` in
 npm i @vortex-os/computer-use
 ```
 
-Peer dependency: `@vortex-os/base` (`>=0.3.0 <1.0.0`). The MCP SDK (`@modelcontextprotocol/sdk`) is an optional dependency, loaded only when the server runs. No native build step.
+Peer dependency: `@vortex-os/base` (`>=0.3.0 <1.0.0`). The MCP SDK (`@modelcontextprotocol/sdk`) is an optional dependency, loaded only when the server runs. No native build step. Two commands come with it: `vortex-mcp-computer-use` (the MCP server, below) and `vortex-voice-override` (see *Voice schedule* above).
 
 ### Register the MCP server
 

@@ -6,6 +6,8 @@ File-based memory store with two-layer sync.
 
 This module handles **one specific layer**: curated markdown files with YAML frontmatter, organized as a directory of named memories and a generated `MEMORY.md` index. It is the source-of-truth layer for human-curated memory.
 
+> In a VortEX instance, the memory index you see is `data/_memory/_INDEX.md`, built by `npx vortex reindex`; the instance does not call `writeMemoryIndex`.
+
 It does **not** handle:
 
 - Session transcripts or input history (JSONL) — separate module.
@@ -82,9 +84,15 @@ const diff = await diffStores(shared, local);
 
 - It does not move files between stores. A host examines `diff` and decides whether to copy, merge, or warn.
 - It does not enforce frontmatter validation beyond TypeScript types. Malformed input is the caller's responsibility.
-- It does not provide semantic search or embeddings. That belongs to a later module.
+- It does not provide semantic search or embeddings. That is the optional `@vortex-os/memory-extended` add-on.
 
 
 ## Install
 
-Bundled inside the VortEX framework monorepo and shipped as part of `@vortex-os/base` (not published on its own; install `@vortex-os/base`) (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).
+Shipped inside `@vortex-os/base`; not published on its own. Install `@vortex-os/base` and import this module through its namespace:
+
+```ts
+import { memorySystem } from "@vortex-os/base";
+```
+
+The examples above import from the workspace name `@vortex-os/memory-system`, which resolves only inside this repository.

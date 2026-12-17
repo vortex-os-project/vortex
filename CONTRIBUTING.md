@@ -79,7 +79,7 @@ A model can miss things and can be wrong, so this is a second net, not a replace
 
 - Keep each PR to one change, with a test in the matching `scripts/verify.mjs` when behavior changes.
 - Add an entry to `CHANGELOG.md` under the next version.
-- If you change a file mapped in `_publish/scripts/dashboard-page-sources.json`, update the dashboard page it maps to in the same PR. If the page is still accurate, update its `<!-- reviewed: ... -->` comment with a one-line reason (what you compared). The `docs-pages` check fails the PR when a mapped file changed and its page did not; reviewers compare the reason with the code diff. That reason is a review claim, not a proof that the page is correct.
+- If you change a file mapped in `_publish/scripts/dashboard-page-sources.json`, update the page it maps to in the same PR (a dashboard explainer page, or the root README, which lists commands; package READMEs are checked at release by their `docs-version` stamp). If the page is still accurate, update its `<!-- reviewed: ... -->` comment with a one-line reason (what you compared). The `docs-pages` check fails the PR when a mapped file changed and its page did not; reviewers compare the reason with the code diff. That reason is a review claim, not a proof that the page is correct.
 - Make sure `npm test` and `npm run typecheck` pass.
 
 ### PR check pilot

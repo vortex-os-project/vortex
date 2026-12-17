@@ -1,54 +1,49 @@
 # `.claude/` — Claude Code config
 
-Per-instance Claude Code configuration. The framework repo ships only an
-**example**; an instance opts in by copying it.
+Claude Code configuration for a VortEX instance. This repository ships only an
+**example** (`settings.example.json`). In a normal install you do not copy it by
+hand: `npx vortex init` writes `.claude/settings.json` for you, with the session
+hooks, the guard hooks and the slash commands in `.claude/commands/`, and
+`vortex update` keeps that wiring current (merge-safe: your own entries stay).
 
-## SessionStart report hook
+## The session hooks
 
-`settings.example.json` registers a `SessionStart` hook that runs the
-start-of-session ritual (`plugins/session-rituals/scripts/session-start-hook.mjs`):
-fast-forward `git pull` (conflicts reported, never resolved; push never run),
-an optional environment label, an idempotent reindex of a stale memory index
-(the one write here, gated by `autoRecord.reindex`), session catch-up, and the
-data-tree report injected as session context. This is the operational session ritual — auto, not proposed (see
-`AGENTS.md` → "Default behaviors").
+`settings.example.json` shows the two session hooks. Both call the `vortex` CLI
+from `@vortex-os/base`, and each falls back to `npx --no-install` and finally to
+`exit 0`, so a missing install never breaks Claude Code.
 
-To enable it in your instance:
+- **SessionStart → `vortex session-start`.** The start-of-session ritual:
+  fast-forward `git pull` (conflicts are reported, never resolved; it never
+  pushes), the environment label, a reindex of stale indexes, catch-up of
+  finished conversations into the archive, and the session report injected as
+  context for the agent, which relays it in its first reply.
+- **SessionEnd → `vortex session-end`.** Saves the ending conversation into the
+  archive and commits it; it pushes only if you turned on `sync.autoPush`. It
+  never blocks shutdown, and anything it misses is picked up at the next session
+  start. Turn it off with `autoRecord.archive` or `autoRecord.archiveAtEnd`.
 
-```sh
-cp .claude/settings.example.json .claude/settings.json
-# requires a built workspace so @vortex-os/* resolve:
-npm run build
-```
-
-Configuration lives in `.agent/vortex.json` (see "Config" below) — toggle any
-auto-behavior off, and declare how this machine's environment is detected.
-Environment label resolution order: config `environments` signal rules →
-`VORTEX_ENV` → the first line of `.agent/environment`.
-
-## SessionEnd is a no-op; the worklog net is at SessionStart
-
-`session-end-hook.mjs` (and `vortex session-end`) do nothing. An earlier version
-dropped an empty placeholder worklog here as a "net," but an empty stub is still
-a worklog file *by date*, so SessionStart's gap detection (`detectWorklogGaps`)
-treated the day as logged and never surfaced it — the stub masked the very gap
-it was meant to flag, and left empty files to clean up. The script and command
-are kept (no-op) so an existing instance's SessionEnd wiring still resolves.
-
-The net now lives solely at **SessionStart**: it flags days that had commits but
-no worklog (git-based, over the gap window), and the in-session agent backfills
-them — reconstructing from the session archive when present, or from git history
-otherwise. The agent remains the primary path, writing the rich worklog at
-wind-down.
+Days that had commits but no worklog are flagged at session start, and the
+agent backfills them from the archive or the git history.
 
 ## Config (`.agent/vortex.json`)
 
-Optional per-instance tuning of the auto-behaviors — copy `.agent/vortex.example.json`
-to `.agent/vortex.json`. A missing file means all auto-records on, no environment.
+Optional tuning of the automatic behaviors; start from
+`.agent/vortex.example.json`. A missing file means the built-in defaults apply
+(automatic records on, `sync.autoPush` off); the environment label can still come
+from `VORTEX_ENV` or `.agent/environment`.
 
-- `autoRecord.{sessionStart,worklog,decision,ambientRecall}` — set any to
-  `false` to turn that auto-behavior off.
-- `environments[]` — ordered rules; the first match sets the environment label
-  (generalizes the home/work `Test-Path` pattern). Each rule has a `label` plus
-  one signal: `pathExists` (an absolute path present only on that machine),
-  `hostname`, or `envVar` (a bare name, or `{ name, equals }`).
+- `autoRecord.*` — set a key to `false` to turn that behavior off. The common
+  ones are `sessionStart`, `worklog`, `decision`, `ambientRecall`, `archive`,
+  `archiveAtEnd`, `handoff`, `reindex` and `vectorize`; the full list with
+  defaults is in `core/src/config.ts`.
+- `updates.check` — `"session"` (default) checks npm once per session; `"off"`
+  turns the check off.
+- `sync.autoPush` — push the archive commits automatically (off by default).
+- `environments[]` — ordered rules; the first match sets the environment label.
+  Each rule has a `label` plus one signal: `pathExists` (an absolute path that
+  exists only on that machine), `hostname`, or `envVar` (a bare name, or
+  `{ name, equals }`). Resolution order: these rules, then `VORTEX_ENV`, then the
+  first line of `.agent/environment`.
+
+What runs automatically and what the agent only proposes is described in
+`AI-RULES.md` ("Default behaviors").

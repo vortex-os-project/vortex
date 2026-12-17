@@ -1,5 +1,9 @@
 # VortEX
 
+[![npm version](https://img.shields.io/npm/v/@vortex-os/base?label=%40vortex-os%2Fbase)](https://www.npmjs.com/package/@vortex-os/base)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Node.js 22+](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org/)
+
 ```
  __   __       _   _____  __
  \ \ / ___ _ _| |_| __\ \/ /
@@ -12,11 +16,9 @@
 
 VortEX gives your coding agents (Claude Code, Codex CLI, Gemini CLI, Cursor) a shared, durable memory of your work: a daily worklog, a decision log, curated rules, hand-offs between sessions, a searchable archive of past conversations, and a self-improvement loop that records the agent's own repeated mistakes. Everything is plain Markdown in a folder you own, and every agent reads the same rules file (`AI-RULES.md`).
 
-## Name
+![A new session: the agent opens with a report of recent work, an open hand-off and the next step](./docs/images/session-start-example.svg)
 
-- **Vortex**: a vortex that absorbs context and agents.
-- **EX (Executable)**: an executable runtime, not a static document store.
-- **EX (Extension / Ecosystem)**: an extensible set of add-ons.
+*A new session in an example instance: the agent opens with what was done, what was left open, and one suggested next step. No commands needed.*
 
 ## What you get
 
@@ -77,7 +79,7 @@ You rarely need to type any of these: the rules tell the agent to keep the workl
 /agenda             what to focus on: open tasks, pending decisions, recent thread
 /handoff            leave a hand-off for the next session (one file per session)
 /resume             after a crash: reconstruct what the previous session was doing
-/curate             review proactive-curator proposals
+/curate             offer to save the current work as a document (writes only after you say yes)
 /recall <query>     search memories and past conversations (needs memory-extended)
 ```
 
@@ -88,11 +90,17 @@ npx vortex session-start            time, recent work, open hand-offs, warnings 
 npx vortex log "<section-title>"    append a section to today's worklog
 npx vortex decision <slug> <title>  new decision-log entry
 npx vortex reindex [category]       regenerate _INDEX.md files
+npx vortex check-rules              look for overlaps between your rules and the framework guides
+npx vortex check-rules --candidate data/_memory/<name>.md < draft.md
+                                    preview a new rule before saving it
 npx vortex status | doctor          instance state / health check
 npx vortex upgrade                  update base + all add-ons in one step (rollback on failure)
 npx vortex update                   refresh framework templates (hash-guarded)
 npx vortex global-setup             use VortEX from ANY folder (merges a pointer + hooks into ~/.claude)
 npx vortex dashboard status         local read-only status dashboard on 127.0.0.1
+npx vortex statusline install       status bar for Claude Code (context, rate limits, git)
+npx vortex statusline install --codex
+                                    the same footer for Codex CLI (user-wide, opt-in)
 npx vortex source-map index|find    queryable symbol index of your own code (Node 22.5+)
 ```
 
@@ -135,6 +143,12 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md): clone, `npm install`, `npm run build
 ## Security
 
 Please report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
+
+## Name
+
+- **Vortex**: a vortex that absorbs context and agents.
+- **EX (Executable)**: an executable runtime, not a static document store.
+- **EX (Extension / Ecosystem)**: an extensible set of add-ons.
 
 ## License
 

@@ -1,5 +1,7 @@
 # Session Concepts Inventory
 
+> **Historical audit.** A snapshot of the session-related names at the time it was written; not kept current. The shipped behavior is described in the package README and `CHANGELOG.md`.
+
 > Audit and inventory of every concept in VortEX whose name includes "session". Captures layer assignment, role, naming overlap analysis, and disambiguation guidance. Read once when learning the framework; revisit when naming changes are proposed.
 >
 > Sister docs: [transcript-adapter-design.md](./transcript-adapter-design.md), [session-start-cosmetics-design.md](./session-start-cosmetics-design.md), [architecture.md](./architecture.md) (Multi-layer memory architecture).

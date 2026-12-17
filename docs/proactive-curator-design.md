@@ -1,5 +1,7 @@
 # Proactive Curator — Design Notes
 
+> **Design record.** Written before implementation and not kept current. The shipped behavior is described in the package README and `CHANGELOG.md`.
+
 > Design reference for the `proactive-curator` module — the first module fully built under the Proactive-Suggestion-First principle (see [architecture.md](./architecture.md#proactive-suggestion-first-ux-principle) and the code-side rules in [development.md](./development.md#authoring-under-proactive-suggestion-first)).
 >
 > Captured before construction so the implementing cycle has a stable target. Not a spec — design choices may revise during construction.

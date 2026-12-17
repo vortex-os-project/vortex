@@ -16,7 +16,7 @@ This directory exists for **one purpose**: keeping the framework itself coherent
 
 | Audience | Reads | Goal |
 |---|---|---|
-| **VortEX user** (template recipient) | `AGENTS.md` + module `README.md` files | Use plugins and modules confidently. |
+| **VortEX user** (installs `@vortex-os/base` from npm) | The package `README.md` and the instance's `AI-RULES.md` | Use VortEX confidently. |
 | **VortEX maintainer** (you, or an AI you delegate to) | The above **plus this directory** | Add a module, fix a bug, propose a redesign — all without drifting from the framework's philosophy. |
 
 ## What does *not* live here
@@ -27,7 +27,7 @@ This directory exists for **one purpose**: keeping the framework itself coherent
 
 ## Convention
 
-The framework template ships **this README only**. Each instance fills the directory with its own maintenance documents — typically a small set of focused files like:
+The framework repository ships **this README only** (`vortex init` does not create this folder). A maintainer fills it with its own maintenance documents — typically a small set of focused files like:
 
 ```
 00-overview.md           VortEX philosophy and intent.

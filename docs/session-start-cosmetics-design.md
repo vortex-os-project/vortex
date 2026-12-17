@@ -1,5 +1,7 @@
 # Session-Start Cosmetics Design
 
+> **Design record.** Written before implementation and not kept current. The shipped behavior is described in the package README and `CHANGELOG.md`.
+
 > Design reference for the `/session-start` boot sequence — the cosmetic layer that visibly tells the operator the framework loaded and the ritual ran. Not blocking any phase; lands incrementally inside the `session-rituals` plugin.
 >
 > Sister docs: [session-rituals plugin entry in roadmap.md](./roadmap.md#plugins-phase-7e), [transcript-adapter-design.md](./transcript-adapter-design.md).

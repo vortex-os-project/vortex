@@ -1,5 +1,7 @@
 # Rules restructure — where every rule went
 
+> **Historical record** of the rules restructure shipped in `@vortex-os/base` 0.18.55; not kept current. The rule files may have changed since — see the package README and `CHANGELOG.md`.
+
 `AI-RULES.md` used to carry everything (about 76,000 characters, read on every turn). It is now a **core** of under 16,000 characters — what applies on every turn, the obligations that cannot wait for a guide, and a table that says which guide to read in which situation — plus on-demand **guides** under `.agent/guides/`. `CLAUDE.md` went from about 8,200 characters to under 2,000.
 
 This page records where each part of the old files went, so that "no rule was lost" can be checked rather than believed.

@@ -4,6 +4,8 @@
 
 Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `@vortex-os/base`. Adds derived indexes and a conversation archive while keeping the base's markdown `_memory/` layer as the single source of truth.
 
+In plain terms: it lets your AI agent **search what you and it said before**. Type `/recall <question>` (for example `/recall what did we decide about backups`) and it finds the matching memories and past conversations — both by exact keywords and by meaning, so a differently worded question still finds the right note.
+
 ## What it is
 
 `memory-extended` ships as a **single npm package** with six cooperating **namespaces**:
@@ -14,7 +16,7 @@ Extended memory layer for VortEX — an **opt-in add-on** that lives on top of `
 | `consolidate` | Post-session fact-extraction proposer — read past `sessionArchive` events, propose memory candidates, operator confirms. | Shipped |
 | `sqlite` | Structured store derived from markdown memories — hard-filter queries (`byType` / `byTag` / `byPrivacy` / `updatedSince`), drift detection (log + skip, non-destructive). | Shipped |
 | `vector` | Dense retrieval over memories **and conversation sessions**. Default backend: **in-process brute-force cosine**; vectors in the shared `memory.sqlite`. Host-injected `EmbedFn` (multilingual local default). Sessions are vectorized at topic-chunk granularity via embedding-similarity segmentation. | Shipped |
-| `recall` | Two-stage hybrid retrieval **engine** (SQLite loose hard-filter → cosine rerank). Returns data, not a report. Hits carry `source` = `memory` \| `session-archive`. `/recall <query>` command lives in `session-rituals`. | Shipped |
+| `recall` | Two-stage hybrid retrieval **engine** (SQLite loose hard-filter → cosine rerank). Returns data, not a report. Hits carry `source` = `memory` \| `session-archive`. The `/recall <query>` command itself ships with `@vortex-os/base`. | Shipped |
 | `mcp` | MCP server for any MCP host (Claude Desktop, chatbots) over stdio: read tools (`recall`, `list_memories`, `get_memory`) + document tools (`suggest_document` → `write_document` / `decline_document`, a propose-then-write pair), plus a one-line `install` into the host config. Writes are gated behind an explicit second tool call. SDK is an optional dependency. Bin: `vortex-mcp-recall`. | Shipped |
 
 The companion module **`proactive-curator`** (shipped inside `@vortex-os/base`) handles the *in-session* counterpart to `consolidate` — live "this looks worth capturing" prompts during an ongoing conversation. `memory-extended/consolidate` emits proposals shaped identically to `proactive-curator`'s `Proposal` / `LLMJudge` types (that small surface is **inlined** under `src/internal/`, not imported), so a single host UX renders both surfaces.
@@ -126,7 +128,7 @@ vector.close();
 sqlite.close();
 ```
 
-The vector index shares the same `memory.sqlite` (a `memory_vectors` table) — one file, one rebuild path. The `/recall <query>` slash command wraps this engine; register it via `createRitualRegistry({ recall: { embed } })` in `@vortex-os/session-rituals`. The engine returns structured hits rather than a report so the host can either render a list or weave a hit into conversation (operator decision 5). See [`docs/memory-extended-design.md`](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md#vector-namespace) for the backend/embedder rationale.
+The vector index shares the same `memory.sqlite` (a `memory_vectors` table) — one file, one rebuild path. The `/recall <query>` slash command wraps this engine. The `vortex` CLI from `@vortex-os/base` turns it on automatically when this add-on is installed; to wire it into your own host, use `sessionRituals.createRitualRegistry({ recall: { embed } })` from `@vortex-os/base`. The engine returns structured hits rather than a report so the host can either render a list or weave a hit into conversation (operator decision 5). See [`docs/memory-extended-design.md`](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md#vector-namespace) for the backend/embedder rationale.
 
 **Conversation sessions** are searchable too. `vector.rebuildSessions(sessionArchiveStore, embed)` vectorizes each archived session and stores chunks under `source: "session-archive"` plus a `session_chunks` metadata row for hydration. Run `npx rebuild-memory-vector --sessions`. `recall` then returns session hits alongside memory hits (pass a `SessionChunkStore` as `sessionChunks` to hydrate them; without it session hits are skipped). Filter to one corpus with `/recall <q> --source session-archive`.
 
@@ -172,7 +174,14 @@ instead of treating the project folder itself as the data root. `rebuild-memory-
 It reads the recall index at `<dataDir>/_indexes/memory.sqlite`. The
 embedder loads once at startup and is reused for every query.
 
-Claude Desktop (`claude_desktop_config.json`, one-time setup):
+Claude Desktop, one-time setup. The `install` mode adds this one server entry to Claude Desktop's `claude_desktop_config.json` without touching your other servers:
+
+```sh
+npx vortex-mcp-recall install --data-dir /absolute/path/to/instance/data --dry-run   # preview only
+npx vortex-mcp-recall install --data-dir /absolute/path/to/instance/data             # write it
+```
+
+Options: `--config <path>` (a different config file), `--key <name>` (server name, default `vortex-recall`), `--command <cmd>` (launcher, default `npx`), `--print` (print the merged config instead of writing). An existing config is first copied to `claude_desktop_config.json.vortex-backup`. Restart Claude Desktop afterwards. The resulting entry looks like this, if you prefer to add it by hand:
 
 ```json
 {

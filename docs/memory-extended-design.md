@@ -1,5 +1,7 @@
 # Memory-Extended — Design Notes
 
+> **Design record.** Written before implementation and not kept current. The shipped behavior is described in the package README and `CHANGELOG.md`.
+
 > Design reference for **Phase 11** (`@vortex-os/memory-extended` add-on cluster). Captured before construction so the implementing cycle has a stable target to build against. Not a spec — design choices made during construction may revise this document.
 >
 > Loaded only when planning or starting Phase 11. Routine framework work does not need this.

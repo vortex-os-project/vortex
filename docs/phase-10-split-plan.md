@@ -1,5 +1,7 @@
 # Phase 10 — Split Plan (1st-release milestone)
 
+> **Historical plan.** Written before the first npm release and not kept current. The add-ons did not move to separate repositories: they live in this monorepo under `modules/` and are published from it. The published set is `@vortex-os/base` plus four optional add-ons: `@vortex-os/memory-extended`, `@vortex-os/ontos`, `@vortex-os/computer-use` and `@vortex-os/code-map`. For the current state see `docs/STATUS.md` and `CHANGELOG.md`.
+
 > Design reference for **Phase 10** (1st-release milestone). Captures the **capability-cluster** packaging shape that the operator settled on after the initial per-workspace experiment.
 >
 > Loaded only when planning or starting Phase 10. Routine framework work does not need this.

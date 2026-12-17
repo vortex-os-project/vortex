@@ -1,6 +1,6 @@
 # @vortex-os/link-rewriter
 
-Extract `[[wiki links]]` from markdown bodies, resolve them against a filesystem index, and report which ones are broken. The first version is **detector-only** — rewriting is a deliberate future step that requires a redirection policy.
+Extract `[[wiki links]]` from markdown bodies, resolve them against a filesystem index, and report which ones are broken. It can also rewrite links, but only from an explicit redirection map you supply.
 
 ## Why detector-first
 
@@ -9,7 +9,7 @@ Wiki links in a personal knowledge base often point to pages the operator wrote 
 1. **Measure**: how many links are broken, which targets are missed most often, are any names ambiguous (multiple files share a name).
 2. **Repair**: only after measurement can rewriting be safe — automatic rewriting without a redirection map could rename a link to the wrong target.
 
-This module gives you stage 1 (`checkDirectory`, `extractWikiLinks`, `buildFileIndex`, `resolveLink`) **and** stage 2 (`rewriteDirectory`, `rewriteBody`) — see the rewrite API below. Stage 1 categorizes outcomes as `unique` / `not-found` / `ambiguous` (resolveLink return shape); the doc below sometimes uses the older labels `resolved` / `broken` / `ambiguous` for the same buckets — they refer to the same kinds.
+This module gives you stage 1 (`checkDirectory`, `extractWikiLinks`, `buildFileIndex`, `resolveLink`) **and** stage 2 (`rewriteDirectory`, `rewriteBody`) — see the rewrite API below. `resolveLink` returns `unique` / `not-found` / `ambiguous`; `checkDirectory` reports the same outcomes as a `resolved` count plus `broken` and `ambiguous` lists.
 
 ## Resolution semantics
 
@@ -53,9 +53,21 @@ resolveLink("Foo", idx);    // { kind: "unique", path: "..." }
 resolveLink("Missing", idx); // { kind: "not-found" }
 ```
 
-## What this module does not do (yet)
+Rewriting takes an explicit map from old link name to new link name. Anchors and aliases are kept; `dryRun: true` reports the changes without writing:
 
-- It does not infer redirection targets. `rewriteDirectory` accepts an explicit `Map<oldName, newPath>` (the operator's redirection map drives changes); automated inference (e.g. "obvious renames") is intentionally not in scope here.
+```ts
+import { rewriteDirectory } from "@vortex-os/link-rewriter";
+
+const result = await rewriteDirectory("/path/to/data", {
+  redirections: new Map([["API-Tokens", "secrets/api-tokens"]]),
+  dryRun: true,
+});
+// { filesScanned, filesChanged, rewritesApplied, details: [...], dryRun: true }
+```
+
+## What this module does not do
+
+- It does not infer redirection targets. `rewriteDirectory` accepts an explicit `Map<oldName, newName>` (the operator's redirection map drives changes); automated inference (e.g. "obvious renames") is intentionally not in scope here.
 - It does not parse anchors against actual file headings. `[[Foo#Bar]]` resolves to `Foo` regardless of whether `Bar` exists in `Foo.md`.
 - It does not strip code fences before extracting. Wiki links inside code blocks would be reported — pre-filter the body if that matters.
 
@@ -66,3 +78,13 @@ npm run verify --workspace=@vortex-os/link-rewriter
 ```
 
 Scans `data/` if it exists, reports counts and the top broken targets. Safe on an empty repo — exits cleanly when there is nothing to scan.
+
+## Install
+
+Shipped inside `@vortex-os/base`; not published on its own. Install `@vortex-os/base` and import this module through its namespace:
+
+```ts
+import { linkRewriter } from "@vortex-os/base";
+```
+
+The examples above import from the workspace name `@vortex-os/link-rewriter`, which resolves only inside this repository.

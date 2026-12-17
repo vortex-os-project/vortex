@@ -55,7 +55,7 @@ const everything = await store.list();
 // Path resolution for a new entry
 const path = store.pathFor("2026-05-25", "phase-7b-worklog-module");
 
-// Append a section to an existing entry — used by /log in plugins/session-rituals.
+// Append a section to an existing entry — used by `vortex log` (plugins/session-rituals).
 // Reads the file, appends "\n\n## <sectionTitle>\n\n<bodyLines>\n", writes back.
 // Throws if the entry does not exist.
 import { appendSection } from "@vortex-os/worklog";
@@ -73,7 +73,7 @@ if (latest) {
 | `store.get(date)` | Return the entry for `date` (`YYYY-MM-DD`), or `undefined` |
 | `store.list()` | Return every entry, sorted by date ascending |
 | `store.listByMonth(year, month)` | Return entries in one calendar month |
-| `appendSection(entry, sectionTitle, body)` | Standalone helper — append `## <sectionTitle>` + body to an entry file. Used by `/log` in `plugins/session-rituals`. |
+| `appendSection(entry, sectionTitle, body)` | Standalone helper — append `## <sectionTitle>` + body to an entry file. Used by `vortex log` in `plugins/session-rituals`. |
 | `store.pathFor(date, keyword)` | Resolve the absolute file path for a (date, keyword) pair, creating no files |
 
 Each `WorklogEntry` exposes `date`, `keyword`, `path`, `frontmatter`, and `body`.
@@ -87,4 +87,10 @@ Each `WorklogEntry` exposes `date`, `keyword`, `path`, `frontmatter`, and `body`
 
 ## Install
 
-Bundled inside the VortEX framework monorepo and shipped as part of `@vortex-os/base` (not published on its own; install `@vortex-os/base`) (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).
+Shipped inside `@vortex-os/base`; not published on its own. Install `@vortex-os/base` and import this module through its namespace:
+
+```ts
+import { worklog } from "@vortex-os/base";
+```
+
+The examples above import from the workspace name `@vortex-os/worklog`, which resolves only inside this repository.

@@ -84,4 +84,10 @@ Placeholders: `{{title}}`, `{{content}}`. Use `applyTemplate(template, vars)` di
 
 ## Install
 
-Bundled inside the VortEX framework monorepo and shipped as part of `@vortex-os/base` (not published on its own; install `@vortex-os/base`) (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).
+Shipped inside `@vortex-os/base`; not published on its own. Install `@vortex-os/base` and import this module through its namespace:
+
+```ts
+import { reportGenerator } from "@vortex-os/base";
+```
+
+The examples above import from the workspace name `@vortex-os/report-generator`, which resolves only inside this repository.
