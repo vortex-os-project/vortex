@@ -98,8 +98,10 @@ const ownStart = process.platform === "linux" ? linuxStartToken(process.pid) : p
   : execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).trim().split(/\s+/).join(" ");
 const hostBoard = (sessionId, hostPid, hostStart) => JSON.stringify({ ...JSON.parse(workingBoard(sessionId, turnT, { state: nowMs0 }) ), hostPid, hostStart,
   tasks: { ["sub-" + sessionId]: { id: "sub-" + sessionId, type: "subagent", title: "s", status: "running", startedAt: iso(nowMs0), updatedAt: iso(nowMs0) } } });
-writeFileSync(join(boards, "h1.json"), hostBoard("hostdead", deadPid, "132000000000000000"));
-writeFileSync(join(boards, "h2.json"), hostBoard("hostreus", process.pid, process.platform === "win32" ? "132000000000000000" : "Thu Jan  1 00:00:00 1970"));
+// a start token in THIS platform's form that is not our own (another form reads "unknown": a board from another system)
+const otherStart = process.platform === "win32" ? "132000000000000000" : process.platform === "linux" ? "proc:1" : "Thu Jan 1 00:00:00 1970";
+writeFileSync(join(boards, "h1.json"), hostBoard("hostdead", deadPid, otherStart));
+writeFileSync(join(boards, "h2.json"), hostBoard("hostreus", process.pid, otherStart));
 writeFileSync(join(boards, "h3.json"), hostBoard("hostlive", process.pid, ownStart));
 // a session the host continued under a NEW session id: its transcript ends with a "continued-in"
 // record and no SessionEnd ever comes for the old id, so its board file stays behind ("working",
