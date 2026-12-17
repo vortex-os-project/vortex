@@ -1,6 +1,6 @@
 # @vortex-os/session-rituals
 
-> Bundled inside `@vortex-os/base` (exported as `sessionRituals`); not published on its own. The tables below describe the registry commands this plugin provides to a host, and they come in three kinds. (1) CLI subcommands: in an instance, `session-start`, `reindex`, `decision`, `log` and the `vortex` subcommands run as `npx vortex <name>` (for example `npx vortex log "<title>"`). (2) Library-only commands: `/curate` and `/recall` exist in the registry only when the host supplies their adapters (an `LLMJudge`, an embedder); they are not `npx vortex` commands. (3) Agent prompts: `vortex init` installs `/agenda`, `/curate`, `/handoff`, `/recall` and `/resume` into `.claude/commands/` as prompts for the agent, separate from this registry.
+> Bundled inside `@vortex-os/base` (exported as `sessionRituals`); not published on its own. The tables below describe the registry this plugin gives a host. In an instance, `npx vortex --list` shows which of these commands the CLI runs. The slash commands an agent sees are prompts that `vortex init` installs into `.claude/commands/`, separate from this registry.
 
 Slash commands for the daily session loop. This is a **plugin**, not a module — it composes several `@vortex-os/*` modules (`slash-commands`, `worklog`, `decision-log`, `index-generator`, `memory-system`) into a small set of user-facing commands. Plugins are allowed to depend on multiple modules; modules themselves stay single-purpose.
 

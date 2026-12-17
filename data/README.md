@@ -55,7 +55,7 @@ Demotion is allowed too: if a memory turns out to be situational, retire it to a
 
 ## Commands that act on `data/`
 
-All are subcommands of the `vortex` CLI that ships with `@vortex-os/base` (run `npx vortex --list` for the full list):
+All are subcommands of the `vortex` CLI that ships with `@vortex-os/base` (`npx vortex --list` shows the main ones):
 
 | Command | Acts on | What it does |
 |---|---|---|

@@ -16,7 +16,7 @@ Base entry point for **VortEX** — a Multi-Agent Personal AI Work OS framework.
 
 ## Install
 
-Install the framework, plus the optional `@vortex-os/memory-extended` add-on for semantic recall (drop it if you don't want search):
+Install the framework, plus the optional `@vortex-os/memory-extended` add-on for semantic recall and the conversation archive (drop it only if you want neither):
 
 ```bash
 npm install @vortex-os/base @vortex-os/memory-extended
@@ -53,7 +53,7 @@ Pass the answers inline to skip the prompts:
 npx vortex init --name "Alex" --role "engineer" --task "set up my work notes"
 ```
 
-Other CLI entry points (all run base-only — `/recall` lights up only when the optional add-on is installed):
+Other CLI entry points (all run base-only; `/recall` and the conversation archive behind `session-start`, `session-end` and `catch-up` need the optional `@vortex-os/memory-extended`):
 
 ```bash
 npx vortex --list           # list available commands
