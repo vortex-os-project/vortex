@@ -23,7 +23,14 @@
  *   1. node "${CLAUDE_PROJECT_DIR}/node_modules/…"  — the instance, wherever cwd is
  *   2. node "node_modules/…"                        — cwd-relative (older hosts, PowerShell)
  *   3. npx --no-install vortex …                     — a global install (global-setup folders)
- *   4. exit 0                                        — self-silencing where nothing resolves
+ *   4. $(exit 0)                                     — self-silencing where nothing resolves
+ *
+ * Why `$(exit 0)` and not a bare `exit 0`: in PowerShell 7 the right-hand side
+ * of `||` must be a pipeline, and `exit` is a statement, so `… || exit 0` is
+ * read as a call to a command named "exit", fails, and the hook exits 1 with a
+ * "not recognized" error exactly where it was meant to stay silent. A
+ * subexpression `$(exit 0)` is a pipeline in PowerShell and a command
+ * substitution in sh/bash; both end the chain with status 0 and print nothing.
  */
 export const BASE_BIN = "node_modules/@vortex-os/base/bin/vortex.mjs";
 
@@ -32,7 +39,7 @@ export function vortexHookCommand(subcommand: string): string {
     `node "\${CLAUDE_PROJECT_DIR}/${BASE_BIN}" ${subcommand}` +
     ` || node "${BASE_BIN}" ${subcommand}` +
     ` || npx --no-install vortex ${subcommand}` +
-    ` || exit 0`
+    ` || $(exit 0)`
   );
 }
 
@@ -52,5 +59,7 @@ export function legacyHookCommands(subcommand: string): string[] {
     `cd "\${CLAUDE_PROJECT_DIR:-.}" && npx --no-install vortex ${subcommand} || exit 0`,
     // the first, unreleased shape of the dashboard board recorder (now-record)
     `node "\${CLAUDE_PROJECT_DIR:-.}/${BASE_BIN}" ${subcommand} || exit 0`,
+    // ≤ 0.18.64: the current legs with a bare `exit 0` tail, which PowerShell 7 rejects
+    `node "\${CLAUDE_PROJECT_DIR}/${BASE_BIN}" ${subcommand} || node "${BASE_BIN}" ${subcommand} || npx --no-install vortex ${subcommand} || exit 0`,
   ];
 }

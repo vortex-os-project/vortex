@@ -30,6 +30,7 @@
  *                                                        the running dashboard has applied it
  */
 
+import { assertNoEntryAt } from "@vortex-os/core";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
 import {
@@ -235,6 +236,7 @@ function failure(e: unknown, p: string, note: string): Error {
  * removeOwnFile); a cleanup that cannot be done is named in the error, never swallowed.
  */
 function createExclusive(p: string, buf: Buffer, mode: number | undefined, deps: ConfigWriteDeps): FileId | null {
+  assertNoEntryAt(p);
   const fd = mode === undefined ? openSync(p, "wx") : openSync(p, "wx", mode);
   let id: FileId | null = null;
   try {

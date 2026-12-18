@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -172,6 +173,42 @@ export function validateDataRelativePath(
 }
 
 /**
+ * Throw an `EEXIST` error when ANYTHING is at `path` — a file, a directory, or a
+ * symlink/junction, dangling or not. Call it right before an exclusive create
+ * (`wx`) of a predictable name.
+ *
+ * Why: on POSIX `O_CREAT|O_EXCL` refuses any existing entry, a dangling symlink
+ * included. On Windows an exclusive create FOLLOWS a dangling symlink or
+ * junction and creates the file (or, through a junction, a directory) at the
+ * link's target — outside the directory the caller meant to write in. `lstat`
+ * sees the link itself, so this check restores the POSIX behaviour. The error
+ * carries `code: "EEXIST"`, so callers' existing EEXIST handling ("already
+ * there", "lock is held", "try the next name") applies unchanged.
+ *
+ * At a lock path a link therefore reads as "held": a lock whose stale check
+ * reads through the link (stat, existsSync) stays held until someone removes
+ * the link — refusing is preferred to creating anything outside.
+ *
+ * It narrows, but cannot close, a race with a process that plants a link
+ * between this check and the create; that needs concurrent write access to the
+ * directory. A name nobody can predict (random temp names, `mkdtemp`) needs no
+ * check. Packages that cannot depend on core keep a copy of this function;
+ * keep them in step.
+ */
+export function assertNoEntryAt(path: string): void {
+  try {
+    lstatSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw e;
+  }
+  const err = new Error(`EEXIST: file already exists, '${path}'`) as NodeJS.ErrnoException;
+  err.code = "EEXIST";
+  err.path = path;
+  throw err;
+}
+
+/**
  * Create a file exclusively (refusing to overwrite). Writes `body` with the
  * `wx` flag so an existing target throws `EEXIST`, which is re-thrown as a
  * clear "refusing to overwrite" error. Use for the create-file action where
@@ -186,6 +223,7 @@ export function validateDataRelativePath(
  */
 export async function exclusiveCreateFile(absPath: string, body: string): Promise<void> {
   try {
+    assertNoEntryAt(absPath);
     await writeFile(absPath, body, { encoding: "utf8", flag: "wx" });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") {

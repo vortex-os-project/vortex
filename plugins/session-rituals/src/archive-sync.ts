@@ -31,6 +31,7 @@
 // Every step is best-effort: a failure (missing add-on, locked index, git
 // error) degrades to "skipped", never throws out of the hook.
 
+import { assertNoEntryAt } from "@vortex-os/core";
 import {
   closeSync,
   existsSync,
@@ -712,6 +713,7 @@ export async function runArchiveSync(
   const tryAcquire = (): number | "held" | "error" => {
     try {
       mkdirSync(join(ctx.dataDir, "_session-archive"), { recursive: true });
+      assertNoEntryAt(lock);
       return openSync(lock, "wx");
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") return "error";
@@ -741,6 +743,7 @@ export async function runArchiveSync(
       return "held"; // lost the reclaim race — another acquirer is active
     }
     try {
+      assertNoEntryAt(lock);
       const fd = openSync(lock, "wx");
       // Acquired AFTER reclaiming a dead-holder lock → tie the git-lock reclaim
       // to that same dead session (only on a successful acquire, so a lost

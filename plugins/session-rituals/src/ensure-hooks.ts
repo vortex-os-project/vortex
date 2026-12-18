@@ -41,14 +41,14 @@
 // bin exactly as before — same semantics, faster where it matters. The same
 // chain shape is already proven by the statusLine command.
 //
-// The trailing `|| exit 0` makes the hook SELF-SILENCING: the global hook fires in
+// The trailing `|| $(exit 0)` makes the hook SELF-SILENCING: the global hook fires in
 // every folder, but the chain still fails where NO `vortex` is resolvable
 // (no local install AND nothing on PATH) — and Claude Code surfaces a non-zero
-// SessionStart hook as a "hook error" to the user. `|| exit 0` swallows that
+// SessionStart hook as a "hook error" to the user. `|| $(exit 0)` swallows that
 // (exit 0 → no error notice; stderr not injected) so such folders stay quiet.
 // Claude Code runs a hook command with sh on macOS/Linux and, on Windows, with
-// Git Bash when installed, otherwise PowerShell (not cmd.exe); `||` + `exit 0`
-// work in all of them (PowerShell 7). Keeping the per-instance and global commands
+// Git Bash when installed, otherwise PowerShell (not cmd.exe); `||` + `$(exit 0)`
+// work in all of them (PowerShell 7 rejects a bare `exit 0` there: hook-command.ts). Keeping the per-instance and global commands
 // BYTE-IDENTICAL is what lets Claude Code dedup them (no double session-start in
 // the instance). Every hook now leads with a CLAUDE_PROJECT_DIR leg so a session
 // that moved to another folder still runs THIS instance's hooks — see hook-command.ts.
@@ -67,7 +67,7 @@ export const SESSION_TICK_COMMAND = vortexHookCommand("session-tick");
 // PreToolUse guard wired by `vortex init` (NOT global-setup — see
 // `ensureVortexHooks`): denies literal control bytes in to-be-written text.
 // Same conventions as the session hooks: bare bin name, `--no-install`
-// fail-closed, `|| exit 0` self-silencing (a deny is JSON on stdout, exit 0,
+// fail-closed, `|| $(exit 0)` self-silencing (a deny is JSON on stdout, exit 0,
 // so the wrapper never masks it). Kept in sync with guard.ts.
 import { vortexHookCommand, legacyHookCommands } from "./hook-command.js";
 export {

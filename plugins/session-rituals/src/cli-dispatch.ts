@@ -18,6 +18,7 @@
 //
 // Result JSON / reports go to stdout; diagnostics and errors go to stderr.
 
+import { assertNoEntryAt } from "@vortex-os/core";
 import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
@@ -1000,6 +1001,7 @@ export function acquireVectorizeLock(ctx: ModuleContext): VectorizeLock | null {
   const token = `${process.pid}-${process.hrtime.bigint()}`;
   let lockFd: number;
   try {
+    assertNoEntryAt(lockPath);
     lockFd = openSync(lockPath, "wx");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
@@ -1014,6 +1016,7 @@ export function acquireVectorizeLock(ctx: ModuleContext): VectorizeLock | null {
     if (!stale) return null; // another worker holds a live lock
     rmSync(lockPath, { force: true });
     try {
+      assertNoEntryAt(lockPath);
       lockFd = openSync(lockPath, "wx");
     } catch {
       return null; // lost the reclaim race to another worker

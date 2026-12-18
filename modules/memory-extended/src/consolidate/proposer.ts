@@ -1,3 +1,4 @@
+import { assertNoEntryAt } from "../internal/fs-guard.js";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -306,6 +307,7 @@ async function applyAction(
   // has no conflict field in `ConsolidateAcceptResult`, so a thrown Error is the
   // cleanest signal: the host already awaits the accept thunk and propagates it.
   try {
+    assertNoEntryAt(file);
     await writeFile(file, action.body, { encoding: "utf8", flag: "wx" });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") {

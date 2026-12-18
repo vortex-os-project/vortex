@@ -14,7 +14,7 @@
 // "in use, skip". Incremental updates happen INSIDE the active generation as one
 // transaction per batch — generation switches only on full rebuilds.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, dirname, basename } from "node:path";
 
 /** Bump when the schema OR the extractor/resolver semantics change — a mismatch
@@ -429,6 +429,7 @@ export class IndexLock {
     }
     const body: LockBody = { pid: process.pid, startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() };
     try {
+      assertNoEntryAt(path);
       writeFileSync(path, JSON.stringify(body), { flag: "wx" });
     } catch {
       return null; // raced another acquirer
@@ -569,4 +570,24 @@ export function dataDirOf(instanceRoot: string): string {
 
 export function ensureParentDir(p: string): void {
   mkdirSync(dirname(p), { recursive: true });
+}
+
+/**
+ * Throw `EEXIST` when anything — a dangling symlink or junction included — is at `path`. Call it
+ * right before an exclusive create (`wx`) of a predictable name: on Windows `wx` FOLLOWS a
+ * dangling link and creates the file at its target, outside the intended directory (POSIX
+ * refuses). Copy of `assertNoEntryAt` in @vortex-os/core (core/src/safe-fs.ts) — this package
+ * cannot depend on core; keep the two in step.
+ */
+function assertNoEntryAt(path: string): void {
+  try {
+    lstatSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw e;
+  }
+  const err = new Error(`EEXIST: file already exists, '${path}'`) as NodeJS.ErrnoException;
+  err.code = "EEXIST";
+  err.path = path;
+  throw err;
 }

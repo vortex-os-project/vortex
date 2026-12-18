@@ -1,3 +1,4 @@
+import { assertNoEntryAt } from "@vortex-os/core";
 import { spawn } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -654,9 +655,11 @@ async function seedInstanceConfig(repoRoot: string, templatesDir: string | null)
   // the user's own and is never touched.
   const gitignorePath = join(repoRoot, ".gitignore");
   if (!existsSync(gitignorePath)) {
-    // "wx": exclusive create. existsSync() is false for a dangling symlink, and a
-    // plain write would follow it and create a file outside the instance.
+    // existsSync() is false for a dangling symlink, and a plain write would follow
+    // it and create a file outside the instance. "wx" alone refuses it on POSIX
+    // but FOLLOWS it on Windows, so assertNoEntryAt (lstat) refuses it first.
     try {
+      assertNoEntryAt(gitignorePath);
       await writeFile(gitignorePath, DEFAULT_INSTANCE_GITIGNORE, { encoding: "utf8", flag: "wx" });
       written.push(gitignorePath);
     } catch (err) {
@@ -2277,6 +2280,7 @@ async function walkAndImport(
         // overwrite: on collision we skip the file and record it instead of
         // silently clobbering (data loss the user could not see).
         try {
+          assertNoEntryAt(targetPath);
           await writeFile(targetPath, out, { encoding: "utf8", flag: "wx" });
           stats.copied++;
         } catch (e) {
@@ -2338,6 +2342,7 @@ async function importAttachment(
   const targetPath = join(dataDir, relPath);
   await mkdir(dirname(targetPath), { recursive: true });
   try {
+    assertNoEntryAt(targetPath);
     await copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL);
     stats.attachmentsCopied++;
   } catch (e) {

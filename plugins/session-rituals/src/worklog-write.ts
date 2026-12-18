@@ -1,3 +1,5 @@
+import { assertNoEntryAt } from "@vortex-os/core";
+import { lstatSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ModuleContext } from "@vortex-os/core";
@@ -75,6 +77,7 @@ export async function ensureWorklogEntry(
   // clobber each other (data loss). Matches the handoff/failures create-primitives. On a
   // same-path collision, re-check the day and return the existing entry instead of overwriting.
   try {
+    assertNoEntryAt(path);
     const fh = await open(path, "wx");
     try {
       await fh.writeFile(renderWorklogFile(date, title, formatClock(time), opts?.body ?? ""), "utf8");
@@ -85,6 +88,9 @@ export async function ensureWorklogEntry(
     if ((e as NodeJS.ErrnoException).code === "EEXIST") {
       const raced = await store.get(date);
       if (raced) return { path: raced.path, date: raced.date, keyword: raced.keyword, created: false };
+      // Not a file someone else just wrote but a link (dangling or not): never hand its path
+      // back as today's worklog — a caller appending to it would write through the link.
+      if (lstatSync(path).isSymbolicLink()) throw new Error(`refusing to use ${path}: it is a link, not a worklog file`);
       return { path, date, keyword, created: false };
     }
     throw e;

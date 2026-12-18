@@ -257,7 +257,7 @@ The `speak` tool only voices what the agent decides to say. To have the **closin
   "hooks": {
     "Stop": [
       { "hooks": [ { "type": "command", "async": true,
-        "command": "node \"${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || node \"node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || exit 0" } ] }
+        "command": "node \"${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || node \"node_modules/@vortex-os/computer-use/scripts/speak-reply-hook.mjs\" || $(exit 0)" } ] }
     ]
   }
 }
