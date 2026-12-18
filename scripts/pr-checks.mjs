@@ -25,6 +25,8 @@ const areas = {
 const pilot = [".github/workflows/pr-checks.yml", "scripts/pr-checks.mjs", "scripts/pr-checks.test.mjs"];
 // Inputs of every workspace: a change here verifies all packages.
 const shared = ["package.json", "package-lock.json", "tsconfig.base.json"];
+// It loads other workspaces without declaring them (ontos at run time), so any workspace change verifies it too.
+const integration = "plugins/session-rituals";
 const workspaceDir = /^(core|(?:modules|plugins)\/[^/]+)\//;
 const safeDir = /^(core|(?:modules|plugins)\/[a-z0-9][a-z0-9._-]*)$/;
 
@@ -33,12 +35,12 @@ function documentation(file) {
   const inside = workspaceDir.exec(file);
   if (inside) {
     const rest = file.slice(inside[0].length);
-    return rest === "README.md" || (rest.startsWith("docs/") && rest.endsWith(".md"));
+    return rest === "README.md" || /^docs\/[^/]+\.md$/.test(rest);
   }
   return file.endsWith(".md") || /^dashboard\/pages\/[^/]+\.html$/.test(file);
 }
 
-// Workspaces with a verify script, and the workspaces each one depends on.
+// Workspaces and the workspaces each one declares as a dependency.
 export function readPackages(root = ".") {
   const dirs = ["core"];
   for (const parent of ["modules", "plugins"]) {
@@ -51,10 +53,10 @@ export function readPackages(root = ".") {
   for (const dir of dirs) {
     const file = join(root, dir, "package.json");
     if (!existsSync(file)) continue;
-    const { name, scripts = {}, ...manifest } = JSON.parse(readFileSync(file, "utf8"));
+    const { name, ...manifest } = JSON.parse(readFileSync(file, "utf8"));
     const deps = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
       .flatMap(field => Object.keys(manifest[field] ?? {}));
-    found.push({ dir, name, deps, verify: typeof scripts.verify === "string" });
+    found.push({ dir, name, deps });
   }
   const names = new Set(found.map(p => p.name));
   for (const p of found) p.deps = p.deps.filter(dep => names.has(dep));
@@ -94,7 +96,9 @@ export function select(files, packages = []) {
       }
     }
   }
-  const verify = packages.filter(p => p.verify && (all || changed.has(p.dir))).map(p => p.dir);
+  if (changed.size && packages.some(p => p.dir === integration)) changed.add(integration);
+  // Every selected workspace must verify: a missing verify script fails the job instead of skipping it.
+  const verify = packages.filter(p => all || changed.has(p.dir)).map(p => p.dir);
   return { selected, manual, verify };
 }
 
@@ -115,7 +119,7 @@ export function summarize({ selected, manual, verify = [] }, results) {
       else if (!selected[area] && result === "skipped") status = "skipped";
       else if (result === "success" && outputs?.test === "success") status = "passed";
       // Cancelled before a test outcome: usually no runner was assigned or the time limit ran out.
-      else if (result === "cancelled" && !outputs?.test) status = "cancelled before testing";
+      else if (result === "cancelled" && (!outputs?.test || outputs.test === "skipped")) status = "cancelled before testing";
       else status = "missing";
       if (status !== "passed" && status !== "skipped") ok = false;
       const reason = selected[area] ? "Changed `" + displayPath(selected[area]) + "`" : "No matching " + area + " changes";
@@ -123,7 +127,7 @@ export function summarize({ selected, manual, verify = [] }, results) {
     }
   }
   if (selected.packages) {
-    lines.push("", "Packages verified after the build: " +
+    lines.push("", "Packages selected for verification after the build: " +
       (verify.length ? verify.map(dir => "`" + dir + "`").join(", ") : "none (build and type check only)"));
   }
   if (manual.length) {

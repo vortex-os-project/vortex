@@ -92,7 +92,7 @@ copy runs. Changes to the pilot itself select every group.
 
 | Changed area | Tests | Runner |
 | --- | --- | --- |
-| Anything other than documentation | Install, `npm run build` (the type check) in every workspace, then `npm run verify` in each changed workspace and every workspace that depends on it | Windows |
+| Anything other than documentation | Install, `npm run build` (the type check) in every workspace, then `npm run verify` in each changed workspace, every workspace that depends on it, and `plugins/session-rituals` (it loads other workspaces without declaring them). A selected workspace without a `verify` script fails | Windows |
 | Root `package.json`, `package-lock.json` or `tsconfig.base.json` | As above, verifying every workspace | Windows |
 | Dashboard session tracking | Active sessions and completion in the dashboard API | Linux |
 | Codex status line | Rendering, paths and preservation of settings (Windows runs it inside the session-rituals verification) | macOS |
@@ -101,7 +101,7 @@ Documentation means Markdown outside the workspaces, a workspace's `README.md`
 or `docs/*.md`, and `dashboard/pages/*.html`; a pull request that changes only
 these runs no tests. Shipped templates are not documentation.
 
-The summary explains selections and skips and lists the verified workspaces.
+The summary explains selections and skips and lists the workspaces selected for verification.
 A missing selection, empty report, failed or cancelled job, or missing test
 outcome fails the pilot; a job cancelled before its test (no runner, or the
 time limit) is shown apart from a test failure. Unclassified paths are flagged

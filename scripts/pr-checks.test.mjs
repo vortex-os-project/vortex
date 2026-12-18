@@ -6,25 +6,31 @@ const plugin = "plugins/session-rituals/";
 const pass = { result: "success", outputs: { test: "success" } };
 const skip = { result: "skipped" };
 const none = { plan: { result: "success" }, dashboard: skip, packages: skip, macos: skip };
-// A small workspace graph shaped like the real one.
+// A small workspace graph shaped like the real one. The indirect dependent comes first, and
+// session-rituals declares no edge to ontos or the chain, as in the repository.
 const pkgs = [
-  { dir: "core", name: "@v/core", deps: [], verify: true },
-  { dir: "modules/worklog", name: "@v/worklog", deps: ["@v/core"], verify: true },
-  { dir: "modules/ontos", name: "@v/ontos", deps: [], verify: true },
-  { dir: "modules/no-tests", name: "@v/no-tests", deps: ["@v/core"], verify: false },
-  { dir: "plugins/session-rituals", name: "@v/rituals", deps: ["@v/core", "@v/worklog"], verify: true },
+  { dir: "modules/c-top", name: "@v/c", deps: ["@v/b"] },
+  { dir: "core", name: "@v/core", deps: [] },
+  { dir: "modules/b-mid", name: "@v/b", deps: ["@v/a"] },
+  { dir: "modules/a-base", name: "@v/a", deps: [] },
+  { dir: "modules/worklog", name: "@v/worklog", deps: ["@v/core"] },
+  { dir: "modules/ontos", name: "@v/ontos", deps: [] },
+  { dir: "plugins/session-rituals", name: "@v/rituals", deps: ["@v/core", "@v/worklog"] },
 ];
+const rituals = "plugins/session-rituals";
 
-test("a package change verifies that package and everything that depends on it", () => {
-  assert.deepEqual(select(["modules/ontos/src/a.ts"], pkgs).verify, ["modules/ontos"]);
-  assert.deepEqual(select(["modules/worklog/src/a.ts"], pkgs).verify, ["modules/worklog", "plugins/session-rituals"]);
-  assert.deepEqual(select(["core/src/a.ts"], pkgs).verify, ["core", "modules/worklog", "plugins/session-rituals"]);
-  // Shipped templates are product content even though they are Markdown.
-  assert.deepEqual(select([plugin + "templates/guides/adopt-rules.md"], pkgs).verify, [plugin.slice(0, -1)]);
+test("a package change verifies that package, its dependents at any depth and session-rituals", () => {
+  // session-rituals loads ontos without declaring it, so it is always verified with a workspace change.
+  assert.deepEqual(select(["modules/ontos/src/a.ts"], pkgs).verify, ["modules/ontos", rituals]);
+  assert.deepEqual(select(["modules/a-base/src/a.ts"], pkgs).verify, ["modules/c-top", "modules/b-mid", "modules/a-base", rituals]);
+  assert.deepEqual(select(["core/src/a.ts"], pkgs).verify, ["core", "modules/worklog", rituals]);
+  // Shipped templates are product content even though they are Markdown; nested docs are too.
+  assert.deepEqual(select([plugin + "templates/guides/adopt-rules.md"], pkgs).verify, [rituals]);
+  assert.deepEqual(select(["modules/ontos/docs/examples/input.md"], pkgs).verify, ["modules/ontos", rituals]);
 });
 
 test("shared inputs, the pilot itself and removed workspaces verify every package", () => {
-  const every = pkgs.filter(p => p.verify).map(p => p.dir);
+  const every = pkgs.map(p => p.dir);
   for (const file of ["package-lock.json", "tsconfig.base.json", "package.json", "scripts/pr-checks.mjs",
     "modules/removed/src/a.ts"]) {
     const plan = select([file], pkgs);
@@ -44,14 +50,14 @@ test("documentation alone runs nothing; any other change builds even without a p
   assert.equal(summarize(other, none).ok, false);
   const { ok, text } = summarize(other, { ...none, packages: pass });
   assert.equal(ok, true);
-  assert.match(text, /none \(build and type check only\)/);
+  assert.match(text, /selected for verification after the build: none \(build and type check only\)/);
 });
 
 test("select the dashboard and macOS status line areas from their files", () => {
   assert.equal(select(["dashboard/server.mjs"], pkgs).selected.dashboard, "dashboard/server.mjs");
   const statusline = select([plugin + "src/codex-statusline.ts"], pkgs);
   assert.deepEqual(Object.keys(statusline.selected).sort(), ["packages", "statusline"]);
-  assert.deepEqual(statusline.verify, [plugin.slice(0, -1)]);
+  assert.deepEqual(statusline.verify, [rituals]);
   const pilot = select([".github/workflows/pr-checks.yml"], pkgs);
   assert.deepEqual(Object.keys(pilot.selected).sort(), ["dashboard", "packages", "statusline"]);
   const all = { ...none, dashboard: pass, packages: pass, macos: pass };
@@ -81,9 +87,11 @@ test("fail on missing job, skipped test, cancellation and failure", () => {
     assert.match(text, /macos \| missing/);
   }
   // No runner or the time limit: shown apart from a test failure, still not a pass.
-  const cancelled = summarize(plan, { ...results, macos: { result: "cancelled", outputs: {} } });
-  assert.equal(cancelled.ok, false);
-  assert.match(cancelled.text, /macos \| cancelled before testing/);
+  for (const outputs of [{}, { test: "skipped" }]) {
+    const cancelled = summarize(plan, { ...results, macos: { result: "cancelled", outputs } });
+    assert.equal(cancelled.ok, false);
+    assert.match(cancelled.text, /macos \| cancelled before testing/);
+  }
   for (const packages of [{ result: "failure" }, { result: "cancelled", outputs: { test: "failure" } }]) {
     const { ok, text } = summarize(plan, { ...results, packages });
     assert.equal(ok, false);
@@ -94,11 +102,9 @@ test("fail on missing job, skipped test, cancellation and failure", () => {
   assert.match(setup.text, /failed before testing/);
 });
 
-test("read the real workspaces with their verify scripts and internal dependencies", () => {
+test("read the real workspaces and their internal dependencies", () => {
   const real = readPackages(new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
-  const rituals = real.find(p => p.dir === "plugins/session-rituals");
-  assert.ok(rituals?.verify);
-  assert.ok(rituals.deps.includes("@vortex-os/core"));
+  assert.ok(real.find(p => p.dir === rituals)?.deps.includes("@vortex-os/core"));
   assert.ok(real.every(p => p.deps.every(dep => real.some(q => q.name === dep))));
   // ontos builds against the published base package, not the workspace core.
   const core = select(["core/src/index.ts"], real).verify;

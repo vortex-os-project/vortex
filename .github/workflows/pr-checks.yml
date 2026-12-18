@@ -91,8 +91,7 @@ jobs:
       - &install
         run: npm ci --ignore-scripts --no-audit --no-fund
       # Only the SQLite binding needs its install script; ontos, memory-extended and session-rituals load it.
-      - &sqlite
-        run: npm rebuild better-sqlite3
+      - run: npm rebuild better-sqlite3
       # tsc in every workspace: the build is also the type check.
       - &build
         run: npm run build
@@ -105,6 +104,7 @@ jobs:
           failed=()
           for dir in $VERIFY; do
             echo "::group::verify $dir"
+            # A workspace without a verify script fails here rather than being skipped.
             npm run verify --workspace "$dir" || failed+=("$dir")
             echo "::endgroup::"
           done
