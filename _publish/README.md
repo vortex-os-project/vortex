@@ -68,7 +68,7 @@ npx vortex upgrade          # update base + every installed add-on in one step (
 npx vortex update           # refresh framework templates (never clobbers your edits)
 npx vortex check-rules      # compare your personal rules with the framework guides (overlaps, placement)
 npx vortex check-rules --candidate data/_memory/<name>.md < draft.md  # preview a draft rule before saving it
-npx vortex vectorize        # build or refresh the conversation search index now (needs memory-extended)
+npx vortex vectorize        # first-time setup of the conversation search index (needs memory-extended; add --refresh to update an existing one)
 npx vortex global-setup     # use VortEX from any folder (adds an instance pointer and hooks to ~/.claude)
 npx vortex statusline       # Claude Code status-bar renderer (see below)
 npx vortex statusline install --codex  # optional user-wide Codex CLI footer (see below)
