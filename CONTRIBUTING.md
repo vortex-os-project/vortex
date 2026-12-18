@@ -105,8 +105,8 @@ The summary explains selections and skips and lists the workspaces selected for 
 A missing selection, empty report, failed or cancelled job, or missing test
 outcome fails the pilot; a job cancelled before its test (no runner, or the
 time limit) is shown apart from a test failure. Unclassified paths are flagged
-for manual review. Editing only a pull request's title or description runs
-nothing; changing its target branch runs everything again.
+for manual review. Editing a pull request's title or description starts no run.
+After changing its target branch, push a commit or close and reopen it to run the checks again.
 The pilot adds no branch protection rules or release steps.
 
 Run `node --test scripts/pr-checks.test.mjs` to check selection and reporting.

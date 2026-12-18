@@ -3,20 +3,19 @@ name: PR check pilot
 on:
   pull_request:
     branches: [main]
-    # edited stays for a retarget, which changes the merge base; a title or body edit runs nothing.
-    types: [opened, synchronize, reopened, edited]
+    # No edited: a title or body edit would start a run whose skipped jobs hide the last real result.
+    # After changing the target branch, push a commit or close and reopen the pull request.
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
 
 concurrency:
-  # A title or body edit gets its own group so it cannot cancel a run that is testing the code.
-  group: pr-check-pilot-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'edit' || 'code' }}
+  group: pr-check-pilot-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   plan:
-    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -134,7 +133,7 @@ jobs:
         run: node --test plugins/session-rituals/scripts/codex-statusline.test.mjs
 
   summary:
-    if: always() && needs.plan.result != 'skipped'
+    if: always()
     needs: [plan, dashboard, packages, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
