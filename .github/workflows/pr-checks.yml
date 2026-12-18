@@ -3,23 +3,27 @@ name: PR check pilot
 on:
   pull_request:
     branches: [main]
+    # edited stays for a retarget, which changes the merge base; a title or body edit runs nothing.
     types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-check-pilot-${{ github.event.pull_request.number }}
+  # A title or body edit gets its own group so it cannot cancel a run that is testing the code.
+  group: pr-check-pilot-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'edit' || 'code' }}
   cancel-in-progress: true
 
 jobs:
   plan:
+    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       dashboard: ${{ steps.select.outputs.dashboard }}
-      rules: ${{ steps.select.outputs.rules }}
       statusline: ${{ steps.select.outputs.statusline }}
+      packages: ${{ steps.select.outputs.packages }}
+      verify: ${{ steps.select.outputs.verify }}
     steps:
       - &checkout
         uses: actions/checkout@v4
@@ -37,13 +41,12 @@ jobs:
           set -euo pipefail
           git rev-parse --verify 'HEAD^2^{commit}' >/dev/null
           path=scripts/pr-checks.mjs
-          version=HEAD^1
-          entry="$(git ls-tree HEAD^1 -- "$path")"
-          if [[ -z "$entry" ]]; then
+          git show "HEAD^1:$path" > "$RUNNER_TEMP/pr-checks.mjs" 2>/dev/null || true
+          # Bootstrap from this pull request only when the target has no selector for these jobs.
+          if ! grep -q '^// selector-api: 2 ' "$RUNNER_TEMP/pr-checks.mjs"; then
             echo "Bootstrapping the pilot from this pull request."
-            version=HEAD
+            git show "HEAD:$path" > "$RUNNER_TEMP/pr-checks.mjs"
           fi
-          git show "$version:$path" > "$RUNNER_TEMP/pr-checks.mjs"
           test -s "$RUNNER_TEMP/pr-checks.mjs"
       - id: select
         shell: bash
@@ -51,12 +54,16 @@ jobs:
           set -euo pipefail
           node "$RUNNER_TEMP/pr-checks.mjs" plan
           # A successful exit without explicit decisions must not skip every test.
-          for area in dashboard rules statusline; do
+          for area in dashboard statusline packages; do
             grep -Exq "$area=(true|false)" "$GITHUB_OUTPUT" || {
               echo "::error::Missing or invalid decision for $area"
               exit 1
             }
           done
+          grep -Exq "verify=((core|(modules|plugins)/[a-z0-9][a-z0-9._-]*)( |$))*" "$GITHUB_OUTPUT" || {
+            echo "::error::Missing or invalid package list"
+            exit 1
+          }
 
   dashboard:
     needs: plan
@@ -71,36 +78,40 @@ jobs:
       - id: test
         run: node scripts/dashboard-now-api.test.mjs
 
-  rules:
+  packages:
     needs: plan
-    if: needs.plan.outputs.rules == 'true'
+    if: needs.plan.outputs.packages == 'true'
     # Installing the workspace requires a supported computer-use platform.
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs: *outcome
     steps:
       - *checkout
       - *node
       - &install
         run: npm ci --ignore-scripts --no-audit --no-fund
+      # Only the SQLite binding needs its install script; ontos, memory-extended and session-rituals load it.
+      - &sqlite
+        run: npm rebuild better-sqlite3
+      # tsc in every workspace: the build is also the type check.
       - &build
         run: npm run build
       - id: test
-        run: node --test plugins/session-rituals/scripts/rule-check.test.mjs
-
-  windows:
-    needs: plan
-    if: needs.plan.outputs.statusline == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 10
-    outputs: *outcome
-    steps: &statusline
-      - *checkout
-      - *node
-      - *install
-      - *build
-      - id: test
-        run: node --test plugins/session-rituals/scripts/codex-statusline.test.mjs
+        shell: bash
+        env:
+          VERIFY: ${{ needs.plan.outputs.verify }}
+        run: |
+          set -uo pipefail
+          failed=()
+          for dir in $VERIFY; do
+            echo "::group::verify $dir"
+            npm run verify --workspace "$dir" || failed+=("$dir")
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Package verification failed: ${failed[*]}"
+            exit 1
+          fi
 
   macos:
     needs: plan
@@ -108,11 +119,17 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 10
     outputs: *outcome
-    steps: *statusline
+    steps:
+      - *checkout
+      - *node
+      - *install
+      - *build
+      - id: test
+        run: node --test plugins/session-rituals/scripts/codex-statusline.test.mjs
 
   summary:
-    if: always()
-    needs: [plan, dashboard, rules, windows, macos]
+    if: always() && needs.plan.result != 'skipped'
+    needs: [plan, dashboard, packages, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
