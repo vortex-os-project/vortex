@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { readPackages, select, summarize } from "./pr-checks.mjs";
 
 const plugin = "plugins/session-rituals/";
@@ -103,7 +104,7 @@ test("fail on missing job, skipped test, cancellation and failure", () => {
 });
 
 test("read the real workspaces and their internal dependencies", () => {
-  const real = readPackages(new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+  const real = readPackages(fileURLToPath(new URL("..", import.meta.url)));
   assert.ok(real.find(p => p.dir === rituals)?.deps.includes("@vortex-os/core"));
   assert.ok(real.every(p => p.deps.every(dep => real.some(q => q.name === dep))));
   // ontos builds against the published base package, not the workspace core.

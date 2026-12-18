@@ -73,10 +73,11 @@ const procA = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Comma
   `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;
    $f = New-Object System.Windows.Forms.Form; $f.Text = '${ALPHA}'; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(100,100); $f.Width = 320; $f.Height = 200; $f.TopMost = $true;
    [System.Windows.Forms.Application]::Run($f)`], { stdio: 'ignore' });
+// Keep every test window inside 1024x768, the screen of a CI runner, so a region capture can see it.
 const procB = spawn(process.env.VORTEX_CU_PWSH || 'pwsh', ['-NoProfile', '-Command',
   `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;
-   $f1 = New-Object System.Windows.Forms.Form; $f1.Text = 'VORTEXBETA'; $f1.StartPosition = 'Manual'; $f1.Location = New-Object System.Drawing.Point(900,100); $f1.Width = 300; $f1.Height = 180;
-   $f2 = New-Object System.Windows.Forms.Form; $f2.Text = '${GAMMA}'; $f2.StartPosition = 'Manual'; $f2.Location = New-Object System.Drawing.Point(1300,100); $f2.Width = 300; $f2.Height = 180; $f2.TopMost = $true;
+   $f1 = New-Object System.Windows.Forms.Form; $f1.Text = 'VORTEXBETA'; $f1.StartPosition = 'Manual'; $f1.Location = New-Object System.Drawing.Point(460,100); $f1.Width = 300; $f1.Height = 180;
+   $f2 = New-Object System.Windows.Forms.Form; $f2.Text = '${GAMMA}'; $f2.StartPosition = 'Manual'; $f2.Location = New-Object System.Drawing.Point(460,320); $f2.Width = 300; $f2.Height = 180; $f2.TopMost = $true;
    $f1.Add_Shown({ $f2.Show() }); [System.Windows.Forms.Application]::Run($f1)`], { stdio: 'ignore' });
 process.on('exit', () => { try { procA.kill(); } catch {} try { procB.kill(); } catch {} });
 

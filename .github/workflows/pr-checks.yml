@@ -99,6 +99,11 @@ jobs:
         shell: bash
         env:
           VERIFY: ${{ needs.plan.outputs.verify }}
+          # Some verify scripts commit in temporary repositories; the runner has no Git identity.
+          GIT_AUTHOR_NAME: pr-checks
+          GIT_AUTHOR_EMAIL: pr-checks@example.invalid
+          GIT_COMMITTER_NAME: pr-checks
+          GIT_COMMITTER_EMAIL: pr-checks@example.invalid
         run: |
           set -uo pipefail
           failed=()
