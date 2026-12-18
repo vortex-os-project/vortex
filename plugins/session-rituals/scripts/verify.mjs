@@ -3911,7 +3911,7 @@ try {
     fail(`ensureVortexHooks migrate — legacy should be rewritten, not treated as already-wired`);
   } else if (!migCmds.includes(SESSION_START_COMMAND)) {
     fail(`ensureVortexHooks migrate — new command not present: ${JSON.stringify(migCmds)}`);
-  } else if (migCmds.length !== 1 || migCmds.some((c) => !c.includes("|| exit 0"))) {
+  } else if (migCmds.length !== 1 || migCmds.some((c) => !c.endsWith("|| $(exit 0)"))) {
     fail(`ensureVortexHooks migrate — legacy left behind / duplicated: ${JSON.stringify(migCmds)}`);
   } else {
     log(`ensureVortexHooks migrate OK (legacy rewritten to self-silencing, no duplicate)`);

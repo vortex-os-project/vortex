@@ -215,7 +215,7 @@ while recall knows what was actually said.
 
 ```json
 { "hooks": { "UserPromptSubmit": [ { "hooks": [
-  { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || node \"node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || exit 0", "timeout": 10 }
+  { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || node \"node_modules/@vortex-os/ontos/scripts/prompt-context.mjs\" || $(exit 0)", "timeout": 10 }
 ] } ] } }
 ```
 

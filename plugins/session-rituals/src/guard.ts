@@ -620,7 +620,7 @@ async function runUnverifiedAssertionGuard(
 /**
  * CLI entry — `vortex guard write` (stdin: PreToolUse payload JSON).
  * Always exits 0: a deny is expressed via the JSON decision on stdout, and
- * everything else stays silent so the hook's `|| exit 0` wrapper never fires.
+ * everything else stays silent so the hook's `|| $(exit 0)` wrapper never fires.
  */
 export async function runGuardCli(
   argv: readonly string[],

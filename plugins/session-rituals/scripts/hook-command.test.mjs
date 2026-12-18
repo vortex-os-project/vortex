@@ -16,7 +16,7 @@ import { GUARD_WRITE_COMMAND, GUARD_FAILURE_ADMISSION_COMMAND } from "../dist/gu
 test("the command leads with the CLAUDE_PROJECT_DIR leg and uses no bash-only syntax", () => {
   const c = vortexHookCommand("session-start");
   assert.ok(c.startsWith('node "${CLAUDE_PROJECT_DIR}/node_modules/@vortex-os/base/bin/vortex.mjs" session-start || '));
-  assert.ok(c.includes(' || node "node_modules/@vortex-os/base/bin/vortex.mjs" session-start || npx --no-install vortex session-start || exit 0'));
+  assert.ok(c.includes(' || node "node_modules/@vortex-os/base/bin/vortex.mjs" session-start || npx --no-install vortex session-start || $(exit 0)'));
   assert.ok(!c.includes(":-") && !c.includes("(cd") && !c.includes("&&"), c);
   assert.equal(SESSION_START_COMMAND, c);
   assert.equal(GUARD_WRITE_COMMAND, vortexHookCommand("guard write"));
@@ -201,4 +201,33 @@ test("PowerShell 7: behaves as before (cwd-relative leg) and never errors out of
     await rm(root, { recursive: true, force: true });
     await rm(elsewhere, { recursive: true, force: true });
   }
+});
+
+// The self-silencing tail on its own, behind a leg that always fails, so the
+// test reaches it on every machine (the full command above stops at the npx leg
+// wherever a global vortex is installed). PowerShell 7 reads a bare `exit 0`
+// after `||` as a command named "exit" and exits 1; the tail must not.
+const TAIL = (() => { const c = vortexHookCommand("session-end"); return c.slice(c.lastIndexOf(" || ") + 4); })();
+const failingThenTail = `node -e "process.exit(3)" || ${TAIL}`;
+
+test("bash/sh: the tail ends a fully failed chain with status 0 and no output", { skip: !hasShell(bash, ["-c", "exit 0"]) }, () => {
+  const r = spawnSync(bash, ["-c", failingThenTail], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "");
+});
+
+test("PowerShell 7: the tail ends a fully failed chain with status 0 and no output", { skip: !hasShell(PWSH, ["-NoProfile", "-Command", "exit 0"]) }, () => {
+  const r = spawnSync(PWSH, ["-NoProfile", "-Command", failingThenTail], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "");
+});
+
+test("the shape with a bare exit 0 tail migrates to the current command", () => {
+  const broken = `node "\${CLAUDE_PROJECT_DIR}/${BASE_BIN}" guard write || node "${BASE_BIN}" guard write || npx --no-install vortex guard write || exit 0`;
+  assert.ok(legacyHookCommands("guard write").includes(broken));
+  const r = migrateLegacyHookCommands({ PreToolUse: [{ matcher: "Write|Edit", hooks: [{ type: "command", command: broken }] }] });
+  assert.deepEqual(r.changedEvents, ["PreToolUse"]);
+  assert.equal(r.hooks.PreToolUse[0].hooks[0].command, GUARD_WRITE_COMMAND);
+  assert.equal(r.hooks.PreToolUse[0].matcher, "Write|Edit");
 });

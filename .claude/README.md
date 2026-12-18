@@ -10,7 +10,8 @@ hooks, the guard hooks and the slash commands in `.claude/commands/`, and
 
 `settings.example.json` shows the two session hooks. Both call the `vortex` CLI
 from `@vortex-os/base`, and each falls back to `npx --no-install` and finally to
-`exit 0`, so a missing install never breaks Claude Code.
+`$(exit 0)` (a bare `exit 0` is not a valid last leg in PowerShell 7), so a
+missing install never breaks Claude Code.
 
 - **SessionStart → `vortex session-start`.** The start-of-session ritual:
   fast-forward `git pull` (conflicts are reported, never resolved; it does not
