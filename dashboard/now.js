@@ -731,16 +731,25 @@
   // opt.tiles === false: no meter tiles (the scene rows show the meters on the device card);
   // opt.defs === false: the robot symbols are already in the page (drawn by the first row);
   // opt.wall === false: no frame of its own (the row panel is the frame); opt.W: scene width in units (default 1120)
+  // opt.grow: desks and slots stay on ONE line and the scene widens to hold them (up to GROW_MAX units), so a row
+  // with many robots scrolls sideways instead of wrapping down; the returned w is the widened width
+  const GROW_MAX = 8000;
   function sceneC(res, opt = {}) {
-    const W = opt.W || 1120; let y = 12, s = `<g style="${animPhase()}">` + (opt.defs === false ? "" : RB_DEFS);
+    const W0 = opt.W || 1120; let y = 12, s = `<g style="${animPhase()}">` + (opt.defs === false ? "" : RB_DEFS), wMax = W0;
     const tiles = opt.tiles !== false; // the phase variables sit on one wrapper (closed at the end)
     const W1 = RW * S_BIG, H1 = RH * S_BIG, W2 = RW * S_KID, H2 = RH * S_KID;
     const per = W1 + 22, kper = W2 + 14, rowH = H1 + 52, rowsMax = 3;
     for (const r of res) {
       FLAT = r.flat;
-      const tl = tiles ? tilesLayout(r, W - 64) : { h: 0 }, shift = tl.h ? tl.h + 6 : 0;
       const line = queueList(r), hasQ = !!r.slots || line.length > 0; // a slotted resource always shows its queue, so the columns do not change when it fills or empties
-      const left = hasQ ? QLEFT : 32, avail = W - 32 - left;
+      const left = hasQ ? QLEFT : 32;
+      // the room one line of this resource's desks (or slots) needs; the scene grows to it, never past GROW_MAX
+      const need = !opt.grow ? 0 : r.slots ? Math.min(32, r.slots) * (CW + CGAP) - CGAP
+        : deskGroups(r).reduce((n, g) => n + per + g.ks.length * kper, 0);
+      const W = Math.max(W0, Math.min(GROW_MAX, Math.ceil(left + need + 32)));
+      wMax = Math.max(wMax, W);
+      const tl = tiles ? tilesLayout(r, W - 64) : { h: 0 }, shift = tl.h ? tl.h + 6 : 0;
+      const avail = W - 32 - left;
       const top = y + 46 + shift;
       let body = "", lines = "", stageH = 0, over = 0; // tree lines are collected apart and drawn last, above every desk and frame
       if (r.slots) {
@@ -816,8 +825,9 @@
       const sign = resLabel(r) + resState(r);
       const signW = Math.max(120, textW(sign, 12.5, 600) + 32);
       s += `<rect class="pxsign${r.state === "maint" ? " gold" : ""}" x="32" y="${y + 10}" width="${signW}" height="26" rx="4"/>` + T(48, y + 28, sign, "lbl");
-      if (r.note) s += T(W - 32, y + 28, clip(r.note, 60), "sm", "end");
-      s += countChips(r, 44 + signW, y + 28, W - 44 - (r.note ? textW(clip(r.note, 60), 11.5) + 8 : 0));
+      // the note sits at the right edge of the first screenful (W0), not at the far end of a scene that grew
+      if (r.note) s += T(W0 - 32, y + 28, clip(r.note, 60), "sm", "end");
+      s += countChips(r, 44 + signW, y + 28, (r.note ? W0 : W) - 44 - (r.note ? textW(clip(r.note, 60), 11.5) + 8 : 0));
       if (tiles && (r.meters || []).length) s += meterTiles(r, 32, y + 46, W - 64);
       if (hasQ) s += queueZone(r, line, 32, top, QW, stageH) + `<path class="pxdiv" d="M ${32 + QW + 15} ${top + 4} V ${top + stageH - 4}"/>`;
       s += body + lines;
@@ -828,7 +838,7 @@
       s += rrow.s + (rrow.more ? T(rrow.x + 2, y + h - 14, tr("more", rrow.more), "sm") : "");
       y += h + 14;
     }
-    return { svg: s + "</g>", w: W, h: y };
+    return { svg: s + "</g>", w: wMax, h: y };
   }
 
 
@@ -1150,14 +1160,18 @@
       chip + (opt.counts && !placeholder ? countsHtml(r) : "") + body + `</article>`;
   }
   // one row per resource; a source that reported no resource at all still gets its (card-only) row
-  // The scene is drawn at 1x: its width follows the room the row leaves (row panel padding 12px each side, card
-  // clamp(340px,19vw,380px) and a 16px gap from 1280px up), never below 1120 units; a narrower window scales it down.
+  // The scene is drawn at 1x: its width follows the room the row leaves (row panel padding 12px each side, the card
+  // column and a 16px gap; see #now .devrow in index.html), never below 1120 units; a narrower window scales it down.
+  // The card stays on the right from 761px up (300px wide below 1280px, clamp(340px,19vw,380px) above) and drops
+  // under the scene only on a phone-width window.
   function sceneWidth(root) {
     const rw = root && root.clientWidth, vw = typeof window !== "undefined" && window.innerWidth;
     if (!(rw > 0) || !(vw > 0)) return 1120;
-    const left = rw - 24 - (vw < 1280 ? 0 : Math.min(380, Math.max(340, vw * 0.19)) + 16);
+    const cardW = vw <= 760 ? 0 : vw < 1280 ? 300 : Math.min(380, Math.max(340, vw * 0.19));
+    const left = rw - 24 - (cardW ? cardW + 16 : 0);
     return Math.max(1120, Math.min(2000, Math.floor(left)));
   }
+  const SCENE_MIN = 480; // = the min-width of "#now .nowscene svg" in index.html
   // view "a", "b" or "c" picks the scene drawn in each row; the row frame and the card are the same in all three
   function rowsHtml(res, W, view) {
     const now = Date.now(), offline = !!ERR;
@@ -1167,11 +1181,15 @@
     let h = "", first = true;
     for (const r of res) {
       const sc = view === "a" ? sceneA([r], { tiles: false, wall: false, W }) : view === "b" ? sceneB([r], { tiles: false, wall: false, W })
-        : sceneC([r], { tiles: false, defs: first, wall: false, W });
+        : sceneC([r], { tiles: false, defs: first, wall: false, W, grow: true });
       first = false;
+      // a scene that grew past W (more robots than one line of W holds) keeps the scale of a W-wide scene: its
+      // extra width spills to the right of the row and scrolls, while the device card keeps its place
+      const grown = sc.w > W ? +(sc.w / W).toFixed(4) : 0;
+      const svgStyle = grown ? `width:min(calc(100% * ${grown}), ${sc.w}px);min-width:${Math.round(SCENE_MIN * grown)}px;max-width:none` : `max-width:${sc.w}px`;
       const real = (DOC.resources || []).includes(r) || (DOC.resources || []).some((x) => x && x.id === r.id);
       const cd = real ? card(() => rowCardHtml(r, sourceOf(r.id, byIdSrc), DOC.items, offline, now, false)) || brokenDeviceCard(r) : "";
-      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene" data-scroll="${view === "c" ? "shop" : "scene|" + view}|${esc(cardKey(r, sourceOf(r.id, byIdSrc)))}"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="max-width:${sc.w}px" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
+      h += `<section class="devrow${cd ? "" : " nocard"}" data-res="${esc(r.id)}"><div class="nowscene devscene" data-scroll="${view === "c" ? "shop" : "scene|" + view}|${esc(cardKey(r, sourceOf(r.id, byIdSrc)))}"><svg viewBox="0 0 ${sc.w} ${sc.h}" style="${svgStyle}" role="group" aria-label="${esc(resLabel(r))}">${sc.svg}</svg></div>` +
         (cd ? `<div class="devside">${cd}</div>` : "") + `</section>`;
     }
     for (const x of srcList) {
