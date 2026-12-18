@@ -16,7 +16,7 @@ import { appendFile, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, r
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
+import { assertNoEntryAt, exclusiveCreateFile, makeContext, loadVortexConfig, resolveEnvironment, vortexConfigPath } from "@vortex-os/core";
 import { runSlash, runSlashArgv } from "@vortex-os/slash-commands";
 import { sqlite as ontosSqlite, sync as ontosSync } from "@vortex-os/ontos";
 // init / update must not touch a local AI runtime's port on the machine running the suite (hermetic);
@@ -3635,24 +3635,130 @@ try {
       await rm(keepTmp, RM_TMP);
     }
   }
-  // ...and never follows a dangling .gitignore symlink out of the instance.
+  // ...and never follows a dangling .gitignore link out of the instance — nor does any other
+  // exclusive create of a predictable name. On Windows "wx" FOLLOWS a dangling symlink or
+  // junction and creates the target (a junction needs no privilege, so this runs on every
+  // Windows machine; a plain symlink needs admin or Developer Mode). On POSIX both kinds are a
+  // plain symlink, which "wx" refuses anyway — the checks still hold there.
   {
-    const dangTmp = await mkdtemp(join(tmpdir(), "vortex-init-gil-"));
-    const outside = join(dangTmp, "outside-target.txt");
-    const inst = join(dangTmp, "inst");
-    try {
-      await mkdir(inst, { recursive: true });
-      let linked = false;
-      try { symlinkSync(outside, join(inst, ".gitignore")); linked = true; } catch { /* no symlink privilege (Windows) */ }
-      if (linked) {
-        await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(inst) });
-        if (existsSync(outside)) fail("/vortex init followed a dangling .gitignore symlink and wrote outside the instance");
-        else log("/vortex init does not follow a dangling .gitignore symlink OK");
-      } else {
-        log("/vortex init dangling .gitignore symlink check skipped (no symlink privilege)");
+    const plant = (target, at, kind) => {
+      // Only a missing privilege (plain symlinks on Windows) skips a case; any other setup
+      // error is a broken fixture and must fail loudly, not drop the case from coverage.
+      try { symlinkSync(target, at, kind); return true; } catch (e) { if (e.code === "EPERM" || e.code === "EACCES") return false; throw e; }
+    };
+    const unplant = (at) => { try { unlinkSync(at); } catch { try { rmdirSync(at); } catch { /* gone */ } } };
+    for (const kind of ["file", "junction"]) {
+      const dangTmp = await mkdtemp(join(tmpdir(), "vortex-dangling-"));
+      const outside = (name) => join(dangTmp, `outside-${name}`);
+      const leaked = [];
+      const ran = [];
+      try {
+        // 1) /vortex init's .gitignore
+        const inst = join(dangTmp, "inst");
+        await mkdir(inst, { recursive: true });
+        if (plant(outside("gitignore"), join(inst, ".gitignore"), kind)) {
+          ran.push("init .gitignore");
+          try { await runSlash("/vortex init --name Tester --role engineer", { registry: createRitualRegistry(), context: makeContext(inst) }); } catch (e) { leaked.push(`/vortex init threw ${e.code ?? e.message}`); }
+          if (existsSync(outside("gitignore"))) leaked.push("/vortex init .gitignore");
+          if (!(await lstat(join(inst, ".gitignore"))).isSymbolicLink()) leaked.push("/vortex init replaced the .gitignore link");
+        }
+        // 2) core: assertNoEntryAt + exclusiveCreateFile (the curator's create-file)
+        const coreDir = join(dangTmp, "core");
+        await mkdir(coreDir, { recursive: true });
+        const coreAt = join(coreDir, "doc.md");
+        if (plant(outside("core"), coreAt, kind)) {
+          ran.push("core");
+          let code = "";
+          try { assertNoEntryAt(coreAt); } catch (e) { code = e.code; }
+          if (code !== "EEXIST") leaked.push(`assertNoEntryAt returned/threw ${code || "nothing"} for a dangling link`);
+          let refused = false;
+          try { await exclusiveCreateFile(coreAt, "x\n"); } catch (e) { refused = /Refusing to overwrite/.test(e.message); }
+          if (!refused) leaked.push("exclusiveCreateFile did not refuse a dangling link");
+          if (existsSync(outside("core"))) leaked.push("exclusiveCreateFile");
+          let none = true;
+          try { assertNoEntryAt(join(coreDir, "missing.md")); } catch { none = false; }
+          if (!none) leaked.push("assertNoEntryAt threw for a free path");
+        }
+        // 3) hand-off, failure record and worklog: a dangling link at the first name is skipped
+        const now = new Date("2026-12-18T10:20:00");
+        const hhmm = "1020";
+        const dataDir = join(dangTmp, "inst2", "data");
+        await mkdir(join(dataDir, "_handoff"), { recursive: true });
+        if (plant(outside("handoff"), join(dataDir, "_handoff", `2026-12-18_${hhmm}.md`), kind)) {
+          ran.push("handoff");
+          const h = await createHandoffSkeleton(dataDir, { now, title: "dangling" }).catch((e) => ({ path: `threw ${e.code ?? e.message}` }));
+          if (existsSync(outside("handoff"))) leaked.push("createHandoffSkeleton");
+          if (!h.path.endsWith(`2026-12-18_${hhmm}-2.md`)) leaked.push(`createHandoffSkeleton should move to the next name, got ${h.path}`);
+        }
+        await mkdir(join(dataDir, "_failures"), { recursive: true });
+        if (plant(outside("failure"), join(dataDir, "_failures", `2026-12-18_${hhmm}-dangling-key.md`), kind)) {
+          ran.push("failure");
+          const f = await recordFailure(dataDir, { key: "dangling-key", what: "x" }, now).catch((e) => ({ path: `threw ${e.code ?? e.message}` }));
+          if (existsSync(outside("failure"))) leaked.push("recordFailure");
+          if (!f.path.endsWith(`2026-12-18_${hhmm}-dangling-key-2.md`)) leaked.push(`recordFailure should move to the next name, got ${f.path}`);
+        }
+        {
+          const wlRoot = join(dangTmp, "inst3");
+          const wlCtx = makeContext(wlRoot);
+          const first = await ensureWorklogEntry(wlCtx, { now, keyword: "dangling" });
+          await rm(first.path, { force: true });
+          if (plant(outside("worklog"), first.path, kind)) {
+            ran.push("worklog");
+            let refusedLink = false;
+            try { await ensureWorklogEntry(wlCtx, { now, keyword: "dangling" }); } catch (e) { refusedLink = /it is a link/.test(e.message); }
+            if (!refusedLink) leaked.push("ensureWorklogEntry must refuse a link at today's name, not return it");
+            if (existsSync(outside("worklog"))) leaked.push("ensureWorklogEntry");
+            unplant(first.path);
+          }
+        }
+        // 3b) /vortex import: an attachment whose target is a dangling link is a collision
+        {
+          const src = join(dangTmp, "import-src");
+          await mkdir(src, { recursive: true });
+          await writeFile(join(src, "pic.png"), "png", "utf8");
+          const imInst = join(dangTmp, "inst6");
+          await mkdir(join(imInst, "data"), { recursive: true });
+          if (plant(outside("import"), join(imInst, "data", "pic.png"), kind)) {
+            ran.push("import attachment");
+            let imRes = null;
+            try { imRes = await runSlash(`/vortex import --from "${src}"`, { registry: createRitualRegistry(), context: makeContext(imInst) }); } catch (e) { leaked.push(`/vortex import threw ${e.code ?? e.message}`); }
+            if (imRes && !JSON.stringify(imRes).includes("pic.png")) leaked.push("/vortex import must report the linked attachment as a collision");
+            if (existsSync(outside("import"))) leaked.push("/vortex import attachment");
+            unplant(join(imInst, "data", "pic.png"));
+          }
+        }
+        // 4) a lock file (vectorize): a dangling link is reclaimed as stale, never created through
+        {
+          const { acquireVectorizeLock } = await import("../dist/cli-dispatch.js");
+          const lkCtx = makeContext(join(dangTmp, "inst4"));
+          const lockFile = join(lkCtx.dataDir, "_indexes", ".vectorize.lock");
+          await mkdir(dirname(lockFile), { recursive: true });
+          if (plant(outside("lock"), lockFile, kind)) {
+            ran.push("lock");
+            let l = null;
+            try { l = acquireVectorizeLock(lkCtx); } catch (e) { leaked.push(`acquireVectorizeLock threw ${e.code ?? e.message}`); }
+            if (existsSync(outside("lock"))) leaked.push("acquireVectorizeLock");
+            if (l) { if ((await lstat(lockFile)).isSymbolicLink()) leaked.push("acquireVectorizeLock holds a link"); l.release(); }
+          }
+        }
+        // 5) ontos: the machine-local .gitignore (its own copy of the check)
+        {
+          const oData = join(dangTmp, "inst5", "data");
+          const oLocal = ontosSync.localRoot(oData);
+          await mkdir(oLocal, { recursive: true });
+          if (plant(outside("ontos"), join(oLocal, ".gitignore"), kind)) {
+            ran.push("ontos");
+            try { ontosSync.ensureLocalRoot(oData); } catch (e) { leaked.push(`ontos ensureLocalRoot threw ${e.code ?? e.message}`); }
+            if (existsSync(outside("ontos"))) leaked.push("ontos ensureLocalRoot");
+            unplant(join(oLocal, ".gitignore"));
+          }
+        }
+      } finally {
+        await rm(dangTmp, RM_TMP);
       }
-    } finally {
-      await rm(dangTmp, RM_TMP);
+      if (ran.length === 0) log(`dangling ${kind} link checks skipped (this machine cannot create a ${kind} link)`);
+      else if (leaked.length > 0) fail(`an exclusive create followed a dangling ${kind} link and wrote outside its directory: ${leaked.join("; ")}`);
+      else log(`exclusive creates never follow a dangling ${kind} link OK (${ran.join(", ")})`);
     }
   }
 

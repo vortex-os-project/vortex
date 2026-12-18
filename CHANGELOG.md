@@ -20,6 +20,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Security
+
+- **Windows: an exclusive create no longer follows a dangling link out of its folder** (base, memory-extended, ontos, code-map). On Windows, Node's exclusive create (`wx`) follows a dangling symlink or junction and creates the file — through a junction, a folder — at the link's target; POSIX refuses. A junction needs no admin rights, so any Windows machine was affected. Every exclusive create of a predictable name now checks the path with `lstat` first and treats anything there, a dangling link included, as taken: `/vortex init`'s `.gitignore`, `/vortex import`, worklog, hand-off and failure-record files, the curator's and memory-extended's document creates, ontos's machine-local `.gitignore` and machine id, the archive-sync, vectorize, source-map, code-map and dashboard-approval locks, and the dashboard's new config file. A link there is left alone: a record moves to its next free name, a lock reads as held (or is reclaimed as stale, which removes the link, never its target), and `/vortex init` leaves an existing `.gitignore` link as it is. Temp files with random names were never reachable this way and are unchanged. New `assertNoEntryAt` in `@vortex-os/core`.
+
 ### Changed
 
 - READMEs and `docs/` brought up to date with base 0.18.64 for first-time visitors. The npm package descriptions and keywords of base, memory-extended, ontos, computer-use and code-map are shorter and plainer; they reach npm with each package's next release.

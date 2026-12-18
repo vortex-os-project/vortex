@@ -29,6 +29,7 @@
  *    ladder stage, so escalation never depends on human memory either.
  */
 
+import { assertNoEntryAt } from "@vortex-os/core";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -224,6 +225,7 @@ export async function recordFailure(
     name = i === 1 ? `${date}_${hhmm}-${key}.md` : `${date}_${hhmm}-${key}-${i}.md`;
     path = join(dir, name);
     try {
+      assertNoEntryAt(path);
       await writeFile(path, fmLines.join("\n"), { encoding: "utf8", flag: "wx" });
       break;
     } catch (e) {

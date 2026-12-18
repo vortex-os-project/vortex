@@ -1,3 +1,4 @@
+import { assertNoEntryAt } from "@vortex-os/core";
 import { existsSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -61,6 +62,7 @@ export async function createHandoffSkeleton(
     const name = i === 0 ? `${base}.md` : `${base}-${i + 1}.md`;
     const abs = join(dir, name);
     try {
+      assertNoEntryAt(abs);
       const fh = await open(abs, "wx");
       try {
         await fh.writeFile(content, "utf8");

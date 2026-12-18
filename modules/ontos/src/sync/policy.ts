@@ -17,7 +17,7 @@ import { DOMAIN_RANGE, OBJECT_TYPES, RELATION_TYPES } from "../enrich/domain-ran
 import { buildEnrichmentRequest } from "../enrich/validate.js";
 import { canonicalJson, sha256Hex } from "./canonical.js";
 import { chunkSigOf, extractionProfile } from "./hashes.js";
-import { ensureLocalRoot } from "./io.js";
+import { assertNoEntryAt, ensureLocalRoot } from "./io.js";
 import type { ReconcileOptions } from "./reconcile.js";
 
 /** Versions of the record (enrich-ontos) request shape. Bump to re-open the record backlog. */
@@ -166,6 +166,7 @@ export function machineIdFor(dataDir: string): string {
   ensureLocalRoot(dataDir);
   const id = `m-${randomBytes(6).toString("hex")}`;
   try {
+    assertNoEntryAt(path);
     writeFileSync(path, `${id}\n`, { flag: "wx" }); // a concurrent first run keeps the winner's id
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

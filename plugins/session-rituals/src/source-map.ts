@@ -44,6 +44,7 @@
 // Extraction is regex-per-line (exported + top-level symbols, JSDoc/`//`
 // summaries, package.json bin entries) — a fast honest 80%, not a compiler.
 
+import { assertNoEntryAt } from "@vortex-os/core";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, readdirSync, statSync, writeFileSync, openSync, closeSync } from "node:fs";
@@ -231,6 +232,7 @@ function refreshCooldownClaim(dbPath: string): boolean {
   const bucket = Math.floor(Date.now() / REFRESH_COOLDOWN_MS);
   const marker = `${dbPath}.refresh-cooldown.${bucket}`;
   try {
+    assertNoEntryAt(marker);
     closeSync(openSync(marker, "wx"));
   } catch {
     return false; // window already claimed (or unclaimable) — skip
@@ -541,6 +543,7 @@ export async function runSourceMapIndex(instanceRoot: string, out: (s: string) =
   const lock = cfg.dbPath + ".lock";
   mkdirSync(dirname(cfg.dbPath), { recursive: true });
   try {
+    assertNoEntryAt(lock);
     closeSync(openSync(lock, "wx"));
   } catch {
     try {
@@ -549,6 +552,7 @@ export async function runSourceMapIndex(instanceRoot: string, out: (s: string) =
         return 0;
       }
       rmSync(lock, { force: true });
+      assertNoEntryAt(lock);
       closeSync(openSync(lock, "wx"));
     } catch {
       out("[source-map] another index run is already in progress — skipping\n");
@@ -640,6 +644,7 @@ export async function runSourceMapAddTarget(
   const cfgLock = cfgPath + ".lock";
   mkdirSync(dirname(cfgPath), { recursive: true });
   try {
+    assertNoEntryAt(cfgLock);
     closeSync(openSync(cfgLock, "wx"));
   } catch {
     try {
@@ -648,6 +653,7 @@ export async function runSourceMapAddTarget(
         return 1;
       }
       rmSync(cfgLock, { force: true });
+      assertNoEntryAt(cfgLock);
       closeSync(openSync(cfgLock, "wx"));
     } catch {
       err("[source-map] the config is being modified by another process — retry in a moment\n");

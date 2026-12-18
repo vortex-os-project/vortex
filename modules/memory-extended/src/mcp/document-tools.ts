@@ -1,3 +1,4 @@
+import { assertNoEntryAt } from "../internal/fs-guard.js";
 import { mkdir, writeFile, access } from "node:fs/promises";
 import { join, normalize, sep } from "node:path";
 import { createHash } from "node:crypto";
@@ -328,6 +329,7 @@ export async function runWriteDocument(args: DocumentArgs, deps: DocumentToolDep
   // land between the exists() check above and here). EEXIST maps to the same
   // clean "refusing to overwrite" result the pre-check returns.
   try {
+    assertNoEntryAt(abs);
     await writeFile(abs, body, { encoding: "utf8", flag: "wx" });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") {

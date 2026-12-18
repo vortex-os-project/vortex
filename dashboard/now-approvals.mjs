@@ -32,7 +32,7 @@
 // single full-control entry for the current user's SID, applied with the System32 icacls). If that cannot be
 // applied the store is unavailable (fail closed): authenticated sources are not fetched.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -99,6 +99,15 @@ function writeAll(fd, text) {
   }
 }
 function createExclusive(path, text) {
+  // Anything at the path — a dangling symlink or junction too — counts as taken: on Windows "wx"
+  // follows a dangling link and creates the file at its target (POSIX refuses). Same check as
+  // assertNoEntryAt in @vortex-os/core (core/src/safe-fs.ts); keep them in step.
+  try {
+    lstatSync(path);
+    return false;
+  } catch (e) {
+    if (!e || e.code !== "ENOENT") throw e;
+  }
   let fd;
   try {
     fd = openSync(path, "wx", 0o600);

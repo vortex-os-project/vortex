@@ -36,8 +36,9 @@ export interface UpdateStatus {
 /** Record the result of a session-start check. Best effort: never throws. */
 export function writeUpdateStatus(dataDir: string, status: UpdateStatus): void {
   const p = join(dataDir, UPDATE_STATUS_REL);
-  // Unpredictable name + exclusive create ("wx"): never follows a pre-planted
-  // file or symlink at the temp path, so the write can only land on our own file.
+  // Unpredictable name + exclusive create ("wx"): nothing can be pre-planted at a
+  // temp path nobody can guess, so the write lands on our own file. (The name is
+  // what protects here: on Windows "wx" alone would follow a dangling link.)
   const tmp = `${p}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     mkdirSync(dirname(p), { recursive: true });
