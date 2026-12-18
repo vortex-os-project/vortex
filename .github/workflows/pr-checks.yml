@@ -95,15 +95,16 @@ jobs:
       # tsc in every workspace: the build is also the type check.
       - &build
         run: npm run build
+      # session-rituals commits and pushes in temporary repositories, as on a developer machine:
+      # the runner has no Git identity, and an empty clone would otherwise start on master.
+      - run: |
+          git config --global user.name pr-checks
+          git config --global user.email pr-checks@example.invalid
+          git config --global init.defaultBranch main
       - id: test
         shell: bash
         env:
           VERIFY: ${{ needs.plan.outputs.verify }}
-          # Some verify scripts commit in temporary repositories; the runner has no Git identity.
-          GIT_AUTHOR_NAME: pr-checks
-          GIT_AUTHOR_EMAIL: pr-checks@example.invalid
-          GIT_COMMITTER_NAME: pr-checks
-          GIT_COMMITTER_EMAIL: pr-checks@example.invalid
         run: |
           set -uo pipefail
           failed=()
