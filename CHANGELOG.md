@@ -24,6 +24,7 @@ Entries are in reverse-chronological order (newest first).
 
 - READMEs and `docs/` brought up to date with base 0.18.64 for first-time visitors. The npm package descriptions and keywords of base, memory-extended, ontos, computer-use and code-map are shorter and plainer; they reach npm with each package's next release.
 - Repository tooling: the `docs-pages` pull request check and the release gate now also cover the root `README.md` (shown only on GitHub), tied to the CLI entry point and the slash-command prompts. Package READMEs stay checked at release by their `docs-version` stamp. (Not part of the published packages.)
+- Repository tooling: the advisory pull request check now builds and type-checks every workspace on Windows for any change other than documentation, and runs `npm run verify` in each changed workspace, its dependents and `plugins/session-rituals`. Editing a pull request's title or description no longer reruns the tests. (Not part of the published packages.)
 
 ## [@vortex-os/base 0.18.64] — 2026-12-18
 

@@ -87,19 +87,29 @@ A model can miss things and can be wrong, so this is a second net, not a replace
 Pull requests to `main` get an advisory test summary alongside the separate
 `docs-pages` check. The selector compares the proposed merge with its first
 parent. Both selection and final reporting use the target branch's script
-when available. Changes to the pilot itself select every group.
+when it has the same `selector-api` marker; otherwise the pull request's own
+copy runs. Changes to the pilot itself select every group.
 
 | Changed area | Tests | Runner |
 | --- | --- | --- |
+| Anything other than documentation | Install, `npm run build` (the type check) in every workspace, then `npm run verify` in each changed workspace, every workspace that depends on it, and `plugins/session-rituals` (it loads other workspaces without declaring them). A selected workspace without a `verify` script fails | Windows |
+| Root `package.json`, `package-lock.json` or `tsconfig.base.json` | As above, verifying every workspace | Windows |
 | Dashboard session tracking | Active sessions and completion in the dashboard API | Linux |
-| Rule checks and index generator sources | Conflicts, malformed rules and reindexing | Windows |
-| Codex status line | Rendering, paths and preservation of settings | Windows and macOS |
+| Codex status line | Rendering, paths and preservation of settings (Windows runs it inside the session-rituals verification) | macOS |
 
-The summary explains selections and skips. A missing selection, empty report,
-failed job or missing test outcome fails the pilot. Unclassified paths are flagged for manual review.
+Documentation means Markdown outside the workspaces, a workspace's `README.md`
+or `docs/*.md`, and `dashboard/pages/*.html`; a pull request that changes only
+these runs no tests. Shipped templates are not documentation.
+
+The summary explains selections and skips and lists the workspaces selected for verification.
+A missing selection, empty report, failed or cancelled job, or missing test
+outcome fails the pilot; a job cancelled before its test (no runner, or the
+time limit) is shown apart from a test failure. Unclassified paths are flagged
+for manual review. Editing a pull request's title or description starts no run.
+After changing its target branch, push a commit or close and reopen it to run the checks again.
 The pilot adds no branch protection rules or release steps.
 
 Run `node --test scripts/pr-checks.test.mjs` to check selection and reporting.
 To replay a merged change, run `node scripts/pr-checks.mjs plan <base> <head>`
-from the repository root. For example, `node scripts/pr-checks.mjs plan 605e07f 34bb6c3`
-selects the status line tests for #70.
+from the repository root. For example, `node scripts/pr-checks.mjs plan 47d3831^ 47d3831`
+selects the dashboard test and a build with no package verification for #73.
