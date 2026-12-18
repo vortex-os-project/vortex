@@ -13,6 +13,7 @@ This module **detects** issues — it does not fix them. Auto-fix and report-for
 - `requireFrontmatter({ required })` — frontmatter must contain the listed keys, non-empty.
 - `privacyValid()` — if `privacy` is present in frontmatter, its value must be one of `public`, `internal`, `personal`.
 - `wikiLinkResolves({ searchRoot })` — `[[link]]` must resolve to an existing file (by basename, recursive) under `searchRoot`. Aliases (`[[target|alias]]`) and anchors (`[[target#section]]`) are stripped before lookup.
+- `memoryFrontmatter()` — files under a `_memory/` directory must declare a top-level memory `type` (not nested under `metadata`, not the generic `note`).
 
 ## Usage
 
@@ -67,4 +68,10 @@ Rules are pure: same input produces the same findings, no side effects. Rules ma
 
 ## Install
 
-Bundled inside the VortEX framework monorepo and shipped as part of `@vortex-os/base` (not published on its own; install `@vortex-os/base`) (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).
+Shipped inside `@vortex-os/base`; not published on its own. Install `@vortex-os/base` and import this module through its namespace:
+
+```ts
+import { dataLint } from "@vortex-os/base";
+```
+
+The examples above import from the workspace name `@vortex-os/data-lint`, which resolves only inside this repository.

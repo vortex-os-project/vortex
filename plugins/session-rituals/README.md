@@ -1,5 +1,7 @@
 # @vortex-os/session-rituals
 
+> Bundled inside `@vortex-os/base` (exported as `sessionRituals`); not published on its own. The tables below describe the registry this plugin gives a host. In an instance, `npx vortex --list` shows which of these commands the CLI runs. The slash commands an agent sees are prompts that `vortex init` installs into `.claude/commands/`, separate from this registry.
+
 Slash commands for the daily session loop. This is a **plugin**, not a module — it composes several `@vortex-os/*` modules (`slash-commands`, `worklog`, `decision-log`, `index-generator`, `memory-system`) into a small set of user-facing commands. Plugins are allowed to depend on multiple modules; modules themselves stay single-purpose.
 
 ## Rule checks
@@ -14,10 +16,10 @@ Session start, reindex and template refresh summarize findings during bundle gen
 
 | Command | What it does |
 |---|---|
-| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{memory,worklog,decision-log}`, plus a one-line summary of the always-on bundle. The memory tiers themselves — `scope: always` rule bodies and the on-demand "situation → what to read" table — are generated into `data/_indexes/always-on.md`, which the host file imports (see [memory-tiers-design.md](../../docs/memory-tiers-design.md)). The report is capped at 9,000 characters (`--full` prints everything). Also auto-reindexes a stale `_memory/_INDEX.md` (idempotent, gated by `autoRecord.reindex`) and rebuilds the bundle; otherwise read-only. |
+| `/session-start` | Emit a start-of-session report: timestamp + entry counts in `data/{_memory,worklog,decision-log}`, plus a one-line summary of the always-on bundle. The memory tiers themselves — `scope: always` rule bodies and the on-demand "situation → what to read" table — are generated into `data/_indexes/always-on.md`, which the host file imports (see [memory-tiers-design.md](../../docs/memory-tiers-design.md)). The report is capped at 9,000 characters (`--full` prints everything). Also auto-reindexes a stale `_memory/_INDEX.md` (idempotent, gated by `autoRecord.reindex`) and rebuilds the bundle; otherwise read-only. (The full `vortex session-start` hook does more around this command: git pull, archive catch-up and the background vectorize worker.) |
 | `/reindex [dir]` | Regenerate `_INDEX.md` for one or all known data directories. Unchanged indexes are skipped. |
 | `/decision <slug> <title...>` | Create a new Decision Log entry from the template at `data/decision-log/<today>-<slug>.md`. Refuses to overwrite. |
-| `/log <section-title>` | Append a `## <section-title>` section to today's worklog entry. Errors if no entry exists for today (entry creation is the host's job). |
+| `/log <section-title>` | Append a `## <section-title>` section to today's worklog entry, creating the entry first if none exists yet today. An optional body can be piped in on stdin. |
 | `/vortex <sub>` | Root command with subcommands. `init` = first-time setup wizard. `global-setup` = use VortEX from any folder. `help` = list subcommands. `status`/`import`/`doctor`/`update`/`sync`. |
 | `/curate [--insight\|--hub\|--reset-declined]` | Surface proactive-curator proposals (insight capture + hub curation). Opt-in: registered only when an `LLMJudge` is supplied to `createRitualRegistry`. |
 | `/recall <query> [--k N] [--source memory] [--no-filter]` | Hybrid semantic search over memories (`@vortex-os/memory-extended`). Returns structured hits, not a report. Opt-in: registered only when an embedder is supplied. |
@@ -33,7 +35,7 @@ Lowers the entry barrier for fresh instances. Creates two files in one shot:
 - `data/_memory/user_profile.md` — operator profile memory (name, role, and an optional first focus)
 - `data/worklog/<YYYY>/<MM>/<YYYY-MM-DD>-vortex-init.md` — first worklog seeded with the user's focus (or a default when none is given)
 
-Hubs are **not** seeded. Per `data/README.md`, `_HUB-<topic>.md` is a hand-curated cross-cut landing page created once 3+ categories accumulate on the same topic. `init` keeps to onboarding essentials and leaves hub authorship to the operator.
+Hubs are **not** seeded. A `_HUB-<topic>.md` is a cross-cut landing page for a topic that spans several categories; you write it yourself. A host that registers `/curate` with an `LLMJudge` can also have `/curate --hub` propose one; the `/curate` prompt that `vortex init` installs covers documents only, not hubs. `init` keeps to onboarding essentials.
 
 Two call shapes:
 
@@ -61,12 +63,11 @@ The target must be an initialized instance (absolute path with `.agent/vortex.js
 ## Usage
 
 ```ts
-import { runSlash } from "@vortex-os/slash-commands";
-import { makeContext } from "@vortex-os/core";
-import { createRitualRegistry } from "@vortex-os/session-rituals";
+import { core, slashCommands, sessionRituals } from "@vortex-os/base";
 
-const registry = createRitualRegistry();
-const context = makeContext(process.cwd());
+const { runSlash } = slashCommands;
+const registry = sessionRituals.createRitualRegistry();
+const context = core.makeContext(process.cwd());
 
 await runSlash("/session-start", { registry, context });
 await runSlash("/reindex", { registry, context });
@@ -90,7 +91,6 @@ Commands throw a plain `Error` (or return a structured `status: "needs-input"` e
 ### `/log <section-title>`
 
 - **No section title** — `\`/log\` requires a section title.` Pass any non-empty token after `/log`.
-- **No worklog for today** — `No worklog entry exists for <date>. Create one first; this command only appends sections.` Use `/vortex init` once (creates today's bootstrap worklog) or create a worklog file at `data/worklog/YYYY/MM/YYYY-MM-DD-<keyword>.md` manually.
 
 ### `/decision <slug> <title>`
 

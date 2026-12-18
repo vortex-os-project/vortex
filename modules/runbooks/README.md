@@ -68,4 +68,10 @@ Parses every entry, reports active/draft/archived counts, demonstrates `filter`,
 
 ## Install
 
-Bundled inside the VortEX framework monorepo and shipped as part of `@vortex-os/base` (not published on its own; install `@vortex-os/base`) (see [phase-10-split-plan.md](../../docs/phase-10-split-plan.md) for the revised packaging plan — capability-cluster shape, not per-module).
+Shipped inside `@vortex-os/base`; not published on its own. Install `@vortex-os/base` and import this module through its namespace:
+
+```ts
+import { runbooks } from "@vortex-os/base";
+```
+
+The examples above import from the workspace name `@vortex-os/runbooks`, which resolves only inside this repository.

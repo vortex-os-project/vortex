@@ -16,7 +16,7 @@ Base entry point for **VortEX** — a Multi-Agent Personal AI Work OS framework.
 
 ## Install
 
-Install the framework, plus the optional `@vortex-os/memory-extended` add-on for semantic recall (drop it if you don't want search):
+Install the framework, plus the optional `@vortex-os/memory-extended` add-on for semantic recall and the conversation archive (drop it only if you want neither):
 
 ```bash
 npm install @vortex-os/base @vortex-os/memory-extended
@@ -53,23 +53,35 @@ Pass the answers inline to skip the prompts:
 npx vortex init --name "Alex" --role "engineer" --task "set up my work notes"
 ```
 
-Other CLI entry points (all run base-only — `/recall` lights up only when the optional add-on is installed):
+Other CLI entry points (all run base-only; `/recall` and the conversation archive behind `session-start`, `session-end` and `catch-up` need the optional `@vortex-os/memory-extended`):
 
 ```bash
 npx vortex --list           # list available commands
 npx vortex status           # instance state report
 npx vortex import --from X  # bring an existing notes folder into data/
 npx vortex session-start    # start-of-session boot report (git pull + counts + catch-up)
-npx vortex session-end      # no-op (kept for hook compatibility; gap handling is at session-start)
+npx vortex session-end      # wind-down: archive the ending conversation and sync (session-start repeats it if missed)
+npx vortex catch-up         # archive closed conversations and sync now (run before a manual sync)
 npx vortex doctor           # health diagnosis
+npx vortex check-updates    # is a newer @vortex-os/base published? (read-only; prints the update command)
 npx vortex upgrade          # update base + every installed add-on in one step (backup, rollback on failure)
 npx vortex update           # refresh framework templates (never clobbers your edits)
+npx vortex check-rules      # compare your personal rules with the framework guides (overlaps, placement)
+npx vortex check-rules --candidate data/_memory/<name>.md < draft.md  # preview a draft rule before saving it
+npx vortex vectorize        # first-time setup of the conversation search index (needs memory-extended; add --refresh to update an existing one)
+npx vortex global-setup     # use VortEX from any folder (adds an instance pointer and hooks to ~/.claude)
 npx vortex statusline       # Claude Code status-bar renderer (see below)
-npx vortex statusline install --codex  # optional user-wide Codex CLI footer
+npx vortex statusline install --codex  # optional user-wide Codex CLI footer (see below)
 npx vortex failure          # failure ledger: record / list (the self-improvement loop)
 npx vortex source-map       # queryable map of your own source code: index / find / add-target / note / stats
 npx vortex dashboard        # local status dashboard (viewing never changes your records) (see below)
 ```
+
+`session-end` runs as a hook when a session closes. With `@vortex-os/memory-extended`
+installed, and unless the conversation archive is turned off (`autoRecord.archive` / `autoRecord.archiveAtEnd`), it
+saves the ending conversation into the archive, commits it (unless `autoRecord.archiveCommit` is off), and pushes only if
+you opted in (`sync.autoPush`; the push carries every unpushed commit on the branch, not only the archive). It never blocks shutdown; anything it misses is picked up at the
+next session start.
 
 **Using one instance on several machines (synced through git)?** Session start
 pulls with `--ff-only` and stops on a real divergence rather than guessing. Two
@@ -136,6 +148,12 @@ Guards ship in the box — `vortex init` wires them as Claude Code hooks:
   recurrence-why / past-record question and nudges the agent to **ground the
   answer in your records** (decision chain, failure ledger, `/recall`) before
   replying.
+- **`vortex guard failure-admission`** and **`vortex guard unverified-assertion`**
+  (Stop) hold the end of a turn once, with a short reminder, when the agent's
+  reply admits a mistake without recording it in the failure ledger, or firmly
+  states a checkable fact in a turn where it ran no tool to check it.
+- **`vortex now-record`** (several events, asynchronous) feeds the dashboard's
+  Active Workloads list (see below); it only records and never blocks anything.
 
 All are fail-open (a guard bug never blocks your work) and opt-out by removing
 their hook group in `.claude/settings.json`.
@@ -168,13 +186,6 @@ and an important claim still closes by reading the pointed-at file.
 
 ## Status dashboard (`vortex dashboard`)
 
-Set `dashboard.nowBoard: false` to disable Claude recording and Codex session
-discovery for Active Workloads. Other dashboard features, including indexing
-status and usage reporting, can still read local session logs.
-On Windows, the board uses activity timestamps inside the
-Codex log even when the file modification time lags. Large logs may take
-several refreshes to show the current turn.
-
 A LOCAL web page over the instance's `data/` — record counts, active
 handoffs, recurring failures, the ontos knowledge graph, code-map visualization,
 health checks. Loopback only (127.0.0.1), no extra installs (Node built-ins).
@@ -200,6 +211,13 @@ to it until you approve
 that exact request on this machine (`npx vortex dashboard feeds approve <id>`; `revoke`
 stops it). Four views of the same data (machines and queues, a
 conveyor, a pixel shop, a list) switch from the top-right buttons.
+
+Set `dashboard.nowBoard: false` to disable Claude recording and Codex session
+discovery for Active Workloads. Other dashboard features, including indexing
+status and usage reporting, can still read local session logs.
+On Windows, the board uses activity timestamps inside the
+Codex log even when the file modification time lags. Large logs may take
+several refreshes to show the current turn.
 
 ```bash
 npx vortex dashboard            # start (or confirm) this instance's dashboard
@@ -307,7 +325,7 @@ await slashCommands.runSlash("/session-start", { registry, context: ctx });
 
 ### Opt-in `/curate` surface
 
-The `/curate` command is opt-in because it needs a host-supplied LLM adapter. To enable it on Claude Code, wire a sub-agent invoker:
+`/curate` offers to save the current work as a document in your knowledge base; it writes only after you say yes. In an instance, `vortex init` installs it as an agent prompt in `.claude/commands/`. In the library registry it is opt-in because it needs a host-supplied LLM adapter. To enable it on Claude Code, wire a sub-agent invoker:
 
 ```ts
 import { proactiveCurator, sessionRituals } from "@vortex-os/base";
@@ -350,7 +368,7 @@ Each internal workspace is exposed as a top-level namespace on the package:
 | `runbooks` | `@vortex-os/runbooks` | Runbook store with `last_tested`-based stale detection |
 | `linkRewriter` | `@vortex-os/link-rewriter` | Wiki-link extract / resolve / check / rewrite |
 | `proactiveCurator` | `@vortex-os/proactive-curator` | Topic-aware proposal engine — in-session insight capture + hub auto-curation with 4-action active placement (`create-folder` / `create-file` / `append-section` / `update-file`). Asymmetric LLM gate for hub thresholds (3 weak / 5 strong). Decline durability + Claude Code `LLMJudge` adapter. |
-| `sessionRituals` | `@vortex-os/session-rituals` | Daily session-loop slash commands: `/session-start`, `/log`, `/handoff`, `/decision`, `/agenda`, `/reindex`, `/resume`, `/vortex`, `/curate`, `/recall` |
+| `sessionRituals` | `@vortex-os/session-rituals` | Daily session-loop slash commands: `/session-start`, `/log`, `/handoff`, `/decision`, `/agenda`, `/reindex`, `/vortex`, plus `/curate` and `/recall` when their adapters are supplied. (`/resume` is an agent prompt installed into `.claude/commands/`, not a registry command.) |
 
 ## Capability add-ons
 
@@ -368,7 +386,7 @@ Each add-on installs alongside the base and extends what the agent can do withou
 - **`vortex init` folder scan.** To suggest content you might want to import, `init` does a read-only scan for common notes-folder names (e.g. an Obsidian vault, a `notes/` directory) under your home directory. It only reads directory listings to count Markdown files and surface a hint — it never copies, modifies, or transmits anything. Import happens only when you explicitly run `vortex import --from <path>`.
 - **One optional update check.** By default base runs a single npm-registry version check once per session at session start (`npm view @vortex-os/base version`) to tell you whether a newer version is published — nothing is installed automatically. Offline → silent skip; disable entirely with `updates: { check: "off" }` in `.agent/vortex.json`. Base makes no other outbound network requests. With the optional `@vortex-os/memory-extended` add-on installed, base sets semantic recall up the first time by downloading an embedding model (~470 MB once, read-only `GET` from `huggingface.co`) — in the **background**, so it never blocks session start. This is on by default (installing the add-on is the opt-in); to keep that download manual on a metered line or in CI, set `autoRecord.vectorizeAutoDownload: false` in `.agent/vortex.json` (or env `VORTEX_VECTORIZE_AUTO_DOWNLOAD=0`) and set it up yourself with `vortex vectorize` / `/recall`. Once downloaded, the model is cached per user and works offline. The add-on also feeds transcript excerpts to whatever LLM adapter you wire into its consolidation step. See that package's README for details.
 
-- **Secrets are not tracked by default.** The instance `.gitignore` excludes `data/secrets/` (and any `secrets/` or `credentials/` folder). If your instance's git remote is a private, self-hosted server you control and you deliberately want secrets versioned with everything else, opt in with `"secrets": { "trackInGit": true }` in `.agent/vortex.json` and re-include `data/secrets/` in your own `.gitignore`. The session-start report warns when tracked secret files and that option disagree, and when tracked secrets sit behind a public git host (github.com, gitlab.com, bitbucket.org, codeberg.org).
+- **Secrets are not tracked by default.** The `.gitignore` that `vortex init` writes excludes `data/secrets/` (and any `secrets/` or `credentials/` folder); `init` writes it only when the folder has none, so with an existing `.gitignore` add those lines yourself and check with `git check-ignore -v data/secrets/<file>`. If your instance's git remote is a private, self-hosted server you control and you deliberately want secrets versioned with everything else, opt in with `"secrets": { "trackInGit": true }` in `.agent/vortex.json` and re-include `data/secrets/` in your own `.gitignore`. The session-start report warns when tracked secret files and that option disagree, and when tracked secrets sit behind a public git host (github.com, gitlab.com, bitbucket.org, codeberg.org).
 
 ## Packaging notes
 
@@ -380,7 +398,7 @@ Each add-on installs alongside the base and extends what the agent can do withou
 ## Related
 
 - [VortEX framework repository](https://github.com/vortex-os-project/vortex) — source, design docs, issues, security policy
-- [Capability-cluster packaging design](https://github.com/vortex-os-project/vortex/blob/main/docs/phase-10-split-plan.md) — how the framework splits into installable clusters
+- [Phase 10 split plan (historical)](https://github.com/vortex-os-project/vortex/blob/main/docs/phase-10-split-plan.md) — the original plan for splitting the framework into installable packages; see the CHANGELOG for what actually ships
 - [Memory-extended design](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md) — memory-extended add-on design reference
 
 ## License

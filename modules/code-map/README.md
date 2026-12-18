@@ -52,14 +52,29 @@ queries also **verify freshness** against the repo's current git head (one
 `rev-parse` per project) and say `STALE (indexed abc123, repo now at def456)`
 instead of guessing.
 
+## Install
+
+Run this inside a VortEX instance (the folder where `@vortex-os/base` is installed). Requires Node.js 22.5 or newer.
+
+```
+npm install @vortex-os/code-map
+```
+
+Peer dependency: `@vortex-os/base` (`>=0.18.0 <1.0.0`). Parsing uses WebAssembly, so there is no native build step.
+
 ## Usage
 
 ```
-npx code-map add-target <repo-root>      # register + first index
+npx code-map add-target <repo-root> [--solution <name>]
+                                         # register + first index; the name
+                                         #   defaults to the folder name
 npx code-map remove-target <name|root>   # drop an analysis — DRY RUN unless --yes
                                          #   --keep-index  unregister but keep the rows
                                          #   --vacuum      return the freed pages to disk
-npx code-map index [--full]              # incremental / full rebuild
+npx code-map index [--solution <name>]   # incremental update; --solution limits it
+                                         #   to one registered target
+npx code-map index --full                # full rebuild of every target (cannot be
+                                         #   combined with --solution)
 npx code-map find <name>                 # definitions
 npx code-map callers <name|file:line>    # who calls this
 npx code-map callees <name|file:line>    # what this calls

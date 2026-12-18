@@ -1,7 +1,17 @@
 {
   "name": "@vortex-os/ontos",
   "version": "0.4.6",
-  "description": "Add-on — a lightweight ontology of your operational world (objects, typed relations, multi-hop traversal) built from VortEX records, layered on @vortex-os/base. Phase 1 is text-first and sqlite-backed; Phase 2 adds agent-mediated extraction from records AND conversation transcripts as proposals kept separate from the trusted graph, with opt-in cross-model verification behind a fail-closed privacy gate. No formal OWL/RDF reasoner.",
+  "description": "A knowledge graph of your VortEX records (decisions, failures, rules, documents) that your AI agent can query — an add-on for @vortex-os/base.",
+  "keywords": [
+    "vortex",
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "knowledge-graph",
+    "ontology",
+    "sqlite",
+    "memory"
+  ],
   "license": "MIT",
   "author": "vortex-os-project",
   "homepage": "https://github.com/vortex-os-project/vortex#readme",

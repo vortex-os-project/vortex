@@ -14,17 +14,17 @@ tags: [index, templates]
 
 | Skeleton | For | Module |
 |---|---|---|
-| [[worklog]] | Daily work log | `@vortex-os/worklog` |
-| [[decision]] | Per-decision record | `@vortex-os/decision-log` |
-| [[memory]] | Curated persistent memory | `@vortex-os/memory-system` |
-| [[runbook]] | Incident-response or maintenance procedure | `@vortex-os/runbooks` |
+| [[worklog]] | Daily work log | bundled `worklog` module in `@vortex-os/base` |
+| [[decision]] | Per-decision record | bundled `decision-log` module in `@vortex-os/base` |
+| [[memory]] | Curated persistent memory | bundled `memory-system` module in `@vortex-os/base` |
+| [[runbook]] | Incident-response or maintenance procedure | bundled `runbooks` module in `@vortex-os/base` |
 | [[hub]] | Topic landing page (data-only) | — |
 
 ## Conventions
 
 - The skeletons carry sample frontmatter; replace placeholder dates / tags / labels with real values before saving the new file.
 - HTML comments (`<!-- ... -->`) inside each skeleton explain naming and placement rules. Keep them while editing if useful; strip them in the final file.
-- Filename rules (date-prefix, slug-only, etc.) live in the per-module `README.md`, not here — see `modules/<name>/README.md`.
+- Filename rules (date-prefix, slug-only, etc.) live in each module's README in the framework repository (`modules/<name>/README.md`), not here.
 
 ## Adding a new skeleton
 
