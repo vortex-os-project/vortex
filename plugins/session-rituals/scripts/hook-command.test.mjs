@@ -214,6 +214,7 @@ test("bash/sh: the tail ends a fully failed chain with status 0 and no output", 
   const r = spawnSync(bash, ["-c", failingThenTail], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "");
 });
 
 test("PowerShell 7: the tail ends a fully failed chain with status 0 and no output", { skip: !hasShell(PWSH, ["-NoProfile", "-Command", "exit 0"]) }, () => {
@@ -230,4 +231,8 @@ test("the shape with a bare exit 0 tail migrates to the current command", () => 
   assert.deepEqual(r.changedEvents, ["PreToolUse"]);
   assert.equal(r.hooks.PreToolUse[0].hooks[0].command, GUARD_WRITE_COMMAND);
   assert.equal(r.hooks.PreToolUse[0].matcher, "Write|Edit");
+  // old and current side by side (a half-applied upgrade): exactly one survives, and a second pass changes nothing
+  const both = migrateLegacyHookCommands({ PreToolUse: [{ matcher: "Write|Edit", hooks: [{ type: "command", command: broken }, { type: "command", command: GUARD_WRITE_COMMAND }] }] });
+  assert.deepEqual(both.hooks.PreToolUse.flatMap((g) => g.hooks.map((h) => h.command)), [GUARD_WRITE_COMMAND]);
+  assert.deepEqual(migrateLegacyHookCommands(both.hooks).changedEvents, []);
 });

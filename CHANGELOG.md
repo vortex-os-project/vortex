@@ -30,6 +30,10 @@ Entries are in reverse-chronological order (newest first).
 - Repository tooling: the `docs-pages` pull request check and the release gate now also cover the root `README.md` (shown only on GitHub), tied to the CLI entry point and the slash-command prompts. Package READMEs stay checked at release by their `docs-version` stamp. (Not part of the published packages.)
 - Repository tooling: the advisory pull request check now builds and type-checks every workspace on Windows for any change other than documentation, and runs `npm run verify` in each changed workspace, its dependents and `plugins/session-rituals`. Editing a pull request's title or description no longer reruns the tests. (Not part of the published packages.)
 
+### Fixed
+
+- **PowerShell 7: a hook with no VortEX to run no longer reports a hook error** (base). Every hook command ended in `|| exit 0` so that a folder with no VortEX install stays quiet. PowerShell 7 reads `exit` after `||` as the name of a command, fails, and exits 1, so Claude Code showed a hook error exactly there (Windows without Git Bash, where Claude Code runs hooks with PowerShell). The last step is now `|| $(exit 0)`, which ends with status 0 and no output in PowerShell 7, bash and sh alike. `vortex init` and `vortex update` (and global-setup's migrate pass) rewrite the previous command in place, so no hook runs twice. The hook examples in the computer-use and ontos READMEs use the same ending.
+
 ## [@vortex-os/base 0.18.64] — 2026-12-18
 
 ### Added
