@@ -18,7 +18,8 @@ from `@vortex-os/base`, and each falls back to `npx --no-install` and finally to
   finished conversations into the archive (needs `@vortex-os/memory-extended`), and the session report injected as
   context for the agent, which relays it in its first reply.
 - **SessionEnd → `vortex session-end`.** With `@vortex-os/memory-extended`
-  installed, saves the ending conversation into the archive and commits it; it pushes only if you turned on `sync.autoPush`. It
+  installed, saves the ending conversation into the archive and commits it (unless
+  `autoRecord.archiveCommit` is off); it pushes only if you turned on `sync.autoPush`. It
   never blocks shutdown, and anything it misses is picked up at the next session
   start. Turn it off with `autoRecord.archive` or `autoRecord.archiveAtEnd`.
 

@@ -79,7 +79,7 @@ npx vortex dashboard        # local status dashboard (viewing never changes your
 
 `session-end` runs as a hook when a session closes. With `@vortex-os/memory-extended`
 installed, and unless the conversation archive is turned off (`autoRecord.archive` / `autoRecord.archiveAtEnd`), it
-saves the ending conversation into the archive, commits it, and pushes only if
+saves the ending conversation into the archive, commits it (unless `autoRecord.archiveCommit` is off), and pushes only if
 you opted in (`sync.autoPush`; the push carries every unpushed commit on the branch, not only the archive). It never blocks shutdown; anything it misses is picked up at the
 next session start.
 
