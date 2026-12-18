@@ -1,3 +1,4 @@
+<!-- reviewed: 0.18.64 2026-12-18 #78 cli-dispatch.ts의 벡터화 잠금이 만들기 전에 링크를 거부하는 변경을 대조함. 설치와 사용 안내는 바뀌지 않음. -->
 # VortEX
 
 [![npm version](https://img.shields.io/npm/v/@vortex-os/base?label=%40vortex-os%2Fbase)](https://www.npmjs.com/package/@vortex-os/base)
