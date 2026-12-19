@@ -105,29 +105,31 @@ if (stamp.version !== version) abort(`stamp is for ${stamp.version}, package.jso
 if (typeof stamp.tgzName !== "string" || !/^[A-Za-z0-9@._-]+\.tgz$/.test(stamp.tgzName)) {
   abort("stamp carries no valid tgz filename — re-run verify-tarball.mjs");
 }
-const tgzPath = join(publishRoot, stamp.tgzName);
-if (!existsSync(tgzPath)) abort(`verified tarball ${stamp.tgzName} not found — re-run verify-tarball.mjs`);
-const sha = createHash("sha256").update(readFileSync(tgzPath)).digest("hex");
-if (sha !== stamp.tarballSha256) abort("tarball bytes differ from the verified stamp — re-run verify-tarball.mjs");
-
-// 3) The GitHub release: plan and preflight now, create after the publish.
+// The GitHub release: plan and preflight now (before the tarball is hashed, so the slow network checks do not
+// sit between the byte check and the upload), create after the publish.
 if (typeof stamp.commit !== "string" || !/^[0-9a-f]{40}$/.test(stamp.commit)) {
   abort("the stamp names no clean commit — re-run verify-tarball.mjs from a clean checkout of merged main (the GitHub release is tagged on that commit)");
 }
 let ghPlan;
 try {
-  ghPlan = releasePlan({ pkg: "base", version, target: stamp.commit, changelog: readChangelog() });
+  ghPlan = releasePlan({ pkg: "base", version, target: stamp.commit, changelog: readChangelog(stamp.commit) });
 } catch (e) {
   abort(`GitHub release: ${e.message}`);
 }
-const ghProblems = preflightRelease(ghPlan);
+const { problems: ghProblems, existing: ghExisting } = preflightRelease(ghPlan);
+if (ghExisting) ghProblems.push(`a GitHub release ${ghPlan.tag} already exists`);
 if (ghProblems.length) abort(`GitHub release preflight failed — nothing was published:\n  - ${ghProblems.join("\n  - ")}`);
 console.log(`[publish-verified] GitHub release ready: ${ghPlan.tag} on ${stamp.commit}`);
+
+const tgzPath = join(publishRoot, stamp.tgzName);
+if (!existsSync(tgzPath)) abort(`verified tarball ${stamp.tgzName} not found — re-run verify-tarball.mjs`);
+const sha = createHash("sha256").update(readFileSync(tgzPath)).digest("hex");
+if (sha !== stamp.tarballSha256) abort("tarball bytes differ from the verified stamp — re-run verify-tarball.mjs");
 
 console.log(`[publish-verified] all gates green — publishing the verified bytes: ${stamp.tgzName} (sha256 ${sha.slice(0, 16)}…)`);
 for (const c of stamp.checks ?? []) console.log(`[publish-verified]   ✓ ${c}`);
 
-// 4) Publish the tarball itself (npm via the shared no-shell helper). Note:
+// 3) Publish the tarball itself (npm via the shared no-shell helper). Note:
 //    scan-leaks also ran inside verify-tarball.mjs immediately before packing,
 //    so the byte-checked tgz IS the leak-scanned content; the tree-based run
 //    above is a belt on top of that.
@@ -192,7 +194,7 @@ if (staged) {
   const pub = runNpm(["publish", tgzPath], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
   if (pub.status !== 0) abort(`npm publish exited ${pub.status}`);
   console.log(`[publish-verified] published ${version} — confirm with: npm view @vortex-os/base version`);
-  // 5) The GitHub release. The package is already public here, so a failure cannot undo anything: say so loudly.
+  // 4) The GitHub release. The package is already public here, so a failure cannot undo anything: say so loudly.
   const gh = createRelease(ghPlan);
   if (!gh.ok) {
     console.error(`\n[publish-verified] PUBLISHED ${version} TO NPM, BUT THE GITHUB RELEASE FAILED: ${gh.error}`);
