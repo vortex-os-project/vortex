@@ -1303,7 +1303,7 @@ const NOW_FIRST_READ_BYTES = 8 * 1024 * 1024;
 const NOW_READ_STEP_BYTES = 1024 * 1024;
 const NOW_LINE_HEAD_BYTES = 16 * 1024;
 const NOW_NOTICE_KEEP_MS = 24 * 3600_000;
-const NOW_NOTICE_MAX = 2000;
+const NOW_NOTICE_MAX = 4000; // entries: a notice naming its tool call is kept under two keys
 const nowNoticeCache = new Map(); // path -> { offset, head, headFull, skipFirst, map }
 function nowNoticeFromLine(line, complete) {
   if (!line.includes("task-notification")) return null;
@@ -1324,10 +1324,16 @@ function nowNoticeFromLine(line, complete) {
     content = content.replace(/\\n/g, "\n"); // JSON-escaped line breaks inside the string
   }
   if (type !== "queue-operation" || op !== "enqueue" || typeof content !== "string" || !content.startsWith("<task-notification>")) return null;
-  const id = (content.match(/^<task-notification>\s*<task-id>([A-Za-z0-9_-]{1,80})<\/task-id>/) || [])[1];
+  // header: <task-id>, then (when the harness writes it) <tool-use-id> right after it. Only the
+  // header is read, never the free-form summary/result below it, which may quote such tags.
+  const head = content.match(/^<task-notification>\s*<task-id>([A-Za-z0-9_-]{1,80})<\/task-id>(?:\s*<tool-use-id>([A-Za-z0-9_-]{1,80})<\/tool-use-id>)?/) || [];
+  const id = head[1];
   const status = (content.match(/<status>([a-z_]+)<\/status>/) || [])[1];
+  // the tool call that launched the task: lets a board placeholder "tu:<tool_use_id>" whose
+  // PostToolUse was lost (so it never learned the task id) still be closed by this notice
+  const tuid = head[2];
   const at = Date.parse(ts || "");
-  return id && status && Number.isFinite(at) ? { id, status, at } : null;
+  return id && status && Number.isFinite(at) ? { id, tuid, status, at } : null;
 }
 function nowRememberNotice(map, n) {
   const prev = map.get(n.id);
@@ -1400,7 +1406,10 @@ function nowTaskNotices(path) {
           if (c.skipFirst) c.skipFirst = false;
           else {
             const n = nowNoticeFromLine(Buffer.concat(c.head).toString("utf8"), !c.headFull);
-            if (n) nowRememberNotice(c.map, n);
+            if (n) {
+              nowRememberNotice(c.map, n);
+              if (n.tuid) nowRememberNotice(c.map, { ...n, id: "tu:" + n.tuid });
+            }
           }
           c.head = []; c.headLen = 0; c.headFull = false;
           from = nl + 1;
@@ -1584,8 +1593,9 @@ function localNow(nowMs, board) {
     if (tail && tail.continued) continue;
     const tasks = Object.values(s.tasks || {}).filter((t) => t && typeof t.id === "string");
     // read notices whenever a background task is running OR was closed as done (a snapshot may
-    // have closed one whose failure notice is the real outcome)
-    if (typeof s.transcriptPath === "string" && tasks.some((t) => (t.status === "running" || t.status === "done") && t.type !== "schedule" && !t.id.startsWith("tu:"))) {
+    // have closed one whose failure notice is the real outcome). A "tu:<tool_use_id>" placeholder
+    // matches a notice through the notice's <tool-use-id> (its PostToolUse was lost).
+    if (typeof s.transcriptPath === "string" && tasks.some((t) => (t.status === "running" || t.status === "done") && t.type !== "schedule")) {
       const notices = nowTaskNotices(s.transcriptPath);
       if (notices) for (const t of tasks) {
         const n = notices.get(t.id);
