@@ -97,13 +97,13 @@ const MIN_VOWEL_SHARE = 0.28;
  * …", "복구 문구는 …"), and position or formatting must not decide that. English nouns
  * match as whole words, with any letter prefix ("apikey", "accesstoken",
  * "seedphrase", "userpwd", and so "hotkey" or "paraphrase" too) except the short pw and
- * pin — so "keyword", "bypasses" or "spin" do not count; camelCase is split first, so "seedPhrase" and "walletMnemonic" do. Korean
+ * pin — so "keyword", "bypasses" or "spin" do not count; camelCase is also tried split, so "seedPhrase" and "walletMnemonic" do (and "passWord" still does). Korean
  * nouns match as written, and 키 only as a word of its own ("API 키는", "키:", not
  * "패키지"). The vocabulary is English and Korean only: a label in another language
  * does not turn the exemption off.
  */
 const CREDENTIAL_LABEL =
-  /(?:^|[^a-z])(?:[a-z]*(?:keys?|tokens?|secrets?|passphrases?|passwords?|passcodes?|passwd|pwd|phrases?|mnemonics?|seeds?|credentials?)|pw|pin)(?:$|[^a-z])|토큰|비밀|비번|암호|패스워드|시크릿|니모닉|시드|복구\s?(?:문구|단어|코드|구문)|(?:^|[^가-힣])키(?:[은는이가를]|(?![가-힣]))/i;
+  /(?:^|[^a-z])(?:[a-z]*(?:keys?|tokens?|secrets?|passphrases?|passwords?|passcodes?|passwd|pwd|phrases?|mnemonics?|seeds?|credentials?)|pw|pin)(?:$|[^a-z])|토큰|비밀|비번|암호|패스워드|시크릿|니모닉|시드|복구\s?(?:문구|단어|코드|구문)|(?:개인|공개|액세스|접근|인증|서명|마스터)\s?키|(?:^|[^가-힣])키(?:[은는이가를]|(?![가-힣]))/i;
 /** A maximal run of the token alphabet, padding and edge characters included. */
 const TOKEN_ALPHABET_RUN = /[A-Za-z0-9+/=_-]+/g;
 
@@ -182,7 +182,8 @@ function isWordChain(run: string): boolean {
  * ("…-workspaces==" would otherwise be judged as the bare slug).
  */
 function tokenRunMatches(re: RegExp, hay: string): boolean {
-  const exemptionOn = !CREDENTIAL_LABEL.test(hay.replace(/([a-z])([A-Z])/g, "$1 $2"));
+  // Both spellings: split camelCase finds "seedPhrase", the original keeps "passWord".
+  const exemptionOn = !CREDENTIAL_LABEL.test(hay) && !CREDENTIAL_LABEL.test(hay.replace(/([a-z])([A-Z])/g, "$1 $2"));
   for (const m of hay.matchAll(TOKEN_ALPHABET_RUN)) {
     const run = m[0];
     if (run.length < 40) continue;
