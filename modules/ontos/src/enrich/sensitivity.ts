@@ -67,10 +67,11 @@ const RULES: ReadonlyArray<readonly [string, RegExp]> = [
   // benign phrases out ("비밀번호 정책", "password reset"): those values have no digit.
   ["credential-note", /(?:\bpass(?:word|wd)\b|\bpw\b|\bpwd\b|비밀번호|비번|암호|패스워드)\s*[-:=]?\s+(?=\S*\d)\S{3,}/iu],
   // long opaque token: 40+ base64/hex run (catches prefix-less secrets + hashes; may
-  // also flag a sha — acceptable, fail toward blocking). EVERY run is checked, and a
-  // run is exempt only when it is a human-readable word chain (see isWordChain) — a
-  // kebab/snake slug such as "readpackages-differs-from-npm-workspaces".
-  ["high-entropy-token", /\b[A-Za-z0-9+/_-]{40,}={0,2}\b/g],
+  // also flag a sha — acceptable, fail toward blocking). A run is exempt only when the
+  // WHOLE token-alphabet run around it is a human-readable word chain (see
+  // tokenRunMatches / isWordChain) — a kebab/snake slug such as
+  // "readpackages-differs-from-npm-workspaces".
+  ["high-entropy-token", /\b[A-Za-z0-9+/_-]{40,}={0,2}\b/],
   // ── personal identifiers ──
   ["email", /[^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]{2,}/u],
   ["obfuscated-email", /\S+\s*[[(]\s*at\s*[\])]\s*\S+\s*[[(]\s*dot\s*[\])]/i],
@@ -86,32 +87,52 @@ const DIGIT_SEGMENT_MAX = 4;
 /** A word this long must look like a written word (a vowel, no 5+ consonant run) and counts as a long word. */
 const LONG_WORD_MIN = 6;
 /** A short name followed by a small number ("gb10", "ipv6", "utf16", "pr16", "board5"). */
-const NAME_NUMBER = /^[a-z]{1,8}\d{1,3}$/;
+const NAME_NUMBER = /^([a-z]{1,8})\d{1,3}$/;
+/** Written English is about 35-45% vowels; random lowercase letters about 23%. */
+const MIN_VOWEL_SHARE = 0.28;
+/** How far before a run (same line) a credential noun keeps it flagged. */
+const LABEL_WINDOW = 32;
+/**
+ * A credential noun in front of a word chain means the chain is a VALUE ("api key: …",
+ * "seed phrase: …", "복구 문구는 …"), not a slug. Matched loosely (substrings count:
+ * "monkey" keeps it flagged too) — over-matching is the safe direction.
+ */
+const CREDENTIAL_LABEL = /key|token|secret|pass|phrase|mnemonic|seed|recovery|credential|pwd|\bpw\b|\bpin\b|키|토큰|비밀|암호|문구|비번|시드|패스|니모닉/i;
+/** A maximal run of the token alphabet, padding and edge characters included. */
+const TOKEN_ALPHABET_RUN = /[A-Za-z0-9+/=_-]+/g;
+
+/** A letter-only word of LONG_WORD_MIN+ letters must have a vowel and no 5+ consonant run. */
+function looksWritten(word: string): boolean {
+  return /[aeiouy]/.test(word) && !/[^aeiouy]{5,}/.test(word);
+}
 
 /**
- * True when a 40+ run is a word chain a person wrote (a slug, a ref id, a lowercase
- * path), not an opaque token. All of these must hold:
- *   - only lowercase letters, digits and the separators `-`, `_`, `/`; three or more
- *     segments, none empty;
+ * True when a 40+ run is a word chain a person wrote (a slug, a ref id), not an opaque
+ * token. All of these must hold:
+ *   - only lowercase letters, digits and the separators `-`, `_`; three or more
+ *     segments, none empty (so no leading, trailing or doubled separator);
  *   - every segment is a lowercase word (1-20 letters), a short number (1-4 digits:
- *     "2026", "12", "2333"), or a short name plus a small number ("gb10", "ipv6");
+ *     "2026", "12", "2333"), or a short name plus a small number ("gb10", "ipv6"; a
+ *     name of 5+ letters must look written, so "qzxwvbnm123" fails);
  *   - every word of 6+ letters has a vowel and no run of 5+ consonants, and there are
  *     at least two such long words;
  *   - at least three letter-only words in all, and letters outnumber digits.
  *
  * Deliberately narrow (the floor fails toward flagging): any uppercase letter, a
- * segment that interleaves letters and digits ("k3j9", "7b4d"), `+` or `=`, an
+ * segment that interleaves letters and digits ("k3j9", "7b4d"), `/`, `+` or `=` (base64
+ * — "correct/horse/battery/staple/river/moon/cats" IS valid base64), an
  * over-long segment, or a vowel-less / consonant-heavy long segment keeps the run
  * flagged. Random keys mix case and digits inside a segment, and hex / base64 runs
  * have no real word segments, so they never reach the exemption. Prefixed vendor keys
  * (sk-proj-, glpat-, ghp_, xoxb-, …) have their own rules above, which this exemption
- * does not touch. Residual: an unlabelled all-lowercase word passphrase
- * ("correct-horse-battery-…") reads exactly like a slug and is no longer caught by
- * THIS rule; a labelled one still is (secret-assignment / nl-credential / credential-note).
+ * does not touch. Letters must also be at least MIN_VOWEL_SHARE vowels, and a chain with
+ * a credential noun just before it on the same line ("api key: …") stays flagged.
+ * Residual: an UNLABELLED lowercase word passphrase or seed phrase ("correct-horse-…",
+ * hyphenated BIP39) reads exactly like a slug and is no longer caught by this rule.
  */
 function isWordChain(run: string): boolean {
-  if (!/^[a-z0-9_/-]+$/.test(run)) return false;
-  const segments = run.split(/[-_/]/);
+  if (!/^[a-z0-9_-]+$/.test(run)) return false;
+  const segments = run.split(/[-_]/);
   if (segments.length < 3) return false;
   let words = 0;
   let longWords = 0;
@@ -124,8 +145,10 @@ function isWordChain(run: string): boolean {
       digits += seg.length;
       continue;
     }
-    if (NAME_NUMBER.test(seg)) {
-      const d = seg.replace(/[a-z]/g, "").length;
+    const nn = NAME_NUMBER.exec(seg);
+    if (nn) {
+      if (nn[1].length >= 5 && !looksWritten(nn[1])) return false;
+      const d = seg.length - nn[1].length;
       digits += d;
       letters += seg.length - d;
       continue;
@@ -135,23 +158,42 @@ function isWordChain(run: string): boolean {
     // Short words are often vowel-less abbreviations (npm, cli, sql, mmctl, https), so
     // only a word of 6+ letters is held to the shape of a written word.
     if (seg.length >= LONG_WORD_MIN) {
-      if (!/[aeiouy]/.test(seg) || /[^aeiouy]{5,}/.test(seg)) return false;
+      if (!looksWritten(seg)) return false;
       longWords += 1;
     }
     words += 1;
     letters += seg.length;
   }
-  return words >= 3 && longWords >= 2 && letters > digits;
+  if (!(words >= 3 && longWords >= 2 && letters > digits)) return false;
+  const vowels = run.replace(/[^aeiouy]/g, "").length;
+  return vowels / letters >= MIN_VOWEL_SHARE;
 }
 
-/** True when `re` matches somewhere in `hay` (for high-entropy-token: a match that is not a word chain). */
-function ruleMatches(label: string, re: RegExp, hay: string): boolean {
-  re.lastIndex = 0;
-  if (label !== "high-entropy-token") return re.test(hay);
-  for (const m of hay.matchAll(re)) {
-    if (!isWordChain(m[0])) return true;
+/**
+ * high-entropy-token: true when some maximal token-alphabet run holds a rule match and
+ * is not a word chain. The exemption is judged on the WHOLE run, never on the rule's
+ * own match: `\b` stops that match short of edge `+`, `/` or `=` padding
+ * ("…-workspaces==" would otherwise be judged as the bare slug).
+ */
+function tokenRunMatches(re: RegExp, hay: string): boolean {
+  for (const m of hay.matchAll(TOKEN_ALPHABET_RUN)) {
+    const run = m[0];
+    if (run.length < 40) continue;
+    re.lastIndex = 0;
+    if (!re.test(run)) continue;
+    if (!isWordChain(run)) return true;
+    const idx = m.index ?? 0;
+    const before = hay.slice(Math.max(0, idx - LABEL_WINDOW), idx);
+    if (CREDENTIAL_LABEL.test(before.slice(before.lastIndexOf("\n") + 1))) return true;
   }
   return false;
+}
+
+/** True when `re` matches somewhere in `hay` (high-entropy-token: see tokenRunMatches). */
+function ruleMatches(label: string, re: RegExp, hay: string): boolean {
+  re.lastIndex = 0;
+  if (label === "high-entropy-token") return tokenRunMatches(re, hay);
+  return re.test(hay);
 }
 
 /** Scan one or more text fragments; sensitive if ANY rule matches ANY fragment. */

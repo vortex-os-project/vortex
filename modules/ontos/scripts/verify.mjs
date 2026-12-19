@@ -2174,11 +2174,10 @@ try {
       // snake_case and a label inside a sentence, next to a short id
       "worklog_extraction_pending_for_the_last_ten_days",
       "the readpackages-differs-from-npm-workspaces problem recurs-as rel 0.18.64",
-      // more real labels: one-letter words, name+number segments, a lowercase path, a vowel-less tool name
+      // more real labels: one-letter words, name+number segments, a vowel-less tool name
       "longhorn-one-step-at-a-time-upgrade-policy",
       "gb10-outage-from-exceeding-available-memory",
       "utf16-bom-file-bypasses-pii-keyword-check",
-      "decision-log/2026-12-06-vortex-autofix-on-residual-risk",
       "use-mmctl-for-mattermost-channel-operations",
     ];
     for (const s of ok) assert.deepEqual(classifySensitivity(s), { sensitive: false, reasons: [] }, `should NOT flag: ${s}`);
@@ -2202,7 +2201,17 @@ try {
       "Data/Tools/apache-autorestart/" + "apache-autorestart-script",         // uppercase: not exempt
       "one-two-three-four-five-six-" + "seven-eight-nine-ten-cat",           // no word of 6+ letters
       "ab123-cd456-ef789-gh012-ij345-" + "kl678-mn901",                      // name+number segments only, no words
-      "this-run-ends-in-padding-" + "abcdefghijklmnopqrst==",               // base64 padding
+      // Edge characters outside \b: the WHOLE run is judged, so a clean slug plus
+      // padding / + / / / a stray separator stays flagged (Codex round 1).
+      "readpackages-differs-from-npm-" + "workspaces==",                      // base64 padding
+      "+readpackages-differs-from-npm-" + "workspaces+",                      // edge plus signs
+      "/readpackages-differs-from-npm-" + "workspaces/",                      // edge slashes
+      "-readpackages-differs-from-npm-" + "workspaces-",                      // edge separators
+      "_readpackages-differs-from-npm-" + "workspaces_",
+      "correct/horse/battery/staple/" + "river/moon/cas=",                    // valid base64 (32 bytes)
+      "correct/horse/battery/staple/" + "river/moon/cats",                    // valid base64, unpadded
+      "decision-log/2026-12-06-vortex-" + "autofix-on-residual-risk",         // a slash path is base64-shaped: kept flagged
+      "readpackages-differs-from-npm-" + "workspaces-qzxwvbnm123",            // name+number with a consonant-salad name
     ];
     for (const s of generic) {
       const v = classifySensitivity(s);
@@ -2217,6 +2226,20 @@ try {
       "token: " + "correct-horse-battery-staple-river-moon-glass",          // labelled passphrase
     ];
     for (const s of vendor) assert.equal(classifySensitivity(s).sensitive, true, `should flag: ${s}`);
+    // A lowercase word chain right after a credential noun is a VALUE, not a slug (Claude review round 1):
+    // these were caught only by high-entropy-token before the exemption, so it must keep them.
+    const phrase = "tdzo-iugtora-fvbake-" + "ysgyorad-rtxduai-rfgdd-sapqrs";
+    const passphrase = "correct-horse-battery-" + "staple-river-moon-glass";
+    const labelled = [
+      `api key: ${phrase}`, `API key is ${phrase}`, `key: ${phrase}`, `deploy key ${phrase}`,
+      `webhook secret is ${phrase}`, `recovery phrase: ${passphrase}`, `seed phrase: ${passphrase}`,
+      `wallet mnemonic ${passphrase}`, `시드 문구: ${passphrase}`, `복구 문구는 ${passphrase}`, `API 키 ${passphrase}`,
+    ];
+    for (const s of labelled) assert.ok(classifySensitivity(s).reasons.includes("high-entropy-token"), `labelled chain should flag: ${s}`);
+    // The label must be on the SAME line: a quote line ending in "token" does not taint the ref on the next line.
+    assert.equal(candidateSensitivity({ quote: "the guard rotates the token", sourceRef: "problem:automerge-guard-single-git-show-dependency", rel: "relates-to", targetRef: "decision:y" }).sensitive, false);
+    // Random lowercase letter groups with too few vowels stay flagged.
+    assert.ok(classifySensitivity("wkkc-oouzn-mjpxog-" + "regpfwyc-xkipvbyc-icdvj-ouqws").reasons.includes("high-entropy-token"));
     // A clean slug next to a real token on the same text: the token still flags.
     assert.ok(classifySensitivity("problem:readpackages-differs-from-npm-workspaces and " + "aB3dE-fG7hI-jK9lM-nO1pQ-rS5tU-vW8xY-zA2bC").reasons.includes("high-entropy-token"));
   });
