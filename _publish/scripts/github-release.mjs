@@ -56,7 +56,8 @@ export function releasePlan({ pkg, version, target, changelog }) {
 }
 
 export function retryCommand(plan) {
-  return `node _publish/scripts/github-release.mjs --package ${plan.pkg} --version ${plan.version} --target ${plan.target}${plan.latest ? " --latest" : ""}`;
+  // Absolute path: `npm run release` runs in _publish/, the maintainer may paste it anywhere.
+  return `node "${fileURLToPath(import.meta.url)}" --package ${plan.pkg} --version ${plan.version} --target ${plan.target}${plan.latest ? " --latest" : ""}`;
 }
 
 // gh reports a missing object as "HTTP 404" (api) or "release not found" (release view). Anything else — a 5xx, a

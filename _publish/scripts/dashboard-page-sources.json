@@ -62,6 +62,7 @@
       "plugins/session-rituals/src/prompt-router.ts",
       "plugins/session-rituals/src/archive-sync.ts",
       "_publish/scripts/publish-verified.mjs",
+      "_publish/scripts/github-release.mjs",
       "_publish/scripts/require-docs-pages-pr.mjs",
       "_publish/scripts/dashboard-page-sources.json",
       ".github/workflows/docs-pages.yml",

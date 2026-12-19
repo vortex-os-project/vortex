@@ -50,6 +50,22 @@ if (argv.includes("--stage") && argv.includes("--publish")) {
 }
 const staged = argv.includes("--stage") || (!argv.includes("--publish") && envMode === "stage");
 
+// Both modes: a dry run must never get as far as the GitHub release. `npm run release --dry-run` (or a dry-run setting
+// in an npmrc) makes the child `npm publish` exit 0 without uploading, and the release step would then publish a GitHub
+// release (marked latest) for a version npm does not have. Refuse up front; a dry run of this script is not supported.
+{
+  const inherited = Object.keys(process.env).filter((k) => /^npm_config_dry[_-]run$/i.test(k) && !/^(|false|0)$/i.test(process.env[k]));
+  if (inherited.length) {
+    console.error(`[publish-verified] refusing: a dry-run setting is active (${inherited.join(", ")}) — npm would upload nothing but the GitHub release would still be created. Run plain \`npm run release\`.`);
+    process.exit(1);
+  }
+  const dr = runNpm(["config", "get", "dry-run"], { cwd: publishRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (dr.status !== 0 || String(dr.stdout || "").trim() !== "false") {
+    console.error(`[publish-verified] npm dry-run is not definitely off (npm config get dry-run did not answer "false"; exit ${dr.status}; value not echoed) — fix the npm config first`);
+    process.exit(1);
+  }
+}
+
 // Staged mode preflight, BEFORE the gates: `npm stage` needs npm >= 11.15, and an inherited dry-run setting would
 // make npm exit 0 without uploading — then we'd tell the maintainer to approve a stage that doesn't exist.
 if (staged) {
@@ -191,7 +207,7 @@ if (staged) {
   console.log(`[publish-verified]   after approving, create the GitHub release: ${retryCommand(ghPlan)}`);
   console.log(`[publish-verified]   NOTE: approving moves "latest" — if several versions are staged, approve them in ascending order (or reject the older ones), else latest can roll back.`);
 } else {
-  const pub = runNpm(["publish", tgzPath], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
+  const pub = runNpm(["publish", tgzPath, "--dry-run=false"], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
   if (pub.status !== 0) abort(`npm publish exited ${pub.status}`);
   console.log(`[publish-verified] published ${version} — confirm with: npm view @vortex-os/base version`);
   // 4) The GitHub release. The package is already public here, so a failure cannot undo anything: say so loudly.

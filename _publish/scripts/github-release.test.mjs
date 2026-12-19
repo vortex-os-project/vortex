@@ -53,6 +53,7 @@ test("releasePlan builds tag, title, notes and latest only for base", () => {
   assert.match(p.notes, /npmjs\.com\/package\/@vortex-os\/base\/v\/0\.18\.65/);
   assert.equal(releasePlan({ pkg: "ontos", version: "0.4.7", target: SHA, changelog: CHANGELOG }).latest, false);
   assert.match(retryCommand(p), /--package base --version 0\.18\.65 --target 069eb79b\S+ --latest$/);
+  assert.match(retryCommand(p), /^node "[^"]*github-release\.mjs" /, "absolute path, quoted, so it runs from _publish/ or anywhere");
 });
 
 test("releasePlan refuses bad input", () => {
