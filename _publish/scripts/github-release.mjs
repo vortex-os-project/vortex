@@ -92,7 +92,9 @@ export function preflightRelease(plan, gh = runGh) {
   if (perm.status !== 0 || perm.stdout.trim() !== "true") problems.push(`the gh login cannot write to ${REPO} (releases need write access)`);
   const commit = gh(["api", `repos/${REPO}/commits/${plan.target}`, "--jq", ".sha"]);
   if (commit.status !== 0 || commit.stdout.trim() !== plan.target) {
-    problems.push(isNotFound(commit) || commit.status === 0 ? `commit ${plan.target} is not on GitHub (${REPO}) — push or merge it first` : `could not check commit ${plan.target} on GitHub`);
+    // An unknown SHA is HTTP 422 "No commit found for SHA" on this endpoint, not 404.
+    const unknownCommit = isNotFound(commit) || /No commit found for SHA/i.test(commit.stderr + commit.stdout);
+    problems.push(unknownCommit || commit.status === 0 ? `commit ${plan.target} is not on GitHub (${REPO}) — push or merge it first` : `could not check commit ${plan.target} on GitHub`);
   } else {
     const cmp = gh(["api", `repos/${REPO}/compare/main...${plan.target}`, "--jq", ".status"]);
     const status = cmp.stdout.trim();

@@ -84,6 +84,7 @@ test("preflight stops on missing gh, no login, no write access, unpushed or unme
   assert.match(pre([["permissions.push", ok("false")], ...healthy]).problems.join("\n"), /cannot write/);
   assert.match(pre([["auth status", ok()], ["permissions.push", ok("true")]]).problems.join("\n"), /not on GitHub/);
   assert.match(pre([["commits/", { status: 1, stdout: "", stderr: "HTTP 503" }], ...healthy]).problems.join("\n"), /could not check commit/);
+  assert.match(pre([["commits/", { status: 1, stdout: "", stderr: "gh: No commit found for SHA: x (HTTP 422)" }], ...healthy]).problems.join("\n"), /not on GitHub/);
   assert.match(pre([["compare/", ok("diverged")], ...healthy]).problems.join("\n"), /not on main .*"diverged"/);
   assert.match(pre([["compare/", ok("ahead")], ...healthy]).problems.join("\n"), /not on main .*"ahead"/);
 });
