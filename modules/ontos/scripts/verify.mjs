@@ -2161,6 +2161,65 @@ try {
     ];
     for (const s of ok) assert.equal(classifySensitivity(s).sensitive, false, `should NOT flag: ${s}`);
   });
+  check("sensitivity: a 40+ kebab/snake word-chain label is NOT a high-entropy token (2026-12-19 worklog FPs)", () => {
+    // The seven strings that sent worklogs local-only in a real 305-worklog extraction.
+    const ok = [
+      "problem:live-session-hidden-across-pid-namespace",
+      "readpackages-differs-from-npm-workspaces",
+      "machine-content-published-outside-marker",
+      "recovery-queue-dropped-on-critical-final",
+      "security-row-lost-in-private-and-next-round",
+      "automerge-guard-single-git-show-dependency",
+      "see [[2026-12-14_2333-claim-link-blocks-confirmation]] for the claim",
+      // snake_case and a label inside a sentence, next to a short id
+      "worklog_extraction_pending_for_the_last_ten_days",
+      "the readpackages-differs-from-npm-workspaces problem recurs-as rel 0.18.64",
+      // more real labels: one-letter words, name+number segments, a lowercase path, a vowel-less tool name
+      "longhorn-one-step-at-a-time-upgrade-policy",
+      "gb10-outage-from-exceeding-available-memory",
+      "utf16-bom-file-bypasses-pii-keyword-check",
+      "decision-log/2026-12-06-vortex-autofix-on-residual-risk",
+      "use-mmctl-for-mattermost-channel-operations",
+    ];
+    for (const s of ok) assert.deepEqual(classifySensitivity(s), { sensitive: false, reasons: [] }, `should NOT flag: ${s}`);
+    // As a candidate's ref (where the FPs actually sat), the whole candidate stays clean.
+    assert.equal(candidateSensitivity({ quote: "the guard depends on a single git show", sourceRef: "decision:x", rel: "addresses", targetRef: "problem:automerge-guard-single-git-show-dependency" }).sensitive, false);
+  });
+  check("sensitivity: real 40+ tokens stay flagged even with hyphens/underscores (the word-chain exemption is narrow)", () => {
+    // Generic shapes no vendor rule covers: each must be caught by high-entropy-token itself.
+    // Fixtures are split with " + " for the line-based publish leak-scan.
+    const generic = [
+      "aB3dE-fG7hI-jK9lM-nO1pQ-rS5tU-" + "vW8xY-zA2bC",                    // mixed case + digits per segment
+      "k3j9-x8q2-m4n7-p1z6-c5v0-" + "b2w8-r6t3-y9u4-e1",                   // lowercase alnum segments
+      "3f2a9c1e-7b4d-4e8f-9a1b-" + "2c3d4e5f6a7b-8c9d",                    // uuid-like hex
+      "Zm9vYmFy_YmF6cXV4-cXV1eA_" + "dGVzdA-c2VjcmV0X3Rva2Vu",              // url-safe base64
+      "qwhzkplmnbvcxzrtyuiop" + "lkjhgfdsazxcvbnmqwer",                    // one lowercase run, no segments
+      "deploy-xkcdqzrtv-token-for-" + "the-prod-server-today",              // word-ish chain, consonant-salad segment
+      "readpackages-differs-from-npm-" + "workspaces-a1b2c3d4e5",           // a label with a token glued on
+      "abcdefghijklmnopqrstuvwxyzabcdefghij-" + "kl-mn",                   // over-long segment
+      "qzkw-hxpl-vbnm-trsd-gfjk-" + "lzxc-wqrt-pmnb-dfgh",                 // short random letter groups, no real word
+      "the-key-is-" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd",          // token tail inside a chain
+      "Data/Tools/apache-autorestart/" + "apache-autorestart-script",         // uppercase: not exempt
+      "one-two-three-four-five-six-" + "seven-eight-nine-ten-cat",           // no word of 6+ letters
+      "ab123-cd456-ef789-gh012-ij345-" + "kl678-mn901",                      // name+number segments only, no words
+      "this-run-ends-in-padding-" + "abcdefghijklmnopqrst==",               // base64 padding
+    ];
+    for (const s of generic) {
+      const v = classifySensitivity(s);
+      assert.ok(v.reasons.includes("high-entropy-token"), `high-entropy-token should flag: ${s} (got ${JSON.stringify(v.reasons)})`);
+    }
+    // Prefixed vendor keys written with hyphens/underscores remain sensitive.
+    const vendor = [
+      "glpat-" + "xY9zK2-mN8pQ4-rT6vW1abc",
+      "sk-proj-" + "abcd-efgh-ijkl-mnop-qrst-uvwx-yz12",
+      "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789",
+      "xoxb-" + "1234567890-abcdefghij-ABCDEFGHIJ",
+      "token: " + "correct-horse-battery-staple-river-moon-glass",          // labelled passphrase
+    ];
+    for (const s of vendor) assert.equal(classifySensitivity(s).sensitive, true, `should flag: ${s}`);
+    // A clean slug next to a real token on the same text: the token still flags.
+    assert.ok(classifySensitivity("problem:readpackages-differs-from-npm-workspaces and " + "aB3dE-fG7hI-jK9lM-nO1pQ-rS5tU-vW8xY-zA2bC").reasons.includes("high-entropy-token"));
+  });
   check("candidateSensitivity scans quote + triple refs; reasons reported", () => {
     const v = candidateSensitivity({
       quote: "my key is sk-proj-ABCDEFGHIJKLMNOPQRSTUV12",
