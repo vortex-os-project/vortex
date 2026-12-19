@@ -2193,7 +2193,7 @@ try {
       "3f2a9c1e-7b4d-4e8f-9a1b-" + "2c3d4e5f6a7b-8c9d",                    // uuid-like hex
       "Zm9vYmFy_YmF6cXV4-cXV1eA_" + "dGVzdA-c2VjcmV0X3Rva2Vu",              // url-safe base64
       "qwhzkplmnbvcxzrtyuiop" + "lkjhgfdsazxcvbnmqwer",                    // one lowercase run, no segments
-      "deploy-xkcdqzrtv-token-for-" + "the-prod-server-today",              // word-ish chain, consonant-salad segment
+      "deploy-xkcdqzrtv-stage-for-" + "the-prod-server-today",              // word-ish chain, consonant-salad segment
       "readpackages-differs-from-npm-" + "workspaces-a1b2c3d4e5",           // a label with a token glued on
       "abcdefghijklmnopqrstuvwxyzabcdefghij-" + "kl-mn",                   // over-long segment
       "qzkw-hxpl-vbnm-trsd-gfjk-" + "lzxc-wqrt-pmnb-dfgh",                 // short random letter groups, no real word
@@ -2237,6 +2237,7 @@ try {
       `api key:\n${phrase}`, `Seed phrase:\n\n${passphrase}`, `${phrase} (api key)`, `${passphrase} is my password`,
       `api key:${" ".repeat(40)}${phrase}`, `Seed phrase (24 words, written on paper): ${passphrase}`,
       `apikey-${phrase}`, `seed-phrase-${passphrase}`, `password-${passphrase}`,
+      `seedPhrase: ${passphrase}`, `walletMnemonic: ${passphrase}`, `passcode: ${passphrase}`, `키: ${passphrase}`, `키는 ${passphrase}`,
     ];
     for (const s of labelled) assert.ok(classifySensitivity(s).reasons.includes("high-entropy-token"), `labelled chain should flag: ${s}`);
     // Across a candidate's fields too: a label in the quote keeps a chain in a ref flagged.
