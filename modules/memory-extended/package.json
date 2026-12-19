@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/memory-extended",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Search your past AI-agent conversations and notes by keyword and meaning (/recall) — an add-on for @vortex-os/base.",
   "keywords": [
     "vortex",

@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/base",
-  "version": "0.18.64",
+  "version": "0.18.65",
   "description": "Shared work memory for AI coding agents (Claude Code, Codex CLI, Gemini CLI, Cursor): worklog, decisions, rules and hand-offs in plain Markdown.",
   "license": "MIT",
   "author": "vortex-os-project",

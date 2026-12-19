@@ -11,11 +11,11 @@ A multi-agent personal AI work OS. An instance is a folder: `npm i @vortex-os/ba
 
 | Package | Version | What it does |
 |---|---|---|
-| `@vortex-os/base` | 0.18.64 | The framework: the `vortex` CLI, session hooks, slash commands, rule templates and guides, and a local status dashboard. Required. |
-| `@vortex-os/memory-extended` | 0.8.0 | Keyword and semantic recall over memories and the conversation archive (`/recall`, MCP server `vortex-mcp-recall`), with a local embedding model. |
-| `@vortex-os/ontos` | 0.4.6 | A lightweight knowledge graph built from records (and, opt-in, conversation transcripts as proposals): "why did we decide X?" trails, recurring-failure warnings, opt-in extraction sync across machines. |
+| `@vortex-os/base` | 0.18.65 | The framework: the `vortex` CLI, session hooks, slash commands, rule templates and guides, and a local status dashboard. Required. |
+| `@vortex-os/memory-extended` | 0.8.1 | Keyword and semantic recall over memories and the conversation archive (`/recall`, MCP server `vortex-mcp-recall`), with a local embedding model. |
+| `@vortex-os/ontos` | 0.4.7 | A lightweight knowledge graph built from records (and, opt-in, conversation transcripts as proposals): "why did we decide X?" trails, recurring-failure warnings, opt-in extraction sync across machines. |
 | `@vortex-os/computer-use` | 0.11.6 | Read-only screen perception and local speech as an MCP server. Windows first; macOS partial. No mouse or keyboard control. |
-| `@vortex-os/code-map` | 0.2.1 | A multi-language code graph of your own repositories (symbols, callers, references, impact) in a local SQLite database, with honest resolution grades. |
+| `@vortex-os/code-map` | 0.2.2 | A multi-language code graph of your own repositories (symbols, callers, references, impact) in a local SQLite database, with honest resolution grades. |
 
 All add-ons are optional and independent. Each package's README has the details.
 

@@ -1,6 +1,6 @@
 {
   "name": "@vortex-os/ontos",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "A knowledge graph of your VortEX records (decisions, failures, rules, documents) that your AI agent can query — an add-on for @vortex-os/base.",
   "keywords": [
     "vortex",

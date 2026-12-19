@@ -20,6 +20,8 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+## [@vortex-os/base 0.18.65] — 2026-12-20
+
 ### Security
 
 - **Windows: an exclusive create no longer follows a dangling link out of its folder** (base, memory-extended, ontos, code-map). On Windows, Node's exclusive create (`wx`) follows a dangling symlink or junction and creates the file — through a junction, a folder — at the link's target; POSIX refuses. A junction needs no admin rights, so any Windows machine was affected. Every exclusive create of a predictable name now checks the path with `lstat` first and treats anything there, a dangling link included, as taken: `/vortex init`'s `.gitignore`, `/vortex import`, worklog, hand-off and failure-record files, the curator's and memory-extended's document creates, ontos's machine-local `.gitignore` and machine id, the archive-sync, vectorize, source-map, code-map and dashboard-approval locks, and the dashboard's new config file. A link there is left alone: a record moves to its next free name, a lock reads as held (or is reclaimed as stale, which removes the link, never its target), and `/vortex init` leaves an existing `.gitignore` link as it is. Temp files with random names were never reachable this way and are unchanged. New `assertNoEntryAt` in `@vortex-os/core`.
@@ -33,9 +35,42 @@ Entries are in reverse-chronological order (newest first).
 ### Fixed
 
 - **Dashboard: a background sub-agent no longer stays "running" forever when its launch result was not recorded** (base). Launching several background agents at once could lose one PostToolUse record: on Windows, replacing the board file fails with `EPERM` while the dashboard has it open for reading, and the hook dropped the event. The board then kept only the launch placeholder (`tu:<tool_use_id>`), which nothing ever closed (seen running for 8 h 41 min). The hook now retries that rename for up to a second (sleeping, not spinning) and waits up to 4 s for the board lock instead of 1.5 s; the dashboard also matches a placeholder to the task's completion notice through the notice's `<tool-use-id>` header, so a placeholder left over from a lost record still closes.
-- **Ontos: a long kebab-case label is no longer taken for a secret token** (ontos). The deterministic sensitivity check flagged any run of 40 or more base64-like characters, so a hyphenated label or wiki link such as `problem:readpackages-differs-from-npm-workspaces` or `[[2026-12-14_2333-claim-link-blocks-confirmation]]` marked its candidate sensitive. That kept a worklog's extraction local-only (never synced) and blocked it from cross-vendor verification, and an extraction is not redone until its source changes. Every 40+ run is now judged whole, edge characters and `=` padding included, and is let through only when it reads as words a person wrote: lowercase letters, digits, `-` and `_` only; at least three segments, each a word, a short number (`2026`, `2333`) or a short name with a number (`gb10`, `utf16`); at least two words of six or more letters that look like written words; more letters than digits; and at least 28% of the letters vowels. No chain is let through in a text that names a credential (from an English and Korean noun list, camelCase labels such as `seedPhrase` included) anywhere, before or after it, on another line or inside the run (`api key: …`, `seed phrase:` on the line above, `… is my password`, `apikey-…`, `복구 문구는 …`). Anything with an uppercase letter, a segment that mixes letters and digits (`k3j9`), `/`, `+` or `=` (base64 alphabet, so a lowercase path stays flagged), or no real words stays flagged, as do the vendor-key rules (`sk-proj-`, `glpat-`, `ghp_`, `xoxb-`). On one instance, 265 of the 308 local-only candidates that held such a run no longer trip this rule. A lowercase word passphrase or seed phrase in a text that does not name it as a credential (`correct-horse-…`) reads exactly like a slug and is no longer caught by this rule. Extractions already kept local-only stay local until their source changes.
 - **PowerShell 7: a hook with no VortEX to run no longer reports a hook error** (base). Every hook command ended in `|| exit 0` so that a folder with no VortEX install stays quiet. PowerShell 7 reads `exit` after `||` as the name of a command, fails, and exits 1, so Claude Code showed a hook error exactly there (Windows without Git Bash, where Claude Code runs hooks with PowerShell). The last step is now `|| $(exit 0)`, which ends with status 0 and no output in PowerShell 7, bash and sh alike. `vortex init` and `vortex update` (and global-setup's migrate pass) rewrite the previous command in place, so no hook runs twice. The hook examples in the computer-use and ontos READMEs use the same ending.
 - **Dashboard: a machine's card stays on the right of its row when the row fills up** (base). In the Active Workloads rows (This PC, GB10, a bot's workbench), a window narrower than 1280px stacked every device card under its scene. The card now keeps a fixed column on the right of its row on any window wider than a phone (300px wide below 1280px), and only a phone-width window (760px or less) stacks it. In the pixel-shop view, desks and slots stay on one line: when there are more robots than fit, that row scrolls sideways at the same scale as the other rows instead of wrapping down (up to a scene 8000 units wide; past that it wraps and folds the rest into "+N" as before); a row whose robots fit is drawn as before. A scene now shrinks to 480px (was 640px) before it scrolls.
+
+## [@vortex-os/ontos 0.4.7] — 2026-12-20
+
+### Security
+
+- **Windows: the machine-local `.gitignore` and machine id are no longer created through a dangling link** (ontos). Same fix as base 0.18.65: the exclusive create checks the path with `lstat` first and treats any entry there, a dangling symlink or junction included, as taken.
+
+### Fixed
+
+- **Ontos: a long kebab-case label is no longer taken for a secret token** (ontos). The deterministic sensitivity check flagged any run of 40 or more base64-like characters, so a hyphenated label or wiki link such as `problem:readpackages-differs-from-npm-workspaces` or `[[2026-12-14_2333-claim-link-blocks-confirmation]]` marked its candidate sensitive. That kept a worklog's extraction local-only (never synced) and blocked it from cross-vendor verification, and an extraction is not redone until its source changes. Every 40+ run is now judged whole, edge characters and `=` padding included, and is let through only when it reads as words a person wrote: lowercase letters, digits, `-` and `_` only; at least three segments, each a word, a short number (`2026`, `2333`) or a short name with a number (`gb10`, `utf16`); at least two words of six or more letters that look like written words; more letters than digits; and at least 28% of the letters vowels. No chain is let through in a text that names a credential (from an English and Korean noun list, camelCase labels such as `seedPhrase` included) anywhere, before or after it, on another line or inside the run (`api key: …`, `seed phrase:` on the line above, `… is my password`, `apikey-…`, `복구 문구는 …`). Anything with an uppercase letter, a segment that mixes letters and digits (`k3j9`), `/`, `+` or `=` (base64 alphabet, so a lowercase path stays flagged), or no real words stays flagged, as do the vendor-key rules (`sk-proj-`, `glpat-`, `ghp_`, `xoxb-`). On one instance, 265 of the 308 local-only candidates that held such a run no longer trip this rule. A lowercase word passphrase or seed phrase in a text that does not name it as a credential (`correct-horse-…`) reads exactly like a slug and is no longer caught by this rule. Extractions already kept local-only stay local until their source changes.
+
+### Changed
+
+- The npm package description and keywords are shorter and plainer.
+
+## [@vortex-os/memory-extended 0.8.1] — 2026-12-20
+
+### Security
+
+- **Windows: creating a document or accepting a consolidation proposal no longer follows a dangling link out of its folder** (memory-extended). Same fix as base 0.18.65: the exclusive create checks the path with `lstat` first and treats any entry there, a dangling symlink or junction included, as an existing file, so it is reported as a name conflict and the link is left alone.
+
+### Changed
+
+- The npm package description and keywords are shorter and plainer, and the README is brought up to date for first-time visitors.
+
+## [@vortex-os/code-map 0.2.2] — 2026-12-20
+
+### Security
+
+- **Windows: the index lock is no longer created through a dangling link** (code-map). Same fix as base 0.18.65: the lock's exclusive create checks the path with `lstat` first, so a link there is treated as an existing lock file and its target is never created.
+
+### Changed
+
+- The npm package description and keywords are shorter and plainer, and the README is brought up to date for first-time visitors.
 
 ## [@vortex-os/base 0.18.64] — 2026-12-18
 
