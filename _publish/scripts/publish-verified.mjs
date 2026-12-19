@@ -15,7 +15,10 @@
 // gates the prepublishOnly chain would, explicitly, in order:
 //   require-changelog → require-docs-current → require-dashboard-docs-current
 //   → require-release-verification
-//   → scan-leaks → (stamp + tarball byte check) → npm publish <tgz>
+//   → scan-leaks → (stamp + tarball byte check) → GitHub release preflight → npm publish <tgz>
+//   → GitHub release (tag base-v<version> on the stamped commit, notes from CHANGELOG.md, --latest)
+// The GitHub release preflight runs BEFORE the upload, so a missing gh login or an unmerged commit stops the
+// release while nothing is public yet; if GitHub still refuses after the publish, this exits 1 with the retry command.
 
 import { existsSync, readFileSync, mkdtempSync, copyFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,6 +27,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runNpm } from "./npm-exec.mjs";
+import { createRelease, preflightRelease, readChangelog, releasePlan, retryCommand } from "./github-release.mjs";
 
 const publishRoot = fileURLToPath(new URL("..", import.meta.url));
 const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
@@ -45,6 +49,22 @@ if (argv.includes("--stage") && argv.includes("--publish")) {
   process.exit(1);
 }
 const staged = argv.includes("--stage") || (!argv.includes("--publish") && envMode === "stage");
+
+// Both modes: a dry run must never get as far as the GitHub release. `npm run release --dry-run` (or a dry-run setting
+// in an npmrc) makes the child `npm publish` exit 0 without uploading, and the release step would then publish a GitHub
+// release (marked latest) for a version npm does not have. Refuse up front; a dry run of this script is not supported.
+{
+  const inherited = Object.keys(process.env).filter((k) => /^npm_config_dry[_-]run$/i.test(k) && !/^(|false|0)$/i.test(process.env[k]));
+  if (inherited.length) {
+    console.error(`[publish-verified] refusing: a dry-run setting is active (${inherited.join(", ")}) — npm would upload nothing but the GitHub release would still be created. Run plain \`npm run release\`.`);
+    process.exit(1);
+  }
+  const dr = runNpm(["config", "get", "dry-run"], { cwd: publishRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (dr.status !== 0 || String(dr.stdout || "").trim() !== "false") {
+    console.error(`[publish-verified] npm dry-run is not definitely off (npm config get dry-run did not answer "false"; exit ${dr.status}; value not echoed) — fix the npm config first`);
+    process.exit(1);
+  }
+}
 
 // Staged mode preflight, BEFORE the gates: `npm stage` needs npm >= 11.15, and an inherited dry-run setting would
 // make npm exit 0 without uploading — then we'd tell the maintainer to approve a stage that doesn't exist.
@@ -101,6 +121,22 @@ if (stamp.version !== version) abort(`stamp is for ${stamp.version}, package.jso
 if (typeof stamp.tgzName !== "string" || !/^[A-Za-z0-9@._-]+\.tgz$/.test(stamp.tgzName)) {
   abort("stamp carries no valid tgz filename — re-run verify-tarball.mjs");
 }
+// The GitHub release: plan and preflight now (before the tarball is hashed, so the slow network checks do not
+// sit between the byte check and the upload), create after the publish.
+if (typeof stamp.commit !== "string" || !/^[0-9a-f]{40}$/.test(stamp.commit)) {
+  abort("the stamp names no clean commit — re-run verify-tarball.mjs from a clean checkout of merged main (the GitHub release is tagged on that commit)");
+}
+let ghPlan;
+try {
+  ghPlan = releasePlan({ pkg: "base", version, target: stamp.commit, changelog: readChangelog(stamp.commit) });
+} catch (e) {
+  abort(`GitHub release: ${e.message}`);
+}
+const { problems: ghProblems, existing: ghExisting } = preflightRelease(ghPlan);
+if (ghExisting) ghProblems.push(`a GitHub release ${ghPlan.tag} already exists`);
+if (ghProblems.length) abort(`GitHub release preflight failed — nothing was published:\n  - ${ghProblems.join("\n  - ")}`);
+console.log(`[publish-verified] GitHub release ready: ${ghPlan.tag} on ${stamp.commit}`);
+
 const tgzPath = join(publishRoot, stamp.tgzName);
 if (!existsSync(tgzPath)) abort(`verified tarball ${stamp.tgzName} not found — re-run verify-tarball.mjs`);
 const sha = createHash("sha256").update(readFileSync(tgzPath)).digest("hex");
@@ -168,9 +204,18 @@ if (staged) {
   console.log(`[publish-verified]   npm stage approve <stage-id> --registry=https://registry.npmjs.org/        (2FA prompt; or approve on npmjs.com)`);
   console.log(`[publish-verified]   then confirm with (fresh cache, so a failed fetch can't show a stale answer):`);
   console.log(`[publish-verified]     npm view @vortex-os/base@latest version --registry=https://registry.npmjs.org/ --@vortex-os:registry=https://registry.npmjs.org/ --cache "$(mktemp -d)" --prefer-online`);
+  console.log(`[publish-verified]   after approving, create the GitHub release: ${retryCommand(ghPlan)}`);
   console.log(`[publish-verified]   NOTE: approving moves "latest" — if several versions are staged, approve them in ascending order (or reject the older ones), else latest can roll back.`);
 } else {
-  const pub = runNpm(["publish", tgzPath], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
+  const pub = runNpm(["publish", tgzPath, "--dry-run=false"], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
   if (pub.status !== 0) abort(`npm publish exited ${pub.status}`);
   console.log(`[publish-verified] published ${version} — confirm with: npm view @vortex-os/base version`);
+  // 4) The GitHub release. The package is already public here, so a failure cannot undo anything: say so loudly.
+  const gh = createRelease(ghPlan);
+  if (!gh.ok) {
+    console.error(`\n[publish-verified] PUBLISHED ${version} TO NPM, BUT THE GITHUB RELEASE FAILED: ${gh.error}`);
+    console.error(`[publish-verified] create it now with: ${retryCommand(ghPlan)}`);
+    process.exit(1);
+  }
+  console.log(`[publish-verified] GitHub release ${ghPlan.tag} created: ${gh.url}`);
 }
