@@ -47,13 +47,25 @@ const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process
   const f = join(dir, "t3.jsonl");
   writeFileSync(f, "");
   nowTaskNotices(f);
-  for (let r = 0; r < 3; r++) {
+  for (let r = 0; r < 5; r++) {
     let s = ""; for (let i = 0; i < 1000; i++) s += N(`t${r}_${i}`);
     appendFileSync(f, s);
     nowTaskNotices(f);
   }
   const m = nowTaskNotices(f);
-  ok(m.size === 2000 && m.has("t2_999") && !m.has("t0_0"), `map capped at 2000, newest kept (size ${m.size})`);
+  ok(m.size === 4000 && m.has("t4_999") && !m.has("t0_0"), `map capped at 4000, newest kept (size ${m.size})`);
+}
+// a notice naming its launching tool call is also kept under "tu:<tool_use_id>" (a board placeholder
+// whose PostToolUse was lost); a <tool-use-id> quoted in the free-form body is not the header's
+{
+  const f = join(dir, "t8.jsonl");
+  const rec = (content) => JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: new Date().toISOString(), content }) + NL;
+  writeFileSync(f,
+    rec(`<task-notification>${NL}<task-id>aAgent1</task-id>${NL}<tool-use-id>toolu_launch1</tool-use-id>${NL}<status>completed</status>${NL}</task-notification>`) +
+    rec(`<task-notification>${NL}<task-id>aAgent2</task-id>${NL}<status>completed</status>${NL}<result>see <tool-use-id>toolu_other</tool-use-id></result>${NL}</task-notification>`));
+  const m = nowTaskNotices(f);
+  ok(m.has("aAgent1") && m.get("tu:toolu_launch1")?.status === "completed", "header <tool-use-id> also keys the notice as tu:<id>");
+  ok(m.has("aAgent2") && !m.has("tu:toolu_other"), "a <tool-use-id> quoted in the body is ignored");
 }
 // 4. regressions: quoted text ignored, multi-byte content across read steps, partial first line skipped
 {
@@ -78,12 +90,12 @@ const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) process
   ok(!nowTaskNotices(f).has("nest"), "nested content in a long line is not taken for a notice");
   const f2 = join(dir, "t7.jsonl");
   const T = Date.now();
-  let s = ""; for (let i = 0; i < 2000; i++) s += N(`n${i}`, "", new Date(T - i).toISOString());
+  let s = ""; for (let i = 0; i < 4000; i++) s += N(`n${i}`, "", new Date(T - i).toISOString());
   writeFileSync(f2, s);
   nowTaskNotices(f2);
   appendFileSync(f2, N("old", "", new Date(T - 3600_000).toISOString()));
   const m = nowTaskNotices(f2);
-  ok(m.size === 2000 && m.has("n0") && !m.has("old"), `over the cap the OLDEST by time is dropped (size ${m.size}, n0 ${m.has("n0")}, old ${m.has("old")})`);
+  ok(m.size === 4000 && m.has("n0") && !m.has("old"), `over the cap the OLDEST by time is dropped (size ${m.size}, n0 ${m.has("n0")}, old ${m.has("old")})`);
 }
 
 rmSync(dir, { recursive: true, force: true });

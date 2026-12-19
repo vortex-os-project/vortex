@@ -43,6 +43,10 @@ const lines = [
   { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 30_000), content: "<task-notification>\n<task-id>resumedDone</task-id>\n<status>failed</status>\n</task-notification>" },
   // an old notice for a task the board updated later (resumed sub-agent) → must not win
   { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 1_000), content: "<task-notification>\n<task-id>resumed1</task-id>\n<status>completed</status>\n</task-notification>" },
+  // a background sub-agent whose PostToolUse was lost: the board only has its "tu:<tool_use_id>"
+  // placeholder; the notice names the launching call in <tool-use-id> → the placeholder closes
+  { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 30_000), content: "<task-notification>\n<task-id>aLostAgent</task-id>\n<tool-use-id>toolu_lostPost</tool-use-id>\n<status>completed</status>\n</task-notification>" },
+  { type: "queue-operation", operation: "enqueue", timestamp: iso(t0 + 30_000), content: "<task-notification>\n<task-id>aLostAlone</task-id>\n<tool-use-id>toolu_lostAlone</tool-use-id>\n<status>completed</status>\n</task-notification>" },
 ];
 writeFileSync(transcript, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
 // a sub-agent's own transcript sits at <session>/subagents/agent-<id>.jsonl
@@ -55,6 +59,8 @@ writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s1.json"), JSON
     quoted1: task("quoted1", "shell", t0), real1: task("real1", "shell", t0), resumed1: task("resumed1", "subagent", t0 + 5_000),
     oldDone: { ...task("oldDone", "shell", Date.now() - 20 * 60_000), status: "done", endedAt: iso(Date.now() - 20 * 60_000) },
     late1: task("late1", "shell", t0),
+    "tu:toolu_lostPost": task("tu:toolu_lostPost", "subagent", t0),
+    "tu:toolu_stillRunning": task("tu:toolu_stillRunning", "subagent", t0),
     // closed as done by a snapshot AFTER it had failed (failure notice at t0+30s, last seen running t0+10s)
     failedThenDone: { ...task("failedThenDone", "shell", t0 + 40_000), status: "done", endedAt: iso(t0 + 40_000), lastRunningAt: iso(t0 + 10_000) },
     // resumed sub-agent: an old failure notice (t0+30s) predates its last run (t0+50s) → stays done
@@ -66,6 +72,13 @@ writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s3.json"), JSON
   v: 1, host: "claude-code", sessionId: "sess-closed", project: "p", cwd: "p", transcriptPath: transcript,
   state: "idle", since: iso(t0), updatedAt: iso(Date.now()), tasks: {
     onlyDone: { id: "onlyDone", type: "shell", title: "onlyDone", status: "done", startedAt: iso(t0), updatedAt: iso(t0 + 40_000), endedAt: iso(t0 + 40_000), lastRunningAt: iso(t0 + 10_000) },
+  }, ended: {}, at: {},
+}));
+// only a lost-PostToolUse placeholder is left on this board: notices are still read for it
+writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s4.json"), JSON.stringify({
+  v: 1, host: "claude-code", sessionId: "sess-orphan", project: "p", cwd: "p", transcriptPath: transcript,
+  state: "working", since: iso(t0), updatedAt: iso(Date.now()), tasks: {
+    "tu:toolu_lostAlone": { id: "tu:toolu_lostAlone", type: "subagent", title: "alone", status: "running", startedAt: iso(t0), updatedAt: iso(t0) },
   }, ended: {}, at: {},
 }));
 writeFileSync(join(root, "data", "_indexes", "now", "sessions", "s2.json"), JSON.stringify({
@@ -273,6 +286,9 @@ ok(st("resumed1") === "running", `older notice does not finish a task updated la
 ok(!doc.items.some((i) => i.id.includes("sess-end")), "ended session hidden");
 ok(st("oldDone") === undefined && st("newDone") === "done", `finished 20 min ago hidden, 2 min ago shown (${st("oldDone")}, ${st("newDone")})`);
 ok(st("late1") === "running", "late1 running before its notice");
+ok(st("tu:toolu_lostPost") === "done", `orphaned "tu:" placeholder closed by the notice's <tool-use-id> (state=${st("tu:toolu_lostPost")})`);
+ok(st("tu:toolu_lostAlone") === "done", `a session holding only a "tu:" placeholder still reads notices (state=${st("tu:toolu_lostAlone")})`);
+ok(st("tu:toolu_stillRunning") === "running", `a "tu:" placeholder without a notice stays running (state=${st("tu:toolu_stillRunning")})`);
 const itm = (id) => doc.items.find((i) => i.id === id);
 ok(itm("local:s:sess-liv")?.model === "claude-opus-5-5" && itm("local:s:sess-liv")?.effort === "high", "session item carries model and effort from its transcript");
 ok(itm("local:t:resumed1")?.model === "claude-sonnet-5-5" && itm("local:t:resumed1")?.effort === "medium", "sub-agent item carries model and effort from its own transcript");

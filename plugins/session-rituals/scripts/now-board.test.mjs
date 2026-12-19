@@ -3,11 +3,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir, topicOf, PASTED_TOPIC } from "../dist/now-board.js";
+import { applyNowEvent, recordNowEvent, scrubLine, commandTitle, nowBoardDir, topicOf, PASTED_TOPIC, replaceFile } from "../dist/now-board.js";
 import { ensureVortexHooks, NOW_RECORD_COMMAND } from "../dist/ensure-hooks.js";
 
 const SID = "f590145d-cb63-471d-997a-2d3ba2c7b526";
@@ -573,4 +573,57 @@ test("host (round 2): on Linux the start token comes from /proc (stable under cl
   const stat = "1 (sys temd) (x) S 0 1 1 0 -1 4194560 5315 59223 118 1263 10 17 49 43 20 0 1 0 26681 22417408 3068 18446744073709551615 1 1 0";
   assert.equal(linuxStartToken(1, () => stat), "proc:26681");
   assert.equal(linuxStartToken(1, () => { throw new Error("ENOENT"); }), null);
+});
+
+test("a rename refused while another process has the board open (Windows EPERM) is retried, not dropped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vx-now-ren-"));
+  try {
+    const file = join(dir, "s.json"), tmp = file + ".1.tmp";
+    writeFileSync(tmp, "new");
+    let calls = 0;
+    replaceFile(tmp, file, (a, b) => {
+      if (++calls < 3) throw Object.assign(new Error("busy"), { code: "EPERM" });
+      renameSync(a, b);
+    });
+    assert.equal(calls, 3);
+    assert.equal(readFileSync(file, "utf8"), "new");
+    // any other error is not retried, and the temporary file is not left behind
+    writeFileSync(tmp, "x");
+    let once = 0;
+    assert.throws(() => replaceFile(tmp, file, () => { once++; throw Object.assign(new Error("gone"), { code: "ENOENT" }); }), { code: "ENOENT" });
+    assert.equal(once, 1);
+    assert.equal(existsSync(tmp), false);
+    // contention that never clears: gives up after about a second, keeps the board as it was,
+    // removes the temporary file and reports the failure (recordNowEvent returns "error")
+    writeFileSync(tmp, "newer");
+    const t = Date.now();
+    assert.throws(() => replaceFile(tmp, file, () => { throw Object.assign(new Error("held"), { code: "EPERM" }); }), { code: "EPERM" });
+    const took = Date.now() - t;
+    assert.ok(took >= 900 && took < 3000, `gave up after ${took} ms`);
+    assert.equal(readFileSync(file, "utf8"), "new");
+    assert.equal(existsSync(tmp), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PostToolUse is recorded while a reader holds the board file open (the dashboard polling it)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vx-now-hold-"));
+  try {
+    const launch = ev({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "toolu_held", tool_input: { description: "묶음 4", run_in_background: true } });
+    assert.equal(recordNowEvent(root, JSON.stringify(ev({ hook_event_name: "UserPromptSubmit", prompt: "x" })), T0, { lookupHost: () => null }), "written");
+    assert.equal(recordNowEvent(root, JSON.stringify(launch), T0 + 1000), "written");
+    const file = join(nowBoardDir(root), SID + ".json");
+    // a separate process opens the board for reading and keeps it open for 300 ms
+    const holder = spawn(process.execPath, ["-e", `const fs=require("fs");const fd=fs.openSync(${JSON.stringify(file)},"r");process.stdout.write("open\\n");setTimeout(()=>fs.closeSync(fd),300);`]);
+    await new Promise((res) => holder.stdout.once("data", res));
+    const post = ev({ hook_event_name: "PostToolUse", tool_name: "Agent", tool_use_id: "toolu_held", tool_input: launch.tool_input, tool_response: { isAsync: true, agentId: "aHeld1" } });
+    assert.equal(recordNowEvent(root, JSON.stringify(post), T0 + 2000), "written");
+    await new Promise((res) => holder.once("exit", res));
+    const s = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(s.tasks["tu:toolu_held"], undefined);
+    assert.equal(s.tasks.aHeld1?.status, "running");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

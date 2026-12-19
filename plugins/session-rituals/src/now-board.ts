@@ -529,9 +529,43 @@ export function nowBoardEnabled(root: string): boolean {
   }
 }
 
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+/** Block this (short-lived hook) process for `ms` without burning CPU while it waits. */
+function pause(ms: number): void {
+  Atomics.wait(sleepCell, 0, 0, ms);
+}
+
+/**
+ * Replace `file` with `tmp`. On Windows a rename onto a file another process has open
+ * (the dashboard reading the board) fails with EPERM/EACCES/EBUSY for a moment; retry
+ * for up to a second instead of dropping the event. The hooks run async, so the wait
+ * never holds up the session. Exported for tests (`renameFn` injects the failure).
+ */
+export function replaceFile(tmp: string, file: string, renameFn: (a: string, b: string) => void = renameSync): void {
+  const deadline = Date.now() + 1000;
+  for (;;) {
+    try {
+      renameFn(tmp, file);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (!(code === "EPERM" || code === "EACCES" || code === "EBUSY") || Date.now() > deadline) {
+        try {
+          rmSync(tmp, { force: true });
+        } catch {
+          /* best effort: report the rename's own error */
+        }
+        throw e;
+      }
+      pause(20);
+    }
+  }
+}
+
 /** Short exclusive lock (mkdir), so two async hooks of one session never lose an update. */
 function withLock<T>(lockDir: string, fn: () => T): T | null {
-  const deadline = Date.now() + 1500;
+  // longer than a holder's worst case (a second of rename retries), shorter than the 5 s stale-lock age
+  const deadline = Date.now() + 4000;
   for (;;) {
     try {
       mkdirSync(lockDir);
@@ -543,10 +577,7 @@ function withLock<T>(lockDir: string, fn: () => T): T | null {
         /* raced */
       }
       if (Date.now() > deadline) return null;
-      const until = Date.now() + 25;
-      while (Date.now() < until) {
-        /* brief spin — hooks are short-lived processes */
-      }
+      pause(25);
     }
   }
   try {
@@ -654,7 +685,7 @@ export function recordNowEvent(root: string, payload: string, nowMs = Date.now()
       if (next === null) return "skipped" as const;
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(next), "utf8");
-      renameSync(tmp, file);
+      replaceFile(tmp, file);
       return "written" as const;
     });
     const ev = p.hook_event_name;
