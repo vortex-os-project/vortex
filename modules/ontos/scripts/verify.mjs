@@ -2241,6 +2241,8 @@ try {
       `apiKeyValue: ${passphrase}`, `tokenValue: ${passphrase}`, `walletSeed: ${passphrase}`, `seedphrase: ${passphrase}`,
       `seedphrase-${passphrase}`, `recoveryphrase: ${passphrase}`, `userpwd ${passphrase}`,
       `passWord: ${passphrase}`, `passWd: ${passphrase}`, `개인키: ${passphrase}`, `액세스키 ${passphrase}`, `인증키는 ${passphrase}`,
+      `복구  문구: ${passphrase}`, `복구\n\n문구: ${passphrase}`, `개인  키 ${passphrase}`, `APIKEYValue: ${passphrase}`, `TOKENValue: ${passphrase}`,
+      `backup codes: ${passphrase}`, `backup code\n${passphrase}`, `백업 코드\n${passphrase}`,
       `비밀값은 ${passphrase}`, `비밀: ${passphrase}`, `비밀 문구 ${passphrase}`, `복구 단어 ${passphrase}`,
     ];
     for (const s of labelled) assert.ok(classifySensitivity(s).reasons.includes("high-entropy-token"), `labelled chain should flag: ${s}`);

@@ -103,7 +103,7 @@ const MIN_VOWEL_SHARE = 0.28;
  * does not turn the exemption off.
  */
 const CREDENTIAL_LABEL =
-  /(?:^|[^a-z])(?:[a-z]*(?:keys?|tokens?|secrets?|passphrases?|passwords?|passcodes?|passwd|pwd|phrases?|mnemonics?|seeds?|credentials?)|pw|pin)(?:$|[^a-z])|토큰|비밀|비번|암호|패스워드|시크릿|니모닉|시드|복구\s?(?:문구|단어|코드|구문)|(?:개인|공개|액세스|접근|인증|서명|마스터)\s?키|(?:^|[^가-힣])키(?:[은는이가를]|(?![가-힣]))/i;
+  /(?:^|[^a-z])(?:[a-z]*(?:keys?|tokens?|secrets?|passphrases?|passwords?|passcodes?|passwd|pwd|phrases?|mnemonics?|seeds?|credentials?)|pw|pin|(?:backup|recovery|security|verification)[\s_-]*codes?)(?:$|[^a-z])|토큰|비밀|비번|암호|패스워드|시크릿|니모닉|시드|(?:복구|백업)\s*(?:문구|단어|코드|구문)|(?:개인|공개|액세스|접근|인증|서명|마스터)\s*키|(?:^|[^가-힣])키(?:[은는이가를]|(?![가-힣]))/i;
 /** A maximal run of the token alphabet, padding and edge characters included. */
 const TOKEN_ALPHABET_RUN = /[A-Za-z0-9+/=_-]+/g;
 
@@ -183,7 +183,8 @@ function isWordChain(run: string): boolean {
  */
 function tokenRunMatches(re: RegExp, hay: string): boolean {
   // Both spellings: split camelCase finds "seedPhrase", the original keeps "passWord".
-  const exemptionOn = !CREDENTIAL_LABEL.test(hay) && !CREDENTIAL_LABEL.test(hay.replace(/([a-z])([A-Z])/g, "$1 $2"));
+  const split = hay.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2"); // apiKey, APIKEYValue
+  const exemptionOn = !CREDENTIAL_LABEL.test(hay) && !CREDENTIAL_LABEL.test(split);
   for (const m of hay.matchAll(TOKEN_ALPHABET_RUN)) {
     const run = m[0];
     if (run.length < 40) continue;
