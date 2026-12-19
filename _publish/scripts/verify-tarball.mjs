@@ -38,6 +38,21 @@ const pkg = JSON.parse(readFileSync(join(publishRoot, "package.json"), "utf8"));
 const version = pkg.version;
 const stampPath = join(publishRoot, ".tarball-verified");
 
+// The commit this tarball is built from, recorded in the stamp so `npm run release` can tag the GitHub release on it.
+// Only a clean tree names a commit: with uncommitted changes the tarball is not that commit, so the stamp carries
+// commit null and the GitHub release step refuses (re-run from a clean checkout of merged main).
+function gitState() {
+  const git = (...args) => spawnSync("git", ["-C", publishRoot, ...args], { encoding: "utf8" });
+  const head = git("rev-parse", "HEAD");
+  const status = git("status", "--porcelain");
+  if (head.status !== 0 || status.status !== 0) return { commit: null, why: "not a git checkout" };
+  const sha = head.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) return { commit: null, why: "HEAD is not a commit" };
+  if (status.stdout.trim()) return { commit: null, why: "uncommitted changes in the working tree" };
+  return { commit: sha };
+}
+const gitAtStart = gitState();
+
 const runNpm = (args, opts = {}) => runNpmShared(args, { cwd: publishRoot, ...opts });
 
 /** Run a node script (no shell at all). */
@@ -229,6 +244,8 @@ try {
         tgzName,
         tarballSha256,
         integrity: packInfo.integrity,
+        // Same clean commit before the build and after the smoke run, or null.
+        commit: gitAtStart.commit && gitState().commit === gitAtStart.commit ? gitAtStart.commit : null,
         at: new Date().toISOString(),
         host: hostname(),
         platform: `${process.platform} ${process.arch}`,
@@ -242,6 +259,7 @@ try {
   succeeded = true;
   console.log(`[verify-tarball] stamped ${version} — tarball sha256 ${tarballSha256.slice(0, 16)}… (tgz kept for publish-verified.mjs)`);
   for (const c of checks) console.log(`[verify-tarball]   ✓ ${c}`);
+  if (!gitAtStart.commit) console.warn(`[verify-tarball] note: no clean commit recorded (${gitAtStart.why}) — npm run release will refuse, because the GitHub release needs the commit this tarball was built from`);
 } catch (e) {
   rmSync(stampPath, { force: true });
   console.error(`\n[verify-tarball] FAILED — no stamp written: ${e instanceof SmokeFailure ? e.message : e}`);

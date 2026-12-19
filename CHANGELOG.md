@@ -20,6 +20,10 @@ Entries are in reverse-chronological order (newest first).
 
 ## [Unreleased]
 
+### Changed
+
+- Repository tooling: `npm run release` for base now creates the GitHub release itself right after a successful publish: tag `base-v<version>` on the full SHA of the commit the verified tarball was built from (`verify-tarball` now records it in its stamp, and only from a clean working tree), notes from the version's `CHANGELOG.md` section plus the npm install line, marked latest. Before uploading it checks that `gh` is installed and logged in, that the commit is on GitHub and in `main`, and that no release or tag of that name exists elsewhere; any problem stops the release with nothing published. If GitHub still refuses after the publish, it exits 1 and prints the retry command. A staged release prints the same command to run after approval. Add-ons and retries use `node _publish/scripts/github-release.mjs --package <name> --version <x.y.z> --target <full sha> [--latest]` (`--check` runs only the checks). (Not part of the published packages.)
+
 ## [@vortex-os/base 0.18.65] — 2026-12-20
 
 ### Security

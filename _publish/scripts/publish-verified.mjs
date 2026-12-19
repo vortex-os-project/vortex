@@ -15,7 +15,10 @@
 // gates the prepublishOnly chain would, explicitly, in order:
 //   require-changelog → require-docs-current → require-dashboard-docs-current
 //   → require-release-verification
-//   → scan-leaks → (stamp + tarball byte check) → npm publish <tgz>
+//   → scan-leaks → (stamp + tarball byte check) → GitHub release preflight → npm publish <tgz>
+//   → GitHub release (tag base-v<version> on the stamped commit, notes from CHANGELOG.md, --latest)
+// The GitHub release preflight runs BEFORE the upload, so a missing gh login or an unmerged commit stops the
+// release while nothing is public yet; if GitHub still refuses after the publish, this exits 1 with the retry command.
 
 import { existsSync, readFileSync, mkdtempSync, copyFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,6 +27,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runNpm } from "./npm-exec.mjs";
+import { createRelease, preflightRelease, readChangelog, releasePlan, retryCommand } from "./github-release.mjs";
 
 const publishRoot = fileURLToPath(new URL("..", import.meta.url));
 const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
@@ -106,10 +110,24 @@ if (!existsSync(tgzPath)) abort(`verified tarball ${stamp.tgzName} not found —
 const sha = createHash("sha256").update(readFileSync(tgzPath)).digest("hex");
 if (sha !== stamp.tarballSha256) abort("tarball bytes differ from the verified stamp — re-run verify-tarball.mjs");
 
+// 3) The GitHub release: plan and preflight now, create after the publish.
+if (typeof stamp.commit !== "string" || !/^[0-9a-f]{40}$/.test(stamp.commit)) {
+  abort("the stamp names no clean commit — re-run verify-tarball.mjs from a clean checkout of merged main (the GitHub release is tagged on that commit)");
+}
+let ghPlan;
+try {
+  ghPlan = releasePlan({ pkg: "base", version, target: stamp.commit, changelog: readChangelog() });
+} catch (e) {
+  abort(`GitHub release: ${e.message}`);
+}
+const ghProblems = preflightRelease(ghPlan);
+if (ghProblems.length) abort(`GitHub release preflight failed — nothing was published:\n  - ${ghProblems.join("\n  - ")}`);
+console.log(`[publish-verified] GitHub release ready: ${ghPlan.tag} on ${stamp.commit}`);
+
 console.log(`[publish-verified] all gates green — publishing the verified bytes: ${stamp.tgzName} (sha256 ${sha.slice(0, 16)}…)`);
 for (const c of stamp.checks ?? []) console.log(`[publish-verified]   ✓ ${c}`);
 
-// 3) Publish the tarball itself (npm via the shared no-shell helper). Note:
+// 4) Publish the tarball itself (npm via the shared no-shell helper). Note:
 //    scan-leaks also ran inside verify-tarball.mjs immediately before packing,
 //    so the byte-checked tgz IS the leak-scanned content; the tree-based run
 //    above is a belt on top of that.
@@ -168,9 +186,18 @@ if (staged) {
   console.log(`[publish-verified]   npm stage approve <stage-id> --registry=https://registry.npmjs.org/        (2FA prompt; or approve on npmjs.com)`);
   console.log(`[publish-verified]   then confirm with (fresh cache, so a failed fetch can't show a stale answer):`);
   console.log(`[publish-verified]     npm view @vortex-os/base@latest version --registry=https://registry.npmjs.org/ --@vortex-os:registry=https://registry.npmjs.org/ --cache "$(mktemp -d)" --prefer-online`);
+  console.log(`[publish-verified]   after approving, create the GitHub release: ${retryCommand(ghPlan)}`);
   console.log(`[publish-verified]   NOTE: approving moves "latest" — if several versions are staged, approve them in ascending order (or reject the older ones), else latest can roll back.`);
 } else {
   const pub = runNpm(["publish", tgzPath], { cwd: publishRoot, stdio: "inherit", encoding: undefined });
   if (pub.status !== 0) abort(`npm publish exited ${pub.status}`);
   console.log(`[publish-verified] published ${version} — confirm with: npm view @vortex-os/base version`);
+  // 5) The GitHub release. The package is already public here, so a failure cannot undo anything: say so loudly.
+  const gh = createRelease(ghPlan);
+  if (!gh.ok) {
+    console.error(`\n[publish-verified] PUBLISHED ${version} TO NPM, BUT THE GITHUB RELEASE FAILED: ${gh.error}`);
+    console.error(`[publish-verified] create it now with: ${retryCommand(ghPlan)}`);
+    process.exit(1);
+  }
+  console.log(`[publish-verified] GitHub release ${ghPlan.tag} created: ${gh.url}`);
 }
