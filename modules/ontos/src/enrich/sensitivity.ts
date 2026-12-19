@@ -95,15 +95,15 @@ const MIN_VOWEL_SHARE = 0.28;
  * another line, or inside the run ("apikey-…", "seed-phrase-…") — turns the word-chain
  * exemption off for that text: the chain may be a VALUE ("api key: …", "seed phrase:
  * …", "복구 문구는 …"), and position or formatting must not decide that. English nouns
- * match as whole words — key/token/secret also with a letter prefix ("apikey",
- * "accesstoken", and so "hotkey" too) — so "keyword", "bypasses" or "spin" do not
- * count; camelCase is split first, so "seedPhrase" and "walletMnemonic" do. Korean
+ * match as whole words, with any letter prefix ("apikey", "accesstoken",
+ * "seedphrase", "userpwd", and so "hotkey" or "paraphrase" too) except the short pw and
+ * pin — so "keyword", "bypasses" or "spin" do not count; camelCase is split first, so "seedPhrase" and "walletMnemonic" do. Korean
  * nouns match as written, and 키 only as a word of its own ("API 키는", "키:", not
  * "패키지"). The vocabulary is English and Korean only: a label in another language
  * does not turn the exemption off.
  */
 const CREDENTIAL_LABEL =
-  /(?:^|[^a-z])(?:[a-z]*(?:keys?|tokens?|secrets?)|passphrases?|passwords?|passcodes?|passwd|pwd|pw|pin|phrases?|mnemonics?|seeds?|credentials?)(?:$|[^a-z])|토큰|비밀\s?번호|비밀\s?키|비번|암호|패스워드|시크릿|니모닉|시드|복구\s?문구|(?:^|[^가-힣])키(?:[은는이가를]|(?![가-힣]))/i;
+  /(?:^|[^a-z])(?:[a-z]*(?:keys?|tokens?|secrets?|passphrases?|passwords?|passcodes?|passwd|pwd|phrases?|mnemonics?|seeds?|credentials?)|pw|pin)(?:$|[^a-z])|토큰|비밀|비번|암호|패스워드|시크릿|니모닉|시드|복구\s?(?:문구|단어|코드|구문)|(?:^|[^가-힣])키(?:[은는이가를]|(?![가-힣]))/i;
 /** A maximal run of the token alphabet, padding and edge characters included. */
 const TOKEN_ALPHABET_RUN = /[A-Za-z0-9+/=_-]+/g;
 
