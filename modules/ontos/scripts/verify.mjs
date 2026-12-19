@@ -2211,7 +2211,7 @@ try {
       "correct/horse/battery/staple/" + "river/moon/cas=",                    // valid base64 (32 bytes)
       "correct/horse/battery/staple/" + "river/moon/cats",                    // valid base64, unpadded
       "decision-log/2026-12-06-vortex-" + "autofix-on-residual-risk",         // a slash path is base64-shaped: kept flagged
-      "readpackages-differs-from-npm-" + "workspaces-qzxwvbnm123",            // name+number with a consonant-salad name
+      "available-memory-recovery-" + "queue-qzxwvbnm123",                     // name+number with a consonant-salad name (44% vowels: isolates the name check)
     ];
     for (const s of generic) {
       const v = classifySensitivity(s);
@@ -2226,18 +2226,24 @@ try {
       "token: " + "correct-horse-battery-staple-river-moon-glass",          // labelled passphrase
     ];
     for (const s of vendor) assert.equal(classifySensitivity(s).sensitive, true, `should flag: ${s}`);
-    // A lowercase word chain right after a credential noun is a VALUE, not a slug (Claude review round 1):
-    // these were caught only by high-entropy-token before the exemption, so it must keep them.
+    // A credential noun ANYWHERE in the text turns the exemption off (review rounds 1-2): before or after the
+    // chain, on another line, far away, or inside the run. These were caught only by high-entropy-token before.
     const phrase = "tdzo-iugtora-fvbake-" + "ysgyorad-rtxduai-rfgdd-sapqrs";
     const passphrase = "correct-horse-battery-" + "staple-river-moon-glass";
     const labelled = [
       `api key: ${phrase}`, `API key is ${phrase}`, `key: ${phrase}`, `deploy key ${phrase}`,
       `webhook secret is ${phrase}`, `recovery phrase: ${passphrase}`, `seed phrase: ${passphrase}`,
       `wallet mnemonic ${passphrase}`, `시드 문구: ${passphrase}`, `복구 문구는 ${passphrase}`, `API 키 ${passphrase}`,
+      `api key:\n${phrase}`, `Seed phrase:\n\n${passphrase}`, `${phrase} (api key)`, `${passphrase} is my password`,
+      `api key:${" ".repeat(40)}${phrase}`, `Seed phrase (24 words, written on paper): ${passphrase}`,
+      `apikey-${phrase}`, `seed-phrase-${passphrase}`, `password-${passphrase}`,
     ];
     for (const s of labelled) assert.ok(classifySensitivity(s).reasons.includes("high-entropy-token"), `labelled chain should flag: ${s}`);
-    // The label must be on the SAME line: a quote line ending in "token" does not taint the ref on the next line.
-    assert.equal(candidateSensitivity({ quote: "the guard rotates the token", sourceRef: "problem:automerge-guard-single-git-show-dependency", rel: "relates-to", targetRef: "decision:y" }).sensitive, false);
+    // Across a candidate's fields too: a label in the quote keeps a chain in a ref flagged.
+    assert.equal(candidateSensitivity({ quote: "here is the recovery phrase", sourceRef: passphrase, rel: "relates-to", targetRef: "decision:y" }).sensitive, true);
+    // Words that merely CONTAIN a noun do not turn the exemption off.
+    for (const s of ["utf16-bom-file-bypasses-pii-keyword-check", "spin up readpackages-differs-from-npm-workspaces", "패키지 readpackages-differs-from-npm-workspaces"])
+      assert.equal(classifySensitivity(s).sensitive, false, `should NOT flag: ${s}`);
     // Random lowercase letter groups with too few vowels stay flagged.
     assert.ok(classifySensitivity("wkkc-oouzn-mjpxog-" + "regpfwyc-xkipvbyc-icdvj-ouqws").reasons.includes("high-entropy-token"));
     // A clean slug next to a real token on the same text: the token still flags.

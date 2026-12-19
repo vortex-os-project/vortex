@@ -90,14 +90,17 @@ const LONG_WORD_MIN = 6;
 const NAME_NUMBER = /^([a-z]{1,8})\d{1,3}$/;
 /** Written English is about 35-45% vowels; random lowercase letters about 23%. */
 const MIN_VOWEL_SHARE = 0.28;
-/** How far before a run (same line) a credential noun keeps it flagged. */
-const LABEL_WINDOW = 32;
 /**
- * A credential noun in front of a word chain means the chain is a VALUE ("api key: …",
- * "seed phrase: …", "복구 문구는 …"), not a slug. Matched loosely (substrings count:
- * "monkey" keeps it flagged too) — over-matching is the safe direction.
+ * A credential noun ANYWHERE in the scanned text — before or after the chain, on
+ * another line, or inside the run ("apikey-…", "seed-phrase-…") — turns the word-chain
+ * exemption off for that text: the chain may be a VALUE ("api key: …", "seed phrase:
+ * …", "복구 문구는 …"), and position or formatting must not decide that. English nouns
+ * match as whole words — key/token/secret also with a letter prefix ("apikey",
+ * "accesstoken", and so "hotkey" too) — so "keyword", "bypasses" or "spin" do not
+ * count; Korean nouns match as written.
  */
-const CREDENTIAL_LABEL = /key|token|secret|pass|phrase|mnemonic|seed|recovery|credential|pwd|\bpw\b|\bpin\b|키|토큰|비밀|암호|문구|비번|시드|패스|니모닉/i;
+const CREDENTIAL_LABEL =
+  /(?:^|[^a-z])(?:[a-z]*(?:keys?|tokens?|secrets?)|passphrases?|passwords?|passwd|pwd|pw|pin|phrases?|mnemonics?|seeds?|credentials?)(?:$|[^a-z])|토큰|비밀\s?번호|비밀\s?키|비번|암호|패스워드|시크릿|니모닉|시드|복구\s?문구|(?:api|액세스|개인|접근|인증)\s?키/i;
 /** A maximal run of the token alphabet, padding and edge characters included. */
 const TOKEN_ALPHABET_RUN = /[A-Za-z0-9+/=_-]+/g;
 
@@ -125,8 +128,8 @@ function looksWritten(word: string): boolean {
  * flagged. Random keys mix case and digits inside a segment, and hex / base64 runs
  * have no real word segments, so they never reach the exemption. Prefixed vendor keys
  * (sk-proj-, glpat-, ghp_, xoxb-, …) have their own rules above, which this exemption
- * does not touch. Letters must also be at least MIN_VOWEL_SHARE vowels, and a chain with
- * a credential noun just before it on the same line ("api key: …") stays flagged.
+ * does not touch. Letters must also be at least MIN_VOWEL_SHARE vowels, and no chain is
+ * exempt in a text that holds a credential noun anywhere (CREDENTIAL_LABEL).
  * Residual: an UNLABELLED lowercase word passphrase or seed phrase ("correct-horse-…",
  * hyphenated BIP39) reads exactly like a slug and is no longer caught by this rule.
  */
@@ -176,15 +179,13 @@ function isWordChain(run: string): boolean {
  * ("…-workspaces==" would otherwise be judged as the bare slug).
  */
 function tokenRunMatches(re: RegExp, hay: string): boolean {
+  const exemptionOn = !CREDENTIAL_LABEL.test(hay);
   for (const m of hay.matchAll(TOKEN_ALPHABET_RUN)) {
     const run = m[0];
     if (run.length < 40) continue;
     re.lastIndex = 0;
     if (!re.test(run)) continue;
-    if (!isWordChain(run)) return true;
-    const idx = m.index ?? 0;
-    const before = hay.slice(Math.max(0, idx - LABEL_WINDOW), idx);
-    if (CREDENTIAL_LABEL.test(before.slice(before.lastIndexOf("\n") + 1))) return true;
+    if (!exemptionOn || !isWordChain(run)) return true;
   }
   return false;
 }
