@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- reviewed: 0.18.65 2026-12-20 3ba50e2 publish-verified.mjs의 GitHub 릴리스 사전 점검과 생성, verify-tarball.mjs의 도장 커밋 기록을 대조해 배포 게이트와 npm 게시 설명에 더함. -->
 <!-- reviewed: 0.18.64 2026-12-19 #81 now-board.ts의 이름 바꾸기 다시 시도(replaceFile)와 잠금 대기 4초를 "작업 현황 기록" 설명과 대조함. 기록 시점, 비동기 연결, 기록 내용은 그대로라 본문은 바꾸지 않음. -->
 <!-- reviewed: 0.18.64 2026-12-18 #78 archive-sync.ts, cli-dispatch.ts의 잠금 파일 생성 앞 링크 확인과 guard.ts의 훅 꼬리 주석 변경을 대조함. 흐름과 단계 설명은 바뀌지 않음. -->
 <!-- reviewed: 0.18.64 2026-12-19 #79 카드 고정과 한 줄 배치(grow)를 now.js sceneC, rowsHtml, sceneWidth와 index.html의 760px, 1280px 기준선과 대조함. 같은 줄 틀 설명에 가로 스크롤 한 문장을 더함. -->
@@ -217,9 +218,9 @@
     <div class="step"><div class="stepnum a">3</div>
       <div class="node human"><b>도장 날인</b> — 무엇을 어디서 검증했는지 적어야만 찍힘(기계·시각 자동 기록, 기계별 누적).</div></div>
     <div class="step"><div class="stepnum v">4</div>
-      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 차례로 검사(권장 경로 <code>npm run release</code>는 검증한 바로 그 묶음 파일을 올리는데, 묶음 파일 게시에는 npm이 사전 스크립트를 돌리지 않으므로 같은 게이트를 직접 차례로 돌린 뒤 올림. <code>--stage</code>면 2단계 인증 승인을 기다리는 대기 게시): 변경 기록·README 판 도장·대시보드 설명서와 루트 README의 최신 여부(설명 페이지마다 그 페이지가 설명하는 코드를 정해 두고, 그 코드가 페이지보다 나중에 바뀌었으면 멈춤 — 고칠 것이 없으면 페이지의 <code>reviewed</code> 도장을 올려 확인했음을 남김), 검증 도장(버전 불일치·내용 없음·옛 형식이면 거부), 빌드 뒤 실제로 설치해 검증한 묶음과 같은지(묶음을 만들기 전에 모든 부품을 새로 빌드하고, 설치한 묶음의 CLI가 최신 명령을 아는지까지 확인), 개인정보 유출 검사(개인 용어 목록 검사, 방향 제어 문자와 폭 없는 문자 같은 숨은 문자 거부, 연결된 작업 트리에서는 주 저장소의 목록을 찾아 씀), 규칙 구조(크기 예산·안내표와 가이드의 양방향 대응)와 템플릿 과거 해시 목록(<code>history.json</code>)이 현재 판을 모두 담는지, 설치된 패키지 안의 템플릿이 원본과 빠짐없이 같고 색인(<code>manifest.json</code>)·해시가 맞는지(과거 해시 목록 갱신은 <code>node _publish/scripts/update-template-history.mjs</code>). 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
+      <div class="node hook"><b>배포 게이트</b> — <code>npm publish</code> 직전에 차례로 검사(권장 경로 <code>npm run release</code>는 검증한 바로 그 묶음 파일을 올리는데, 묶음 파일 게시에는 npm이 사전 스크립트를 돌리지 않으므로 같은 게이트를 직접 차례로 돌린 뒤 올림. <code>--stage</code>면 2단계 인증 승인을 기다리는 대기 게시): 변경 기록·README 판 도장·대시보드 설명서와 루트 README의 최신 여부(설명 페이지마다 그 페이지가 설명하는 코드를 정해 두고, 그 코드가 페이지보다 나중에 바뀌었으면 멈춤 — 고칠 것이 없으면 페이지의 <code>reviewed</code> 도장을 올려 확인했음을 남김), 검증 도장(버전 불일치·내용 없음·옛 형식이면 거부), 빌드 뒤 실제로 설치해 검증한 묶음과 같은지(묶음을 만들기 전에 모든 부품을 새로 빌드하고, 설치한 묶음의 CLI가 최신 명령을 아는지까지 확인), 개인정보 유출 검사(개인 용어 목록 검사, 방향 제어 문자와 폭 없는 문자 같은 숨은 문자 거부, 연결된 작업 트리에서는 주 저장소의 목록을 찾아 씀), 규칙 구조(크기 예산·안내표와 가이드의 양방향 대응)와 템플릿 과거 해시 목록(<code>history.json</code>)이 현재 판을 모두 담는지, 설치된 패키지 안의 템플릿이 원본과 빠짐없이 같고 색인(<code>manifest.json</code>)·해시가 맞는지(과거 해시 목록 갱신은 <code>node _publish/scripts/update-template-history.mjs</code>). 마지막으로 GitHub 릴리스를 만들 수 있는지(<code>gh</code> 설치와 로그인, 검증 도장에 적힌 커밋이 GitHub의 main에 있는지, 같은 이름의 릴리스가 없는지) 확인하고, 하나라도 안 되면 아무것도 올리지 않고 멈춤. 통과 시 검증 범위를 화면에 출력("한 기계에서만 검증됨" 경고 포함).</div></div>
     <div class="step"><div class="stepnum g">5</div>
-      <div class="node auto"><b>npm 게시</b> → 각 인스턴스의 다음 세션 시작이 6번 루프로 알림 → 순환.</div></div>
+      <div class="node auto"><b>npm 게시</b> → base는 같은 명령이 곧바로 GitHub 릴리스(<code>base-v&lt;버전&gt;</code> 이름표를 검증한 커밋에 붙이고, 본문은 변경 기록의 그 판 구획과 설치 줄, 최신 표시)를 만들고, 실패하면 다시 만드는 명령을 출력하며 오류로 끝남(애드온은 <code>_publish/scripts/github-release.mjs</code>로 따로 만듦) → 각 인스턴스의 다음 세션 시작이 6번 루프로 알림 → 순환.</div></div>
   </div>
 </div>
 </body>
