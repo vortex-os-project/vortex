@@ -1,5 +1,5 @@
 // Unit checks for the per-window beep signature (beep-signature.mjs). Run: node scripts/test-beep-signature.mjs
-import { resolveBeepSignature, applySignature, describeSignature, macSoundFor, beepPlayMs, MOTIFS, MAC_SOUNDS, VOICE_POOL } from './beep-signature.mjs';
+import { resolveBeepSignature, applySignature, describeSignature, macSoundFor, beepPlayMs, psInt, MOTIFS, MAC_SOUNDS, VOICE_POOL } from './beep-signature.mjs';
 
 let fails = 0;
 const ok = (c, msg) => { if (!c) { fails++; console.error('FAIL', msg); } else console.log('ok  ', msg); };
@@ -53,6 +53,12 @@ ok(beepPlayMs(applySignature({ pattern: 'warn' }, 0)) === 2 * 220 + 220, 'motif 
 const long = applySignature({ count: 10, durationMs: 1640 }, 0);
 ok(beepPlayMs(long) === 10 * 1640 + 9 * 220 && beepPlayMs(long) > 10000, 'long valid motif beep exceeds the 10 s default (so the caller must extend it)');
 ok(beepPlayMs({ count: 99, durationMs: 99999, frequency2: 1 }) === 10 * 10000 + 9 * 220, 'estimate follows the lib.ps1 clamps');
+
+ok(beepPlayMs({ pattern: 'constructor' }) === 200 && beepPlayMs({ pattern: 'toString' }) === 200, 'inherited names are not patterns (finite estimate)');
+ok(beepPlayMs({ pattern: 'URGENT', durationMs: 5000 }) === 3 * 5000 + 2 * 120, 'pattern is case-insensitive like lib.ps1');
+ok(beepPlayMs({ pattern: 'urgent', count: 0.1 }) === 3 * 160 + 2 * 120, 'count 0.1 casts to 0 → pattern default count');
+ok(psInt(2.5) === 2 && psInt(3.5) === 4 && psInt(-0.5) === 0 && psInt('x') === 0 && psInt(7) === 7, 'psInt matches [int] (half to even)');
+ok(applySignature({ durationMs: 0.4 }, 0).durationMs === 110, 'durationMs 0.4 casts to 0 → default');
 
 ok(describeSignature(null).signature === 'off', 'describe off');
 const d = describeSignature(4, 'M3');

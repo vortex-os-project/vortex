@@ -63,7 +63,7 @@ export function applySignature(args, sigIndex) {
   // clamp lib.ps1 applies to a single beep (total within a few ms of the old one, never above its 5 s cap);
   // the default makes a motif last ~the old single beep (160–200 ms) plus a little.
   // A missing, zero, negative or non-numeric durationMs means "use the default", as lib.ps1 treats it.
-  const want = Number(out.durationMs);
+  const want = psInt(out.durationMs);
   out.durationMs = want > 0 ? Math.max(10, Math.floor(Math.min(5000, want) / 2)) : 110;
   return out;
 }
@@ -71,13 +71,26 @@ export function applySignature(args, sigIndex) {
 // Upper bound of how long the worker will be busy playing these (already signed) worker args, mirroring lib.ps1's
 // defaults and clamps. The caller gives the worker at least this plus a margin, so a long but valid beep is not
 // killed by the generic per-op timeout (the motif's longer pause would otherwise push some inputs past it).
+// Inputs are read the way the worker reads them: worker.ps1 casts with [int] (round half to even), lib.ps1's
+// pattern switch is case-insensitive and treats anything unknown as info.
 const PATTERN_DEFAULTS = { warn: { count: 2, durationMs: 180 }, urgent: { count: 3, durationMs: 160 } };
 export function beepPlayMs(args) {
-  const d0 = PATTERN_DEFAULTS[args.pattern] || { count: 1, durationMs: 200 };
-  const count = Math.max(1, Math.min(10, Number(args.count) > 0 ? Math.ceil(Number(args.count)) : d0.count));
-  const note = Math.max(10, Math.min(5000, Number(args.durationMs) > 0 ? Number(args.durationMs) : d0.durationMs));
-  const motif = Number(args.frequency2) > 0;
+  const pat = String(args.pattern ?? '').toLowerCase();
+  const d0 = Object.hasOwn(PATTERN_DEFAULTS, pat) ? PATTERN_DEFAULTS[pat] : { count: 1, durationMs: 200 };
+  const c = psInt(args.count), n = psInt(args.durationMs);
+  const count = Math.max(1, Math.min(10, c > 0 ? c : d0.count));
+  const note = Math.max(10, Math.min(5000, n > 0 ? n : d0.durationMs));
+  const motif = psInt(args.frequency2) > 0;
   return count * note * (motif ? 2 : 1) + (count - 1) * (motif ? 220 : 120);
+}
+
+// PowerShell's [int] cast of a JSON number: round half to even; anything non-numeric reads as 0 here (the worker
+// would fail the cast, so no sound plays and the estimate only has to stay finite).
+export function psInt(v) {
+  const x = Number(v);
+  if (!Number.isFinite(x)) return 0;
+  const r = Math.round(x);
+  return (Math.abs(x % 1) === 0.5 && r % 2 !== 0) ? r - 1 : r;
 }
 
 // The macOS system sound for this call: the window's sound unless the signature is off or the caller pinned a
