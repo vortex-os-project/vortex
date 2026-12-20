@@ -91,7 +91,9 @@ function Get-AxBeepPattern([string]$Pattern) {
     default  { @{ count = 1; frequency = 880;  durationMs = 200 } }   # info
   }
 }
-function Invoke-AxBeep([string]$Pattern = 'info', [int]$Count = 0, [int]$Frequency = 0, [int]$DurationMs = 0, [int]$GapMs = 120) {
+# -Frequency2 > 0 turns each repetition into a two-note motif (Frequency then Frequency2, DurationMs each) -- the
+# per-window beep signature from beep-signature.mjs, so the user can tell which host beeped.
+function Invoke-AxBeep([string]$Pattern = 'info', [int]$Count = 0, [int]$Frequency = 0, [int]$DurationMs = 0, [int]$GapMs = 120, [int]$Frequency2 = 0) {
   $p = Get-AxBeepPattern $Pattern
   $c = if ($Count -gt 0) { $Count } else { $p.count }
   $f = if ($Frequency -gt 0) { $Frequency } else { $p.frequency }
@@ -99,11 +101,16 @@ function Invoke-AxBeep([string]$Pattern = 'info', [int]$Count = 0, [int]$Frequen
   $f = [Math]::Max(37, [Math]::Min(32767, $f))   # valid frequency range for [Console]::Beep
   $d = [Math]::Max(10, [Math]::Min(5000, $d))
   $c = [Math]::Max(1, [Math]::Min(10, $c))        # cap to prevent abuse
+  $f2 = if ($Frequency2 -gt 0) { [Math]::Max(37, [Math]::Min(32767, $Frequency2)) } else { 0 }
+  $g = if ($f2 -gt 0) { [Math]::Max($GapMs, 220) } else { $GapMs }   # a longer pause keeps repeated motifs countable
   for ($i = 0; $i -lt $c; $i++) {
-    if ($i -gt 0) { Start-Sleep -Milliseconds $GapMs }
+    if ($i -gt 0) { Start-Sleep -Milliseconds $g }
     [Console]::Beep($f, $d)                        # doesn't use stdout (system beep) -> no JSON-lines pollution
+    if ($f2 -gt 0) { [Console]::Beep($f2, $d) }
   }
-  return [ordered]@{ ok = $true; pattern = $Pattern; count = $c; frequency = $f; durationMs = $d }
+  $r = [ordered]@{ ok = $true; pattern = $Pattern; count = $c; frequency = $f; durationMs = $d }
+  if ($f2 -gt 0) { $r.frequency2 = $f2 }
+  return $r
 }
 
 # ---------------- probe ----------------

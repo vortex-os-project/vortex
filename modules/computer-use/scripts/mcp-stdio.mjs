@@ -21,6 +21,7 @@ import { parseVlmConfig, vlmGate, buildChatBody, extractText, SYNTH_PNG_B64, DEF
 import { classifyActivity } from './activity.mjs';
 import { procTable, chainFromTable, sameInstance } from './proc-ancestry.mjs';
 import { checkVoiceSchedule } from './voice-schedule.mjs';
+import { resolveBeepSignature, applySignature, describeSignature, macSoundFor } from './beep-signature.mjs';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const plat = process.platform;
@@ -566,6 +567,15 @@ const voiceStylePresent = (v) => existsSync(join(TTS_MODEL_DIR, 'voice_styles', 
 const TTS_VOICE = (TTS_ENGINE === 'supertonic' && !/^[MF][1-5]$/.test(TTS_VOICE_CFG))
   ? (plat === 'darwin' ? (await MAC_AUDIO.claimVoiceMac({ available: voiceStylePresent }).catch(() => ({ voice: TTS_VOICE_PROBE }))).voice : claimPooledVoice())
   : (/^[MF][1-5]$/.test(TTS_VOICE_CFG) ? TTS_VOICE_CFG : 'F1');
+// Per-window beep signature (beep-signature.mjs): the beep follows the same identity as the voice, so at night (beeps
+// only) the user still hears which window it is. The voice is per-server when it was claimed from the pool or pinned;
+// otherwise (built-in voice shared by every host) our pid picks the motif. VORTEX_CU_BEEP_SIGNATURE=off|1..10.
+const BEEP_SIG = resolveBeepSignature({
+  envValue: process.env.VORTEX_CU_BEEP_SIGNATURE,
+  voice: TTS_VOICE,
+  distinctVoice: TTS_ENGINE === 'supertonic' || /^[MF][1-5]$/.test(TTS_VOICE_CFG),
+  pid: process.pid,
+});
 // macOS: Supertonic renderers in flight (each loads ONNX — bounded) and every speech child, killed on server exit.
 const macTtsChildren = new Set();   // live renderer processes (killed on server exit)
 // How long a macOS agent line may wait for another host's turn — the renderer reads the same env (default 60 s), so
@@ -1053,7 +1063,7 @@ class WatchSession {
     if (this.stopped) return;
     if (trg.action === 'beep') {
       if (!voiceScheduleGate('beep').allow) { this._reflexNote(trg, 'beep-skip:voice-schedule'); return; }   // includeBeep:true 일 때만
-      this._reflexNote(trg, 'beep'); await viaWorker('beep', { pattern: trg.beep }); return;
+      this._reflexNote(trg, 'beep'); await viaWorker('beep', applySignature({ pattern: trg.beep }, BEEP_SIG)); return;
     }
     if (trg.action === 'say') { const r = reflexSpeak('say', trg.say); this._reflexNote(trg, r.ok ? 'say' : `say-skip:${r.reason}`); return; }
     // 'vision' uses the local VLM if it's available this session; otherwise it degrades to OCR (A always works).
@@ -1310,7 +1320,7 @@ const TOOLS = [
   },
   {
     name: 'beep',
-    description: 'Sound alert — call this to emit a beep when you have a message to show the user during watching (so they notice while looking at a game / another screen). Recommended to call right before printing the message. Windows (tone) and macOS (system alert sound). (A precursor to future voice TTS.)',
+    description: 'Sound alert — call this to emit a beep when you have a message to show the user during watching (so they notice while looking at a game / another screen). Recommended to call right before printing the message. Windows (tone) and macOS (system alert sound). Each host/window beeps with its own signature (a two-note motif on Windows, a system sound on macOS, tied to its voice) so the user can tell which window beeped; passing `frequency` plays a plain single tone instead. (A precursor to future voice TTS.)',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1472,8 +1482,10 @@ async function macCallInner(name, a) {
     return { result, reqDir };
   }
   if (name === 'beep') {
-    const br = await wrap(() => MAC.beep({ pattern: a.pattern ? String(a.pattern) : 'info', count: a.count, frequency: a.frequency, durationMs: a.durationMs }));
+    const br = await wrap(() => MAC.beep({ pattern: a.pattern ? String(a.pattern) : 'info', count: a.count, frequency: a.frequency, durationMs: a.durationMs,
+      sound: macSoundFor(a, BEEP_SIG) }));   // per-window system sound (beep-signature.mjs)
     if (br.payload && br.payload.ok === false) br.isError = true;   // no sound played → an error, not a silent success
+    else if (br.payload) Object.assign(br.payload, macSoundFor(a, BEEP_SIG) ? describeSignature(BEEP_SIG, TTS_VOICE) : { signature: 'off' });
     return { result: br };
   }
   return null;   // speak / stop_watch / unknown → generic path
@@ -1622,7 +1634,8 @@ async function handleCallTool(req) {
       if (a.count != null) wa.count = a.count;
       if (a.frequency != null) wa.frequency = a.frequency;
       if (a.durationMs != null) wa.durationMs = a.durationMs;
-      result = await viaWorker('beep', wa);
+      result = await viaWorker('beep', applySignature(wa, BEEP_SIG));
+      if (result && result.payload && result.payload.ok) Object.assign(result.payload, result.payload.frequency2 != null ? describeSignature(BEEP_SIG, TTS_VOICE) : { signature: 'off' });
     }
   } else if (name === 'speak') {
     // Agent-authored speech: trusted content -> no provenance mark (treated like a 'say' fixed phrase), but
