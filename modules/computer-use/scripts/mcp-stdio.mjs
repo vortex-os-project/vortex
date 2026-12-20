@@ -21,7 +21,7 @@ import { parseVlmConfig, vlmGate, buildChatBody, extractText, SYNTH_PNG_B64, DEF
 import { classifyActivity } from './activity.mjs';
 import { procTable, chainFromTable, sameInstance } from './proc-ancestry.mjs';
 import { checkVoiceSchedule } from './voice-schedule.mjs';
-import { resolveBeepSignature, applySignature, describeSignature, macSoundFor } from './beep-signature.mjs';
+import { resolveBeepSignature, applySignature, describeSignature, macSoundFor, beepPlayMs } from './beep-signature.mjs';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const plat = process.platform;
@@ -409,6 +409,12 @@ function materializeImages(payload) {
   return images;
 }
 
+// Windows beep: apply this window's signature (beep-signature.mjs) and give the worker the playback time plus a
+// margin, at least the generic per-op timeout — a long but valid beep must not be killed mid-play.
+function viaBeepWorker(args) {
+  const wa = applySignature(args, BEEP_SIG);
+  return viaWorker('beep', wa, Math.max(OP_TIMEOUT_MS, beepPlayMs(wa) + 5000));
+}
 async function viaWorker(op, args, timeoutMs) {
   try { return { payload: await workerMgr.call(op, args, timeoutMs), isError: false }; }
   catch (e) { return { payload: { error: String((e && e.message) || e) }, isError: true }; }
@@ -573,7 +579,7 @@ const TTS_VOICE = (TTS_ENGINE === 'supertonic' && !/^[MF][1-5]$/.test(TTS_VOICE_
 const BEEP_SIG = resolveBeepSignature({
   envValue: process.env.VORTEX_CU_BEEP_SIGNATURE,
   voice: TTS_VOICE,
-  distinctVoice: TTS_ENGINE === 'supertonic' || /^[MF][1-5]$/.test(TTS_VOICE_CFG),
+  distinctVoice: TTS_ENGINE === 'supertonic',   // the built-in voices ignore an M1..F5 pin, so only the neural engine tells windows apart
   pid: process.pid,
 });
 // macOS: Supertonic renderers in flight (each loads ONNX — bounded) and every speech child, killed on server exit.
@@ -1063,7 +1069,7 @@ class WatchSession {
     if (this.stopped) return;
     if (trg.action === 'beep') {
       if (!voiceScheduleGate('beep').allow) { this._reflexNote(trg, 'beep-skip:voice-schedule'); return; }   // includeBeep:true 일 때만
-      this._reflexNote(trg, 'beep'); await viaWorker('beep', applySignature({ pattern: trg.beep }, BEEP_SIG)); return;
+      this._reflexNote(trg, 'beep'); await viaBeepWorker({ pattern: trg.beep }); return;
     }
     if (trg.action === 'say') { const r = reflexSpeak('say', trg.say); this._reflexNote(trg, r.ok ? 'say' : `say-skip:${r.reason}`); return; }
     // 'vision' uses the local VLM if it's available this session; otherwise it degrades to OCR (A always works).
@@ -1634,7 +1640,7 @@ async function handleCallTool(req) {
       if (a.count != null) wa.count = a.count;
       if (a.frequency != null) wa.frequency = a.frequency;
       if (a.durationMs != null) wa.durationMs = a.durationMs;
-      result = await viaWorker('beep', applySignature(wa, BEEP_SIG));
+      result = await viaBeepWorker(wa);
       if (result && result.payload && result.payload.ok) Object.assign(result.payload, result.payload.frequency2 != null ? describeSignature(BEEP_SIG, TTS_VOICE) : { signature: 'off' });
     }
   } else if (name === 'speak') {

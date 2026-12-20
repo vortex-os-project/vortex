@@ -1,5 +1,5 @@
 // Unit checks for the per-window beep signature (beep-signature.mjs). Run: node scripts/test-beep-signature.mjs
-import { resolveBeepSignature, applySignature, describeSignature, macSoundFor, MOTIFS, MAC_SOUNDS, VOICE_POOL } from './beep-signature.mjs';
+import { resolveBeepSignature, applySignature, describeSignature, macSoundFor, beepPlayMs, MOTIFS, MAC_SOUNDS, VOICE_POOL } from './beep-signature.mjs';
 
 let fails = 0;
 const ok = (c, msg) => { if (!c) { fails++; console.error('FAIL', msg); } else console.log('ok  ', msg); };
@@ -43,6 +43,16 @@ ok(pinned.frequency === 500 && pinned.frequency2 === undefined, 'caller frequenc
 ok(applySignature({ pattern: 'info' }, null).frequency === undefined, 'signature off → old behaviour');
 const src = { pattern: 'info' }; applySignature(src, 2);
 ok(src.frequency === undefined, 'input object not mutated');
+
+ok(applySignature({ durationMs: 0 }, 0).durationMs === 110 && applySignature({ durationMs: -5 }, 0).durationMs === 110 && applySignature({ durationMs: 'abc' }, 0).durationMs === 110, 'zero / negative / junk durationMs → default, not 10 ms');
+
+// Playback estimate (the worker timeout is sized from it).
+ok(beepPlayMs({ pattern: 'info' }) === 200, 'plain info = 200 ms');
+ok(beepPlayMs({ pattern: 'urgent' }) === 3 * 160 + 2 * 120, 'plain urgent = 3 x 160 + 2 gaps');
+ok(beepPlayMs(applySignature({ pattern: 'warn' }, 0)) === 2 * 220 + 220, 'motif warn = 2 x (2 x 110) + one 220 gap');
+const long = applySignature({ count: 10, durationMs: 1640 }, 0);
+ok(beepPlayMs(long) === 10 * 1640 + 9 * 220 && beepPlayMs(long) > 10000, 'long valid motif beep exceeds the 10 s default (so the caller must extend it)');
+ok(beepPlayMs({ count: 99, durationMs: 99999, frequency2: 1 }) === 10 * 10000 + 9 * 220, 'estimate follows the lib.ps1 clamps');
 
 ok(describeSignature(null).signature === 'off', 'describe off');
 const d = describeSignature(4, 'M3');

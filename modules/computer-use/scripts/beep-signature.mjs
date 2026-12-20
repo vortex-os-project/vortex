@@ -62,9 +62,22 @@ export function applySignature(args, sigIndex) {
   // Per note. A caller's durationMs keeps meaning "one beep", so the two notes split it after the same 10..5000 ms
   // clamp lib.ps1 applies to a single beep (total within a few ms of the old one, never above its 5 s cap);
   // the default makes a motif last ~the old single beep (160–200 ms) plus a little.
-  const total = Math.max(10, Math.min(5000, Number(out.durationMs) || 0));
-  out.durationMs = out.durationMs == null ? 110 : Math.max(10, Math.floor(total / 2));
+  // A missing, zero, negative or non-numeric durationMs means "use the default", as lib.ps1 treats it.
+  const want = Number(out.durationMs);
+  out.durationMs = want > 0 ? Math.max(10, Math.floor(Math.min(5000, want) / 2)) : 110;
   return out;
+}
+
+// Upper bound of how long the worker will be busy playing these (already signed) worker args, mirroring lib.ps1's
+// defaults and clamps. The caller gives the worker at least this plus a margin, so a long but valid beep is not
+// killed by the generic per-op timeout (the motif's longer pause would otherwise push some inputs past it).
+const PATTERN_DEFAULTS = { warn: { count: 2, durationMs: 180 }, urgent: { count: 3, durationMs: 160 } };
+export function beepPlayMs(args) {
+  const d0 = PATTERN_DEFAULTS[args.pattern] || { count: 1, durationMs: 200 };
+  const count = Math.max(1, Math.min(10, Number(args.count) > 0 ? Math.ceil(Number(args.count)) : d0.count));
+  const note = Math.max(10, Math.min(5000, Number(args.durationMs) > 0 ? Number(args.durationMs) : d0.durationMs));
+  const motif = Number(args.frequency2) > 0;
+  return count * note * (motif ? 2 : 1) + (count - 1) * (motif ? 220 : 120);
 }
 
 // The macOS system sound for this call: the window's sound unless the signature is off or the caller pinned a
