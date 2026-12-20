@@ -26,6 +26,7 @@
   "files": [
     "scripts/proc-ancestry.mjs",
     "scripts/voice-schedule.mjs",
+    "scripts/beep-signature.mjs",
     "scripts/voice-override.mjs",
     "scripts/num-hangul.mjs",
     "scripts/mcp-stdio.mjs",
@@ -71,6 +72,7 @@
   "scripts": {
     "verify": "node scripts/verify.mjs",
     "test:filter": "node scripts/test-noise-filter.mjs",
+    "test:beep": "node scripts/test-beep-signature.mjs",
     "test:speech": "node scripts/test-speech-safety.mjs",
     "test:vlm": "node scripts/test-vlm.mjs",
     "test:activity": "node scripts/test-activity.mjs",

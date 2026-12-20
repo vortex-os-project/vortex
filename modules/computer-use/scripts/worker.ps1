@@ -73,6 +73,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($a.PSObject.Properties['count'])     { $p.Count = [int]$a.count }       # when unset, $a.count auto-returns .Count(=1) -> must check the property exists
         if ($null -ne $a.frequency)              { $p.Frequency = [int]$a.frequency }
         if ($null -ne $a.durationMs)             { $p.DurationMs = [int]$a.durationMs }
+        if ($null -ne $a.frequency2)             { $p.Frequency2 = [int]$a.frequency2 }   # per-window motif (beep-signature.mjs)
         $res = Invoke-AxBeep @p
       }
       default { throw "unknown op: $($req.op)" }

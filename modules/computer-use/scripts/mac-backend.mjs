@@ -614,10 +614,13 @@ export async function beep(o = {}) {
   const pattern = Object.hasOwn(BEEP, String(o.pattern)) ? String(o.pattern) : 'info';
   const p = BEEP[pattern];
   const count = Math.max(1, Math.min(10, o.count > 0 ? Math.floor(o.count) : p.count));
-  const file = `/System/Library/Sounds/${p.sound}.aiff`;
+  // o.sound: the per-window signature sound (beep-signature.mjs MAC_SOUNDS) — same sound for every pattern of this
+  // window, the pattern still sets the count. Only a plain sound name is accepted (it becomes a file path).
+  const sound = typeof o.sound === 'string' && /^[A-Za-z]+$/.test(o.sound) ? o.sound : p.sound;
+  const file = `/System/Library/Sounds/${sound}.aiff`;
   let played = 0;
   for (let i = 0; i < count; i++) { try { await run('afplay', [file], 5000); played++; } catch {} }
-  const r = { ok: played > 0, pattern, count, played, sound: p.sound };
+  const r = { ok: played > 0, pattern, count, played, sound };
   if (o.frequency != null || o.durationMs != null) r.ignored = 'frequency/durationMs are not supported on macOS (system alert sounds)';
   return r;
 }
