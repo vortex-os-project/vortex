@@ -12,6 +12,8 @@
 
 Base entry point for **VortEX** — a Multi-Agent Personal AI Work OS framework.
 
+**Website:** [vortex.dydan.ai](https://vortex.dydan.ai), a guided tour in English and Korean.
+
 `@vortex-os/base` bundles the framework's 14 internal workspaces (core utilities, slash-command runtime, memory store, daily-log store, decision-log store, runbook store, link-rewriter, index-generator, data-linter, report-generator, two catalog modules, the proactive-curator proposal engine, and the session-rituals plugin) into a single installable package. Install once, get the whole framework.
 
 ## Install
@@ -397,6 +399,7 @@ Each add-on installs alongside the base and extends what the agent can do withou
 
 ## Related
 
+- [VortEX website](https://vortex.dydan.ai) — a guided tour of the framework and its add-ons, in English and Korean
 - [VortEX framework repository](https://github.com/vortex-os-project/vortex) — source, design docs, issues, security policy
 - [Phase 10 split plan (historical)](https://github.com/vortex-os-project/vortex/blob/main/docs/phase-10-split-plan.md) — the original plan for splitting the framework into installable packages; see the CHANGELOG for what actually ships
 - [Memory-extended design](https://github.com/vortex-os-project/vortex/blob/main/docs/memory-extended-design.md) — memory-extended add-on design reference

@@ -15,6 +15,8 @@
 
 > A work-memory and automation layer for AI coding agents.
 
+**Website:** [vortex.dydan.ai](https://vortex.dydan.ai), a guided tour in English and Korean.
+
 VortEX gives your coding agents (Claude Code, Codex CLI, Gemini CLI, Cursor) a shared, durable memory of your work: a daily worklog, a decision log, curated rules, hand-offs between sessions, a searchable archive of past conversations, and a self-improvement loop that records the agent's own repeated mistakes. Everything is plain Markdown in a folder you own, and every agent reads the same rules file (`AI-RULES.md`).
 
 ![A new session: the agent opens with a report of recent work, an open hand-off and the next step](./docs/images/session-start-example.svg)
